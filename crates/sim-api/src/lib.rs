@@ -106,6 +106,8 @@ mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
+#[cfg(all(test, unix))]
+mod error_codes_tests;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 pub use pool_timer::run_pools;

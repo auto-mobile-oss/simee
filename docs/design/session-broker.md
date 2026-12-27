@@ -533,6 +533,7 @@ retried forever.
 
 Refusals carry a code, `retryable` and, when retryable, `retry_after_ms`: `invalid_requirement`,
 `unsupported_hardware`, `missing_runtime`, `runtime_incompatible`, `invalid_request_id` (not
+retryable); `state_unavailable` (no matching device has the named baseline, or it couldn't be restored; not
 retryable); `session_cap`, `device_cap`, `host_hold`, `host_backoff`, `catalog_unavailable`,
 `broker_maintenance`, `broker_busy` (retryable).
 
@@ -541,7 +542,7 @@ As built (#3434): the first cut of `session_open`, `session_close` and `sessions
 directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
 boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
 lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
-sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, `admission: wait`, the session and
+sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, the session and
 device caps, and a lease token (the lease's owner is `session:<id>`).
 
 As built (#2465): `session_open` returns a device that is ready, or refuses. One deadline
@@ -563,6 +564,24 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
   record, so the session's end removes it even where the device has no baseline.
 - **Close**: `clean` is the receipt's `outcome == clean`. A `reset` that ran and answered `clean:
   false` is `pending`, with what it left in `reset_left`.
+
+As built (#5455): `admission: wait` and `state`.
+
+- **`admission: wait`** (the default stays `refuse`, which MCP and existing clients rely on, unlike the
+  table above) puts a ticket in the farm's queue ([farm.md](../farm.md) "Queued boots and the ceiling") and
+  looks again every 2 s, sessions due for release released first, until a device is free or `timeout_s`, the
+  open's one deadline, passes. The refusal then has the code it waited on (`device_cap`, `host_hold`,
+  `host_backoff`) and its `retry_after_ms`. No lease is held meanwhile. The ticket names the devices waited
+  for, and a later open leaves them alone, so opens are served in arrival order without one that waits for a
+  held device stopping the host's boots. A device that was tried and couldn't be made ready isn't tried
+  again. An open that doesn't wait doesn't queue: it can take a freed device before a waiting one looks, as a
+  `boot` with `refuse` can start before a queued one.
+- **`state`** names a `device_snapshot` of a matching device, restored after the boot and before `apps`, or on
+  iOS a golden: the session gets a clone (`created: true`), whose `reset` baseline is the golden's state, and a
+  later session on the same golden gets that clone back through `reset`. A restore that isn't clean, or that
+  leaves an app of the baseline missing, fails the open (`state_unavailable`) and gives the device back. The
+  receipt's acquisition has `baseline` {name, kind, golden?} and `restore_ms`. Android has no recorded
+  goldens: name a snapshot. Goldens themselves are never handed to a session.
 
 As built (#4122): `session_open {provider}` leases a hosted Android device instead of matching a
 local one. Providers are off unless `<state dir>/broker/providers.json` names them, because a hosted

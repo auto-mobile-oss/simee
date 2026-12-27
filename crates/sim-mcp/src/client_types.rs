@@ -77,12 +77,20 @@ impl Types {
             return self.shared(def);
         }
         if let Some(any) = schema["anyOf"].as_array() {
-            let nameless = |v: &Value| v["properties"].as_object().is_none_or(Map::is_empty);
-            let mut objects = 0;
+            let named = |v: &Value| v["properties"].as_object().is_some_and(|p| !p.is_empty());
+            let (mut objects, mut lists) = (0, 0);
             let types = any.iter().map(|alt| {
-                objects += usize::from(!nameless(alt));
-                // The second object of a union is `Name2`.
-                if nameless(alt) || objects == 1 { self.ty(alt, name) } else { self.ty(alt, &format!("{name}{objects}")) }
+                // The second object of a union is `Name2`, the items of its second list of objects `Name2Item`.
+                let n = if named(alt) {
+                    objects += 1;
+                    objects
+                } else if named(&alt["items"]) {
+                    lists += 1;
+                    lists
+                } else {
+                    1
+                };
+                if n == 1 { self.ty(alt, name) } else { self.ty(alt, &format!("{name}{n}")) }
             });
             return Ty::Union(types.collect());
         }

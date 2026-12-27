@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
+use sim_core::error_detail::coded;
 use sim_core::form_factor::{FormFactor, Kind, matrix};
 use sim_core::platform::Platform;
 use sim_host::Verdict;
@@ -19,7 +20,12 @@ use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
 /// says which platforms' devices each method works on.
 pub const METHODS: &[(&str, &str, &str)] = &[
-    ("help", "", "List methods with the platforms each supports"),
+    (
+        "help",
+        "errors?",
+        "List methods with the platforms each supports. `errors: true` lists the error codes instead: \
+         [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
+    ),
     (
         "identity",
         "",
@@ -1528,7 +1534,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "session_open",
-        "requirements, timeout_s?, one_shot?(false), idle_s?, provider?, mcp?, artifacts?",
+        "requirements, timeout_s?, admission?(wait|refuse), one_shot?(false), idle_s?, provider?, mcp?, artifacts?",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
          lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
@@ -1536,9 +1542,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects; its `reset` baseline is recorded first): \
          the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `apps` are ids that must be installed, or absolute paths of apps to install \
          (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
-         (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} \
+         (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} \
          and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. Not yet: calls don't default their `path` into `dir`, `capture` is recorded but starts nothing, and `incidents` is empty. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
-         Not yet: `state` is recorded, not restored; `admission: wait` queues nothing; an app that was installed already and is updated from its path keeps the update. Android and iOS",
+         Not yet: an app that was installed already and is updated from its path keeps the update. Android and iOS",
     ),
     (
         "session_close",
@@ -4781,7 +4787,7 @@ pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Res
     let (platform, udid) = resolve(s, &named)?;
     if platform == Platform::Ios {
         // `resolve` hands an iOS query back as written: `booted` and names are the iOS backend's to select.
-        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query);
+        return pick_simulator(&simulators(s)?, query);
     }
     let mut listing = json!({});
     if let Some(only) = p.get("platform") {
@@ -5255,13 +5261,33 @@ thread_local! {
 /// The refusal `admission: "refuse"` fails with: the verdict and every reason.
 fn gate(mode: Mode, a: &Admission) -> Result<(), String> {
     if mode == Mode::Refuse && a.verdict != Verdict::Admit {
-        return Err(format!(
+        let said = format!(
             "admission {}: {} (nothing was done; admission \"ignore\" goes ahead anyway)",
             verdict_name(a.verdict),
             a.reasons.join("; ")
-        ));
+        );
+        return Err(coded(refusal_code(a), said));
     }
     Ok(())
+}
+
+/// The error code of an admission that isn't `admit`: the host's backoff, else `device_cap` when the
+/// farm's ceiling refused it (`apply_ceiling` puts that reason first), else the host's hold.
+fn refusal_code(a: &Admission) -> &'static str {
+    if a.verdict == Verdict::Backoff {
+        "host_backoff"
+    } else if a.reasons.first().is_some_and(|r| r.starts_with("ceiling: ")) {
+        "device_cap"
+    } else {
+        "host_hold"
+    }
+}
+
+/// A boot whose wait for admission ended with nothing booted: `what` says how.
+fn never_admitted<R>(paced: &Paced<R>, last: &Admission, what: &str) -> String {
+    let said =
+        format!("admission: {what} {} s ({}: {}); nothing was booted", paced.waited_s, verdict_name(last.verdict), last.reasons.join("; "));
+    if paced.canceled { said } else { coded(refusal_code(last), said) }
 }
 
 /// The admission verdict on starting `items` on this host now, the farm's ceiling included
@@ -5474,12 +5500,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         if paced.timed_out || paced.canceled {
             let last = paced.last.as_ref().unwrap_or(&a);
             let what = if paced.canceled { "canceled after waiting" } else { "the host didn't admit the boot within" };
-            return Err(format!(
-                "admission: {what} {} s ({}: {}); nothing was booted",
-                paced.waited_s,
-                verdict_name(last.verdict),
-                last.reasons.join("; ")
-            ));
+            return Err(never_admitted(&paced, last, what));
         }
         pacing = Some(pacing_json(&paced));
         a = paced.last.unwrap_or(a);
@@ -5690,12 +5711,7 @@ impl SetHost for LiveSet<'_> {
             } else {
                 format!("the host didn't admit {name} and the devices linked to it within")
             };
-            return Err(format!(
-                "admission: {what} {} s ({}: {}); nothing was booted",
-                paced.waited_s,
-                verdict_name(last.verdict),
-                last.reasons.join("; ")
-            ));
+            return Err(never_admitted(&paced, last, &what));
         }
         if let Some(t) = self.ticket.as_mut() {
             let _ = t.booting();
@@ -6615,6 +6631,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             crate::scene_layout::annotate(s, p, &mut out);
             Ok(out)
         }
+        "help" if opt_bool(p, "errors")?.unwrap_or(false) => Ok(sim_core::error_detail::table_json()),
         "help" => Ok(help_table().clone()),
         "identity" => Ok(crate::identity().clone()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
@@ -6873,6 +6890,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::sdk_events::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let udid = ios_state_id(s, platform, &udid)?;
             crate::sdk_events::call(platform, &udid, p)
         }
         m if crate::prefs::is_method(m) => {
@@ -8948,7 +8966,8 @@ pub(crate) mod tests {
         assert_eq!(gate(Mode::Refuse, &admits), Ok(()));
         let err = gate(Mode::Refuse, &holds).expect_err("refused");
         assert!(
-            err.starts_with("admission hold: thermal: ") && err.ends_with("(nothing was done; admission \"ignore\" goes ahead anyway)"),
+            err.starts_with("host_hold: admission hold: thermal: ")
+                && err.ends_with("(nothing was done; admission \"ignore\" goes ahead anyway)"),
             "{err}"
         );
         let mode = |m: &str, p: Value| admission_mode(m, &p);
@@ -8976,7 +8995,7 @@ pub(crate) mod tests {
             p
         };
         let err = call(&mut s, "create", &create(json!({"admission": "refuse"}))).expect_err("refused");
-        assert!(err.starts_with("admission hold: thermal: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: thermal: "), "{err}");
         assert!(s.android.devices().is_empty(), "a refusal creates nothing");
         assert!(call(&mut s, "create", &create(json!({"admission": "wait"}))).is_err());
         // Ignore (the default) creates it and says what booting it would do.
@@ -8987,7 +9006,7 @@ pub(crate) mod tests {
         assert!(a["reasons"][0].as_str().is_some_and(|r| r.starts_with("thermal: ")), "{a}");
         // Clone judges the template's kind before it copies anything.
         let err = call(&mut s, "clone", &json!({"device": "fold", "name": "copy", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         s.fake_host = Some(fake_host(64, None));
         let err = call(&mut s, "clone", &json!({"device": "fold", "name": "copy", "admission": "refuse"})).expect_err("never booted");
         assert_eq!(err, "fold has no simee user data yet (boot it once with emu, then stop it)", "admitted: the clone itself answers");
@@ -9008,11 +9027,11 @@ pub(crate) mod tests {
             p
         };
         let err = call(&mut s, "boot_many", &many(json!({"admission": "refuse"}))).expect_err("refused");
-        assert!(err.starts_with("admission hold: thermal: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: thermal: "), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0})).expect_err("timed out");
-        assert!(err.starts_with("admission: the host didn't admit the boot within 0 s (hold: thermal: "), "{err}");
+        assert!(err.starts_with("host_hold: admission: the host didn't admit the boot within 0 s (hold: thermal: "), "{err}");
         // Waiting past the timeout starts nothing and says so per device.
         let r = call(&mut s, "boot_many", &many(json!({"admission": "wait", "admission_timeout_s": 0}))).expect("paced");
         assert_eq!((r["failed"].as_u64(), r["pacing"]["timed_out"].as_bool()), (Some(1), Some(true)), "{r}");
@@ -9046,12 +9065,12 @@ pub(crate) mod tests {
         let _fake = fake_emulator(s.android.backend(), "pixel");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("the group is refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         assert!(s.android.backend().device("other").expect("other").running.is_none(), "nothing was started");
         // A wait that times out waits for the whole group, and starts none of it.
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "admission": "wait", "admission_timeout_s": 0}))
             .expect_err("timed out");
-        assert!(err.starts_with("admission: the host didn't admit pixel and the devices linked to it within 0 s"), "{err}");
+        assert!(err.starts_with("host_hold: admission: the host didn't admit pixel and the devices linked to it within 0 s"), "{err}");
         assert!(err.ends_with("nothing was booted"), "{err}");
         // Pin: `ignore` judges nothing up front; the companion's own boot is what fails here (no emulator to run).
         let r = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 1})).expect("the device runs");
@@ -9076,7 +9095,7 @@ pub(crate) mod tests {
         // The phone boots first and its headset after it: the two are judged together.
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("two devices past a ceiling of one");
-        assert!(err.starts_with("admission hold: ceiling: 2 more devices"), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: 2 more devices"), "{err}");
         for name in ["pixel", "other"] {
             assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
         }
@@ -9124,13 +9143,13 @@ pub(crate) mod tests {
         // The headset's phone boots before it: both are judged first, so a refusal starts neither.
         let err = call(&mut s, "boot", &json!({"device": "other", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         for name in ["pixel", "other"] {
             assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
         }
         // Pin: the same call with no companions is refused the same way.
         let alone = call(&mut s, "boot", &json!({"device": "other", "admission": "refuse"})).expect_err("refused");
-        assert!(alone.starts_with("admission hold: "), "{alone}");
+        assert!(alone.starts_with("host_hold: admission hold: "), "{alone}");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -9152,7 +9171,9 @@ pub(crate) mod tests {
         let err = call(&mut s, "boot", &json!({"device": "other", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("two devices past a ceiling of one");
         assert!(
-            err.starts_with("admission hold: ceiling: 2 more devices would make 2 running devices, over the farm's ceiling of 1"),
+            err.starts_with(
+                "device_cap: admission hold: ceiling: 2 more devices would make 2 running devices, over the farm's ceiling of 1"
+            ),
             "{err}"
         );
         for name in ["pixel", "other"] {
@@ -9551,9 +9572,9 @@ pub(crate) mod tests {
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
         call(&mut s, "farm_ceiling", &json!({"ceiling": 1})).expect("set");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: ceiling: 1 devices run and the farm's ceiling is 1"), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: 1 devices run and the farm's ceiling is 1"), "{err}");
         let err = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: ceiling: "), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: "), "{err}");
         assert!(s.android.backend().device("pixel").expect("pixel").running.is_none(), "nothing was started");
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(root).ok();
@@ -9582,7 +9603,7 @@ pub(crate) mod tests {
         first.booting().expect("booting");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0})).expect_err("held");
         assert!(
-            err.starts_with("admission: the host didn't admit the boot within 0 s (hold: queue: 1 boot ahead of this one (first: pid 4242's boot of X, booting for "),
+            err.starts_with("host_hold: admission: the host didn't admit the boot within 0 s (hold: queue: 1 boot ahead of this one (first: pid 4242's boot of X, booting for "),
             "{err}"
         );
         let r = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "admission": "wait", "admission_timeout_s": 0})).expect("paced");
@@ -10497,7 +10518,7 @@ pub(crate) mod tests {
     }
 
     /// A value of the type the schema gives a parameter, to get past its "missing" error.
-    fn dummy(schema: &Value) -> Value {
+    pub(crate) fn dummy(schema: &Value) -> Value {
         if let Some(first) = schema["enum"].get(0).or(schema["examples"].get(0)) {
             return first.clone();
         }

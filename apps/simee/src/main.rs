@@ -1422,9 +1422,12 @@ enum Cmd {
         /// Release the session after this many seconds without a command instead: 120-3600.
         #[arg(long)]
         idle_s: Option<u64>,
-        /// How long the device may take to be ready: 1-3600.
+        /// How long the device may take to be ready, a wait for it included: 1-3600.
         #[arg(long)]
         timeout_s: Option<u64>,
+        /// With no device free or the host held: `wait` in the farm's queue, or `refuse` (the default).
+        #[arg(long, value_parser = ["wait", "refuse"])]
+        admission: Option<String>,
     },
     /// Reset a broker session's device and release its lease.
     SessionClose { session: String },
@@ -5042,14 +5045,17 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, idle_s, timeout_s } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
                 "{}",
                 serde_json::to_string_pretty(&call(
                     "session_open",
-                    one_shot("session_open", json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s}))
+                    one_shot(
+                        "session_open",
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission})
+                    )
                 )?)?
             )?
         }

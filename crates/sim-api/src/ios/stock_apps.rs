@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::already;
+use sim_core::error_detail::{app_failure, coded};
 use sim_core::platform::Platform;
 use sim_coresim::{Device, SimCall};
 
@@ -25,6 +26,14 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 fn simctl_terminate(d: &Device, bundle: &str) -> Result<(), String> {
     simctl_within(d, "terminate", &[Some("terminate"), None, Some(bundle)], LIMIT).map(drop)
+}
+
+fn install_failed(e: impl std::fmt::Display) -> String {
+    app_failure("app_install_failed", e)
+}
+
+fn launch_failed(e: impl std::fmt::Display) -> String {
+    app_failure("app_launch_failed", e)
 }
 
 /// `install` on iOS by the path `backend` asks for.
@@ -43,7 +52,9 @@ pub(super) fn install(s: &mut Session, p: &Value) -> Result<Value, String> {
         |_| None,
         (
             |s: &mut Session| native_check(s, p, SimCall::Install),
-            |_: &mut Session, d: Device| install_with(&d, p, |path| d.install(path).map_err(err), |id| d.terminate(id).map_err(err)),
+            |_: &mut Session, d: Device| {
+                install_with(&d, p, |path| d.install(path).map_err(install_failed), |id| d.terminate(id).map_err(err))
+            },
         ),
         (
             |s: &mut Session| booted_with_simctl(s, p),
@@ -51,9 +62,9 @@ pub(super) fn install(s: &mut Session, p: &Value) -> Result<Value, String> {
                 let put = |path: &str| {
                     // simctl takes a path from its own directory, which is this process's.
                     if !Path::new(path).exists() {
-                        return Err(format!("no such app bundle: {path}"));
+                        return Err(coded("bad_request", format!("no such app bundle: {path}")));
                     }
-                    simctl_within(&d, "install", &[Some("install"), None, Some(path)], INSTALL_LIMIT).map(drop)
+                    simctl_within(&d, "install", &[Some("install"), None, Some(path)], INSTALL_LIMIT).map(drop).map_err(install_failed)
                 };
                 install_with(&d, p, put, |id| simctl_terminate(&d, id))
             },
@@ -181,7 +192,7 @@ fn launch_with(
     start: impl FnOnce(&str, &[String], &[(String, String)], bool) -> Result<i32, String>,
 ) -> Result<Value, String> {
     let bundle = bundle_id(p)?;
-    super::refuse_being_updated(d, bundle)?;
+    super::refuse_being_updated(d, bundle).map_err(launch_failed)?;
     let launch = launch_flags(p)?;
     let mut env = pairs(p, "env");
     if launch.shaped {
@@ -200,12 +211,12 @@ fn launch_with(
     super::add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || super::app_shim(d))?;
     let wait_alive = launch.wait_alive_ms;
     let pid = start(bundle, &strings(p, "args"), &env, launch.restart)
-        .map_err(|e| sim_core::ios_error_text::launch_failed(bundle, &e, || super::is_installed(d, bundle)))?;
+        .map_err(|e| launch_failed(sim_core::ios_error_text::launch_failed(bundle, &e, || super::is_installed(d, bundle))))?;
     // An app that dies at once still gets a pid from the service (#4203): watch it.
     let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
     let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
     if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
-        return Err(sim_core::launch::exited_message(bundle, pid, after));
+        return Err(launch_failed(sim_core::launch::exited_message(bundle, pid, after)));
     }
     if !nav_reader {
         return Ok(json!({"pid": pid}));

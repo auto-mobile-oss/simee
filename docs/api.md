@@ -442,10 +442,18 @@ retry belongs on the same device (false: another device, or a replacement). `dev
 `device` parameter, when it had one. An MCP tool error is `isError: true` with
 `structuredContent: {error, error_detail}`.
 
-The code is the error text's own prefix when it starts with one from the table
-(`device_owned_by_other: ...`), else the code of the phrase the backends use
-(`crates/sim-core/src/error_detail.rs`, `classify`), else `failed` in class `internal`. A backend
-that can name its failure better starts its text with the code. The table:
+The code is the one the source wrote at the start of the error text (`device_owned_by_other: ...`,
+`app_install_failed: ...`), or the one a caller's own words went before (`native failed:
+app_install_failed: ...`). Text no source tagged is matched by the phrases the backends use
+(`crates/sim-core/src/error_detail.rs`, `classify`), and what nothing matches is `failed` in class
+`internal`. Code that knows its failure starts it with `error_detail::coded`. On both platforms a
+lease or admission refusal (past the farm's ceiling is `device_cap`), a lost device, a dead control
+connection and a failed app install or launch are tagged where they happen. When the emulator a call
+began with has exited, or a simulator an earlier call found booted no longer is, the error starts
+`device_lost: <device> exited during <method>:`.
+
+`help {"errors": true}` answers this table as `[{code, class, retryable, same_device, meaning}]`;
+`help` without it lists the methods. The table:
 
 | Code | Class | Retryable | Same device | Meaning |
 | --- | --- | --- | --- | --- |
@@ -463,8 +471,12 @@ that can name its failure better starts its text with the code. The table:
 | `session_ended` | ownership | no | no | the broker session was released: open another |
 | `session_cap` | capacity | yes | yes | the session ceiling is reached |
 | `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
+| `not_ready` | device | yes | no | `session_open`'s device wasn't ready before the deadline, or never answered; it was given back |
 | `host_hold` | capacity | yes | no | the host is loaded and holds new devices |
 | `host_backoff` | capacity | yes | no | the host asks for a backoff before new devices |
+| `not_ready` | device | yes | no | a session's device wasn't ready within the open's timeout_s |
+| `app_unavailable` | app | no | yes | an app a session's requirement names isn't there or didn't install |
+| `state_unavailable` | host | no | yes | no matching device can be put at the state a session's requirement names |
 | `device_lost` | device | yes | no | the device exited, hung or dropped off adb |
 | `control_connection_lost` | device | yes | yes | the device is up but its control connection (CtrlProxy, console) closed or broke; reconnect |
 | `device_not_booted` | device | yes | yes | the device isn't booted |
@@ -472,16 +484,12 @@ that can name its failure better starts its text with the code. The table:
 | `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
 | `host_resource` | host | yes | yes | the host is out of disk, memory or ports, or has no hypervisor |
 | `app_not_installed` | app | no | yes | the app isn't installed on the device |
+| `app_unavailable` | app | no | yes | an app `session_open` asks for isn't on the device and couldn't be installed |
 | `app_install_failed` | app | no | yes | installing the app failed |
 | `app_launch_failed` | app | yes | yes | launching the app failed |
 | `app_crashed` | app | no | yes | the app under test crashed |
 | `timeout` | timeout | yes | yes | the call's wait ran out |
 | `failed` | internal | no | yes | an error no rule names |
-
-Not done yet: backends still produce their failures as text, so the codes of a device lost
-mid-call, a dead control connection (`control_connection_lost`) and an app's install or launch
-failure come from phrases, not from typed errors carried through `Result`; `help` doesn't list the
-table, and no test walks `METHODS` yet.
 
 ## Gestures on an element (`selector`, `direction`, `look_for`)
 
