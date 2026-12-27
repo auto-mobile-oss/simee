@@ -365,7 +365,13 @@ impl DeviceSource {
             }
             Err(e) => {
                 if !std::mem::replace(&mut self.off_screen, true) {
-                    eprintln!("simee: camera device:{}: {e} (rotated?); the camera shows black until it is on the screen again", self.name);
+                    sim_core::serve_log::warn(
+                        "sim_camera",
+                        &format!(
+                            "simee: camera device:{}: {e} (rotated?); the camera shows black until it is on the screen again",
+                            self.name
+                        ),
+                    );
                 }
                 None
             }

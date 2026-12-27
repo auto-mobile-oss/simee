@@ -1,6 +1,6 @@
 //! Host memory the VMM doesn't own, mapped into the running KVM guest: the GPU renderer's
 //! host-visible blobs. Each is a memory slot of its own ([`Vm::map_raw`]). Both KVM backends
-//! (`super::kvm` on arm64, `super::kvm_x86`) share it.
+//! (`super::kvm` on arm64, `super::kvm_x86`) share it. And the running VM's halt polling.
 use std::sync::{Arc, Mutex, PoisonError};
 
 use emu_hvf::HostRange;
@@ -29,6 +29,12 @@ pub fn map_raw(host: HostRange, ipa: u64) -> Result<(), Error> {
 
 pub fn unmap_raw(ipa: u64, len: usize) -> Result<(), Error> {
     current()?.unmap_raw(ipa, len)
+}
+
+/// [`Vm::set_halt_poll`] on the running VM. A guest reboot makes a new VM, which starts with the host's setting.
+#[cfg(hv_kvm_x86)]
+pub fn set_halt_poll(max: std::time::Duration) -> Result<(), Error> {
+    current()?.set_halt_poll(max)
 }
 
 /// The running VM's memory slots in a line: the most in use at once, and how long KVM took to map

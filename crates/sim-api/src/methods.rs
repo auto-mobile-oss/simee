@@ -2834,7 +2834,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node \
          keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the \
          API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it, at most 64, with covered_omitted counting the rest) and, when a window it read has no tree, \
-         incomplete (active_window_null_root, app_window_null_root or no_app_window_root). supplement: true (observe, Android, not \
+         incomplete (active_window_null_root, app_window_null_root or no_app_window_root). view: automobile on iOS is AutoMobile's iOS \
+         hierarchy of the app in front (its windows, its keyboard and a system alert over it, back to front), pruned as AutoMobile's converter does, from the same read: \
+         each node keeps its key and fields and adds $, AutoMobile's attributes (text, value, resource-id, class, role, bounds in points, view-id, string booleans), \
+         and extras; primary_window is the app in front. supplement: true (observe, Android, not \
          backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front \
          (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the \
          answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s \
@@ -2874,7 +2877,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
          keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
-         automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display, and display alone a feed of the frame cut to it \
+         automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it \
          (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
          is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
@@ -4935,10 +4938,12 @@ fn form_factor_rows() -> &'static [(FormFactor, Platform, Value)] {
 /// Dispatches one method. `boot`, `boot_many`, `create` and `clone` go through admission first.
 /// For a caller that watches (MCP), the long methods report their steps and stop at their next
 /// safe point when canceled (#297). With `SIMEE_CALL_TRACE` set, each call is traced
-/// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`).
+/// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`); a server logs each
+/// that fails and counts the ones under way in its heartbeat (`call_log`).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let trace = crate::call_trace::path();
-    if trace.is_none() && !crate::metrics::enabled() {
+    let log = crate::call_log::Call::enter(method, p);
+    if trace.is_none() && log.is_none() && !crate::metrics::enabled() {
         return call_untraced(s, method, p);
     }
     let started = std::time::Instant::now();
@@ -4947,6 +4952,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
     }
     crate::metrics::record_call(method, started.elapsed(), &result);
+    if let Some(log) = log {
+        log.finish(method, p, started.elapsed(), &result);
+    }
     result
 }
 
