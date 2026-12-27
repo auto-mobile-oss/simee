@@ -77,7 +77,7 @@ const DEFS: &[(&str, &str)] = &[
         "admission",
         r#"{verdict: "admit"|"hold"|"backoff", reasons: [string], predicted: {subject?: string, devices?: number, admissible?: number,
             costs?: [object], boot_cpu_pct?: number, idle_cpu_pct?: number, boot_memory_bytes?: number, idle_memory_bytes?: number,
-            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null, cpu_idle_pct?: object|null}, host_basis?: string}"#,
+            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null}, host_basis?: string}"#,
     ),
     (
         "scene_fields",

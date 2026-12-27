@@ -39,7 +39,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available \
          memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, \
          frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a \
-         1 s ring (with time spent in each thermal state), the load trend, CPU idle time over the last minute, and an admit/hold/backoff verdict with every reason (a load over its limit holds only while the CPUs are under 20% idle); `hogs` lists host processes outside the devices that spin \
+         1 s ring (with time spent in each thermal state), the load trend, CPU idle time, and an admit/hold/backoff verdict with every reason (load holds only under 20% idle); `hogs` lists host processes outside the devices that spin \
          (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), \
          and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
     ),
