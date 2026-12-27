@@ -250,7 +250,10 @@ impl Guest {
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
-        let g = Guest { ram, ports, machine, runs: (0..size.cpus).collect(), patience: Duration::from_secs(60), rounds: None };
+        // CI's `linux-coverage` gives it more: instrumented, the longest take over a minute.
+        let patience = std::env::var("SIMEE_X86_PATIENCE").ok().and_then(|n| n.parse().ok()).unwrap_or(60).max(60);
+        let patience = Duration::from_secs(patience);
+        let g = Guest { ram, ports, machine, runs: (0..size.cpus).collect(), patience, rounds: None };
         g.ram.write(CODE, code).expect("in RAM");
         for (at, value) in [(ROOT, (ROOT + 0x1000) | 7), (ROOT + 0x1000, LARGE | 7), (ROOT + 0x1018, DEVICES | 7), (LARGE, TABLE | 7)] {
             g.word(at, value);
