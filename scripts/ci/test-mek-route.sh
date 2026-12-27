@@ -204,11 +204,12 @@ c "mek / linux-tests" failure "No machine" | answer
 route linux
 want "linux: tests without a machine run the job on GitHub" 0 , "runs here"
 
-# The map and mek's pipeline name the same reports.
+# The map and mek's pipeline name the same reports, less the ones a job reads on its own (job-scope.sh's `report`).
+own_reports=$(sed -n '/^report() {/,/^}/s/^ *[a-z-]*) echo \([a-z-]*\) ;;$/\1/p' "$here/job-scope.sh")
 want_reports=$(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n' | while read -r j; do
   bash "$here/mek-route.sh" --checks "$j" | tr ' ' '\n'
 done | sed 's/[:?].*//' | sort)
-got_reports=$(grep -oE 'report: "[^"]+"' "$root/mek/pull-request.js" | sed 's/report: "//; s/"//' | grep -vx repo-rules | sort)
+got_reports=$(grep -oE 'report: "[^"]+"' "$root/mek/pull-request.js" | sed 's/report: "//; s/"//' | grep -vxF -e repo-rules -e "${own_reports:-repo-rules}" | sort)
 if [[ -n $want_reports && $want_reports == "$got_reports" ]]; then echo "ok   mek/pull-request.js reports what mek-route waits for"; else
   echo "FAIL mek/pull-request.js reports [$(tr '\n' ' ' <<<"$got_reports")], mek-route waits for [$(tr '\n' ' ' <<<"$want_reports")]"
   fails=$((fails + 1))
