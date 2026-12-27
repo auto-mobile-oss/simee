@@ -92,9 +92,12 @@ pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFi
             Err(e) => return Err(format!("{}: {e}", fix.path)),
         };
         let Some(edits) = vendor_fix::edits(fix, &contents) else { continue };
-        for (at, bytes) in edits {
+        // All at once: each call looks at every file of the partition.
+        let ranges: Vec<(u64, u64)> = edits.iter().map(|(at, bytes)| (*at, bytes.len() as u64)).collect();
+        let places = fs.byte_runs_of(fix.path, &ranges).map_err(|e| format!("{}: {e}", fix.path))?;
+        for ((_, bytes), runs) in edits.iter().zip(places) {
             let mut from = 0usize;
-            for (off, n) in fs.byte_runs(fix.path, at, bytes.len() as u64).map_err(|e| format!("{}: {e}", fix.path))? {
+            for (off, n) in runs {
                 let n = n as usize;
                 out.writes.push((base + off, bytes[from..from + n].to_vec()));
                 from += n;
