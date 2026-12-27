@@ -1927,6 +1927,26 @@ branch `bench/hot-shaders-waits`, which is not merged.
 | Warm boot, s | 4.95 | 4.96 | no clear change (-1.5 to +1.4) | 36 |
 | RSS of the process tree, MB | 2397 | 2400 | no clear change (-0.1 to +0.2) | 36 |
 
+**API 35**, the same comparison and settings, with its own builds of the driver (acb2a78b2, 2026-12-27 UTC). `default`: 36 pairs, 6 on each of 6
+`ubuntu-24.04` runners (4 with a Xeon 6975P-C, 1 Xeon 8573C, 1 EPYC 9V74, so AMD is one runner of the six),
+[run 52031420228](https://github.com/auto-mobile-oss/simee/actions/runs/52031420228), branch `bench/hot-shaders-api35`, which is not merged. No boot
+failed and no pair was dropped.
+
+| Measure, API 35 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.677 | 0.617 | -8% (-11 to -5) | 36 |
+| Settings scroll: the guest's cores | 0.390 | 0.311 | -18% (-20 to -15) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.59 | 6.83 | +4% (+2 to +7) | 36 |
+| Settings scroll: frames per second | 43.70 | 43.61 | no clear change (-0.9 to +2.1) | 36 |
+| Settings: start, ms | 385 | 346 | -6% (-9 to -2) | 36 |
+| Launcher swipes: all cores | 0.705 | 0.635 | -9% (-11 to -7) | 36 |
+| Launcher swipes: the guest's cores | 0.386 | 0.294 | -22% (-25 to -19) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 14.05 | 14.54 | +3% (+1 to +5) | 36 |
+| Launcher swipes: frame time p90, ms | 23 | 17 | -25% (-30 to -19) | 36 |
+| Idle: all cores | 0.043 | 0.042 | no clear change (-9.1 to +1.5) | 36 |
+| Warm boot, s | 5.20 | 5.18 | -2% (-4 to -0.6) | 36 |
+| RSS of the process tree, MB | 2528 | 2528 | no clear change (-0.3 to +0.3) | 36 |
+
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
 
 emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with

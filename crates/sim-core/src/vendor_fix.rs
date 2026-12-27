@@ -344,10 +344,12 @@ const fn looks<const N: usize>(at: [u64; N]) -> [Edit; N] {
     out
 }
 
-/// The API 36 x86_64 graphics libraries (`default` and `google_apis` have the same), whose waits for the host
-/// (`AddressSpaceStream::speculativeRead` and the ring's own) look 50,000,000 times before their first sleep, so they spin
-/// for the whole wait: 47% of the guest's CPU in a scroll (#5470). With these they sleep after 20,000 looks. Each place is the
-/// immediate of a `cmp r64, 50000001`.
+/// The x86_64 graphics libraries of API 36 (`default` and `google_apis` have the same) and API 35 (each its own), whose
+/// waits for the host (`AddressSpaceStream::speculativeRead` and the ring's own) look 50,000,000 times before their first
+/// sleep, so they spin for the whole wait: 47% of the guest's CPU in a scroll on API 36 (#5470). With these they sleep after
+/// 20,000 looks. Each place is the immediate of a `cmp r64, 50000001`.
+///
+/// API 34 isn't here: on Linux it draws only with `EMU_GUEST_EGL=angle` (#2239), so it wasn't measured.
 ///
 /// Not in [`FIXES`]: nothing is broken without them, and they were only measured on KVM, so a boot asks for them by itself
 /// (`emu_avd::vendor_fix::sleeping_waits`).
@@ -395,22 +397,6 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         sha256: "9e0092b738f1b0ef43d6a3860a72dc89fb11f5c5671148a2528ab84cbdf7de71",
         edits: &looks([0x16_d2ec, 0x16_d562, 0x16_dba4, 0x16_df93, 0x16_e274, 0x16_e5f3, 0x16_e884, 0x16_eb18]),
         what: "Vulkan sleeps while it waits for the host (#5470)",
-    },
-    // API 34 `default`: the only library with the limit there
-    VendorFix {
-        api: 34,
-        path: "/lib64/libOpenglSystemCommon.so",
-        sha256: "fe838c41232531f25f2c316eba6791654c8beb5fc9b95d274dd0c80b2a712257",
-        edits: &looks([0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d]),
-        what: "the graphics transport sleeps while it waits for the host (#5470)",
-    },
-    // API 34 `google_apis` and `google_apis_playstore`
-    VendorFix {
-        api: 34,
-        path: "/lib64/libOpenglSystemCommon.so",
-        sha256: "4c43944afb4fb9b2975c243f37969fb9ad1e9ec14da563564ca1486c3499ac00",
-        edits: &looks([0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d]),
-        what: "the graphics transport sleeps while it waits for the host (#5470)",
     },
 ];
 
@@ -629,7 +615,7 @@ mod tests {
     fn the_sleeping_waits_change_only_the_limit_and_are_no_ones_fix() {
         assert_eq!((LOOKS_SHIPPED, LOOKS_SOON), ([0x81, 0xf0, 0xfa, 0x02], [0x21, 0x4e, 0, 0]));
         for fix in SLEEPING_WAITS {
-            assert_eq!(fix.edits.len(), if fix.api == 36 { 9 } else { 8 }, "{} of {}", fix.path, fix.api);
+            assert_eq!(fix.edits.len(), if fix.api == 35 { 8 } else { 9 }, "{} of {}", fix.path, fix.api);
             assert!(fix.edits.windows(2).all(|w| w[0].at + 4 <= w[1].at), "in order, none over another");
             assert!(fix.edits.iter().all(|e| e.before == LOOKS_SHIPPED && e.after == LOOKS_SOON));
             assert!(!FIXES.contains(fix), "a boot asks for these by themselves");
