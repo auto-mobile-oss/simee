@@ -168,8 +168,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "patch" => Objects,
         "base_revision" | "after_sequence" | "advance_time_ms" => Int,
         "event" | "call" | "icon" if method == "prototype" => Str,
+        // An asset's id, a color, and the template APK's path.
+        "icon" | "icon_background" | "template" if method == "prototype_stamp" => Str,
         "data" | "outcome" if method == "prototype" => Obj,
-        "assets" if method == "prototype" || method == "prototype_export" => Objects,
+        "assets" if matches!(method, "prototype" | "prototype_export" | "prototype_stamp") => Objects,
         "pin" if method == "prototype" => Bool,
         // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
         "mock_backends" => Obj,

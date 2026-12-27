@@ -1468,6 +1468,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. Not yet: a live preview",
     ),
     (
+        "prototype_stamp",
+        "spec, path, template?, label?, icon?, icon_background?, assets?, overwrite?",
+        "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a \
+         launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from the template app. The \
+         package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another \
+         package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, \
+         by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or \
+         #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images and \
+         fonts the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path \
+         (absolute), by default the one beside simee or in the checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
+         simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
+         template can't do (named), media assets, and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
+         maps, which need a template of their own (#4684), https links, iOS",
+    ),
+    (
         "demo_list",
         "dir?, benchmarks?",
         "Every demo clip under `dir` (default `demos`; `<area>/<feature>.yaml`, #3605, docs/demos.md) with its feature, title, duration, step count and `needs` (`macos`, `ios-simulator`, \
@@ -4537,6 +4552,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // A prototype spec as an APK, made on the host; no device (`prototype_stamp.rs`, #4050).
+    "prototype_stamp",
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
     // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).
@@ -6722,6 +6739,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Turns a prototype spec into code on the host; no device (#2533).
         m if crate::prototype_export::is_method(m) => crate::prototype_export::call(p),
+        m if crate::prototype_stamp::is_method(m) => crate::prototype_stamp::call(p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // Reads a device through existing read methods; no device when every check is an answer (#2563).
@@ -10889,6 +10907,8 @@ pub(crate) mod tests {
             "reset" => vec![("action", json!("forget"))],
             // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
             "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
+            // An invalid spec, so no app is made and no key.
+            "prototype_stamp" => vec![("spec", json!({"id": 3}))],
             "prototype_export" => vec![("spec", json!({"id": 3})), ("format", json!("compose"))],
             // The shipped clips and the benchmarks file: the call reads files, so it needs ones that exist.
             "demo_list" => vec![

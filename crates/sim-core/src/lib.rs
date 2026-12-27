@@ -32,7 +32,14 @@ pub mod apple_device_type;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.
 pub mod apk_check;
 pub mod apk_sign;
+pub mod apk_signer;
 pub mod apk_splits;
+// Not on wasm: it packs and unpacks (flate2), and the website stamps nothing.
+#[cfg(not(target_family = "wasm"))]
+pub mod apk_stamp;
+#[cfg(not(target_family = "wasm"))]
+pub mod apk_zip;
+pub mod app_icon;
 #[cfg(not(target_family = "wasm"))]
 pub mod app_usage;
 // Not on wasm (as when its install time came from the HAR writer, now `clock::iso8601`).
@@ -43,12 +50,14 @@ pub mod app_ops;
 pub mod app_state;
 pub mod apple_runtime;
 pub use sim_trace::art_trace;
+pub mod arsc_edit;
 pub mod attestation;
 pub mod audio_event;
 pub mod audio_tee;
 pub mod autostart;
 pub mod awake;
 pub mod axml;
+pub mod axml_edit;
 pub mod backend;
 pub mod background_work;
 pub mod backoff;
@@ -280,6 +289,7 @@ pub mod pointing;
 pub mod port_probe;
 pub use sim_trace::profile;
 pub mod prototype_agent;
+pub mod prototype_template;
 pub mod r8;
 pub mod redact;
 pub mod redir;

@@ -90,6 +90,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "sdk_request",
     // A prototype spec as code, on the host (#2533).
     "prototype_export",
+    // An Android app made on the host (#4050).
+    "prototype_stamp",
     // Reads clip files and the benchmarks file (#3605).
     "demo_list",
     "demo_render",

@@ -3,7 +3,8 @@
 `crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
 (`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
 process. It has no device code and no FFI; `sim-api`'s `prototype` method shows what it accepts on a
-device, and `prototype_export` writes it as Compose or SwiftUI code, or as a web page.
+device, `prototype_export` writes it as Compose or SwiftUI code, or as a web page, and `prototype_stamp`
+makes it an Android app of its own.
 
 | Piece | Module | What it does |
 | --- | --- | --- |
@@ -86,6 +87,50 @@ What the page doesn't do yet:
   them sees no screen.
 - A JPEG's rotation tag is applied on every frame, though Android ignores it.
 - A page holds one revision of one prototype.
+
+## As an Android app of its own
+
+`simee prototype-stamp spec.json -o news.apk` writes a signed APK, which `simee install` puts on a device
+beside other prototypes, with its own icon, name, data and link scheme (#4050). It runs on the host and needs no
+Android SDK, JDK or Gradle: simee changes the compiled manifest and resource table of a template app and signs
+the result itself.
+
+| What | Where it comes from |
+| --- | --- |
+| Package | `dev.jasonpearson.automobile.app.`, the spec's `id` as letters, digits and `_`, and 8 hex digits of its SHA-256. One id is always one app, so stamping again makes an update. The provider authorities start with it |
+| Name | `--label`, else the id in words |
+| Icon | `--icon` names a PNG or JPEG `--asset`, fitted whole into the part a launcher shows. Without it, the name's first Latin letter or digit; a name with neither keeps the template's |
+| Themed icon | The image's outline where it has transparency, else the letter |
+| Color behind the icon | `--icon-background`, else the theme's `primary`, else its `seed`, else the template's gray |
+| Splash screen color | `--icon-background`, else the theme's `background`, else its `surface`, else the template's gray. One color for light and dark: the `light` colors, or the `dark` ones when the theme's `mode` is `dark` |
+| Permissions | What `requires.permissions` are on Android (`contract/prototype-platform-permissions.json`), `USE_BIOMETRIC` for the `biometric` module, and `INTERNET`, which every AutoMobile prototype app declares |
+| Links | `amp-<id>://` opens the app at the spec's `links`. An id with anything but lowercase letters, digits and single dashes, or one that ends like a digest, gets the digest in its scheme too |
+| Signature | APK Signature Schemes v2 and v3, with an RSA key simee makes on first use in `prototype-apps/` in its state directory, readable by you alone. Deleting it means uninstalling the apps before a new stamp installs |
+
+`--asset id=path` gives an image or font the spec names; the result lists the ones not given in `assets_missing`.
+A stamped spec can be up to 4 MiB.
+
+simee picks the template from the capabilities the spec needs, out of a table in `sim_core::prototype_template`, and
+says which it was in `template.name`. There is one today, `base`: `prototype-app-shell-base-debug.apk`, which
+`scripts/ondevice-build.sh android` builds. A spec with a `map` needs the `map` template, which doesn't exist yet
+(#4684), and is refused by that name. An APK says in its `capabilities.json` which template it is. simee takes
+`--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process serving the call, then the newest
+of `prototype-template/` beside simee or one directory up and the checkout's `ondevice/out/android/`.
+
+It is refused, with nothing written, when:
+
+- the spec needs a capability the template doesn't list in its `capabilities.json` (its network, shaders and media);
+- `requires.background` names work that needs a foreground service;
+- an asset is video, audio, captions or a shader;
+- the template's manifest still names the template's package after stamping, so another app would clash with it.
+
+What this doesn't do yet:
+
+- No `map` template (#4684).
+- No release ships the template (#2459), so today it takes a checkout that has built it.
+- No `https` links, and nothing lists or expires stamped apps.
+- The window behind the first frame, after the splash screen, stays light.
+- Android only.
 
 ## Showing one on a device
 
@@ -253,8 +298,8 @@ so `connection` is never `connecting`, and a link the host turns off with the ad
   `location.request`, which is a sensitive call. An imported prototype can draw the position with a `map`'s
   `showUserLocation` but can't read it: `location.updated` is refused too, and the position can't be copied into
   its data. A prototype saved on CtrlProxy's launcher can use both calls. CtrlProxy's overlay has no activity to
-  show a prompt over, and the app shell's manifest declares no location permission: there nothing asks, and a
-  missing grant is `permission_denied` at once.
+  show a prompt over: there nothing asks, and a missing grant is `permission_denied` at once. An app made with
+  `prototype_stamp` declares location only when its spec's `requires.permissions` does.
 - **The prompt.** `permissions.request` asks for fine and coarse together. So does `location.request` with
   `accuracy: "precise"`, the default; `"approximate"` asks for coarse alone. An approximate location is a grant:
   `/platform/permissions/location` is `granted`, as on iOS, positions say `approximate: true`, and nothing asks again.
