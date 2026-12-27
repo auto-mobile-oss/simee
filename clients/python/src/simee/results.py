@@ -259,6 +259,43 @@ class AlarmsResultAlarmsItem(_AlarmsResultAlarmsItem, total=False):
     window_ms: float
 
 
+class ApkCheckResult(TypedDict):
+    device: Optional[ApkCheckResultDevice]
+    files: List[str]
+    findings: List[ApkCheckResultFindingsItem]
+    not_checked: List[ApkCheckResultNotCheckedItem]
+    package: Optional[str]
+    verdict: Literal["will_fail", "may_fail", "nothing_found"]
+    version_code: Optional[float]
+
+
+class ApkCheckResultDevice(TypedDict):
+    abis: List[str]
+    api: Optional[float]
+    installed: Optional[bool]
+    page_size: Optional[float]
+
+
+class _ApkCheckResultFindingsItem(TypedDict):
+    code: str
+    file: str
+    message: str
+    severity: Literal["will_fail", "may_fail"]
+
+
+class ApkCheckResultFindingsItem(_ApkCheckResultFindingsItem, total=False):
+    libraries: List[str]
+
+
+class _ApkCheckResultNotCheckedItem(TypedDict):
+    check: Literal["abis", "page_size", "splits", "api_level", "signature"]
+    reason: str
+
+
+class ApkCheckResultNotCheckedItem(_ApkCheckResultNotCheckedItem, total=False):
+    file: str
+
+
 class AppCompatResult(TypedDict):
     bundle_id: Optional[str]
     changes: List[AppCompatResultChangesItem]
@@ -6584,6 +6621,23 @@ class _SmsResult(TypedDict):
 class SmsResult(_SmsResult, total=False):
     messages_note: str
     messages_unchecked: str
+
+
+class _StandInsResult(TypedDict):
+    backend_used: Literal["native", "stock"]
+    stand_ins: List[StandInsResultStandInsItem]
+
+
+class StandInsResult(_StandInsResult, total=False):
+    fallback_reason: str
+
+
+class StandInsResultStandInsItem(TypedDict):
+    app: str
+    at: str
+    evidence: str
+    feature: str
+    instead: str
 
 
 class _StartupTimeResult(TypedDict):

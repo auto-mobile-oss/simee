@@ -138,7 +138,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   `HOME`, `TMPDIR`, and the `adb` that `PATH` finds, which the Android backend falls back to). `PATH`
   itself is not part of it (a pyenv shim or an extra directory changed it without changing any
   result), nor are the client's own switches (`SIMEE_SOCKET`, `SIMEE_IN_PROCESS`,
-  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE`.
+  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE` and `SIMEE_LOG_*`.
 - **Call trace** (#2738, opt-in). With `SIMEE_CALL_TRACE=<file>` set where calls run (`simee serve`,
   or the CLI in process), each call appends one JSON line: `method`, `device`, `ms` (the call's time),
   `ok`, for `wait_idle` its `waited_ms` and `frames`, and for a two-backend method the path that ran
@@ -167,7 +167,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   in the server, instead of once per command (about 107 ms each). Starting is serialized by a
   lock, `<state dir>/serve/autostart.lock`, held only while starting and waiting, so commands
   started together start one server. The server's PID and socket are recorded in
-  `<state dir>/serve/autostart.pid` and its stderr goes to `<state dir>/serve/serve.log`; the
+  `<state dir>/serve/autostart.pid` and its stderr goes to `<state dir>/serve/serve.log` (`--log-dir` or `SIMEE_LOG_DIR` moves it); the
   directory is kept 0700 and the files are made 0600. A record is trusted only while its PID's
   command line (`ps -o args=`) is still `simee serve --socket <path>`: a PID gone or reused by
   another program is stale and replaced at once. A recorded server that is still that program
@@ -313,6 +313,7 @@ screenshot says to use native. Other methods refuse the key.
 | `crash_app` | `kill` in the same `adb shell` as a `pidof` check that the pid is still the app's (`su 0` where the shell user may not), DropBox's report by pid, over simee's own adb client | the same over `adb` | kill(2) right after a check of the pid's launchd label, the host's `.ips` by bundle and pid | `simctl spawn` `launchctl kill`, the same `.ips` |
 | `apps` (`type`, `search`) | simee's guest agent (API 30+): the package service's packages and launcher activities, and each name from its APK's resources in the device's language | one `adb shell` of `pm list packages`, `cmd package query-activities` and `dumpsys package packages`; no shell command prints a name, so `label` is null | CoreSimulator's app records and each bundle's `Info.plist` | `xcrun simctl listapps` and the same `Info.plist` |
 | `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host, or a system app's bundle in the runtime root | `xcrun simctl get_app_container` (a booted device) |
+| `stand_ins` | the log read by simee's guest agent, as `logs` (API 30+) | `adb logcat -d` | n/a | n/a |
 | `jobs`, `alarms` | missing (the app_process server's JobScheduler and AlarmManager reads) | `adb shell dumpsys jobscheduler`, `dumpsys alarm`, `cmd jobscheduler run` | n/a | n/a |
 | `media_session` | `dumpsys media_session` and `cmd media_session dispatch` over simee's own adb client (no `adb` binary; devices simee's emu runs) | the same through `adb shell` | n/a | n/a |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
@@ -340,6 +341,11 @@ store_password, key_password?}, modules?, local_testing?}` signs an `.aab`'s APK
 passwords from files only you can read, never its command line) and names the feature modules to install. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
 build and the other usual `pm` failures say what to pass; a stalled install says it timed out after 300 s. The native path needs
 simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why.
+
+An install the package manager refuses ends with what `apk_check` (#5474) finds of its .apk files, one `apk_check: <sentence>
+(<code>, <file>)` line each: libraries for no ABI the device runs, a missing or mismatched split, a `minSdkVersion` above the
+device's, no signature or another signer's. Only a refusal runs the check, so a good install costs nothing more, and a check that
+can't run leaves the error as it was. `apk_check {path, paths?, device?}` runs it before an install, with no device needed.
 
 Two guards, on `install` and `uninstall` (#4780). `signing_sha256` is the complete set of certificates the installed app must be
 signed with, as `app_info` lists them; any other set, or one that can't be read, is refused and the app is left as it is
@@ -497,7 +503,7 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 - Only the main display is searched, as the gesture goes there. When just another display has a match, the error names it.
 - `type` takes a text field that matches before anything else, one whose hint has the text included: a caption may say the same.
 - A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
-- `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
+- `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?, merged?}`; `merged` has the keys of other matches a `unique` selector counted as this one (iOS rows listed twice, [observe.md](observe.md)).
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
   `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
 - `type {mode: "ime"}` on Android commits the text through CtrlProxy's input method, as a soft keyboard does: an
@@ -1065,6 +1071,21 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `stand_ins` (#5473), Android only, lists what the device's apps used that it only stands in for or lacks, once per app and feature
+  since the device booted: `{app, feature, instead, evidence, at}`, where `instead` is what the device does instead and `evidence` the
+  log line that shows it. It reads the device's `main` and `system` log by `logs`' two paths and knows three kinds of line. The Play
+  services library inside an app logs that the image has no Google Play services, or no Play Store. `SystemServiceRegistry` logs a
+  system service the device doesn't run, for which `getSystemService` answers null (the system's own processes log the same at every boot;
+  those are left out). `CameraService` logs each app that opens a camera, which on an emulator has no lens behind it. The app is the
+  one the line names, else the one `ActivityManager` started with that pid, else the running process with it; a line none of them names is
+  left out. `crash_reports` repeats each one its app had used by the time of the crash, as a `Stand-in:` line under the report's first
+  line; when the log can't be read the reports come without them, and `stand_ins` says why.
+  What it can't tell on Android: a use whose line the log has already dropped (its buffers hold the newest lines only), a sensor
+  that never changes, a key kept without secure hardware, a radio with no network behind it, and a feature an app finds missing without a
+  log line (`hasSystemFeature`, or a Play services check that its own code makes).
+  On iOS there is none: a simulator's frameworks answer that a feature is missing inside the app's own process (AVFoundation lists no
+  camera, for one), CoreSimulator has no I/O port that reports it ([research/audio-camera.md](research/audio-camera.md) lists the ports), and
+  simee knows of no line in the device's log that names the app and what it asked for. The call is refused with that reason.
 - `failures_watch` (#2469) is `crash_reports` as a feed, a long poll that keeps nothing on the host. Its cursor is the time
   of the newest DropBox entry the caller has seen and how many entries of each tag were seen at that time (`tag:n`), so
   failures in one second, even of one tag, are each delivered once, whichever order they arrive in. A call without a cursor answers `{cursor, failures: []}` (where the feed stands; the past is in
@@ -1146,7 +1167,7 @@ says what an agent needs to choose and call it. The rest is here.
   16 ms apart, 8 still changes, ended), each event an `IOHIDEvent` scroll turned into Simulator.app's message by SimulatorKit's
   `IndigoHIDMessageForScrollEventFromHIDEventRef`. The content moves about one point per point of delta, less about 13 points of
   slop; ending while still moving would fling, so it rests first. An iPhone takes the same message (mouse or pointer service) and
-  scrolls nothing, so it drags; so does an iPad while `pointer` holds a button (`down`, on any simee process: the pointer mark says so, #2192; a `click` or a drag elsewhere only makes it wait), with `panel` or another `display`, or on a runtime
+  scrolls nothing, so it drags; so does an iPad while `pointer` holds a button (`down`, on any simee process: the pointer mark says so, #2192; a `click` or a drag elsewhere only makes it wait), with another `display`, or on a runtime
   without the builder or IOKit's scroll events (checked before the pointer moves, so such a device never homes the pointer for a
   scroll). A failure after the scroll began still sends its end, so the scroll view isn't left tracking. The pointer's place is
   shared between simee processes as `pointer`'s is (below): a scroll from the desktop between two of a server's homes the next one

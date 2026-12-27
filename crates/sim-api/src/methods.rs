@@ -1696,6 +1696,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
     ),
     (
+        "apk_check",
+        "path, paths?, device?",
+        "Whether an app's APKs will install and run, and why not (#5474), before `install`. path and paths as `install` takes them: an .apk or a \
+         directory of splits, and more splits. The files are read on this host; with `device`, its ABIs, API level, page size and the installed copy's \
+         signer are read over the adb `install` uses (simee's own client, else the `adb` binary), so there is no `backend`. Checks: native \
+         libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); \
+         required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. \
+         Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, \
+         reason}]}: read `not_checked` before trusting `nothing_found`. An `install` the package manager refuses has the matching findings in its error",
+    ),
+    (
         "uninstall",
         "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: backend?(auto|native|stock), set?",
         "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have",
@@ -2803,7 +2814,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node \
          keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the \
          API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it, at most 64, with covered_omitted counting the rest) and, when a window it read has no tree, \
-         incomplete (active_window_null_root, app_window_null_root or no_app_window_root). supplement: true (observe, Android, not \
+         incomplete (active_window_null_root, app_window_null_root or no_app_window_root). view: automobile on iOS is AutoMobile's iOS \
+         hierarchy of the app in front (its windows, its keyboard and a system alert over it, back to front), pruned as AutoMobile's converter does, from the same read: \
+         each node keeps its key and fields and adds $, AutoMobile's attributes (text, value, resource-id, class, role, bounds in points, view-id, string booleans), \
+         and extras; primary_window is the app in front. supplement: true (observe, Android, not \
          backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front \
          (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the \
          answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s \
@@ -2843,7 +2857,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
          keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
-         automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display, and display alone a feed of the frame cut to it \
+         automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it \
          (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
          is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
@@ -3169,7 +3183,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's \
          runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
-         after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's",
+         after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the \
+         device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line \
+         for each (`stand_ins`)",
+    ),
+    (
+        "stand_ins",
+        "device, bundle_id?, backend?(auto|native|stock)",
+        "What the apps of an Android device used that it only stands in for or lacks (#5473), so a failure that isn't the app's own \
+         says so: one entry per app and feature since the device booted, however often the app asked, oldest first. Each is {app, \
+         feature, instead (what the device does instead), evidence (the log line), at (the guest's time)}; an ordinary app has none. \
+         Seen: Google Play services or the Play Store missing, as the app's own Play services library logs it; a system service the \
+         device doesn't run (`getSystemService` answers null); an emulator's camera. Read from the log the device still holds, so a \
+         use whose line has left the log is gone, and sensors, keystore hardware and what an app checks without a log line can't \
+         be seen. `crash_reports` repeats a crashed app's. Not on iOS: a simulator's frameworks answer that a feature is missing \
+         inside the app's own process, and no log line known to simee names the app",
     ),
     (
         "failures_watch",
@@ -3734,9 +3762,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The emulator's cellular radio (the console's `gsm`): the signal strength (rssi, TS 27.007's 0 for -113 dBm or less to \
          31 for -51 dBm or more, shown as bars) and the voice and data registrations (data unregistered, searching or \
          denied drops guest IP traffic at the emulator's NAT: Wi-Fi is off by default, so that is all of it, DNS included, \
-         and only adb keeps working; with EMU_VIRTIO_WIFI=1 Wi-Fi traffic is unaffected; stock only reports the change and passes \
-         traffic (checked in an API 36 guest, #160); on API 31+ the radio HAL reports data registration from voice's, so \
-         `dumpsys telephony.registry` shows only voice changes; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as \
+         and only adb keeps working; with EMU_VIRTIO_WIFI=1 Wi-Fi traffic is unaffected; stock lets the traffic through, #160). \
+         On API 31+ the guest has one state for voice and data, on stock too: either one off shows both out of service in \
+         `dumpsys telephony.registry` and suspends the mobile network, and calls still ring; API 30 shows them apart. network_shape offline \
+         (airplane mode) takes the whole device offline. Returns voice and data as \
          `gsm status` reports them (null for a state it calls unknown)",
     ),
     (
@@ -4431,6 +4460,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
+    "apk_check",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -4479,6 +4510,8 @@ const ANDROID_ONLY: &[&str] = &[
     "ble_peripheral",
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
+    // What an app used that the device only stands in for, from its log (#5473).
+    "stand_ins",
     "keyboard_profiles",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
     "audio_event",
@@ -4773,6 +4806,7 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
         Platform::Ios => match m {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            "stand_ins" => Some(sim_core::stand_ins::IOS_UNSUPPORTED_WHY),
             "ble_peripheral" => Some("a simulator has no Bluetooth radio"),
             "keystore" => Some("an iOS app's keychain items are `keychain_items`, and simulators attest no keys"),
             _ => None,
@@ -4882,10 +4916,12 @@ fn form_factor_rows() -> &'static [(FormFactor, Platform, Value)] {
 /// Dispatches one method. `boot`, `boot_many`, `create` and `clone` go through admission first.
 /// For a caller that watches (MCP), the long methods report their steps and stop at their next
 /// safe point when canceled (#297). With `SIMEE_CALL_TRACE` set, each call is traced
-/// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`).
+/// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`); a server logs each
+/// that fails and counts the ones under way in its heartbeat (`call_log`).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let trace = crate::call_trace::path();
-    if trace.is_none() && !crate::metrics::enabled() {
+    let log = crate::call_log::Call::enter(method, p);
+    if trace.is_none() && log.is_none() && !crate::metrics::enabled() {
         return call_untraced(s, method, p);
     }
     let started = std::time::Instant::now();
@@ -4894,6 +4930,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
     }
     crate::metrics::record_call(method, started.elapsed(), &result);
+    if let Some(log) = log {
+        log.finish(method, p, started.elapsed(), &result);
+    }
     result
 }
 
@@ -4921,7 +4960,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let searched = set.clone().ok().flatten();
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).
-    let _aboard = sim_core::park::before(method).reaches().then(|| {
+    let _aboard = (sim_core::park::before(method).reaches() && !host_only(method, p)).then(|| {
         let query = str_param(p, "device").unwrap_or("booted");
         crate::park::BOARD.board_call(method, query, set.clone().ok().flatten())
     });
@@ -5090,11 +5129,17 @@ fn with_flag(result: Value, key: &str, null_too: bool) -> Value {
     }
 }
 
+/// Whether the call names no device and means none: `booted` doesn't stand for a missing `device` in an
+/// `apk_check` (#5474), so no device is woken or kept from being parked for it.
+fn host_only(method: &str, p: &Value) -> bool {
+    method == "apk_check" && p.get("device").is_none_or(Value::is_null)
+}
+
 /// What a parked device needs before `method` (#653, #2717, `sim_core::park::before`): continued
 /// first for a method that reaches it, left parked for a read the host answers, and a `passive`
 /// call that needs it refused. Costs one directory read when no device is parked.
 fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> Result<Prior, String> {
-    if sim_core::park::before(method) == sim_core::park::Before::Nothing || !crate::park::any_parked() {
+    if sim_core::park::before(method) == sim_core::park::Before::Nothing || host_only(method, p) || !crate::park::any_parked() {
         return Ok(Prior::Untouched);
     }
     match resolve(s, p) {
@@ -6519,6 +6564,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
+        // Files on the host; with a `device`, the Android backend's (#5474).
+        "apk_check" if host_only(method, p) => crate::apk_check::call(p, None),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
@@ -7223,6 +7270,13 @@ pub(crate) mod tests {
         let err = not_on_platform(Platform::Ios, "audio_event");
         assert!(err.starts_with("`audio_event` isn't available on iOS devices (it works on Android): "), "{err}");
         assert!(err.contains("#2948"), "{err}");
+    }
+
+    #[test]
+    fn an_ios_stand_ins_says_why_it_cant_be_seen() {
+        let err = not_on_platform(Platform::Ios, "stand_ins");
+        assert!(err.starts_with("`stand_ins` isn't available on iOS devices (it works on Android): an iOS simulator"), "{err}");
+        assert_eq!(platforms("stand_ins"), &[Platform::Android]);
     }
 
     #[test]
@@ -10778,6 +10832,10 @@ pub(crate) mod tests {
         (
             "failures_watch",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",
+        ),
+        (
+            "stand_ins",
+            "every parameter is optional, and it runs `logcat` in the guest, which the shared fake adb's host sh lacks: android.rs runs it on a fake log",
         ),
         (
             "logs_watch",
