@@ -53,6 +53,11 @@ pub(crate) fn read_state(t: &dyn Target) -> Result<State, String> {
     Ok(State { apps: t.apps()?, settings })
 }
 
+/// Whether `device` has a baseline on record under the state directory `state`; the device isn't asked.
+pub(crate) fn recorded(state: &Path, platform: &str, device: &str) -> bool {
+    record_path(&state.join("baselines").join(platform), device).is_ok_and(|p| p.is_file())
+}
+
 fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
     let path = record_path(dir, device)?;
     sweep(dir, STALE_TEMP);

@@ -9,7 +9,8 @@
 //!   one requirement skips the device the first holds. With every match held, or the host on hold
 //!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`).
 //!   When nothing matches at all, one is created (`sim_core::broker::requirement::provision`),
-//!   tagged `created_by: broker`, its `reset` baseline recorded before anything is put on it.
+//!   tagged `created_by: broker`. Any device without a `reset` baseline has one recorded before
+//!   anything is put on it (#5570), and the receipt's `reset_baseline` says so, or why it has none.
 //! - The session exists once its device is ready (`prepare`): booted, answering, the requirement's
 //!   `apps` on it, all inside one deadline (`timeout_s`). An open that passes it is refused
 //!   (`not_ready`) and gives the device back as it found it.
@@ -771,6 +772,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
                 completed_at_ms: Some(done),
                 phases: ready.phases,
                 baseline: ready.baseline,
+                reset_baseline: ready.reset_baseline,
             }),
             release: None,
         },
