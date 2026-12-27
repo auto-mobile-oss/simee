@@ -152,7 +152,9 @@ pub fn confirm_sentence(tool: &str) -> String {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
         }
         "create" => "with `install: true` (a missing Android system image is downloaded, gigabytes, into the SDK first)",
-        "install" => "with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data), or `existing` with `reset_data` (its data is deleted) for an app this client's own session didn't install",
+        "install" => {
+            "with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data), or `existing` with `reset_data` (its data is deleted) for an app this client's own session didn't install"
+        }
         "tooling_images" => {
             "when it changes the SDK (`action: install` downloads system images, gigabytes each; `action: remove` with `dry_run: false` deletes the images a reviewed plan names; listing and a dry run only read)"
         }

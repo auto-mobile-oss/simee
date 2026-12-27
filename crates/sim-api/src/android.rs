@@ -4460,7 +4460,11 @@ mod tests {
 
         // One app's data cleared by its id, with no build (#5513).
         let out = run(&mut s, "install", json!({"existing": "com.example.app", "reset_data": true, "backend": "stock"})).expect("cleared");
-        assert_eq!((&out["existing"], &out["reset_data"], &out["skipped"]), (&json!("com.example.app"), &json!(true), &json!(false)), "{out}");
+        assert_eq!(
+            (&out["existing"], &out["reset_data"], &out["skipped"]),
+            (&json!("com.example.app"), &json!(true), &json!(false)),
+            "{out}"
+        );
         let calls = adb.calls();
         let at = |c: &str| calls.iter().rposition(|x| x == c).unwrap_or_else(|| panic!("{c}: {calls:?}"));
         assert!(at("shell pm install-existing com.example.app") < at("shell pm clear --user 0 com.example.app"));

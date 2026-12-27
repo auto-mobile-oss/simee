@@ -86,7 +86,10 @@ fn existing_app(p: &Value) -> Result<&str, String> {
         return Err("`if_changed` compares an app's files (`path`), which `existing` has none of".into());
     }
     if !opt_bool(p, "reset_data")?.unwrap_or(false) {
-        return Err("`existing` on an iOS device goes with `reset_data: true`, which clears that app's data (to install an app, give `path`)".into());
+        return Err(
+            "`existing` on an iOS device goes with `reset_data: true`, which clears that app's data (to install an app, give `path`)"
+                .into(),
+        );
     }
     Ok(id)
 }
