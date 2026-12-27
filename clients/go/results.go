@@ -5424,6 +5424,7 @@ type PrototypeResult struct {
 	AdvancedMs *float64 `json:"advanced_ms,omitzero"`
 	// One of "native".
 	BackendUsed       string                `json:"backend_used"`
+	Bytes             *float64              `json:"bytes,omitzero"`
 	Cleared           *float64              `json:"cleared,omitzero"`
 	Connected         *bool                 `json:"connected,omitzero"`
 	Deleted           *bool                 `json:"deleted,omitzero"`
@@ -5434,12 +5435,19 @@ type PrototypeResult struct {
 	Event             *PrototypeResultEvent `json:"event,omitzero"`
 	Fired             *float64              `json:"fired,omitzero"`
 	Id                *string               `json:"id,omitzero"`
+	Into              *string               `json:"into,omitzero"`
+	Item              *string               `json:"item,omitzero"`
+	Items             []map[string]any      `json:"items,omitzero"`
+	MediaSent         *string               `json:"media_sent,omitzero"`
+	Path              *string               `json:"path,omitzero"`
 	Pin               map[string]any        `json:"pin,omitzero"`
 	PinError          *string               `json:"pin_error,omitzero"`
 	Prototypes        json.RawMessage       `json:"prototypes,omitzero"`
 	Queued            *string               `json:"queued,omitzero"`
+	Removed           []string              `json:"removed,omitzero"`
 	Revision          *float64              `json:"revision,omitzero"`
 	Saved             json.RawMessage       `json:"saved,omitzero"`
+	Sha256            *string               `json:"sha256,omitzero"`
 	Simulated         *bool                 `json:"simulated,omitzero"`
 	SupportedCommands []string              `json:"supported_commands,omitzero"`
 	TimedOut          *bool                 `json:"timed_out,omitzero"`
