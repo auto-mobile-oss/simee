@@ -108,10 +108,13 @@ impl Pl031 {
         }
     }
 
-    /// How far the alarm is, if one that raises the interrupt is still to come.
+    /// How far the alarm is that raises the interrupt: 0 once it has come and the guest hasn't seen to it yet.
     fn next_alarm_ns(&self) -> Option<u64> {
         let s = self.lock();
         let secs = s.mr.wrapping_sub((self.now() + s.offset) as u32);
+        if s.due && s.imsc != 0 {
+            return Some(0);
+        }
         (s.armed && s.imsc != 0).then(|| if secs < 1 << 31 { u64::from(secs) * 1_000_000_000 } else { 0 })
     }
 
@@ -221,6 +224,7 @@ mod tests {
             until_due();
             assert!(read(DR) >= at);
             assert_eq!((read(MIS), line.level()), (1, true));
+            assert_eq!(rtc.next_alarm_ns(), Some(0), "the guest is about to wake for it");
             write(IMSC, 0);
             assert_eq!((read(RIS), read(MIS), line.level()), (1, 0, false), "masked");
             write(IMSC, 1);

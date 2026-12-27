@@ -297,12 +297,12 @@ fn clock(info: &ConsoleInfo, words: &[&str]) -> String {
         ["step", duration] => match parse_duration(duration) {
             Ok(ns) => match step(info, ns) {
                 Ok((r, naps)) => {
-                    let naps = match naps {
-                        Some(s) if s.left_ns == 0 => format!(" naps={}", s.naps),
+                    let slept = naps.map(|s| format!(" naps={}", s.naps)).unwrap_or_default();
+                    let note = match naps {
+                        Some(s) if s.left_ns == 0 => String::new(),
                         Some(s) => format!(
-                            " naps={}\r\nnote: the guest stayed awake for the last {} s of it, so uptime moved too; \
+                            "\r\nnote: the guest stayed awake for the last {} s of it, so uptime moved too; \
                              `dumpsys power` lists the wake locks that keep it awake",
-                            s.naps,
                             s.left_ns / 1_000_000_000
                         ),
                         None if ns >= LONG_STEP_NS => "\r\nnote: uptime moved too, and a long step can restart Android; \
@@ -310,7 +310,7 @@ fn clock(info: &ConsoleInfo, words: &[&str]) -> String {
                             .to_string(),
                         None => String::new(),
                     };
-                    format!("step substeps={} deadlines={}{naps}\r\n{}\r\nOK", r.substeps, r.deadlines, r.status.to_line())
+                    format!("step substeps={} deadlines={}{slept}\r\n{}{note}\r\nOK", r.substeps, r.deadlines, r.status.to_line())
                 }
                 Err(e) => format!("KO: {e}"),
             },
@@ -334,6 +334,8 @@ fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Opti
     const SLEEP: u16 = 142;
     const POWER: u16 = 116;
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+    /// What Android takes to turn the screen off.
+    const SCREEN_OFF: std::time::Duration = std::time::Duration::from_secs(1);
     /// What passes with the guest awake before it is given another chance to sleep, and how often. After a boot, jobs hold
     /// wake locks for nothing until Android ends them after 10 minutes.
     const AWAKE_NS: u64 = 4 * 60 * 1_000_000_000;
@@ -342,6 +344,9 @@ fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Opti
     if ns < LONG_STEP_NS || !clock.may_sleep() || clock.is_frozen() {
         return Ok((clock.step(ns)?, None));
     }
+    // One at a time: each puts back the charger and the screen it found.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let was_awake = !clock.is_asleep();
     let key = |code| {
         if was_awake && let Some(inputs) = info.inputs.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -374,8 +379,18 @@ fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Opti
         }
         Ok(slept)
     })();
-    info.battery.update(|b| (b.ac_online, b.status) = (power.ac_online, power.status));
-    // Last: Android drops a key that is older than 10 s by its uptime.
+    info.battery.update(|b| {
+        // Unless a `power` command changed it meanwhile.
+        if (b.ac_online, b.status) == (false, Status::Discharging) {
+            (b.ac_online, b.status) = (power.ac_online, power.status);
+        }
+    });
+    // Last: Android drops a key that is older than 10 s by its uptime. The power key turns a screen off that something turned on during
+    // the step, so that goes off first.
+    key(SLEEP);
+    if was_awake {
+        std::thread::sleep(SCREEN_OFF);
+    }
     key(POWER);
     let slept = slept?;
     let report = emu_vmm::clock::StepReport { substeps: substeps + slept.naps, deadlines, status: clock.status() };

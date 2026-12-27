@@ -2278,7 +2278,7 @@ it, and its uptime stands still meanwhile. An emulated device can do that too:
 - **A `clock step` of 5 minutes or more** then passes as sleep: emu takes the device off its charger (on it, Android starts its nightly
   work and stays awake), turns the screen off, waits for the guest to suspend, and moves the clock to its next alarm, again and again. The wall
   clock and `elapsedRealtime()` move, `uptimeMillis()` doesn't, and alarms fire. Then the charger and the screen come back, behind the lock
-  screen if there is one. The answer says how often it slept: `step substeps=16 deadlines=0 naps=16`.
+  screen if there is one (the screen comes on even if it was off before, unless the guest was asleep). The answer says how often it slept: `step substeps=16 deadlines=0 naps=16`.
 - **Alarms can be late by up to a sixteenth of the step** (90 minutes of a day), so that a step has about 16 naps at most: Android keeps itself
   awake for about 5 s at each. To test something at a given time, step to that time.
 - **If the guest won't sleep** for 30 s, because an app holds a wake lock, emu passes 4 minutes with it awake and tries again, up to 6 times.
@@ -2306,7 +2306,9 @@ PL031's alarm wakes it. On resume Linux resets every virtio device, and the driv
 - vsock's, from 5.18 up to at least 6.6.66, forgets to reset a count, and after two sleeps gives the device no more receive buffers, so adb hangs.
   With `-allow-suspend`, emu gives the guest the image's own module with one jump changed, in memory (`emu_avd::suspend`).
 
-Without it, on a device whose framework has to survive a long step, raise the watchdog's limit around it:
+Virtio Wi-Fi (`EMU_VIRTIO_WIFI=1`, off by default) wasn't tried with sleep, and its driver probably doesn't come back after one.
+
+Without `-allow-suspend`, on a device whose framework has to survive a long step, raise the watchdog's limit around it:
 
 ```bash
 adb -s emulator-5554 shell settings put global system_server_watchdog_timeout_ms 604800000

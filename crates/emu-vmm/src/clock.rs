@@ -488,6 +488,9 @@ impl GuestClock {
 
     /// The guest suspended: its last vCPU says so, and [`GuestClock::woke`] when it starts again.
     pub fn fell_asleep(&self) {
+        /// More than Linux takes from suspending its drivers to the sleep itself.
+        const FALLING_ASLEEP: Duration = Duration::from_secs(1);
+        locked(&self.sleep.roused).take_if(|at| at.elapsed() >= FALLING_ASLEEP);
         self.set_asleep(true);
     }
 
@@ -516,9 +519,7 @@ impl GuestClock {
 
     /// Whether a sleeping guest is wanted awake ([`GuestClock::rouse`]), by a call since it fell asleep or while it was about to.
     pub fn take_rouse(&self) -> bool {
-        /// More than Linux takes from suspending its drivers to the sleep itself.
-        const FALLING_ASLEEP: Duration = Duration::from_secs(1);
-        locked(&self.sleep.roused).take().is_some_and(|at| at.elapsed() < FALLING_ASLEEP)
+        locked(&self.sleep.roused).take().is_some()
     }
 
     /// `next` says how far the alarm is that wakes the guest.
@@ -754,10 +755,19 @@ impl GuestClock {
         while slept.left_ns > 0 && self.wait_asleep(true, patience) {
             let alarm = locked(&self.sleep.alarm).as_ref().and_then(|next| next()).unwrap_or(u64::MAX);
             let jump = alarm.max(ns / NAPS).min(slept.left_ns);
+            let mut asleep = false;
             self.change(|m, host, floor| {
-                let ticks = m.ns_to_ticks(jump);
-                m.advance(ticks, host, floor);
+                // With the vCPUs held: a guest that sleeps now runs nothing before the jump is done, and one that woke since must not
+                // see it.
+                asleep = self.is_asleep();
+                if asleep {
+                    let ticks = m.ns_to_ticks(jump);
+                    m.advance(ticks, host, floor);
+                }
             })?;
+            if !asleep {
+                continue;
+            }
             slept.naps += 1;
             slept.left_ns -= jump;
             if alarm <= jump {

@@ -383,6 +383,21 @@ fn a_guest_that_stays_awake_is_left_the_rest_of_the_step() {
     assert_eq!(rig.clock.lead_ns(), 0);
 }
 
+/// Only the look at the alarm comes between the clock seeing the guest asleep and the jump: here it wakes just then.
+#[test]
+fn a_guest_that_wakes_before_the_jump_is_not_jumped() {
+    let rig = Rig::new();
+    let clock = rig.clock.clone();
+    rig.clock.set_alarm(Box::new(move || {
+        clock.woke();
+        None
+    }));
+    rig.clock.fell_asleep();
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_millis(20)).expect("applied");
+    assert_eq!(slept, Slept { naps: 0, left_ns: 3600 * SEC });
+    assert_eq!(rig.clock.lead_ns(), 0);
+}
+
 #[test]
 fn only_a_sleeping_guest_is_roused() {
     let clock = GuestClock::new();
