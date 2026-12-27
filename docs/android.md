@@ -89,7 +89,7 @@ because they make a boot faster or keep known faults away.
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
-| The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
+| The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts as the screen goes off or on |
 | Sleeping while it waits for the renderer | API 36 on x86_64 Linux with KVM: Android takes more CPU while it draws |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
@@ -131,19 +131,40 @@ As shipped, adb also loses the device for about 1 s at the end of each good boot
 offline in 1 of 60 boots before and in 0 of 42 after, too few to tell. The arm64 image of 36 has the same init files and `services.jar`;
 its boots weren't counted.
 
+**The wrist tilt sensor of Wear OS 34, 35 and 36, to keep the sensor service running (#5447).** Android turns this sensor on as
+the screen goes off or on, to wake the watch when the arm is raised. In these images the sensor HAL
+(`android.hardware.sensors@2.1-impl.ranchu.so`) has no first value for it and ends its own process (`unexpected sensor type: 26`), so
+the sensor service restarts each time, on the stock emulator too. Google's images from Wear OS 36.1 on have the missing case: the
+sensor starts with the value 1. emu adds the same to the older builds, one per version and ABI, known by the file's SHA-256
+(`sim_core::vendor_fix::WRIST_TILT`). The watch keeps the sensors stock gives it. The line `vendor` of `-dry-run` says when it is
+there. A tilt from the console, `sensor set wrist-tilt 1`, goes to the watch with a number of its own, as stock sends it: the HAL
+drops one without.
+
+Measured on the x86_64 images of Wear OS 34, 35 and 36 on KVM (GitHub's `ubuntu-24.04` runners, 2026-12-27), 2 boots each with the
+same result on all three. The screen went off and on 10 times in each boot, and later 3 tilts were sent to a sleeping watch:
+
+| | Ends of the sensor service, per boot | An app can turn the sensor on | A tilt wakes the watch |
+| --- | --- | --- | --- |
+| Stock emulator | 20 | no | no |
+| emu | 0 | yes | yes, 3 of 3 |
+| emu with `-unmodified-image` | 20 | no | no |
+
+The first value doesn't wake the watch: 5 s after each time the screen went off it was still asleep.
+
 **The graphics driver's waits, for less CPU (#5470).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. On x86_64 Linux
-with KVM, emu makes the driver of API 36's and API 35's `default` and `google_apis` images sleep after 20,000 looks: one number at nine places
-(eight on API 35) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`. Those sleeps are shorter than the time KVM itself looks for work before it lets a halted
+with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 36 sleep after 20,000 looks: one number at nine places
+(eight before API 36) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second. Those sleeps are shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
-To turn off both, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, all CPU falls by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8%
-and 9% on API 35, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
+To turn off both, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, all CPU falls by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
+on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
-files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon` and a CA you declare add to the guest only
+files (`sim_core::vendor_fix`, the `vendor` line of `-dry-run`). `-debug-boot`, `-balloon`, `-allow-suspend` (one jump in the vsock driver,
+[guest clock](#guest-clock)) and a CA you declare change the guest only
 when you ask for them.
 
 ## SDK emulator flags (#3274)
@@ -492,7 +513,7 @@ bridge, and the cost of translated code. They need a Linux host with `/dev/kvm`.
 | `crates/emu-ext4` | Native ext4 formatter for first-boot userdata: writes only metadata, so a fresh 10 GiB image takes under 1 MB on disk |
 | `crates/emu-fdt` | Flattened device tree writer |
 | `crates/emu-container` | Host probe, backend selection (KVM, container, TCG) and the Redroid-style container launcher for Linux hosts with binder ([below](#container-backend-linux-with-binder-and-no-kvm)) |
-| `crates/emu-hostart` | Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind `host_test`, which runs a module's JUnit tests on it ([host-test.md](host-test.md)) |
+| `crates/emu-hostart` | Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind `host_test`, which runs a module's JUnit tests on it ([host-test.md](host-test.md)), and `host_app`, which starts an app's activity on it ([host-app.md](host-app.md), experimental) |
 | `apps/emu` | The `emu` CLI: SDK-emulator-compatible flags, per-AVD instance state, console server, display server |
 | `crates/sim-android` | The client front ends use: AVDs as devices, starting `emu`, the console and display-socket clients |
 | `desktop/` | simee's Rune window (both platforms), its own workspace |
@@ -1187,8 +1208,10 @@ kill` work as on a Mac.
 
 This is new after v0.5.1 (#4841). Until then the guest's CPU ran in QEMU, which stays for one release behind
 `EMU_X86_BOARD=qemu` ([In QEMU](#in-qemu)). The software-mode numbers in
-[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm) were all measured in QEMU; simee's own CPU has
-none yet ([what is owed](benchmarks-pending.md)).
+[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm) were all measured in QEMU. Those of simee's own CPU
+against it are from [shared hosted machines](benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841): boots, app starts,
+file transfers and most else are faster, and memory and idle CPU lower; starting programs from `adb shell`, random loads in a large area of
+memory and some interpreters are slower. A quiet host's are [owed](benchmarks-pending.md).
 
 ```bash
 emu -provision 36 -tag default -abi x86_64 -create-avd phone
@@ -2263,11 +2286,51 @@ for its deadline with a kick. `clock vtimer` stays a `KO` there: the TSC isn't t
 clock, so a recording maps the guest's stamps by its adb pair. `scripts/ci/x86-native-clock.sh` checks
 all of this from inside a guest whose four CPUs are busy reading four clocks.
 
-**A step of a day restarts Android's framework** ([#5037](https://github.com/auto-mobile-oss/simee/issues/5037)), and
-the apps that were open go with it. Each of its 256 jumps is 337 s of uptime, and Android's watchdog ends `system_server` when a thread
-looks blocked for 60 s. On API 36, one step of an hour and five of a day restarted it in 50 of 50 runs on KVM, mostly at each
-day's step; Hypervisor.framework does the same. Until a long step passes as sleep does (decided on 2026-12-26: the
-wall clock and `elapsedRealtime()` will move, uptime won't), raise the watchdog's limit around it:
+**A long step restarts Android's framework, unless the device may sleep**
+([#5037](https://github.com/auto-mobile-oss/simee/issues/5037)). Each of a day's 256 jumps is 337 s of uptime, and Android's watchdog ends
+`system_server`, with every open app, when a thread looks blocked for 60 s. On API 36, one step of an hour and five of a day restarted it
+in 50 of 50 runs on KVM, mostly at each day's step; Hypervisor.framework does the same. A phone left alone for a day sleeps through
+it, and its uptime stands still meanwhile. An emulated device can do that too:
+
+- **`emu -allow-suspend`**, or `simee.suspend=allow` in the AVD's `config.ini`, lets Android sleep (`-prop qemu.allowsuspend=1` does the same). Google's images hold a wake lock from
+  boot on (`emulator_wake_lock`), and the boot property `qemu.allowsuspend=1` has them let go of it. Off by default, as on the stock
+  emulator: with its screen off, such a device suspends to RAM by itself, and **adb drops until it wakes**. Its alarms wake it, and so does
+  any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). Apple silicon only so far
+  ([#5550](https://github.com/auto-mobile-oss/simee/issues/5550) is about Linux).
+- **A `clock step` of 5 minutes or more** then passes as sleep: emu takes the device off its charger (on it, Android starts its nightly
+  work and stays awake), turns the screen off, waits for the guest to suspend, and moves the clock to its next alarm, again and again. The wall
+  clock and `elapsedRealtime()` move, `uptimeMillis()` doesn't, and alarms fire. Then the charger and the screen come back, behind the lock
+  screen if there is one (the screen comes on even if it was off before, unless the guest was asleep). The answer says how often it slept: `step substeps=16 deadlines=0 naps=16`.
+- **Alarms can be late by up to a sixteenth of the step** (90 minutes of a day), so that a step has about 16 naps at most: Android keeps itself
+  awake for about 5 s at each. To test something at a given time, step to that time.
+- **If the guest won't sleep** for 30 s, because an app holds a wake lock, emu passes 4 minutes with it awake and tries again, up to 6 times.
+  After a boot that is common: Google's dialer waits for a carrier until Android ends its job after 10 minutes. If the guest still won't
+  sleep, the rest passes in jumps, and the answer says so; `dumpsys power` lists the wake locks.
+- **API 30 `google_apis` never sleeps**: its phone app asks for the signal strength every 20 s and holds a wake lock for the answer, in
+  airplane mode too. A long step there is as without the flag.
+
+Tried on 2026-12-26 on an M-series Mac in use (so not benchmark numbers), two steps of a day each, the first 20 s after boot. `system_server`, SurfaceFlinger and the open
+Settings app were the same processes after them, and no app stopped responding except one on API 33:
+
+| Image | First day | Second day | Without `-allow-suspend` |
+|---|---|---|---|
+| API 36 `google_apis` | 72 s, 16 naps | 77 s | 5 s, `system_server` restarted |
+| API 36 `google_apis_playstore` | 126 s, 17 naps | 81 s | not run |
+| API 35 `google_apis` | 111 s, 16 naps | 86 s | 5 s, `system_server` restarted |
+| API 33 `google_apis` | 134 s, 17 naps | 91 s | 5 s, `system_server` restarted |
+
+How the guest sleeps: emu answers as PSCI 1.0 then, and Linux finds `SYSTEM_SUSPEND` (`hv/hvf.rs`), its `deep` sleep. Suspend-to-idle
+(`echo freeze > /sys/power/state`) isn't enough: this board has no idle driver, so Linux never stops its clocks and uptime runs on. The
+PL031's alarm wakes it. On resume Linux resets every virtio device, and the drivers differ in what they do about it:
+
+- virtio-gpu's (up to 6.6) and vsock's on 5.15 can't suspend and go on with the queues they had, so the device keeps them until it is
+  clear which it is (`VirtioDevice::keep`, `virtio/transport.rs`).
+- vsock's, from 5.18 up to at least 6.6.66, forgets to reset a count, and after two sleeps gives the device no more receive buffers, so adb hangs.
+  With `-allow-suspend`, emu gives the guest the image's own module with one jump changed, in memory (`emu_avd::suspend`).
+
+Virtio Wi-Fi (`EMU_VIRTIO_WIFI=1`, off by default) wasn't tried with sleep, and its driver probably doesn't come back after one.
+
+Without `-allow-suspend`, on a device whose framework has to survive a long step, raise the watchdog's limit around it:
 
 ```bash
 adb -s emulator-5554 shell settings put global system_server_watchdog_timeout_ms 604800000
@@ -2286,7 +2349,8 @@ Not yet verified on a device (#187's checks, which need a Mac):
 - nothing crashes or drifts after a resume.
 
 Android's network time (NITZ from the modem, NTP when automatic time is on) can still set the
-guest's wall clock back to the host's.
+guest's wall clock back to the host's, during a step through sleep too. For a wall clock that stays a day ahead, turn it off first:
+`adb shell settings put global auto_time 0`.
 
 ## Device locales (#4183)
 

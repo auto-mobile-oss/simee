@@ -29,4 +29,19 @@ class PrototypeRemoteImageStoreTest {
     assertEquals(capacity, directory.listFiles()!!.sumOf { it.length() })
     assertTrue(directory.listFiles()!!.all { it.name.length == 70 && !it.name.contains("private") })
   }
+
+  @Test
+  fun `clear removes every image and the store keeps working`() {
+    val directory = temporary.newFolder().resolve("images")
+    val store = FilePrototypeRemoteImageStore(directory)
+    store.clear()
+    val bytes = prototypeRemoteImageTestPng()
+    store.put("https://images.example/a", bytes)
+    store.put("https://images.example/b", bytes)
+    store.clear()
+    assertEquals(0, directory.listFiles()!!.size)
+    assertNull(store.lookup("https://images.example/a"))
+    store.put("https://images.example/a", bytes)
+    assertArrayEquals(bytes, store.read("https://images.example/a"))
+  }
 }

@@ -8,6 +8,7 @@
 use serde_json::{Value, json};
 
 use crate::intent::quote;
+use crate::notifications::Look;
 
 /// The modes `appops set` takes.
 pub const MODES: &[&str] = &["allow", "ignore", "deny", "default", "foreground"];
@@ -231,7 +232,13 @@ pub enum Command {
     Sdk,
     /// `cmd notification post [-S bigpicture --picture file://<device path>] [-t <title>] <tag> <text>` (#2471).
     Post { tag: String, title: Option<String>, text: String, picture: Option<String> },
+    /// A post with a channel or action buttons (#2471), which only the agent can make: `cmd
+    /// notification post` has no option for either.
+    Notify { tag: String, title: Option<String>, text: String, picture: Option<String>, look: Look },
 }
+
+/// `NotificationManager.IMPORTANCE_*` by number.
+const IMPORTANCES: [&str; 6] = ["none", "min", "low", "default", "high", "max"];
 
 /// A picture on the device as `cmd notification`'s icon spec.
 fn file(path: &str) -> String {
@@ -258,6 +265,8 @@ impl Command {
                 let title = title.as_deref().map_or_else(String::new, |t| format!("-t {} ", crate::intent::quote(t)));
                 format!("cmd notification post {picture}{title}{} {}", crate::intent::quote(tag), crate::intent::quote(text))
             }
+            // The agent's call: no shell line does it.
+            Command::Notify { .. } => "INotificationManager.enqueueNotificationWithTag".to_owned(),
         }
     }
 
@@ -265,7 +274,12 @@ impl Command {
     pub fn changes(&self) -> bool {
         matches!(
             self,
-            Command::OpsSet { .. } | Command::Listener { .. } | Command::Dnd { .. } | Command::Permission { .. } | Command::Post { .. }
+            Command::OpsSet { .. }
+                | Command::Listener { .. }
+                | Command::Dnd { .. }
+                | Command::Permission { .. }
+                | Command::Post { .. }
+                | Command::Notify { .. }
         )
     }
 
@@ -306,6 +320,11 @@ impl Command {
                 args.extend([tag.as_str(), text.as_str()]);
                 shell("notification", args)
             }
+            Command::Notify { tag, title, text, picture, look } => {
+                let actions: Vec<Value> = look.actions.iter().map(|a| json!({"label": a.label, "intent": a.intent})).collect();
+                json!({"op": "notify", "tag": tag, "title": title, "text": text, "picture": picture,
+                    "channel": look.channel, "importance": look.importance, "actions": actions})
+            }
         }
     }
 
@@ -320,6 +339,17 @@ impl Command {
                 Some(Value::Null) => Ok(("null\n".to_owned(), true)),
                 _ => Err(malformed("`value`")),
             },
+            // Nothing was posted: the channel was there, and Android lets an app lower a channel, never raise it.
+            Command::Notify { look, .. } if reply.get("posted") == Some(&Value::Bool(false)) => {
+                let is = reply.get("importance").and_then(Value::as_u64).and_then(|i| IMPORTANCES.get(i as usize)).unwrap_or(&"unknown");
+                Err(crate::error_detail::coded(
+                    "bad_request",
+                    format!(
+                        "nothing was posted: the channel `{}` has importance {is}, which can't be raised once the channel is there; give another `channel`",
+                        look.channel
+                    ),
+                ))
+            }
             Command::Sdk => reply.get("api").and_then(Value::as_u64).map(|a| (format!("{a}\n"), true)).ok_or_else(|| malformed("`api`")),
             _ => {
                 let output = reply.get("output").and_then(Value::as_str).ok_or_else(|| malformed("`output`"))?;
@@ -412,6 +442,20 @@ mod tests {
                 )
             );
         }
+        let look = Look::parse(
+            &json!({"channel": "alerts", "importance": "high", "actions": [{"label": "Go", "intent": {"action": "a.B", "kind": "broadcast"}}]}),
+        );
+        let look = look.expect("ok").expect("a look");
+        let notify = Command::Notify { tag: "t".into(), title: None, text: "hi".into(), picture: None, look };
+        let req = notify.agent_request();
+        assert_eq!((&req["op"], &req["channel"], &req["importance"]), (&json!("notify"), &json!("alerts"), &json!(4)));
+        assert_eq!(
+            (&req["actions"][0]["label"], &req["actions"][0]["intent"]["kind"], notify.changes()),
+            (&json!("Go"), &json!("broadcast"), true)
+        );
+        assert_eq!(notify.agent_output(&json!({"ok": true, "output": "", "code": 0})), Ok((String::new(), true)));
+        let e = notify.agent_output(&json!({"ok": true, "posted": false, "importance": 2})).expect_err("not posted");
+        assert!(e.starts_with("bad_request: ") && e.contains("`alerts` has importance low"), "{e}");
         let setting = Command::Setting { key: "enabled_notification_listeners".into() };
         assert_eq!(setting.shell_line(), "settings get secure 'enabled_notification_listeners'");
         assert_eq!(setting.agent_request(), json!({"op": "get", "ns": "secure", "user": 0, "key": "enabled_notification_listeners"}));

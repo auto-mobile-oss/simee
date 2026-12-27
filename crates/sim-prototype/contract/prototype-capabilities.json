@@ -62,6 +62,7 @@
     {"name": "prototype_platform_auth_v1", "spec": true, "on": []},
     {"name": "prototype_platform_battery_v1", "spec": true, "on": []},
     {"name": "prototype_platform_biometric_v1", "spec": true, "on": ["app_shell"]},
+    {"name": "prototype_platform_ble_v1", "spec": true, "on": []},
     {"name": "prototype_platform_calendar_v1", "spec": true, "on": []},
     {"name": "prototype_platform_camera_capture_v1", "spec": true, "on": []},
     {"name": "prototype_platform_camera_v1", "spec": true, "on": []},
