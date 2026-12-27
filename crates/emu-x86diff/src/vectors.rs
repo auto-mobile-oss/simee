@@ -212,7 +212,7 @@ fn held_back(insns: &[Insn], first: &Outcome, second: &Outcome) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::leeway;
+    use crate::{forms::offered, leeway};
 
     const RAN: End = End::Vector { vector: 3, code: None, address: None };
 
@@ -363,6 +363,12 @@ mod tests {
     #[test]
     fn what_an_amd_cpu_takes_is_let_through() {
         let back: fn(&mut Outcome) = |o| o.rip = 0x1400;
+        // ldmxcsr [rax], with bit 17 and without
+        assert_eq!(why("64 user code=0fae10 rax=4000", RAN, fault(GP), back), NOBODY);
+        // Without the SHA instructions, as on a cloud Xeon of 2.20 GHz, no case is offered one: it is #UD there, and nothing is let through.
+        if !offered().has(Feature::SHA) {
+            return;
+        }
         // sha256rnds2 xmm0, [rax]; aesenc xmm0, [rax]: misaligned or not, and with FS's base
         assert_eq!(why("64 user code=0f38cb00 rax=4001", RAN, fault(GP), back), AMD);
         assert_eq!(why("64 user code=0f38cb00 rax=7001", page(4, 0x7001), fault(GP), same), AMD);
@@ -373,7 +379,5 @@ mod tests {
         assert_eq!(why(through, page(4, 0x17f), fault(GP), same), AMD);
         assert_eq!(why("32 user code=0f3acca1dc00000009 rcx=a4 ds=2b", page(4, 0x180), fault(GP), same), NOBODY);
         assert_eq!(why("64 user code=660f38dc00 rax=4001", RAN, fault(GP), back), NOBODY);
-        // ldmxcsr [rax], with bit 17 and without
-        assert_eq!(why("64 user code=0fae10 rax=4000", RAN, fault(GP), back), NOBODY);
     }
 }

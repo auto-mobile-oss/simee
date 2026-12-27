@@ -77,12 +77,20 @@ impl Types {
             return self.shared(def);
         }
         if let Some(any) = schema["anyOf"].as_array() {
-            let nameless = |v: &Value| v["properties"].as_object().is_none_or(Map::is_empty);
-            let mut objects = 0;
+            let named = |v: &Value| v["properties"].as_object().is_some_and(|p| !p.is_empty());
+            let (mut objects, mut lists) = (0, 0);
             let types = any.iter().map(|alt| {
-                objects += usize::from(!nameless(alt));
-                // The second object of a union is `Name2`.
-                if nameless(alt) || objects == 1 { self.ty(alt, name) } else { self.ty(alt, &format!("{name}{objects}")) }
+                // The second object of a union is `Name2`, the items of its second list of objects `Name2Item`.
+                let n = if named(alt) {
+                    objects += 1;
+                    objects
+                } else if named(&alt["items"]) {
+                    lists += 1;
+                    lists
+                } else {
+                    1
+                };
+                if n == 1 { self.ty(alt, name) } else { self.ty(alt, &format!("{name}{n}")) }
             });
             return Ty::Union(types.collect());
         }
@@ -156,6 +164,9 @@ fn a_results_objects_become_named_records() {
     assert_eq!(field("lease").ty, Ty::Record("SessionOpenResultLease".into()));
     assert_eq!(result("prefs_watch"), Ty::Record("PrefsWatchResult".into()));
     assert!(types.records.contains_key("PrefsWatchResultEventsItem"));
+    // `help` is one of two lists.
+    let items = |name: &str| Ty::List(Box::new(Ty::Record(name.into())));
+    assert_eq!(result("help"), Ty::Union(vec![items("HelpResultItem"), items("HelpResult2Item")]));
     // `usage` is shared, and its nullable `@rate` is the shared type or null.
     let energy = types.records["Usage"].fields.iter().find(|f| f.name == "energy_w").expect("energy_w");
     assert_eq!(energy.ty, Ty::Union(vec![Ty::Record("Rate".into()), Ty::Null]));

@@ -2034,9 +2034,9 @@ thread_local! {
     /// The translator behind the address this thread was last given, which keeps that memory
     /// mapped while the thread uses it, whatever [`Renderer::set_dma_translator`] does meanwhile,
     /// and the address's [`DmaAddr::hold`].
-    /// A render thread uses one address at a time. It gives the lease back with the unlock; the
-    /// decoder's GL buffer copies never unlock, so theirs ends with the thread's next request or
-    /// with the thread.
+    /// A render thread uses one address at a time. It gives the lease back with the unlock. The GL
+    /// buffer copies of Google's library, and of the fork before simee-2026.12.29, never unlock:
+    /// theirs ends with the thread's next request or with the thread.
     static DMA_LEASE: std::cell::RefCell<Option<DmaLease>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -2117,11 +2117,11 @@ pub struct ForkBuild {
 /// `fork_build_id_matches_the_real_library` compares a row with the library itself; Renderer compare's
 /// macOS job runs it on the pinned release whenever the pin changes.
 pub const FORK_BUILDS: &[ForkBuild] = &[ForkBuild {
-    release: "simee-2026.12.28",
-    archive_sha256: "c8b46da94c2ffc4f4bc793c47e905b88105286df06390cc497bb509e7d23720d",
-    // 5D81FA5B-F158-3D76-9506-928D8CE8756F. In this library (disassembled 2026-12-26),
+    release: "simee-2026.12.29",
+    archive_sha256: "5b76e53a4f6b9906fb16a5809ed56266ef089d1f73c945b3d89f20c7d986c99c",
+    // 980BAFEC-4583-3E07-BBAC-D179708C1B75. In this library (disassembled 2026-12-26),
     // set_gfxstream_vm_operations copies 80 bytes and set_gfxstream_address_space_ops 128.
-    uuid: 0x5d81_fa5b_f158_3d76_9506_928d_8ce8_756f_u128.to_be_bytes(),
+    uuid: 0x980b_afec_4583_3e07_bbac_d179_708c_1b75_u128.to_be_bytes(),
 }];
 
 /// Whether [`Renderer::run_ui_tasks_inline`] may write the renderer's window-ops table: only for
@@ -2243,7 +2243,7 @@ mod tests {
             assert_eq!(FORK_BUILDS.iter().filter(|o| o.uuid == b.uuid || o.release == b.release).count(), 1, "{b:?}");
         }
         // The id as `otool -l` prints it, in the order the load command holds it.
-        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x5d, 0x81, 0xfa, 0x5b]);
+        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x98, 0x0b, 0xaf, 0xec]);
         // A fork build nobody checked: refused, and the reason names the ones that were.
         let mut other = FORK_BUILDS[0].uuid;
         other[15] ^= 1;
@@ -2651,7 +2651,7 @@ mod tests {
         assert!(dma_get_host_addr(0).is_null());
         set(None);
         assert!(alive.upgrade().is_none());
-        // Never unlocked, as the GL buffer copies: the RAM goes with the thread.
+        // Never unlocked, as the GL buffer copies of Google's library: the RAM goes with the thread.
         let (t, alive) = translator(ram());
         set(t);
         let held = std::thread::spawn({

@@ -22,6 +22,8 @@ use emu_proto::adb_wire::{
     self as wire, Decoder, Device, Event, Handshake, Message, ShellOutput, ShellPacket, ShellReader, Step, Stream, sync,
 };
 
+use sim_core::error_detail::coded;
+
 use super::key::AdbKey;
 use super::{AdbOps, OpError, Ran};
 
@@ -250,7 +252,8 @@ impl NativeAdb {
         let not_run = |why: String| OpError::NotRun(format!("adb at {}: {why}", self.addr));
         let deadline = deadline.min(Instant::now() + HANDSHAKE);
         let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
-        let tcp = TcpStream::connect_timeout(&self.addr, left).map_err(|e| not_run(e.to_string()))?;
+        let tcp = TcpStream::connect_timeout(&self.addr, left)
+            .map_err(|e| OpError::NotRun(coded("control_connection_lost", format!("adb at {}: {e}", self.addr))))?;
         let _ = tcp.set_nodelay(true);
         // Not checked during the handshake: our `CNXN` already told the device it may skip them, and
         // adbd does from its first `AUTH` on (with sums zero). Its `CNXN` says whether it's older.

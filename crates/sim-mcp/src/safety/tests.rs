@@ -191,7 +191,7 @@ fn a_call_is_filed_by_how_it_ended() {
     assert_eq!(outcome(&Ok(json!({"admission": {"verdict": "hold"}}))), (audit::status::OK, None, Some("hold".to_owned())));
     assert_eq!(outcome(&Ok(json!(null))), (audit::status::OK, None, None));
     assert_eq!(outcome(&Err(format!("{REFUSED}nope"))).0, audit::status::REFUSED);
-    assert_eq!(outcome(&Err("admission backoff: memory".into())).0, audit::status::REFUSED);
+    assert_eq!(outcome(&Err("host_backoff: admission backoff: memory".into())).0, audit::status::REFUSED);
     assert_eq!(outcome(&Err("device is gone".into())).0, audit::status::ERROR);
 }
 

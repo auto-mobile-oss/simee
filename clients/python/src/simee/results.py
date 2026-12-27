@@ -5301,6 +5301,27 @@ class Reading(TypedDict):
     value: Any
 
 
+class ReadyResult(TypedDict):
+    capacity: ReadyResultCapacity
+    ready: bool
+    reasons: List[str]
+
+
+class ReadyResultCapacity(TypedDict):
+    android: ReadyResultCapacityAndroid
+    ios: ReadyResultCapacityIos
+
+
+class ReadyResultCapacityAndroid(TypedDict):
+    free: Optional[float]
+    max: Optional[float]
+
+
+class ReadyResultCapacityIos(TypedDict):
+    free: Optional[float]
+    max: Optional[float]
+
+
 class _ReclaimResult(TypedDict):
     count: float
     dry_run: bool
@@ -6380,6 +6401,7 @@ class _SessionOpenResult(TypedDict):
 class SessionOpenResult(_SessionOpenResult, total=False):
     created: bool
     installed: List[str]
+    mcp: SessionOpenResultMcp
 
 
 class SessionOpenResultLease(TypedDict):
@@ -6393,6 +6415,15 @@ class _SessionOpenResultLiveness(TypedDict):
 
 class SessionOpenResultLiveness(_SessionOpenResultLiveness, total=False):
     heartbeat_s: float
+
+
+class _SessionOpenResultMcp(TypedDict):
+    url: str
+
+
+class SessionOpenResultMcp(_SessionOpenResultMcp, total=False):
+    token: str
+    token_file: str
 
 
 class _SessionOpenResultReceipt(TypedDict):

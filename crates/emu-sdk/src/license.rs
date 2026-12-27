@@ -230,7 +230,7 @@ pub fn ask_on_terminal() -> Option<impl FnMut(&Terms) -> bool> {
 
 impl Sdk {
     /// The terms package `d` is under: its manifest's `uses-license`, the Android SDK License
-    /// when the manifest lists none or can't be read.
+    /// when the manifest lists none for that version or can't be read.
     pub fn terms_of(&self, d: &Download) -> Terms {
         let mut urls = vec![crate::repository_url()];
         if d.path.starts_with("system-images;") {
@@ -239,7 +239,7 @@ impl Sdk {
         }
         urls.iter()
             .filter_map(|u| self.manifest(u).ok().map(|m| (m, u)))
-            .find_map(|(m, u)| m.license_of(&d.path).map(|l| Terms::of(l, u)))
+            .find_map(|(m, u)| m.license_of(d).map(|l| Terms::of(l, u)))
             .unwrap_or_else(Terms::android_sdk)
     }
 }
@@ -337,15 +337,22 @@ mod tests {
     }
 
     #[test]
-    fn the_manifest_names_the_license_a_package_is_under() {
+    fn the_manifest_names_the_license_the_version_picked_is_under() {
         let xml = r#"<sdk:sdk-repository xmlns:sdk="http://schemas.android.com/sdk/android/repo/repository2/03" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <license id="android-sdk-preview-license" type="text">Preview License Agreement
 
 terms</license>
-<remotePackage path="platform-tools"><uses-license ref="android-sdk-preview-license"/><revision><major>1</major></revision><display-name>x</display-name><channelRef ref="channel-0"/><archives/></remotePackage>
-<channel id="channel-0">Stable</channel></sdk:sdk-repository>"#;
+<license id="android-sdk-license" type="text">Terms and Conditions</license>
+<remotePackage path="platform-tools"><uses-license ref="android-sdk-preview-license"/><revision><major>2</major></revision><display-name>x</display-name><channelRef ref="channel-2"/><archives><archive><complete><size>1</size><checksum type="sha1">5555555555555555555555555555555555555555</checksum><url>2.zip</url></complete></archive></archives></remotePackage>
+<remotePackage path="platform-tools"><uses-license ref="android-sdk-license"/><revision><major>1</major></revision><display-name>x</display-name><channelRef ref="channel-0"/><archives><archive><complete><size>1</size><checksum type="sha1">5555555555555555555555555555555555555555</checksum><url>1.zip</url></complete></archive></archives></remotePackage>
+<channel id="channel-0">stable</channel><channel id="channel-2">dev</channel></sdk:sdk-repository>"#;
         let m = crate::Manifest::parse(xml, crate::REPO_URL).expect("parse");
-        let t = Terms::of(m.license_of("platform-tools").expect("license"), "https://example.com/m.xml");
+        let host = crate::Host::MACOS_ARM64;
+        let terms = |d: Download| Terms::of(m.license_of(&d).expect("license"), "https://example.com/m.xml");
+        let stable = m.resolve("platform-tools", host).expect("stable");
+        assert_eq!(stable.url, format!("{}1.zip", crate::REPO_URL));
+        assert_eq!(terms(stable).id, SDK_LICENSE, "not the dev version's, listed first");
+        let t = terms(m.resolve_in("platform-tools", host, &["dev"]).expect("dev"));
         assert_eq!((t.id.as_str(), t.name.as_str()), ("android-sdk-preview-license", "Android SDK Preview License Agreement"));
         let vendor = crate::License { id: "vendor-license".into(), text: "\n  Vendor Terms\n\nterms".into() };
         assert_eq!(Terms::of(&vendor, "https://example.com/m.xml").name, "Vendor Terms", "any other license by its title line");

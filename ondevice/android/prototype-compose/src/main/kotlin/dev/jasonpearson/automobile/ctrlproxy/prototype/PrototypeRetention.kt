@@ -39,6 +39,8 @@ private val RETENTION_EXCLUDED_ROLES =
     "dialog",
     "snackbar",
     "menu",
+    "popover",
+    "contextMenu",
     "select",
   )
 private val RETENTION_SPACED_ARRANGEMENTS = setOf("spaceBetween", "spaceAround", "spaceEvenly")

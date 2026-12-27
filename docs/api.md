@@ -203,8 +203,11 @@ signal exits at once. From the signal on, `call_cancelled` is true for every cal
 A recording's stop that is running (a stock recording's lease stop on its own thread: the pull and the
 remux can take 135 s or more) is waited for, up to 600 s, and the exit logs which recordings it is
 finishing, and again if the wait runs out (to stderr: in `simee mcp` stdout is the protocol). The host
-service units (`simee host`) give the server 660 s (`ExitTimeOut`, `TimeoutStopSec`) before the manager
+service units (`simee service install`, [farm.md](farm.md#a-host-service)) give the server 660 s (`ExitTimeOut`, `TimeoutStopSec`) before the manager
 kills it, above the 10 s and the 600 s together.
+
+SIGHUP ends a server started without `--config`. With it, the server reads the host config again and applies
+its pools and ceilings ([farm.md](farm.md#a-host-service)).
 
 A shutdown leaves alone the devices the server didn't start, but it can stop or delete ones it
 did:
@@ -439,10 +442,18 @@ retry belongs on the same device (false: another device, or a replacement). `dev
 `device` parameter, when it had one. An MCP tool error is `isError: true` with
 `structuredContent: {error, error_detail}`.
 
-The code is the error text's own prefix when it starts with one from the table
-(`device_owned_by_other: ...`), else the code of the phrase the backends use
-(`crates/sim-core/src/error_detail.rs`, `classify`), else `failed` in class `internal`. A backend
-that can name its failure better starts its text with the code. The table:
+The code is the one the source wrote at the start of the error text (`device_owned_by_other: ...`,
+`app_install_failed: ...`), or the one a caller's own words went before (`native failed:
+app_install_failed: ...`). Text no source tagged is matched by the phrases the backends use
+(`crates/sim-core/src/error_detail.rs`, `classify`), and what nothing matches is `failed` in class
+`internal`. Code that knows its failure starts it with `error_detail::coded`. On both platforms a
+lease or admission refusal (past the farm's ceiling is `device_cap`), a lost device, a dead control
+connection and a failed app install or launch are tagged where they happen. When the emulator a call
+began with has exited, or a simulator an earlier call found booted no longer is, the error starts
+`device_lost: <device> exited during <method>:`.
+
+`help {"errors": true}` answers this table as `[{code, class, retryable, same_device, meaning}]`;
+`help` without it lists the methods. The table:
 
 | Code | Class | Retryable | Same device | Meaning |
 | --- | --- | --- | --- | --- |
@@ -460,8 +471,12 @@ that can name its failure better starts its text with the code. The table:
 | `session_ended` | ownership | no | no | the broker session was released: open another |
 | `session_cap` | capacity | yes | yes | the session ceiling is reached |
 | `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
+| `not_ready` | device | yes | no | `session_open`'s device wasn't ready before the deadline, or never answered; it was given back |
 | `host_hold` | capacity | yes | no | the host is loaded and holds new devices |
 | `host_backoff` | capacity | yes | no | the host asks for a backoff before new devices |
+| `not_ready` | device | yes | no | a session's device wasn't ready within the open's timeout_s |
+| `app_unavailable` | app | no | yes | an app a session's requirement names isn't there or didn't install |
+| `state_unavailable` | host | no | yes | no matching device can be put at the state a session's requirement names |
 | `device_lost` | device | yes | no | the device exited, hung or dropped off adb |
 | `control_connection_lost` | device | yes | yes | the device is up but its control connection (CtrlProxy, console) closed or broke; reconnect |
 | `device_not_booted` | device | yes | yes | the device isn't booted |
@@ -469,16 +484,12 @@ that can name its failure better starts its text with the code. The table:
 | `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
 | `host_resource` | host | yes | yes | the host is out of disk, memory or ports, or has no hypervisor |
 | `app_not_installed` | app | no | yes | the app isn't installed on the device |
+| `app_unavailable` | app | no | yes | an app `session_open` asks for isn't on the device and couldn't be installed |
 | `app_install_failed` | app | no | yes | installing the app failed |
 | `app_launch_failed` | app | yes | yes | launching the app failed |
 | `app_crashed` | app | no | yes | the app under test crashed |
 | `timeout` | timeout | yes | yes | the call's wait ran out |
 | `failed` | internal | no | yes | an error no rule names |
-
-Not done yet: backends still produce their failures as text, so the codes of a device lost
-mid-call, a dead control connection (`control_connection_lost`) and an app's install or launch
-failure come from phrases, not from typed errors carried through `Result`; `help` doesn't list the
-table, and no test walks `METHODS` yet.
 
 ## Gestures on an element (`selector`, `direction`, `look_for`)
 
@@ -1097,8 +1108,23 @@ says what an agent needs to choose and call it. The rest is here.
   late, are each delivered once. `report` is the file's text and `path` the file, `kind` is `crash`, or `watchdog` for an app the
   system killed for missing a deadline (`0x8badf00d`), `tag` is the report's `bug_type`, and `summary` names the exception, how the process
   ended and what it said (`EXC_CRASH (SIGABRT): Abort trap: 6`). macOS files a report some seconds after the crash (20 s measured for
-  Settings on iOS 27.2). No hang is reported there: `hang_watch` finds those. The perf and logs feeds (`logs {stream}` already is
-  one for logs) and the `device_incident` record of an emulator's loss stay open on #2469.
+  Settings on iOS 27.2). No hang is reported there: `hang_watch` finds those. Beside it, `logs_watch` is the log and `perf_watch` the
+  performance samples as feeds of the same kind.
+- `perf_watch` (#2469) is the performance store as a feed: what `perf_series` reads back, as it is recorded. A call without a
+  cursor answers `{cursor, samples: []}`; with one, the samples after it, oldest first, waiting up to `wait_ms` (at most
+  60000, one look every 0.5 s). A sample is `{t, values}`, the metrics recorded at that time. The cursor holds how far each
+  metric was read, because another process's sampler writes its samples out up to 10 s late: they are answered then, with
+  their own older `t`, and one time's metrics can come in two answers. The first call starts sampling the device once a
+  second, which ends 90 s after the last call; while another process samples it, that one's samples are the feed.
+- `device_incidents` (#2469) lists the emulators simee booted that went away without `shutdown`: a crash, a kill, `adb emu
+  kill`, a guest that powered off. A boot that finishes leaves `<avd>/simee/run.json`, a `shutdown` removes it, and one
+  found without its process is a loss. The process that booted the emulator reports it with the exit code or signal
+  (`watched_process_exit`); when that process has gone, as the CLI has, the next `devices`, `device_incidents` or `boot` of
+  the AVD does, without them (`discovery_miss`), so `observed_at_ms` is when it was noticed. `output_tail` is the last 64
+  lines (8 KiB) of `emu.log`, secrets masked. `last_frame` is a copy of the AVD's thumbnail (`thumbnail`, which the desktop
+  refreshes for the devices in view) when one was kept during that run. The newest 50 are kept in `incidents/` in the state
+  directory, private to the user. Not followed: an emulator simee didn't boot, or one that exits before its boot is done
+  (`boot` says why). An iOS simulator has none.
 - `hang_watch` (#184) watches an app for hangs on both platforms. Android (owner decision 2026-12-08: no root, no tracing): `start`
   reads logcat's `ActivityManager` tag every 2 s for `ANR in <package>` (with its `PID:` and `Reason:` lines; ANRs already in
   the buffer when the watch starts are not events), so it sees the system's own ANR, about 5 s for an input event (times the guest's `ro.hw_timeout_multiplier`, 10 where emu emulates the CPU). Then it looks for the main thread's stack for up to 20 s: first in the newest `/data/anr` file (the shell
