@@ -54,7 +54,7 @@ fn report(result: Result<Value, String>, said: &[String]) -> (Vec<String>, Vec<S
         Ok(v) => {
             for pass in v["passes"].as_array().into_iter().flatten() {
                 let pool = pass["pool"].as_str().unwrap_or_default();
-                for what in ["booted", "removed", "quarantined"] {
+                for what in ["created", "booted", "removed", "quarantined"] {
                     let ids: Vec<&str> = pass[what].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                     if !ids.is_empty() {
                         done.push(format!("simee: pool `{pool}` {what} {}", ids.join(", ")));

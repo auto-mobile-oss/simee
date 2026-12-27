@@ -1,5 +1,14 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+/**
+ * Drops the uploads a dismissal retired, except the ids in `inUse`. It runs once the dismissed
+ * windows are gone, which is after the host may have uploaded files for the next prototype: those
+ * are not the dismissal's and stay.
+ */
+fun interface PrototypeAssetRelease {
+  fun drop(inUse: Set<String>)
+}
+
 /** Keep outgoing windows observable and their assets readable until actual detach. */
 class PrototypeExitResources {
   private data class Exit(

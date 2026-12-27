@@ -73,6 +73,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // integrity (#2514).
         "preset" if method == "integrity" => Str,
         "signals" if method == "integrity" => Obj,
+        // pool_set (#2466): how far a member goes after a session.
+        "reset" if method == "pool_set" => Str,
         "reset" if method == "integrity" => Bool,
         "fields" if method == "set_ui_state" => Objects,
         // An app's screens (#4035).
@@ -247,7 +249,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
-        "android" | "ios" if method == "farm_ceiling" => Int,
+        "android" | "ios" | "android_vcpus" | "android_boots" | "ios_boots" if method == "farm_ceiling" => Int,
         "by_form_factor" if method == "farm_ceiling" => Doc,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
@@ -344,7 +346,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "clip" | "out" | "quality" | "benchmarks" if method == "demo_render" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
-        // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
+        // pool_set, pool_drain, pool_delete (#2466): the settings, and the confirmations.
+        "requirements" if method == "pool_set" => Obj,
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,

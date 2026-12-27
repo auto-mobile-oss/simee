@@ -35,6 +35,8 @@
 //!   provider reports lost fails the session; however the session ends, it is released. No
 //!   `provider` and no file: nothing here runs.
 //!
+//! - A pool's idle device goes before any other match, and its pool has it back at the close, before the
+//!   lease is released ([`crate::pool_runner`], #2466).
 //! - `admission: "wait"` queues instead of refusing with a capacity code ([`queue`], #5455), and the
 //!   requirement's `state` is restored before the session is returned ([`state`]).
 //!
@@ -120,6 +122,9 @@ struct Record {
     /// The artifact directory `session_open` named (#4283); absent without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     artifacts: Option<artifacts::Config>,
+    /// What `artifacts.capture` started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture: Option<capture::Started>,
     /// `session_open` made the device (#2465).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     created: bool,
@@ -152,6 +157,30 @@ fn yes() -> bool {
     true
 }
 
+/// When the session's open was over.
+fn opened_ms(r: &Record) -> u64 {
+    r.receipt.acquisition.as_ref().map_or(0, |a| a.completed_at_ms.unwrap_or(a.started_at_ms))
+}
+
+/// Puts the session on the incident its device's loss left (#2469). One that can't be written is only logged.
+fn note_lost(store: &Store, r: &Record, now_ms: u64) {
+    use sim_core::broker::incident::{SessionSnapshot, SessionState};
+    use sim_core::broker::incident_store::{DIR, IncidentDir};
+    use sim_core::broker::liveness::{GRACE_MS, OWNER_LEASE_MS};
+    let (seen, opened) = (store.seen(r), opened_ms(r));
+    let snapshot = SessionSnapshot {
+        session: r.session.clone(),
+        state: SessionState::Released,
+        last_heartbeat_ms: seen.heartbeat_ms,
+        has_received_heartbeat: seen.heartbeat_ms > opened,
+        heartbeat_timeout_ms: OWNER_LEASE_MS + GRACE_MS,
+    };
+    let dir = IncidentDir::new(store.state.join(DIR));
+    if let Err(e) = crate::device_incidents::session_lost(&dir, &r.device, snapshot, opened, now_ms) {
+        sim_core::serve_log::warn("sim_api", &format!("simee: the incident of session {} can't be written: {e}", r.session));
+    }
+}
+
 /// How many sessions the store in `state` has on record in each state.
 pub(crate) fn counts(state: &Path) -> Result<[(&'static str, usize); 3], String> {
     let records = Store::new(state).read()?;
@@ -161,19 +190,20 @@ pub(crate) fn counts(state: &Path) -> Result<[(&'static str, usize); 3], String>
 
 /// The sessions file, under a lock for each change.
 struct Store {
+    state: PathBuf,
     path: PathBuf,
     live: Live,
 }
 
 impl Store {
     fn new(state: &Path) -> Store {
-        Store { path: state.join("broker").join("sessions.jsonl"), live: Live::new(state) }
+        Store { state: state.to_owned(), path: state.join("broker").join("sessions.jsonl"), live: Live::new(state) }
     }
 
     /// What was last seen of an open session: with no files (it is older than they are), its open.
     fn seen(&self, r: &Record) -> Seen {
         self.live.seen(&r.session).unwrap_or_else(|| {
-            let opened = r.receipt.acquisition.as_ref().map_or(0, |a| a.completed_at_ms.unwrap_or(a.started_at_ms));
+            let opened = opened_ms(r);
             Seen { call_ms: opened, heartbeat_ms: opened }
         })
     }
@@ -367,8 +397,26 @@ fn open_clocked(
     let mut out = open_session(t, state, providers, p, clock)?;
     if let Some(c) = config {
         let session = out["session"].as_str().unwrap_or_default().to_owned();
-        Store::new(state).update(|rs| rs.iter_mut().find(|r| r.session == session).map(|r| r.artifacts = Some(c.clone())))?;
+        let store = Store::new(state);
+        let set = |started: Option<capture::Started>| {
+            store.update(|rs| {
+                let r = rs.iter_mut().find(|r| r.session == session)?;
+                (r.artifacts, r.capture) = (Some(c.clone()), started);
+                Some(r.clone())
+            })
+        };
+        let record = set(None)?;
         out["artifacts"] = json!({"dir": c.dir, "capture": c.capture});
+        if let Some(r) = record.filter(|_| !c.capture.is_empty()) {
+            let started = match r.remote {
+                None => capture::start(t, &r.device, r.platform, &r.owner, &c.capture, clock()),
+                Some(_) => capture::Started::nothing("a provider's device has no capture"),
+            };
+            if !started.warnings.is_empty() {
+                out["artifacts"]["warnings"] = json!(started.warnings);
+            }
+            set(Some(started))?;
+        }
     }
     Ok(out)
 }
@@ -504,7 +552,9 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
             _ => Some(Hardware::Exact(ty.identifier)),
         };
     }
-    let mut matches: Vec<&Listed> = devices.iter().filter(|d| satisfies(&want, d, &runtimes)).collect();
+    let pool = pool_platform(req.platform);
+    let out_of_service = crate::pool_runner::out_of_service(&open.store.state, pool);
+    let mut matches: Vec<&Listed> = devices.iter().filter(|d| satisfies(&want, d, &runtimes) && !out_of_service.contains(&d.id)).collect();
     // Only a device that can be put at the state the requirement names will do.
     let mut golden = None;
     let mut baselines = BTreeMap::new();
@@ -538,7 +588,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         };
         ready.baseline = golden;
         ready.phases.create_ms = Some(deadline.now().saturating_sub(started));
-        let target = target_of(&made, req, owner, true);
+        let target = target_of(&made, open, true);
         if lease(t, &made.id, "acquire", owner, open.lease_ttl_s).is_err() {
             return Err(refuse(Code::DeviceCap, format!("{} was created for this session and another took it first", made.id)).into());
         }
@@ -550,7 +600,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         return match done {
             Ok(()) => Ok(commit(t, open, &target, ready)?),
             Err(fail) => {
-                let left = prepare::give_back(t, &target, &ready.installed);
+                let left = prepare::give_back(t, &target, &ready.installed, matches!(fail, Fail::Device(_)));
                 Err(fail_refusal(fail, deadline, &left).into())
             }
         };
@@ -560,8 +610,9 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         .copied()
         .filter(|d| !open_devices.contains(&d.id.as_str()) && !ahead.devices.contains(&d.id) && !tried.iter().any(|x| x.id == d.id))
         .collect();
-    // Booted devices first: a reuse costs no boot.
-    candidates.sort_by_key(|d| !d.booted);
+    // A pool's idle device first, the longest idle before the others, then the booted ones: a reuse costs no boot.
+    let idle = crate::pool_runner::idle_members(&open.store.state, pool);
+    candidates.sort_by_key(|d| (idle.iter().position(|i| *i == d.id).unwrap_or(idle.len()), !d.booted));
     let mut verdict = Verdict::Admit;
     let mut reasons: Vec<String> = tried.iter().map(|x| x.why.clone()).collect();
     for d in candidates {
@@ -582,14 +633,18 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         if lease(t, &d.id, "acquire", owner, open.lease_ttl_s).is_err() {
             continue;
         }
-        let target = target_of(d, req, owner, false);
+        // Its pool counts the use and unparks it. One a busy pool misses is marked by the pool's next pass.
+        if let Err(e) = crate::pool_runner::assign(t, &open.store.state, &d.id, owner) {
+            reasons.push(e);
+        }
+        let target = target_of(d, open, false);
         let mut ready = Ready { baseline: baselines.remove(&d.id), ..Ready::default() };
         ready.phases.admission_wait_ms = wait_ms(turn);
         turn.took(Some(&d.id), !d.booted);
         match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
             Ok(()) => return Ok(commit(t, open, &target, ready)?),
             Err(fail) => {
-                let left = prepare::give_back(t, &target, &ready.installed);
+                let left = prepare::give_back(t, &target, &ready.installed, matches!(fail, Fail::Device(_)));
                 let (why, app) = match fail {
                     Fail::Device(why) => (format!("{}: {why}", d.id), None),
                     Fail::MissingApp(app) => (format!("{} doesn't have {app}", d.id), Some(app)),
@@ -638,9 +693,17 @@ fn fail_refusal(fail: Fail, deadline: &Deadline<'_>, notes: &[String]) -> String
     }
 }
 
-fn target_of<'a>(d: &'a Listed, req: &Requirement, owner: &'a str, created: bool) -> Target<'a> {
+fn target_of<'a>(d: &'a Listed, open: &Opening<'a>, created: bool) -> Target<'a> {
     let form_factor = d.row["form_factor"].as_str().and_then(FormFactor::parse);
-    Target { id: &d.id, platform: req.platform, form_factor, owner, booted: d.booted, created }
+    Target {
+        id: &d.id,
+        platform: open.req.platform,
+        form_factor,
+        owner: open.owner,
+        booted: d.booted,
+        created,
+        pools: Some(&open.store.state),
+    }
 }
 
 /// What [`commit`] needs of the open besides its device.
@@ -662,7 +725,7 @@ struct Opening<'a> {
 fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut ready: Ready) -> Result<Value, String> {
     let held = Lease::new(target.id, target.owner, open.rules);
     if let Err(e) = lease(t, target.id, "renew", target.owner, held.ttl_s()) {
-        let left = prepare::give_back(t, target, &ready.installed);
+        let left = prepare::give_back(t, target, &ready.installed, false);
         return Err(refuse(Code::DeviceCap, format!("{} was taken while it was made ready: {e}{}", target.id, join_reasons(&left))));
     }
     let done = open.deadline.now();
@@ -693,6 +756,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
         },
         remote: open.remote.clone(),
         artifacts: None,
+        capture: None,
         created: target.created,
         installed: ready.installed,
         close_reason: None,
@@ -701,7 +765,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
     let stored = open.store.live.start(open.session, &held, done).and_then(|()| open.store.update(|rs| rs.push(record.clone())));
     if let Err(e) = stored {
         open.store.live.remove(open.session);
-        let left = prepare::give_back(t, target, &record.installed);
+        let left = prepare::give_back(t, target, &record.installed, false);
         return Err(format!("{e}{}", join_reasons(&left)));
     }
     watch::start();
@@ -745,7 +809,15 @@ fn open_remote(
     let mut ready = Ready::default();
     ready.phases.boot_ms = Some(started.elapsed().as_millis() as u64);
     let address = reservation.address.clone();
-    let target = Target { id: &address, platform: req.platform, form_factor: req.form_factor, owner: &owner, booted: true, created: false };
+    let target = Target {
+        id: &address,
+        platform: req.platform,
+        form_factor: req.form_factor,
+        owner: &owner,
+        booted: true,
+        created: false,
+        pools: None,
+    };
     let opened = match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
         Ok(()) => {
             let remote = Some(Remote { provider: name.to_owned(), reservation: reservation.clone(), available: true });
@@ -766,7 +838,7 @@ fn open_remote(
                 ready,
             )
         }
-        Err(fail) => Err(fail_refusal(fail, deadline, &prepare::give_back(t, &target, &ready.installed))),
+        Err(fail) => Err(fail_refusal(fail, deadline, &prepare::give_back(t, &target, &ready.installed, false))),
     };
     if opened.is_err() {
         let _ = provider.release(&reservation);
@@ -852,6 +924,11 @@ fn finish(
         let why = record.close_reason.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
         return Err(format!("session `{session}` is already {}{why}", serde_json::to_value(record.state).unwrap_or_default()));
     }
+    // Before the reset, which takes the apps and their logs away.
+    let captured = match (&record.artifacts, &record.capture) {
+        (Some(c), Some(on)) => capture::finish(t, &c.dir, &record, on, outcome == "session_close"),
+        _ => capture::Captured::default(),
+    };
     // Before the reset, which a recorder would slow or outlive (#668).
     if record.remote.is_none() {
         crate::trace::end_device(&record.device);
@@ -866,7 +943,19 @@ fn finish(
     let apps_left = prepare::remove_apps(t, &record.device, &record.owner, &record.installed);
     // `reset` ran and says what it couldn't put back.
     let unclean = reset.as_ref().ok().filter(|r| r["clean"] == false).map(|r| json!({"missing": r["missing"], "failed": r["failed"]}));
-    let released = lease(t, &record.device, "release", &record.owner, 1).is_ok();
+    // Its pool takes the device back while the lease holds it: ready again, or erased, deleted or left alone.
+    let pooled = match &record.remote {
+        Some(_) => Ok(false),
+        None => {
+            use sim_core::broker::disposition::Outcome;
+            let clean = reset.is_ok() && unclean.is_none() && apps_left.is_empty();
+            let outcome = if clean { Outcome::Clean } else { Outcome::Dirty };
+            crate::pool_runner::release(t, &store.state, &record.device, &record.owner, outcome, now_ms / 1000)
+        }
+    };
+    let released = lease(t, &record.device, "release", &record.owner, 1).is_ok()
+        // A device the pool deleted has no lease.
+        || (pooled == Ok(true) && lease(t, &record.device, "status", &record.owner, 1).is_err());
     let (release_outcome, fallback_reason) = match (&record.remote, &reset) {
         (Some(remote), _) => match release_remote(providers, remote) {
             Ok(()) => ("clean".to_owned(), None),
@@ -903,19 +992,7 @@ fn finish(
     let closed = closed.ok_or_else(|| format!("session `{session}` vanished from the store"))?;
     let mut out = record_json(&closed);
     if let Some(c) = &closed.artifacts {
-        out["artifacts"] = match artifacts::build(
-            &c.dir,
-            session,
-            &closed.device,
-            record.receipt.acquisition.as_ref().map_or(0, |a| a.started_at_ms),
-            now_ms,
-            Vec::new(),
-        )
-        .and_then(|m| artifacts::write(&c.dir, &m).map(|path| (m, path)))
-        {
-            Ok((m, path)) => json!({"dir": c.dir, "manifest": path, "files": m.files.len()}),
-            Err(e) => json!({"dir": c.dir, "error": e}),
-        };
+        out["artifacts"] = manifest(c, &closed, captured, now_ms);
     }
     out["released"] = json!(released);
     out["reset"] = json!(record.remote.is_none() && reset.is_ok());
@@ -926,7 +1003,29 @@ fn finish(
     if let Err(e) = reset {
         out["reset_error"] = json!(e);
     }
+    if let Err(e) = pooled {
+        out["pool_error"] = json!(e);
+    }
     Ok(out)
+}
+
+/// Writes the session's `manifest.json`, and says where.
+fn manifest(c: &artifacts::Config, r: &Record, captured: capture::Captured, now_ms: u64) -> Value {
+    let opened = r.receipt.acquisition.as_ref().map_or(0, |a| a.started_at_ms);
+    let written = artifacts::build(&c.dir, &r.session, &r.device, opened, now_ms, captured.incidents).and_then(|mut m| {
+        m.warnings = captured.warnings;
+        artifacts::write(&c.dir, &m).map(|path| (m, path))
+    });
+    match written {
+        Ok((m, path)) => {
+            let mut out = json!({"dir": c.dir, "manifest": path, "files": m.files.len(), "incidents": m.incidents.len()});
+            if !m.warnings.is_empty() {
+                out["warnings"] = json!(m.warnings);
+            }
+            out
+        }
+        Err(e) => json!({"dir": c.dir, "error": e}),
+    }
 }
 
 /// Gives a hosted device back to its provider; a provider no longer configured can't, and says so.
@@ -1165,8 +1264,13 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
         Some(r.clone())
     })?;
     if let Some(r) = record {
+        note_lost(store, &r, now_ms);
         store.live.remove(&r.session);
         let _ = lease(t, &r.device, "release", &r.owner, 1);
+        if let Some(c) = &r.artifacts {
+            let left = capture::lost(t, &c.dir, &r, &r.capture.clone().unwrap_or_default(), now_ms);
+            let _ = manifest(c, &r, left, now_ms);
+        }
         if let Some(remote) = &r.remote {
             // The hosted device is gone, but its reservation may still cost: give it back.
             let _ = release_remote(providers, remote);
@@ -1175,7 +1279,7 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
     Ok(())
 }
 
-fn unix_now_ms() -> u64 {
+pub(crate) fn unix_now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -1190,10 +1294,12 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     }
 }
 
+mod capture;
 mod host;
 mod live;
 mod prepare;
 mod queue;
+pub(crate) mod saved;
 mod state;
 #[cfg(test)]
 mod tests;

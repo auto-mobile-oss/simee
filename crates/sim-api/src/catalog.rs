@@ -252,9 +252,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Runs the build code of the project it is given, on the host (#4784).
         "build_app" => Danger,
         "pool_run" => Act,
-        // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
+        // `pool_set` writes the pool's file, replacing the one there; `pool_drain` lets its members go, deleting the devices it made; `pool_delete` does and removes its files (#2466).
         "pool_set" => Set,
-        "pool_delete" => Destroy,
+        "pool_drain" | "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434), a heartbeat keeps it held (#5119).
         "sessions" | "device_incidents" => Read,
         "session_open" | "session_close" | "session_heartbeat" => Act,
@@ -436,13 +436,12 @@ pub fn effect(method: &str) -> Option<Effect> {
 /// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
 /// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file
 /// ([`crate::reveals_secrets`]), so each is `Danger`; a read-only client can't make it and any
-/// other confirms it. Lowered: a `farm_ceiling` with no `ceiling` only reads.
+/// other confirms it. Lowered: a `farm_ceiling` with no limit given only reads.
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
     }
-    // With no ceiling given, `farm_ceiling` only reads it.
-    if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+    if method == "farm_ceiling" && !crate::farm::sets_limits(params) {
         return Some(Effect::Read);
     }
     if method == "screenshot_compare" && !crate::compare::baseline::records(params) {
@@ -813,6 +812,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "build_app"
         | "pool_run"
         | "pool_set"
+        | "pool_drain"
         | "pool_delete"
         | "session_open"
         | "session_close"
