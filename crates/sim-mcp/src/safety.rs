@@ -1631,6 +1631,14 @@ impl Guard {
                 self.permit(method, device, set, None, false)?;
             }
         }
+        // `session_token`'s reply opens a session's device, so that device is judged as if it were named.
+        if method == "session_token" {
+            let sessions = self.inner.call("sessions", &json!({}))?;
+            let rows = sessions["sessions"].as_array().into_iter().flatten();
+            let device = rows.filter(|s| s["session"] == params["session"]).find_map(|s| s["device"].as_str());
+            let device = device.ok_or_else(|| format!("{REFUSED}`{method}` names no open session of a device this client may touch"))?;
+            self.permit(method, device, set, None, false)?;
+        }
         // A recording is named by its id too, and judged by the device it records, which its manifest
         // says. One that can't be read can't be checked, so the call is refused.
         if self.policy.devices.is_some()

@@ -848,6 +848,12 @@ class Methods:
         params.update(extra)
         return self.call("session_heartbeat", {k: v for k, v in params.items() if v is not None})
 
+    def session_token(self, *, session: str, inline_token: Optional[bool] = None, tools_disabled: Optional[List[Any]] = None, toolsets: Optional[List[Any]] = None, ttl_s: Optional[int] = None, **extra: Any) -> Any:
+        """Another bearer token for a session `session_open {mcp}` opened (#5506), on the same MCP endpoint and device: a harness keeps the first token and hands its agent this one. It starts from the first token's rules and only narrows them: `toolsets` within that token's, `tools_disabled` on top of its own. It ends with the session, or after `ttl_s` seconds if that is sooner (default: the session's end). Returns session, device and `mcp` {url, token_file}: the token is in the 0600 file, and in the reply as `mcp.token` only with `inline_token: true`. Only the front that opened the session (`simee mcp --http`, `simee serve --mcp-http`) can answer. A session's own token can't call it. Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"session": session, "inline_token": inline_token, "tools_disabled": tools_disabled, "toolsets": toolsets, "ttl_s": ttl_s}
+        params.update(extra)
+        return self.call("session_token", {k: v for k, v in params.items() if v is not None})
+
     def device_incidents(self, *, device: Optional[str] = None, limit: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
         """The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "limit": limit, "platform": platform}
@@ -2328,6 +2334,7 @@ METHOD_NAMES = (
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_token",
     "device_incidents",
     "sessions",
     "a11y_tree",

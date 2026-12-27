@@ -91,7 +91,8 @@ See docs/api.md "Device leases and ordering".
 **A broker session (`session-open`, `session-close`, `sessions`).** `simee session-open '{"platform":"android"}'` gives a ready
 device and prints its `session` and `owner`; run the commands that use it with `--owner session:<id>`. The session is
 released, and its device reset, 2 minutes after the last of them ends, never during one. `--idle-s 1800` waits longer,
-60 minutes at most. `session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
+60 minutes at most. `session-token <id> --tools-disabled tap` makes a narrower MCP token for a session opened with `mcp` (docs/mcp-safety.md).
+`session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
 
 ## Android
 

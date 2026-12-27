@@ -527,6 +527,7 @@ retried forever.
 | `session_status` | Read | session? \| request_id? | the receipt as it stands, never a token |
 | `session_close` (task) | Act | session, lease, disposition?, reply_budget_s?(30) | the final receipt, or `cleanup_pending` past the budget (the release goes on) |
 | `session_heartbeat` | Act | session | the session, or `session_ended` |
+| `session_token` | Act | session, toolsets?, tools_disabled?, ttl_s?, inline_token?(false) | another MCP token for the session, no wider than the one `session_open {mcp}` returned (docs/mcp-safety.md) |
 | `sessions` | Read | state?, owner? | sessions with device, owner, state, age |
 | `session_requirement_check` | Read | requirements | normalized and resolved requirement, or the refusal code, without acquiring anything |
 | `broker_config` | Set | defaults?, limits?(session_cap, device_cap, reset_boots), strict?(false), retention_days? | the config in force |

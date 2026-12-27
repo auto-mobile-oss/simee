@@ -74,7 +74,7 @@ use live::{Ending, InCall, Live};
 use prepare::{Deadline, Fail, Ready, Target};
 use queue::{Halt, Turn};
 
-pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "session_heartbeat", "sessions"];
+pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "session_heartbeat", "session_token", "sessions"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -1289,6 +1289,11 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "session_open" => open(s, &state, p, unix_now_ms()),
         "session_close" => close(s, &state, p, unix_now_ms()),
         "session_heartbeat" => heartbeat(&state, p, unix_now_ms()),
+        // The front with the MCP listener answers it (`crate::mcp_front`): here there is none.
+        "session_token" => Err(refuse(
+            Code::InvalidRequirement,
+            "`session_token` is answered by the server whose MCP listener serves the session: `simee serve --mcp-http ADDR` or `simee mcp --http`",
+        )),
         "sessions" => list(s, &state, p, unix_now_ms()),
         other => Err(format!("unknown session method `{other}`")),
     }

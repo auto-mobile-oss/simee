@@ -276,3 +276,76 @@ fn an_inline_token_is_in_the_reply_alone() {
     assert_eq!(log.lines().filter(|l| l.contains("session_open")).count(), 3, "{log}");
     assert!(!log.contains(&first) && !log.contains(&second), "{log}");
 }
+
+fn ask(value: Value) -> Ask {
+    Ask::parse(&value).expect("a valid ask")
+}
+
+/// #5506: whatever is asked, a later token's rules are the first one's or fewer.
+#[test]
+fn a_later_token_starts_from_the_first_ones_rules_and_only_narrows() {
+    let scopes = Scopes::default();
+    let first = mint(&scopes, "s-1", "phone", &ask(json!({"toolsets": ["core"], "tools_disabled": ["tap"]}))).expect("mint");
+    let served = |scope: &Scope, tool: &str| {
+        let policy = scope.safety().default_policy();
+        !policy.tools_disabled.contains(tool) && policy.toolsets.as_ref().is_none_or(|t| Toolsets::all().intersect(t).contains(tool))
+    };
+    assert!(served(&first, "screenshot") && !served(&first, "tap") && !served(&first, "logcat_clear") && !served(&first, "db_query"));
+    for wider in [json!({}), json!({"toolsets": ["all"]}), json!({"toolsets": ["core", "network"], "tools_disabled": []})] {
+        let (later, _) = scopes.narrow("s-1", &ask(wider.clone()), None, None).expect("mint");
+        let (a, b) = (first.safety().default_policy(), later.safety().default_policy());
+        for tool in tools::all_tools() {
+            assert!(served(&first, tool) || !served(&later, tool), "{wider} added {tool}");
+        }
+        assert_eq!((&a.devices, &a.default_device, &a.owner), (&b.devices, &b.default_device, &b.owner), "{wider}");
+        assert!(b.tools_disabled.is_superset(&a.tools_disabled));
+    }
+    // From the first token, not from the last one made: narrowing one doesn't narrow the next.
+    let (less, _) = scopes.narrow("s-1", &ask(json!({"tools_disabled": ["screenshot"]})), None, None).expect("mint");
+    assert!(!served(&less, "screenshot"));
+    let (same, _) = scopes.narrow("s-1", &Ask::default(), None, None).expect("mint");
+    assert!(served(&same, "screenshot"));
+}
+
+#[test]
+fn every_token_of_a_session_ends_with_it_and_its_file_goes() {
+    let scratch = Scratch::new("narrow-files");
+    let dir = scratch.0.join("tokens");
+    let scopes = Scopes::default();
+    let refused = scopes.narrow("s-1", &Ask::default(), None, Some(&dir)).expect_err("no session");
+    assert!(refused.starts_with("invalid_requirement: "), "{refused}");
+    let (first, one) = scopes.mint(target("s-1", "phone"), &Ask::default(), &Safety::default(), Some(&dir)).expect("mint");
+    let (later, two) = scopes.narrow("s-1", &Ask::default(), None, Some(&dir)).expect("mint");
+    let (one, two) = (one.expect("a file"), two.expect("a file"));
+    assert!(one != two && one.exists() && two.exists());
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&two).expect("meta").permissions()) & 0o777, 0o600);
+    scopes.revoke("s-1", ENDED);
+    for scope in [&first, &later] {
+        assert!(scope.ended() && scopes.check(Some(&token_of(scope))).is_none());
+        assert_eq!(scopes.why_ended(Some(&token_of(scope))).as_deref(), Some(ENDED));
+    }
+    assert!(!one.exists() && !two.exists());
+    assert!(scopes.narrow("s-1", &Ask::default(), None, Some(&dir)).is_err(), "an ended session gets no more");
+    // Opening it again ends the tokens of before, the later ones too.
+    scopes.mint(target("s-1", "phone"), &Ask::default(), &Safety::default(), Some(&dir)).expect("mint");
+    let (later, two) = scopes.narrow("s-1", &Ask::default(), None, Some(&dir)).expect("mint");
+    scopes.mint(target("s-1", "phone"), &Ask::default(), &Safety::default(), Some(&dir)).expect("mint");
+    assert!(later.ended() && !two.expect("a file").exists() && scopes.live() == 1);
+}
+
+#[test]
+fn a_token_with_a_ttl_ends_before_its_session_and_says_so() {
+    let scopes = Scopes::default();
+    let first = mint(&scopes, "s-1", "phone", &Ask::default()).expect("mint");
+    let (short, _) = scopes.narrow("s-1", &Ask::default(), Some(Duration::from_secs(60)), None).expect("mint");
+    let now = Instant::now();
+    assert!(scopes.check_at(short.token(), now).is_some());
+    let later = now + Duration::from_secs(61);
+    assert!(short.expired(later) && scopes.check_at(short.token(), later).is_none(), "its MCP sessions end too");
+    let why = scopes.why_ended(Some(&token_of(&short))).expect("remembered");
+    assert!(why.starts_with("token_expired: ") && !why.contains(short.token()), "{why}");
+    assert!(scopes.check_at(first.token(), later).is_some(), "the session's first token goes on");
+    let refused = scopes.narrow("s-1", &Ask::default(), Some(Duration::MAX), None).expect_err("too long");
+    assert!(refused.starts_with("bad_request: "), "{refused}");
+}

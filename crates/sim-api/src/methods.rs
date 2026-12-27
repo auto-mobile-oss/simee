@@ -1579,6 +1579,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          It doesn't move the 2-minute idle window, which only calls carrying the session's `owner` do. `simee mcp` and the clients in `clients/` send it themselves. Returns session; `session_ended` when the session is over, and then it is time to stop. Needs no device",
     ),
     (
+        "session_token",
+        "session, toolsets?, tools_disabled?, ttl_s?, inline_token?",
+        "Another bearer token for a session `session_open {mcp}` opened (#5506), on the same MCP endpoint and device: a harness keeps the first token and hands its agent this one. It starts from the first \
+         token's rules and only narrows them: `toolsets` within that token's, `tools_disabled` on top of its own. It ends with the session, or after `ttl_s` seconds if that is sooner (default: the session's end). Returns session, \
+         device and `mcp` {url, token_file}: the token is in the 0600 file, and in the reply as `mcp.token` only with `inline_token: true`. Only the front that opened the session (`simee mcp --http`, `simee serve --mcp-http`) \
+         can answer. A session's own token can't call it. Needs no device",
+    ),
+    (
         "device_incidents",
         "device?, limit?",
         "The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it \
@@ -4487,6 +4495,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_token",
     "sessions",
     // Emulators are followed; a simulator is here when a session lost it (#2469).
     "device_incidents",
@@ -10835,7 +10844,7 @@ pub(crate) mod tests {
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
             // A requirement no device matches, refused before the broker's store is written.
             "session_open" => vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))],
-            "session_close" | "session_heartbeat" => vec![("session", json!("nosuchsession"))],
+            "session_close" | "session_heartbeat" | "session_token" => vec![("session", json!("nosuchsession"))],
             // `bundle_id`, and `kind` for a request: no app is connected to the channel.
             "sdk_capabilities" => vec![("bundle_id", json!("com.example.app"))],
             "sdk_request" => vec![("bundle_id", json!("com.example.app")), ("kind", json!("screen_identity"))],

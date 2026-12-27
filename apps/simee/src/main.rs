@@ -1444,6 +1444,20 @@ enum Cmd {
         #[arg(long, value_parser = ["wait", "refuse"])]
         admission: Option<String>,
     },
+    /// Another MCP token for a session opened with `mcp` (over `simee serve --mcp-http`), as JSON: its first token's rules or
+    /// narrower, on the session's device, until the session ends.
+    SessionToken {
+        session: String,
+        /// The toolsets it may use, within the first token's (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        toolsets: Option<Vec<String>>,
+        /// Tools it is refused (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        tools_disabled: Option<Vec<String>>,
+        /// End it after this many seconds, if the session lasts that long.
+        #[arg(long)]
+        ttl_s: Option<u64>,
+    },
     /// Reset a broker session's device and release its lease.
     SessionClose { session: String },
     /// The emulators simee booted that went away without being stopped, newest first, as JSON.
@@ -5163,6 +5177,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     )
                 )?)?
             )?
+        }
+        Cmd::SessionToken { session, toolsets, tools_disabled, ttl_s } => {
+            let params = json!({"session": session, "toolsets": toolsets, "tools_disabled": tools_disabled, "ttl_s": ttl_s});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("session_token", params)?)?)?
         }
         Cmd::SessionClose { session } => {
             writeln!(out, "{}", serde_json::to_string_pretty(&call("session_close", json!({"session": session}))?)?)?
