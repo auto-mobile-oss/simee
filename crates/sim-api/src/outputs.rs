@@ -1586,7 +1586,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
-            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string], label?: string,
+            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string], label?: string, artifacts?: object, replayed?: boolean,
             mcp?: {url: string, token_file?: string, token?: string}}"#,
     ),
     (
@@ -1594,6 +1594,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{session: string, state: "closed"|"failed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
             lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, released: boolean, reset: boolean, clean: boolean, close_reason: string, reset_error?: string,
             reset_left?: object, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", already_closed?: boolean, label?: string, created?: boolean, installed?: [string]}"#,
+    ),
+    (
+        "session_status",
+        r#"{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, close_reason?: string, label?: string,
+            released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object}|{state: "opening"}"#,
     ),
     (
         "sessions",

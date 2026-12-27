@@ -9,6 +9,7 @@ use sim_core::broker::liveness::IDLE_MS;
 use super::*;
 
 mod liveness;
+mod requests;
 
 /// A table with a few devices, a farm, leases and a log of the calls it was made.
 struct Fake {

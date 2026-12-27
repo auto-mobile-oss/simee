@@ -543,7 +543,7 @@ As built (#3434): the first cut of `session_open`, `session_close` and `sessions
 directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
 boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
 lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
-sessions first. Not yet: `request_id`, `pool`, `bind`, the session and
+sessions first. Not yet: `pool`, `bind`, the session and
 device caps, and a lease token (the lease's owner is `session:<id>`).
 
 As built (#2465): `session_open` returns a device that is ready, or refuses. One deadline
@@ -578,6 +578,20 @@ As built (#5467, #5516, #5517): ends and names.
 - **`label` and `owner`** are the client's names for a session, for `sessions` to filter on. The lease's owner is
   still `session:<id>` (`lease.owner`), which the calls in the session carry: a name others can read in
   `sessions` gives no right to the device.
+
+As built (#5478): `request_id`, `reissue` and `session_status`.
+
+- The id is checked by `sim_core::broker::request_id` (a version 4 UUID, or 26 to 128 base32 characters), and its
+  SHA-256 is in the session's record with one of the call's other parameters. The audit log masks it.
+- One open per id runs at a time: `<state dir>/broker/requests/<digest>` is locked while it does, so a retry in any
+  process waits for it, within its own `timeout_s`, and gets its session or its refusal.
+- A replay returns the session only while it is open; after that it is `session_ended`, not the receipt as
+  planned above, because a client that takes any answer of `session_open` for a device would use one that is
+  somebody else's by then. `session_status` has the receipt. An open that failed leaves no session, so its id may be
+  tried again: a new id for each try would lose the replay's point on a retryable refusal.
+- There is no lease token to rotate yet. The scoped MCP token (#4282) is: `simee mcp --http` replaces it on a
+  replay or a reissue. Tokens live in the server's memory, so after its restart a reissue has to name `mcp` again.
+- `session_status` answers `{state: "opening"}` while the open is under way.
 
 As built (#5455): `admission: wait` and `state`.
 

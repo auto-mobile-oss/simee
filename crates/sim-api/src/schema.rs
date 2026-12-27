@@ -359,7 +359,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if matches!(method, "session_close" | "session_heartbeat" | "sessions") => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_status" | "sessions") => Str,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,

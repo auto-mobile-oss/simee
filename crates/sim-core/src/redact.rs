@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 9;
+pub const RULES: u32 = 10;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -93,6 +93,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "wake_and_unlock" => &["pin"],
         // The screen lock PIN biometric's Android enroll confirms in Settings (#2473).
         "biometric" => &["pin"],
+        // Whoever has it gets the session back (#5478).
+        "session_open" | "session_status" => &["request_id"],
         _ => &[],
     }
 }

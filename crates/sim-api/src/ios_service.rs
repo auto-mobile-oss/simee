@@ -105,6 +105,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "session_close",
     "session_heartbeat",
     "device_incidents",
+    "session_status",
     "sessions",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",

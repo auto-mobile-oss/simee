@@ -7,9 +7,12 @@
 //! no client (the CLI's `--owner` sends it with every command).
 
 use serde_json::{Value, json};
+use sim_core::broker::admission::Code;
+use sim_core::broker::artifacts;
 use sim_core::broker::liveness::Rules;
 
-use super::{OWNER, Record, State};
+use super::request::Request;
+use super::{OWNER, Record, State, refuse};
 
 /// The longest `owner` or `label`, in characters.
 const MAX_NAME: usize = 128;
@@ -19,10 +22,14 @@ pub(crate) struct Asked {
     pub rules: Rules,
     pub owner: Option<String>,
     pub label: Option<String>,
+    pub artifacts: Option<artifacts::Config>,
+    pub request: Option<Request>,
+    /// Only the session `request` opened, never a new one.
+    pub reissue: bool,
 }
 
 /// A text parameter; one of another type is refused, none and null are none.
-fn text(p: &Value, key: &str) -> Result<Option<String>, String> {
+pub(super) fn text(p: &Value, key: &str) -> Result<Option<String>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -39,7 +46,17 @@ fn name(p: &Value, key: &str) -> Result<Option<String>, String> {
 }
 
 impl Asked {
+    /// Refused with its code: `invalid_request_id`, or `invalid_requirement` for the rest.
     pub fn read(p: &Value) -> Result<Asked, String> {
+        let request = Request::read(p)?;
+        Asked::with(p, request).map_err(|e| refuse(Code::InvalidRequirement, e))
+    }
+
+    fn with(p: &Value, request: Option<Request>) -> Result<Asked, String> {
+        let reissue = p.get("reissue").and_then(Value::as_bool).unwrap_or(false);
+        if reissue && request.is_none() {
+            return Err("`reissue` needs the `request_id` its session was opened with".into());
+        }
         let one_shot = p.get("one_shot").and_then(Value::as_bool).unwrap_or(false);
         let idle_s = match p.get("idle_s") {
             None | Some(Value::Null) => None,
@@ -49,6 +66,9 @@ impl Asked {
             rules: Rules::new(one_shot, idle_s)?,
             owner: name(p, "owner")?.filter(|o| !o.starts_with(OWNER)),
             label: name(p, "label")?,
+            artifacts: p.get("artifacts").filter(|v| !v.is_null()).map(artifacts::Config::from_json).transpose()?,
+            request,
+            reissue,
         })
     }
 }
