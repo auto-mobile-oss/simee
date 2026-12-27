@@ -108,6 +108,7 @@ mod duo;
 mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
+pub use pool_timer::run_pools;
 mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -150,8 +151,10 @@ mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod pool_timer;
 mod prototype;
 mod prototype_export;
+mod ready;
 mod record_calls;
 mod record_touches;
 mod sdk_request;
@@ -952,6 +955,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     perf::start_sampler();
     record::startup_scan();
     watch_sessions();
+    run_pools();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -965,6 +969,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     perf::start_sampler();
     let listener = bind(path)?;
     watch_sessions();
+    run_pools();
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
     loop {
