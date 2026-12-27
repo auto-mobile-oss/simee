@@ -41,7 +41,14 @@ const RULES: &[(&str, Rule)] = &[
     ("screen_compare", compare),
     ("host_test", host_test),
     ("build_app", build_app),
+    ("apk_check", apk_check),
 ];
+
+/// `apk_check` found something that stops the app. What only may fail is an answer.
+fn apk_check(_: &Value, r: &Value) -> Option<String> {
+    let stops = r["findings"].as_array()?.iter().find(|f| f["severity"] == json!("will_fail"))?;
+    Some(format!("{}: {} ({})", text(&stops["file"]), text(&stops["message"]), text(&stops["code"])))
+}
 
 /// `build_app`'s build left no app: its first error, or that it ran out of time.
 fn build_app(_: &Value, r: &Value) -> Option<String> {
