@@ -6,6 +6,7 @@
 #   THE IMAGE'S  the stock emulator has at least one bad boot, first or second: slow drawing does it anywhere. Then the docs say so.
 #   OURS         the stock emulator has none in 10 or more second boots, and emu is above it at P < 0.05.
 #   NO VERDICT   anything else, and when the stock emulator doesn't draw with lavapipe (the row's `renderer`).
+# Run 52159267378 ended before its first stock boot (a mistake in the script) and isn't counted: its 3 AVDs on emu had 1 bad second boot of 3.
 kvm+stock 34:google-xr 34:google-xr 34:google-xr 34:google-xr
 kvm+stock 34:google-xr 34:google-xr 34:google-xr 34:google-xr
 kvm+stock 34:google-xr 34:google-xr 34:google-xr 34:google-xr

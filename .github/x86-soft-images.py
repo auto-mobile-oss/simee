@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 PORT = "5554"
 SOFT_LINE = "guest CPU is simee's own x86-64 CPU"
 LATE = 90
-LIMIT = {"soft": 1200, "kvm": 300}
+LIMIT = {"soft": 1200, "kvm": 300, "stock": 600}
 CGROUPS = Path("/sys/fs/cgroup")
 FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes tombstones dropped aborts anrs faults fatal mib slowed xr_abort late_buffers note".split()
 
