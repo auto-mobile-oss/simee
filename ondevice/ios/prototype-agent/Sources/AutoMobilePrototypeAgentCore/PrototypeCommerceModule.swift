@@ -145,7 +145,9 @@ final class PrototypeCommerceModule: PrototypeStagedCallModule, PrototypeSimulat
         guard let catalog else { return .failure(.unavailable, Self.noCatalog) }
         if let refusal = session.refusal(call.productId, catalog) { return .failure(refusal.code, refusal.message) }
         guard let item = catalog.item(call.productId) else { return .failure(.unavailable, Self.noCatalog) }
-        guard offer == nil else { return .failure(.tooManyInFlight, "A purchase is already open") }
+        // The session cancels a purchase for a new one with the same `into`: its sheet has its answer by
+        // now but still stands here, and must not refuse the one that takes its place.
+        guard offer?.answer.isGiven ?? true else { return .failure(.tooManyInFlight, "A purchase is already open") }
         let asked = PrototypePurchaseOffer(item: item)
         offer = asked
         let confirmed = await asked.answer.value()

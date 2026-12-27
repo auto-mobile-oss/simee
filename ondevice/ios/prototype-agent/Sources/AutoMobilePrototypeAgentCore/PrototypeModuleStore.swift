@@ -35,7 +35,8 @@ final class PrototypeSheetAnswer<Value: Sendable> {
     private let cancelled: Value
     private var waiting: CheckedContinuation<Value, Never>?
     private var given: Value?
-    private var isGiven = false
+    /// Answered or cancelled, even while the call that asked has yet to run on.
+    private(set) var isGiven = false
 
     init(cancelled: Value) { self.cancelled = cancelled }
 

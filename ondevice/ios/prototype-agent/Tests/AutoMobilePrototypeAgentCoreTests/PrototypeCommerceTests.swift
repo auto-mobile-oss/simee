@@ -314,12 +314,26 @@ final class PrototypeCommerceTests: XCTestCase {
         let store = Store()
         let shown = try Shown(store, SteppedClock())
         try await shown.tap("no_ads")
-        try await shown.tap("pro_monthly")
+        try await shown.tap("pro_monthly", into: "/data/other")
         shown.commerce.offer?.cancel()
         await shown.driver.settled()
         XCTAssertEqual(shown.outcomes(), ["too_many_in_flight", "cancelled"])
         XCTAssertEqual(shown.entitlements, held())
         XCTAssertTrue(store.records.isEmpty)
+    }
+
+    /// The session cancels a call when another writes to the same `into`.
+    func testAPurchaseIntoTheSamePlaceReplacesTheOpenSheet() async throws {
+        let shown = try Shown(Store(), SteppedClock())
+        try await shown.tap("no_ads")
+        try await shown.tap("pro_monthly")
+        XCTAssertEqual(shown.outcomes(), ["cancelled"])
+        XCTAssertEqual(shown.commerce.offer?.item.id, "pro_monthly")
+        shown.commerce.offer?.confirm()
+        await shown.driver.settled()
+        XCTAssertEqual(shown.outcomes(), ["cancelled", "success"])
+        XCTAssertEqual(shown.entitlements, held("pro_monthly"))
+        XCTAssertNil(shown.commerce.offer)
     }
 
     func testQueuedOutcomesPassTheSheetAndAPendingOneIsSettledLater() async throws {
