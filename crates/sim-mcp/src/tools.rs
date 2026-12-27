@@ -32,6 +32,7 @@ pub const LONG_RUNNING: &[&str] = &[
     // Draws every frame of a clip in software and encodes them (#3605).
     "demo_render",
     // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
+    "host_app",
     "host_test",
     // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
     "build_app",
@@ -470,9 +471,9 @@ const WITHHELD: &[(&str, &str, &str)] = &[
     (
         "screenshot",
         "path",
-        "The screen as a PNG by default. To read it, use max_size 1024 and format jpeg: far \
-         fewer bytes. width and height are the full size; \
-         resizing adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
+        "The screen as a PNG. To read it: max_size 1024 and format jpeg. \
+         width and height are the full size; \
+         resizing adds image_width, image_height (image coordinates times width / image_width). tap and swipe \
          take `screen`'s units (a folded foldable: the guest's layout)",
     ),
     (
@@ -763,10 +764,12 @@ fn output(tool: &str) -> Value {
             json!({"type": "object", "properties": {"added": names, "removed": names, "toolsets": {"type": "string"}, "blocked": names},
                 "required": ["added", "removed", "toolsets"]})
         }
-        // The image is a block; the structure is the screen's size, and a shaped image's format
-        // and size.
+        // The image is a block; the structure is the screen's size, a shaped image's format and size,
+        // and where to read the image again. `mime_type`, `bytes` and `captured_ns` come too and aren't
+        // listed: this one is in every agent's context (docs/mcp.md "Size budget").
         "screenshot" => json!({"type": "object", "properties": {"width": number, "height": number, "format": {"type": "string"},
-            "image_width": number, "image_height": number, "path": {"type": "string"}}, "required": ["width", "height"]}),
+            "image_width": number, "image_height": number, "path": {"type": "string"}, "uri": {"type": "string"}},
+            "required": ["width", "height"]}),
         _ => api_output(tool).unwrap_or_else(|| json!({})),
     };
     if tool == "recording_frame"
@@ -792,6 +795,18 @@ fn output(tool: &str) -> Value {
         // The still screen (the thumbnail, the scene's picture) is an image block, and `path` isn't offered.
         properties.remove("png");
         properties.remove("path");
+    }
+    // Where the picture can be read again (`crate::outputs`).
+    let kept = match tool {
+        "recording_frame" | "thumbnail" | "wait_idle" | "scene_render" => schema["properties"].as_object_mut(),
+        "observe" | "watch" => schema["properties"]["screenshot"]["properties"].as_object_mut(),
+        _ => None,
+    };
+    if let Some(properties) = kept {
+        properties.remove("png");
+        properties.insert("uri".into(), json!({"type": "string"}));
+        properties.insert("mime_type".into(), json!({"type": "string"}));
+        properties.insert("bytes".into(), number.clone());
     }
     match paged(tool) {
         Some(None) => {
@@ -1171,7 +1186,7 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
     {
         // The structure is everything but the bytes: the screen's size, and a shaped image's
         // format and size (#200).
-        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height", "path"]
+        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height", "path", "captured_ns"]
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
             .collect();
@@ -1193,6 +1208,17 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
     }
     if name == "contrast_check" {
         return contrast_result(value);
+    }
+    // The picture of a frame (#5507) follows it as an image block.
+    let mut value = value;
+    if matches!(name, "observe" | "watch")
+        && let Some(Value::String(png)) = value.get_mut("screenshot").and_then(Value::as_object_mut).and_then(|shot| shot.remove("png"))
+    {
+        let mut result = result_with(name, Ok(value), era, short_text);
+        if let Some(content) = result["content"].as_array_mut() {
+            content.push(json!({"type": "image", "data": png, "mimeType": "image/png"}));
+        }
+        return result;
     }
     // `wait_idle`'s still screen, when asked for, a thumbnail and `scene_render`'s picture are image
     // blocks too; the rest stays structure.

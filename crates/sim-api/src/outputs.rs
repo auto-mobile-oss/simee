@@ -67,6 +67,7 @@ const DEFS: &[(&str, &str)] = &[
             not_reproduced?: [string]"#,
     ),
     ("device", "{...@device_fields}"),
+    ("lease", "{owner: string, session?: string, expires_in_s: number, persist: boolean}"),
     (
         "device_fields",
         r#"udid: string, name: string, state: string, runtime_id: string, device_type_id: string, available: boolean,
@@ -77,7 +78,7 @@ const DEFS: &[(&str, &str)] = &[
         "admission",
         r#"{verdict: "admit"|"hold"|"backoff", reasons: [string], predicted: {subject?: string, devices?: number, admissible?: number,
             costs?: [object], boot_cpu_pct?: number, idle_cpu_pct?: number, boot_memory_bytes?: number, idle_memory_bytes?: number,
-            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null}, host_basis?: string}"#,
+            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null, cpu_idle_pct?: object|null}, host_basis?: string}"#,
     ),
     (
         "scene_fields",
@@ -241,7 +242,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
             | [{code: string, class: string, retryable: boolean, same_device: boolean, meaning: string}]",
     ),
-    ("identity", "{build: string, exe: string|null, env: string}"),
+    ("identity", "{version: string, build: string, exe: string|null, env: string, app: string, state_dir: string|null}"),
     (
         "devtools",
         "{host: {pid: number, age_ms: number, version?: number}, panels?: [{id: string, name: string, summary: string, published: boolean}], panel?: string, snapshot?: object}",
@@ -253,11 +254,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
             findings: [{area: string, id: string, status: "ok"|"info"|"warn"|"fail", finding: string,
                 fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null}],
-            summary: {ok: number, info: number, warn: number, fail: number}}"#,
+            summary: {ok: number, info: number, warn: number, fail: number, ready: boolean}}"#,
     ),
     (
         "host",
-        r#"{snapshot: object, averages: [object], load_trend: string, thermal_state: string|null, thresholds: object,
+        r#"{snapshot: object, averages: [object], load_trend: string, load1: {now: number, judged: number}|null, cpu_idle_pct: {now: number, judged: number}|null, thermal_state: string|null, thresholds: object,
             verdict: {verdict: "admit"|"hold"|"backoff", reason: string, reasons: [string], load_limit: number|null}, reasons: [string],
             hogs: [{process: string, pid: number, cpu_pct?: number, respawns_per_min: number, since: number, hint?: string}],
             hogs_unavailable?: string, hogs_note?: string, history_note?: string}"#,
@@ -277,7 +278,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "devices",
-        "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
+        "[{...@device_fields, lease?: @lease|null, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
             remote?: boolean, boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}]"),
@@ -440,7 +441,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{ceiling: number|null, limits: [{scope: string, used: number, limit: number, remaining: number}], running: number,
             devices: [object], queue: [{position: number, pid: number, method: string,
             subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
-            headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
+            headroom: [{platform: string, form_factor: string, admissible: number, booted: number|null, held: number|null,
+            reusable: number|null, verdict: "admit"|"hold"|"backoff",
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
@@ -638,7 +640,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, hash?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
+        "{width: number, height: number, captured_ns?: number, png?: string, jpeg?: string, hash?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
@@ -979,7 +981,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "prototype",
         r#"{id?: string, revision?: number, uploaded?: [string], saved?: object|[object]|null, pin?: object|null, pin_error?: string, deleted?: boolean, cleared?: number,
-            advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, device?: object, device_revision?: number|null, dismissed?: [string],
+            advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, items?: [object], media_sent?: string, item?: string, path?: string, bytes?: number, sha256?: string,
+            into?: string, removed?: [string], device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
             connected?: boolean, supported_commands?: [string]|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",
@@ -1226,11 +1229,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             view?: {name: "automobile"|"raw", display: number, api: number|null}, incomplete?: string, truncation?: [string], sources?: [string],
             covered?: [{window: number, node: string, label: string, bounds: object, by: {window: number, node: string, label: string},
             nodes: [object], nodes_omitted?: number}], covered_omitted?: number, other_displays?: [object],
+            screenshot?: {png?: string, width: number, height: number, captured_ns: number, seq: number, skew_ms: number|null, backend_used?: string, fallback_reason?: string},
             supplement?: {merged: boolean, source?: string, reason?: string, window?: number, nodes?: number, package?: string, why?: string},
             windows: [{id: number, kind: string, app: string|null, bounds: object, display: number, layer: number, active: boolean,
             focused: boolean, incomplete?: string, hash: string, root: object|null}], backend_used: "native"|"stock"}"#,
     ),
-    ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
+    ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string, screenshot?: {png?: string, width: number, height: number, captured_ns: number, seq: number, skew_ms: number|null, backend_used?: string, fallback_reason?: string}}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
     ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: number, at?: {x: number, y: number}, no_tap?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
     ("global_action", "{accepted: boolean, action: string, via?: string}"),
@@ -1251,7 +1255,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
             software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button: string}]}"#),
+    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button?: string, leave?: boolean}]}"#),
     (
         "system_alert",
         r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"paste"|"chooser"|"other", title: string|null, message: string|null,
@@ -1419,7 +1423,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "notification_post",
-        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}, backend_used: "native"|"stock", fallback_reason?: string} | {via: "push", bundle_id: string, note: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification_policy",
@@ -1537,7 +1541,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
         "prototype_export",
-        r#"{id: any, format: "compose"|"swiftui"|"embed", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
+        r#"{id: any, format: "compose"|"swiftui"|"embed"|"web", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
+            frame?: string, images_missing?: [string],
             bytes: number, sha256: string, source?: string, path?: string}"#,
     ),
     (
@@ -1550,6 +1555,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{status: "built"|"failed"|"timeout"|"no_artifact", built: boolean, tool: "xcode"|"gradle"|"bazel",
             target_os: "ios"|"tvos"|"watchos"|"visionos"|"android"|null, artifact?: string, artifacts?: [string], errors?: [string], exit_code?: number,
             duration_ms: number, command: [string], output: string, output_truncated: boolean}"#,
+    ),
+    (
+        "host_app",
+        r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, package?: string, activity?: string, start_ms?: number,
+            steps: [{step: string, ok: boolean, ms: number, activity?: string, home?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
+            screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
+            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean,
+            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi: number},
+            runtime: {release: string, api: number}, pid: number, duration_ms: number, timeout_s: number, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),
     (
         "host_test",
@@ -1749,9 +1763,27 @@ pub fn output_schema(method: &str) -> Option<Value> {
     METHODS.iter().any(|(m, ..)| *m == method).then(|| parse(spec).unwrap_or_else(|e| panic!("OUTPUTS[{method}]: {e}")))
 }
 
+/// [`output_schema`] with each shared type left as `{"$ref": "#/defs/<name>"}` ([`output_def`]), for
+/// a file that holds every method's (`clients/methods.json`).
+pub fn output_schema_with_refs(method: &str) -> Option<Value> {
+    let (_, spec) = OUTPUTS.iter().find(|(m, _)| *m == method)?;
+    Some(parse_with(spec, true).unwrap_or_else(|e| panic!("OUTPUTS[{method}]: {e}")))
+}
+
+/// The schema of the shared type an [`output_schema_with_refs`] names, its own shared types left as
+/// references too.
+pub fn output_def(name: &str) -> Option<Value> {
+    Some(parse_with(def(name).ok()?, true).unwrap_or_else(|e| panic!("DEFS[{name}]: {e}")))
+}
+
 /// Parses a type written in the grammar above into a schema.
 fn parse(spec: &str) -> Result<Value, String> {
-    let mut p = Parser { s: spec.as_bytes(), at: 0 };
+    parse_with(spec, false)
+}
+
+/// [`parse`], a shared type written as a reference to it when `refs`.
+fn parse_with(spec: &str, refs: bool) -> Result<Value, String> {
+    let mut p = Parser { s: spec.as_bytes(), at: 0, refs };
     let schema = p.union()?;
     p.space();
     if p.at != p.s.len() {
@@ -1767,6 +1799,7 @@ fn def(name: &str) -> Result<&'static str, String> {
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
+    refs: bool,
 }
 
 impl Parser<'_> {
@@ -1834,7 +1867,9 @@ impl Parser<'_> {
             }
             Some(b'@') => {
                 self.at += 1;
-                parse(def(&self.word())?)
+                let name = self.word();
+                let spec = def(&name)?;
+                if self.refs { Ok(json!({"$ref": format!("#/defs/{name}")})) } else { parse(spec) }
             }
             _ => match self.word().as_str() {
                 "any" => Ok(json!({})),
@@ -1872,7 +1907,7 @@ impl Parser<'_> {
                         self.expect(b'.')?;
                     }
                     self.expect(b'@')?;
-                    let mut inner = Parser { s: def(&self.word())?.as_bytes(), at: 0 };
+                    let mut inner = Parser { s: def(&self.word())?.as_bytes(), at: 0, refs: self.refs };
                     inner.fields(properties, required)?;
                 }
                 _ => {
@@ -1901,7 +1936,7 @@ fn join(alts: Vec<Value>) -> Value {
     if alts.len() == 1 {
         return alts.into_iter().next().unwrap_or_default();
     }
-    let plain = |v: &Value| v.as_object().is_some_and(|o| o.len() == 1 && o["type"].is_string());
+    let plain = |v: &Value| v["type"].is_string() && v.as_object().is_some_and(|o| o.len() == 1);
     let choices = |v: &Value| v["type"] == "string" && v["enum"].is_array() && v.as_object().is_some_and(|o| o.len() == 2);
     if alts.iter().all(choices) {
         let all: Vec<Value> = alts.iter().flat_map(|a| a["enum"].as_array().cloned().unwrap_or_default()).collect();
@@ -2050,5 +2085,30 @@ mod tests {
         assert_eq!(output_schema("devices").expect("devices")["items"]["properties"]["platform"]["enum"], json!(["ios", "android"]));
         assert_eq!(parse("{a: }").map(|_| ()).map_err(|e| !e.is_empty()), Err(true));
         assert!(parse("wat").is_err() && parse("@nope").is_err() && parse("[string").is_err());
+    }
+
+    #[test]
+    fn a_shared_type_can_stay_a_reference_and_every_reference_resolves() {
+        fn refs(v: &Value, seen: &mut std::collections::BTreeSet<String>) {
+            if let Some(name) = v["$ref"].as_str().and_then(|r| r.strip_prefix("#/defs/"))
+                && seen.insert(name.to_owned())
+            {
+                refs(&output_def(name).unwrap_or_else(|| panic!("no shared type `{name}`")), seen);
+            }
+            match v {
+                Value::Object(o) => o.values().for_each(|v| refs(v, seen)),
+                Value::Array(a) => a.iter().for_each(|v| refs(v, seen)),
+                _ => {}
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (method, _) in OUTPUTS {
+            refs(&output_schema_with_refs(method).expect(method), &mut seen);
+        }
+        assert!(seen.contains("device") && seen.contains("rate"), "{seen:?}");
+        // A nullable shared type is either of two schemas, not a reference with a `type` beside it.
+        let nullable = json!({"anyOf": [{"$ref": "#/defs/rate"}, {"type": "null"}]});
+        assert_eq!(parse_with("@rate|null", true), Ok(nullable));
+        assert_eq!(output_schema_with_refs("tap"), output_schema("tap"), "no shared type: the same schema");
     }
 }

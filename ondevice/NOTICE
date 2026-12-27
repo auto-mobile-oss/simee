@@ -6,7 +6,9 @@ ondevice/ios/FilesFixture, ondevice/ios/UserDefaultsProbe, ondevice/ios/CameraPo
 ondevice/ios/sdk-port-contract.json, ondevice/schemas, ondevice/samples, ondevice/test and ondevice/benchmark contain code and data
 imported from AutoMobile (https://github.com/auto-mobile-oss/auto-mobile, commit
 c3d9a7e29f26e7e1395431c38a91af09bd82b7b8), Copyright AutoMobile authors and contributors, and are
-licensed under the Apache License, Version 2.0 (ondevice/android/LICENSE). The
+licensed under the Apache License, Version 2.0 (ondevice/android/LICENSE). ProtoViewer's terms of use
+(their text included) and its pinned web view are adapted from two AutoMobile pull requests that commit
+doesn't have (auto-mobile-oss/auto-mobile#19518 and #19515), under the same license. The
 Playground apps' Shantell Sans font is under the SIL Open Font License 1.1
 (ondevice/ios/Playground/licenses/ShantellSans-OFL.txt). See
 ondevice/android/UPSTREAM.md and ondevice/ios/UPSTREAM.md for what changed. The rest of simee is Apache-2.0 too (LICENSE).

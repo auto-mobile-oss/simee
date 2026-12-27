@@ -91,6 +91,18 @@ pub(super) fn assets(v: Option<&Value>) -> Result<Vec<Asset>, String> {
     Ok(out)
 }
 
+/// An image's id, type and bytes.
+type Image = (String, &'static str, Vec<u8>);
+
+/// The files of `assets` as images for a web page (`prototype_export`).
+pub(crate) fn images(v: Option<&Value>) -> Result<Vec<Image>, String> {
+    let image = |a: Asset| match a.content {
+        Content::Whole(bytes) if a.kind.mime.starts_with("image/") => Ok((a.id, a.kind.mime, bytes)),
+        _ => Err(format!("prototype: a web page takes PNG, JPEG and WebP images; asset `{}` is {}", a.id, a.kind.mime)),
+    };
+    assets(v)?.into_iter().map(image).collect()
+}
+
 /// The file at `path`: its first bytes say whether it is media, which is only read through for its checksum.
 fn read(id: &str, path: &str) -> Result<Asset, String> {
     let unreadable = |e: std::io::Error| format!("prototype: can't read asset `{id}` ({path}): {e}");
@@ -134,20 +146,30 @@ pub(super) fn upload(
             Content::Media { path, size, sha256 } => {
                 let check = Outgoing::begin(&a.id, a.kind.mime, *size, sha256).map_err(|e| named(format!("prototype: {e}")))?;
                 let begin = json!({"id": a.id, "mimeType": a.kind.mime, "size": size, "sha256": sha256});
-                send(state, device, &mut *connect, "put_prototype_asset_begin", begin).map_err(named)?;
-                match stream(state, device, &a.id, path, check, connect) {
-                    Ok(how) => out.media_sent = Some(how),
-                    Err(e) => {
-                        // Best effort: the device drops an unfinished upload itself when the connection goes.
-                        let _ = send(state, device, &mut *connect, "put_prototype_asset_abort", json!({"id": a.id}));
-                        return Err(named(e));
-                    }
-                }
+                out.media_sent = Some(send_media(state, device, path, check, begin, connect).map_err(named)?);
             }
         }
         out.ids.push(a.id.clone());
     }
     Ok(out)
+}
+
+/// One chunked upload of the file at `path`: `begin`, its bytes and the commit; returns how they went.
+/// One that fails part way is ended on the device too.
+pub(super) fn send_media(
+    state: &mut State,
+    device: &str,
+    path: &Path,
+    check: Outgoing,
+    begin: Value,
+    connect: &mut impl FnMut() -> Result<Link, String>,
+) -> Result<&'static str, String> {
+    let id = begin["id"].as_str().unwrap_or_default().to_owned();
+    send(state, device, &mut *connect, "put_prototype_asset_begin", begin)?;
+    stream(state, device, &id, path, check, connect).inspect_err(|_| {
+        // Best effort: the device drops an unfinished upload itself when the connection goes.
+        let _ = send(state, device, &mut *connect, "put_prototype_asset_abort", json!({"id": id}));
+    })
 }
 
 /// Sends the bytes of an upload the device has begun, and commits it; returns how they went.

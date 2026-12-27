@@ -5,6 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::contract::contract;
+use crate::media_item;
 
 /// The codes a platform call can fail with.
 pub const PLATFORM_ERROR_CODES: [&str; 8] =
@@ -37,15 +38,15 @@ pub fn check_event(event: &str, data: &Value) -> Result<(), String> {
             "unknown platform event `{event}`: use <module>.<event> of the prototype contract, for example location.updated"
         ));
     }
-    if !data.is_object() {
+    let Some(fields) = data.as_object() else {
         return Err("`data` must be a JSON object, the event's payload".into());
-    }
+    };
     let bytes = json!({"event": event, "data": data, "simulated": true}).to_string().len();
     let most = budget();
     if bytes > most {
         return Err(format!("the event is {bytes} bytes as the prototype gets it, over the {most}-byte limit; send less `data`"));
     }
-    Ok(())
+    crate::ble::check_event(event, fields).map_err(|e| format!("`data`: {e}"))
 }
 
 /// Whether `outcome` may answer the next `call`: `{result}` or `{error: {code, message?}}`.
@@ -58,6 +59,10 @@ pub fn check_outcome(call: &str, outcome: &Value) -> Result<(), String> {
     };
     let one = outcome.as_object().filter(|o| o.len() == 1).ok_or_else(shape)?;
     if let Some(result) = one.get("result") {
+        if media_item::most_files(call).is_some() {
+            // Paths stay on the host, so the device's limit isn't theirs.
+            return media_item::result_files(call, result).map(drop);
+        }
         result_error(call, result).map_or(Ok(()), Err)?;
     } else {
         let error = one.get("error").and_then(Value::as_object).ok_or_else(shape)?;
@@ -77,10 +82,6 @@ pub fn check_outcome(call: &str, outcome: &Value) -> Result<(), String> {
 /// Why a result can't stand for `call`'s, for the calls with one of their own.
 fn result_error(call: &str, result: &Value) -> Option<String> {
     match call {
-        // The device builds these from media files, which nothing can give it yet.
-        "mediaLibrary.pick" | "camera.capture" => Some(format!(
-            "a simulated {call} result needs media put on the device for it, which no runtime takes yet; an error works: {{error: {{code: \"cancelled\"}}}}"
-        )),
         "share.open" => {
             let ok = |r: &Map<String, Value>| {
                 matches!(r.get("outcome").and_then(Value::as_str), Some("shared" | "unknown"))
@@ -89,6 +90,13 @@ fn result_error(call: &str, result: &Value) -> Option<String> {
             };
             (!result.as_object().is_some_and(ok)).then(|| {
                 "a share.open result is {outcome: \"shared\" or \"unknown\", target?}; for a cancel, give {error: {code: \"cancelled\"}}".into()
+            })
+        }
+        // The device looks the account up in the spec and signs it in, so a result says who and no more.
+        "auth.signIn" => {
+            let ok = |r: &Map<String, Value>| r.len() == 1 && r.get("userId").is_some_and(Value::is_string);
+            (!result.as_object().is_some_and(ok)).then(|| {
+                "an auth.signIn result is {userId: an id in the spec's auth.accounts}; for a cancel, give {error: {code: \"cancelled\"}}".into()
             })
         }
         _ => None,
@@ -109,6 +117,7 @@ mod tests {
             ("share.open", json!({}), "unknown platform event"),
             ("battery.changed", json!([1]), "JSON object"),
             ("battery.changed", json!({"x": "y".repeat(4096)}), "over the 4096-byte limit"),
+            ("ble.adapter", json!({"peripherals": [{"id": "x"}]}), "`data`: peripherals[0].name must be"),
         ] {
             let e = check_event(event, &data).unwrap_err();
             assert!(e.contains(want), "{event}: {e}");
@@ -117,11 +126,17 @@ mod tests {
 
     #[test]
     fn an_outcome_is_one_result_or_one_known_error() {
+        // `/a.png` has no drive, so it isn't absolute on Windows.
+        let at = |name: String| std::env::temp_dir().join(name);
         for (call, outcome) in [
             ("commerce.purchase", json!({"result": {"status": "purchased"}})),
             ("test.echo", json!({"result": null})),
             ("share.open", json!({"result": {"outcome": "shared", "target": "Mail"}})),
+            ("mediaLibrary.pick", json!({"result": {"files": vec![at(format!("{}.png", "p".repeat(100))); 64]}})),
             ("camera.capture", json!({"error": {"code": "cancelled"}})),
+            ("auth.signIn", json!({"result": {"userId": "u2"}})),
+            ("auth.signIn", json!({"error": {"code": "unavailable"}})),
+            ("auth.signOut", json!({"result": {}})),
             ("biometric.authenticate", json!({"error": {"code": "permission_denied", "message": "no"}})),
         ] {
             check_outcome(call, &outcome).unwrap();
@@ -134,7 +149,9 @@ mod tests {
             ("test.echo", json!({"error": {"code": "timeout", "message": "m".repeat(201)}}), "200 characters"),
             ("test.echo", json!({"result": "r".repeat(4096)}), "over the 4096-byte limit"),
             ("share.open", json!({"result": {"outcome": "shared", "simulated": true}}), "share.open result"),
-            ("mediaLibrary.pick", json!({"result": {"files": ["/a.png"]}}), "no runtime takes"),
+            ("mediaLibrary.pick", json!({"result": {"files": [at("a.gif".into())]}}), "1 to 64 absolute paths"),
+            ("auth.signIn", json!({"result": {"userId": "u2", "token": "t"}}), "auth.signIn result"),
+            ("auth.signIn", json!({"result": {"userId": 2}}), "auth.signIn result"),
         ] {
             let e = check_outcome(call, &outcome).unwrap_err();
             assert!(e.contains(want), "{call} {outcome}: {e}");

@@ -440,8 +440,8 @@ jobs:
   # The tests (#4291: the lints are `linux-lint`, beside it): the crates the off-by-default features
   # change, under those features, and the repository's test-script checks.
   linux:
-    needs: mac-route
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux,'))
+    needs: [mac-route, mek-route]
+    if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',linux,') && ((!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux,'))) }}
     # The owner's pull requests run on the Fly runners when SIMEE_FLY_POOL_ENABLED is set: their
     # volume keeps the last job's `target`, so cargo builds only what changed (docs/development.md
     # "Fly runners"). Steps marked `(!startsWith(runner.name, 'simee-fly'))` are the hosted runner's
@@ -550,6 +550,17 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
         if: steps.scope.outputs.run == 'true'
+      # x86_64 hosted runners expose /dev/kvm: emu-x86diff's tests, which
+      # skip themselves without it (so this comes before them), and emu-kvm's, which drive real KVM guests and which
+      # `linux-coverage` runs after the merge on a hosted runner, whatever this one has (the Fly
+      # runners have no /dev/kvm, and a Namespace runner may not).
+      - id: kvm
+        run: |
+          if [ -e /dev/kvm ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::no /dev/kvm on $RUNNER_NAME: emu-kvm's KVM tests run after the merge"; fi
+        if: (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
+      - uses: ./.github/actions/enable-kvm
+        if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
       # Two tests per CPU (sixteen on a Fly or Namespace runner's eight CPUs; eight on the four of a hosted one,
       # unmeasured at more): most of the slow tests wait (on a socket, a timer, a child process)
       # rather than compute. Under coverage, eight on four CPUs took the tests from 71 s to 43 s; on
@@ -587,16 +598,6 @@ jobs:
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
-      # x86_64 hosted runners expose /dev/kvm: emu-kvm's tests that drive real KVM guests, which
-      # `linux-coverage` runs after the merge on a hosted runner, whatever this one has (the Fly
-      # runners have no /dev/kvm, and a Namespace runner may not).
-      - id: kvm
-        run: |
-          if [ -e /dev/kvm ]; then echo "present=true" >> "$GITHUB_OUTPUT"
-          else echo "::notice::no /dev/kvm on $RUNNER_NAME: emu-kvm's KVM tests run after the merge"; fi
-        if: (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
-      - uses: ./.github/actions/enable-kvm
-        if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
       - run: cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(/_cost$/)'
         if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
       - if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')) && (!cancelled())
@@ -632,6 +633,62 @@ jobs:
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
           commit: ${{ github.sha }}
+
+  # The part of `linux` that mek's machines can't run, on a pull request whose `linux` mek has (MEK_JOBS): the tests that need
+  # KVM, Chromium, Node, sqlite3 or the Android SDK (scripts/ci/linux-host-tests.sh), emu-kvm's guests, and the job's script tests.
+  # It starts at once, beside mek. `ci-ok` wants it green when mek answered `linux` (scripts/ci/mek-route.sh --verify). When mek had no
+  # answer `linux` runs all of it, these included.
+  linux-host:
+    if: github.event_name == 'pull_request' && contains(format(',{0},', vars.MEK_JOBS), ',linux,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh linux-host
+      # `linux`'s cache entry: the same paths and prefix.
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+        if: steps.scope.outputs.run == 'true'
+      - run: scripts/ci/apt-install.sh nasm mold
+        timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true'
+      - uses: ./.github/actions/mold
+        if: steps.scope.outputs.run == 'true'
+      - name: Workspace crates' mtimes
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if false target
+        if: steps.scope.outputs.run == 'true'
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+        if: steps.scope.outputs.run == 'true'
+      # Before the tests, not after them as in `linux`: emu-x86diff's need it too. It fails without /dev/kvm.
+      - uses: ./.github/actions/enable-kvm
+        if: steps.scope.outputs.run == 'true'
+      - run: scripts/ci/linux-host-tests.sh
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (!cancelled())
+        run: scripts/ci/flaky-report.sh
+      - run: cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(/_cost$/)'
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (!cancelled())
+        run: scripts/ci/flaky-report.sh
+      - run: scripts/test-coverage-prune.sh
+        if: steps.scope.outputs.run == 'true'
+      - run: scripts/test-coverage-report.sh
+        if: steps.scope.outputs.run == 'true'
+      - run: scripts/test-check-new-crates.sh
+        if: steps.scope.outputs.run == 'true'
 
   # The crates with `tls` and `inspect` (default features of `simee`) again, with `simee` out of
   # the selection so both are off: the tests of a build without them (`--no-default-features`,
@@ -1617,7 +1674,9 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
-          sparse-checkout: scripts/ci/nightly-red-issue.sh
+          sparse-checkout: |
+            scripts/ci/nightly-red-issue.sh
+            scripts/ci/first-failing-step.sh
           sparse-checkout-cone-mode: false
       - run: bash scripts/ci/nightly-red-issue.sh
         env:
@@ -1754,7 +1813,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [runner-scope, mac-route, mek-route, checks, script-tests, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [runner-scope, mac-route, mek-route, checks, script-tests, linux-lint, linux, linux-host, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict, taken for a job with no check of its own,
     # waits for every job of its pipeline, the Windows jobs it starts on GitHub's runners too (about 40 minutes

@@ -16,7 +16,25 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 /// The tables and keys the file knows; anything else is an error naming it.
-const TOP: [&str; 10] = ["namespace", "state_dir", "socket", "ports", "ceilings", "pools", "goldens", "sessions", "mcp", "logging"];
+const TOP: [&str; 17] = [
+    "namespace",
+    "state_dir",
+    "cache_dir",
+    "download_dir",
+    "run_dir",
+    "avd_dir",
+    "android_sdk_dir",
+    "ios_device_set",
+    "xcode_dir",
+    "socket",
+    "ports",
+    "ceilings",
+    "pools",
+    "goldens",
+    "sessions",
+    "mcp",
+    "logging",
+];
 const LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
 /// One pool, as `pool_set` takes it.
@@ -61,6 +79,15 @@ pub struct Mcp {
 pub struct HostConfig {
     pub namespace: Option<String>,
     pub state_dir: Option<PathBuf>,
+    /// The other directories simee writes to ([`crate::dirs`]).
+    pub cache_dir: Option<PathBuf>,
+    pub download_dir: Option<PathBuf>,
+    pub run_dir: Option<PathBuf>,
+    /// Where devices, the Android SDK and Xcodes are (#5612), under the platform's own variables.
+    pub avd_dir: Option<PathBuf>,
+    pub android_sdk_dir: Option<PathBuf>,
+    pub ios_device_set: Option<PathBuf>,
+    pub xcode_dir: Option<PathBuf>,
     pub socket: Option<PathBuf>,
     pub emu_ports: Option<RangeInclusive<u16>>,
     pub ceilings: Ceilings,
@@ -244,7 +271,15 @@ pub fn parse(text: &str) -> R<HostConfig> {
         crate::namespace::check_name(&n)?;
         c.namespace = Some(n);
     }
-    c.state_dir = item("state_dir").map(|v| string(v, "state_dir")).transpose()?.map(PathBuf::from);
+    let dir = |k: &str| Ok::<_, String>(item(k).map(|v| string(v, k)).transpose()?.map(PathBuf::from));
+    c.state_dir = dir("state_dir")?;
+    c.cache_dir = dir("cache_dir")?;
+    c.download_dir = dir("download_dir")?;
+    c.run_dir = dir("run_dir")?;
+    c.avd_dir = dir("avd_dir")?;
+    c.android_sdk_dir = dir("android_sdk_dir")?;
+    c.ios_device_set = dir("ios_device_set")?;
+    c.xcode_dir = dir("xcode_dir")?;
     c.socket = item("socket").map(|v| string(v, "socket")).transpose()?.map(PathBuf::from);
     if let Some(v) = item("ports") {
         let t = table(v, "ports")?;
@@ -322,8 +357,25 @@ impl HostConfig {
         if let Some(p) = &self.socket {
             all.push(("SIMEE_SOCKET", p.clone().into_os_string()));
         }
-        if let Some(p) = &self.state_dir {
-            all.push(("SIMEE_STATE_DIR", p.clone().into_os_string()));
+        for (key, dir) in [
+            ("SIMEE_STATE_DIR", &self.state_dir),
+            (crate::dirs::CACHE_ENV, &self.cache_dir),
+            (crate::dirs::DOWNLOAD_ENV, &self.download_dir),
+            (crate::dirs::RUN_ENV, &self.run_dir),
+            (crate::device::DEVICE_SET_ENV, &self.ios_device_set),
+            (crate::dirs::XCODE_ENV, &self.xcode_dir),
+        ] {
+            if let Some(p) = dir {
+                all.push((key, p.clone().into_os_string()));
+            }
+        }
+        // As the platform's variables, all of which win over the file, whichever one is set.
+        if let Some(p) = self.avd_dir.as_ref().filter(|_| !["ANDROID_EMULATOR_HOME", "ANDROID_USER_HOME"].iter().any(|k| is_set(k))) {
+            all.push(("ANDROID_AVD_HOME", p.clone().into_os_string()));
+        }
+        let sdk = ["ANDROID_HOME", "ANDROID_SDK_ROOT"];
+        if let Some(p) = self.android_sdk_dir.as_ref().filter(|_| !sdk.iter().any(|k| is_set(k))) {
+            all.extend(sdk.map(|k| (k, p.clone().into_os_string())));
         }
         if let Some(r) = &self.emu_ports {
             all.push(("SIMEE_EMU_PORTS", format!("{}-{}", r.start(), r.end()).into()));
@@ -377,6 +429,13 @@ impl HostConfig {
         [
             ("namespace", self.namespace != running.namespace),
             ("state_dir", self.state_dir != running.state_dir),
+            ("cache_dir", self.cache_dir != running.cache_dir),
+            ("download_dir", self.download_dir != running.download_dir),
+            ("run_dir", self.run_dir != running.run_dir),
+            ("avd_dir", self.avd_dir != running.avd_dir),
+            ("android_sdk_dir", self.android_sdk_dir != running.android_sdk_dir),
+            ("ios_device_set", self.ios_device_set != running.ios_device_set),
+            ("xcode_dir", self.xcode_dir != running.xcode_dir),
             ("socket", self.socket != running.socket),
             ("ports.emu", self.emu_ports != running.emu_ports),
             ("sessions", self.session_windows != running.session_windows),

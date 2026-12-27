@@ -772,7 +772,7 @@ impl Inner {
         let parsed = parsed.and_then(|(name, mut args)| {
             if policy.tools_disabled.contains(&name) {
                 return Err(RpcError::invalid_params(format!(
-                    "Tool `{name}` isn't available to this session-scoped token: it works on the session's device only, not on devices, pools or sessions (docs/mcp-safety.md)"
+                    "Tool `{name}` isn't available to a client of one session: it works on the session's device only, not on devices, pools or sessions (docs/mcp-safety.md)"
                 ))
                 .with_data(json!({"tool": name, "scoped": true})));
             }
@@ -792,7 +792,10 @@ impl Inner {
                 if let Some(owner) = &policy.owner
                     && let Some(fields) = args.as_object_mut()
                 {
-                    fields.entry("owner").or_insert_with(|| json!(owner));
+                    let named = fields.entry("owner").or_insert(Value::Null);
+                    if named.is_null() {
+                        *named = json!(owner);
+                    }
                 }
             }
             Ok((name, args))

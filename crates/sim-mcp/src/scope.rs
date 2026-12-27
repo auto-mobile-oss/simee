@@ -17,21 +17,26 @@
 //! above `sim-api`, so no session record, receipt or call trace ever holds it; a result kept as a
 //! file leaves it out (`inline_token`) and a finished task gives it to one `tasks/get`
 //! (`forget_token`). It is compared in constant time against every live scope. It dies when `session_close` runs (revoked before the device is reset),
-//! when the session ends any other way, or when the server stops.
+//! when the session ends any other way, or when the server stops. For [`ENDED_KEPT`] after the
+//! session's end its requests are told so (`session_ended`, #5465), from the token's hash.
 //!
 //! The token's client can't heartbeat the session (it is served no session tools), so the server
 //! does for as long as it runs (`Keeper`): the session ends 2 minutes after the client's last call.
 
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::error_detail::coded;
 
 use crate::backend::Backend;
 use crate::http::{bearer, same};
 use crate::keeper::Keeper;
+use crate::policy::ClientPolicy;
 use crate::safety::Safety;
 use crate::server::Server;
 use crate::tools::{self, Toolsets};
@@ -41,6 +46,12 @@ pub const MAX_SCOPES: usize = 256;
 
 /// The subdirectory of the state directory the token files live in.
 pub const DIR: &str = "mcp-sessions";
+
+/// How long an ended session's token is still told apart from one that never was (#5465).
+pub const ENDED_KEPT: Duration = Duration::from_secs(600);
+
+/// The most ended tokens remembered: past it the oldest is forgotten.
+const MAX_ENDED: usize = 1024;
 
 /// Tools a scoped token is never served: they create, delete or reshape devices, or act on the
 /// host, the fleet or the broker, not on the session's device.
@@ -166,10 +177,43 @@ impl Scope {
     }
 }
 
-/// The live scoped tokens.
+/// A token whose session ended: its hash alone, so what is kept opens nothing.
+struct Ended {
+    hash: String,
+    why: String,
+    at: Instant,
+}
+
+/// The live scoped tokens, and for [`ENDED_KEPT`] the ended ones.
 #[derive(Default)]
 pub struct Scopes {
     entries: Mutex<Vec<Arc<Scope>>>,
+    ended: Mutex<VecDeque<Ended>>,
+}
+
+fn hash(token: &str) -> Option<String> {
+    sim_core::desktop_fetch::sha256_hex(token.as_bytes()).ok()
+}
+
+/// Narrows `policy` to one session's device: that device alone, whose calls carry the session's
+/// `owner`, and no fleet tool ([`is_fleet`]). The caller checked that the policy allows the device.
+pub(crate) fn confine(policy: &mut ClientPolicy, device: &str, owner: &str) {
+    policy.devices = Some(vec![device.to_owned()]);
+    policy.default_device = Some(device.to_owned());
+    policy.owner = Some(owner.to_owned());
+    policy.tools_disabled.extend(tools::all_tools().filter(|t| is_fleet(t)).map(str::to_owned));
+}
+
+/// Whether `device` can be all a policy allows (its patterns have no escape: a device named with one
+/// would match others), and `policy` allows it, as the error that says why not.
+pub(crate) fn confinable(policy: &ClientPolicy, device: &str) -> Result<(), String> {
+    if device.is_empty() || device.contains(['*', '?']) {
+        return Err(format!("device `{device}` can't be the only device of a scoped token (it has `*` or `?`)"));
+    }
+    if !policy.allows_device(device, device, &Default::default()) {
+        return Err(format!("the server's device policy doesn't allow device `{device}`, so no token can be scoped to it"));
+    }
+    Ok(())
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -190,22 +234,11 @@ impl Scopes {
         if !safe_name(session) {
             return Err(format!("session id `{session}` can't name a token file"));
         }
-        // The policy's patterns have no escape: a device named with one would match others.
-        if device.is_empty() || device.contains(['*', '?']) {
-            return Err(format!("device `{device}` can't be the only device of a scoped token (it has `*` or `?`)"));
-        }
-        let policy = base.default_policy();
-        if !policy.allows_device(device, device, &Default::default()) {
-            return Err(format!("the server's device policy doesn't allow device `{device}`, so no token can be scoped to it"));
-        }
+        confinable(&base.default_policy(), device)?;
         let requested = ask.toolsets.as_ref().map(|names| Toolsets::parse(&names.join(","))).transpose()?;
-        let disabled: std::collections::BTreeSet<String> =
-            tools::all_tools().filter(|t| is_fleet(t)).map(str::to_owned).chain(ask.tools_disabled.iter().cloned()).collect();
         let safety = Arc::new(base.scoped(|p| {
-            p.devices = Some(vec![device.to_owned()]);
-            p.default_device = Some(device.to_owned());
-            p.owner = Some(owner.to_owned());
-            p.tools_disabled = disabled;
+            confine(p, device, owner);
+            p.tools_disabled.extend(ask.tools_disabled.iter().cloned());
             if let Some(requested) = requested {
                 p.toolsets = Some(match p.toolsets.take() {
                     Some(own) => requested.intersect(&own),
@@ -233,11 +266,11 @@ impl Scopes {
             scope.remove_file();
             return Err(format!("{MAX_SCOPES} scoped tokens are live: close a session first"));
         }
-        // A session has one token: opening again replaces it.
+        // A session has one token: opening again replaces it, and its file (the same path).
         entries.retain(|s| {
             let keep = s.session != session;
             if !keep {
-                s.remove_file();
+                s.ended.store(true, Ordering::SeqCst);
             }
             keep
         });
@@ -260,20 +293,39 @@ impl Scopes {
         found
     }
 
-    /// Revokes every token of `session`; they are refused from now on.
-    pub fn revoke(&self, session: &str) -> Vec<Arc<Scope>> {
+    /// Revokes every token of `session`; from now on they are refused, for [`ENDED_KEPT`] with `why`.
+    pub fn revoke(&self, session: &str, why: &str) -> Vec<Arc<Scope>> {
         let mut entries = lock(&self.entries);
         let (gone, kept): (Vec<_>, Vec<_>) = entries.drain(..).partition(|s| s.session == session);
         *entries = kept;
+        // While the live ones are locked, so that no request finds the token in neither.
+        let mut ended = lock(&self.ended);
         for scope in &gone {
             scope.remove_file();
+            if let Some(hash) = hash(&scope.token) {
+                ended.push_back(Ended { hash, why: why.to_owned(), at: Instant::now() });
+            }
         }
+        let over = ended.len().saturating_sub(MAX_ENDED);
+        ended.drain(..over);
         gone
     }
 
     /// What the live token of `session` was asked with.
     fn ask_of(&self, session: &str) -> Option<Ask> {
         lock(&self.entries).iter().find(|s| s.session == session).map(|s| s.ask.clone())
+    }
+
+    /// Why the session of an `Authorization` header's token ended, if it did within [`ENDED_KEPT`].
+    pub fn why_ended(&self, authorization: Option<&str>) -> Option<String> {
+        self.why_ended_at(authorization, Instant::now())
+    }
+
+    fn why_ended_at(&self, authorization: Option<&str>, now: Instant) -> Option<String> {
+        let presented = hash(authorization.and_then(bearer)?)?;
+        let mut ended = lock(&self.ended);
+        ended.retain(|e| now.saturating_duration_since(e.at) < ENDED_KEPT);
+        ended.iter().find(|e| same(e.hash.as_bytes(), presented.as_bytes())).map(|e| e.why.clone())
     }
 
     /// How many tokens are live.
@@ -389,7 +441,7 @@ impl Scoping {
         match minted {
             Ok((scope, file)) => {
                 let (scopes, session) = (self.scopes.clone(), scope.session.clone());
-                self.keeper.hold(&scope.session, &opened, move || drop(scopes.revoke(&session)));
+                self.keeper.hold(&scope.session, &opened, move |why| drop(scopes.revoke(&session, why)));
                 let file = file.map(|f| f.display().to_string());
                 opened["mcp"] = json!({"url": self.url, "token_file": file});
                 if ask.inline_token {
@@ -415,7 +467,8 @@ impl Backend for Scoping {
             "session_close" => {
                 // Revoked first: the token is dead before the device is reset, even if the reset fails.
                 if let Some(session) = params["session"].as_str() {
-                    self.scopes.revoke(session);
+                    let closed = format!("session `{session}` was closed: open another with `session_open`");
+                    self.scopes.revoke(session, &coded("session_ended", closed));
                     self.keeper.release(session);
                 }
                 self.inner.call(method, params)

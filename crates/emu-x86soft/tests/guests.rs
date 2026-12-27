@@ -152,14 +152,15 @@ fn popfq_loads_the_flags_it_may_and_a_single_step_comes_after_the_next_instructi
     assert_eq!(ran.said, expect.collect::<Vec<u32>>());
 }
 
-/// The host may keep the vCPU's thread waiting at any point, and a period that is over by then is one more interrupt: when the tenth
+/// The host may keep the vCPU's thread waiting at any point, and a period that is over by then is one more interrupt: when the last
 /// handler returns, IF is on until `cli`. So the guest counts its halts, and says how many interrupts there were and when each halt
-/// ended. No delay brings the tenth interrupt before ten periods are over, or an eleventh before eleven.
+/// ended. No delay brings the fifth interrupt before five periods are over, or a sixth before six.
 #[test]
 fn a_periodic_timer_ends_every_halt() {
-    const HALTS: u32 = 10;
-    /// Of the crystal's 1 MHz: 2 ms.
-    const PERIOD: u32 = 2000;
+    const HALTS: u32 = 5;
+    /// Of the crystal's 1 MHz: 60 ms. A host may wake a thread many milliseconds late: Windows' own timer has steps of 15.6 ms, and with
+    /// 2 ms here the loaded runners of Windows and macOS had no halt in time in 20 runs.
+    const PERIOD: u32 = 60_000;
     let code = assemble(64, CODE, |a| {
         // The TSC without its low bits, so that 32 of them last for minutes.
         let say_when = |a: &mut CodeAssembler| {
@@ -193,8 +194,9 @@ fn a_periodic_timer_ends_every_halt() {
     });
     let period = (tsc_hz() * u64::from(PERIOD) / 1_000_000) >> 10;
     for engine in engines() {
-        // Whether the period is too long shows only when the host is in time. That is asked of one halt in all the runs, and a longer
-        // period can't look like a shorter one: a halt that ends late never makes the time since the start less.
+        // Whether the period is too long shows only when the host is in time. That is asked of one run of them all, and a longer
+        // period can't look like a shorter one: a halt that ends late never makes the time since the start less. Each
+        // halt of that run counts: after a sleep that was twice too long the next one ends on time again.
         let in_time = (0..20).any(|_| {
             let begin = Instant::now();
             let ran = Guest::new(engine, &code).run();
@@ -208,9 +210,9 @@ fn a_periodic_timer_ends_every_halt() {
             let early = (1..).zip(&since).chain([last]).find(|(n, t)| *t * 100 < n * period * 99);
             assert_eq!(early, None, "{engine:?}: so many periods of {period} weren't over then, {ticks} at the end: {since:?}");
             assert!(took >= Duration::from_micros(u64::from(PERIOD)) * *ticks * 9 / 10, "{engine:?}: {ticks} periods took {took:?}");
-            (1..).zip(&since).any(|(n, t)| *t < 2 * n * period)
+            (1..).zip(&since).all(|(n, t)| 2 * *t < 3 * n * period)
         });
-        assert!(in_time, "{engine:?}: no halt ended before two periods were over");
+        assert!(in_time, "{engine:?}: in no run did every halt end within one and a half times its periods");
     }
 }
 

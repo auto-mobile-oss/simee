@@ -109,6 +109,8 @@ pub struct Android {
     pub sdk_warnings: Vec<String>,
     pub avd_home: String,
     pub avd_home_exists: bool,
+    /// The usual AVD directory and how many it has, when simee looks in another.
+    pub avds_left: Option<(String, usize)>,
     pub adb: Option<Tool>,
     /// An adb server answers on its port; `None`: not asked.
     pub adb_server: Option<bool>,
@@ -203,10 +205,10 @@ pub fn findings(facts: &Facts) -> Vec<Finding> {
     out
 }
 
-/// A count of findings by level.
-pub fn counts(findings: &[Finding]) -> Value {
+/// A count of findings by level, and whether the host is `ready`: no finding is a `fail`.
+pub fn summary(findings: &[Finding]) -> Value {
     let n = |l: Level| findings.iter().filter(|f| f.status == l).count();
-    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail)})
+    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail), "ready": n(Level::Fail) == 0})
 }
 
 /// The support matrix's verdict on each feature, with the fix for each that is off.
@@ -294,6 +296,17 @@ fn android(facts: &Facts, out: &mut Vec<Finding>) {
             "avd_home",
             Level::Info,
             format!("AVD home {} doesn't exist yet: the first `simee create` makes it", a.avd_home),
+            None,
+        ));
+    }
+
+    if let Some((usual, n)) = &a.avds_left {
+        let avds = if *n == 1 { "1 AVD".to_owned() } else { format!("{n} AVDs") };
+        out.push(row(
+            "android",
+            "avds_elsewhere",
+            Level::Info,
+            format!("{avds} in {usual} aren't used, because the AVD home is {}: changing it moves no device", a.avd_home),
             None,
         ));
     }

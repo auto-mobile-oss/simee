@@ -105,6 +105,8 @@ class WebSocketServer(
         "put_prototype_asset_chunk",
         "put_prototype_asset_commit",
         "put_prototype_asset_abort",
+        // No bytes, but the user's file name.
+        "put_prototype_media_item",
       )
 
     /**
@@ -142,6 +144,9 @@ class WebSocketServer(
         "advance_prototype_clock",
         "simulate_prototype_platform",
         "queue_prototype_call_outcome",
+        "list_prototype_media",
+        "read_prototype_media",
+        "remove_prototype_media",
       ) + prototypeAssetRequestTypes
 
     /** Requests whose payload is typed user input, which may be a password. */

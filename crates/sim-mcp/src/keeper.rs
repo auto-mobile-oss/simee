@@ -27,16 +27,19 @@ impl Keeper {
         Keeper { backend, every, held: Mutex::default() }
     }
 
-    /// Heartbeats the session `opened` answered until [`Keeper::release`]; `ended` runs if the session ends before.
-    pub fn hold(&self, session: &str, opened: &Value, ended: impl FnOnce() + Send + 'static) {
+    /// Heartbeats the session `opened` answered until [`Keeper::release`]; `ended` runs if the session
+    /// ends before, with the `session_ended:` error that says why.
+    pub fn hold(&self, session: &str, opened: &Value, ended: impl FnOnce(&str) + Send + 'static) {
         let (stop, stopped) = channel::<()>();
         let every = opened["liveness"]["heartbeat_s"].as_u64().map_or(self.every, |s| Duration::from_secs(s.max(1)));
         let (backend, params) = (self.backend.clone(), json!({"session": session}));
         let beat = move || {
             while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
                 // Any other failure (a server starting again) may pass: the next one tries again.
-                if backend.call("session_heartbeat", &params).is_err_and(|e| e.starts_with("session_ended:")) {
-                    return ended();
+                if let Err(e) = backend.call("session_heartbeat", &params)
+                    && e.starts_with("session_ended:")
+                {
+                    return ended(&e);
                 }
             }
         };
@@ -69,7 +72,7 @@ impl Backend for Keeper {
         match (method, &result) {
             ("session_open", Ok(opened)) => {
                 if let Some(session) = opened["session"].as_str() {
-                    self.hold(session, opened, || ());
+                    self.hold(session, opened, |_| ());
                 }
             }
             ("session_close", Ok(_)) => self.release(params["session"].as_str().unwrap_or_default()),
@@ -145,13 +148,13 @@ mod tests {
         let (fake, keeper) = rig();
         let (tx, ended) = channel();
         fake.answer("session_heartbeat", Err("no server".into()));
-        keeper.hold("s1", &Value::Null, move || {
-            let _ = tx.send(());
+        keeper.hold("s1", &Value::Null, move |why| {
+            let _ = tx.send(why.to_owned());
         });
         wait_for("two tries", || fake.called("session_heartbeat").len() >= 2);
         assert!(ended.try_recv().is_err());
         fake.answer("session_heartbeat", Err("session_ended: session `s1` was released (idle_timeout)".into()));
-        ended.recv_timeout(Duration::from_secs(10)).expect("told");
+        assert!(ended.recv_timeout(Duration::from_secs(10)).expect("told").contains("idle_timeout"));
         assert!(quiet(&fake));
     }
 
