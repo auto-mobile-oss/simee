@@ -1965,6 +1965,26 @@ failed and no pair was dropped.
 | Warm boot, s | 7.51 | 7.29 | no clear change (-2.4 to +0.8) | 36 |
 | RSS of the process tree, MB | 2758 | 2757 | no clear change (-0.2 to +0.1) | 36 |
 
+**API 34**, the same comparison and settings, with its own build of the driver. `default`: 36 pairs, 6 on each of 6 `ubuntu-24.04` runners (1 with an
+EPYC 9V74, 2 EPYC 7763, 2 EPYC 9V45, 1 Xeon 8573C, so Intel is one runner of the six), 2026-12-27 UTC,
+[run 52064360194](https://github.com/auto-mobile-oss/simee/actions/runs/52064360194), branch `bench/hot-shaders-api34`, which is not merged. No boot
+failed and no pair was dropped.
+
+| Measure, API 34 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.724 | 0.636 | -8% (-12 to -5) | 36 |
+| Settings scroll: the guest's cores | 0.421 | 0.325 | -19% (-23 to -15) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.84 | 7.25 | +7% (+5 to +11) | 36 |
+| Settings scroll: frames per second | 43.51 | 43.48 | no clear change (-1.4 to +2.1) | 36 |
+| Settings: start, ms | 403 | 407 | no clear change (-3.4 to +5.2) | 36 |
+| Launcher swipes: all cores | 0.742 | 0.661 | -10% (-12 to -7) | 36 |
+| Launcher swipes: the guest's cores | 0.386 | 0.277 | -26% (-29 to -23) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 25.69 | 26.77 | +7% (+4 to +9) | 36 |
+| Launcher swipes: frame time p90, ms | 33 | 28 | -15% (-20 to -10) | 36 |
+| Idle: all cores | 0.029 | 0.029 | no clear change (-6.3 to +4.4) | 36 |
+| Warm boot, s | 6.66 | 6.63 | no clear change (-4.6 to +1.7) | 36 |
+| RSS of the process tree, MB | 2348 | 2347 | no clear change (-0.3 to +0.4) | 36 |
+
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
 
 emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with
