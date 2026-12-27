@@ -167,7 +167,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
         input.attach(&uart);
     }
     bus.insert(UART_BASE, PERIPH_SIZE, uart);
-    bus.insert(RTC_BASE, PERIPH_SIZE, Arc::new(devices::pl031::Pl031::with_clock(cfg.clock.clone())));
+    bus.insert(RTC_BASE, PERIPH_SIZE, devices::pl031::Pl031::new(cfg.clock.clone(), spi(RTC_SPI)));
     bus.insert(
         GOLDFISH_BATTERY_BASE,
         PERIPH_SIZE,
