@@ -1,5 +1,7 @@
 package dev.jasonpearson.automobile.protoviewer
 
+import android.content.res.Resources
+
 internal enum class TermsStyle {
   Title,
   Heading,
@@ -18,9 +20,19 @@ internal data class TermsBlock(
 
 /** Where the terms' relative links (`privacy.md`, `support.md`) are published. */
 internal const val TERMS_LINK_BASE =
-  "https://github.com/auto-mobile-oss/auto-mobile/blob/main/docs/protoviewer/"
+  "https://github.com/auto-mobile-oss/simee/blob/main/docs/protoviewer/"
 
 private val markdownLink = Regex("""\[([^\]]+)]\(([^)]+)\)""")
+
+/** The bundled terms, with [REPORT_CONTACT_EMAIL] in place of `{contact}`. */
+internal fun bundledTerms(resources: Resources): List<TermsBlock> =
+  parseTerms(
+    resources
+      .openRawResource(R.raw.terms_of_use)
+      .bufferedReader()
+      .use { it.readText() }
+      .replace("{contact}", REPORT_CONTACT_EMAIL),
+  )
 
 /** Reads the Markdown the bundled terms use: headings, bullets, paragraphs, bold and links. */
 internal fun parseTerms(markdown: String): List<TermsBlock> {

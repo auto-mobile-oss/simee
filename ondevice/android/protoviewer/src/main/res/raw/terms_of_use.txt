@@ -34,9 +34,7 @@ Do not send prototypes to people who have asked you to stop.
 
 If someone sends you a prototype that breaks these terms:
 
-- choose **Report** on it to email
-  [automobile+coc@jasonpearson.dev](mailto:automobile+coc@jasonpearson.dev) with the prototype's
-  details;
+- choose **Report** on it to email [{contact}](mailto:{contact}) with the prototype's details;
 - choose **Hide** to delete it and hide its copies on your device;
 - on Android, choose **Block** on a prototype opened from a link to delete everything received from
   that link's host and refuse its prototypes later.

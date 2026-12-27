@@ -61,14 +61,10 @@ class TermsActivityTest {
   fun showsTheBundledTermsAndOpensTheirLinks() {
     val controller = Robolectric.buildActivity(TermsActivity::class.java).setup()
     val activity = controller.get()
-    val terms =
-      parseTerms(
-        activity.resources.openRawResource(R.raw.terms_of_use).bufferedReader().use {
-          it.readText()
-        },
-      )
-    // No Markdown is left in what a person reads.
-    assertTrue(terms.none { block -> "**" in block.text || "](" in block.text })
+    val terms = bundledTerms(activity.resources)
+    // No Markdown or placeholder is left in what a person reads.
+    assertTrue(terms.none { block -> "**" in block.text || "](" in block.text || "{" in block.text })
+    assertTrue(terms.none { block -> "AutoMobile" in block.text })
     assertEquals(TermsStyle.Title, terms.first().style)
     compose.onNodeWithText("ProtoViewer terms of use").assertExists()
 

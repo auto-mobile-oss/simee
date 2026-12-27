@@ -28,10 +28,7 @@ import androidx.compose.ui.unit.dp
 class TermsActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    val terms =
-      parseTerms(
-        resources.openRawResource(R.raw.terms_of_use).bufferedReader().use { it.readText() },
-      )
+    val terms = bundledTerms(resources)
     setContent { ProtoViewerTheme { TermsScreen(terms, ::openLink) } }
   }
 

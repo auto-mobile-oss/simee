@@ -306,12 +306,7 @@ class ChromeA11yMatrixTest {
 
   private fun dialogsAndImportMatrix(sizeQualifiers: String = PHONE) {
     startMatrix(sizeQualifiers)
-    val terms =
-      parseTerms(
-        context.resources.openRawResource(R.raw.terms_of_use).bufferedReader().use {
-          it.readText()
-        },
-      )
+    val terms = bundledTerms(context.resources)
     for (cell in cells()) {
       render(cell, "reset") { ResetConfirmation({}, {}) }
       assertChrome(cell)
