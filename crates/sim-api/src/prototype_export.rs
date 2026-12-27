@@ -32,7 +32,7 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
     if !["compose", "swiftui", "embed"].contains(&format) {
         return Err(format!("`format` is compose, swiftui or embed, not `{format}`"));
     }
-    let spec = crate::android_prototype::load_spec(spec)?;
+    let spec = crate::prototype::load_spec(spec)?;
     let mut out = json!({"id": spec.get("id"), "format": format});
     let source = match format {
         "compose" => {

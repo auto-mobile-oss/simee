@@ -124,7 +124,7 @@ def verdicts(rows):
     return lines
 
 
-def run():
+def run(which_rounds):
     OUT.mkdir(exist_ok=True)
     (AVDS / "bench.avd").rename(AVDS / "bench.new")
     restore("bench.new")
@@ -132,7 +132,7 @@ def run():
         sys.exit("the boot that makes the disk of the second boots failed")
     (AVDS / "bench.avd").rename(AVDS / "bench.kept")
     rows = {}
-    for n in range(ROUNDS):
+    for n in which_rounds:
         arms = [arm for arm, (_, rounds) in ARMS.items() if n < rounds]
         for which, kept in (("first", "bench.new"), ("second", "bench.kept")):
             for arm in arms if n % 2 == 0 else reversed(arms):
@@ -141,8 +141,24 @@ def run():
                 if row:
                     rows.setdefault((which, arm), []).append(row)
     (OUT / "rows.json").write_text(json.dumps({" ".join(k): v for k, v in rows.items()}))
+    if len(which_rounds) == ROUNDS:
+        print("\n".join(verdicts(rows)), flush=True)
+
+
+def together(files):
+    """The verdicts of rounds that ran on hosts of their own: each round has all its arms on one host."""
+    rows = {}
+    for f in files:
+        for k, v in json.loads(Path(f).read_text()).items():
+            rows.setdefault(tuple(k.split(" ")), []).extend(v)
     print("\n".join(verdicts(rows)), flush=True)
 
 
 if __name__ == "__main__":
-    run()
+    # Nothing: all rounds. `round N`: that one, from 1. `verdict FILE...`: of the rows.json of the rounds.
+    if sys.argv[1:2] == ["verdict"]:
+        together(sys.argv[2:])
+    elif sys.argv[1:2] == ["round"]:
+        run([int(sys.argv[2]) - 1])
+    else:
+        run(range(ROUNDS))

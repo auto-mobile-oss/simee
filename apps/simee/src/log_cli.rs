@@ -1,7 +1,7 @@
 //! `--log-format`, `--log-sink`, `--log-level` and `--log-dir` of `simee serve` and `simee mcp`
 //! (#4242), over `SIMEE_LOG_*`. The settings and the lines are `sim_core::serve_log`'s.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use sim_core::serve_log::{self, Flags, Settings};
@@ -20,21 +20,23 @@ pub struct LogArgs {
     /// `RUST_LOG`-style directives such as `warn,sim_mcp=debug`. Default `info`. `$SIMEE_LOG_LEVEL`.
     #[arg(long, value_name = "LEVEL")]
     log_level: Option<String>,
-    /// The log directory: the log file of `--log-sink file|both`, and the `serve.log` of an
-    /// auto-started server. Default `serve` in the state directory. `$SIMEE_LOG_DIR`.
+    /// The log directory: the log file of `--log-sink file|both`. (`simee --log-dir DIR --autostart
+    /// <command>` is where an auto-started server's `serve.log` goes.) Default `serve` in the state directory. `$SIMEE_LOG_DIR`.
     #[arg(long, value_name = "DIR")]
     log_dir: Option<PathBuf>,
 }
 
 impl LogArgs {
-    fn flags(&self) -> Flags {
-        Flags { format: self.log_format.clone(), sink: self.log_sink.clone(), level: self.log_level.clone(), dir: self.log_dir.clone() }
+    fn flags(&self, dir: Option<&Path>) -> Flags {
+        let dir = self.log_dir.clone().or_else(|| dir.map(Path::to_owned));
+        Flags { format: self.log_format.clone(), sink: self.log_sink.clone(), level: self.log_level.clone(), dir }
     }
 
     /// Makes these settings the process's logger; `name` (`serve` or `mcp`) names the log file,
-    /// `simee-<name>.log`. Stdout is never a sink.
-    pub fn install(&self, name: &str) -> Result<()> {
-        let settings = Settings::resolve(&self.flags(), |k| std::env::var(k).ok()).map_err(anyhow::Error::msg)?;
+    /// `simee-<name>.log`, and `dir` is `simee --log-dir`'s, before the command. Stdout is never a
+    /// sink. With any of them given, the server's heartbeat line starts too.
+    pub fn install(&self, name: &str, dir: Option<&Path>) -> Result<()> {
+        let settings = Settings::resolve(&self.flags(dir), |k| std::env::var(k).ok()).map_err(anyhow::Error::msg)?;
         let file = if settings.sink == serve_log::Sink::Stderr {
             None
         } else {
@@ -44,6 +46,8 @@ impl LogArgs {
                 &format!("simee-{name}.log"),
             ))
         };
-        serve_log::init(settings, file.as_deref()).map_err(|e| anyhow::anyhow!("cannot start logging: {e}"))
+        serve_log::init(settings, file.as_deref()).map_err(|e| anyhow::anyhow!("cannot start logging: {e}"))?;
+        sim_api::log_heartbeat();
+        Ok(())
     }
 }

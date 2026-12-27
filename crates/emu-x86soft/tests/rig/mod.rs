@@ -85,9 +85,13 @@ pub struct Ports {
     pub told: AtomicU8,
     /// What a device writes, and the memory it does that to.
     pub writes: OnceLock<(Arc<GuestRam>, Vec<Write>)>,
+    /// What the test does itself at every other port: the port and the value.
+    pub hook: OnceLock<Hook>,
     machine: OnceLock<Weak<Machine>>,
     asked: AtomicU64,
 }
+
+pub type Hook = Box<dyn Fn(u32, u32) + Send + Sync>;
 
 impl Ports {
     pub fn machine(&self) -> Arc<Machine> {
@@ -130,7 +134,11 @@ impl Board for Ports {
                     self.machine().ram_written(*at, bytes.len() as u64);
                 }
             }
-            _ => {}
+            port => {
+                if let Some(hook) = self.hook.get() {
+                    hook(port, from.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b)));
+                }
+            }
         }
     }
     fn eoi(&self, vector: u8) {
@@ -242,7 +250,10 @@ impl Guest {
         let machine = Machine::new(config).expect("a machine");
         let ports = Arc::new(Ports::default());
         ports.machine.set(Arc::downgrade(&machine)).expect("set once");
-        let g = Guest { ram, ports, machine, runs: (0..size.cpus).collect(), patience: Duration::from_secs(60), rounds: None };
+        // CI's `linux-coverage` gives it more: instrumented, the longest take over a minute.
+        let patience = std::env::var("SIMEE_X86_PATIENCE").ok().and_then(|n| n.parse().ok()).unwrap_or(60).max(60);
+        let patience = Duration::from_secs(patience);
+        let g = Guest { ram, ports, machine, runs: (0..size.cpus).collect(), patience, rounds: None };
         g.ram.write(CODE, code).expect("in RAM");
         for (at, value) in [(ROOT, (ROOT + 0x1000) | 7), (ROOT + 0x1000, LARGE | 7), (ROOT + 0x1018, DEVICES | 7), (LARGE, TABLE | 7)] {
             g.word(at, value);

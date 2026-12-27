@@ -12,6 +12,12 @@
   <uses-feature android:name="android.hardware.microphone" android:required="false" />
   <!-- Requested only when the user enables imported-prototype networking (API 37+). -->
   <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+  <!-- MapLibre (prototype-map-maplibre) asks for these; the map makes no request, and a device
+    without Vulkan shows its other nodes. ACCESS_NETWORK_STATE stays: MapLibre's connectivity
+    receiver reads the active network even when it is told to stay offline. -->
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" tools:node="remove" />
+  <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003"
+    android:required="false" tools:replace="android:required" />
   <!-- AndroidX adds this compatibility permission for dynamic receivers. This app has none. -->
   <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
   <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />

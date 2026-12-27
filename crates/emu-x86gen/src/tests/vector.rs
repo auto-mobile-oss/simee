@@ -8,7 +8,7 @@ use super::{block, user};
 use crate::*;
 
 /// Every one of them with registers 1 and 2, with REX's extra bits, and with [rbx] and [rbx + rcx*4 + 8].
-fn every(mut f: impl FnMut(&[u8], &Insn)) {
+pub(super) fn every(mut f: impl FnMut(&[u8], &Insn)) {
     let mut one = |bytes: &[u8]| {
         let mut padded = [0; 15];
         padded[..bytes.len()].copy_from_slice(bytes);
@@ -86,7 +86,7 @@ fn register_forms_are_the_guests_own_bytes() {
 }
 
 /// call gs:[area::stub::X87]
-const LOADED: [u8; 8] = [0x65, 0xff, 0x14, 0x25, 0xb0, 0x08, 0, 0];
+const LOADED: [u8; 8] = [0x65, 0xff, 0x14, 0x25, 0xb0, 0xc8, 1, 0];
 
 /// Once in a block, before the first that needs them.
 #[test]

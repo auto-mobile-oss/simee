@@ -48,8 +48,19 @@ Logs: `simee mcp` (and `simee serve`) take `--log-format text|json`, `--log-sink
 `--log-level` (a level or `RUST_LOG`-style directives such as `warn,sim_mcp=debug`) and `--log-dir`,
 or `SIMEE_LOG_FORMAT`, `SIMEE_LOG_SINK`, `SIMEE_LOG_LEVEL` and `SIMEE_LOG_DIR`. The default is the
 text on stderr it always was. With `json`, every line on stderr is one object with `time`, `level`,
-`target` and `message`. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
+`target` and `message`, a panic and the error the server ends with included. An API call that fails
+is logged as a warning, and each one's start and success at `debug`, from `sim_api::call`
+(`--log-level info,sim_api::call=debug` keeps them, `info,sim_api::call=off` drops them all) with `method`, `device` as the call gave it, `session` or `lease`
+when the call names its `owner`, and at its end `code` (the error's, [api.md](api.md)) and `elapsed_ms`; never a
+parameter's value or the error's text, which can hold what was typed. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
 directory (default `<state dir>/serve`).
+
+With any of the four given (a flag or its variable), the server also logs `simee: heartbeat` at
+`info` from `sim_api::heartbeat` as it starts and every 30 seconds after, with `in_flight` (the API
+calls running) and `oldest_ms` (the oldest one's age, 0 with none). It has a thread of its own, so a
+stuck call doesn't stop it: no heartbeat for three intervals means a dead or hung process, and an
+`oldest_ms` that keeps growing a stuck call (a long poll or a boot is a long call too). Plain defaults
+log none; `--log-level info,sim_api::heartbeat=off` turns it off.
 
 A test or smoke run sets `SIMEE_STATE_DIR` (or `SIMEE_MCP_AUDIT_DIR`, or passes `--no-audit-log`) so
 its calls stay out of the user's own log.
@@ -189,7 +200,7 @@ crate:
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `reset`, `device_snapshot`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
-  `reset_keychain`, `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_test`, `build_app`, `sdk_request`,
+  `reset_keychain`, `keychain_items` (`action: list`, its default, only reads), `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_test`, `build_app`, `sdk_request`,
   `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_images` (it installs or removes system images), `tooling_setup`, `tooling_xcode` (`action: remove` moves an Xcode to the Trash; a pin, a list and a dry run don't), `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
