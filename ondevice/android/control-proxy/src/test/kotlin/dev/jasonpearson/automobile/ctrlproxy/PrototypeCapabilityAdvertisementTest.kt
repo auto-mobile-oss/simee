@@ -1,5 +1,6 @@
 package dev.jasonpearson.automobile.ctrlproxy
 
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeInjectedMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeRuntimePlatform
 import dev.jasonpearson.automobile.protocol.PrototypeRuntimeBudget
 import dev.jasonpearson.automobile.prototype.AutoMobilePrototype
@@ -115,6 +116,19 @@ class PrototypeCapabilityAdvertisementTest {
         "prototype_platform_test_v1",
       ),
       overlay.registry.capabilities,
+    )
+    // The service adds what a host answers with its files; saved prototypes, which no host is
+    // attached to, get the platform without it.
+    val answered =
+      PrototypePlatform(overlay.registry.modules + PrototypeInjectedMediaModule.all { null })
+    assertEquals(
+      setOf(
+        "prototype_platform_camera_capture_v1",
+        "prototype_platform_camera_v1",
+        "prototype_platform_mediaLibrary_v1",
+        "prototype_platform_media_items_v1",
+      ),
+      commands(answered) - commands(overlay),
     )
     assertFalse("prototype_platform_permissions_v1" in commands(overlay))
     // The overlay posts as CtrlProxy.
