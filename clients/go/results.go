@@ -216,6 +216,7 @@ type AdmissionPredicted struct {
 	BootCpuPct           *float64         `json:"boot_cpu_pct,omitzero"`
 	BootMemoryBytes      *float64         `json:"boot_memory_bytes,omitzero"`
 	Costs                []map[string]any `json:"costs,omitzero"`
+	CpuIdlePct           map[string]any   `json:"cpu_idle_pct,omitzero"`
 	Devices              *float64         `json:"devices,omitzero"`
 	IdleCpuPct           *float64         `json:"idle_cpu_pct,omitzero"`
 	IdleMemoryBytes      *float64         `json:"idle_memory_bytes,omitzero"`
@@ -2753,17 +2754,25 @@ type HostAppResultStoodInItem struct {
 
 // HostResult is part of a result.
 type HostResult struct {
-	Averages        []map[string]any     `json:"averages"`
-	HistoryNote     *string              `json:"history_note,omitzero"`
-	Hogs            []HostResultHogsItem `json:"hogs"`
-	HogsNote        *string              `json:"hogs_note,omitzero"`
-	HogsUnavailable *string              `json:"hogs_unavailable,omitzero"`
-	LoadTrend       string               `json:"load_trend"`
-	Reasons         []string             `json:"reasons"`
-	Snapshot        map[string]any       `json:"snapshot"`
-	ThermalState    *string              `json:"thermal_state"`
-	Thresholds      map[string]any       `json:"thresholds"`
-	Verdict         HostResultVerdict    `json:"verdict"`
+	Averages        []map[string]any      `json:"averages"`
+	CpuIdlePct      *HostResultCpuIdlePct `json:"cpu_idle_pct"`
+	HistoryNote     *string               `json:"history_note,omitzero"`
+	Hogs            []HostResultHogsItem  `json:"hogs"`
+	HogsNote        *string               `json:"hogs_note,omitzero"`
+	HogsUnavailable *string               `json:"hogs_unavailable,omitzero"`
+	Load1           *HostResultLoad1      `json:"load1"`
+	LoadTrend       string                `json:"load_trend"`
+	Reasons         []string              `json:"reasons"`
+	Snapshot        map[string]any        `json:"snapshot"`
+	ThermalState    *string               `json:"thermal_state"`
+	Thresholds      map[string]any        `json:"thresholds"`
+	Verdict         HostResultVerdict     `json:"verdict"`
+}
+
+// HostResultCpuIdlePct is part of a result.
+type HostResultCpuIdlePct struct {
+	Judged float64 `json:"judged"`
+	Now    float64 `json:"now"`
 }
 
 // HostResultHogsItem is part of a result.
@@ -2774,6 +2783,12 @@ type HostResultHogsItem struct {
 	Process        string   `json:"process"`
 	RespawnsPerMin float64  `json:"respawns_per_min"`
 	Since          float64  `json:"since"`
+}
+
+// HostResultLoad1 is part of a result.
+type HostResultLoad1 struct {
+	Judged float64 `json:"judged"`
+	Now    float64 `json:"now"`
 }
 
 // HostResultVerdict is part of a result.
