@@ -28,6 +28,13 @@ pub const CONFIG_KEY: &str = "simee.suspend";
 /// The boot property that makes the image's `init.ranchu-core.sh` let go of `emulator_wake_lock`.
 pub const BOOT_PROPERTY: &str = "androidboot.qemu.allowsuspend";
 
+/// Whether the boot property `name` set to `value` asks for sleep as [`FLAG`] does. The property alone would let the guest sleep without
+/// the driver it needs for that.
+pub fn is_asked_by(name: &str, value: &str) -> bool {
+    let name = name.strip_prefix("androidboot.").or_else(|| name.strip_prefix("ro.boot.")).unwrap_or(name);
+    name == "qemu.allowsuspend" && value == "1"
+}
+
 /// Whether the guest may sleep, `flag` being whether [`FLAG`] was given, `config` [`CONFIG_KEY`]'s value and `can` whether this machine
 /// can suspend. An error is a value that is neither, or a flag that can't be followed; an AVD's setting is left out there, with a word.
 pub fn asked(flag: bool, config: Option<&str>, can: bool) -> Result<bool, String> {

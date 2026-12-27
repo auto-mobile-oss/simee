@@ -2270,7 +2270,7 @@ all of this from inside a guest whose four CPUs are busy reading four clocks.
 in 50 of 50 runs on KVM, mostly at each day's step; Hypervisor.framework does the same. A phone left alone for a day sleeps through
 it, and its uptime stands still meanwhile. An emulated device can do that too:
 
-- **`emu -allow-suspend`**, or `simee.suspend=allow` in the AVD's `config.ini`, lets Android sleep. Google's images hold a wake lock from
+- **`emu -allow-suspend`**, or `simee.suspend=allow` in the AVD's `config.ini`, lets Android sleep (`-prop qemu.allowsuspend=1` does the same). Google's images hold a wake lock from
   boot on (`emulator_wake_lock`), and the boot property `qemu.allowsuspend=1` has them let go of it. Off by default, as on the stock
   emulator: with its screen off, such a device suspends to RAM by itself, and **adb drops until it wakes**. Its alarms wake it, and so does
   any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). Apple silicon only so far
