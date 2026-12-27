@@ -3,4 +3,14 @@
   "summary": "Bundle import corpus and differential fuzz corpus with the TypeScript verdicts",
   "source": "PR #14867, PR #15369",
   "generator": "scripts/prototype/generate-bundle-corpus.ts --write (corpus.json); scripts/prototype/generate-bundle-fuzz-corpus.ts --write (fuzz-corpus.json)",
+  // simee's changes to corpus.json (simee #4054). The TypeScript knows neither media nor the 4 MiB
+  // spec cap, so it gave none of these verdicts. scripts/bundle-media-corpus.py writes them and lists
+  // the names; a large archive is a "recipe" its test builds, not a stored zip.
+  "simeeChanges": {
+    "generator": "scripts/bundle-media-corpus.py",
+    // The spec cap went from 1 MiB to 4 MiB, and 36 entries became 36 plus 16 media files.
+    "replaced": ["caps", "too-many-entries-37", "spec-cap-exact", "spec-cap-plus-one"],
+    // Every case from here to the end of the file: media entries, format version 2 and the new caps.
+    "addedFrom": "golden-media-video",
+  },
 }

@@ -87,6 +87,71 @@ class PrototypeBundleCorpusTest {
   }
 
   @Test
+  fun `media comes back by id and an export of it reads back`() {
+    val case = PrototypeBundleCorpus.cases.single { it.name == "golden-media-every-kind" }
+    val bundle =
+      assertIs<PrototypeBundleReadResult.Success>(PrototypeBundleReader.read(case.bytes)).bundle
+    assertEquals(
+      mapOf(
+        "m4a" to "audio/mp4",
+        "mp3" to "audio/mpeg",
+        "mp4" to "video/mp4",
+        "ogg" to "audio/ogg",
+        "vtt" to "text/vtt",
+        "webm" to "video/webm",
+      ),
+      bundle.media.mapValues { it.value.mediaType },
+    )
+    assertEquals(setOf("cover", "poster"), bundle.assets.keys)
+    val export =
+      PrototypeBundleExport.export(
+        PrototypeBundleExportInput(
+          bundle.spec,
+          bundle.assets::get,
+          bundle.fonts::get,
+          bundle.media::get,
+        ),
+      )
+    assertContentEquals(case.bytes, assertIs<PrototypeBundleExportResult.Success>(export).bytes)
+  }
+
+  @Test
+  fun `an export refuses media that is missing or not what it says`() {
+    val case = PrototypeBundleCorpus.cases.single { it.name == "golden-media-video" }
+    val input = PrototypeBundleCorpus.input(case.value.getValue("exportInputs").jsonObject)
+    fun code(media: PrototypeMediaAsset?) =
+      assertIs<PrototypeBundleExportResult.Rejected>(
+          PrototypeBundleExport.export(
+            PrototypeBundleExportInput(input.specBytes, input.assets, input.fonts, { media }),
+          ),
+        )
+        .code
+    assertEquals(PrototypeBundleErrorCode.asset_missing, code(null))
+    val text = PrototypeContent.of("WEBVTT".toByteArray())
+    assertEquals(
+      PrototypeBundleErrorCode.asset_type_mismatch,
+      code(PrototypeMediaAsset("video/mp4", text)),
+    )
+  }
+
+  @Test
+  fun `media over its total is refused though every file fits`() {
+    val half = PrototypeContent.of(ByteArray(PrototypeMediaContract.maxAssetBytes("video/mp4")))
+    fun name(digit: String) = "media/${digit.repeat(64)}.mp4"
+    val bytes =
+      PrototypeBundleZipWriter.write(
+        linkedMapOf(
+          name("0") to half,
+          name("1") to half,
+          name("2") to PrototypeContent.of(ByteArray(1)),
+        ),
+      )
+    val result = assertIs<PrototypeBundleReadResult.Rejected>(PrototypeBundleReader.read(bytes))
+    assertEquals(PrototypeBundleErrorCode.expanded_too_large, result.code)
+    assertEquals(name("2"), result.path)
+  }
+
+  @Test
   fun `error vocabulary and limits match transport contract`() {
     val root = PrototypeBundleCorpus.root
     assertEquals(
@@ -97,8 +162,13 @@ class PrototypeBundleCorpusTest {
     assertEquals(
       mapOf(
         "entries" to PrototypeBundleLimits.MAX_ENTRIES,
+        "plainEntries" to PrototypeBundleLimits.MAX_PLAIN_ENTRIES,
+        "mediaEntries" to PrototypeBundleLimits.MAX_MEDIA_ENTRIES,
         "spec" to PrototypeBundleLimits.MAX_SPEC_BYTES,
         "manifest" to PrototypeBundleLimits.MAX_MANIFEST_BYTES,
+        "mediaFile" to PrototypeMediaContract.maxAssetBytes("video/mp4"),
+        "captions" to PrototypeMediaContract.maxAssetBytes("text/vtt"),
+        "mediaTotal" to PrototypeBundleLimits.MAX_MEDIA_TOTAL_BYTES,
         "expanded" to PrototypeBundleLimits.MAX_EXPANDED_BYTES,
         "compressed" to PrototypeBundleLimits.MAX_COMPRESSED_BYTES,
         "ratio" to PrototypeBundleLimits.MAX_RATIO,

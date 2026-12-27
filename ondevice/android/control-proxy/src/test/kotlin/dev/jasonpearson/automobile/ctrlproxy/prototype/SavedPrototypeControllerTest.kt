@@ -1,5 +1,7 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeContent
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
 import dev.jasonpearson.automobile.protocol.PrototypeRequires
 import dev.jasonpearson.automobile.protocol.PrototypeResult
 import dev.jasonpearson.automobile.protocol.PrototypeScalar
@@ -87,6 +89,7 @@ class SavedPrototypeControllerTest {
     clearStorage: suspend (String) -> Int = { 0 },
     sessions: PrototypeStorageSessionRegistry = PrototypeStorageSessionRegistry(),
     ioDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+    media: (String) -> PrototypeMediaAsset? = { null },
   ) =
     SavedPrototypeController(
       backing,
@@ -97,6 +100,7 @@ class SavedPrototypeControllerTest {
       shortcutPinner,
       clearStorage,
       sessions,
+      media,
     )
 
   private fun onlyReply(id: String): PrototypeResult {
@@ -134,6 +138,25 @@ class SavedPrototypeControllerTest {
     controller.save("second", spec, "Updated", null)
     assertEquals(SavedPrototypeInfo("panel", "fake-0", true), onlyReply("second").saved)
     assertEquals("Updated", store.stored.getValue("panel").label)
+  }
+
+  @Test
+  fun `save copies the uploaded media the spec names and refuses when it is missing`() = runTest {
+    val video =
+      Json.decodeFromString<PrototypeSpec>(
+        """{"id":"panel","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["media"]},"root":{"type":"videoPlayer","id":"player","source":{"asset":"clip"}}}""",
+      )
+    controller().save("missing", video, "Panel", null)
+    assertEquals(SavedPrototypeErrorCode.MISSING_ASSET, onlyReply("missing").errorCode)
+    replies.clear()
+    val bytes = byteArrayOf(0, 0, 0, 0x18) + "ftypisom".toByteArray()
+    val clip = PrototypeMediaAsset("video/mp4", PrototypeContent.of(bytes))
+    val directory = SavedPrototypeDirectoryStore(temp.newFolder())
+    controller(directory, media = { id -> clip.takeIf { id == "clip" } })
+      .save("saved", video, "Panel", null)
+    assertTrue(onlyReply("saved").success)
+    val loaded = directory.load("panel") as SavedPrototypeLoadResult.Loaded
+    assertArrayEquals(bytes, loaded.media.getValue("clip").content.bytes())
   }
 
   @Test
