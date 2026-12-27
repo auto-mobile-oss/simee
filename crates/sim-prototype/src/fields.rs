@@ -351,7 +351,7 @@ impl<'a> Scan<'_, 'a> {
                 self.object(node, "confirm", path, Self::part);
                 self.object(node, "dismiss", path, Self::part);
             }
-            "menu" => self.list(node, "items", path, Self::menu_entry),
+            "menu" | "contextMenu" => self.list(node, "items", path, Self::menu_entry),
             "select" => {
                 self.field(node, "label", path, "text");
                 self.list(node, "options", path, Self::label_only);
