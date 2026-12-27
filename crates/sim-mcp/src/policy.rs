@@ -81,6 +81,12 @@ impl Default for ClientPolicy {
 }
 
 impl ClientPolicy {
+    /// Whether the client may touch only some devices. A list with `*` in it (how a client is let out
+    /// of the default's list) covers them all.
+    pub fn limited(&self) -> bool {
+        self.devices.as_ref().is_some_and(|d| !d.iter().any(|p| p == "*"))
+    }
+
     /// Whether a device with this id and name is one the client may touch. `created` holds the
     /// ids of the devices it made.
     pub fn allows_device(&self, udid: &str, name: &str, created: &BTreeSet<String>) -> bool {

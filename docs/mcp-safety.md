@@ -8,7 +8,7 @@ all of it is on without a flag except the limits on devices and tools, which you
 
 | Default | What it does | How to change it |
 | --- | --- | --- |
-| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `network_replay`, `cert_install`, `cert_remove`, `perf_record_delete`, `mem_artifact_delete`, `recording_delete`, `perf_retention`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_setup`, `tooling_cleanup` and `reclaim` with `dry_run: false`, a `create` with `install: true` (it downloads a system image first), and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `keystore` reset, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `recording_events` or `recording_export` with `reveal: true`, a `network_har` with `bodies: true` or `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
+| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `network_replay`, `cert_install`, `cert_remove`, `perf_record_delete`, `mem_artifact_delete`, `recording_delete`, `perf_retention`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_setup`, `tooling_cleanup` and `reclaim` with `dry_run: false`, a `create` with `install: true` (it downloads a system image first), and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `keystore` reset, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `recording_events` or `recording_export` with `reveal: true`, and a `network_har` with `bodies: true` or `reveal: true` | Add tools with `confirm` in the policy file. Nothing turns it off |
 | Boots are admitted | `boot`, `boot_many`, `create` and `clone` fail fast, with the verdict, when the host can't take another device | `--admission ignore` |
 | Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log`, `SIMEE_MCP_AUDIT_DIR` (the log's directory), `SIMEE_STATE_DIR` |
 | No limits on devices or tools | A client may touch any device, use the toolsets the server serves and turn on others (`set_tool_enabled`, docs/mcp.md) | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
@@ -88,7 +88,6 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `tooling_cleanup` with `dry_run: false` | Deletes what a reviewed cleanup plan named: unused system images, old renderer revisions, rollback copies, partial downloads, goldens whose image is gone, with `platform: ios` the caches of simulator devices that aren't running and runtimes nothing needs, and, only when the call names them, AVDs with everything on them. The default call is a plan and only reads (a read-only client may make it); running it needs the `plan_token` of a plan whose candidates still match, so what is deleted is what was reviewed, and each item is checked again right before it goes (a device that started, a pin, the lock file, a stage or apply holding the package). The prompt says whether devices go: `devices` names each one, `all_devices` says all the plan lists. Asked on every run, whatever the tooling policy says, and the call then runs with `confirm: true` (a client's own `confirm` is replaced, never forwarded). A client limited to some devices is judged per device: each name in `devices` must be one it may touch (in the call's set), and `all_devices` is refused; a run with `platform: ios` (caches of every idle simulator, runtimes every device shares) is refused too. A read-only client can't run one |
 | `reclaim` with `dry_run: false` | Deletes what a reviewed reclaim plan selected by rule or by name: devices with everything on them (through `delete`), broken AVD stubs, recordings, and system images, simulator runtimes, goldens and caches (through `tooling_cleanup`, whose pins, lock file and Xcode pairings still hold). Running, kept (`storage_mark`) and linked devices and anything in use or of unknown use are never selected. The default call is a plan and only reads; a rule's run needs the `plan_token` of a plan whose selection still matches. Asked on every run, and the call then runs with `confirm: true` (a client's own `confirm` is replaced, never forwarded). The question is built from the plan read again as a dry run at that moment: how many items, their total size, the first five by name and kind (then "and N more"), and, when the run's token no longer matches, that it will delete nothing. A run that names items and sends no token is pinned to the token of that plan, so it too deletes nothing if the selection changes after the person answers. A client limited to some devices can't run one (a rule names no device the limit could judge); a read-only client can't either |
 | `tooling_setup` | Runs a reviewed Apple setup plan on the Mac: it may install Homebrew (its official installer), xcodes and aria2 from homebrew/core, an Xcode and simulator runtimes, and accepts the Xcode and Apple SDKs Agreement (`sudo xcodebuild -license accept`) for the user. The plan (`tooling_setup_plan`) installs and runs nothing: it reads, lists every command and license, and saves the plan under its token; running it needs that plan's `plan_token`, and a plan that changed since runs nothing. Asked on every call, so an agent never installs or accepts a license on its own. The question names the Xcode, the runtimes and whether `xcode-select` changes, and from the saved plan its target, how many commands run and every license accepted with its version (or says no plan with that token is saved). One run at a time. simee never handles an Apple ID: a sign-in stops the run. A read-only client can't run one |
-| `farm_ceiling` with any limit, from a client limited to some devices | The farm's limits hold every boot of this user's simee processes on the host, not only this client's devices. A read of them doesn't ask, nor does a client allowed every device |
 | `tooling_policy` unless it only tightens, and `tooling_pin` with `unpin` | Loosens the approval policy. Anything but a class set to `never` or a cleared window may: `auto` (updates or cleanup of that class then run without asking anyone, once a lock file names the exact revisions), `ask` (lifts a `never`), a `window` (an apply may then run while a device uses the target), a `lock` file or `snapshot_lock` (what lets `auto` take effect), and an unpin (updates and cleanup can reach the package again). A read of the policy, a pin, and a pure tightening don't ask. A read-only client can set none of them |
 | `network_flows` with `reveal: true` | Returns decrypted bodies and credential headers (`Authorization`, `Cookie`, `Set-Cookie`, API keys) as sent. Not a read: a read-only client is refused it. Without `reveal`, a listing has those headers as `[redacted]` and no bodies, and is a read |
 | `recording_events` with `reveal: true` | Returns a recording's rows as recorded: text typed on the device, key presses, tokens and passwords in arguments and log messages, credential headers and secret query values of flows. Not a read: a read-only client is refused it. Without `reveal`, the same rows come back redacted (`sim_core::redact`, and the HAR rules for flows), and `q` searches the redacted text |
@@ -175,8 +174,31 @@ How `devices` is applied:
   cursor holds a random 128-bit id, so another client holding the cursor gets "expired", and each
   next page asks the policy again about the call that made the list: a device the client may no
   longer touch (one it deleted, say) doesn't give up the rest of its list.
-- `devices_usage` leaves out the devices a client may not see. `streams`, `traces` and `camera_links` list
-  every device's, so without `device` they are refused for a client with a device list.
+- Sessions, pools and plans are judged by their devices. `session_close`, `session_heartbeat` and a call that
+  carries a session's `owner` need that session's device to be the client's. `pool_run`, `pool_set`,
+  `pool_drain` and `pool_delete` need every candidate and member to be, and, for a pool that makes
+  devices, the names it gives them (`pool-<name>-...`, or `@created` in the list); `pool_run` without
+  `name` needs that of every pool. A client limited to its own devices (`@created`) has those its own `pool_run` made, not
+  those the server's timer made: give it the pattern `pool-<name>-*`. `plan_status` and `plan_cancel` need the
+  run's device. What can't be looked up is refused.
+- `session_open` takes only the client's devices, and makes a new one only with `@created` (or `*`) in the
+  list, since a session names what it makes itself. `provider` is refused: the provider picks the device.
+- A performance record, a kept memory artifact, an item given to `storage_mark`, a golden and the devices a scene script or a
+  comparison (`device:<name>`) names are judged the same way.
+- `farm_ceiling` and `perf_retention` hold for every device on the host: a client with a device list may read
+  them, not set them.
+- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`
+  and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
+  counts only runs on devices that are still on the host and the client's. `streams`, `traces`, `camera_links`, `perf_metrics`,
+  `perf_records`, `perf_baselines`, `mem_artifacts`, `highlight`, `gym_check`, `scene_describe`,
+  `scene_render` and `device_finish` reach any device without `device`, so they are refused without it
+  (the last three also take a `body` instead).
+- The host's own inventory and logs aren't cut: `storage`, the plans of `reclaim` and `tooling_cleanup`,
+  `tooling_images`, `errors`, `devtools` and `doctor` can name any device. Leave their toolsets out of
+  a client that shouldn't read those names.
+- A list with `*` in it (`"devices": ["*"]`, how `clients` lets one client out of the default's list) is no limit.
+- Every method is in one table, `crates/sim-mcp/src/safety/reach.rs`, that says which devices it reaches. One that isn't there is refused
+  for a client with a device list, and fails a test.
 - `create`, `clone` and `import` make a device: its name has to be one the client may touch
   afterwards (matching a pattern, or `@created` in the list), or the call is refused before it makes
   anything. What the client creates is added to its devices as `@created` counts them, until it
@@ -203,8 +225,8 @@ state directory, or `Config::scope_dir`) holds a bearer token that:
   `golden_*`, `camera_*`, `link*` and `storage*` tool, which neither `tools/list` shows nor
   `tools/call` runs. `tools_disabled` removes more;
 - serves **only the toolsets asked for**, within the server's own;
-- **narrows and never widens**: it starts from the server's default policy (read-only, confirmations
-  and admission stay), and `session_open` is refused when that policy doesn't allow the device;
+- **narrows and never widens**: it starts from the policy of the client that called `session_open` (its toolsets, read-only,
+  confirmations and admission stay), and `session_open` is refused when that policy doesn't allow the device;
 - **ends** at `session_close` (revoked before the device is reset, so a failed reset can't leave it
   alive), when the session ends (the server heartbeats it, so that is 2 minutes after the token's last tool
   call), or when the server stops. It then gets `401`, the MCP sessions it
