@@ -310,6 +310,7 @@ mod tests {
 
         impl Host for Slow {
             fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
+            fn read(&self, _: u32, _: &mut [u8]) {}
             fn patch(&self, _: Patch) {}
             fn serialize(&self) {}
             fn forget(&self, cpu: usize) {

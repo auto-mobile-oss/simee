@@ -7,13 +7,14 @@ use simee_prototype::asset;
 use simee_prototype::media_upload::{self as media, Outgoing, Refusal, Refused, signature_matches};
 use std::path::Path;
 
+/// The JSON at `file`, from this crate's directory. Written out whole: `scripts/ci-scope.py` reads the paths.
 fn json(file: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ondevice").join(file);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
     serde_json::from_str(&std::fs::read_to_string(path).expect("the file")).expect("JSON")
 }
 
 fn cases(key: &str) -> Vec<Value> {
-    json("test/fixtures/prototype-media-transport/cases.json")[key].as_array().expect("cases").clone()
+    json("../../ondevice/test/fixtures/prototype-media-transport/cases.json")[key].as_array().expect("cases").clone()
 }
 
 fn text<'a>(case: &'a Value, key: &str) -> &'a str {
@@ -43,7 +44,7 @@ fn the_refusals_are_the_shared_vocabulary() {
 
 #[test]
 fn the_limits_are_the_contracts() {
-    let limits = &json("schemas/prototype-asset-contract.json")["media"]["limits"];
+    let limits = &json("../../ondevice/schemas/prototype-asset-contract.json")["media"]["limits"];
     assert_eq!(limits["MAX_PROTOTYPE_MEDIA_ASSET_BYTES"], media::MAX_MEDIA_BYTES);
     assert_eq!(limits["MAX_PROTOTYPE_VTT_ASSET_BYTES"], media::MAX_CAPTION_BYTES);
     assert_eq!(limits["MAX_PROTOTYPE_MEDIA_ASSET_COUNT"], media::MAX_COUNT);

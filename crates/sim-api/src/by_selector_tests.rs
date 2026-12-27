@@ -291,6 +291,23 @@ fn an_ios_switch_is_flipped_at_its_knob() {
     assert_eq!((&r["checked"], &f.sent[0].1), (&json!(true), &json!({"device": "d", "x": 800, "y": 590, "hold_ms": 80})));
 }
 
+/// iOS's Settings lists a row as a cell and a button inside it: the tap says it took the two as one (#4580).
+#[test]
+fn a_unique_tap_on_an_ios_row_listed_twice_names_the_other_match() {
+    let id = json!({"identifier": "MOTION"});
+    let mut cell = node("cell", "button", "Motion", [0, 300, 1000, 100], id.clone());
+    cell["children"] = json!([node("content", "button", "Motion", [20, 310, 900, 80], id)]);
+    let mut frame = screen(vec![cell]);
+    frame["platform"] = json!("ios");
+    let tap = |selector: Value| {
+        let mut f = Fake::showing([frame.clone()]);
+        run(&mut f, Platform::Ios, "tap", &json!({"device": "d", "selector": selector})).expect("tapped")["target"].clone()
+    };
+    let unique = tap(json!({"text": "Motion", "selectionStrategy": "unique"}));
+    assert_eq!((&unique["key"], &unique["merged"]), (&json!("cell"), &json!(["content"])), "{unique}");
+    assert!(tap(json!({"text": "Motion"})).get("merged").is_none(), "only `unique` counts");
+}
+
 /// iOS's Settings: a row and the search field are both `Search`, and the field moves up with the keyboard.
 #[test]
 fn type_prefers_the_field_and_follows_it() {

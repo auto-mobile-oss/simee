@@ -4453,8 +4453,7 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         return Ok(json!({"strokes": strokes, "via": "drag"}));
     }
     if which == duo::Display::Active
-        && !panel
-        && let Some(answer) = wheel_on(input, udid, at, dx, dy)?
+        && let Some(answer) = wheel_on(input, udid, panel, at, dx, dy)?
     {
         return Ok(answer);
     }
@@ -4475,14 +4474,15 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
 
 /// `scroll` on an iPad as a trackpad does it: the pointer moves to `at` (as `pointer` moves it),
 /// then a phased scroll of `(dx, dy)` pixels in points goes to the pointer service
-/// ([`sim_core::scroll::wheel`]), resting before it ends so the content doesn't coast. `None`
+/// ([`sim_core::scroll::wheel`]), resting before it ends so the content doesn't coast. With `panel`,
+/// the point and the distance are the panel's own pixels, as a stream's viewer gives them. `None`
 /// (drag instead) on anything but an iPad, while `pointer` holds a button (on this process, or on
 /// another: the device's [`PointerMark`] says so, #2192), or where the runtime
 /// can't scroll the pointer ([`Hid::can_pointer_scroll`], checked before the pointer moves, so a
 /// device that drags never homes it). The device's pointer mark ([`PointerMark`]) is held from the
 /// move to the scroll's end, so another simee process's pointer can't move in between. A failure
 /// after the scroll began still ends it ([`sim_core::scroll::send_wheel`]).
-fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Result<Option<Value>, String> {
+fn wheel_on(input: &mut Input, udid: &str, panel: bool, at: Point, dx: f64, dy: f64) -> Result<Option<Value>, String> {
     let boot = input.boot(udid)?;
     if !matches!(input.pointer.get(boot), Held::Nothing) {
         return Ok(None);
@@ -4492,6 +4492,16 @@ fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Resul
         Ok(_) => 1.0,
         Err(sim_coresim::Error::Unavailable(_) | sim_coresim::Error::Invalid(_)) => return Ok(None),
         Err(other) => return Err(err(other)),
+    };
+    // The pointer and its scroll are in the interface's frame: a point and a distance on the panel
+    // (a stream's viewer, #943) turn with the screen.
+    let (at, dx, dy) = if panel {
+        let (turn, raw) =
+            input.run_on(udid, Some(duo::Display::Active), false, |_, s| s.map(|s| (s.turn, s.raw)).ok_or("no screen size".into()))?;
+        let ((x, y), (dx, dy)) = turn.panel_to_upright((at.x, at.y), (dx, dy), raw);
+        (Point::new(x, y), dx, dy)
+    } else {
+        (at, dx, dy)
     };
     let plan = sim_core::scroll::wheel(dx / scale, dy / scale);
     if plan.is_empty() {

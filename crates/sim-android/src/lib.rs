@@ -1843,9 +1843,9 @@ impl Device {
         touch_step(self.avd.as_ref().map_or(60, Avd::vsync_hz))
     }
 
-    /// The display's refresh rate: the AVD's (`hw.lcd.vsync`), 60 for a device with no AVD.
-    pub fn refresh_hz(&self) -> f64 {
-        f64::from(self.avd.as_ref().map_or(60, Avd::vsync_hz))
+    /// The display's refresh rate, the AVD's (`hw.lcd.vsync`); `None` for a device with no AVD.
+    pub fn refresh_hz(&self) -> Option<f64> {
+        self.avd.as_ref().map(|a| f64::from(a.vsync_hz()))
     }
 
     /// The size the guest lays out for, which [`play`](Self::play) and [`touch`](Self::touch)
@@ -2391,13 +2391,7 @@ impl Device {
         if from.0.max(to.0) >= w || from.1.max(to.1) >= h {
             return Err(format!("the touchpad is {w}x{h}"));
         }
-        let step = self.touch_step();
-        // A 60 Hz display's swipe has always been ten moves.
-        let steps = if step < sim_core::gesture::FRAME {
-            u32::try_from(duration.as_nanos().div_ceil(step.as_nanos())).unwrap_or(u32::MAX).max(10)
-        } else {
-            10
-        };
+        let steps = u32::try_from(duration.as_nanos().div_ceil(self.touch_step().as_nanos())).unwrap_or(u32::MAX).max(10);
         let lerp = |a: u32, b: u32, i: u32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(i) / f64::from(steps)).round() as u32;
         let mut lines = vec![format!("touchpad {} {} down", from.0, from.1)];
         lines.extend((1..=steps).map(|i| format!("touchpad {} {} move", lerp(from.0, to.0, i), lerp(from.1, to.1, i))));
