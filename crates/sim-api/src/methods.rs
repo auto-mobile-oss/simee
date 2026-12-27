@@ -10969,6 +10969,14 @@ pub(crate) mod tests {
         ),
         ("erase", "refuses a running device, and reads no parameters"),
         (
+            "session_open",
+            "every parameter is optional (`requirements` only for a reissue) and its answer depends on the host's load: session_broker/tests.rs drives its parameters on a fake host",
+        ),
+        (
+            "session_status",
+            "names no device and reads one session, which must exist: session_broker/tests.rs runs it on sessions it opened",
+        ),
+        (
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
         ),
