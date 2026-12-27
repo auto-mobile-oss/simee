@@ -503,7 +503,7 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 - Only the main display is searched, as the gesture goes there. When just another display has a match, the error names it.
 - `type` takes a text field that matches before anything else, one whose hint has the text included: a caption may say the same.
 - A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
-- `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
+- `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?, merged?}`; `merged` has the keys of other matches a `unique` selector counted as this one (iOS rows listed twice, [observe.md](observe.md)).
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
   `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
 - `type {mode: "ime"}` on Android commits the text through CtrlProxy's input method, as a soft keyboard does: an
