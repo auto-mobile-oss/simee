@@ -1,0 +1,38 @@
+{
+ "bench": "x86-use-transfers",
+ "bench_version": "x86-use.py@44c367d02829",
+ "rounds": 8,
+ "args": "transfers",
+ "date": "2026-12-26T19:36:41Z",
+ "commit": "3a21eb62c",
+ "model": "x86_64",
+ "chip": "Intel(R) Xeon(R) Processor @ 3.60GHz",
+ "cores": 4,
+ "cores_physical": 4,
+ "mem_gb": 15.8,
+ "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+ "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+ "kvm": false,
+ "load1_start": 2.69,
+ "load1_end": 1.11,
+ "load_source": "loadavg",
+ "thermal_start": "unavailable",
+ "thermal_end": "unavailable",
+ "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+ "power_start": "unknown",
+ "power_end": "unknown",
+ "laptop": false,
+ "quiet_gate": "the host's memory changed or ran short in 2 boots: transfers-soft-again-1 (16227 to 8035 MB, at least 3893 available)",
+ "load": null,
+ "github_run": null,
+ "memory_start": {},
+ "memory_end": {},
+ "publishable": false,
+ "not_publishable": [
+  "the quiet gate did not run (the host's memory changed or ran short in 2 boots: transfers-soft-again-1 (16227 to 8035 MB, at least 3893 available))",
+  "noisy: adb pull, MiB/s, median of 40 in a boot (soft-copies) IQR/p50 0.16 over its budget 0.15"
+ ],
+ "noisy": [
+  "adb pull, MiB/s, median of 40 in a boot (soft-copies) IQR/p50 0.16 over its budget 0.15"
+ ]
+}

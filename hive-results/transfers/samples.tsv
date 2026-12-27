@@ -1,0 +1,2520 @@
+1	soft-main	from a completed boot until it uses less than a core, s	135.82867735499894
+1	soft-main	adb push, MiB/s, median of 40 in a boot	74.24436669320173
+1	soft-main	40 of adb push: seconds	35.379323530001784
+1	soft-main	40 of adb push: the host's other guests took, s	0.03999999999996362
+1	soft-main	40 of adb push: the vCPU's thread, user, s	35.089999999999975
+1	soft-main	40 of adb push: the vCPU's thread, system, s	0.1299999999999999
+1	soft-main	40 of adb push: all other threads, s	4.240000000000002
+1	soft-main	40 of adb push: the vCPU's thread waited for a CPU, s	0.0022359730000000005
+1	soft-main	each adb push, MiB/s	70.79357189318607
+1	soft-main	each adb push, MiB/s	76.30740547988772
+1	soft-main	each adb push, MiB/s	72.54715092968569
+1	soft-main	each adb push, MiB/s	71.10574231150902
+1	soft-main	each adb push, MiB/s	78.76146968666266
+1	soft-main	each adb push, MiB/s	69.14536097230504
+1	soft-main	each adb push, MiB/s	76.479518421196
+1	soft-main	each adb push, MiB/s	77.99350164235042
+1	soft-main	each adb push, MiB/s	72.05226573191909
+1	soft-main	each adb push, MiB/s	74.35737619363417
+1	soft-main	each adb push, MiB/s	77.11210297034262
+1	soft-main	each adb push, MiB/s	67.66372635221418
+1	soft-main	each adb push, MiB/s	76.869854711839
+1	soft-main	each adb push, MiB/s	78.44568013751514
+1	soft-main	each adb push, MiB/s	70.15582173645501
+1	soft-main	each adb push, MiB/s	71.79452728461644
+1	soft-main	each adb push, MiB/s	69.10503472143888
+1	soft-main	each adb push, MiB/s	64.40391514337533
+1	soft-main	each adb push, MiB/s	75.72367892394844
+1	soft-main	each adb push, MiB/s	74.1313571927693
+1	soft-main	each adb push, MiB/s	68.3229540677629
+1	soft-main	each adb push, MiB/s	76.93640624793491
+1	soft-main	each adb push, MiB/s	55.38936845819455
+1	soft-main	each adb push, MiB/s	59.56952253943861
+1	soft-main	each adb push, MiB/s	82.3712630438209
+1	soft-main	each adb push, MiB/s	72.84958320379552
+1	soft-main	each adb push, MiB/s	71.39052545750955
+1	soft-main	each adb push, MiB/s	74.7762826527239
+1	soft-main	each adb push, MiB/s	72.12480562006772
+1	soft-main	each adb push, MiB/s	72.72857415546527
+1	soft-main	each adb push, MiB/s	51.22001670053186
+1	soft-main	each adb push, MiB/s	79.22336375933332
+1	soft-main	each adb push, MiB/s	78.07460118656748
+1	soft-main	each adb push, MiB/s	79.47729018146232
+1	soft-main	each adb push, MiB/s	81.83035635020869
+1	soft-main	each adb push, MiB/s	68.58179735540647
+1	soft-main	each adb push, MiB/s	79.4798107980226
+1	soft-main	each adb push, MiB/s	78.34818367655738
+1	soft-main	each adb push, MiB/s	74.59814895066657
+1	soft-main	each adb push, MiB/s	79.78752741029575
+1	soft-main	adb pull, MiB/s, median of 40 in a boot	109.94656729513758
+1	soft-main	40 of adb pull: seconds	22.720457223998892
+1	soft-main	40 of adb pull: the host's other guests took, s	0.04000000000007731
+1	soft-main	40 of adb pull: the vCPU's thread, user, s	21.410000000000025
+1	soft-main	40 of adb pull: the vCPU's thread, system, s	0.3999999999999999
+1	soft-main	40 of adb pull: all other threads, s	3.2099999999999937
+1	soft-main	40 of adb pull: the vCPU's thread waited for a CPU, s	0.013456959000000001
+1	soft-main	each adb pull, MiB/s	103.5533334528611
+1	soft-main	each adb pull, MiB/s	127.17228392923089
+1	soft-main	each adb pull, MiB/s	124.92568458946539
+1	soft-main	each adb pull, MiB/s	130.83481066458063
+1	soft-main	each adb pull, MiB/s	121.10052043099839
+1	soft-main	each adb pull, MiB/s	122.0194399578743
+1	soft-main	each adb pull, MiB/s	109.68755479421688
+1	soft-main	each adb pull, MiB/s	112.06002646585173
+1	soft-main	each adb pull, MiB/s	109.40276770996236
+1	soft-main	each adb pull, MiB/s	102.83515047683417
+1	soft-main	each adb pull, MiB/s	120.06671116566223
+1	soft-main	each adb pull, MiB/s	106.31168539335037
+1	soft-main	each adb pull, MiB/s	118.18862801238659
+1	soft-main	each adb pull, MiB/s	114.76579353590954
+1	soft-main	each adb pull, MiB/s	126.30389605086862
+1	soft-main	each adb pull, MiB/s	121.88742069129931
+1	soft-main	each adb pull, MiB/s	115.81448932821749
+1	soft-main	each adb pull, MiB/s	104.17020055266605
+1	soft-main	each adb pull, MiB/s	105.87156328608224
+1	soft-main	each adb pull, MiB/s	101.0342562660546
+1	soft-main	each adb pull, MiB/s	107.54083980602472
+1	soft-main	each adb pull, MiB/s	108.6070365425121
+1	soft-main	each adb pull, MiB/s	108.72614073418352
+1	soft-main	each adb pull, MiB/s	108.2895428470528
+1	soft-main	each adb pull, MiB/s	110.61536339491957
+1	soft-main	each adb pull, MiB/s	107.42217902625896
+1	soft-main	each adb pull, MiB/s	110.20557979605827
+1	soft-main	each adb pull, MiB/s	105.63390248793323
+1	soft-main	each adb pull, MiB/s	102.67699954531821
+1	soft-main	each adb pull, MiB/s	107.90800929201245
+1	soft-main	each adb pull, MiB/s	112.92971138155895
+1	soft-main	each adb pull, MiB/s	105.03093553273486
+1	soft-main	each adb pull, MiB/s	127.19012097494843
+1	soft-main	each adb pull, MiB/s	105.8048330465719
+1	soft-main	each adb pull, MiB/s	108.03034487304123
+1	soft-main	each adb pull, MiB/s	124.26206994040085
+1	soft-main	each adb pull, MiB/s	122.61317388031688
+1	soft-main	each adb pull, MiB/s	121.80880765463145
+1	soft-main	each adb pull, MiB/s	108.27413478850589
+1	soft-main	each adb pull, MiB/s	118.46518329899044
+1	soft-main	the guest's clock against the host's, %	99.74002715409632
+1	soft-main	the host's own other guests took, s of CPU	2.1000000000000227
+1	soft-main	to stop, s	0.1680093590002798
+1	soft-main	all vCPUs' counters at the end of ain-1: blocks, thousands	6146.434
+1	soft-main	all vCPUs' counters at the end of ain-1: lookups, thousands	56438.276
+1	soft-main	all vCPUs' counters at the end of ain-1: entries, thousands	123349.584
+1	soft-copies	from a completed boot until it uses less than a core, s	135.70718160199976
+1	soft-copies	adb push, MiB/s, median of 40 in a boot	72.87169104651684
+1	soft-copies	40 of adb push: seconds	36.366154668998206
+1	soft-copies	40 of adb push: the host's other guests took, s	0.030000000000086402
+1	soft-copies	40 of adb push: the vCPU's thread, user, s	36.14999999999998
+1	soft-copies	40 of adb push: the vCPU's thread, system, s	0.1299999999999999
+1	soft-copies	40 of adb push: all other threads, s	3.0899999999999928
+1	soft-copies	40 of adb push: the vCPU's thread waited for a CPU, s	0.0014021009999999993
+1	soft-copies	each adb push, MiB/s	72.21797026392534
+1	soft-copies	each adb push, MiB/s	66.96182224221384
+1	soft-copies	each adb push, MiB/s	73.47635354764903
+1	soft-copies	each adb push, MiB/s	72.40869258216446
+1	soft-copies	each adb push, MiB/s	72.91922479745809
+1	soft-copies	each adb push, MiB/s	74.86616678374364
+1	soft-copies	each adb push, MiB/s	71.66707128318319
+1	soft-copies	each adb push, MiB/s	71.0607572217057
+1	soft-copies	each adb push, MiB/s	72.78081476072626
+1	soft-copies	each adb push, MiB/s	74.19908450261887
+1	soft-copies	each adb push, MiB/s	63.93789303240287
+1	soft-copies	each adb push, MiB/s	71.219786728883
+1	soft-copies	each adb push, MiB/s	71.12163339862566
+1	soft-copies	each adb push, MiB/s	75.7707490871564
+1	soft-copies	each adb push, MiB/s	63.45384620992305
+1	soft-copies	each adb push, MiB/s	69.81985944976864
+1	soft-copies	each adb push, MiB/s	73.92251136508294
+1	soft-copies	each adb push, MiB/s	74.15608426615289
+1	soft-copies	each adb push, MiB/s	70.93023184804284
+1	soft-copies	each adb push, MiB/s	67.65727223911327
+1	soft-copies	each adb push, MiB/s	74.33460404204739
+1	soft-copies	each adb push, MiB/s	74.7517373332111
+1	soft-copies	each adb push, MiB/s	71.39691032532124
+1	soft-copies	each adb push, MiB/s	73.0526408882576
+1	soft-copies	each adb push, MiB/s	70.31689884902201
+1	soft-copies	each adb push, MiB/s	41.56768062325533
+1	soft-copies	each adb push, MiB/s	55.33808854045888
+1	soft-copies	each adb push, MiB/s	72.37403987616075
+1	soft-copies	each adb push, MiB/s	76.04398316032953
+1	soft-copies	each adb push, MiB/s	77.14390152663033
+1	soft-copies	each adb push, MiB/s	73.88382527628974
+1	soft-copies	each adb push, MiB/s	72.90287280013618
+1	soft-copies	each adb push, MiB/s	72.71346419257752
+1	soft-copies	each adb push, MiB/s	73.26052333933445
+1	soft-copies	each adb push, MiB/s	74.7254157386525
+1	soft-copies	each adb push, MiB/s	72.86541545322
+1	soft-copies	each adb push, MiB/s	73.52309658351304
+1	soft-copies	each adb push, MiB/s	73.69822184322874
+1	soft-copies	each adb push, MiB/s	74.98859672423134
+1	soft-copies	each adb push, MiB/s	72.8779666398137
+1	soft-copies	adb pull, MiB/s, median of 40 in a boot	126.89229901670055
+1	soft-copies	40 of adb pull: seconds	21.31715384999916
+1	soft-copies	40 of adb pull: the host's other guests took, s	0.029999999999972715
+1	soft-copies	40 of adb pull: the vCPU's thread, user, s	20.52000000000004
+1	soft-copies	40 of adb pull: the vCPU's thread, system, s	0.27
+1	soft-copies	40 of adb pull: all other threads, s	2.6300000000000097
+1	soft-copies	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0021841370000000027
+1	soft-copies	each adb pull, MiB/s	128.6746116511012
+1	soft-copies	each adb pull, MiB/s	132.59631522365896
+1	soft-copies	each adb pull, MiB/s	141.08990612141173
+1	soft-copies	each adb pull, MiB/s	129.66889258961473
+1	soft-copies	each adb pull, MiB/s	140.73204376130494
+1	soft-copies	each adb pull, MiB/s	134.52100160061636
+1	soft-copies	each adb pull, MiB/s	96.38974470369418
+1	soft-copies	each adb pull, MiB/s	110.54385493580236
+1	soft-copies	each adb pull, MiB/s	122.09468495460634
+1	soft-copies	each adb pull, MiB/s	128.18446205568003
+1	soft-copies	each adb pull, MiB/s	127.31341935416361
+1	soft-copies	each adb pull, MiB/s	123.5738160051722
+1	soft-copies	each adb pull, MiB/s	124.99055637737727
+1	soft-copies	each adb pull, MiB/s	126.040584914653
+1	soft-copies	each adb pull, MiB/s	129.5613382457601
+1	soft-copies	each adb pull, MiB/s	132.18000113894732
+1	soft-copies	each adb pull, MiB/s	113.68403543763264
+1	soft-copies	each adb pull, MiB/s	103.89528201023961
+1	soft-copies	each adb pull, MiB/s	100.57153862538645
+1	soft-copies	each adb pull, MiB/s	103.64242727787884
+1	soft-copies	each adb pull, MiB/s	103.42259512900725
+1	soft-copies	each adb pull, MiB/s	105.76956465206642
+1	soft-copies	each adb pull, MiB/s	104.76673330804135
+1	soft-copies	each adb pull, MiB/s	103.3461266795102
+1	soft-copies	each adb pull, MiB/s	102.54832392659517
+1	soft-copies	each adb pull, MiB/s	105.83818878563389
+1	soft-copies	each adb pull, MiB/s	100.78638085492896
+1	soft-copies	each adb pull, MiB/s	108.64043854923843
+1	soft-copies	each adb pull, MiB/s	129.97992914912257
+1	soft-copies	each adb pull, MiB/s	126.99162755287666
+1	soft-copies	each adb pull, MiB/s	139.44391531409858
+1	soft-copies	each adb pull, MiB/s	132.36439179110621
+1	soft-copies	each adb pull, MiB/s	144.1847860687323
+1	soft-copies	each adb pull, MiB/s	137.97346518930848
+1	soft-copies	each adb pull, MiB/s	127.53213230370669
+1	soft-copies	each adb pull, MiB/s	126.52819268384485
+1	soft-copies	each adb pull, MiB/s	126.79297048052442
+1	soft-copies	each adb pull, MiB/s	127.97291504418655
+1	soft-copies	each adb pull, MiB/s	133.20094907285508
+1	soft-copies	each adb pull, MiB/s	129.29346187725395
+1	soft-copies	the guest's clock against the host's, %	99.97504557530232
+1	soft-copies	the host's own other guests took, s of CPU	0.2899999999999636
+1	soft-copies	to stop, s	0.11665987100059283
+1	soft-copies	all vCPUs' counters at the end of ies-1: blocks, thousands	6157.408
+1	soft-copies	all vCPUs' counters at the end of ies-1: copied, thousands	2456.976
+1	soft-copies	all vCPUs' counters at the end of ies-1: lookups, thousands	54498.424
+1	soft-copies	all vCPUs' counters at the end of ies-1: entries, thousands	120463.584
+1	soft-again	from a completed boot until it uses less than a core, s	145.78744244100017
+1	soft-again	adb push, MiB/s, median of 40 in a boot	51.915585187415
+1	soft-again	40 of adb push: seconds	53.441727893999996
+1	soft-again	40 of adb push: the host's other guests took, s	0.7599999999999909
+1	soft-again	40 of adb push: the vCPU's thread, user, s	53.10999999999996
+1	soft-again	40 of adb push: the vCPU's thread, system, s	0.22999999999999998
+1	soft-again	40 of adb push: all other threads, s	3.690000000000012
+1	soft-again	40 of adb push: the vCPU's thread waited for a CPU, s	0.002716277000000003
+1	soft-again	each adb push, MiB/s	53.52123792550446
+1	soft-again	each adb push, MiB/s	52.01350693571403
+1	soft-again	each adb push, MiB/s	61.27955676627641
+1	soft-again	each adb push, MiB/s	52.3998529649976
+1	soft-again	each adb push, MiB/s	52.63328342601231
+1	soft-again	each adb push, MiB/s	45.7164555152066
+1	soft-again	each adb push, MiB/s	35.02963956048509
+1	soft-again	each adb push, MiB/s	58.666544102480536
+1	soft-again	each adb push, MiB/s	58.8449723466288
+1	soft-again	each adb push, MiB/s	65.78672684489766
+1	soft-again	each adb push, MiB/s	49.12410775602727
+1	soft-again	each adb push, MiB/s	59.3394476768872
+1	soft-again	each adb push, MiB/s	37.06915709698081
+1	soft-again	each adb push, MiB/s	40.891694487357796
+1	soft-again	each adb push, MiB/s	47.53046123661078
+1	soft-again	each adb push, MiB/s	49.25002466442699
+1	soft-again	each adb push, MiB/s	35.971046947061524
+1	soft-again	each adb push, MiB/s	38.67883235286851
+1	soft-again	each adb push, MiB/s	64.98366560931916
+1	soft-again	each adb push, MiB/s	66.25085963985
+1	soft-again	each adb push, MiB/s	39.15854929617619
+1	soft-again	each adb push, MiB/s	51.81766343911597
+1	soft-again	each adb push, MiB/s	61.30486882624371
+1	soft-again	each adb push, MiB/s	36.68139173312785
+1	soft-again	each adb push, MiB/s	61.09558463879813
+1	soft-again	each adb push, MiB/s	63.80039472304695
+1	soft-again	each adb push, MiB/s	61.22563281756584
+1	soft-again	each adb push, MiB/s	63.23261049339769
+1	soft-again	each adb push, MiB/s	38.25432277239826
+1	soft-again	each adb push, MiB/s	37.59529649149724
+1	soft-again	each adb push, MiB/s	37.497937357127846
+1	soft-again	each adb push, MiB/s	41.64312721120654
+1	soft-again	each adb push, MiB/s	62.411629399240496
+1	soft-again	each adb push, MiB/s	63.346460019758176
+1	soft-again	each adb push, MiB/s	63.35848062115265
+1	soft-again	each adb push, MiB/s	28.86454189935802
+1	soft-again	each adb push, MiB/s	38.91739862653198
+1	soft-again	each adb push, MiB/s	39.73283418794633
+1	soft-again	each adb push, MiB/s	44.4144987397343
+1	soft-again	each adb push, MiB/s	57.81543718365489
+1	soft-again	adb pull, MiB/s, median of 40 in a boot	85.94682168014847
+1	soft-again	40 of adb pull: seconds	36.61216109999987
+1	soft-again	40 of adb pull: the host's other guests took, s	2.0
+1	soft-again	40 of adb pull: the vCPU's thread, user, s	35.22000000000003
+1	soft-again	40 of adb pull: the vCPU's thread, system, s	0.43999999999999995
+1	soft-again	40 of adb pull: all other threads, s	3.4599999999999866
+1	soft-again	40 of adb pull: the vCPU's thread waited for a CPU, s	0.015492892000000001
+1	soft-again	each adb pull, MiB/s	93.78740794105497
+1	soft-again	each adb pull, MiB/s	105.06769707094698
+1	soft-again	each adb pull, MiB/s	90.64243412945117
+1	soft-again	each adb pull, MiB/s	115.46973955164148
+1	soft-again	each adb pull, MiB/s	78.18741535687491
+1	soft-again	each adb pull, MiB/s	80.40447733626456
+1	soft-again	each adb pull, MiB/s	89.17255831510266
+1	soft-again	each adb pull, MiB/s	97.82872582309493
+1	soft-again	each adb pull, MiB/s	83.47773808116628
+1	soft-again	each adb pull, MiB/s	79.32416377643165
+1	soft-again	each adb pull, MiB/s	91.55507844296241
+1	soft-again	each adb pull, MiB/s	87.05018454444404
+1	soft-again	each adb pull, MiB/s	100.81131560648014
+1	soft-again	each adb pull, MiB/s	95.1241421779197
+1	soft-again	each adb pull, MiB/s	85.77483217714664
+1	soft-again	each adb pull, MiB/s	122.3601205482435
+1	soft-again	each adb pull, MiB/s	91.02724673207561
+1	soft-again	each adb pull, MiB/s	75.90813659943916
+1	soft-again	each adb pull, MiB/s	77.63799755862532
+1	soft-again	each adb pull, MiB/s	60.32729935286957
+1	soft-again	each adb pull, MiB/s	59.442476272068355
+1	soft-again	each adb pull, MiB/s	85.3087396198263
+1	soft-again	each adb pull, MiB/s	118.71799486933966
+1	soft-again	each adb pull, MiB/s	110.02100390355714
+1	soft-again	each adb pull, MiB/s	74.67626764502533
+1	soft-again	each adb pull, MiB/s	78.39123460365619
+1	soft-again	each adb pull, MiB/s	87.35555240724194
+1	soft-again	each adb pull, MiB/s	91.39797517302429
+1	soft-again	each adb pull, MiB/s	70.01997490448802
+1	soft-again	each adb pull, MiB/s	51.62381258637955
+1	soft-again	each adb pull, MiB/s	82.36638680781961
+1	soft-again	each adb pull, MiB/s	86.1188111831503
+1	soft-again	each adb pull, MiB/s	80.36951300121373
+1	soft-again	each adb pull, MiB/s	61.41946209835474
+1	soft-again	each adb pull, MiB/s	23.582974960727665
+1	soft-again	each adb pull, MiB/s	18.19116327696512
+1	soft-again	each adb pull, MiB/s	24.434018265597373
+1	soft-again	each adb pull, MiB/s	101.07200442249248
+1	soft-again	each adb pull, MiB/s	128.32060852712823
+1	soft-again	each adb pull, MiB/s	125.96204223216608
+1	soft-again	the guest's clock against the host's, %	99.82208869136143
+1	soft-again	the host's own other guests took, s of CPU	3.3799999999999955
+1	soft-again	to stop, s	0.3691300339996815
+1	soft-again	all vCPUs' counters at the end of ain-1: blocks, thousands	6179.878
+1	soft-again	all vCPUs' counters at the end of ain-1: lookups, thousands	56397.301
+1	soft-again	all vCPUs' counters at the end of ain-1: entries, thousands	123693.207
+2	soft-copies	from a completed boot until it uses less than a core, s	135.8518185569992
+2	soft-copies	adb push, MiB/s, median of 40 in a boot	75.69950369587185
+2	soft-copies	40 of adb push: seconds	34.83741821399963
+2	soft-copies	40 of adb push: the host's other guests took, s	0.01999999999998181
+2	soft-copies	40 of adb push: the vCPU's thread, user, s	33.94999999999999
+2	soft-copies	40 of adb push: the vCPU's thread, system, s	0.7599999999999998
+2	soft-copies	40 of adb push: all other threads, s	3.6899999999999977
+2	soft-copies	40 of adb push: the vCPU's thread waited for a CPU, s	0.002238291
+2	soft-copies	each adb push, MiB/s	65.35177326339644
+2	soft-copies	each adb push, MiB/s	71.09920088893513
+2	soft-copies	each adb push, MiB/s	79.70012151820461
+2	soft-copies	each adb push, MiB/s	71.29173283530723
+2	soft-copies	each adb push, MiB/s	74.67707703705608
+2	soft-copies	each adb push, MiB/s	78.0788206475135
+2	soft-copies	each adb push, MiB/s	74.64469144370081
+2	soft-copies	each adb push, MiB/s	76.706891916723
+2	soft-copies	each adb push, MiB/s	75.19329714716001
+2	soft-copies	each adb push, MiB/s	73.61095213183992
+2	soft-copies	each adb push, MiB/s	76.45858422342671
+2	soft-copies	each adb push, MiB/s	73.36560467718446
+2	soft-copies	each adb push, MiB/s	78.4191050524778
+2	soft-copies	each adb push, MiB/s	77.50959857660375
+2	soft-copies	each adb push, MiB/s	76.3425642110325
+2	soft-copies	each adb push, MiB/s	71.74756205039326
+2	soft-copies	each adb push, MiB/s	63.39477596952139
+2	soft-copies	each adb push, MiB/s	65.03742510541613
+2	soft-copies	each adb push, MiB/s	73.91394951172518
+2	soft-copies	each adb push, MiB/s	75.29069555206615
+2	soft-copies	each adb push, MiB/s	76.03571698437044
+2	soft-copies	each adb push, MiB/s	63.940049298274744
+2	soft-copies	each adb push, MiB/s	77.3197867198443
+2	soft-copies	each adb push, MiB/s	75.28040678230569
+2	soft-copies	each adb push, MiB/s	76.88068046197436
+2	soft-copies	each adb push, MiB/s	75.08101599426902
+2	soft-copies	each adb push, MiB/s	75.66900352301525
+2	soft-copies	each adb push, MiB/s	47.734738226756804
+2	soft-copies	each adb push, MiB/s	77.48920298139672
+2	soft-copies	each adb push, MiB/s	75.59627489055094
+2	soft-copies	each adb push, MiB/s	75.96301209479157
+2	soft-copies	each adb push, MiB/s	76.41984653892688
+2	soft-copies	each adb push, MiB/s	75.73000386872846
+2	soft-copies	each adb push, MiB/s	78.83351729535897
+2	soft-copies	each adb push, MiB/s	71.215377703905
+2	soft-copies	each adb push, MiB/s	77.99079062577587
+2	soft-copies	each adb push, MiB/s	78.35997403274393
+2	soft-copies	each adb push, MiB/s	78.63205871545107
+2	soft-copies	each adb push, MiB/s	77.87079718940174
+2	soft-copies	each adb push, MiB/s	79.6205841298956
+2	soft-copies	adb pull, MiB/s, median of 40 in a boot	113.56370104871851
+2	soft-copies	40 of adb pull: seconds	23.205513756000073
+2	soft-copies	40 of adb pull: the host's other guests took, s	0.04000000000007731
+2	soft-copies	40 of adb pull: the vCPU's thread, user, s	22.269999999999982
+2	soft-copies	40 of adb pull: the vCPU's thread, system, s	0.2999999999999998
+2	soft-copies	40 of adb pull: all other threads, s	2.9599999999999937
+2	soft-copies	40 of adb pull: the vCPU's thread waited for a CPU, s	0.004256051
+2	soft-copies	each adb pull, MiB/s	120.64931068644793
+2	soft-copies	each adb pull, MiB/s	97.49727421979576
+2	soft-copies	each adb pull, MiB/s	117.71253815384306
+2	soft-copies	each adb pull, MiB/s	109.5319128889344
+2	soft-copies	each adb pull, MiB/s	128.5167927549612
+2	soft-copies	each adb pull, MiB/s	120.12228651469898
+2	soft-copies	each adb pull, MiB/s	113.10016962893577
+2	soft-copies	each adb pull, MiB/s	124.79684657739347
+2	soft-copies	each adb pull, MiB/s	130.85448967242402
+2	soft-copies	each adb pull, MiB/s	133.87827340972115
+2	soft-copies	each adb pull, MiB/s	117.06476919303897
+2	soft-copies	each adb pull, MiB/s	103.9905979241313
+2	soft-copies	each adb pull, MiB/s	95.98796435706706
+2	soft-copies	each adb pull, MiB/s	100.5306775707556
+2	soft-copies	each adb pull, MiB/s	103.25023629016117
+2	soft-copies	each adb pull, MiB/s	94.62919061512564
+2	soft-copies	each adb pull, MiB/s	98.4752198509922
+2	soft-copies	each adb pull, MiB/s	95.24607564047464
+2	soft-copies	each adb pull, MiB/s	99.11296820399147
+2	soft-copies	each adb pull, MiB/s	98.41520533979077
+2	soft-copies	each adb pull, MiB/s	94.40233799416559
+2	soft-copies	each adb pull, MiB/s	131.4536221223986
+2	soft-copies	each adb pull, MiB/s	112.40312374335602
+2	soft-copies	each adb pull, MiB/s	96.5038806334563
+2	soft-copies	each adb pull, MiB/s	118.14260145032107
+2	soft-copies	each adb pull, MiB/s	96.63696944136545
+2	soft-copies	each adb pull, MiB/s	116.72724065714031
+2	soft-copies	each adb pull, MiB/s	127.3997048209038
+2	soft-copies	each adb pull, MiB/s	106.28182902036534
+2	soft-copies	each adb pull, MiB/s	116.68590777751363
+2	soft-copies	each adb pull, MiB/s	114.20427562481045
+2	soft-copies	each adb pull, MiB/s	111.87300590299212
+2	soft-copies	each adb pull, MiB/s	124.47751874337946
+2	soft-copies	each adb pull, MiB/s	133.74572126817654
+2	soft-copies	each adb pull, MiB/s	122.82047392746865
+2	soft-copies	each adb pull, MiB/s	138.56263342584495
+2	soft-copies	each adb pull, MiB/s	114.02723246850125
+2	soft-copies	each adb pull, MiB/s	122.02151371624082
+2	soft-copies	each adb pull, MiB/s	106.38730000008916
+2	soft-copies	each adb pull, MiB/s	76.53506136392829
+2	soft-copies	the guest's clock against the host's, %	99.95594394477321
+2	soft-copies	the host's own other guests took, s of CPU	3.4400000000000546
+2	soft-copies	to stop, s	0.11705502800032264
+2	soft-copies	all vCPUs' counters at the end of ies-2: blocks, thousands	6156.215
+2	soft-copies	all vCPUs' counters at the end of ies-2: copied, thousands	2457.593
+2	soft-copies	all vCPUs' counters at the end of ies-2: lookups, thousands	55659.038
+2	soft-copies	all vCPUs' counters at the end of ies-2: entries, thousands	122972.261
+2	soft-again	from a completed boot until it uses less than a core, s	160.81895003499994
+2	soft-again	adb push, MiB/s, median of 40 in a boot	70.73227260492675
+2	soft-again	40 of adb push: seconds	42.76008180700046
+2	soft-again	40 of adb push: the host's other guests took, s	0.4399999999999409
+2	soft-again	40 of adb push: the vCPU's thread, user, s	42.379999999999995
+2	soft-again	40 of adb push: the vCPU's thread, system, s	0.25
+2	soft-again	40 of adb push: all other threads, s	4.080000000000002
+2	soft-again	40 of adb push: the vCPU's thread waited for a CPU, s	0.002434532000000003
+2	soft-again	each adb push, MiB/s	36.76626449910972
+2	soft-again	each adb push, MiB/s	53.81109989219037
+2	soft-again	each adb push, MiB/s	65.11780507902058
+2	soft-again	each adb push, MiB/s	36.90436347974086
+2	soft-again	each adb push, MiB/s	36.0332048527425
+2	soft-again	each adb push, MiB/s	38.56884049891404
+2	soft-again	each adb push, MiB/s	42.87746460275964
+2	soft-again	each adb push, MiB/s	39.134078843288385
+2	soft-again	each adb push, MiB/s	38.40043298794629
+2	soft-again	each adb push, MiB/s	54.260361526616485
+2	soft-again	each adb push, MiB/s	37.44309938926353
+2	soft-again	each adb push, MiB/s	50.221845152794
+2	soft-again	each adb push, MiB/s	67.61410758858995
+2	soft-again	each adb push, MiB/s	67.50768870386042
+2	soft-again	each adb push, MiB/s	66.00663027319231
+2	soft-again	each adb push, MiB/s	63.97133438108773
+2	soft-again	each adb push, MiB/s	72.96497129466778
+2	soft-again	each adb push, MiB/s	70.17245857524026
+2	soft-again	each adb push, MiB/s	75.7863457722784
+2	soft-again	each adb push, MiB/s	73.49953079391057
+2	soft-again	each adb push, MiB/s	69.62300849930688
+2	soft-again	each adb push, MiB/s	77.26928203396467
+2	soft-again	each adb push, MiB/s	63.36821264638057
+2	soft-again	each adb push, MiB/s	73.85941280385097
+2	soft-again	each adb push, MiB/s	73.60752656823007
+2	soft-again	each adb push, MiB/s	76.1636851608703
+2	soft-again	each adb push, MiB/s	71.69292050973817
+2	soft-again	each adb push, MiB/s	73.59470254279407
+2	soft-again	each adb push, MiB/s	77.31864477852956
+2	soft-again	each adb push, MiB/s	70.57211299121857
+2	soft-again	each adb push, MiB/s	72.88129633203064
+2	soft-again	each adb push, MiB/s	75.92862097449468
+2	soft-again	each adb push, MiB/s	74.79956614763252
+2	soft-again	each adb push, MiB/s	73.67012788757933
+2	soft-again	each adb push, MiB/s	70.89243221863494
+2	soft-again	each adb push, MiB/s	79.74665395161364
+2	soft-again	each adb push, MiB/s	81.44077609968404
+2	soft-again	each adb push, MiB/s	77.11046852230147
+2	soft-again	each adb push, MiB/s	71.33872850091542
+2	soft-again	each adb push, MiB/s	74.75045547382632
+2	soft-again	adb pull, MiB/s, median of 40 in a boot	102.40794194450694
+2	soft-again	40 of adb pull: seconds	25.211670149001293
+2	soft-again	40 of adb pull: the host's other guests took, s	0.05000000000006821
+2	soft-again	40 of adb pull: the vCPU's thread, user, s	23.55000000000001
+2	soft-again	40 of adb pull: the vCPU's thread, system, s	0.4099999999999997
+2	soft-again	40 of adb pull: all other threads, s	4.019999999999996
+2	soft-again	40 of adb pull: the vCPU's thread waited for a CPU, s	0.005577333
+2	soft-again	each adb pull, MiB/s	83.85929325195485
+2	soft-again	each adb pull, MiB/s	109.80944048869151
+2	soft-again	each adb pull, MiB/s	89.70824713800047
+2	soft-again	each adb pull, MiB/s	90.70605532523977
+2	soft-again	each adb pull, MiB/s	109.69747122312948
+2	soft-again	each adb pull, MiB/s	108.0798904935514
+2	soft-again	each adb pull, MiB/s	92.21714114905855
+2	soft-again	each adb pull, MiB/s	95.87786224576685
+2	soft-again	each adb pull, MiB/s	128.14093580827094
+2	soft-again	each adb pull, MiB/s	108.19423492280575
+2	soft-again	each adb pull, MiB/s	111.3855507983206
+2	soft-again	each adb pull, MiB/s	115.98038886859808
+2	soft-again	each adb pull, MiB/s	119.32221706804953
+2	soft-again	each adb pull, MiB/s	113.83994936630995
+2	soft-again	each adb pull, MiB/s	116.1820974003401
+2	soft-again	each adb pull, MiB/s	116.879837014137
+2	soft-again	each adb pull, MiB/s	116.02374185861171
+2	soft-again	each adb pull, MiB/s	117.33120838695568
+2	soft-again	each adb pull, MiB/s	120.10725051999809
+2	soft-again	each adb pull, MiB/s	128.7610025047406
+2	soft-again	each adb pull, MiB/s	86.0088069389911
+2	soft-again	each adb pull, MiB/s	76.16203855463061
+2	soft-again	each adb pull, MiB/s	113.06603762378772
+2	soft-again	each adb pull, MiB/s	87.17777122327199
+2	soft-again	each adb pull, MiB/s	98.9057190243179
+2	soft-again	each adb pull, MiB/s	89.68689799409998
+2	soft-again	each adb pull, MiB/s	97.66187253202743
+2	soft-again	each adb pull, MiB/s	120.92218371053076
+2	soft-again	each adb pull, MiB/s	100.23893924604899
+2	soft-again	each adb pull, MiB/s	91.92627591388037
+2	soft-again	each adb pull, MiB/s	130.70911235393868
+2	soft-again	each adb pull, MiB/s	89.8578597626991
+2	soft-again	each adb pull, MiB/s	91.09336878280467
+2	soft-again	each adb pull, MiB/s	89.93534331764688
+2	soft-again	each adb pull, MiB/s	86.94661762167088
+2	soft-again	each adb pull, MiB/s	110.65142972486461
+2	soft-again	each adb pull, MiB/s	102.0161896311621
+2	soft-again	each adb pull, MiB/s	102.79969425785178
+2	soft-again	each adb pull, MiB/s	101.21872692846227
+2	soft-again	each adb pull, MiB/s	80.9295569927792
+2	soft-again	the guest's clock against the host's, %	99.66276985911298
+2	soft-again	the host's own other guests took, s of CPU	1.419999999999959
+2	soft-again	to stop, s	0.11889376500039361
+2	soft-again	all vCPUs' counters at the end of ain-2: blocks, thousands	6148.415
+2	soft-again	all vCPUs' counters at the end of ain-2: lookups, thousands	56129.178
+2	soft-again	all vCPUs' counters at the end of ain-2: entries, thousands	123973.589
+2	soft-main	from a completed boot until it uses less than a core, s	120.86178548499993
+2	soft-main	adb push, MiB/s, median of 40 in a boot	52.923551049223335
+2	soft-main	40 of adb push: seconds	50.59219030799977
+2	soft-main	40 of adb push: the host's other guests took, s	5.189999999999941
+2	soft-main	40 of adb push: the vCPU's thread, user, s	50.200000000000045
+2	soft-main	40 of adb push: the vCPU's thread, system, s	0.20000000000000018
+2	soft-main	40 of adb push: all other threads, s	4.380000000000003
+2	soft-main	40 of adb push: the vCPU's thread waited for a CPU, s	0.0030905859999999993
+2	soft-main	each adb push, MiB/s	52.64113383269038
+2	soft-main	each adb push, MiB/s	60.26183683355191
+2	soft-main	each adb push, MiB/s	61.56053797615298
+2	soft-main	each adb push, MiB/s	69.17578067936164
+2	soft-main	each adb push, MiB/s	64.64918879356449
+2	soft-main	each adb push, MiB/s	68.5801731558711
+2	soft-main	each adb push, MiB/s	67.11293595201808
+2	soft-main	each adb push, MiB/s	70.7416032720104
+2	soft-main	each adb push, MiB/s	71.92616328906195
+2	soft-main	each adb push, MiB/s	61.881364386023066
+2	soft-main	each adb push, MiB/s	63.79282749781885
+2	soft-main	each adb push, MiB/s	61.14479108984638
+2	soft-main	each adb push, MiB/s	47.12329099809464
+2	soft-main	each adb push, MiB/s	62.163630350055534
+2	soft-main	each adb push, MiB/s	42.67144421846201
+2	soft-main	each adb push, MiB/s	56.113214133024265
+2	soft-main	each adb push, MiB/s	59.035388919740704
+2	soft-main	each adb push, MiB/s	59.4845867084216
+2	soft-main	each adb push, MiB/s	46.72010008983015
+2	soft-main	each adb push, MiB/s	57.988370506547085
+2	soft-main	each adb push, MiB/s	60.3456045196719
+2	soft-main	each adb push, MiB/s	37.269044734298994
+2	soft-main	each adb push, MiB/s	29.234194101622123
+2	soft-main	each adb push, MiB/s	30.260672940413436
+2	soft-main	each adb push, MiB/s	57.41448671996271
+2	soft-main	each adb push, MiB/s	48.9748886982268
+2	soft-main	each adb push, MiB/s	51.39398379600493
+2	soft-main	each adb push, MiB/s	45.56660045648774
+2	soft-main	each adb push, MiB/s	38.78860918914662
+2	soft-main	each adb push, MiB/s	40.68160643322588
+2	soft-main	each adb push, MiB/s	47.67085029772175
+2	soft-main	each adb push, MiB/s	50.784562009576035
+2	soft-main	each adb push, MiB/s	48.92374495752585
+2	soft-main	each adb push, MiB/s	60.36194688967468
+2	soft-main	each adb push, MiB/s	41.07755816143886
+2	soft-main	each adb push, MiB/s	53.2059682657563
+2	soft-main	each adb push, MiB/s	51.78237952069105
+2	soft-main	each adb push, MiB/s	42.68917897594518
+2	soft-main	each adb push, MiB/s	37.48127267244438
+2	soft-main	each adb push, MiB/s	46.33622485538653
+2	soft-main	adb pull, MiB/s, median of 40 in a boot	94.13075321361792
+2	soft-main	40 of adb pull: seconds	28.262243101999047
+2	soft-main	40 of adb pull: the host's other guests took, s	1.4399999999999409
+2	soft-main	40 of adb pull: the vCPU's thread, user, s	27.16999999999996
+2	soft-main	40 of adb pull: the vCPU's thread, system, s	0.33999999999999986
+2	soft-main	40 of adb pull: all other threads, s	3.1299999999999955
+2	soft-main	40 of adb pull: the vCPU's thread waited for a CPU, s	0.004040248999999999
+2	soft-main	each adb pull, MiB/s	63.654025666431615
+2	soft-main	each adb pull, MiB/s	70.71196110444451
+2	soft-main	each adb pull, MiB/s	78.44492006367238
+2	soft-main	each adb pull, MiB/s	99.81899867735574
+2	soft-main	each adb pull, MiB/s	92.48880548757124
+2	soft-main	each adb pull, MiB/s	94.41156233149123
+2	soft-main	each adb pull, MiB/s	80.58458830458632
+2	soft-main	each adb pull, MiB/s	91.23003441209183
+2	soft-main	each adb pull, MiB/s	85.49784874992052
+2	soft-main	each adb pull, MiB/s	59.6419332237494
+2	soft-main	each adb pull, MiB/s	50.873553927921165
+2	soft-main	each adb pull, MiB/s	74.16302077203994
+2	soft-main	each adb pull, MiB/s	86.88314066352125
+2	soft-main	each adb pull, MiB/s	85.21037759894553
+2	soft-main	each adb pull, MiB/s	85.82219187175639
+2	soft-main	each adb pull, MiB/s	75.21247795315043
+2	soft-main	each adb pull, MiB/s	86.00161403531786
+2	soft-main	each adb pull, MiB/s	81.16412795622814
+2	soft-main	each adb pull, MiB/s	98.2084290501705
+2	soft-main	each adb pull, MiB/s	102.01137924519209
+2	soft-main	each adb pull, MiB/s	95.52864304696573
+2	soft-main	each adb pull, MiB/s	108.42172049889332
+2	soft-main	each adb pull, MiB/s	103.70121144175341
+2	soft-main	each adb pull, MiB/s	123.11100920093463
+2	soft-main	each adb pull, MiB/s	111.99175634272642
+2	soft-main	each adb pull, MiB/s	116.2461079552634
+2	soft-main	each adb pull, MiB/s	107.6947240926989
+2	soft-main	each adb pull, MiB/s	110.57031916659567
+2	soft-main	each adb pull, MiB/s	110.15843324968583
+2	soft-main	each adb pull, MiB/s	103.17507593224823
+2	soft-main	each adb pull, MiB/s	115.93994059641284
+2	soft-main	each adb pull, MiB/s	117.88674858803316
+2	soft-main	each adb pull, MiB/s	93.84994409574462
+2	soft-main	each adb pull, MiB/s	92.89430528616664
+2	soft-main	each adb pull, MiB/s	109.03019934117182
+2	soft-main	each adb pull, MiB/s	88.09979420507776
+2	soft-main	each adb pull, MiB/s	101.52180568086762
+2	soft-main	each adb pull, MiB/s	109.77966841467703
+2	soft-main	each adb pull, MiB/s	109.30265111824077
+2	soft-main	each adb pull, MiB/s	89.07394285070545
+2	soft-main	the guest's clock against the host's, %	99.94276838160204
+2	soft-main	the host's own other guests took, s of CPU	7.669999999999959
+2	soft-main	to stop, s	0.11683304299913289
+2	soft-main	all vCPUs' counters at the end of ain-2: blocks, thousands	6152.637
+2	soft-main	all vCPUs' counters at the end of ain-2: lookups, thousands	53505.342
+2	soft-main	all vCPUs' counters at the end of ain-2: entries, thousands	118440.888
+3	soft-again	from a completed boot until it uses less than a core, s	130.75587147400074
+3	soft-again	adb push, MiB/s, median of 40 in a boot	56.28612862743537
+3	soft-again	40 of adb push: seconds	50.017011648000334
+3	soft-again	40 of adb push: the host's other guests took, s	0.7999999999999545
+3	soft-again	40 of adb push: the vCPU's thread, user, s	49.73000000000002
+3	soft-again	40 of adb push: the vCPU's thread, system, s	0.17999999999999972
+3	soft-again	40 of adb push: all other threads, s	3.45000000000001
+3	soft-again	40 of adb push: the vCPU's thread waited for a CPU, s	0.002564686
+3	soft-again	each adb push, MiB/s	57.504586509685964
+3	soft-again	each adb push, MiB/s	62.16849506022077
+3	soft-again	each adb push, MiB/s	54.338622944178134
+3	soft-again	each adb push, MiB/s	55.42515493635595
+3	soft-again	each adb push, MiB/s	60.43159567675734
+3	soft-again	each adb push, MiB/s	62.76579284433839
+3	soft-again	each adb push, MiB/s	62.63686172635838
+3	soft-again	each adb push, MiB/s	59.10578998107919
+3	soft-again	each adb push, MiB/s	61.63658627247058
+3	soft-again	each adb push, MiB/s	52.36219534651295
+3	soft-again	each adb push, MiB/s	46.282130663257234
+3	soft-again	each adb push, MiB/s	62.07088939383389
+3	soft-again	each adb push, MiB/s	61.458786662836935
+3	soft-again	each adb push, MiB/s	54.318385992150844
+3	soft-again	each adb push, MiB/s	61.55110898927349
+3	soft-again	each adb push, MiB/s	54.69446811650506
+3	soft-again	each adb push, MiB/s	44.61185050638437
+3	soft-again	each adb push, MiB/s	41.12542504160511
+3	soft-again	each adb push, MiB/s	46.03065648759629
+3	soft-again	each adb push, MiB/s	61.815326859835444
+3	soft-again	each adb push, MiB/s	62.19089074506499
+3	soft-again	each adb push, MiB/s	60.80187546423224
+3	soft-again	each adb push, MiB/s	34.53588109524051
+3	soft-again	each adb push, MiB/s	43.742020558372765
+3	soft-again	each adb push, MiB/s	50.422495645396175
+3	soft-again	each adb push, MiB/s	36.952372074351175
+3	soft-again	each adb push, MiB/s	37.78837525470447
+3	soft-again	each adb push, MiB/s	34.44433414726479
+3	soft-again	each adb push, MiB/s	41.88556559554862
+3	soft-again	each adb push, MiB/s	59.200312466788674
+3	soft-again	each adb push, MiB/s	56.83918693564686
+3	soft-again	each adb push, MiB/s	61.37606101222736
+3	soft-again	each adb push, MiB/s	62.44529048584315
+3	soft-again	each adb push, MiB/s	54.83543834814325
+3	soft-again	each adb push, MiB/s	40.37900773901974
+3	soft-again	each adb push, MiB/s	29.49410521296526
+3	soft-again	each adb push, MiB/s	62.650236858644085
+3	soft-again	each adb push, MiB/s	55.73307031922388
+3	soft-again	each adb push, MiB/s	62.96617251795624
+3	soft-again	each adb push, MiB/s	65.5555864063827
+3	soft-again	adb pull, MiB/s, median of 40 in a boot	119.71554738314305
+3	soft-again	40 of adb pull: seconds	21.455735744002595
+3	soft-again	40 of adb pull: the host's other guests took, s	0.029999999999972715
+3	soft-again	40 of adb pull: the vCPU's thread, user, s	20.519999999999982
+3	soft-again	40 of adb pull: the vCPU's thread, system, s	0.2799999999999998
+3	soft-again	40 of adb pull: all other threads, s	2.8799999999999955
+3	soft-again	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0028808719999999996
+3	soft-again	each adb pull, MiB/s	106.57956345221154
+3	soft-again	each adb pull, MiB/s	130.0006293445994
+3	soft-again	each adb pull, MiB/s	130.7380178061478
+3	soft-again	each adb pull, MiB/s	127.29119957568729
+3	soft-again	each adb pull, MiB/s	133.423906484619
+3	soft-again	each adb pull, MiB/s	137.97197647711008
+3	soft-again	each adb pull, MiB/s	125.0287253499853
+3	soft-again	each adb pull, MiB/s	137.98338192833896
+3	soft-again	each adb pull, MiB/s	109.4697578616111
+3	soft-again	each adb pull, MiB/s	129.54798703427102
+3	soft-again	each adb pull, MiB/s	138.25111531179442
+3	soft-again	each adb pull, MiB/s	112.99839839459
+3	soft-again	each adb pull, MiB/s	123.64965544082101
+3	soft-again	each adb pull, MiB/s	135.14435982160845
+3	soft-again	each adb pull, MiB/s	116.06702412877183
+3	soft-again	each adb pull, MiB/s	123.20148451635951
+3	soft-again	each adb pull, MiB/s	115.54265829848985
+3	soft-again	each adb pull, MiB/s	125.77375770062775
+3	soft-again	each adb pull, MiB/s	122.36134475570694
+3	soft-again	each adb pull, MiB/s	134.10376111690525
+3	soft-again	each adb pull, MiB/s	115.53600302857149
+3	soft-again	each adb pull, MiB/s	132.79503840944557
+3	soft-again	each adb pull, MiB/s	117.06975001057917
+3	soft-again	each adb pull, MiB/s	93.89912487733469
+3	soft-again	each adb pull, MiB/s	114.06253179613883
+3	soft-again	each adb pull, MiB/s	104.18718530157895
+3	soft-again	each adb pull, MiB/s	105.1524234000367
+3	soft-again	each adb pull, MiB/s	106.23898110859975
+3	soft-again	each adb pull, MiB/s	115.06894875666657
+3	soft-again	each adb pull, MiB/s	112.66413417150513
+3	soft-again	each adb pull, MiB/s	102.64856242661946
+3	soft-again	each adb pull, MiB/s	106.28045271251388
+3	soft-again	each adb pull, MiB/s	115.5865722168616
+3	soft-again	each adb pull, MiB/s	132.53524035414648
+3	soft-again	each adb pull, MiB/s	113.72464865441918
+3	soft-again	each adb pull, MiB/s	134.84165068866756
+3	soft-again	each adb pull, MiB/s	138.4087977892661
+3	soft-again	each adb pull, MiB/s	101.66293106245087
+3	soft-again	each adb pull, MiB/s	107.30608520776092
+3	soft-again	each adb pull, MiB/s	140.52681059685605
+3	soft-again	the guest's clock against the host's, %	99.90412407128606
+3	soft-again	the host's own other guests took, s of CPU	1.4099999999999682
+3	soft-again	to stop, s	0.1670943979988806
+3	soft-again	all vCPUs' counters at the end of -try3: blocks, thousands	6122.725
+3	soft-again	all vCPUs' counters at the end of -try3: lookups, thousands	54917.011
+3	soft-again	all vCPUs' counters at the end of -try3: entries, thousands	121055.298
+3	soft-main	from a completed boot until it uses less than a core, s	110.74046200999874
+3	soft-main	adb push, MiB/s, median of 40 in a boot	74.04549336390755
+3	soft-main	40 of adb push: seconds	35.27652250100073
+3	soft-main	40 of adb push: the host's other guests took, s	0.009999999999990905
+3	soft-main	40 of adb push: the vCPU's thread, user, s	35.01999999999998
+3	soft-main	40 of adb push: the vCPU's thread, system, s	0.15000000000000036
+3	soft-main	40 of adb push: all other threads, s	3.8700000000000188
+3	soft-main	40 of adb push: the vCPU's thread waited for a CPU, s	0.0015411340000000013
+3	soft-main	each adb push, MiB/s	70.12067027800674
+3	soft-main	each adb push, MiB/s	72.69892386448733
+3	soft-main	each adb push, MiB/s	70.48455207744897
+3	soft-main	each adb push, MiB/s	80.05889843061797
+3	soft-main	each adb push, MiB/s	78.56557892585376
+3	soft-main	each adb push, MiB/s	61.29645646815297
+3	soft-main	each adb push, MiB/s	75.17014765851368
+3	soft-main	each adb push, MiB/s	79.79376006053786
+3	soft-main	each adb push, MiB/s	75.02714010094986
+3	soft-main	each adb push, MiB/s	77.99520358524047
+3	soft-main	each adb push, MiB/s	78.58890072610876
+3	soft-main	each adb push, MiB/s	73.50337481567573
+3	soft-main	each adb push, MiB/s	79.7273604315258
+3	soft-main	each adb push, MiB/s	69.44178145448473
+3	soft-main	each adb push, MiB/s	76.86635537322397
+3	soft-main	each adb push, MiB/s	73.22834960917315
+3	soft-main	each adb push, MiB/s	72.34306184983839
+3	soft-main	each adb push, MiB/s	66.5629747952995
+3	soft-main	each adb push, MiB/s	72.12993319377722
+3	soft-main	each adb push, MiB/s	79.25799772135225
+3	soft-main	each adb push, MiB/s	81.61834455312486
+3	soft-main	each adb push, MiB/s	72.27425792478778
+3	soft-main	each adb push, MiB/s	74.61218457605676
+3	soft-main	each adb push, MiB/s	74.05472007853805
+3	soft-main	each adb push, MiB/s	75.53648597090964
+3	soft-main	each adb push, MiB/s	73.57415785322185
+3	soft-main	each adb push, MiB/s	75.34256983321262
+3	soft-main	each adb push, MiB/s	77.8893953231546
+3	soft-main	each adb push, MiB/s	79.62865544812276
+3	soft-main	each adb push, MiB/s	74.03626664927705
+3	soft-main	each adb push, MiB/s	72.26734649899912
+3	soft-main	each adb push, MiB/s	68.27584964098389
+3	soft-main	each adb push, MiB/s	48.382987670890216
+3	soft-main	each adb push, MiB/s	78.36557840349509
+3	soft-main	each adb push, MiB/s	78.26271371536895
+3	soft-main	each adb push, MiB/s	73.35215632955176
+3	soft-main	each adb push, MiB/s	69.97049463395471
+3	soft-main	each adb push, MiB/s	76.20678634791496
+3	soft-main	each adb push, MiB/s	54.02011409239435
+3	soft-main	each adb push, MiB/s	71.65279790375105
+3	soft-main	adb pull, MiB/s, median of 40 in a boot	119.13354534579987
+3	soft-main	40 of adb pull: seconds	21.695436825000797
+3	soft-main	40 of adb pull: the host's other guests took, s	0.01999999999998181
+3	soft-main	40 of adb pull: the vCPU's thread, user, s	20.689999999999998
+3	soft-main	40 of adb pull: the vCPU's thread, system, s	0.2799999999999998
+3	soft-main	40 of adb pull: all other threads, s	3.039999999999992
+3	soft-main	40 of adb pull: the vCPU's thread waited for a CPU, s	0.003555217000000001
+3	soft-main	each adb pull, MiB/s	107.49604902921267
+3	soft-main	each adb pull, MiB/s	133.53976968105658
+3	soft-main	each adb pull, MiB/s	126.30977338985574
+3	soft-main	each adb pull, MiB/s	104.29170807917959
+3	soft-main	each adb pull, MiB/s	128.4640633248242
+3	soft-main	each adb pull, MiB/s	132.28182127769063
+3	soft-main	each adb pull, MiB/s	120.15075675889484
+3	soft-main	each adb pull, MiB/s	129.54926751225568
+3	soft-main	each adb pull, MiB/s	138.20247874666373
+3	soft-main	each adb pull, MiB/s	137.57798091971046
+3	soft-main	each adb pull, MiB/s	133.95112064577182
+3	soft-main	each adb pull, MiB/s	120.75496806104807
+3	soft-main	each adb pull, MiB/s	131.14187393473338
+3	soft-main	each adb pull, MiB/s	142.45435095436514
+3	soft-main	each adb pull, MiB/s	96.63472382762929
+3	soft-main	each adb pull, MiB/s	107.96870664649224
+3	soft-main	each adb pull, MiB/s	111.55001704737117
+3	soft-main	each adb pull, MiB/s	110.48714646072092
+3	soft-main	each adb pull, MiB/s	109.20475815366596
+3	soft-main	each adb pull, MiB/s	102.57541610646444
+3	soft-main	each adb pull, MiB/s	102.1950183766929
+3	soft-main	each adb pull, MiB/s	105.04778850410068
+3	soft-main	each adb pull, MiB/s	109.99719189177696
+3	soft-main	each adb pull, MiB/s	105.59964247126342
+3	soft-main	each adb pull, MiB/s	108.08226896049204
+3	soft-main	each adb pull, MiB/s	99.98274532156223
+3	soft-main	each adb pull, MiB/s	132.14989605036587
+3	soft-main	each adb pull, MiB/s	128.61553336411632
+3	soft-main	each adb pull, MiB/s	101.46809976274007
+3	soft-main	each adb pull, MiB/s	95.91671858224335
+3	soft-main	each adb pull, MiB/s	116.55257274612228
+3	soft-main	each adb pull, MiB/s	135.368579908598
+3	soft-main	each adb pull, MiB/s	135.9435263562814
+3	soft-main	each adb pull, MiB/s	117.33238651982674
+3	soft-main	each adb pull, MiB/s	139.52493425425695
+3	soft-main	each adb pull, MiB/s	136.41872821466566
+3	soft-main	each adb pull, MiB/s	141.10777029956859
+3	soft-main	each adb pull, MiB/s	104.86020049511635
+3	soft-main	each adb pull, MiB/s	129.801484955087
+3	soft-main	each adb pull, MiB/s	118.1163339327049
+3	soft-main	the guest's clock against the host's, %	99.70700235119905
+3	soft-main	the host's own other guests took, s of CPU	0.4199999999999591
+3	soft-main	to stop, s	0.1670398819987895
+3	soft-main	all vCPUs' counters at the end of -try2: blocks, thousands	6159.928
+3	soft-main	all vCPUs' counters at the end of -try2: lookups, thousands	53422.889
+3	soft-main	all vCPUs' counters at the end of -try2: entries, thousands	117573.047
+3	soft-copies	from a completed boot until it uses less than a core, s	120.84097037500032
+3	soft-copies	adb push, MiB/s, median of 40 in a boot	68.3021845123678
+3	soft-copies	40 of adb push: seconds	38.61276961800104
+3	soft-copies	40 of adb push: the host's other guests took, s	0.01999999999998181
+3	soft-copies	40 of adb push: the vCPU's thread, user, s	38.360000000000014
+3	soft-copies	40 of adb push: the vCPU's thread, system, s	0.14000000000000012
+3	soft-copies	40 of adb push: all other threads, s	3.819999999999993
+3	soft-copies	40 of adb push: the vCPU's thread waited for a CPU, s	0.0013824860000000005
+3	soft-copies	each adb push, MiB/s	58.750229159265736
+3	soft-copies	each adb push, MiB/s	66.55898289882006
+3	soft-copies	each adb push, MiB/s	69.03043575407696
+3	soft-copies	each adb push, MiB/s	64.41589808959746
+3	soft-copies	each adb push, MiB/s	62.651243343978415
+3	soft-copies	each adb push, MiB/s	69.48293758461443
+3	soft-copies	each adb push, MiB/s	65.00538954088802
+3	soft-copies	each adb push, MiB/s	69.65769737317727
+3	soft-copies	each adb push, MiB/s	65.19866872273062
+3	soft-copies	each adb push, MiB/s	69.59341944382102
+3	soft-copies	each adb push, MiB/s	61.290317786323264
+3	soft-copies	each adb push, MiB/s	66.20731452525672
+3	soft-copies	each adb push, MiB/s	68.48396610860696
+3	soft-copies	each adb push, MiB/s	65.25675970540873
+3	soft-copies	each adb push, MiB/s	68.16581601450747
+3	soft-copies	each adb push, MiB/s	58.27557839561989
+3	soft-copies	each adb push, MiB/s	70.50129581760426
+3	soft-copies	each adb push, MiB/s	67.02158154615088
+3	soft-copies	each adb push, MiB/s	70.44789257659207
+3	soft-copies	each adb push, MiB/s	70.67784508329841
+3	soft-copies	each adb push, MiB/s	65.59419501867006
+3	soft-copies	each adb push, MiB/s	65.24235204438342
+3	soft-copies	each adb push, MiB/s	49.87649379976869
+3	soft-copies	each adb push, MiB/s	51.34071903748463
+3	soft-copies	each adb push, MiB/s	69.35268961709532
+3	soft-copies	each adb push, MiB/s	65.73636521529158
+3	soft-copies	each adb push, MiB/s	64.88061952307704
+3	soft-copies	each adb push, MiB/s	68.33287973275833
+3	soft-copies	each adb push, MiB/s	70.04152427086652
+3	soft-copies	each adb push, MiB/s	69.61220896180926
+3	soft-copies	each adb push, MiB/s	68.27148929197729
+3	soft-copies	each adb push, MiB/s	67.00447832914065
+3	soft-copies	each adb push, MiB/s	70.91560875482114
+3	soft-copies	each adb push, MiB/s	72.37203885126699
+3	soft-copies	each adb push, MiB/s	73.13884403543959
+3	soft-copies	each adb push, MiB/s	72.30803623838158
+3	soft-copies	each adb push, MiB/s	70.14682376871008
+3	soft-copies	each adb push, MiB/s	69.7043226712687
+3	soft-copies	each adb push, MiB/s	69.99431985166264
+3	soft-copies	each adb push, MiB/s	68.77384764047831
+3	soft-copies	adb pull, MiB/s, median of 40 in a boot	118.26611382540352
+3	soft-copies	40 of adb pull: seconds	21.790227726000012
+3	soft-copies	40 of adb pull: the host's other guests took, s	0.020000000000095497
+3	soft-copies	40 of adb pull: the vCPU's thread, user, s	20.69999999999999
+3	soft-copies	40 of adb pull: the vCPU's thread, system, s	0.31999999999999984
+3	soft-copies	40 of adb pull: all other threads, s	3.1899999999999835
+3	soft-copies	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0046651999999999996
+3	soft-copies	each adb pull, MiB/s	126.2611384193428
+3	soft-copies	each adb pull, MiB/s	111.10710411792718
+3	soft-copies	each adb pull, MiB/s	107.15500380831706
+3	soft-copies	each adb pull, MiB/s	145.20510618212487
+3	soft-copies	each adb pull, MiB/s	135.36017542874114
+3	soft-copies	each adb pull, MiB/s	127.24120293921771
+3	soft-copies	each adb pull, MiB/s	124.38940955982935
+3	soft-copies	each adb pull, MiB/s	129.87103169450305
+3	soft-copies	each adb pull, MiB/s	129.44053019920625
+3	soft-copies	each adb pull, MiB/s	106.05277645793473
+3	soft-copies	each adb pull, MiB/s	110.47677132719821
+3	soft-copies	each adb pull, MiB/s	133.8873250550572
+3	soft-copies	each adb pull, MiB/s	130.31977063042996
+3	soft-copies	each adb pull, MiB/s	121.97254471942014
+3	soft-copies	each adb pull, MiB/s	126.65789795489796
+3	soft-copies	each adb pull, MiB/s	115.63944810454326
+3	soft-copies	each adb pull, MiB/s	128.37211198374806
+3	soft-copies	each adb pull, MiB/s	113.79992860574865
+3	soft-copies	each adb pull, MiB/s	141.13239224338648
+3	soft-copies	each adb pull, MiB/s	133.6901166042048
+3	soft-copies	each adb pull, MiB/s	122.87353382473906
+3	soft-copies	each adb pull, MiB/s	119.24461332254957
+3	soft-copies	each adb pull, MiB/s	107.67126903715922
+3	soft-copies	each adb pull, MiB/s	124.6072663710252
+3	soft-copies	each adb pull, MiB/s	127.86704129275013
+3	soft-copies	each adb pull, MiB/s	128.21029796697488
+3	soft-copies	each adb pull, MiB/s	100.72993776276411
+3	soft-copies	each adb pull, MiB/s	112.48761561889715
+3	soft-copies	each adb pull, MiB/s	112.29889870730761
+3	soft-copies	each adb pull, MiB/s	111.61209070040435
+3	soft-copies	each adb pull, MiB/s	115.56336322511034
+3	soft-copies	each adb pull, MiB/s	115.06312948454342
+3	soft-copies	each adb pull, MiB/s	117.28761432825746
+3	soft-copies	each adb pull, MiB/s	110.96344304150348
+3	soft-copies	each adb pull, MiB/s	103.13327261813082
+3	soft-copies	each adb pull, MiB/s	132.47549626116296
+3	soft-copies	each adb pull, MiB/s	102.91665113941178
+3	soft-copies	each adb pull, MiB/s	101.77156320261467
+3	soft-copies	each adb pull, MiB/s	104.33031702144832
+3	soft-copies	each adb pull, MiB/s	85.33532801835176
+3	soft-copies	the guest's clock against the host's, %	99.89950355169772
+3	soft-copies	the host's own other guests took, s of CPU	0.21000000000003638
+3	soft-copies	to stop, s	0.11797620200013625
+3	soft-copies	all vCPUs' counters at the end of ies-3: blocks, thousands	6146.973
+3	soft-copies	all vCPUs' counters at the end of ies-3: copied, thousands	2455.492
+3	soft-copies	all vCPUs' counters at the end of ies-3: lookups, thousands	54788.695
+3	soft-copies	all vCPUs' counters at the end of ies-3: entries, thousands	121072.581
+4	soft-main	from a completed boot until it uses less than a core, s	100.72265981899909
+4	soft-main	adb push, MiB/s, median of 40 in a boot	70.6727762272231
+4	soft-main	40 of adb push: seconds	36.29045458600012
+4	soft-main	40 of adb push: the host's other guests took, s	0.03999999999996362
+4	soft-main	40 of adb push: the vCPU's thread, user, s	35.97999999999999
+4	soft-main	40 of adb push: the vCPU's thread, system, s	0.14000000000000057
+4	soft-main	40 of adb push: all other threads, s	4.440000000000005
+4	soft-main	40 of adb push: the vCPU's thread waited for a CPU, s	0.0023130400000000006
+4	soft-main	each adb push, MiB/s	61.482250149724074
+4	soft-main	each adb push, MiB/s	62.79662624202864
+4	soft-main	each adb push, MiB/s	78.50127177463017
+4	soft-main	each adb push, MiB/s	82.42645143427293
+4	soft-main	each adb push, MiB/s	73.12053816413365
+4	soft-main	each adb push, MiB/s	71.25202529156893
+4	soft-main	each adb push, MiB/s	68.03478091094632
+4	soft-main	each adb push, MiB/s	64.55780259059517
+4	soft-main	each adb push, MiB/s	66.96882007715591
+4	soft-main	each adb push, MiB/s	70.94429317301481
+4	soft-main	each adb push, MiB/s	67.85528579954703
+4	soft-main	each adb push, MiB/s	74.09335626978657
+4	soft-main	each adb push, MiB/s	78.01859775620956
+4	soft-main	each adb push, MiB/s	71.82624883834725
+4	soft-main	each adb push, MiB/s	69.16806264575494
+4	soft-main	each adb push, MiB/s	63.888941278501065
+4	soft-main	each adb push, MiB/s	78.88803021995416
+4	soft-main	each adb push, MiB/s	84.2465075557111
+4	soft-main	each adb push, MiB/s	59.03245841239418
+4	soft-main	each adb push, MiB/s	82.15613286782492
+4	soft-main	each adb push, MiB/s	84.28814194206316
+4	soft-main	each adb push, MiB/s	85.91240043845082
+4	soft-main	each adb push, MiB/s	76.64162841326551
+4	soft-main	each adb push, MiB/s	78.76012416015577
+4	soft-main	each adb push, MiB/s	54.99049211383686
+4	soft-main	each adb push, MiB/s	65.90062421868744
+4	soft-main	each adb push, MiB/s	70.23447814562543
+4	soft-main	each adb push, MiB/s	67.9308906145309
+4	soft-main	each adb push, MiB/s	75.01196965430066
+4	soft-main	each adb push, MiB/s	75.73375512465245
+4	soft-main	each adb push, MiB/s	83.98387648682134
+4	soft-main	each adb push, MiB/s	77.65707441648736
+4	soft-main	each adb push, MiB/s	62.07998892298964
+4	soft-main	each adb push, MiB/s	58.38311616033157
+4	soft-main	each adb push, MiB/s	66.22179396617524
+4	soft-main	each adb push, MiB/s	70.40125928143138
+4	soft-main	each adb push, MiB/s	76.8697212985296
+4	soft-main	each adb push, MiB/s	63.42222926269443
+4	soft-main	each adb push, MiB/s	67.65975412543011
+4	soft-main	each adb push, MiB/s	65.25445250849492
+4	soft-main	adb pull, MiB/s, median of 40 in a boot	104.79437389960268
+4	soft-main	40 of adb pull: seconds	24.215997363000497
+4	soft-main	40 of adb pull: the host's other guests took, s	0.04000000000007731
+4	soft-main	40 of adb pull: the vCPU's thread, user, s	22.810000000000002
+4	soft-main	40 of adb pull: the vCPU's thread, system, s	0.28000000000000025
+4	soft-main	40 of adb pull: all other threads, s	3.6500000000000057
+4	soft-main	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0054647129999999995
+4	soft-main	each adb pull, MiB/s	98.8597241378041
+4	soft-main	each adb pull, MiB/s	124.61786030482654
+4	soft-main	each adb pull, MiB/s	108.78160645509608
+4	soft-main	each adb pull, MiB/s	119.44504845050393
+4	soft-main	each adb pull, MiB/s	117.56242079602016
+4	soft-main	each adb pull, MiB/s	107.2607897229101
+4	soft-main	each adb pull, MiB/s	106.59015731770711
+4	soft-main	each adb pull, MiB/s	95.23249976220703
+4	soft-main	each adb pull, MiB/s	124.13269239430944
+4	soft-main	each adb pull, MiB/s	114.44885990879483
+4	soft-main	each adb pull, MiB/s	100.14561939803603
+4	soft-main	each adb pull, MiB/s	102.40824132424731
+4	soft-main	each adb pull, MiB/s	106.65910489153448
+4	soft-main	each adb pull, MiB/s	92.67922111552325
+4	soft-main	each adb pull, MiB/s	116.45148037335794
+4	soft-main	each adb pull, MiB/s	107.83077009951933
+4	soft-main	each adb pull, MiB/s	99.79114990902758
+4	soft-main	each adb pull, MiB/s	104.30254670739248
+4	soft-main	each adb pull, MiB/s	97.05484362489109
+4	soft-main	each adb pull, MiB/s	91.6065530153623
+4	soft-main	each adb pull, MiB/s	102.09705761031853
+4	soft-main	each adb pull, MiB/s	100.86089136167742
+4	soft-main	each adb pull, MiB/s	104.5917548638181
+4	soft-main	each adb pull, MiB/s	106.44966246524876
+4	soft-main	each adb pull, MiB/s	109.08016215372565
+4	soft-main	each adb pull, MiB/s	103.75574847591955
+4	soft-main	each adb pull, MiB/s	98.51768368955099
+4	soft-main	each adb pull, MiB/s	93.91314593550784
+4	soft-main	each adb pull, MiB/s	97.20246845781477
+4	soft-main	each adb pull, MiB/s	114.47105396086378
+4	soft-main	each adb pull, MiB/s	104.51998504418984
+4	soft-main	each adb pull, MiB/s	115.82379995340183
+4	soft-main	each adb pull, MiB/s	114.78209622543086
+4	soft-main	each adb pull, MiB/s	96.23194685092312
+4	soft-main	each adb pull, MiB/s	104.99699293538727
+4	soft-main	each adb pull, MiB/s	111.97746540239116
+4	soft-main	each adb pull, MiB/s	96.68950192725308
+4	soft-main	each adb pull, MiB/s	122.16759139921095
+4	soft-main	each adb pull, MiB/s	101.40956249614138
+4	soft-main	each adb pull, MiB/s	123.17654423916224
+4	soft-main	the guest's clock against the host's, %	99.90616063460082
+4	soft-main	the host's own other guests took, s of CPU	0.2400000000000091
+4	soft-main	to stop, s	0.2678121210010431
+4	soft-main	all vCPUs' counters at the end of ain-4: blocks, thousands	6152.797
+4	soft-main	all vCPUs' counters at the end of ain-4: lookups, thousands	52705.643
+4	soft-main	all vCPUs' counters at the end of ain-4: entries, thousands	115677.816
+4	soft-copies	from a completed boot until it uses less than a core, s	115.90858661399761
+4	soft-copies	adb push, MiB/s, median of 40 in a boot	68.47918297544717
+4	soft-copies	40 of adb push: seconds	37.93326743600119
+4	soft-copies	40 of adb push: the host's other guests took, s	0.06000000000005912
+4	soft-copies	40 of adb push: the vCPU's thread, user, s	37.55000000000001
+4	soft-copies	40 of adb push: the vCPU's thread, system, s	0.20000000000000018
+4	soft-copies	40 of adb push: all other threads, s	4.630000000000003
+4	soft-copies	40 of adb push: the vCPU's thread waited for a CPU, s	0.0026290519999999998
+4	soft-copies	each adb push, MiB/s	62.32712251771861
+4	soft-copies	each adb push, MiB/s	70.28799835192439
+4	soft-copies	each adb push, MiB/s	68.7511520385491
+4	soft-copies	each adb push, MiB/s	65.5744858315725
+4	soft-copies	each adb push, MiB/s	77.29287595522183
+4	soft-copies	each adb push, MiB/s	69.93725133645422
+4	soft-copies	each adb push, MiB/s	66.63013142221482
+4	soft-copies	each adb push, MiB/s	66.62015330841608
+4	soft-copies	each adb push, MiB/s	62.05737534594614
+4	soft-copies	each adb push, MiB/s	73.29263655082616
+4	soft-copies	each adb push, MiB/s	71.95080094158192
+4	soft-copies	each adb push, MiB/s	75.68614113848827
+4	soft-copies	each adb push, MiB/s	68.20721391234527
+4	soft-copies	each adb push, MiB/s	75.3847299149217
+4	soft-copies	each adb push, MiB/s	73.59737620179187
+4	soft-copies	each adb push, MiB/s	76.79290556425569
+4	soft-copies	each adb push, MiB/s	76.3334848846142
+4	soft-copies	each adb push, MiB/s	66.75718920679962
+4	soft-copies	each adb push, MiB/s	61.55337763820689
+4	soft-copies	each adb push, MiB/s	53.71158891785312
+4	soft-copies	each adb push, MiB/s	66.67866062953824
+4	soft-copies	each adb push, MiB/s	57.42516360534867
+4	soft-copies	each adb push, MiB/s	66.72550055623655
+4	soft-copies	each adb push, MiB/s	74.2339038788763
+4	soft-copies	each adb push, MiB/s	70.20022766712466
+4	soft-copies	each adb push, MiB/s	56.89402705162394
+4	soft-copies	each adb push, MiB/s	43.43360068277392
+4	soft-copies	each adb push, MiB/s	66.20860012191388
+4	soft-copies	each adb push, MiB/s	74.53583912583159
+4	soft-copies	each adb push, MiB/s	67.56442195586911
+4	soft-copies	each adb push, MiB/s	78.20068006341387
+4	soft-copies	each adb push, MiB/s	78.57091825516513
+4	soft-copies	each adb push, MiB/s	67.15656872869673
+4	soft-copies	each adb push, MiB/s	62.48399628646578
+4	soft-copies	each adb push, MiB/s	63.00880706989292
+4	soft-copies	each adb push, MiB/s	74.27732408485245
+4	soft-copies	each adb push, MiB/s	75.91197188422021
+4	soft-copies	each adb push, MiB/s	69.79961306510198
+4	soft-copies	each adb push, MiB/s	65.33163345188802
+4	soft-copies	each adb push, MiB/s	74.34653821753813
+4	soft-copies	adb pull, MiB/s, median of 40 in a boot	107.10130205582384
+4	soft-copies	40 of adb pull: seconds	23.920829558999685
+4	soft-copies	40 of adb pull: the host's other guests took, s	0.03999999999996362
+4	soft-copies	40 of adb pull: the vCPU's thread, user, s	22.49000000000001
+4	soft-copies	40 of adb pull: the vCPU's thread, system, s	0.31999999999999984
+4	soft-copies	40 of adb pull: all other threads, s	3.730000000000011
+4	soft-copies	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0047481849999999985
+4	soft-copies	each adb pull, MiB/s	97.0663715461783
+4	soft-copies	each adb pull, MiB/s	100.98435000107544
+4	soft-copies	each adb pull, MiB/s	100.50528277118825
+4	soft-copies	each adb pull, MiB/s	90.69671411749361
+4	soft-copies	each adb pull, MiB/s	114.44955413581117
+4	soft-copies	each adb pull, MiB/s	117.56088647807954
+4	soft-copies	each adb pull, MiB/s	128.30493232442402
+4	soft-copies	each adb pull, MiB/s	111.43367852891602
+4	soft-copies	each adb pull, MiB/s	105.3270732386779
+4	soft-copies	each adb pull, MiB/s	110.10198512932716
+4	soft-copies	each adb pull, MiB/s	116.56542085586818
+4	soft-copies	each adb pull, MiB/s	101.44709622541222
+4	soft-copies	each adb pull, MiB/s	115.14239488140174
+4	soft-copies	each adb pull, MiB/s	102.01860223135158
+4	soft-copies	each adb pull, MiB/s	107.55714282836675
+4	soft-copies	each adb pull, MiB/s	115.45627661194294
+4	soft-copies	each adb pull, MiB/s	100.34197941945847
+4	soft-copies	each adb pull, MiB/s	105.55672573249858
+4	soft-copies	each adb pull, MiB/s	104.95940864558989
+4	soft-copies	each adb pull, MiB/s	109.26242409150014
+4	soft-copies	each adb pull, MiB/s	109.21427306576433
+4	soft-copies	each adb pull, MiB/s	106.64546128328092
+4	soft-copies	each adb pull, MiB/s	99.48316908189321
+4	soft-copies	each adb pull, MiB/s	110.81287346051093
+4	soft-copies	each adb pull, MiB/s	104.3899909061398
+4	soft-copies	each adb pull, MiB/s	103.79652898769311
+4	soft-copies	each adb pull, MiB/s	83.3431925727213
+4	soft-copies	each adb pull, MiB/s	115.69517153967229
+4	soft-copies	each adb pull, MiB/s	103.45887359620895
+4	soft-copies	each adb pull, MiB/s	104.01117470053372
+4	soft-copies	each adb pull, MiB/s	101.06283839333547
+4	soft-copies	each adb pull, MiB/s	110.68306511034069
+4	soft-copies	each adb pull, MiB/s	130.85674538586093
+4	soft-copies	each adb pull, MiB/s	113.89433511438867
+4	soft-copies	each adb pull, MiB/s	105.34640772024926
+4	soft-copies	each adb pull, MiB/s	110.33651582234967
+4	soft-copies	each adb pull, MiB/s	99.2695847876924
+4	soft-copies	each adb pull, MiB/s	113.48953735378659
+4	soft-copies	each adb pull, MiB/s	110.00348222886737
+4	soft-copies	each adb pull, MiB/s	119.56090763497123
+4	soft-copies	the guest's clock against the host's, %	99.94605235085922
+4	soft-copies	the host's own other guests took, s of CPU	0.2999999999999545
+4	soft-copies	to stop, s	0.11938562599971192
+4	soft-copies	all vCPUs' counters at the end of ies-4: blocks, thousands	6180.683
+4	soft-copies	all vCPUs' counters at the end of ies-4: copied, thousands	2470.409
+4	soft-copies	all vCPUs' counters at the end of ies-4: lookups, thousands	51781.197
+4	soft-copies	all vCPUs' counters at the end of ies-4: entries, thousands	115097.104
+4	soft-again	from a completed boot until it uses less than a core, s	125.85526847499932
+4	soft-again	adb push, MiB/s, median of 40 in a boot	78.08798618907562
+4	soft-again	40 of adb push: seconds	34.16127198400136
+4	soft-again	40 of adb push: the host's other guests took, s	0.049999999999954525
+4	soft-again	40 of adb push: the vCPU's thread, user, s	33.789999999999964
+4	soft-again	40 of adb push: the vCPU's thread, system, s	0.20999999999999996
+4	soft-again	40 of adb push: all other threads, s	4.3999999999999915
+4	soft-again	40 of adb push: the vCPU's thread waited for a CPU, s	0.0015133909999999993
+4	soft-again	each adb push, MiB/s	79.46340557416083
+4	soft-again	each adb push, MiB/s	81.1548181499287
+4	soft-again	each adb push, MiB/s	83.34975312619491
+4	soft-again	each adb push, MiB/s	79.92898848895203
+4	soft-again	each adb push, MiB/s	81.62814768719288
+4	soft-again	each adb push, MiB/s	70.69306023747818
+4	soft-again	each adb push, MiB/s	76.93956658856168
+4	soft-again	each adb push, MiB/s	74.8151775499899
+4	soft-again	each adb push, MiB/s	72.86720359297951
+4	soft-again	each adb push, MiB/s	80.69031634745878
+4	soft-again	each adb push, MiB/s	84.06721814555307
+4	soft-again	each adb push, MiB/s	83.73797671626946
+4	soft-again	each adb push, MiB/s	79.73502307615605
+4	soft-again	each adb push, MiB/s	83.61141193403489
+4	soft-again	each adb push, MiB/s	84.65609148684652
+4	soft-again	each adb push, MiB/s	59.784514712890164
+4	soft-again	each adb push, MiB/s	75.90059600170632
+4	soft-again	each adb push, MiB/s	71.62702272862789
+4	soft-again	each adb push, MiB/s	73.11464917695055
+4	soft-again	each adb push, MiB/s	66.94201640385681
+4	soft-again	each adb push, MiB/s	69.29917124447586
+4	soft-again	each adb push, MiB/s	70.99374921432198
+4	soft-again	each adb push, MiB/s	83.65269875079933
+4	soft-again	each adb push, MiB/s	78.85501036589993
+4	soft-again	each adb push, MiB/s	83.88959551972314
+4	soft-again	each adb push, MiB/s	75.33536597584053
+4	soft-again	each adb push, MiB/s	83.28848682115954
+4	soft-again	each adb push, MiB/s	81.9452522488961
+4	soft-again	each adb push, MiB/s	48.10993530359169
+4	soft-again	each adb push, MiB/s	80.10785711867169
+4	soft-again	each adb push, MiB/s	80.74842648083703
+4	soft-again	each adb push, MiB/s	72.02908311987409
+4	soft-again	each adb push, MiB/s	77.53292406535866
+4	soft-again	each adb push, MiB/s	79.82036556454099
+4	soft-again	each adb push, MiB/s	78.64304831279257
+4	soft-again	each adb push, MiB/s	70.67497177672767
+4	soft-again	each adb push, MiB/s	70.9199986567717
+4	soft-again	each adb push, MiB/s	73.88707827903575
+4	soft-again	each adb push, MiB/s	70.20925844240337
+4	soft-again	each adb push, MiB/s	60.292144587972494
+4	soft-again	adb pull, MiB/s, median of 40 in a boot	106.66838308663155
+4	soft-again	40 of adb pull: seconds	24.56864784699792
+4	soft-again	40 of adb pull: the host's other guests took, s	0.03999999999996362
+4	soft-again	40 of adb pull: the vCPU's thread, user, s	23.399999999999977
+4	soft-again	40 of adb pull: the vCPU's thread, system, s	0.36999999999999966
+4	soft-again	40 of adb pull: all other threads, s	3.3699999999999974
+4	soft-again	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0032718039999999997
+4	soft-again	each adb pull, MiB/s	104.16165507387767
+4	soft-again	each adb pull, MiB/s	99.67532056971199
+4	soft-again	each adb pull, MiB/s	115.59503321821593
+4	soft-again	each adb pull, MiB/s	107.81954494083675
+4	soft-again	each adb pull, MiB/s	106.42368295148069
+4	soft-again	each adb pull, MiB/s	107.62625391564258
+4	soft-again	each adb pull, MiB/s	89.64397867281596
+4	soft-again	each adb pull, MiB/s	99.60698616206372
+4	soft-again	each adb pull, MiB/s	95.8863115318494
+4	soft-again	each adb pull, MiB/s	97.16000087756557
+4	soft-again	each adb pull, MiB/s	86.99254788288053
+4	soft-again	each adb pull, MiB/s	85.47546410065462
+4	soft-again	each adb pull, MiB/s	90.58109188617789
+4	soft-again	each adb pull, MiB/s	90.21724090289793
+4	soft-again	each adb pull, MiB/s	86.2316632981214
+4	soft-again	each adb pull, MiB/s	85.61480433105251
+4	soft-again	each adb pull, MiB/s	85.22605078058834
+4	soft-again	each adb pull, MiB/s	88.76602167420512
+4	soft-again	each adb pull, MiB/s	106.4549248053103
+4	soft-again	each adb pull, MiB/s	111.49651157919516
+4	soft-again	each adb pull, MiB/s	106.8818413679528
+4	soft-again	each adb pull, MiB/s	90.35272041836932
+4	soft-again	each adb pull, MiB/s	98.2605923754704
+4	soft-again	each adb pull, MiB/s	100.37768562864888
+4	soft-again	each adb pull, MiB/s	111.27811599429924
+4	soft-again	each adb pull, MiB/s	112.12195712687044
+4	soft-again	each adb pull, MiB/s	135.65828515683884
+4	soft-again	each adb pull, MiB/s	138.65500575721364
+4	soft-again	each adb pull, MiB/s	109.80275354198932
+4	soft-again	each adb pull, MiB/s	114.10716387819684
+4	soft-again	each adb pull, MiB/s	121.27413915316446
+4	soft-again	each adb pull, MiB/s	122.5205060939462
+4	soft-again	each adb pull, MiB/s	117.70502205584138
+4	soft-again	each adb pull, MiB/s	102.48099359839574
+4	soft-again	each adb pull, MiB/s	122.92590647351041
+4	soft-again	each adb pull, MiB/s	123.22969970387292
+4	soft-again	each adb pull, MiB/s	134.4253121519998
+4	soft-again	each adb pull, MiB/s	114.25138868008636
+4	soft-again	each adb pull, MiB/s	109.31499327416971
+4	soft-again	each adb pull, MiB/s	116.41333829758673
+4	soft-again	the guest's clock against the host's, %	99.8504855686105
+4	soft-again	the host's own other guests took, s of CPU	0.40999999999996817
+4	soft-again	to stop, s	0.11717392599894083
+4	soft-again	all vCPUs' counters at the end of ain-4: blocks, thousands	6178.687
+4	soft-again	all vCPUs' counters at the end of ain-4: lookups, thousands	53210.332
+4	soft-again	all vCPUs' counters at the end of ain-4: entries, thousands	116476.347
+5	soft-copies	from a completed boot until it uses less than a core, s	115.92141561600147
+5	soft-copies	adb push, MiB/s, median of 40 in a boot	79.20562302700992
+5	soft-copies	40 of adb push: seconds	33.47611571200105
+5	soft-copies	40 of adb push: the host's other guests took, s	0.03999999999996362
+5	soft-copies	40 of adb push: the vCPU's thread, user, s	32.329999999999984
+5	soft-copies	40 of adb push: the vCPU's thread, system, s	0.96
+5	soft-copies	40 of adb push: all other threads, s	4.660000000000004
+5	soft-copies	40 of adb push: the vCPU's thread waited for a CPU, s	0.0018395170000000006
+5	soft-copies	each adb push, MiB/s	64.3382472041873
+5	soft-copies	each adb push, MiB/s	74.66875304861115
+5	soft-copies	each adb push, MiB/s	65.45869276871025
+5	soft-copies	each adb push, MiB/s	65.77864245445075
+5	soft-copies	each adb push, MiB/s	73.9102525978239
+5	soft-copies	each adb push, MiB/s	74.48150644833451
+5	soft-copies	each adb push, MiB/s	80.3378156944999
+5	soft-copies	each adb push, MiB/s	81.79745803715994
+5	soft-copies	each adb push, MiB/s	84.8884569255605
+5	soft-copies	each adb push, MiB/s	87.16489748008755
+5	soft-copies	each adb push, MiB/s	85.94206729865805
+5	soft-copies	each adb push, MiB/s	71.94331573574028
+5	soft-copies	each adb push, MiB/s	68.95201832359962
+5	soft-copies	each adb push, MiB/s	82.49296110446652
+5	soft-copies	each adb push, MiB/s	83.39877628763469
+5	soft-copies	each adb push, MiB/s	76.13188726527478
+5	soft-copies	each adb push, MiB/s	70.77928946576412
+5	soft-copies	each adb push, MiB/s	79.62539753971939
+5	soft-copies	each adb push, MiB/s	78.73345748403585
+5	soft-copies	each adb push, MiB/s	74.7019792260434
+5	soft-copies	each adb push, MiB/s	85.5888293408204
+5	soft-copies	each adb push, MiB/s	80.23914565247114
+5	soft-copies	each adb push, MiB/s	79.52376892768028
+5	soft-copies	each adb push, MiB/s	79.80055735976124
+5	soft-copies	each adb push, MiB/s	82.38177173732241
+5	soft-copies	each adb push, MiB/s	77.16574184928365
+5	soft-copies	each adb push, MiB/s	76.601341620903
+5	soft-copies	each adb push, MiB/s	85.27217442452236
+5	soft-copies	each adb push, MiB/s	57.4525614850704
+5	soft-copies	each adb push, MiB/s	77.74795006043075
+5	soft-copies	each adb push, MiB/s	85.05463763747113
+5	soft-copies	each adb push, MiB/s	79.9981694419476
+5	soft-copies	each adb push, MiB/s	66.8223200034758
+5	soft-copies	each adb push, MiB/s	60.49440803643451
+5	soft-copies	each adb push, MiB/s	82.59258762297078
+5	soft-copies	each adb push, MiB/s	78.71464185024256
+5	soft-copies	each adb push, MiB/s	78.88747712633955
+5	soft-copies	each adb push, MiB/s	85.60236959665905
+5	soft-copies	each adb push, MiB/s	82.17743146761333
+5	soft-copies	each adb push, MiB/s	81.8727693941283
+5	soft-copies	adb pull, MiB/s, median of 40 in a boot	98.28423917828377
+5	soft-copies	40 of adb pull: seconds	25.934441254001285
+5	soft-copies	40 of adb pull: the host's other guests took, s	0.07000000000005002
+5	soft-copies	40 of adb pull: the vCPU's thread, user, s	24.439999999999998
+5	soft-copies	40 of adb pull: the vCPU's thread, system, s	0.33999999999999986
+5	soft-copies	40 of adb pull: all other threads, s	3.8899999999999935
+5	soft-copies	40 of adb pull: the vCPU's thread waited for a CPU, s	0.005599837000000002
+5	soft-copies	each adb pull, MiB/s	94.01790747040809
+5	soft-copies	each adb pull, MiB/s	80.0277781418248
+5	soft-copies	each adb pull, MiB/s	97.67557541426355
+5	soft-copies	each adb pull, MiB/s	95.67234675184463
+5	soft-copies	each adb pull, MiB/s	114.41724692283216
+5	soft-copies	each adb pull, MiB/s	87.98623311294836
+5	soft-copies	each adb pull, MiB/s	84.94941227977758
+5	soft-copies	each adb pull, MiB/s	100.4405927034595
+5	soft-copies	each adb pull, MiB/s	92.0827632910198
+5	soft-copies	each adb pull, MiB/s	96.46955654695176
+5	soft-copies	each adb pull, MiB/s	90.7844338228939
+5	soft-copies	each adb pull, MiB/s	106.3580614832098
+5	soft-copies	each adb pull, MiB/s	96.47533077136076
+5	soft-copies	each adb pull, MiB/s	110.62181220654115
+5	soft-copies	each adb pull, MiB/s	101.95868805076023
+5	soft-copies	each adb pull, MiB/s	96.23935010277765
+5	soft-copies	each adb pull, MiB/s	82.05800933508998
+5	soft-copies	each adb pull, MiB/s	104.71266652896863
+5	soft-copies	each adb pull, MiB/s	94.55966538004002
+5	soft-copies	each adb pull, MiB/s	110.87218079127106
+5	soft-copies	each adb pull, MiB/s	122.98988408258059
+5	soft-copies	each adb pull, MiB/s	104.35690400332665
+5	soft-copies	each adb pull, MiB/s	106.32440362716343
+5	soft-copies	each adb pull, MiB/s	92.3161557908503
+5	soft-copies	each adb pull, MiB/s	86.33424898848814
+5	soft-copies	each adb pull, MiB/s	86.1543199031925
+5	soft-copies	each adb pull, MiB/s	91.79333637920631
+5	soft-copies	each adb pull, MiB/s	97.70640369785508
+5	soft-copies	each adb pull, MiB/s	112.11106316089128
+5	soft-copies	each adb pull, MiB/s	106.6070491624274
+5	soft-copies	each adb pull, MiB/s	109.77010651083924
+5	soft-copies	each adb pull, MiB/s	91.22091652529336
+5	soft-copies	each adb pull, MiB/s	94.80970506361245
+5	soft-copies	each adb pull, MiB/s	98.86207465871247
+5	soft-copies	each adb pull, MiB/s	102.17343196753818
+5	soft-copies	each adb pull, MiB/s	109.67642860759992
+5	soft-copies	each adb pull, MiB/s	104.51056937793511
+5	soft-copies	each adb pull, MiB/s	110.24877429234115
+5	soft-copies	each adb pull, MiB/s	104.62737143112268
+5	soft-copies	each adb pull, MiB/s	116.49012282144857
+5	soft-copies	the guest's clock against the host's, %	99.89074263774779
+5	soft-copies	the host's own other guests took, s of CPU	0.41000000000008185
+5	soft-copies	to stop, s	0.11715846799779683
+5	soft-copies	all vCPUs' counters at the end of ies-5: blocks, thousands	6147.398
+5	soft-copies	all vCPUs' counters at the end of ies-5: copied, thousands	2460.507
+5	soft-copies	all vCPUs' counters at the end of ies-5: lookups, thousands	53269.433
+5	soft-copies	all vCPUs' counters at the end of ies-5: entries, thousands	118045.881
+5	soft-again	from a completed boot until it uses less than a core, s	130.8442444020002
+5	soft-again	adb push, MiB/s, median of 40 in a boot	71.80621073555577
+5	soft-again	40 of adb push: seconds	36.70299219500157
+5	soft-again	40 of adb push: the host's other guests took, s	0.03999999999996362
+5	soft-again	40 of adb push: the vCPU's thread, user, s	36.43000000000001
+5	soft-again	40 of adb push: the vCPU's thread, system, s	0.18000000000000016
+5	soft-again	40 of adb push: all other threads, s	3.760000000000005
+5	soft-again	40 of adb push: the vCPU's thread waited for a CPU, s	0.002359211
+5	soft-again	each adb push, MiB/s	61.198582148978815
+5	soft-again	each adb push, MiB/s	66.1568398684833
+5	soft-again	each adb push, MiB/s	74.22871146678172
+5	soft-again	each adb push, MiB/s	69.67273423428504
+5	soft-again	each adb push, MiB/s	71.67217507284063
+5	soft-again	each adb push, MiB/s	72.71216404837683
+5	soft-again	each adb push, MiB/s	71.2681066727851
+5	soft-again	each adb push, MiB/s	73.33135736645194
+5	soft-again	each adb push, MiB/s	71.16026142466319
+5	soft-again	each adb push, MiB/s	69.59518984569394
+5	soft-again	each adb push, MiB/s	68.39658135854816
+5	soft-again	each adb push, MiB/s	61.49647523374634
+5	soft-again	each adb push, MiB/s	68.04436453012563
+5	soft-again	each adb push, MiB/s	67.38632985651623
+5	soft-again	each adb push, MiB/s	66.22952345744747
+5	soft-again	each adb push, MiB/s	64.55520367230824
+5	soft-again	each adb push, MiB/s	50.000667509003065
+5	soft-again	each adb push, MiB/s	67.884167585885
+5	soft-again	each adb push, MiB/s	72.06223427872605
+5	soft-again	each adb push, MiB/s	74.1194147385716
+5	soft-again	each adb push, MiB/s	72.80831458687263
+5	soft-again	each adb push, MiB/s	71.78526600586568
+5	soft-again	each adb push, MiB/s	48.11974321411175
+5	soft-again	each adb push, MiB/s	63.128521056819956
+5	soft-again	each adb push, MiB/s	73.33679079655056
+5	soft-again	each adb push, MiB/s	71.82715546524584
+5	soft-again	each adb push, MiB/s	76.5051399183774
+5	soft-again	each adb push, MiB/s	72.05439261816501
+5	soft-again	each adb push, MiB/s	68.68328231366836
+5	soft-again	each adb push, MiB/s	71.19067206628182
+5	soft-again	each adb push, MiB/s	79.30930409392386
+5	soft-again	each adb push, MiB/s	73.32757878359287
+5	soft-again	each adb push, MiB/s	75.04464311998689
+5	soft-again	each adb push, MiB/s	71.82934244280636
+5	soft-again	each adb push, MiB/s	82.4112756346056
+5	soft-again	each adb push, MiB/s	76.86928791608898
+5	soft-again	each adb push, MiB/s	79.22850451427117
+5	soft-again	each adb push, MiB/s	82.21042129600592
+5	soft-again	each adb push, MiB/s	72.10184778041776
+5	soft-again	each adb push, MiB/s	79.31674916376346
+5	soft-again	adb pull, MiB/s, median of 40 in a boot	106.9297807386838
+5	soft-again	40 of adb pull: seconds	24.062024050999753
+5	soft-again	40 of adb pull: the host's other guests took, s	0.05000000000006821
+5	soft-again	40 of adb pull: the vCPU's thread, user, s	22.480000000000018
+5	soft-again	40 of adb pull: the vCPU's thread, system, s	0.3500000000000001
+5	soft-again	40 of adb pull: all other threads, s	3.760000000000005
+5	soft-again	40 of adb pull: the vCPU's thread waited for a CPU, s	0.004691761000000001
+5	soft-again	each adb pull, MiB/s	98.33604668891994
+5	soft-again	each adb pull, MiB/s	112.00277218078752
+5	soft-again	each adb pull, MiB/s	119.78633419585502
+5	soft-again	each adb pull, MiB/s	106.71238687765018
+5	soft-again	each adb pull, MiB/s	102.83720555105498
+5	soft-again	each adb pull, MiB/s	112.61197358294132
+5	soft-again	each adb pull, MiB/s	93.82581840799452
+5	soft-again	each adb pull, MiB/s	99.41756838944606
+5	soft-again	each adb pull, MiB/s	107.14717459971745
+5	soft-again	each adb pull, MiB/s	112.95761592335685
+5	soft-again	each adb pull, MiB/s	86.77182072672072
+5	soft-again	each adb pull, MiB/s	109.45811550732847
+5	soft-again	each adb pull, MiB/s	107.81559728988927
+5	soft-again	each adb pull, MiB/s	90.8149776962363
+5	soft-again	each adb pull, MiB/s	95.37174681996497
+5	soft-again	each adb pull, MiB/s	101.42506591603583
+5	soft-again	each adb pull, MiB/s	102.3998890806446
+5	soft-again	each adb pull, MiB/s	100.61678134126517
+5	soft-again	each adb pull, MiB/s	104.1261688067844
+5	soft-again	each adb pull, MiB/s	108.14744418382595
+5	soft-again	each adb pull, MiB/s	106.35557289320126
+5	soft-again	each adb pull, MiB/s	104.9838063459096
+5	soft-again	each adb pull, MiB/s	103.98040229354014
+5	soft-again	each adb pull, MiB/s	107.28191270123764
+5	soft-again	each adb pull, MiB/s	87.85495636481049
+5	soft-again	each adb pull, MiB/s	134.48896620010646
+5	soft-again	each adb pull, MiB/s	112.08391818219874
+5	soft-again	each adb pull, MiB/s	97.29541430269062
+5	soft-again	each adb pull, MiB/s	118.89454409067564
+5	soft-again	each adb pull, MiB/s	128.24895867441393
+5	soft-again	each adb pull, MiB/s	116.911891703806
+5	soft-again	each adb pull, MiB/s	130.0564690153285
+5	soft-again	each adb pull, MiB/s	90.75771142973771
+5	soft-again	each adb pull, MiB/s	118.75743186148246
+5	soft-again	each adb pull, MiB/s	93.76648838826353
+5	soft-again	each adb pull, MiB/s	103.85029040851435
+5	soft-again	each adb pull, MiB/s	110.8302259499289
+5	soft-again	each adb pull, MiB/s	126.58097061123974
+5	soft-again	each adb pull, MiB/s	109.81269213062451
+5	soft-again	each adb pull, MiB/s	129.85414052448846
+5	soft-again	the guest's clock against the host's, %	99.84841281636677
+5	soft-again	the host's own other guests took, s of CPU	0.5199999999999818
+5	soft-again	to stop, s	0.26978624000184936
+5	soft-again	all vCPUs' counters at the end of ain-5: blocks, thousands	6142.033
+5	soft-again	all vCPUs' counters at the end of ain-5: lookups, thousands	56731.691
+5	soft-again	all vCPUs' counters at the end of ain-5: entries, thousands	122571.708
+5	soft-main	from a completed boot until it uses less than a core, s	120.90102969700092
+5	soft-main	adb push, MiB/s, median of 40 in a boot	64.43260696149805
+5	soft-main	40 of adb push: seconds	41.80667194600028
+5	soft-main	40 of adb push: the host's other guests took, s	0.06999999999993634
+5	soft-main	40 of adb push: the vCPU's thread, user, s	41.410000000000025
+5	soft-main	40 of adb push: the vCPU's thread, system, s	0.22999999999999998
+5	soft-main	40 of adb push: all other threads, s	4.529999999999998
+5	soft-main	40 of adb push: the vCPU's thread waited for a CPU, s	0.0020332779999999995
+5	soft-main	each adb push, MiB/s	57.8599779457288
+5	soft-main	each adb push, MiB/s	67.51404501012779
+5	soft-main	each adb push, MiB/s	62.09948476399617
+5	soft-main	each adb push, MiB/s	58.36479957491813
+5	soft-main	each adb push, MiB/s	57.99334093099343
+5	soft-main	each adb push, MiB/s	67.91090962582457
+5	soft-main	each adb push, MiB/s	60.36544741951318
+5	soft-main	each adb push, MiB/s	58.47430255005195
+5	soft-main	each adb push, MiB/s	60.44505986576806
+5	soft-main	each adb push, MiB/s	65.5162521228058
+5	soft-main	each adb push, MiB/s	57.3941618361213
+5	soft-main	each adb push, MiB/s	68.77131276027144
+5	soft-main	each adb push, MiB/s	59.928215567554034
+5	soft-main	each adb push, MiB/s	58.417944469437245
+5	soft-main	each adb push, MiB/s	53.05780442033908
+5	soft-main	each adb push, MiB/s	55.600123833033344
+5	soft-main	each adb push, MiB/s	61.11927172225033
+5	soft-main	each adb push, MiB/s	58.192972187409204
+5	soft-main	each adb push, MiB/s	68.61941334281293
+5	soft-main	each adb push, MiB/s	64.93149541564408
+5	soft-main	each adb push, MiB/s	47.27154510001843
+5	soft-main	each adb push, MiB/s	35.985581535619424
+5	soft-main	each adb push, MiB/s	58.75308155105357
+5	soft-main	each adb push, MiB/s	60.79893266855629
+5	soft-main	each adb push, MiB/s	63.93371850735202
+5	soft-main	each adb push, MiB/s	66.1209338201822
+5	soft-main	each adb push, MiB/s	58.42355850832299
+5	soft-main	each adb push, MiB/s	66.58428733782976
+5	soft-main	each adb push, MiB/s	67.02268130580828
+5	soft-main	each adb push, MiB/s	66.82129762267697
+5	soft-main	each adb push, MiB/s	65.67216098091606
+5	soft-main	each adb push, MiB/s	67.74556811802836
+5	soft-main	each adb push, MiB/s	66.3736023223323
+5	soft-main	each adb push, MiB/s	65.75414475555671
+5	soft-main	each adb push, MiB/s	65.88002797694969
+5	soft-main	each adb push, MiB/s	66.78136651584849
+5	soft-main	each adb push, MiB/s	69.07059512675279
+5	soft-main	each adb push, MiB/s	67.24330341976248
+5	soft-main	each adb push, MiB/s	67.7117360903546
+5	soft-main	each adb push, MiB/s	68.49059093698469
+5	soft-main	adb pull, MiB/s, median of 40 in a boot	105.39818812411593
+5	soft-main	40 of adb pull: seconds	24.616270719998283
+5	soft-main	40 of adb pull: the host's other guests took, s	0.06000000000005912
+5	soft-main	40 of adb pull: the vCPU's thread, user, s	23.649999999999977
+5	soft-main	40 of adb pull: the vCPU's thread, system, s	0.29000000000000004
+5	soft-main	40 of adb pull: all other threads, s	3.0900000000000034
+5	soft-main	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0027441410000000003
+5	soft-main	each adb pull, MiB/s	97.42324705830467
+5	soft-main	each adb pull, MiB/s	101.11959377196001
+5	soft-main	each adb pull, MiB/s	110.2552936339561
+5	soft-main	each adb pull, MiB/s	112.22920646590119
+5	soft-main	each adb pull, MiB/s	105.60234951486372
+5	soft-main	each adb pull, MiB/s	116.39454165419657
+5	soft-main	each adb pull, MiB/s	105.18806710897431
+5	soft-main	each adb pull, MiB/s	114.6442993395751
+5	soft-main	each adb pull, MiB/s	102.44739167211026
+5	soft-main	each adb pull, MiB/s	109.34754199378985
+5	soft-main	each adb pull, MiB/s	105.19402673336815
+5	soft-main	each adb pull, MiB/s	95.49021940009243
+5	soft-main	each adb pull, MiB/s	107.74654872930172
+5	soft-main	each adb pull, MiB/s	104.73771702015
+5	soft-main	each adb pull, MiB/s	107.15748706983591
+5	soft-main	each adb pull, MiB/s	82.84499230756799
+5	soft-main	each adb pull, MiB/s	69.44590125609037
+5	soft-main	each adb pull, MiB/s	80.59421621975548
+5	soft-main	each adb pull, MiB/s	92.59682428858915
+5	soft-main	each adb pull, MiB/s	97.11199679731577
+5	soft-main	each adb pull, MiB/s	96.12963350202415
+5	soft-main	each adb pull, MiB/s	95.20682645483828
+5	soft-main	each adb pull, MiB/s	94.92970211565297
+5	soft-main	each adb pull, MiB/s	98.433459030685
+5	soft-main	each adb pull, MiB/s	102.00560894079815
+5	soft-main	each adb pull, MiB/s	97.34450561712515
+5	soft-main	each adb pull, MiB/s	118.74612405225989
+5	soft-main	each adb pull, MiB/s	123.74328782045497
+5	soft-main	each adb pull, MiB/s	106.02695497806539
+5	soft-main	each adb pull, MiB/s	116.47559461115152
+5	soft-main	each adb pull, MiB/s	110.15477679059519
+5	soft-main	each adb pull, MiB/s	99.7338923653531
+5	soft-main	each adb pull, MiB/s	119.45156263718393
+5	soft-main	each adb pull, MiB/s	102.54377950435413
+5	soft-main	each adb pull, MiB/s	108.00150332659622
+5	soft-main	each adb pull, MiB/s	132.0511725701378
+5	soft-main	each adb pull, MiB/s	115.27952112785295
+5	soft-main	each adb pull, MiB/s	128.99733879725684
+5	soft-main	each adb pull, MiB/s	121.14483443417693
+5	soft-main	each adb pull, MiB/s	121.26634242581662
+5	soft-main	the guest's clock against the host's, %	99.87094996755528
+5	soft-main	the host's own other guests took, s of CPU	0.36000000000001364
+5	soft-main	to stop, s	0.11712236199673498
+5	soft-main	all vCPUs' counters at the end of ain-5: blocks, thousands	6152.73
+5	soft-main	all vCPUs' counters at the end of ain-5: lookups, thousands	53237.332
+5	soft-main	all vCPUs' counters at the end of ain-5: entries, thousands	118081.095
+6	soft-again	from a completed boot until it uses less than a core, s	135.75657580699772
+6	soft-again	adb push, MiB/s, median of 40 in a boot	66.2690405304761
+6	soft-again	40 of adb push: seconds	41.63333962499746
+6	soft-again	40 of adb push: the host's other guests took, s	0.2300000000000182
+6	soft-again	40 of adb push: the vCPU's thread, user, s	40.97000000000003
+6	soft-again	40 of adb push: the vCPU's thread, system, s	0.56
+6	soft-again	40 of adb push: all other threads, s	3.669999999999998
+6	soft-again	40 of adb push: the vCPU's thread waited for a CPU, s	0.0020841049999999993
+6	soft-again	each adb push, MiB/s	53.30033385297183
+6	soft-again	each adb push, MiB/s	49.51216591272756
+6	soft-again	each adb push, MiB/s	63.22283044834685
+6	soft-again	each adb push, MiB/s	46.596709841828336
+6	soft-again	each adb push, MiB/s	60.97724021173644
+6	soft-again	each adb push, MiB/s	56.35530032432734
+6	soft-again	each adb push, MiB/s	60.46977581809176
+6	soft-again	each adb push, MiB/s	52.4967726318122
+6	soft-again	each adb push, MiB/s	57.191367575622664
+6	soft-again	each adb push, MiB/s	41.347962200172724
+6	soft-again	each adb push, MiB/s	47.20076633339792
+6	soft-again	each adb push, MiB/s	57.39877120429305
+6	soft-again	each adb push, MiB/s	38.992422924194884
+6	soft-again	each adb push, MiB/s	51.6833425784018
+6	soft-again	each adb push, MiB/s	59.91034889956529
+6	soft-again	each adb push, MiB/s	69.16300101129299
+6	soft-again	each adb push, MiB/s	70.8937773356289
+6	soft-again	each adb push, MiB/s	71.14769074763434
+6	soft-again	each adb push, MiB/s	68.16691669053732
+6	soft-again	each adb push, MiB/s	68.08763141990785
+6	soft-again	each adb push, MiB/s	65.75382575605171
+6	soft-again	each adb push, MiB/s	65.1600585978007
+6	soft-again	each adb push, MiB/s	66.7842553049005
+6	soft-again	each adb push, MiB/s	67.221381286309
+6	soft-again	each adb push, MiB/s	70.09698408431147
+6	soft-again	each adb push, MiB/s	70.19641277667438
+6	soft-again	each adb push, MiB/s	65.04361504707008
+6	soft-again	each adb push, MiB/s	52.30897046987215
+6	soft-again	each adb push, MiB/s	63.61115449073894
+6	soft-again	each adb push, MiB/s	70.02712973545124
+6	soft-again	each adb push, MiB/s	75.63896360202062
+6	soft-again	each adb push, MiB/s	71.81821240319204
+6	soft-again	each adb push, MiB/s	76.24406324095995
+6	soft-again	each adb push, MiB/s	71.14475016726188
+6	soft-again	each adb push, MiB/s	72.57450907615893
+6	soft-again	each adb push, MiB/s	71.28502304347822
+6	soft-again	each adb push, MiB/s	73.65578093346522
+6	soft-again	each adb push, MiB/s	70.71254394284514
+6	soft-again	each adb push, MiB/s	74.96688674544242
+6	soft-again	each adb push, MiB/s	71.31379990613888
+6	soft-again	adb pull, MiB/s, median of 40 in a boot	107.69890054350458
+6	soft-again	40 of adb pull: seconds	24.154870530001062
+6	soft-again	40 of adb pull: the host's other guests took, s	0.05999999999994543
+6	soft-again	40 of adb pull: the vCPU's thread, user, s	22.799999999999955
+6	soft-again	40 of adb pull: the vCPU's thread, system, s	0.28000000000000025
+6	soft-again	40 of adb pull: all other threads, s	3.4399999999999977
+6	soft-again	40 of adb pull: the vCPU's thread waited for a CPU, s	0.003758888000000002
+6	soft-again	each adb pull, MiB/s	94.84948883693814
+6	soft-again	each adb pull, MiB/s	88.33552705195115
+6	soft-again	each adb pull, MiB/s	117.57052819040095
+6	soft-again	each adb pull, MiB/s	128.42522645571955
+6	soft-again	each adb pull, MiB/s	121.47450637616213
+6	soft-again	each adb pull, MiB/s	128.00016921594758
+6	soft-again	each adb pull, MiB/s	125.61214601419266
+6	soft-again	each adb pull, MiB/s	128.84927313270902
+6	soft-again	each adb pull, MiB/s	102.49514435687078
+6	soft-again	each adb pull, MiB/s	118.09594607363039
+6	soft-again	each adb pull, MiB/s	112.76967840008534
+6	soft-again	each adb pull, MiB/s	100.53434080710561
+6	soft-again	each adb pull, MiB/s	120.16709219115145
+6	soft-again	each adb pull, MiB/s	106.71566658772187
+6	soft-again	each adb pull, MiB/s	115.93747213889623
+6	soft-again	each adb pull, MiB/s	119.99054159605603
+6	soft-again	each adb pull, MiB/s	121.02055392625786
+6	soft-again	each adb pull, MiB/s	107.1806177356254
+6	soft-again	each adb pull, MiB/s	115.66690791103845
+6	soft-again	each adb pull, MiB/s	101.02543898717235
+6	soft-again	each adb pull, MiB/s	113.46086936613837
+6	soft-again	each adb pull, MiB/s	114.66287118217356
+6	soft-again	each adb pull, MiB/s	106.84942120416358
+6	soft-again	each adb pull, MiB/s	100.87822979090808
+6	soft-again	each adb pull, MiB/s	111.75091790445383
+6	soft-again	each adb pull, MiB/s	117.69438992529318
+6	soft-again	each adb pull, MiB/s	99.70478379437196
+6	soft-again	each adb pull, MiB/s	97.61676016599367
+6	soft-again	each adb pull, MiB/s	99.25418590236623
+6	soft-again	each adb pull, MiB/s	109.32829405048348
+6	soft-again	each adb pull, MiB/s	91.35965818622905
+6	soft-again	each adb pull, MiB/s	108.21718335138377
+6	soft-again	each adb pull, MiB/s	104.21598454060606
+6	soft-again	each adb pull, MiB/s	103.01390651353775
+6	soft-again	each adb pull, MiB/s	116.3488124676187
+6	soft-again	each adb pull, MiB/s	84.12662583526674
+6	soft-again	each adb pull, MiB/s	81.01541675149095
+6	soft-again	each adb pull, MiB/s	84.83272051880424
+6	soft-again	each adb pull, MiB/s	87.41369512706387
+6	soft-again	each adb pull, MiB/s	96.34828251790775
+6	soft-again	the guest's clock against the host's, %	100.13069005538976
+6	soft-again	the host's own other guests took, s of CPU	1.3099999999999454
+6	soft-again	to stop, s	0.1692016560009506
+6	soft-again	all vCPUs' counters at the end of ain-6: blocks, thousands	6140.006
+6	soft-again	all vCPUs' counters at the end of ain-6: lookups, thousands	57541.235
+6	soft-again	all vCPUs' counters at the end of ain-6: entries, thousands	123433.214
+6	soft-main	from a completed boot until it uses less than a core, s	125.77781889799735
+6	soft-main	adb push, MiB/s, median of 40 in a boot	61.55988489513496
+6	soft-main	40 of adb push: seconds	46.61055257800035
+6	soft-main	40 of adb push: the host's other guests took, s	0.32000000000005
+6	soft-main	40 of adb push: the vCPU's thread, user, s	45.95999999999998
+6	soft-main	40 of adb push: the vCPU's thread, system, s	0.56
+6	soft-main	40 of adb push: all other threads, s	3.349999999999998
+6	soft-main	40 of adb push: the vCPU's thread waited for a CPU, s	0.0014634139999999997
+6	soft-main	each adb push, MiB/s	62.71567295227953
+6	soft-main	each adb push, MiB/s	61.49997278587164
+6	soft-main	each adb push, MiB/s	64.96398043178837
+6	soft-main	each adb push, MiB/s	66.38985279244764
+6	soft-main	each adb push, MiB/s	64.67111329019974
+6	soft-main	each adb push, MiB/s	61.40937643115721
+6	soft-main	each adb push, MiB/s	60.94900536430306
+6	soft-main	each adb push, MiB/s	62.7650791175954
+6	soft-main	each adb push, MiB/s	67.34086226559023
+6	soft-main	each adb push, MiB/s	56.19520760368999
+6	soft-main	each adb push, MiB/s	63.6647283620076
+6	soft-main	each adb push, MiB/s	62.64217240532025
+6	soft-main	each adb push, MiB/s	53.235516443433575
+6	soft-main	each adb push, MiB/s	70.27670416800726
+6	soft-main	each adb push, MiB/s	60.1406406737883
+6	soft-main	each adb push, MiB/s	59.70535650969417
+6	soft-main	each adb push, MiB/s	61.61979700439828
+6	soft-main	each adb push, MiB/s	66.84034168619986
+6	soft-main	each adb push, MiB/s	68.2941115022395
+6	soft-main	each adb push, MiB/s	61.33449673625409
+6	soft-main	each adb push, MiB/s	63.5441378500219
+6	soft-main	each adb push, MiB/s	36.85299705129471
+6	soft-main	each adb push, MiB/s	66.50925830447257
+6	soft-main	each adb push, MiB/s	70.31312912729788
+6	soft-main	each adb push, MiB/s	69.48262694224918
+6	soft-main	each adb push, MiB/s	69.2157176657935
+6	soft-main	each adb push, MiB/s	72.18478731684499
+6	soft-main	each adb push, MiB/s	61.17364825200178
+6	soft-main	each adb push, MiB/s	37.24420987274675
+6	soft-main	each adb push, MiB/s	35.65119338752775
+6	soft-main	each adb push, MiB/s	37.900779236118005
+6	soft-main	each adb push, MiB/s	38.445507447368705
+6	soft-main	each adb push, MiB/s	36.945118437562655
+6	soft-main	each adb push, MiB/s	37.65673576285077
+6	soft-main	each adb push, MiB/s	41.854424771464636
+6	soft-main	each adb push, MiB/s	57.5241103051366
+6	soft-main	each adb push, MiB/s	46.52906017500792
+6	soft-main	each adb push, MiB/s	44.07894301221558
+6	soft-main	each adb push, MiB/s	62.07929299622989
+6	soft-main	each adb push, MiB/s	66.45281127505783
+6	soft-main	adb pull, MiB/s, median of 40 in a boot	121.32638648503895
+6	soft-main	40 of adb pull: seconds	22.344312583001738
+6	soft-main	40 of adb pull: the host's other guests took, s	0.05999999999994543
+6	soft-main	40 of adb pull: the vCPU's thread, user, s	21.470000000000027
+6	soft-main	40 of adb pull: the vCPU's thread, system, s	0.31999999999999984
+6	soft-main	40 of adb pull: all other threads, s	2.5300000000000047
+6	soft-main	40 of adb pull: the vCPU's thread waited for a CPU, s	0.001723286000000001
+6	soft-main	each adb pull, MiB/s	129.7328289414551
+6	soft-main	each adb pull, MiB/s	130.66732677681887
+6	soft-main	each adb pull, MiB/s	128.47104525405769
+6	soft-main	each adb pull, MiB/s	123.02842858308084
+6	soft-main	each adb pull, MiB/s	119.46874660116258
+6	soft-main	each adb pull, MiB/s	121.72143342775588
+6	soft-main	each adb pull, MiB/s	141.00589906962543
+6	soft-main	each adb pull, MiB/s	114.69801514396755
+6	soft-main	each adb pull, MiB/s	125.98974120249528
+6	soft-main	each adb pull, MiB/s	129.64013910922205
+6	soft-main	each adb pull, MiB/s	134.3497795426362
+6	soft-main	each adb pull, MiB/s	120.77569594694154
+6	soft-main	each adb pull, MiB/s	120.84460461813039
+6	soft-main	each adb pull, MiB/s	136.2505788652978
+6	soft-main	each adb pull, MiB/s	117.4908950658843
+6	soft-main	each adb pull, MiB/s	120.10966913576034
+6	soft-main	each adb pull, MiB/s	127.05097848659744
+6	soft-main	each adb pull, MiB/s	125.73621747844021
+6	soft-main	each adb pull, MiB/s	98.29506367327062
+6	soft-main	each adb pull, MiB/s	123.59741675545118
+6	soft-main	each adb pull, MiB/s	111.77306887049491
+6	soft-main	each adb pull, MiB/s	122.0253152462647
+6	soft-main	each adb pull, MiB/s	118.47848266444882
+6	soft-main	each adb pull, MiB/s	133.3550777122005
+6	soft-main	each adb pull, MiB/s	103.31906574022034
+6	soft-main	each adb pull, MiB/s	119.45581151007264
+6	soft-main	each adb pull, MiB/s	126.98860534802746
+6	soft-main	each adb pull, MiB/s	117.15862752051459
+6	soft-main	each adb pull, MiB/s	92.02407949251275
+6	soft-main	each adb pull, MiB/s	111.38141601751774
+6	soft-main	each adb pull, MiB/s	124.15016592625112
+6	soft-main	each adb pull, MiB/s	122.0149781508624
+6	soft-main	each adb pull, MiB/s	126.92214188666294
+6	soft-main	each adb pull, MiB/s	121.35396607087488
+6	soft-main	each adb pull, MiB/s	121.29880689920303
+6	soft-main	each adb pull, MiB/s	83.9939902507737
+6	soft-main	each adb pull, MiB/s	95.41306192244782
+6	soft-main	each adb pull, MiB/s	101.82104780328517
+6	soft-main	each adb pull, MiB/s	88.33638894439085
+6	soft-main	each adb pull, MiB/s	62.429893911643816
+6	soft-main	the guest's clock against the host's, %	100.3247984827587
+6	soft-main	the host's own other guests took, s of CPU	0.6000000000000227
+6	soft-main	to stop, s	0.11680103300022893
+6	soft-main	all vCPUs' counters at the end of ain-6: blocks, thousands	6161.285
+6	soft-main	all vCPUs' counters at the end of ain-6: lookups, thousands	55797.779
+6	soft-main	all vCPUs' counters at the end of ain-6: entries, thousands	121474.854
+6	soft-copies	from a completed boot until it uses less than a core, s	150.8123912910014
+6	soft-copies	adb push, MiB/s, median of 40 in a boot	73.80590757106393
+6	soft-copies	40 of adb push: seconds	36.903305158000876
+6	soft-copies	40 of adb push: the host's other guests took, s	0.06000000000005912
+6	soft-copies	40 of adb push: the vCPU's thread, user, s	36.55000000000001
+6	soft-copies	40 of adb push: the vCPU's thread, system, s	0.22999999999999998
+6	soft-copies	40 of adb push: all other threads, s	3.75
+6	soft-copies	40 of adb push: the vCPU's thread waited for a CPU, s	0.002462394999999999
+6	soft-copies	each adb push, MiB/s	60.01289221331338
+6	soft-copies	each adb push, MiB/s	59.588653029078
+6	soft-copies	each adb push, MiB/s	63.20648923720149
+6	soft-copies	each adb push, MiB/s	52.658959527667804
+6	soft-copies	each adb push, MiB/s	60.380151243576414
+6	soft-copies	each adb push, MiB/s	69.84494731633264
+6	soft-copies	each adb push, MiB/s	57.35383429760603
+6	soft-copies	each adb push, MiB/s	59.16200065522872
+6	soft-copies	each adb push, MiB/s	65.4433886210473
+6	soft-copies	each adb push, MiB/s	63.4478536194896
+6	soft-copies	each adb push, MiB/s	66.48221335844411
+6	soft-copies	each adb push, MiB/s	56.05620436784924
+6	soft-copies	each adb push, MiB/s	46.57641617573017
+6	soft-copies	each adb push, MiB/s	76.71294670043964
+6	soft-copies	each adb push, MiB/s	78.61374178607007
+6	soft-copies	each adb push, MiB/s	74.91624074553094
+6	soft-copies	each adb push, MiB/s	71.69105149087714
+6	soft-copies	each adb push, MiB/s	76.06431826662316
+6	soft-copies	each adb push, MiB/s	76.85179125218824
+6	soft-copies	each adb push, MiB/s	75.88726491973034
+6	soft-copies	each adb push, MiB/s	73.5654303426694
+6	soft-copies	each adb push, MiB/s	78.15120631642489
+6	soft-copies	each adb push, MiB/s	72.2269676030303
+6	soft-copies	each adb push, MiB/s	73.80193277826078
+6	soft-copies	each adb push, MiB/s	75.45289592762225
+6	soft-copies	each adb push, MiB/s	77.83842073187989
+6	soft-copies	each adb push, MiB/s	77.52098547575496
+6	soft-copies	each adb push, MiB/s	76.50081870096186
+6	soft-copies	each adb push, MiB/s	73.02698335048734
+6	soft-copies	each adb push, MiB/s	77.84352723164093
+6	soft-copies	each adb push, MiB/s	71.31040308693817
+6	soft-copies	each adb push, MiB/s	74.22530856978031
+6	soft-copies	each adb push, MiB/s	73.17919358149626
+6	soft-copies	each adb push, MiB/s	74.81045948916879
+6	soft-copies	each adb push, MiB/s	73.81685999415849
+6	soft-copies	each adb push, MiB/s	73.80988236386709
+6	soft-copies	each adb push, MiB/s	77.82984002255168
+6	soft-copies	each adb push, MiB/s	76.87441708040345
+6	soft-copies	each adb push, MiB/s	80.03614001879143
+6	soft-copies	each adb push, MiB/s	76.9967229931128
+6	soft-copies	adb pull, MiB/s, median of 40 in a boot	118.70738930696312
+6	soft-copies	40 of adb pull: seconds	21.815532048000023
+6	soft-copies	40 of adb pull: the host's other guests took, s	0.03999999999996362
+6	soft-copies	40 of adb pull: the vCPU's thread, user, s	20.939999999999998
+6	soft-copies	40 of adb pull: the vCPU's thread, system, s	0.26000000000000023
+6	soft-copies	40 of adb pull: all other threads, s	2.809999999999995
+6	soft-copies	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0026760540000000006
+6	soft-copies	each adb pull, MiB/s	126.14974727528833
+6	soft-copies	each adb pull, MiB/s	126.82640953634562
+6	soft-copies	each adb pull, MiB/s	133.03046453821247
+6	soft-copies	each adb pull, MiB/s	116.30526972711607
+6	soft-copies	each adb pull, MiB/s	97.66865187410949
+6	soft-copies	each adb pull, MiB/s	116.2127221004574
+6	soft-copies	each adb pull, MiB/s	130.47808945649646
+6	soft-copies	each adb pull, MiB/s	102.54345205446974
+6	soft-copies	each adb pull, MiB/s	123.18289115970398
+6	soft-copies	each adb pull, MiB/s	111.19221907845449
+6	soft-copies	each adb pull, MiB/s	128.56596382887216
+6	soft-copies	each adb pull, MiB/s	142.1196541521446
+6	soft-copies	each adb pull, MiB/s	147.76649943302783
+6	soft-copies	each adb pull, MiB/s	131.9031038571239
+6	soft-copies	each adb pull, MiB/s	101.20386200115959
+6	soft-copies	each adb pull, MiB/s	103.27848064267626
+6	soft-copies	each adb pull, MiB/s	96.42313237809323
+6	soft-copies	each adb pull, MiB/s	106.30761076265169
+6	soft-copies	each adb pull, MiB/s	106.11758017182437
+6	soft-copies	each adb pull, MiB/s	106.95107846072216
+6	soft-copies	each adb pull, MiB/s	105.28585392356074
+6	soft-copies	each adb pull, MiB/s	103.09229179038032
+6	soft-copies	each adb pull, MiB/s	102.11339188945593
+6	soft-copies	each adb pull, MiB/s	103.61349824795809
+6	soft-copies	each adb pull, MiB/s	104.53326998211972
+6	soft-copies	each adb pull, MiB/s	143.9850419703179
+6	soft-copies	each adb pull, MiB/s	142.4627109922113
+6	soft-copies	each adb pull, MiB/s	107.08700350159403
+6	soft-copies	each adb pull, MiB/s	106.35043082474309
+6	soft-copies	each adb pull, MiB/s	119.95944808353546
+6	soft-copies	each adb pull, MiB/s	131.34200735880196
+6	soft-copies	each adb pull, MiB/s	127.5370296141799
+6	soft-copies	each adb pull, MiB/s	129.82945146749202
+6	soft-copies	each adb pull, MiB/s	132.92088591606424
+6	soft-copies	each adb pull, MiB/s	131.4676817600729
+6	soft-copies	each adb pull, MiB/s	110.79808325074096
+6	soft-copies	each adb pull, MiB/s	135.44336516821286
+6	soft-copies	each adb pull, MiB/s	119.95029005076901
+6	soft-copies	each adb pull, MiB/s	117.46448856315723
+6	soft-copies	each adb pull, MiB/s	133.42742023409778
+6	soft-copies	the guest's clock against the host's, %	99.88034763112222
+6	soft-copies	the host's own other guests took, s of CPU	1.8700000000000045
+6	soft-copies	to stop, s	0.11673028500081273
+6	soft-copies	all vCPUs' counters at the end of ies-6: blocks, thousands	6154.503
+6	soft-copies	all vCPUs' counters at the end of ies-6: copied, thousands	2451.434
+6	soft-copies	all vCPUs' counters at the end of ies-6: lookups, thousands	55077.365
+6	soft-copies	all vCPUs' counters at the end of ies-6: entries, thousands	121814.032
+7	soft-main	from a completed boot until it uses less than a core, s	130.77080245000252
+7	soft-main	adb push, MiB/s, median of 40 in a boot	42.672139408643744
+7	soft-main	40 of adb push: seconds	58.21741410500181
+7	soft-main	40 of adb push: the host's other guests took, s	0.9200000000000728
+7	soft-main	40 of adb push: the vCPU's thread, user, s	57.860000000000014
+7	soft-main	40 of adb push: the vCPU's thread, system, s	0.26000000000000023
+7	soft-main	40 of adb push: all other threads, s	3.6699999999999875
+7	soft-main	40 of adb push: the vCPU's thread waited for a CPU, s	0.0017165129999999994
+7	soft-main	each adb push, MiB/s	38.207913641954185
+7	soft-main	each adb push, MiB/s	49.93228573501733
+7	soft-main	each adb push, MiB/s	63.469719380477706
+7	soft-main	each adb push, MiB/s	49.94560455419977
+7	soft-main	each adb push, MiB/s	35.63932138492614
+7	soft-main	each adb push, MiB/s	32.01203162602828
+7	soft-main	each adb push, MiB/s	37.50585294946776
+7	soft-main	each adb push, MiB/s	37.10711435935315
+7	soft-main	each adb push, MiB/s	36.05006407816841
+7	soft-main	each adb push, MiB/s	35.24718030535584
+7	soft-main	each adb push, MiB/s	38.47313466664887
+7	soft-main	each adb push, MiB/s	42.9107270624888
+7	soft-main	each adb push, MiB/s	36.7658239791004
+7	soft-main	each adb push, MiB/s	63.915948035580946
+7	soft-main	each adb push, MiB/s	57.22198308792753
+7	soft-main	each adb push, MiB/s	45.728883582481714
+7	soft-main	each adb push, MiB/s	43.45125951302376
+7	soft-main	each adb push, MiB/s	56.5407729785823
+7	soft-main	each adb push, MiB/s	56.993090699083204
+7	soft-main	each adb push, MiB/s	53.15460933137116
+7	soft-main	each adb push, MiB/s	64.6575179473216
+7	soft-main	each adb push, MiB/s	64.53645905778127
+7	soft-main	each adb push, MiB/s	64.26911444854179
+7	soft-main	each adb push, MiB/s	63.99856656018994
+7	soft-main	each adb push, MiB/s	60.36509116493866
+7	soft-main	each adb push, MiB/s	36.4612297341156
+7	soft-main	each adb push, MiB/s	37.50872250691833
+7	soft-main	each adb push, MiB/s	54.04398927398641
+7	soft-main	each adb push, MiB/s	64.02454111886428
+7	soft-main	each adb push, MiB/s	51.65351451031295
+7	soft-main	each adb push, MiB/s	62.493396083595854
+7	soft-main	each adb push, MiB/s	35.696346865721395
+7	soft-main	each adb push, MiB/s	36.02379798516056
+7	soft-main	each adb push, MiB/s	34.38901660717126
+7	soft-main	each adb push, MiB/s	35.88653090951416
+7	soft-main	each adb push, MiB/s	35.757799743984116
+7	soft-main	each adb push, MiB/s	36.223349218443836
+7	soft-main	each adb push, MiB/s	36.00651110236853
+7	soft-main	each adb push, MiB/s	35.4697817410993
+7	soft-main	each adb push, MiB/s	42.43355175479869
+7	soft-main	adb pull, MiB/s, median of 40 in a boot	105.72435720329239
+7	soft-main	40 of adb pull: seconds	25.62041769500138
+7	soft-main	40 of adb pull: the host's other guests took, s	0.13999999999998636
+7	soft-main	40 of adb pull: the vCPU's thread, user, s	24.779999999999973
+7	soft-main	40 of adb pull: the vCPU's thread, system, s	0.31999999999999984
+7	soft-main	40 of adb pull: all other threads, s	2.9100000000000037
+7	soft-main	40 of adb pull: the vCPU's thread waited for a CPU, s	0.0015986530000000002
+7	soft-main	each adb pull, MiB/s	86.60022101401306
+7	soft-main	each adb pull, MiB/s	77.688253651136
+7	soft-main	each adb pull, MiB/s	82.76692702850194
+7	soft-main	each adb pull, MiB/s	75.80456785969186
+7	soft-main	each adb pull, MiB/s	57.556896221795135
+7	soft-main	each adb pull, MiB/s	65.36244974051394
+7	soft-main	each adb pull, MiB/s	103.26372122572164
+7	soft-main	each adb pull, MiB/s	106.44765540569703
+7	soft-main	each adb pull, MiB/s	126.16443265953157
+7	soft-main	each adb pull, MiB/s	84.34213611534791
+7	soft-main	each adb pull, MiB/s	84.04273709228622
+7	soft-main	each adb pull, MiB/s	82.04059437065075
+7	soft-main	each adb pull, MiB/s	83.51494909578999
+7	soft-main	each adb pull, MiB/s	64.26380710553332
+7	soft-main	each adb pull, MiB/s	93.44459422995911
+7	soft-main	each adb pull, MiB/s	96.83657001473914
+7	soft-main	each adb pull, MiB/s	95.92620818850901
+7	soft-main	each adb pull, MiB/s	105.84597875693356
+7	soft-main	each adb pull, MiB/s	104.05048018157161
+7	soft-main	each adb pull, MiB/s	105.6027356496512
+7	soft-main	each adb pull, MiB/s	109.83402834087819
+7	soft-main	each adb pull, MiB/s	107.23670697460052
+7	soft-main	each adb pull, MiB/s	101.89781041767374
+7	soft-main	each adb pull, MiB/s	121.62667583114512
+7	soft-main	each adb pull, MiB/s	127.49012898190422
+7	soft-main	each adb pull, MiB/s	115.82321933158667
+7	soft-main	each adb pull, MiB/s	101.30543769898283
+7	soft-main	each adb pull, MiB/s	120.93174622621255
+7	soft-main	each adb pull, MiB/s	119.33038055278477
+7	soft-main	each adb pull, MiB/s	132.46890226806903
+7	soft-main	each adb pull, MiB/s	128.27067446865718
+7	soft-main	each adb pull, MiB/s	118.39819481847299
+7	soft-main	each adb pull, MiB/s	105.42681933344376
+7	soft-main	each adb pull, MiB/s	123.27874531875996
+7	soft-main	each adb pull, MiB/s	132.38296238971256
+7	soft-main	each adb pull, MiB/s	123.64760361087494
+7	soft-main	each adb pull, MiB/s	124.35777298308908
+7	soft-main	each adb pull, MiB/s	120.71422578548516
+7	soft-main	each adb pull, MiB/s	140.66945865825556
+7	soft-main	each adb pull, MiB/s	132.27398378995642
+7	soft-main	the guest's clock against the host's, %	99.81960351902059
+7	soft-main	the host's own other guests took, s of CPU	1.4500000000000455
+7	soft-main	to stop, s	0.11669748599888408
+7	soft-main	all vCPUs' counters at the end of ain-7: blocks, thousands	6145.851
+7	soft-main	all vCPUs' counters at the end of ain-7: lookups, thousands	55222.876
+7	soft-main	all vCPUs' counters at the end of ain-7: entries, thousands	123082.62
+7	soft-copies	from a completed boot until it uses less than a core, s	105.7679971409998
+7	soft-copies	adb push, MiB/s, median of 40 in a boot	77.08525911824576
+7	soft-copies	40 of adb push: seconds	33.72890114900292
+7	soft-copies	40 of adb push: the host's other guests took, s	0.049999999999954525
+7	soft-copies	40 of adb push: the vCPU's thread, user, s	33.39000000000004
+7	soft-copies	40 of adb push: the vCPU's thread, system, s	0.16999999999999993
+7	soft-copies	40 of adb push: all other threads, s	4.6599999999999895
+7	soft-copies	40 of adb push: the vCPU's thread waited for a CPU, s	0.002289382999999999
+7	soft-copies	each adb push, MiB/s	77.25363016455901
+7	soft-copies	each adb push, MiB/s	74.37547673365101
+7	soft-copies	each adb push, MiB/s	74.92698590569078
+7	soft-copies	each adb push, MiB/s	75.15932470353947
+7	soft-copies	each adb push, MiB/s	79.14582667931029
+7	soft-copies	each adb push, MiB/s	80.49851593888202
+7	soft-copies	each adb push, MiB/s	81.33881803350154
+7	soft-copies	each adb push, MiB/s	85.24042615601411
+7	soft-copies	each adb push, MiB/s	82.33414554728613
+7	soft-copies	each adb push, MiB/s	85.62573746317773
+7	soft-copies	each adb push, MiB/s	82.88809668393593
+7	soft-copies	each adb push, MiB/s	82.67158817551996
+7	soft-copies	each adb push, MiB/s	70.43254208810639
+7	soft-copies	each adb push, MiB/s	80.446795266465
+7	soft-copies	each adb push, MiB/s	78.12148253070269
+7	soft-copies	each adb push, MiB/s	69.11113246115043
+7	soft-copies	each adb push, MiB/s	68.2198973607013
+7	soft-copies	each adb push, MiB/s	69.9468451738583
+7	soft-copies	each adb push, MiB/s	66.12100138066141
+7	soft-copies	each adb push, MiB/s	71.20271767946458
+7	soft-copies	each adb push, MiB/s	80.05306868037647
+7	soft-copies	each adb push, MiB/s	83.96394729251821
+7	soft-copies	each adb push, MiB/s	84.75504704796516
+7	soft-copies	each adb push, MiB/s	76.009105073724
+7	soft-copies	each adb push, MiB/s	81.8946204770026
+7	soft-copies	each adb push, MiB/s	84.49321058075748
+7	soft-copies	each adb push, MiB/s	84.65720300461464
+7	soft-copies	each adb push, MiB/s	75.94111774417743
+7	soft-copies	each adb push, MiB/s	74.2531468820139
+7	soft-copies	each adb push, MiB/s	55.70302307169898
+7	soft-copies	each adb push, MiB/s	63.393148043982166
+7	soft-copies	each adb push, MiB/s	80.35159305943608
+7	soft-copies	each adb push, MiB/s	76.64048310448376
+7	soft-copies	each adb push, MiB/s	70.69713172361901
+7	soft-copies	each adb push, MiB/s	76.86722096918162
+7	soft-copies	each adb push, MiB/s	83.01528803720016
+7	soft-copies	each adb push, MiB/s	71.85201354813658
+7	soft-copies	each adb push, MiB/s	82.79785277497096
+7	soft-copies	each adb push, MiB/s	76.9168880719325
+7	soft-copies	each adb push, MiB/s	64.0445547720853
+7	soft-copies	adb pull, MiB/s, median of 40 in a boot	95.35601545053721
+7	soft-copies	40 of adb pull: seconds	26.672879646001093
+7	soft-copies	40 of adb pull: the host's other guests took, s	0.06000000000005912
+7	soft-copies	40 of adb pull: the vCPU's thread, user, s	24.930000000000007
+7	soft-copies	40 of adb pull: the vCPU's thread, system, s	0.41999999999999993
+7	soft-copies	40 of adb pull: all other threads, s	4.279999999999994
+7	soft-copies	40 of adb pull: the vCPU's thread waited for a CPU, s	0.005599753000000001
+7	soft-copies	each adb pull, MiB/s	83.96835208688836
+7	soft-copies	each adb pull, MiB/s	99.01463941622792
+7	soft-copies	each adb pull, MiB/s	91.5829423276492
+7	soft-copies	each adb pull, MiB/s	121.98576277432615
+7	soft-copies	each adb pull, MiB/s	91.80549133280678
+7	soft-copies	each adb pull, MiB/s	89.40405891711637
+7	soft-copies	each adb pull, MiB/s	92.38014685639486
+7	soft-copies	each adb pull, MiB/s	88.01942869355732
+7	soft-copies	each adb pull, MiB/s	103.95833342190558
+7	soft-copies	each adb pull, MiB/s	108.53388930556521
+7	soft-copies	each adb pull, MiB/s	107.73543395335847
+7	soft-copies	each adb pull, MiB/s	108.37493598755051
+7	soft-copies	each adb pull, MiB/s	111.12242939334398
+7	soft-copies	each adb pull, MiB/s	107.24493043803969
+7	soft-copies	each adb pull, MiB/s	111.71771307897902
+7	soft-copies	each adb pull, MiB/s	109.8048962754104
+7	soft-copies	each adb pull, MiB/s	101.38545617968762
+7	soft-copies	each adb pull, MiB/s	89.63089765229147
+7	soft-copies	each adb pull, MiB/s	83.30353431404704
+7	soft-copies	each adb pull, MiB/s	95.06309144284643
+7	soft-copies	each adb pull, MiB/s	98.53610801128129
+7	soft-copies	each adb pull, MiB/s	83.70500798309355
+7	soft-copies	each adb pull, MiB/s	89.31351847622611
+7	soft-copies	each adb pull, MiB/s	81.40483767747793
+7	soft-copies	each adb pull, MiB/s	79.83253758085715
+7	soft-copies	each adb pull, MiB/s	102.87083437761734
+7	soft-copies	each adb pull, MiB/s	90.62285912340472
+7	soft-copies	each adb pull, MiB/s	91.96923160701972
+7	soft-copies	each adb pull, MiB/s	121.6967066659315
+7	soft-copies	each adb pull, MiB/s	93.24978013163067
+7	soft-copies	each adb pull, MiB/s	92.16820269000594
+7	soft-copies	each adb pull, MiB/s	101.42549588391607
+7	soft-copies	each adb pull, MiB/s	87.57690115749452
+7	soft-copies	each adb pull, MiB/s	77.50368337782551
+7	soft-copies	each adb pull, MiB/s	95.648939458228
+7	soft-copies	each adb pull, MiB/s	106.12554630266563
+7	soft-copies	each adb pull, MiB/s	105.82187756671586
+7	soft-copies	each adb pull, MiB/s	84.54399028425695
+7	soft-copies	each adb pull, MiB/s	102.99569711990031
+7	soft-copies	each adb pull, MiB/s	104.84473497360959
+7	soft-copies	the guest's clock against the host's, %	99.92261554338936
+7	soft-copies	the host's own other guests took, s of CPU	1.3799999999999955
+7	soft-copies	to stop, s	0.12174648099971819
+7	soft-copies	all vCPUs' counters at the end of ies-7: blocks, thousands	6097.694
+7	soft-copies	all vCPUs' counters at the end of ies-7: copied, thousands	2444.884
+7	soft-copies	all vCPUs' counters at the end of ies-7: lookups, thousands	55777.651
+7	soft-copies	all vCPUs' counters at the end of ies-7: entries, thousands	121417.102
+7	soft-again	from a completed boot until it uses less than a core, s	115.81905703400116
+7	soft-again	adb push, MiB/s, median of 40 in a boot	73.97381868441349
+7	soft-again	40 of adb push: seconds	35.987943433996406
+7	soft-again	40 of adb push: the host's other guests took, s	0.04000000000007731
+7	soft-again	40 of adb push: the vCPU's thread, user, s	35.56
+7	soft-again	40 of adb push: the vCPU's thread, system, s	0.27
+7	soft-again	40 of adb push: all other threads, s	4.640000000000001
+7	soft-again	40 of adb push: the vCPU's thread waited for a CPU, s	0.001796958999999999
+7	soft-again	each adb push, MiB/s	71.50490331187996
+7	soft-again	each adb push, MiB/s	77.8571611959363
+7	soft-again	each adb push, MiB/s	66.0173487692929
+7	soft-again	each adb push, MiB/s	75.15158682743203
+7	soft-again	each adb push, MiB/s	69.744096747606
+7	soft-again	each adb push, MiB/s	77.60093658683915
+7	soft-again	each adb push, MiB/s	76.01726939428671
+7	soft-again	each adb push, MiB/s	73.23934675989537
+7	soft-again	each adb push, MiB/s	76.02549155168897
+7	soft-again	each adb push, MiB/s	71.76073247754576
+7	soft-again	each adb push, MiB/s	57.07092632316572
+7	soft-again	each adb push, MiB/s	75.62152790266501
+7	soft-again	each adb push, MiB/s	74.11823138275675
+7	soft-again	each adb push, MiB/s	61.757030476755716
+7	soft-again	each adb push, MiB/s	59.73772101310418
+7	soft-again	each adb push, MiB/s	73.82940598607021
+7	soft-again	each adb push, MiB/s	79.04444543306299
+7	soft-again	each adb push, MiB/s	73.79904672229411
+7	soft-again	each adb push, MiB/s	67.92445154257011
+7	soft-again	each adb push, MiB/s	75.44383994167448
+7	soft-again	each adb push, MiB/s	79.60602886766523
+7	soft-again	each adb push, MiB/s	62.293734737560804
+7	soft-again	each adb push, MiB/s	69.69686264365167
+7	soft-again	each adb push, MiB/s	73.60299878114992
+7	soft-again	each adb push, MiB/s	71.93844349693109
+7	soft-again	each adb push, MiB/s	73.7400504217618
+7	soft-again	each adb push, MiB/s	77.20522508843912
+7	soft-again	each adb push, MiB/s	76.4669085252708
+7	soft-again	each adb push, MiB/s	52.89076391604561
+7	soft-again	each adb push, MiB/s	48.761168273168785
+7	soft-again	each adb push, MiB/s	61.51917433077103
+7	soft-again	each adb push, MiB/s	72.11143988352235
+7	soft-again	each adb push, MiB/s	79.19750406602155
+7	soft-again	each adb push, MiB/s	81.00236846630851
+7	soft-again	each adb push, MiB/s	77.13601162482655
+7	soft-again	each adb push, MiB/s	79.75022160810326
+7	soft-again	each adb push, MiB/s	82.21852707892735
+7	soft-again	each adb push, MiB/s	75.71359976091411
+7	soft-again	each adb push, MiB/s	79.4882675497613
+7	soft-again	each adb push, MiB/s	76.88053472800236
+7	soft-again	adb pull, MiB/s, median of 40 in a boot	112.69836194283906
+7	soft-again	40 of adb pull: seconds	22.940094407000288
+7	soft-again	40 of adb pull: the host's other guests took, s	0.03999999999996362
+7	soft-again	40 of adb pull: the vCPU's thread, user, s	21.519999999999982
+7	soft-again	40 of adb pull: the vCPU's thread, system, s	0.3599999999999999
+7	soft-again	40 of adb pull: all other threads, s	3.6299999999999955
+7	soft-again	40 of adb pull: the vCPU's thread waited for a CPU, s	0.004201168999999999
+7	soft-again	each adb pull, MiB/s	98.79820504895193
+7	soft-again	each adb pull, MiB/s	106.13436233190393
+7	soft-again	each adb pull, MiB/s	123.19690311892796
+7	soft-again	each adb pull, MiB/s	139.5340801836477
+7	soft-again	each adb pull, MiB/s	105.76254147924827
+7	soft-again	each adb pull, MiB/s	111.15827193823385
+7	soft-again	each adb pull, MiB/s	137.3059426683953
+7	soft-again	each adb pull, MiB/s	104.22841029427178
+7	soft-again	each adb pull, MiB/s	117.53373944680068
+7	soft-again	each adb pull, MiB/s	98.8932591139393
+7	soft-again	each adb pull, MiB/s	102.2922554857929
+7	soft-again	each adb pull, MiB/s	102.19862407057497
+7	soft-again	each adb pull, MiB/s	112.95843632064013
+7	soft-again	each adb pull, MiB/s	99.773027898188
+7	soft-again	each adb pull, MiB/s	109.29018147998393
+7	soft-again	each adb pull, MiB/s	97.92507252343793
+7	soft-again	each adb pull, MiB/s	140.6167201947837
+7	soft-again	each adb pull, MiB/s	134.4140243298088
+7	soft-again	each adb pull, MiB/s	133.10188634548112
+7	soft-again	each adb pull, MiB/s	115.54092009958805
+7	soft-again	each adb pull, MiB/s	115.19830746028688
+7	soft-again	each adb pull, MiB/s	138.16962066209734
+7	soft-again	each adb pull, MiB/s	100.0204015048614
+7	soft-again	each adb pull, MiB/s	117.76452135669416
+7	soft-again	each adb pull, MiB/s	96.38380493800467
+7	soft-again	each adb pull, MiB/s	131.93714913355103
+7	soft-again	each adb pull, MiB/s	124.7373902743732
+7	soft-again	each adb pull, MiB/s	86.18739363563496
+7	soft-again	each adb pull, MiB/s	88.27093728112042
+7	soft-again	each adb pull, MiB/s	108.93691487765227
+7	soft-again	each adb pull, MiB/s	115.86745568336707
+7	soft-again	each adb pull, MiB/s	113.71602926688935
+7	soft-again	each adb pull, MiB/s	116.83085079572211
+7	soft-again	each adb pull, MiB/s	114.44183501989367
+7	soft-again	each adb pull, MiB/s	106.81147899949569
+7	soft-again	each adb pull, MiB/s	109.95211805190965
+7	soft-again	each adb pull, MiB/s	112.43828756503797
+7	soft-again	each adb pull, MiB/s	116.15105227255916
+7	soft-again	each adb pull, MiB/s	108.87743218191879
+7	soft-again	each adb pull, MiB/s	113.803035779604
+7	soft-again	the guest's clock against the host's, %	99.83685962174125
+7	soft-again	the host's own other guests took, s of CPU	0.2599999999999909
+7	soft-again	to stop, s	0.2697611160001543
+7	soft-again	all vCPUs' counters at the end of ain-7: blocks, thousands	6146.6
+7	soft-again	all vCPUs' counters at the end of ain-7: lookups, thousands	52627.382
+7	soft-again	all vCPUs' counters at the end of ain-7: entries, thousands	116086.543
+8	soft-copies	from a completed boot until it uses less than a core, s	110.8025785150021
+8	soft-copies	adb push, MiB/s, median of 40 in a boot	82.15427338934546
+8	soft-copies	40 of adb push: seconds	32.21363905399994
+8	soft-copies	40 of adb push: the host's other guests took, s	0.049999999999954525
+8	soft-copies	40 of adb push: the vCPU's thread, user, s	31.80000000000001
+8	soft-copies	40 of adb push: the vCPU's thread, system, s	0.23999999999999977
+8	soft-copies	40 of adb push: all other threads, s	4.460000000000008
+8	soft-copies	40 of adb push: the vCPU's thread waited for a CPU, s	0.003835835000000001
+8	soft-copies	each adb push, MiB/s	71.98519315861681
+8	soft-copies	each adb push, MiB/s	72.74178909549181
+8	soft-copies	each adb push, MiB/s	72.7953227048008
+8	soft-copies	each adb push, MiB/s	86.45281241505909
+8	soft-copies	each adb push, MiB/s	83.33281293744875
+8	soft-copies	each adb push, MiB/s	86.64619122441201
+8	soft-copies	each adb push, MiB/s	82.15382508654142
+8	soft-copies	each adb push, MiB/s	80.22946921891771
+8	soft-copies	each adb push, MiB/s	80.18422686938854
+8	soft-copies	each adb push, MiB/s	84.24609157925944
+8	soft-copies	each adb push, MiB/s	86.51201442818521
+8	soft-copies	each adb push, MiB/s	72.9308905527433
+8	soft-copies	each adb push, MiB/s	85.9435686524147
+8	soft-copies	each adb push, MiB/s	75.95239211499316
+8	soft-copies	each adb push, MiB/s	85.9747063624917
+8	soft-copies	each adb push, MiB/s	79.64326606390165
+8	soft-copies	each adb push, MiB/s	82.81008433724075
+8	soft-copies	each adb push, MiB/s	86.04103958367882
+8	soft-copies	each adb push, MiB/s	77.30946292840487
+8	soft-copies	each adb push, MiB/s	72.0566603859306
+8	soft-copies	each adb push, MiB/s	86.77338156563442
+8	soft-copies	each adb push, MiB/s	84.78985051473094
+8	soft-copies	each adb push, MiB/s	76.70233525374631
+8	soft-copies	each adb push, MiB/s	81.82186989255435
+8	soft-copies	each adb push, MiB/s	86.45484868500102
+8	soft-copies	each adb push, MiB/s	87.6625969099709
+8	soft-copies	each adb push, MiB/s	85.09762901279119
+8	soft-copies	each adb push, MiB/s	82.15472169214951
+8	soft-copies	each adb push, MiB/s	74.28176089105028
+8	soft-copies	each adb push, MiB/s	87.82756497982137
+8	soft-copies	each adb push, MiB/s	81.5189960328813
+8	soft-copies	each adb push, MiB/s	86.99087486116817
+8	soft-copies	each adb push, MiB/s	86.65316396477708
+8	soft-copies	each adb push, MiB/s	66.74986453229894
+8	soft-copies	each adb push, MiB/s	51.49410420951808
+8	soft-copies	each adb push, MiB/s	69.00897631328849
+8	soft-copies	each adb push, MiB/s	87.61423129818849
+8	soft-copies	each adb push, MiB/s	77.15609156521036
+8	soft-copies	each adb push, MiB/s	77.86515110189073
+8	soft-copies	each adb push, MiB/s	87.95927987817495
+8	soft-copies	adb pull, MiB/s, median of 40 in a boot	101.59973001315646
+8	soft-copies	40 of adb pull: seconds	25.327487425998697
+8	soft-copies	40 of adb pull: the host's other guests took, s	0.06000000000005912
+8	soft-copies	40 of adb pull: the vCPU's thread, user, s	23.5
+8	soft-copies	40 of adb pull: the vCPU's thread, system, s	0.4200000000000004
+8	soft-copies	40 of adb pull: all other threads, s	4.029999999999994
+8	soft-copies	40 of adb pull: the vCPU's thread waited for a CPU, s	0.003894055999999998
+8	soft-copies	each adb pull, MiB/s	87.01387617877518
+8	soft-copies	each adb pull, MiB/s	108.97117249507232
+8	soft-copies	each adb pull, MiB/s	99.1558817950412
+8	soft-copies	each adb pull, MiB/s	95.44641058000948
+8	soft-copies	each adb pull, MiB/s	110.90619535606778
+8	soft-copies	each adb pull, MiB/s	101.97118424986152
+8	soft-copies	each adb pull, MiB/s	92.65447457537353
+8	soft-copies	each adb pull, MiB/s	95.55450421354203
+8	soft-copies	each adb pull, MiB/s	111.26255199992785
+8	soft-copies	each adb pull, MiB/s	98.58596274320938
+8	soft-copies	each adb pull, MiB/s	82.37227381273384
+8	soft-copies	each adb pull, MiB/s	91.15219640647346
+8	soft-copies	each adb pull, MiB/s	82.82575928575848
+8	soft-copies	each adb pull, MiB/s	101.9214099999623
+8	soft-copies	each adb pull, MiB/s	81.52820596607515
+8	soft-copies	each adb pull, MiB/s	106.86875976620725
+8	soft-copies	each adb pull, MiB/s	113.10150457236475
+8	soft-copies	each adb pull, MiB/s	107.12663182205968
+8	soft-copies	each adb pull, MiB/s	134.96157045217282
+8	soft-copies	each adb pull, MiB/s	102.3665485773379
+8	soft-copies	each adb pull, MiB/s	101.19571689008575
+8	soft-copies	each adb pull, MiB/s	89.94493170706231
+8	soft-copies	each adb pull, MiB/s	105.61279460973957
+8	soft-copies	each adb pull, MiB/s	96.76487739252359
+8	soft-copies	each adb pull, MiB/s	89.25370597434862
+8	soft-copies	each adb pull, MiB/s	106.90459138724286
+8	soft-copies	each adb pull, MiB/s	98.69964741271423
+8	soft-copies	each adb pull, MiB/s	106.50290690923329
+8	soft-copies	each adb pull, MiB/s	101.27805002635061
+8	soft-copies	each adb pull, MiB/s	94.28436399873307
+8	soft-copies	each adb pull, MiB/s	111.31508518210454
+8	soft-copies	each adb pull, MiB/s	115.71098810117229
+8	soft-copies	each adb pull, MiB/s	93.7833494141731
+8	soft-copies	each adb pull, MiB/s	96.44103091039675
+8	soft-copies	each adb pull, MiB/s	99.62181302757814
+8	soft-copies	each adb pull, MiB/s	110.92873060434272
+8	soft-copies	each adb pull, MiB/s	118.83085397528059
+8	soft-copies	each adb pull, MiB/s	115.5889332726753
+8	soft-copies	each adb pull, MiB/s	116.05588569654485
+8	soft-copies	each adb pull, MiB/s	116.71641938086556
+8	soft-copies	the guest's clock against the host's, %	100.06416644142564
+8	soft-copies	the host's own other guests took, s of CPU	0.37000000000000455
+8	soft-copies	to stop, s	0.16959685500114574
+8	soft-copies	all vCPUs' counters at the end of ies-8: blocks, thousands	6134.854
+8	soft-copies	all vCPUs' counters at the end of ies-8: copied, thousands	2454.433
+8	soft-copies	all vCPUs' counters at the end of ies-8: lookups, thousands	55006.054
+8	soft-copies	all vCPUs' counters at the end of ies-8: entries, thousands	118280.158
+8	soft-again	from a completed boot until it uses less than a core, s	100.80380889200023
+8	soft-again	adb push, MiB/s, median of 40 in a boot	82.64120944756412
+8	soft-again	40 of adb push: seconds	32.04120046200114
+8	soft-again	40 of adb push: the host's other guests took, s	0.029999999999972715
+8	soft-again	40 of adb push: the vCPU's thread, user, s	31.670000000000016
+8	soft-again	40 of adb push: the vCPU's thread, system, s	0.18999999999999995
+8	soft-again	40 of adb push: all other threads, s	4.410000000000011
+8	soft-again	40 of adb push: the vCPU's thread waited for a CPU, s	0.0023405020000000012
+8	soft-again	each adb push, MiB/s	73.98571398035774
+8	soft-again	each adb push, MiB/s	79.01444112259507
+8	soft-again	each adb push, MiB/s	83.31738391221846
+8	soft-again	each adb push, MiB/s	73.15441963760894
+8	soft-again	each adb push, MiB/s	82.10198823920467
+8	soft-again	each adb push, MiB/s	83.05646924316864
+8	soft-again	each adb push, MiB/s	86.54221452682664
+8	soft-again	each adb push, MiB/s	79.21184766071738
+8	soft-again	each adb push, MiB/s	75.47082245594731
+8	soft-again	each adb push, MiB/s	74.48082662652116
+8	soft-again	each adb push, MiB/s	87.86833949665031
+8	soft-again	each adb push, MiB/s	81.3369673521203
+8	soft-again	each adb push, MiB/s	81.27098494626522
+8	soft-again	each adb push, MiB/s	85.68537822203423
+8	soft-again	each adb push, MiB/s	82.13878924227093
+8	soft-again	each adb push, MiB/s	87.22886102849894
+8	soft-again	each adb push, MiB/s	84.77172573688586
+8	soft-again	each adb push, MiB/s	83.35848719132335
+8	soft-again	each adb push, MiB/s	83.1845676988652
+8	soft-again	each adb push, MiB/s	88.21939386898428
+8	soft-again	each adb push, MiB/s	83.26697042538594
+8	soft-again	each adb push, MiB/s	85.85944820660109
+8	soft-again	each adb push, MiB/s	85.04355874610616
+8	soft-again	each adb push, MiB/s	88.3198864260331
+8	soft-again	each adb push, MiB/s	73.54328883590611
+8	soft-again	each adb push, MiB/s	83.04099033805261
+8	soft-again	each adb push, MiB/s	85.44916583014093
+8	soft-again	each adb push, MiB/s	82.24142855707564
+8	soft-again	each adb push, MiB/s	89.06263710531815
+8	soft-again	each adb push, MiB/s	81.0693225030696
+8	soft-again	each adb push, MiB/s	76.81116287413754
+8	soft-again	each adb push, MiB/s	73.40081074462478
+8	soft-again	each adb push, MiB/s	88.3390745866636
+8	soft-again	each adb push, MiB/s	79.19572866862863
+8	soft-again	each adb push, MiB/s	85.7286267740218
+8	soft-again	each adb push, MiB/s	72.51987749733206
+8	soft-again	each adb push, MiB/s	67.20713814075384
+8	soft-again	each adb push, MiB/s	52.313065684498234
+8	soft-again	each adb push, MiB/s	83.78223626412401
+8	soft-again	each adb push, MiB/s	74.04047144044361
+8	soft-again	adb pull, MiB/s, median of 40 in a boot	103.94400270565339
+8	soft-again	40 of adb pull: seconds	25.130575487000897
+8	soft-again	40 of adb pull: the host's other guests took, s	0.049999999999954525
+8	soft-again	40 of adb pull: the vCPU's thread, user, s	23.370000000000005
+8	soft-again	40 of adb pull: the vCPU's thread, system, s	0.41999999999999993
+8	soft-again	40 of adb pull: all other threads, s	4.089999999999982
+8	soft-again	40 of adb pull: the vCPU's thread waited for a CPU, s	0.005489358999999999
+8	soft-again	each adb pull, MiB/s	76.31410940854116
+8	soft-again	each adb pull, MiB/s	80.76246408822836
+8	soft-again	each adb pull, MiB/s	117.21028675599321
+8	soft-again	each adb pull, MiB/s	94.92419589564763
+8	soft-again	each adb pull, MiB/s	92.45592035102018
+8	soft-again	each adb pull, MiB/s	102.3201846894169
+8	soft-again	each adb pull, MiB/s	93.85906313136542
+8	soft-again	each adb pull, MiB/s	81.58517423603737
+8	soft-again	each adb pull, MiB/s	84.96222874038578
+8	soft-again	each adb pull, MiB/s	90.48616218604674
+8	soft-again	each adb pull, MiB/s	91.11147563926127
+8	soft-again	each adb pull, MiB/s	109.61819765978457
+8	soft-again	each adb pull, MiB/s	124.50463544983138
+8	soft-again	each adb pull, MiB/s	90.97413715875363
+8	soft-again	each adb pull, MiB/s	105.56782072188987
+8	soft-again	each adb pull, MiB/s	121.0831596206055
+8	soft-again	each adb pull, MiB/s	119.36877968394353
+8	soft-again	each adb pull, MiB/s	122.8423655018196
+8	soft-again	each adb pull, MiB/s	119.01959653021018
+8	soft-again	each adb pull, MiB/s	122.38222157261825
+8	soft-again	each adb pull, MiB/s	119.50808239946238
+8	soft-again	each adb pull, MiB/s	122.90859597257248
+8	soft-again	each adb pull, MiB/s	123.7352727766332
+8	soft-again	each adb pull, MiB/s	106.61455507139672
+8	soft-again	each adb pull, MiB/s	113.70594311368497
+8	soft-again	each adb pull, MiB/s	131.0306369537482
+8	soft-again	each adb pull, MiB/s	117.85892193541474
+8	soft-again	each adb pull, MiB/s	99.54395074372844
+8	soft-again	each adb pull, MiB/s	120.37321406554436
+8	soft-again	each adb pull, MiB/s	87.1261677519735
+8	soft-again	each adb pull, MiB/s	96.26801950426658
+8	soft-again	each adb pull, MiB/s	98.08402737590342
+8	soft-again	each adb pull, MiB/s	84.33755676412743
+8	soft-again	each adb pull, MiB/s	114.9305116032032
+8	soft-again	each adb pull, MiB/s	100.80407631529268
+8	soft-again	each adb pull, MiB/s	83.24158062592268
+8	soft-again	each adb pull, MiB/s	111.32315388807942
+8	soft-again	each adb pull, MiB/s	95.33986316437576
+8	soft-again	each adb pull, MiB/s	114.13322048251875
+8	soft-again	each adb pull, MiB/s	84.52961750236837
+8	soft-again	the guest's clock against the host's, %	99.71212319034476
+8	soft-again	the host's own other guests took, s of CPU	0.2799999999999727
+8	soft-again	to stop, s	0.2681772340001771
+8	soft-again	all vCPUs' counters at the end of ain-8: blocks, thousands	6143.643
+8	soft-again	all vCPUs' counters at the end of ain-8: lookups, thousands	51212.901
+8	soft-again	all vCPUs' counters at the end of ain-8: entries, thousands	112307.238
+8	soft-main	from a completed boot until it uses less than a core, s	100.81908231299894
+8	soft-main	adb push, MiB/s, median of 40 in a boot	77.44919868675109
+8	soft-main	40 of adb push: seconds	33.559194875000685
+8	soft-main	40 of adb push: the host's other guests took, s	0.049999999999954525
+8	soft-main	40 of adb push: the vCPU's thread, user, s	33.120000000000005
+8	soft-main	40 of adb push: the vCPU's thread, system, s	0.2599999999999998
+8	soft-main	40 of adb push: all other threads, s	4.63000000000001
+8	soft-main	40 of adb push: the vCPU's thread waited for a CPU, s	0.0020503319999999985
+8	soft-main	each adb push, MiB/s	69.76498327856496
+8	soft-main	each adb push, MiB/s	84.43388761093594
+8	soft-main	each adb push, MiB/s	69.27984744945469
+8	soft-main	each adb push, MiB/s	70.49786001821542
+8	soft-main	each adb push, MiB/s	83.48611444471507
+8	soft-main	each adb push, MiB/s	71.5377901527964
+8	soft-main	each adb push, MiB/s	82.19515814229759
+8	soft-main	each adb push, MiB/s	81.81050262417745
+8	soft-main	each adb push, MiB/s	69.83620768626093
+8	soft-main	each adb push, MiB/s	76.95616113529957
+8	soft-main	each adb push, MiB/s	82.92131781933855
+8	soft-main	each adb push, MiB/s	84.45312814968219
+8	soft-main	each adb push, MiB/s	77.563996899491
+8	soft-main	each adb push, MiB/s	79.85975299692149
+8	soft-main	each adb push, MiB/s	79.30509721439135
+8	soft-main	each adb push, MiB/s	78.83582564728155
+8	soft-main	each adb push, MiB/s	71.7681000622484
+8	soft-main	each adb push, MiB/s	71.52399825222956
+8	soft-main	each adb push, MiB/s	70.68113694352743
+8	soft-main	each adb push, MiB/s	71.38854810814827
+8	soft-main	each adb push, MiB/s	83.03324114503319
+8	soft-main	each adb push, MiB/s	83.94266196775608
+8	soft-main	each adb push, MiB/s	77.28869406306359
+8	soft-main	each adb push, MiB/s	82.77185466055704
+8	soft-main	each adb push, MiB/s	69.85066852572417
+8	soft-main	each adb push, MiB/s	70.84860773040103
+8	soft-main	each adb push, MiB/s	74.51080588191242
+8	soft-main	each adb push, MiB/s	82.75269880677746
+8	soft-main	each adb push, MiB/s	76.81269200696417
+8	soft-main	each adb push, MiB/s	79.14060211122954
+8	soft-main	each adb push, MiB/s	77.17113909753512
+8	soft-main	each adb push, MiB/s	81.42528373929213
+8	soft-main	each adb push, MiB/s	82.90102220561847
+8	soft-main	each adb push, MiB/s	70.07956383643506
+8	soft-main	each adb push, MiB/s	68.60438347106343
+8	soft-main	each adb push, MiB/s	56.14573569653869
+8	soft-main	each adb push, MiB/s	77.33440047401119
+8	soft-main	each adb push, MiB/s	82.45354764559977
+8	soft-main	each adb push, MiB/s	83.47579771681622
+8	soft-main	each adb push, MiB/s	85.75590952717533
+8	soft-main	adb pull, MiB/s, median of 40 in a boot	104.43147989732174
+8	soft-main	40 of adb pull: seconds	24.307291373002954
+8	soft-main	40 of adb pull: the host's other guests took, s	0.049999999999954525
+8	soft-main	40 of adb pull: the vCPU's thread, user, s	22.5
+8	soft-main	40 of adb pull: the vCPU's thread, system, s	0.4500000000000002
+8	soft-main	40 of adb pull: all other threads, s	4.029999999999987
+8	soft-main	40 of adb pull: the vCPU's thread waited for a CPU, s	0.006014163000000001
+8	soft-main	each adb pull, MiB/s	99.38096914238521
+8	soft-main	each adb pull, MiB/s	113.22402914320307
+8	soft-main	each adb pull, MiB/s	102.43443583491664
+8	soft-main	each adb pull, MiB/s	90.11774827230414
+8	soft-main	each adb pull, MiB/s	118.59018476299063
+8	soft-main	each adb pull, MiB/s	97.11467475858828
+8	soft-main	each adb pull, MiB/s	98.19750998164648
+8	soft-main	each adb pull, MiB/s	99.54729405928661
+8	soft-main	each adb pull, MiB/s	88.40710418342229
+8	soft-main	each adb pull, MiB/s	95.5263254553342
+8	soft-main	each adb pull, MiB/s	97.03829275102882
+8	soft-main	each adb pull, MiB/s	127.4255754451008
+8	soft-main	each adb pull, MiB/s	91.69056398557117
+8	soft-main	each adb pull, MiB/s	115.8975700904091
+8	soft-main	each adb pull, MiB/s	98.53491438038569
+8	soft-main	each adb pull, MiB/s	102.56672311135428
+8	soft-main	each adb pull, MiB/s	95.86120175131278
+8	soft-main	each adb pull, MiB/s	108.39407695059805
+8	soft-main	each adb pull, MiB/s	125.1633190639747
+8	soft-main	each adb pull, MiB/s	122.10001960472346
+8	soft-main	each adb pull, MiB/s	122.941586850079
+8	soft-main	each adb pull, MiB/s	122.28052389823029
+8	soft-main	each adb pull, MiB/s	122.84596557441517
+8	soft-main	each adb pull, MiB/s	121.96661036035799
+8	soft-main	each adb pull, MiB/s	121.83157987894384
+8	soft-main	each adb pull, MiB/s	126.25463621351255
+8	soft-main	each adb pull, MiB/s	82.42648030937345
+8	soft-main	each adb pull, MiB/s	114.15403536366023
+8	soft-main	each adb pull, MiB/s	108.09647933667908
+8	soft-main	each adb pull, MiB/s	85.2270388522468
+8	soft-main	each adb pull, MiB/s	91.73380754794536
+8	soft-main	each adb pull, MiB/s	132.7758449043963
+8	soft-main	each adb pull, MiB/s	94.84667894256823
+8	soft-main	each adb pull, MiB/s	99.25841263766821
+8	soft-main	each adb pull, MiB/s	106.29623668328918
+8	soft-main	each adb pull, MiB/s	116.56705392619146
+8	soft-main	each adb pull, MiB/s	99.68608571213855
+8	soft-main	each adb pull, MiB/s	108.98975811187239
+8	soft-main	each adb pull, MiB/s	117.59328777935954
+8	soft-main	each adb pull, MiB/s	95.40202516282827
+8	soft-main	the guest's clock against the host's, %	99.8706301564587
+8	soft-main	the host's own other guests took, s of CPU	0.2699999999999818
+8	soft-main	to stop, s	0.27018580900039524
+8	soft-main	all vCPUs' counters at the end of ain-8: blocks, thousands	6185.698
+8	soft-main	all vCPUs' counters at the end of ain-8: lookups, thousands	49486.876
+8	soft-main	all vCPUs' counters at the end of ain-8: entries, thousands	110374.773
+8	soft-main	from a completed boot until it uses less than a core, s	95.7902218449999
+8	soft-main	the guest's clock against the host's, %	99.97597134953186
+8	soft-main	the host's own other guests took, s of CPU	0.5300000000000864
+8	soft-main	to stop, s	0.11924711199753801
+8	soft-main	all vCPUs' counters at the end of pulls: blocks, thousands	6193.767
+8	soft-main	all vCPUs' counters at the end of pulls: lookups, thousands	50706.374
+8	soft-main	all vCPUs' counters at the end of pulls: entries, thousands	118654.882
+8	soft-main	from a completed boot until it uses less than a core, s	105.8277108259972
+8	soft-main	the guest's clock against the host's, %	100.01271143733722
+8	soft-main	the host's own other guests took, s of CPU	0.2699999999999818
+8	soft-main	to stop, s	0.11765002200263552
+8	soft-main	all vCPUs' counters at the end of -idle: blocks, thousands	6182.377
+8	soft-main	all vCPUs' counters at the end of -idle: lookups, thousands	46225.893
+8	soft-main	all vCPUs' counters at the end of -idle: entries, thousands	100131.63
+8	soft-copies	from a completed boot until it uses less than a core, s	100.8340756409998
+8	soft-copies	the guest's clock against the host's, %	99.95262987067129
+8	soft-copies	the host's own other guests took, s of CPU	0.5
+8	soft-copies	to stop, s	0.16942494999966584
+8	soft-copies	all vCPUs' counters at the end of pulls: blocks, thousands	6147.531
+8	soft-copies	all vCPUs' counters at the end of pulls: copied, thousands	2467.179
+8	soft-copies	all vCPUs' counters at the end of pulls: lookups, thousands	52873.101
+8	soft-copies	all vCPUs' counters at the end of pulls: entries, thousands	123002.645
+8	soft-copies	from a completed boot until it uses less than a core, s	110.87746250300188
+8	soft-copies	the guest's clock against the host's, %	100.01002283409265
+8	soft-copies	the host's own other guests took, s of CPU	0.2699999999999818
+8	soft-copies	to stop, s	0.11751924400232383
+8	soft-copies	all vCPUs' counters at the end of -idle: blocks, thousands	6203.456
+8	soft-copies	all vCPUs' counters at the end of -idle: copied, thousands	2480.775
+8	soft-copies	all vCPUs' counters at the end of -idle: lookups, thousands	50384.942
+8	soft-copies	all vCPUs' counters at the end of -idle: entries, thousands	106235.402
+8	soft-again	from a completed boot until it uses less than a core, s	100.82439046299987
+8	soft-again	the guest's clock against the host's, %	99.87893057151265
+8	soft-again	the host's own other guests took, s of CPU	0.4900000000000091
+8	soft-again	to stop, s	0.11912787799883517
+8	soft-again	all vCPUs' counters at the end of pulls: blocks, thousands	6200.881
+8	soft-again	all vCPUs' counters at the end of pulls: lookups, thousands	54519.655
+8	soft-again	all vCPUs' counters at the end of pulls: entries, thousands	123876.533
+8	soft-again	from a completed boot until it uses less than a core, s	100.81571845600047
+8	soft-again	the guest's clock against the host's, %	99.98362055971401
+8	soft-again	the host's own other guests took, s of CPU	0.2799999999999727
+8	soft-again	to stop, s	0.06870641500063357
+8	soft-again	all vCPUs' counters at the end of -idle: blocks, thousands	6175.666
+8	soft-again	all vCPUs' counters at the end of -idle: lookups, thousands	46577.045
+8	soft-again	all vCPUs' counters at the end of -idle: entries, thousands	100669.703
+8	soft-copies	from a completed boot until it uses less than a core, s	110.88137199899938
+8	soft-copies	the guest's clock against the host's, %	99.94407894107526
+8	soft-copies	the host's own other guests took, s of CPU	0.4900000000000091
+8	soft-copies	to stop, s	0.1193985639984021
+8	soft-copies	all vCPUs' counters at the end of pulls: blocks, thousands	6188.279
+8	soft-copies	all vCPUs' counters at the end of pulls: copied, thousands	2474.373
+8	soft-copies	all vCPUs' counters at the end of pulls: lookups, thousands	52236.106
+8	soft-copies	all vCPUs' counters at the end of pulls: entries, thousands	121594.392
+8	soft-copies	from a completed boot until it uses less than a core, s	100.82392495099703
+8	soft-copies	the guest's clock against the host's, %	99.95788018671145
+8	soft-copies	the host's own other guests took, s of CPU	0.3000000000000682
+8	soft-copies	to stop, s	0.11780035699848668
+8	soft-copies	all vCPUs' counters at the end of -idle: blocks, thousands	6185.112
+8	soft-copies	all vCPUs' counters at the end of -idle: copied, thousands	2474.8
+8	soft-copies	all vCPUs' counters at the end of -idle: lookups, thousands	47698.862
+8	soft-copies	all vCPUs' counters at the end of -idle: entries, thousands	102170.396
+8	soft-again	from a completed boot until it uses less than a core, s	105.86323792299663
+8	soft-again	the guest's clock against the host's, %	99.9500068280181
+8	soft-again	the host's own other guests took, s of CPU	0.4799999999999045
+8	soft-again	to stop, s	0.11933767099981196
+8	soft-again	all vCPUs' counters at the end of pulls: blocks, thousands	6194.107
+8	soft-again	all vCPUs' counters at the end of pulls: lookups, thousands	52542.01
+8	soft-again	all vCPUs' counters at the end of pulls: entries, thousands	120959.229
+8	soft-again	from a completed boot until it uses less than a core, s	115.88961582699994
+8	soft-again	the guest's clock against the host's, %	99.99680246567941
+8	soft-again	the host's own other guests took, s of CPU	0.25
+8	soft-again	to stop, s	0.11911038900143467
+8	soft-again	all vCPUs' counters at the end of -idle: blocks, thousands	6155.83
+8	soft-again	all vCPUs' counters at the end of -idle: lookups, thousands	46941.95
+8	soft-again	all vCPUs' counters at the end of -idle: entries, thousands	102805.987
+8	soft-main	from a completed boot until it uses less than a core, s	120.94476978400053
+8	soft-main	the guest's clock against the host's, %	99.93522861728728
+8	soft-main	the host's own other guests took, s of CPU	0.5100000000001046
+8	soft-main	to stop, s	0.1187434450002911
+8	soft-main	all vCPUs' counters at the end of pulls: blocks, thousands	6191.857
+8	soft-main	all vCPUs' counters at the end of pulls: lookups, thousands	55846.509
+8	soft-main	all vCPUs' counters at the end of pulls: entries, thousands	127343.108
+8	soft-main	from a completed boot until it uses less than a core, s	120.91344365799887
+8	soft-main	the guest's clock against the host's, %	100.06313687280593
+8	soft-main	the host's own other guests took, s of CPU	0.2999999999999545
+8	soft-main	to stop, s	0.11712410199834267
+8	soft-main	all vCPUs' counters at the end of -idle: blocks, thousands	6195.225
+8	soft-main	all vCPUs' counters at the end of -idle: lookups, thousands	47115.473
+8	soft-main	all vCPUs' counters at the end of -idle: entries, thousands	102355.432

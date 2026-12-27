@@ -1,0 +1,25 @@
+round	arm	name	gate	load	steal_percent_until_booted	seconds	steal_s	steal_percent	host_mb_first	host_mb_last	changes	least_available_mb	stalled_for_memory_s
+1	soft-main	transfers-soft-main-1	passed after 20 s	1.927734375	0.228	389.0	2.1	0.135	16227	16227	0	11549	0.01
+1	soft-copies	transfers-soft-copies-1	passed	1.5048828125	0.02	361.3	0.29	0.02	16227	16227	0	11530	0.0
+1	soft-again	transfers-soft-again-1	passed	1.13623046875	0.039	408.4	3.38	0.207	16227	8035	3	3893	0.02
+2	soft-copies	transfers-soft-copies-2	passed	1.3291015625	0.307	395.3	3.44	0.218	8035	8035	0	3730	0.06
+2	soft-again	transfers-soft-again-2	passed	1.267578125	0.022	409.9	1.42	0.087	8035	8035	0	3763	0.0
+2	soft-main	transfers-soft-main-2	passed	1.24072265625	0.116	385.6	7.67	0.497	8035	8035	0	3773	0.0
+3	soft-again	transfers-soft-again-3-try3	passed	0.0	0.053	393.6	1.41	0.09	3939	8035	1	647	0.39
+3	soft-main	transfers-soft-main-3-try2	passed	0.0	0.049	344.1	0.42	0.031	8035	8035	0	3743	0.0
+3	soft-copies	transfers-soft-copies-3	passed	1.28955078125	0.016	355.4	0.21	0.015	8035	8035	0	3718	0.0
+4	soft-main	transfers-soft-main-4	passed	1.1669921875	0.014	321.7	0.24	0.019	8035	8035	0	3742	0.0
+4	soft-copies	transfers-soft-copies-4	passed	1.501953125	0.02	322.8	0.3	0.023	8035	8035	0	3710	0.0
+4	soft-again	transfers-soft-again-4	passed	1.1220703125	0.026	335.7	0.41	0.031	8035	8035	0	3747	0.0
+5	soft-copies	transfers-soft-copies-5	passed	1.40625	0.027	348.6	0.41	0.029	8035	8035	0	3696	0.0
+5	soft-again	transfers-soft-again-5	passed	1.52978515625	0.047	369.5	0.52	0.035	8035	8035	0	3731	0.0
+5	soft-main	transfers-soft-main-5	passed	1.13671875	0.017	357.0	0.36	0.025	8035	8035	0	3730	0.0
+6	soft-again	transfers-soft-again-6	passed	1.31982421875	0.106	397.8	1.31	0.082	8035	8035	0	3731	0.0
+6	soft-main	transfers-soft-main-6	passed	1.1669921875	0.019	360.8	0.6	0.042	8035	8035	0	3729	0.0
+6	soft-copies	transfers-soft-copies-6	passed	1.1533203125	0.108	410.5	1.87	0.114	8035	8035	0	3706	0.0
+7	soft-main	transfers-soft-main-7	passed after 15 s	1.9609375	0.015	385.6	1.45	0.094	8035	8035	0	3738	0.0
+7	soft-copies	transfers-soft-copies-7	passed	1.24560546875	0.159	369.3	1.38	0.093	8035	8035	0	3695	0.0
+7	soft-again	transfers-soft-again-7	passed	1.44873046875	0.021	334.3	0.26	0.019	8035	8035	0	3727	0.0
+8	soft-copies	transfers-soft-copies-8	passed	1.46044921875	0.026	328.6	0.37	0.028	8035	8035	0	3686	0.0
+8	soft-again	transfers-soft-again-8	passed	1.59619140625	0.02	299.3	0.28	0.023	8035	8035	0	3722	0.0
+8	soft-main	transfers-soft-main-8	passed	1.365234375	0.018	299.7	0.27	0.023	8035	8035	0	3730	0.0
