@@ -7,12 +7,15 @@ import dev.jasonpearson.automobile.prototype.*
 import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
 
 /**
- * The haptics, sound, connectivity, links, settings and media player modules, the clipboard, and
- * the contract test module debug builds carry.
+ * The haptics, sound, connectivity, links, settings, share and media player modules, the clipboard,
+ * and the contract test module debug builds carry.
  */
 internal fun prototypeRuntimePlatform(
   context: Context,
   clipboard: PrototypeClipboard? = null,
+  /** What moves the overlay off the share sheet; an activity host is under the sheet already. */
+  sheetGate: PrototypeSystemSheetGate = NoPrototypeSystemSheetGate,
+  /** Where the media players find a file by its asset id. */
   media: PrototypeMediaUris = PrototypeMediaUris.None,
 ): PrototypePlatform =
   PrototypePlatform(
@@ -30,15 +33,18 @@ internal fun prototypeRuntimePlatform(
           },
         ) +
         PrototypeMediaModule(Media3PrototypeVideoEngine(context), media) +
+        PrototypeAuthModule.keystoreBacked(context) +
         PrototypeLocationModule(AndroidLocationSource(context)) +
         PrototypeNotificationsModule(AndroidNotificationSource(context)) +
         PrototypeSensorsModule(AndroidSensorSource(context)) +
+        PrototypeBleModule() +
         PrototypeConnectivityModule(AndroidConnectivitySource(context)) +
         PrototypeDeviceStatusModule(DeviceStatusKind.BATTERY, AndroidBatteryStatusSource(context)) +
         PrototypeDeviceStatusModule(DeviceStatusKind.POWER, AndroidPowerStatusSource(context)) +
         PrototypeDeviceStatusModule(DeviceStatusKind.AUDIO, AndroidAudioStatusSource(context)) +
         PrototypeLinksModule(AndroidUrlOpener(SystemLinkGateway(context))) +
-        PrototypeSettingsModule(AndroidSettingsOpener(SystemSettingsGateway(context))),
+        PrototypeSettingsModule(AndroidSettingsOpener(SystemSettingsGateway(context))) +
+        PrototypeShareModule(AndroidShareSheet(context, sheetGate)),
       AndroidPrototypeCaptureSupport(context),
     ),
   )

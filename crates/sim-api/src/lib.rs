@@ -106,9 +106,12 @@ mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
+#[cfg(all(test, unix))]
+mod error_codes_tests;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 pub use pool_timer::run_pools;
+mod device_incidents;
 mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -120,6 +123,7 @@ mod device_reset;
 mod device_snapshot;
 mod failure;
 mod farm;
+mod farm_metrics;
 mod finish;
 mod focus_navigate;
 mod forward;
@@ -189,6 +193,7 @@ mod methods;
 pub mod metrics;
 mod mic_source;
 mod perf_query;
+mod perf_watch;
 #[cfg(test)]
 mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
@@ -334,6 +339,12 @@ pub use failure::RECORDING_HINT;
 /// audit log.
 pub fn state_dir() -> Option<PathBuf> {
     sim_core::state_dir::state_dir()
+}
+
+/// Where a call whose `params` carry the owner of an open session with an artifact directory leaves
+/// the output `name`: `outputs/<name>` in it (#4283).
+pub fn session_output(params: &serde_json::Value, name: &str) -> Option<PathBuf> {
+    session_broker::saved::output(params, name)
 }
 
 /// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
@@ -486,6 +497,7 @@ impl<S> std::ops::Deref for TestStore<S> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
+pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;

@@ -24,6 +24,7 @@ pub mod ramdisk_props;
 pub mod sdk_device;
 pub mod slow_guest;
 pub mod stock_scan;
+pub mod suspend;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

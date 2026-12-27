@@ -1,10 +1,26 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeContent
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
 import dev.jasonpearson.automobile.protocol.PrototypeMediaResult
 import dev.jasonpearson.automobile.protocol.PrototypeMediaUploadReceiver
+import dev.jasonpearson.automobile.protocol.PrototypeTakenMedia
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** Marks everything uploaded so far, images and media; the release drops it. */
+internal fun retirePrototypeUploads(
+  images: PrototypeAssetStore,
+  media: PrototypeMediaUploadController,
+): PrototypeAssetRelease {
+  val retiredImages = images.retire()
+  val retiredMedia = media.retire()
+  return PrototypeAssetRelease { inUse ->
+    images.dropRetired(retiredImages, inUse)
+    retiredMedia.drop(inUse)
+  }
+}
 
 /**
  * Answers the chunked media upload requests (#14254): `put_prototype_asset_begin`, `_chunk`,
@@ -23,8 +39,15 @@ class PrototypeMediaUploadController(
 ) {
   private var ownerSession = session()
 
-  suspend fun begin(requestId: String?, id: String, mimeType: String, size: Long, sha256: String) =
-    reply(requestId) { receiver.begin(id, mimeType, size, sha256) }
+  @Suppress("LongParameterList") // The request's fields.
+  suspend fun begin(
+    requestId: String?,
+    id: String,
+    mimeType: String,
+    size: Long,
+    sha256: String,
+    item: Boolean = false,
+  ) = reply(requestId) { receiver.begin(id, mimeType, size, sha256, item) }
 
   suspend fun chunk(requestId: String?, id: String, offset: Long, dataBase64: String) =
     reply(requestId) { receiver.chunkBase64(id, offset, dataBase64) }
@@ -42,8 +65,31 @@ class PrototypeMediaUploadController(
   fun uri(id: String): String? =
     if (session() == ownerSession) receiver.file(id)?.toURI()?.toString() else null
 
+  /** A committed upload with its file, for the caller to keep (#4055). */
+  suspend fun take(id: String): PrototypeTakenMedia? =
+    withContext(io) {
+      dropEarlierSession()
+      receiver.take(id)
+    }
+
+  /** The committed file of [id] uploaded in this session, for saving a prototype that names it. */
+  fun media(id: String): PrototypeMediaAsset? {
+    dropEarlierSession()
+    val info = receiver.lookup(id) ?: return null
+    return receiver.file(id)?.let { PrototypeMediaAsset(info.mimeType, PrototypeContent.of(it)) }
+  }
+
   /** Drops every upload and stored media file, as when the prototype session ends. */
   fun clear() = receiver.clear()
+
+  /**
+   * Marks the uploads and stored files there are now; the returned release deletes them, and leaves
+   * what a host uploads in between.
+   */
+  fun retire(): PrototypeAssetRelease {
+    val ticket = receiver.retire()
+    return PrototypeAssetRelease { inUse -> receiver.dropRetired(ticket, inUse) }
+  }
 
   private suspend fun reply(requestId: String?, action: () -> PrototypeMediaResult?) {
     val result =

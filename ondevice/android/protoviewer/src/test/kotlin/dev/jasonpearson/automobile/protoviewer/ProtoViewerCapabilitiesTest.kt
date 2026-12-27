@@ -5,6 +5,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeSpecValidation
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -55,6 +56,17 @@ class ProtoViewerCapabilitiesTest {
     )
   }
 
+  /** The privacy policy says ProtoViewer has no code that takes pictures or records sound. */
+  @Test
+  fun nothingThatTakesOrPicksMediaIsAdvertised() {
+    val capabilities = protoViewerMcpAbout(42, "test").capabilities
+    val media = listOf("camera", "mediaLibrary", "media_items", "audioRecorder")
+    assertEquals(
+      emptyList<String>(),
+      capabilities.filter { name -> media.any { name.startsWith("prototype_platform_$it") } },
+    )
+  }
+
   @Test
   fun reportedCapabilitiesAcceptPermissionsAndAdvertiseNotifications() {
     val capabilities = protoViewerMcpAbout(42, "test").capabilities
@@ -96,6 +108,19 @@ class ProtoViewerCapabilitiesTest {
     assertTrue(
       PrototypeSpecValidator.validate(biometricSpec, capabilities, library = true)
         is PrototypeSpecValidation.Success,
+    )
+  }
+
+  @Test
+  fun shareIsNotReportedBecauseALibrarySpecMayNotCallIt() {
+    val input =
+      """{"id":"share","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["share"]},"root":{"type":"button","label":"Share","onTap":[{"type":"platform","call":"share.open","args":{"text":{"value":"Hi"}}}]}}"""
+    assertFalse("prototype_platform_share_v1" in protoViewerMcpAbout(42, "test").capabilities)
+    assertTrue(PrototypeSpecValidator.validate(input) is PrototypeSpecValidation.Success)
+    val refused = PrototypeSpecValidator.validate(input, library = true)
+    assertEquals(
+      "Sensitive platform call share.open is unavailable in a library",
+      (refused as PrototypeSpecValidation.Failure).error.message,
     )
   }
 

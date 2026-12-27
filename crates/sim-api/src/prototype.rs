@@ -16,6 +16,9 @@
 //! (#2530; the first three on Android only), and `assets` on `show` and `save` sends the files a spec
 //! names first.
 //!
+//! `media` (#4055) lists, reads, adds and removes a prototype's device media items; `simulate` of a pick or a
+//! capture puts the files its result names on the device the same way.
+//!
 //! `define_backend`, `clear_backend`, `backend_log`, `publish` and `mock_backends` on `show` (#2532) keep the
 //! mock backends its requests and channels may name, in this process ([`host::mocks`]).
 //!
@@ -34,6 +37,7 @@ use sim_core::ctrlproxy::{Incoming, Request};
 use sim_core::platform::Platform;
 use sim_prototype::conflict::parse_patch_reply;
 use sim_prototype::events::{EventFilter, EventKey, PrototypeEvent};
+use sim_prototype::media_item;
 use sim_prototype::media_upload::Refusal;
 use sim_prototype::mock::MockBackendDefinition;
 use sim_prototype::patch::{PatchOptions, apply_patch, patch_touches_state};
@@ -45,6 +49,7 @@ use crate::params::{need_str, str_param};
 mod assets;
 mod host;
 mod link;
+mod media;
 
 use assets::{Asset, assets, upload};
 use host::Host;
@@ -91,10 +96,11 @@ enum Action {
     ClearBackend,
     BackendLog,
     Publish,
+    Media,
 }
 
 /// Every action, by its name.
-const ACTIONS: [(&str, Action); 15] = [
+const ACTIONS: [(&str, Action); 16] = [
     ("show", Action::Show),
     ("patch", Action::Patch),
     ("dismiss", Action::Dismiss),
@@ -110,14 +116,17 @@ const ACTIONS: [(&str, Action); 15] = [
     ("clear_backend", Action::ClearBackend),
     ("backend_log", Action::BackendLog),
     ("publish", Action::Publish),
+    ("media", Action::Media),
 ];
 
 /// What `simulate` sends.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 enum Injection {
     Clock(u64),
     Event(String, Value),
     Outcome(String, Value),
+    /// A pick or a capture that these files answer.
+    Files(String, Vec<media::HostFile>),
 }
 
 /// What is asked of a mock backend.
@@ -147,6 +156,7 @@ struct Plan {
     backends: Vec<(String, MockBackendDefinition)>,
     /// The mock backend an action is on, and what is asked of it.
     mocked: Option<(String, Mocked)>,
+    media: Option<media::Ask>,
 }
 
 /// How long a kept connection is read for what came since the last call, and how many frames of it.
@@ -346,6 +356,11 @@ fn parse(p: &Value) -> Result<Plan, String> {
         ("since", &[Action::BackendLog]),
         ("room", &[Action::Publish]),
         ("frame", &[Action::Publish]),
+        ("op", &[Action::Media]),
+        ("files", &[Action::Media]),
+        ("into", &[Action::Media]),
+        ("item", &[Action::Media]),
+        ("path", &[Action::Media]),
     ];
     for (key, actions) in only {
         if present(key) && !actions.contains(&action) {
@@ -370,14 +385,18 @@ fn parse(p: &Value) -> Result<Plan, String> {
         pin: false,
         backends: Vec::new(),
         mocked: None,
+        media: None,
     };
     match action {
         Action::Show | Action::Save => {
             if plan.id.is_some() {
                 return Err(format!("prototype: `{name}` takes the id from the spec's own `id`, not `id`"));
             }
-            plan.spec =
-                Some(load_spec(p.get("spec").filter(|v| !v.is_null()).ok_or_else(|| format!("prototype: `{name}` needs `spec`"))?)?);
+            let spec = p.get("spec").filter(|v| !v.is_null()).ok_or_else(|| format!("prototype: `{name}` needs `spec`"))?;
+            plan.spec = Some(load_spec(spec, action == Action::Save)?);
+            if let Some(why) = plan.spec.as_ref().and_then(media_item::literal_in_spec) {
+                return Err(format!("prototype: invalid spec at {why}"));
+            }
             plan.assets = assets(p.get("assets"))?;
             match p.get("mock_backends") {
                 None | Some(Value::Null) => {}
@@ -399,6 +418,9 @@ fn parse(p: &Value) -> Result<Plan, String> {
         Action::Patch => {
             plan.id.as_ref().ok_or("prototype: `patch` needs `id`, the prototype it patches")?;
             let ops = p.get("patch").filter(|v| v.is_array()).ok_or("prototype: `patch` needs `patch`, an array of ops")?;
+            if let Some(why) = media_item::literal_in_ops(ops) {
+                return Err(format!("prototype: {why}"));
+            }
             plan.ops = Some(ops.clone());
             plan.base_revision = whole(p, "base_revision")?;
         }
@@ -441,6 +463,10 @@ fn parse(p: &Value) -> Result<Plan, String> {
             plan.id.as_ref().ok_or("prototype: `simulate` needs `id`, the prototype it reaches")?;
             plan.inject = Some(injection(p)?);
         }
+        Action::Media => {
+            plan.id.as_ref().ok_or("prototype: `media` needs `id`, the prototype whose items these are")?;
+            plan.media = Some(media::ask(p)?);
+        }
         Action::AwaitEvent => {
             plan.id.as_ref().ok_or("prototype: `await_event` needs `id`, the prototype whose events it waits for")?;
             if let Some(ms) = whole(p, "timeout_ms")? {
@@ -482,7 +508,12 @@ fn injection(p: &Value) -> Result<Injection, String> {
         }
         (None, None, Some(call)) => {
             let outcome = given("outcome").ok_or("prototype: `call` needs `outcome`, {result} or {error: {code, message?}}")?;
-            sim_prototype::simulate::check_outcome(call, outcome).map(|()| Injection::Outcome(call.to_owned(), outcome.clone()))
+            sim_prototype::simulate::check_outcome(call, outcome).map_err(|e| format!("prototype: {e}"))?;
+            if let Some(result) = outcome.get("result").filter(|_| media_item::most_files(call).is_some()) {
+                let files = media_item::result_files(call, result).map_err(|e| format!("prototype: {e}"))?;
+                return Ok(Injection::Files(call.to_owned(), media::read(&files)?));
+            }
+            Ok(Injection::Outcome(call.to_owned(), outcome.clone()))
         }
         _ => {
             return Err(
@@ -502,11 +533,14 @@ fn whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
 }
 
 /// The spec as an object, validated: an inline object, JSON text, or the path of a file with it.
-pub(crate) fn load_spec(v: &Value) -> Result<Value, String> {
+/// `large` is the 4 MiB budget of a prototype that opens in an activity, as a saved one does; the
+/// overlay `show` draws in takes 1 MiB.
+pub(crate) fn load_spec(v: &Value, large: bool) -> Result<Value, String> {
+    let options = ValidationOptions { large_budget: large, ..ValidationOptions::default() };
     let invalid = |e: sim_prototype::ValidationError| format!("prototype: invalid spec at {}: {}", e.path, e.message);
     match v {
         Value::Object(_) => {
-            validate_value(v, &ValidationOptions::default()).map_err(invalid)?;
+            validate_value(v, &options).map_err(invalid)?;
             Ok(v.clone())
         }
         Value::String(s) => {
@@ -515,7 +549,7 @@ pub(crate) fn load_spec(v: &Value) -> Result<Value, String> {
             } else {
                 std::fs::read_to_string(s).map_err(|e| format!("prototype: can't read the spec file {s}: {e}"))?
             };
-            validate_spec(&text, &ValidationOptions::default()).map_err(invalid)?;
+            validate_spec(&text, &options).map_err(invalid)?;
             serde_json::from_str(&text).map_err(|e| format!("prototype: the spec isn't JSON: {e}"))
         }
         _ => Err("prototype: `spec` is an object, JSON text or the path of a spec file".into()),
@@ -649,8 +683,9 @@ fn on_frame(state: &mut State, device: &str, frame: Incoming) {
 fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Link, String>, now_ms: u64) -> Result<Value, String> {
     // One connection serves every message of a call, files included.
     let mut connect = Some(connect);
-    let connect = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
+    let mut connect = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
     match plan.action {
+        Action::Media => media::run(state, device, plan, &mut connect, now_ms),
         Action::Status => status(state, device, plan.id.as_deref()),
         Action::Show => show(state, device, plan, connect, now_ms),
         Action::Patch => patch(state, device, plan, connect, now_ms),
@@ -706,7 +741,7 @@ fn send(
     exchange(state, device, connect, Request::new(kind, fields).map_err(|e| e.to_string())?).map(|r| r.body)
 }
 
-fn simulate(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Result<Link, String>) -> Result<Value, String> {
+fn simulate(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut() -> Result<Link, String>) -> Result<Value, String> {
     let id = plan.id;
     match plan.inject.ok_or("prototype: `simulate` has nothing to send")? {
         Injection::Clock(ms) => {
@@ -721,6 +756,7 @@ fn simulate(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() 
             send(state, device, connect, "queue_prototype_call_outcome", json!({"id": id, "call": call, "outcome": outcome}))?;
             Ok(json!({"id": id, "queued": call, "simulated": true}))
         }
+        Injection::Files(call, files) => media::answer_with(state, device, &id.unwrap_or_default(), &call, &files, &mut connect),
     }
 }
 
@@ -1132,8 +1168,9 @@ fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Li
     match reply.refusal() {
         Some(why) => {
             // A refused media file names its reason in the shared vocabulary too.
-            let code = reply.body.get("mediaCode").and_then(Value::as_str).and_then(Refusal::from_code);
-            let code = code.map(|c| format!(" ({})", c.code())).unwrap_or_default();
+            let code = reply.body.get("mediaCode").and_then(Value::as_str);
+            let code = code.filter(|c| Refusal::from_code(c).is_some() || media_item::REFUSALS.contains(c));
+            let code = code.map(|c| format!(" ({c})")).unwrap_or_default();
             Err(format!("prototype: {}: {why}{code}", peer(state, device)))
         }
         None => Ok(reply),

@@ -81,16 +81,24 @@ for n in $(seq 1 "$reboots"); do
   completed "$log" $((n + 1))
   held "$n"
 done
-# The renderer and allocator warm up over the first boots; compare the median of boots 5 to 9 with
-# the last five's. What the renderer has open depends on what is drawn as the count is taken, and
-# swings by 25 files from boot to boot; a leak of two a reboot is 22 between the medians. Memory
-# moved up to 15 MiB between them in runs of 30 and 40 reboots; a leak of 4 MiB a reboot is 44.
+# The renderer and allocator warm up over the first five boots, which don't count. For threads and
+# files, compare the median of boots 5 to 9 with the last five's. What the renderer has open depends
+# on what is drawn as the count is taken, and swings by 25 files from boot to boot; a leak of two a
+# reboot is 22 between the medians. Memory swings by 60 MiB from boot to boot, so those medians once
+# stood 42 apart with no leak: fit a line through every boot instead, and allow it the slope that is
+# 40 MiB between the same two places (3.6 MiB a reboot over 20; eight runs without a leak: -2 to 2).
 python3 -I - "$out/held.txt" <<'PY'
 import statistics, sys
 rows = [list(map(int, l.split())) for l in open(sys.argv[1])]
 early, late = rows[5:10], rows[-5:]
 bad = []
-for i, (name, slack) in enumerate([("other memory MiB", 40), ("threads", 4), ("files", 12)], 2):
+memory = [r[2] for r in rows[5:]]
+slope = statistics.linear_regression(range(len(memory)), memory).slope
+allowed = 40 / (len(rows) - 10)
+print(f"other memory: {slope:.2f} MiB a reboot, {allowed:.2f} allowed")
+if slope > allowed:
+    bad.append("other memory")
+for i, (name, slack) in enumerate([("threads", 4), ("files", 12)], 3):
     a, b = (statistics.median(r[i] for r in part) for part in (early, late))
     print(f"{name}: {a:g} early, {b:g} late")
     if b > a + slack:

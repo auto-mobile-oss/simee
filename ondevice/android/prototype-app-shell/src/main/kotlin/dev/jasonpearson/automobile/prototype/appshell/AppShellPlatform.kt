@@ -5,13 +5,16 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPermissionsSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidShareSheet
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeShaderCapabilities
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
 import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
@@ -25,12 +28,14 @@ import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEn
 fun appShellPlatform(activity: ComponentActivity): PrototypePlatform =
   PrototypePlatform(
     listOf(
+      PrototypeAuthModule.keystoreBacked(activity),
       PrototypeLocationModule(AndroidLocationSource(activity)),
       PrototypeBiometricModule(AndroidBiometricSource(activity)),
       PrototypeNotificationsModule(AndroidNotificationSource(activity)),
       PrototypePermissionsModule(AndroidPermissionsSource(activity)),
       PrototypeSecureStorageModule.fileBacked(activity),
       PrototypeMediaModule(Media3PrototypeVideoEngine(activity), apkMediaFiles(activity.assets)),
+      PrototypeShareModule(AndroidShareSheet(activity)),
     ),
   )
 

@@ -365,9 +365,11 @@ private class ViewerContent(
               PrototypeBiometricModule(AndroidBiometricSource(activity)),
               PrototypeNotificationsModule(AndroidNotificationSource(activity)),
               // Camera and microphone prompt only when the spec calls permissions.request.
+              // Nothing here takes a picture or records sound, and docs/protoviewer/privacy.md says
+              // so. A module that does (#4055) must change that page in the same change.
               PrototypePermissionsModule(androidPrototypePermissionSources(activity)),
               secure?.let(::PrototypeSecureStorageModule),
-              PrototypeWebViewModule(webFetcher),
+              PrototypeWebViewModule(webFetcher, outside = webViewOutsideLinks(context)),
               // Draws `map` nodes with MapLibre over a plain offline style (#4098).
               PrototypeMapModule(MapLibrePrototypeEngine()),
             ),

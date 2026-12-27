@@ -203,7 +203,7 @@ impl Connection {
     /// everything before it) to the daemon.
     pub(crate) fn send(&mut self, wire: &Wire, sent: Option<Box<dyn Fn()>>) -> Result<()> {
         if self.broken() {
-            return Err(Error::Service { op: "dtuhidd", message: "the daemon dropped the connection".into() });
+            return Err(Error::Disconnected { op: "dtuhidd", message: "the daemon dropped the connection".into() });
         }
         let message = object(wire)?;
         // SAFETY: a live, resumed connection and message; libxpc retains what it sends.

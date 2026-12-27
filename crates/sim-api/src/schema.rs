@@ -73,6 +73,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // integrity (#2514).
         "preset" if method == "integrity" => Str,
         "signals" if method == "integrity" => Obj,
+        // pool_set (#2466): how far a member goes after a session.
+        "reset" if method == "pool_set" => Str,
         "reset" if method == "integrity" => Bool,
         "fields" if method == "set_ui_state" => Objects,
         // An app's screens (#4035).
@@ -168,6 +170,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "event" | "call" | "icon" if method == "prototype" => Str,
         "data" | "outcome" if method == "prototype" => Obj,
         "assets" if method == "prototype" => Objects,
+        // Its device media items (#4055): what to do, host files, a `/data` pointer.
+        "files" if method == "prototype" => Strings,
+        "into" if method == "prototype" => Str,
         "pin" if method == "prototype" => Bool,
         // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
         "mock_backends" => Obj,
@@ -244,7 +249,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
-        "android" | "ios" if method == "farm_ceiling" => Int,
+        "android" | "ios" | "android_vcpus" | "android_boots" | "ios_boots" if method == "farm_ceiling" => Int,
         "by_form_factor" if method == "farm_ceiling" => Doc,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
@@ -341,7 +346,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "clip" | "out" | "quality" | "benchmarks" if method == "demo_render" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
-        // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
+        // pool_set, pool_drain, pool_delete (#2466): the settings, and the confirmations.
+        "requirements" if method == "pool_set" => Obj,
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,
@@ -702,7 +708,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // storage, reclaim and storage_mark (#1495)
         "kinds" => Strings,
         "unused_days" => Int,
-        "orphaned" | "broken" => Bool,
+        "orphaned" | "broken" | "errors" => Bool,
         // reclaim's trim (#2751)
         "trim" if method == "reclaim" => Bool,
         // reclaim's dedupe (#2750)
@@ -1384,7 +1390,8 @@ mod tests {
         assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
-        assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
+        assert_eq!(schema("help"), json!({"type": "object", "properties": {"errors": {"type": "boolean"}}}));
+        assert_eq!(schema("identity"), json!({"type": "object", "properties": {}}));
     }
 
     #[test]
@@ -1431,6 +1438,7 @@ mod tests {
             ("boot_many", json!(["ignore", "refuse", "wait"])),
             ("create", json!(["ignore", "refuse"])),
             ("clone", json!(["ignore", "refuse"])),
+            ("session_open", json!(["wait", "refuse"])),
         ] {
             let s = schema(method);
             assert_eq!((&s["properties"]["admission"]["enum"], s["properties"]["admission"].get("default")), (&modes, None), "{method}");
@@ -1874,7 +1882,7 @@ mod tests {
         let err = check_known("logs", &json!({"zzzzzz": 1})).expect_err("far");
         assert!(err.contains("no parameter `zzzzzz`; it takes ") && !err.contains("did you mean"), "{err}");
         // A method with none says so.
-        let err = check_known("help", &json!({"method": "x"})).expect_err("help takes none");
+        let err = check_known("identity", &json!({"method": "x"})).expect_err("identity takes none");
         assert!(err.contains("`method`") && err.contains("takes no parameters"), "{err}");
     }
 

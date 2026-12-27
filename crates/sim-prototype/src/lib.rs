@@ -6,6 +6,7 @@
 
 pub mod a11y;
 pub mod asset;
+mod ble;
 pub mod budget;
 pub mod bundle;
 pub mod capability;
@@ -25,6 +26,7 @@ mod http_url;
 pub mod json;
 mod links;
 mod media;
+pub mod media_item;
 pub mod media_upload;
 pub mod mock;
 mod motion;

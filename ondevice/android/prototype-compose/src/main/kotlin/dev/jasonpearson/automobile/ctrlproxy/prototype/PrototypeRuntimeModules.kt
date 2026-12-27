@@ -1,8 +1,11 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
+import dev.jasonpearson.automobile.prototype.PlatformCall
+import dev.jasonpearson.automobile.prototype.PlatformCallResult
 import dev.jasonpearson.automobile.prototype.PrototypePlatformModule
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -38,6 +41,19 @@ interface PrototypeAssetAwareModule {
 @InternalAutoMobilePrototypeApi
 interface PrototypeForegroundAwareModule {
   fun onForeground(foreground: Boolean)
+}
+
+/**
+ * A module whose queued results are not the call's result as they stand (#4055): the host queues
+ * the ids of media items, and what the prototype gets depends on how the call asked for them.
+ */
+@InternalAutoMobilePrototypeApi
+interface PrototypeScriptedResultModule {
+  /** Throws [IllegalArgumentException] when [result] can never answer [call]. */
+  fun checkScripted(call: String, result: JsonElement)
+
+  /** What [call] gets for the queued [result]. */
+  fun scripted(call: PlatformCall, result: JsonElement): PlatformCallResult
 }
 
 /** A module with a report of its own, shown by `inspect` as `modules.<name>.report` (#14277). */

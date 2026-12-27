@@ -1383,12 +1383,19 @@ enum Cmd {
     /// Make or replace a device pool: writes its file after checking the settings.
     PoolSet {
         name: String,
-        /// `android` or `ios`.
+        /// `android` or `ios`; default the requirements' own.
         #[arg(long)]
-        platform: String,
+        platform: Option<String>,
         /// The devices the pool may boot and hold, in the order it takes them.
         #[arg(long = "candidate")]
         candidates: Vec<String>,
+        /// What the devices the pool creates are, as JSON: `{"platform":"ios","form_factor":"phone"}`.
+        /// Without it the pool creates none.
+        #[arg(long)]
+        requirements: Option<String>,
+        /// How far a created member is reset after a session: `journal`, `clean_apps`, `baseline` or `destroy`.
+        #[arg(long)]
+        reset: Option<String>,
         /// Members to keep booted or booting.
         #[arg(long)]
         warm_min: Option<u32>,
@@ -1404,11 +1411,19 @@ enum Cmd {
         /// Park idle members when the host is under pressure (default true).
         #[arg(long)]
         park: Option<bool>,
-        /// Failed boots in a row before a member is left alone.
+        /// Failures in a row before a member is left alone.
         #[arg(long)]
         quarantine_after: Option<u64>,
     },
-    /// Delete a device pool: shuts down its idle members and removes its files; refused while any member is assigned.
+    /// Empty a device pool and keep it empty until `pool-set` sets it again: devices it created are deleted, candidates shut
+    /// down; a member in use goes once its session ends.
+    PoolDrain {
+        name: String,
+        /// Confirm the drain.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Delete a device pool: shuts down its idle members, deletes the devices it created and removes its files; refused while any member is assigned.
     PoolDelete {
         name: String,
         /// Confirm the delete.
@@ -1422,12 +1437,22 @@ enum Cmd {
         /// Release the session after this many seconds without a command instead: 120-3600.
         #[arg(long)]
         idle_s: Option<u64>,
-        /// How long the device may take to be ready: 1-3600.
+        /// How long the device may take to be ready, a wait for it included: 1-3600.
         #[arg(long)]
         timeout_s: Option<u64>,
+        /// With no device free or the host held: `wait` in the farm's queue, or `refuse` (the default).
+        #[arg(long, value_parser = ["wait", "refuse"])]
+        admission: Option<String>,
     },
     /// Reset a broker session's device and release its lease.
     SessionClose { session: String },
+    /// The emulators simee booted that went away without being stopped, newest first, as JSON.
+    DeviceIncidents {
+        /// Only this device's.
+        device: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
     /// The broker's open sessions (or all of them), as JSON.
     Sessions {
         #[arg(long)]
@@ -5027,9 +5052,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
-        Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
-            let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
-                "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
+        Cmd::PoolSet { name, platform, candidates, requirements, reset, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
+            let requirements: Option<serde_json::Value> =
+                requirements.as_deref().map(serde_json::from_str).transpose().context("--requirements isn't JSON")?;
+            let mut params = json!({"name": name, "platform": platform, "requirements": requirements, "reset": reset,
+                "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s, "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
             if !candidates.is_empty() {
                 params["candidates"] = json!(candidates);
             }
@@ -5037,24 +5064,34 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             params.as_object_mut().into_iter().for_each(|o| o.retain(|_, v| !v.is_null()));
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_set", params)?)?)?
         }
+        Cmd::PoolDrain { name, confirm } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_drain", json!({"name": name, "confirm": confirm}))?)?)?
+        }
         Cmd::PoolDelete { name, confirm } => {
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_delete", json!({"name": name, "confirm": confirm}))?)?)?
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, idle_s, timeout_s } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
                 "{}",
                 serde_json::to_string_pretty(&call(
                     "session_open",
-                    one_shot("session_open", json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s}))
+                    one_shot(
+                        "session_open",
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission})
+                    )
                 )?)?
             )?
         }
         Cmd::SessionClose { session } => {
             writeln!(out, "{}", serde_json::to_string_pretty(&call("session_close", json!({"session": session}))?)?)?
+        }
+        Cmd::DeviceIncidents { device, limit } => {
+            let params = json!({"device": device, "limit": limit});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("device_incidents", params)?)?)?
         }
         Cmd::Sessions { all } => writeln!(out, "{}", serde_json::to_string_pretty(&call("sessions", json!({"all": all}))?)?)?,
         Cmd::SdkCapabilities { device, bundle_id, process, backend } => {

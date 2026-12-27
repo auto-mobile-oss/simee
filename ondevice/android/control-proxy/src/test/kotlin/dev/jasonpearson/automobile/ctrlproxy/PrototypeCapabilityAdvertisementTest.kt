@@ -1,5 +1,6 @@
 package dev.jasonpearson.automobile.ctrlproxy
 
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeInjectedMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeRuntimePlatform
 import dev.jasonpearson.automobile.protocol.PrototypeRuntimeBudget
 import dev.jasonpearson.automobile.prototype.AutoMobilePrototype
@@ -97,7 +98,9 @@ class PrototypeCapabilityAdvertisementTest {
     assertEquals(
       setOf(
         "prototype_platform_audio_v1",
+        "prototype_platform_auth_v1",
         "prototype_platform_battery_v1",
+        "prototype_platform_ble_v1",
         "prototype_platform_connectivity_v1",
         "prototype_platform_haptics_v1",
         "prototype_platform_links_v1",
@@ -107,10 +110,24 @@ class PrototypeCapabilityAdvertisementTest {
         "prototype_platform_power_v1",
         "prototype_platform_sensors_v1",
         "prototype_platform_settings_v1",
+        "prototype_platform_share_v1",
         "prototype_platform_sound_v1",
         "prototype_platform_test_v1",
       ),
       overlay.registry.capabilities,
+    )
+    // The service adds what a host answers with its files; saved prototypes, which no host is
+    // attached to, get the platform without it.
+    val answered =
+      PrototypePlatform(overlay.registry.modules + PrototypeInjectedMediaModule.all { null })
+    assertEquals(
+      setOf(
+        "prototype_platform_camera_capture_v1",
+        "prototype_platform_camera_v1",
+        "prototype_platform_mediaLibrary_v1",
+        "prototype_platform_media_items_v1",
+      ),
+      commands(answered) - commands(overlay),
     )
     assertFalse("prototype_platform_permissions_v1" in commands(overlay))
     // The overlay posts as CtrlProxy.
@@ -122,9 +139,14 @@ class PrototypeCapabilityAdvertisementTest {
     assertTrue("prototype_platform_location_v1" in commands(overlay))
     assertFalse("prototype_platform_location_v1" in commands(PrototypePlatform.None))
     assertTrue(
-      overlay.registry.modules.all {
-        it.availability() == PlatformAvailability.Ready
-      },
+      overlay.registry.modules
+        .filter { it.name != "ble" }
+        .all { it.availability() == PlatformAvailability.Ready },
+    )
+    // No radio backend yet (#4095): only peripherals a host describes make it ready.
+    assertEquals(
+      PlatformAvailability.Unavailable("hardware_unavailable"),
+      overlay.registry.modules.single { it.name == "ble" }.availability(),
     )
   }
 }

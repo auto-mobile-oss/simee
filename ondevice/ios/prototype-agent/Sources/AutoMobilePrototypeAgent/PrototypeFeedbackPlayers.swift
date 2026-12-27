@@ -78,7 +78,8 @@
         /// play what this process was sent.
         static func feedbackModules(
             secureStorage: (any PrototypeSecureValueStore)? = nil,
-            includePermissions: Bool = true
+            includePermissions: Bool = true,
+            deviceMedia: PrototypeDeviceMedia? = nil
         )
             -> PrototypePlatformRegistry
         {
@@ -100,7 +101,10 @@
                     .hostAuthorities() : [:],
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: secureStorage,
-                media: PrototypeMediaModule(engine: AVPlayerPrototypeVideoEngine(), library: .shared)
+                auth: KeychainPrototypeSecureValueStore.authSessions(),
+                share: UIKitShareSheet(),
+                media: PrototypeMediaModule(engine: AVPlayerPrototypeVideoEngine(), library: .shared),
+                deviceMedia: deviceMedia
             )
         }
     }

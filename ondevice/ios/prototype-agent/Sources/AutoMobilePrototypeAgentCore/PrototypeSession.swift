@@ -1892,6 +1892,17 @@ extension PrototypeSession {
         return events + completePlatformCall(id, .success(PrototypeClipboardModule.pasteValue(text)), durationMs: 0)
     }
 
+    /// Whether a binding copies a secure state key, by name, through a derived value or in an object.
+    private static func readsSecureState(_ binding: JSONValue, secure: Set<String>, spec: PrototypeSpec) -> Bool {
+        guard !secure.isEmpty, let fields = binding.objectFields else { return false }
+        if let members = fields["object"]?.objectFields {
+            return members.values.contains { readsSecureState($0, secure: secure, spec: spec) }
+        }
+        if let key = fields["state"]?.stringValue { return secure.contains("state:\(key)") }
+        guard let name = fields["derived"]?.stringValue, let entry = spec.derive?[name] else { return false }
+        return PrototypeDerive.stateKeys(entry).contains { secure.contains("state:\($0)") }
+    }
+
     private mutating func runPlatform(_ action: PrototypeAction) -> [PrototypeEvent] {
         guard let spec else { return [] }
         var events: [PrototypeEvent] = []
@@ -1913,11 +1924,28 @@ extension PrototypeSession {
             case let .failure(error): failure = .failure(.invalidArgs, error.message)
             }
         }
+        if action.call == "share.open" {
+            // A secure key is left out, so its placeholder stays as written; a binding to one is refused.
+            let secure = Set(spec.storage?.secure ?? [])
+            if (action.args ?? [:]).values.contains(where: { Self.readsSecureState($0, secure: secure, spec: spec) }) {
+                failure = .failure(.invalidArgs, "Secure state cannot be copied to platform args")
+            }
+            var shareInputs: [String: JSONValue] = [
+                "state": .object(state.filter { !secure.contains("state:\($0.key)") }),
+            ]
+            shareInputs["data"] = spec.data.map(JSONValue.object)
+            for (name, value) in args {
+                args[name] = PrototypeShare.bindArgument(name, value, shareInputs)
+            }
+        }
         let call = PlatformCall(callId: "p-\(platformIssued)", call: action.call ?? "", args: args)
+        // The share sheet waits for the user unless the action sets `timeoutMs`: the default is far
+        // shorter than choosing where to share. Teardown still closes it.
         let job = PrototypePlatformJob(
             call: call,
             timeoutMs: action.timeoutMs.flatMap { Int(exactly: $0) }
-                ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS")
+                ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS"),
+            waitsForUser: action.call == "share.open" && action.timeoutMs == nil
         )
         let pending = PrototypeInFlightPlatformCall(
             job: job, action: action, eventData: platformEventData,
@@ -1960,6 +1988,39 @@ extension PrototypeSession {
         return finishPlatform(pending, result, durationMs: durationMs)
     }
 
+    /// Whether `/data` can hold `result` and its metadata; nothing is changed.
+    func acceptsPlatformResult(_ id: String, _ result: PlatformCallResult, durationMs: Int, simulated: Bool) -> Bool {
+        guard isShown, var pending = platformCalls[id] else { return false }
+        pending.simulated = simulated
+        guard case let .success(value) = result, !Self.removesInto(pending), let into = Self.into(pending)
+        else { return true }
+        var trial = self
+        return trial.writePlatformResult(pending, result, value: value, into: into, durationMs: durationMs) != nil
+    }
+
+    /// A sign-in writes to `/data/session` when its action names no `into` (#4094).
+    private static func into(_ pending: PrototypeInFlightPlatformCall) -> String? {
+        pending.action.into ?? (pending.job.call.moduleName == "auth" ? PrototypeAuthSession.defaultInto : nil)
+    }
+
+    private static func removesInto(_ pending: PrototypeInFlightPlatformCall) -> Bool {
+        pending.job.call.call == PrototypeAuthModule.signOut
+    }
+
+    /// The value and its metadata, or nil when either is refused, which leaves `self` half written.
+    private mutating func writePlatformResult(
+        _ pending: PrototypeInFlightPlatformCall, _ result: PlatformCallResult, value: JSONValue, into: String,
+        durationMs: Int
+    )
+        -> [PrototypeEvent]?
+    {
+        guard case let .success(written) = commitDataWrite(.set, path: into, value: value),
+              case let .success(metaEvents) = commitDataWrite(
+                  .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
+              ) else { return nil }
+        return written + metaEvents
+    }
+
     private mutating func finishPlatform(
         _ pending: PrototypeInFlightPlatformCall, _ result: PlatformCallResult, durationMs: Int
     )
@@ -1968,20 +2029,25 @@ extension PrototypeSession {
         let saved = self
         var result = result
         var events: [PrototypeEvent] = []
-        if case let .success(value) = result, let into = pending.action.into {
+        let into = Self.into(pending)
+        if case let .success(value) = result, let into {
             // Both the data limit and rebuilding the rendered tree must accept body plus metadata.
-            if case let .success(written) = commitDataWrite(.set, path: into, value: value),
-               case let .success(metaEvents) = commitDataWrite(
-                   .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
-               )
-            {
-                events += written + metaEvents
+            if Self.removesInto(pending) {
+                // A sign-out never depends on `/data`: it removes what `into` holds, when that is allowed.
+                if case let .success(removed) = commitDataWrite(.remove, path: into, value: nil) { events += removed }
+                if case let .success(written) = commitDataWrite(
+                    .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
+                ) { events += written }
+            } else if let written = writePlatformResult(
+                pending, result, value: value, into: into, durationMs: durationMs
+            ) {
+                events += written
             } else {
                 self = saved
                 result = .failure(.platformError, "Platform result and metadata could not be stored")
             }
         }
-        if case .failure = result, let into = pending.action.into,
+        if case .failure = result, let into,
            case let .success(written) = commitDataWrite(
                .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
            ) { events += written }

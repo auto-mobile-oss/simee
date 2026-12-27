@@ -1,11 +1,14 @@
-//! The spec's side of a bundle: it must be a valid spec, free of custom shaders, and the images
-//! and fonts it names are the ones the bundle must carry. References are collected from the
-//! authored tree (the root, its `child`, `children` and `screens`), the share arguments and the
-//! upload bodies of request actions, never from opaque data or unused components.
+//! The spec's side of a bundle: it must be a valid spec, free of custom shaders, and the images,
+//! fonts and media it names are the ones the bundle must carry. References are collected from the
+//! authored tree (the root, its `child`, `children` and `screens`), the share arguments, the upload
+//! bodies of request actions, and the declared media players with the queues they point at, never
+//! from other data or unused components. A video's poster and a queue item's artwork are images.
 
 use super::json;
 use super::manifest::is_media_id;
 use super::{BundleCode as C, Result, fail};
+use crate::platform_blocks::data_path_pointer;
+use crate::pointer::resolve_pointer;
 use crate::{ValidationOptions, validate_spec};
 use serde_json::{Map, Value};
 
@@ -13,6 +16,7 @@ use serde_json::{Map, Value};
 pub(super) struct References {
     pub images: Vec<String>,
     pub fonts: Vec<String>,
+    pub media: Vec<String>,
 }
 
 /// An id with a `{placeholder}` is a template, not an asset.
@@ -30,7 +34,8 @@ impl References {
         if uses_custom_shaders(value) {
             return fail(C::CustomShadersUnsupported, "spec.json");
         }
-        let options = ValidationOptions { library: true, ..ValidationOptions::default() };
+        // The format takes the largest runtime budget; the importing runtime then applies its own.
+        let options = ValidationOptions { library: true, large_budget: true, ..ValidationOptions::default() };
         if validate_spec(&document.text, &options).is_err() {
             return fail(C::SpecInvalid, "spec.json");
         }
@@ -40,8 +45,10 @@ impl References {
         }
         references.images.extend(share_assets(value));
         collect_requests(value, &mut references);
+        references.players(value);
         dedupe(&mut references.images);
         dedupe(&mut references.fonts);
+        dedupe(&mut references.media);
         Ok(references)
     }
 
@@ -66,10 +73,45 @@ impl References {
         }
     }
 
+    /// A media source's `asset`; a `url`, a `sample` or a `data` pointer names no file.
+    fn source(&mut self, source: Option<&Value>) {
+        if let Some(id) = source.and_then(|s| s.get("asset")).and_then(Value::as_str)
+            && !is_media_id(id)
+            && !has_placeholder(id)
+        {
+            self.media.push(id.to_owned());
+        }
+    }
+
+    /// `media.players`: each player's `source`, or its `queue`'s items in `/data`.
+    fn players(&mut self, spec: &Value) {
+        let players = spec.get("media").and_then(|m| m.get("players")).and_then(Value::as_object);
+        for player in players.into_iter().flat_map(Map::values) {
+            self.source(player.get("source"));
+            let queue = data_path_pointer(player.get("queue")).and_then(|p| resolve_pointer(spec.get("data")?, p));
+            for item in array(queue) {
+                self.source(item.get("source"));
+                self.image(item.get("artwork"));
+            }
+        }
+    }
+
     fn collect(&mut self, node: &Value) {
         let Some(fields) = node.as_object() else { return };
-        if fields.get("type").and_then(Value::as_str) == Some("image") {
-            self.image(fields.get("asset"));
+        match fields.get("type").and_then(Value::as_str) {
+            Some("image") => {
+                self.image(fields.get("asset"));
+                self.image(fields.get("placeholder").and_then(|p| p.get("asset")));
+                self.image(fields.get("error").and_then(|e| e.get("asset")));
+            }
+            Some("videoPlayer") => {
+                self.image(fields.get("poster"));
+                self.source(fields.get("source"));
+                for caption in array(fields.get("captions")) {
+                    self.source(caption.get("source"));
+                }
+            }
+            _ => {}
         }
         if let Some(id) = marker_asset(fields) {
             self.images.push(id.to_owned());

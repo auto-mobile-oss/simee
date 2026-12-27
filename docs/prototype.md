@@ -8,12 +8,56 @@ device, and `prototype_export` writes it as Compose or SwiftUI code.
 | Piece | Module | What it does |
 | --- | --- | --- |
 | Validator | `validate`, `semantic`, `policy`, `platform`, `state_types`, `check_pattern`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
-| Limits | `contract`, `validate` | 1 MiB, 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
+| Limits | `contract`, `validate` | 1 MiB to show (4 MiB in a bundle or a saved prototype, below), 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
 | Capability gates | `capability` | A gate names a capability and finds the fields that need it. `ValidationOptions::supported_capabilities` refuses a spec the renderer cannot draw: `$`: `Unsupported capabilities: a, b`. |
 | Patches | `patch` | `add`, `replace`, `remove`, `test` on `/data` and `/state`, and `replaceNode`. Pure and atomic; at most 64 ops; the first error in op order wins. |
 | Revisions | `revisions` | The specs the host saw land, per id: the first show is 1, each show or landed patch adds one, 20 kept per id, 32 MiB overall, session filters. |
 | Conflicts | `conflict` | A host `/data` patch after a device data write needs a `baseRevision`, and conflicts when a newer write touched an overlapping path (`DataPatchGuard`); `parse_patch_reply` keeps the well-formed fields of a device's answer. |
 | Events | `events` | One bounded buffer (64) per session, device and prototype; the high-water sequence drops duplicates and late arrivals; delivery is destructive and filtered. |
+
+## Share bundles and saved prototypes
+
+A share bundle is a zip (`bundle`), a saved prototype a directory (`saved`). Rust, Kotlin
+(`ondevice/android/protocol`, `prototype-saved`) and Swift (`ondevice/ios/prototype-agent`) read
+them with the same limits and refuse them with the same codes; the cases in
+`ondevice/test/fixtures/prototype-bundle` run in all three.
+
+| What | Limit |
+| --- | --- |
+| `spec.json` | 4 MiB (4,194,304 bytes), the spec size of `prototype_large_budget_v1`, whose data and list limits apply too |
+| `bundle.json` | 64 KiB |
+| Images and fonts | 4 MiB an image, 2 MiB a font, 16 MiB together |
+| Media, one file | 64 MiB; captions 256 KiB (262,144 bytes) |
+| Media, one bundle | 16 files, 128 MiB together: the live upload's limits (`ondevice/schemas/prototype-asset-contract.json`) |
+| Entries | 52: 36 that are not media, plus 16 media files |
+| Expanded, and the zip itself | 148 MiB plus 64 KiB (155,254,784 bytes): images and fonts, the spec, the manifest and media |
+
+A media file is `media/<sha256>.<ext>`, with `mp4`, `webm`, `m4a`, `mp3`, `ogg` or `vtt` for its
+type. In a bundle it is stored, never deflated (`method_unsupported`), so a reader hashes it where it
+lies and never inflates it. Media doesn't count toward the 100 to 1 compression ratio.
+
+A bundle with media says `bundleFormatVersion` 2 and lists its files under `media`; a saved prototype
+says `formatVersion` 2. Without media both are version 1 with no `media` key, as before, so older
+readers still open them. Version 1 with `media`, and version 2 without any, are `manifest_invalid`.
+
+The spec decides which files a bundle carries: every asset a player, a queue or a caption track names,
+and as images its posters and queue artwork. A `media:` id (the device's own library) and an id with a
+`{placeholder}` name no file. One that is missing is `asset_missing`, one that nothing names is
+`unreferenced_asset`.
+
+What this doesn't do:
+
+- `show` and `prototype_export` still take a spec of at most 1 MiB, on both platforms. `save` takes
+  4 MiB and is Android only. The iOS viewer loads and shares a larger spec, but reports its size
+  instead of drawing it.
+- No renderer plays a saved prototype's media yet. CtrlProxy keeps the files with the prototype, but
+  neither viewer app (ProtoViewer on Android, the prototype library on iOS) has the `media` module, so
+  both refuse to import a spec that uses it, as they did before.
+- ProtoViewer reads a bundle of at most 20 MiB plus 64 KiB, the limit without media, because it holds
+  what another app or a link sends it in memory.
+- Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
+- The node, image and depth limits are unchanged. Nobody has measured a renderer at ten times them
+  (#4054).
 
 ## Showing one on a device
 
@@ -106,15 +150,182 @@ device. It works the same way on Android and on iOS simulators:
 | --- | --- |
 | `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
 | `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
+| `event: ble.adapter` with `state` and `peripherals` | the `ble.*` calls answer from those peripherals ("Bluetooth Low Energy" below) |
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
+| `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
+| `call: mediaLibrary.pick` or `camera.capture` with `outcome: {result: {files: [...]}}` | the next one gets those host files, as device media items (below) |
 
 A simulated value holds over later readings of the device, in that prototype alone, until `{}` or the
 next `show`. `status` reports the module's mode as `simulated`, and events and call results made
 this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
 changes nothing.
+
+### Pictures and videos from the host
+
+A pick or a capture gives a prototype *device media items* (#4055). An item is an object in `/data`:
+`{asset, kind, mimeType, width, height, bytes, durationMs, name, source, createdAt, thumbnail}`, without
+the fields it has no value for. `asset` is its id, `media:` and a UUID the device mints, and `thumbnail`
+that id with `/thumb`: a JPEG of at most 512 pixels. A spec shows one with `{"type": "image", "asset":
+{"data": "/photo/asset"}}`, a tab with `"image": {"data": "/photo/thumbnail"}`, a repeat row with
+`"asset": "{item.thumbnail}"`. simee refuses a spec or a patch that names a `media:` id itself.
+
+Answer the next call with host files:
+
+```json
+{"action": "simulate", "id": "draft", "call": "mediaLibrary.pick",
+ "outcome": {"result": {"files": ["/Users/me/one.jpg", "/Users/me/two.png"]}}}
+```
+
+A pick takes 1 to 64 absolute paths, a capture exactly one: `.png`, `.jpg`, `.jpeg`, `.webp`, `.mp4` or
+`.webm`, and the bytes must be what the name says. `mediaLibrary.pick` writes the item itself, or a list of
+them when its `maxItems` is over 1. A call that asked for images and is answered with a video, or for fewer files
+than it is given, fails with `platform_error`. `{"error": {"code": "cancelled"}}` is a cancel. A call
+nobody answered is `unavailable`: there is no system picker and no camera behind these yet (#4076, #4077), so
+a spec with a `cameraPreview` is refused.
+
+`prototype {action: media}` works on the items of the prototype `id` that is shown:
+
+| `op` | |
+| --- | --- |
+| `list` | `items`, oldest first |
+| `pull` with `item` and `path` | writes the item's bytes, or its thumbnail's, to an absolute host path; returns `bytes` and `sha256` |
+| `inject` with `files` | makes items without a call; `into: "/data/photo"` writes the item there, or the list of several |
+| `remove` with `item` | deletes one |
+
+The files travel as [video and audio](#video-audio-and-captions) do, with `item: true` in the `begin`, which
+also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, name}` then moves the upload into
+the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
+An image is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
+full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM: such an
+item has no size, duration or thumbnail there. No node plays a video item yet.
+
+Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
+left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
+kept by `storage` can outlive its item, and then draws the placeholder.
+
+CtrlProxy and the prototype agent of `prototype_launch` take items and advertise
+`prototype_platform_mediaLibrary_v1`, `_camera_v1`, `_camera_capture_v1` and `_media_items_v1`. ProtoViewer, the iOS
+Viewer, saved prototypes and stamped apps don't: no host hands those files, and they have no other way to
+get a picture.
+
+## Bluetooth Low Energy
+
+A spec with `ble` in `requires.platform` and the `bluetooth` permission can scan, connect, read, write
+and subscribe. No runtime has a radio behind it yet (#4095): on Android and iOS every call answers
+`unavailable` with the message `hardware_unavailable`, and `/platform/ble/state` is `unsupported`, until
+the host describes peripherals:
+
+```json
+{"action": "simulate", "id": "hr", "event": "ble.adapter", "data": {"peripherals": [
+  {"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [
+    {"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}]},
+    {"uuid": "180F", "characteristics": [{"uuid": "2A19", "properties": ["read"], "value": "5a"}]}]}]}}
+```
+
+| `simulate` event | Data | Effect |
+| --- | --- | --- |
+| `ble.adapter` | `state` (`on`, the default, `off` or `unauthorized`), `peripherals` | new peripherals take the old ones' place and end every link; without `peripherals` the old ones stay; `off` and `unauthorized` end every link; `{}` goes back to the device |
+| `ble.notification` | `device`, `characteristic`, `value` (hex) | sets the value; the handler runs when the prototype subscribed, with `{device, service, characteristic, value}`, or `error` in place of `value` when the codec can't read it |
+| `ble.connection` | `device`, `connection: disconnected` | the link is lost and its subscriptions end; the handler runs |
+
+| Call | Arguments | Result |
+| --- | --- | --- |
+| `ble.scan` | `services`, `namePrefix`, `durationMs` (100 to 8000, default 2000), all optional | after that time, `[{id, name, rssi, connectable, services}]`, strongest first; a device with any of `services` matches |
+| `ble.connect` | `device` | `{device, name, services: [{uuid, characteristics: [{uuid, properties}]}]}` |
+| `ble.disconnect` | `device` | `{device, connection}`, connected or not |
+| `ble.read` | `device`, `service`, `characteristic`, `decode` | the decoded value |
+| `ble.write` | the same three, `value`, `encode`, `withResponse` (default true) | `{bytes}`; without a response the characteristic needs `write_no_response`, else `write` |
+| `ble.subscribe`, `ble.unsubscribe` | the same three; `decode` to subscribe | `{device, service, characteristic}` |
+
+A UUID is given as 4 or 8 hex digits or in full, and comes back in lower case, short (`180d`) when it can be.
+`decode` is `utf8`, `hex`, `base64`, `uint8`, `uint16le`, `int16le`, `uint32le`, `float32le`,
+`gatt.battery_level` or `gatt.heart_rate_measurement`; `encode` is any but the `gatt.` ones. To keep
+notifications in `/data`, handle the event:
+`{"ble.notification": [{"type": "setData", "path": "/data/heart", "value": {"event": "/value"}}]}`, or
+`upsertData` keyed by `/characteristic` for several.
+
+`/platform/ble` has `state`, `scanning`, `connected` (how many links), and `connection` with the `device`
+it is about: the last one whose link changed. A failed call's message is one word to test for:
+
+| Code | Messages |
+| --- | --- |
+| `unavailable` | `hardware_unavailable`, `adapter_off`, `device_not_found`, `connection_failed` (not `connectable`), `not_connected`, `too_many_connections`, `too_many_subscriptions` |
+| `permission_denied` | `bluetooth_unauthorized` |
+| `invalid_args` | `service_not_found`, `characteristic_not_found`, `encode_length`, `encode_range`, `encode_format` |
+| `unsupported` | `not_readable`, `not_writable`, `not_notifiable` |
+| `platform_error` | `decode_length`, `decode_range`, `decode_format` |
+
+Limits: 8 peripherals, 8 services each, 16 characteristics a service, 512 bytes a value, 4 links and 16
+subscriptions at once; one `simulate` event is at most 4096 bytes, which is reached first. Links,
+subscriptions and peripherals belong to one prototype and end with it. A simulated link is made at once,
+so `connection` is never `connecting`, and a link the host turns off with the adapter has no
+`ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
+`prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
+
+## ProtoViewer
+
+ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a
+developer tool wouldn't need (#4065). They are Android only so far: iOS waits for its app (#4052).
+
+- **Terms before the first share.** The first Share shows a dialog that links to the terms of use; Accept
+  and share records the accepted version (`TERMS_VERSION`) and shares, and later shares don't ask. Cancel
+  shares nothing and the next Share asks again. Importing never asks. The library's settings rows open the
+  same page, which is bundled (`res/raw/terms_of_use.txt`) and needs no network. Raise `TERMS_VERSION` with
+  a material change to the text, and every user is asked once more.
+- **A web view held to its page.** In a release build (one that isn't debuggable) a `webView` loads the URL
+  its spec authored, that URL's redirects, a new `url` from state or data, `webview.back` and `webview.reload`.
+  Links to a `#fragment` of the page work. Any other link and every form is blocked, inside `allowedOrigins`
+  too: the status key reads `blocked` and `onBlockedNavigation` runs. A link the user tapped also opens in
+  the browser when it is `http` or `https` to a public host without credentials; a form never does, since
+  its URL can carry what was typed. Frames stay empty: subresources are served only as images, styles, fonts and
+  media, because WebView doesn't say which request is a frame's. A debug build follows links inside
+  `allowedOrigins`, as the spec says.
+- **A delete that leaves nothing of the prototype.** Delete, Hide and Block also clear web storage, cookies and
+  the pictures downloaded from the network, for all prototypes: none of them is kept per prototype. The
+  [privacy policy](protoviewer/privacy.md) promises this, so change both together.
+
+Bazel builds ProtoViewer debuggable. For a build with the release rule, set `debuggable = False` in
+`ondevice/android/protoviewer/BUILD.bazel`.
+
+## Signing in with the built-in fake provider
+
+A spec with an `auth` block and `auth` in `requires.platform` can sign a user in without any identity
+provider (#4094). `auth.signIn` opens a chooser that the runtime draws in the prototype's own window,
+titled "Simulated sign-in", with the block's `accounts` and Cancel. It shows no provider's name or
+button, and `style: button` opens the same chooser. Rows carry the ids `__signInSheet/account/<id>` and
+`__signInSheet/cancel`, so a test can tap them.
+
+- **Signing in** writes `{userId, name, email}` to `into` (`/data/session` without one) and sets
+  `/platform/auth` to `{signedIn: true, userId}`. If `/data` can't hold the result or the device can't
+  store the session, the call fails with `platform_error` and whoever was signed in stays so.
+- **Relaunch.** The session (a token made on the device, the user's id and when it ends) is kept per
+  prototype id: encrypted with an Android Keystore key, or in the iOS Keychain. The next show of that id
+  starts signed in. `/data/session` is not restored; list it in `storage.keys` if the screen reads it.
+- **Expiry** comes after `sessionTtlSeconds` (3600 without one), counted while the prototype is
+  away too. The stored session goes and `auth.sessionExpired` runs its handler, at the next show if the
+  time ran out while nothing was shown. The handler decides what happens to `/data`. `advance_time_ms`
+  moves the prototype's timers, not this clock: send `auth.sessionExpired` instead.
+- **Signing out** deletes the session and removes what `into` holds. `clear_storage` deletes it as well
+  and signs out the prototype if it is shown.
+- **From the host**, `simulate` with `call: auth.signIn` and `outcome: {result: {userId: "u2"}}` signs that
+  account in without the chooser. `{error: {code}}` keeps `cancelled` and `unavailable`; any other code
+  arrives as `platform_error`, as does an account the spec doesn't list. A cancelled call runs
+  `onError`; `statusKey` and `<into>__meta` say so too.
+
+The token is written to that store and to nothing else: no state, `/data`, event, `inspect` answer, log or
+error carries it, and a failed write is reported by the error's type alone.
+
+`status` reports the module's mode as `fake`. It is there in CtrlProxy, in the Android app shell and in the
+iOS prototype agent. ProtoViewer and an embedded prototype view don't have it. On iOS the session belongs to the app the agent was inserted into (Keychain service
+`dev.automobile.prototype.auth#<id>`) and can outlive that app, so use `clear_storage` to remove it. An
+app signed without an application identifier can't use the Keychain: there the agent doesn't advertise
+`prototype_platform_auth_v1`, and refuses the spec with the reason.
+
+Not yet: a fake store. A spec with `commerce` validates, but no runtime runs `purchase` or `restore`, and none
+advertises `prototype_platform_commerce_v1`. Real identity providers are not planned here.
 
 ## Input and errors
 
@@ -160,17 +371,17 @@ field of the first row left after `where`, `sort` and `limit`, as it is in the d
 
 `crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied at commit
 `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`; `ondevice/`
-links to it and to the contract, so both sides read one copy (#4056). It holds 496 valid
-specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
+links to it and to the contract, so both sides read one copy (#4056). It holds 498 valid
+specs, 2203 invalid ones with the path (and for some, the message) each must be rejected at, 118
 patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
 it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
 
 | Corpus | Result |
 | --- | --- |
-| `valid/` (496) | all accepted |
+| `valid/` (498) | all accepted |
 | `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
 | `invalid/` (2189) | 2000 rejected at the recorded path, with the recorded message where every host compares it |
-| capability sets of the valid specs | the gate table names exactly the recorded set for all 496 |
+| capability sets of the valid specs | the gate table names exactly the recorded set for all 498 |
 
 No invalid spec is rejected at a different path than the corpus names: the other 189 are specs
 this crate accepts because the check that rejects them is not ported yet.

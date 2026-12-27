@@ -37,6 +37,8 @@ internal class PrototypePlatformDispatcher(
     var clipboardBytes: Int = 0
     /** The host chose the result, by queuing it or by setting what the module answers (#4049). */
     var simulated: Boolean = false
+    /** The prototype or its host ended the call; no follow-up runs. A user's cancel is a result. */
+    var ended: Boolean = false
     lateinit var job: Job
   }
 
@@ -97,6 +99,9 @@ internal class PrototypePlatformDispatcher(
     require(module.supportsSimulation) {
       "unsupported: platform module does not support simulation"
     }
+    if (module is PrototypeScriptedResultModule) {
+      outcome["result"]?.let { module.checkScripted(call, it) }
+    }
     synchronized(pending) {
       check(!closed) { "Prototype is inactive" }
       outcomes.enqueue(call, outcome)
@@ -141,7 +146,8 @@ internal class PrototypePlatformDispatcher(
           call.simulated = scripted != null
           call.job =
             scope.launch(start = CoroutineStart.LAZY) {
-              if (scripted != null) exclusively { settle(call, scripted) }
+              if (scripted != null)
+                exclusively { settle(call, scriptedResult(call, args, scripted)) }
               else runCall(call, action, checkNotNull(args))
             }
           pending[call.id] = call
@@ -176,14 +182,13 @@ internal class PrototypePlatformDispatcher(
     call.simulated = (registry.module(action.call) as? PrototypeSimulatedModule)?.simulating == true
     val result =
       try {
-        // A permission dialog waits for the user. Teardown/caller cancellation still releases it;
-        // an elapsed wall-clock deadline must not report an error while the OS can still grant.
-        if (action.call == "permissions.request") invokeModule(registry, call, action, args)
+        val deadline = deadlineMs(action)
+        if (deadline == null) invokeModule(registry, call, action, args)
         else
-          withTimeoutOrNull((action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()) {
-            invokeModule(registry, call, action, args)
-          } ?: failure(PlatformErrorCode.TIMEOUT, "Platform call timed out")
+          withTimeoutOrNull(deadline) { invokeModule(registry, call, action, args) }
+            ?: failure(PlatformErrorCode.TIMEOUT, "Platform call timed out")
       } catch (cancelled: CancellationException) {
+        call.ended = true
         withContext(NonCancellable) {
           exclusively {
             settle(call, failure(PlatformErrorCode.CANCELLED, "Platform call cancelled"))
@@ -196,6 +201,25 @@ internal class PrototypePlatformDispatcher(
         failure(PlatformErrorCode.PLATFORM_ERROR, error.message ?: "Platform call failed")
       }
     exclusively { settle(call, result) }
+  }
+
+  /**
+   * A queued outcome as the call gets it, since what it means can depend on the call: a queued pick
+   * names media items (#4055), and a queued sign-in still signs in (#4094).
+   */
+  private fun scriptedResult(
+    call: Pending,
+    args: JsonObject?,
+    scripted: PlatformCallResult,
+  ): PlatformCallResult {
+    val asked = PlatformCall(call.id, call.action.call, args ?: JsonObject(emptyMap()))
+    return when (val module = registry.module(call.action.call)) {
+      is PrototypeStagedCallModule -> module.outcome(asked, scripted)
+      is PrototypeScriptedResultModule ->
+        if (scripted is PlatformCallResult.Success) module.scripted(asked, scripted.value)
+        else scripted
+      else -> scripted
+    }
   }
 
   private suspend fun settle(call: Pending, result: PlatformCallResult) {
@@ -220,6 +244,7 @@ internal class PrototypePlatformDispatcher(
         pending.values.toList().also { pending.clear() }
       }
     calls.forEach {
+      it.ended = true
       it.job.cancel()
       limiter.release()
     }
@@ -238,6 +263,7 @@ internal class PrototypePlatformDispatcher(
       }
     subscriptions.forEach { it.cancel() }
     calls.forEach {
+      it.ended = true
       it.job.cancel()
       limiter.release()
     }
@@ -255,6 +281,20 @@ internal class PrototypePlatformDispatcher(
   companion object {
     val MAX_IN_FLIGHT = PrototypePlatformCalls.maxInFlight
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
+
+    /**
+     * How long a call may take, or null to wait. A permission dialog and the account chooser wait
+     * for the user even with a `timeoutMs`: an elapsed deadline must not report an error while the
+     * user can still answer. The share sheet waits too, unless the action sets `timeoutMs`: the
+     * default is far shorter than choosing where to share. Teardown still ends all three.
+     */
+    fun deadlineMs(action: PrototypePlatformAction): Long? =
+      when (action.call) {
+        "permissions.request",
+        PrototypeAuthModule.SIGN_IN -> null
+        "share.open" -> action.timeoutMs?.toLong()
+        else -> (action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()
+      }
 
     fun failure(code: PlatformErrorCode, message: String) =
       PlatformCallResult.Failure(PlatformError(code, message.take(512)))
