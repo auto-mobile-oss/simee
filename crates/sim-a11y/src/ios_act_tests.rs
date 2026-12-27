@@ -1020,3 +1020,27 @@ fn control_center_is_above_the_app_and_covers_it() {
     assert_eq!(c.label.as_deref(), Some("Power"), "{c:?}");
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(open));
 }
+
+/// An iPad's context menu as iOS 27.2 draws it (#5498): its glass comes after its list, and takes no touches.
+#[test]
+fn a_menus_glass_covers_none_of_its_entries() {
+    let menu = |interactive: bool| {
+        let shine = boxed(Role::Group, "", "shine", (40, 391, 448, 88), Vec::new());
+        let mut glass = boxed(Role::Group, "", "glass", (40, 391, 448, 250), vec![shine]);
+        glass.native.insert("user_interaction_enabled".into(), json!(interactive));
+        let mut icon = boxed(Role::Image, "Share", "icon", (89, 437, 34, 42), Vec::new());
+        icon.native.insert("user_interaction_enabled".into(), json!(false));
+        let entry = boxed(Role::Button, "Share, Send", "entry", (40, 407, 448, 108), vec![icon]);
+        let list = boxed(Role::List, "", "list", (40, 391, 448, 250), vec![entry]);
+        app(vec![boxed(Role::Group, "", "menu", (40, 391, 448, 250), vec![list, glass])], false)
+    };
+    let press = |o: &Observation, role: Role| {
+        let (id, n) = find(o, "UIWindow", &|n| n.role == role);
+        press_point(o, id, n, IPHONE_17, 0)
+    };
+    let o = menu(false);
+    assert_eq!(press(&o, Role::Button), Ok((264, 461)), "at its center");
+    assert_eq!(press(&o, Role::Image), Ok((106, 458)), "its icon takes no touches either, but is what was asked for");
+    let o = menu(true);
+    assert_eq!(covered_by(press(&o, Role::Button)).key.as_deref(), Some("shine"), "a view that takes touches still covers");
+}
