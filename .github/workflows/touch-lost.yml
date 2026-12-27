@@ -1,0 +1,46 @@
+name: touch lost
+
+# One-off, not for merging: boots in which emu's touchscreen moves nothing, and what the guest says about it.
+on:
+  push:
+    branches: ["bench/touch-lost*"]
+    paths: [.github/workflows/touch-lost.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  look:
+    name: look ${{ matrix.image }} ${{ matrix.replica }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["37.2-default", "36-default"]
+        replica: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk ANDROID_AVD_HOME=$RUNNER_TEMP/avd SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
+          mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME" out
+          gh run download 52149669337 --repo auto-mobile-oss/simee --name simee-bin --dir bin
+          chmod +x bin/emu bin/simee
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libx11-6 libxext6 \
+            libxcb1 libxcb-shm0 libwayland-client0 libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1
+          bin/emu -provision "${IMAGE%%-*}" -tag "${IMAGE#*-}" -abi x86_64
+          bin/emu -provision-renderer
+          scripts/ci/touch-lost.sh "${IMAGE%%-*}" "${IMAGE#*-}" 2>&1 | tee out/log.txt
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: touch-${{ matrix.image }}-${{ matrix.replica }}
+          path: out/
