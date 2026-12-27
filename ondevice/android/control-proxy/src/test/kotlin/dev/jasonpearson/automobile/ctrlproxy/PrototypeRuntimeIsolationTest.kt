@@ -111,7 +111,9 @@ class PrototypeRuntimeIsolationTest {
   @Test
   fun `both host allow lists declare every mapped Android permission in the manifest`() {
     val declared = manifestPermissions(File("src/main/AndroidManifest.xml"))
-    (SERVICE_PERMISSIONED_MODULES + ACTIVITY_PERMISSIONED_MODULES).forEach { name ->
+    assertTrue(declared.none { "BLUETOOTH" in it })
+    val real = SERVICE_PERMISSIONED_MODULES + ACTIVITY_PERMISSIONED_MODULES - SIMULATED_ONLY_MODULES
+    real.forEach { name ->
       val needed = modulePermissions.getValue(name)
       assertTrue("$name has no call block node or prompting permissions", needed.isNotEmpty())
       needed.forEach { permission ->
@@ -224,6 +226,7 @@ class PrototypeRuntimeIsolationTest {
         "location",
         "notifications",
         "sensors",
+        "ble",
         "connectivity",
         "battery",
         "power",
@@ -233,8 +236,13 @@ class PrototypeRuntimeIsolationTest {
       )
     private val ACTIVITY_IDENTITY_MODULES = setOf("biometric", "secureStorage")
     private val ACTIVITY_MODULES = SERVICE_MODULES + ACTIVITY_IDENTITY_MODULES + "permissions"
-    private val SERVICE_PERMISSIONED_MODULES = setOf("location", "notifications", "sensors")
+    private val SERVICE_PERMISSIONED_MODULES = setOf("location", "notifications", "sensors", "ble")
     private val ACTIVITY_PERMISSIONED_MODULES = SERVICE_PERMISSIONED_MODULES + "permissions"
+    /**
+     * Their calls declare a permission in the spec, but only a host's simulated peripherals answer
+     * them here (#4095), so CtrlProxy asks Android for none. A radio backend takes `ble` out.
+     */
+    private val SIMULATED_ONLY_MODULES = setOf("ble")
     private val debugModules = if (BuildConfig.DEBUG) setOf("test", "media") else emptySet()
     /**
      * Per-call capabilities a registered module deliberately does not advertise, so the host

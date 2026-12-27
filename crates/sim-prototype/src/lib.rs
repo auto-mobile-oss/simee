@@ -6,6 +6,7 @@
 
 pub mod a11y;
 pub mod asset;
+mod ble;
 pub mod budget;
 pub mod bundle;
 pub mod capability;
