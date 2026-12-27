@@ -552,10 +552,7 @@ fn session_close_says_why_the_device_is_not_clean() {
     assert_eq!(close_with(Err("no_baseline: a has no baseline")), unclean("no_baseline", false));
     assert_eq!(close_with(Err("adb: cmd settings: exit 1")), unclean("reset_failed", false));
     assert_eq!(close_with(Err("device_lost: a exited during reset")), unclean("device_gone", false));
-    assert_eq!(
-        close_with(Ok(json!({"clean": false, "missing": ["com.gone"], "failed": []}))),
-        unclean("baseline_mismatch", true)
-    );
+    assert_eq!(close_with(Ok(json!({"clean": false, "missing": ["com.gone"], "failed": []}))), unclean("baseline_mismatch", true));
     let failed = json!({"clean": false, "missing": ["com.gone"], "failed": [{"step": "put"}]});
     assert_eq!(close_with(Ok(failed)), unclean("reset_incomplete", true));
     assert_eq!(close_with(Ok(json!({"clean": true}))), (Value::Null, json!(true), json!(true)));
