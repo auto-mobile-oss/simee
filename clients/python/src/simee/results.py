@@ -2045,9 +2045,12 @@ class FailuresWatchResultFailuresItem(_FailuresWatchResultFailuresItem, total=Fa
 
 class FarmCeilingResult(TypedDict):
     android: Optional[float]
+    android_boots: Optional[float]
+    android_vcpus: Optional[float]
     by_form_factor: FarmCeilingResultByFormFactor
     ceiling: Optional[float]
     ios: Optional[float]
+    ios_boots: Optional[float]
 
 
 class FarmCeilingResultByFormFactor(TypedDict):
@@ -2059,6 +2062,7 @@ class FarmStatusResult(TypedDict):
     devices: List[Dict[str, Any]]
     dir: Optional[str]
     headroom: List[FarmStatusResultHeadroomItem]
+    limits: List[FarmStatusResultLimitsItem]
     queue: List[FarmStatusResultQueueItem]
     recordings: Optional[FarmStatusResultRecordings]
     running: float
@@ -2070,6 +2074,13 @@ class FarmStatusResultHeadroomItem(TypedDict):
     platform: str
     reasons: List[str]
     verdict: Literal["admit", "hold", "backoff"]
+
+
+class FarmStatusResultLimitsItem(TypedDict):
+    limit: float
+    remaining: float
+    scope: str
+    used: float
 
 
 class _FarmStatusResultQueueItem(TypedDict):
@@ -4948,9 +4959,20 @@ class PlanSuiteResultResultsItem(_PlanSuiteResultResultsItem, total=False):
 
 
 class PoolDeleteResult(TypedDict):
+    deleted: List[str]
     name: str
     removed: List[str]
     shut_down: List[str]
+
+
+class PoolDrainResult(TypedDict):
+    assigned: List[str]
+    cleanup_pending: List[str]
+    drained: List[str]
+    draining: bool
+    errors: List[str]
+    name: str
+    quarantined: List[str]
 
 
 class PoolRunResult(TypedDict):
@@ -4964,6 +4986,7 @@ class _PoolRunResultPassesItem(TypedDict):
 class PoolRunResultPassesItem(_PoolRunResultPassesItem, total=False):
     actions: List[Dict[str, Any]]
     booted: List[str]
+    created: List[str]
     error: str
     errors: List[str]
     failed: List[PoolRunResultPassesItemFailedItem]
@@ -4992,11 +5015,13 @@ class _PoolSetResultPool(TypedDict):
     park: bool
     platform: Literal["android", "ios"]
     quarantine_after: float
+    reset: str
     warm_min: float
 
 
 class PoolSetResultPool(_PoolSetResultPool, total=False):
     max: float
+    requirements: Dict[str, Any]
 
 
 class PoolsResult(TypedDict):
@@ -5009,6 +5034,7 @@ class _PoolsResultPoolsItem(TypedDict):
 
 class PoolsResultPoolsItem(_PoolsResultPoolsItem, total=False):
     candidates: List[str]
+    draining: bool
     error: str
     held_by: Optional[str]
     idle_ttl_s: float
@@ -5019,11 +5045,14 @@ class PoolsResultPoolsItem(_PoolsResultPoolsItem, total=False):
     park: bool
     platform: Literal["android", "ios"]
     quarantine_after: float
+    requirements: Optional[Dict[str, Any]]
+    reset: str
     verdict: Literal["admit", "hold", "backoff"]
     warm_min: float
 
 
 class PoolsResultPoolsItemMembersItem(TypedDict):
+    created: bool
     failures: float
     id: str
     idle_since_s: float
