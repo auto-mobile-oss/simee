@@ -256,7 +256,9 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
 
 ## Not yet
 
-- **Robolectric** ([#4692](https://github.com/auto-mobile-oss/simee/issues/4692)). A selected class whose `@RunWith` is
+- **Robolectric, by design** ([#4692](https://github.com/auto-mobile-oss/simee/issues/4692), closed): its tests run on a plain JVM through Bazel (above). A prototype that ran them on host ART was
+  faster for one module and slower for another (rough medians of 3 on GitHub runners, making the dex not counted: `auto-mobile-sdk` 12.8 s against 18.8 s on the JVM,
+  `prototype-compose` 77.4 s against 46.8 s), can't run mockk, and would replace parts of Robolectric that each of its releases can change. A selected class whose `@RunWith` is
   Robolectric's runner, a subclass of it or `AndroidJUnit4` is refused before anything runs: `auto` runs
   the whole call in stock (above) and says so, and `backend: native` names the classes. 333 of `ondevice/android`'s 969 test files, 2,879 of its 7,683 tests, run under
   Robolectric and are out of scope (they need a shadowed `Application`, resources and window
