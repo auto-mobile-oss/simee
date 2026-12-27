@@ -258,7 +258,12 @@ class PrototypeCommerceModule(
           event.data,
           nowMs(),
         )
-      step.failure?.let { throw IllegalArgumentException("invalid_args: ${it.message}") }
+      step.failure?.let {
+        // The device logs a refused event, and its log names no transaction.
+        val named = it.message.startsWith("No open transaction")
+        val message = if (named) "no transaction with that id is open" else it.message
+        throw IllegalArgumentException("invalid_args: $message")
+      }
       if (step.session != session) keep(step.session)
       simulatedEvent = step.event
     }

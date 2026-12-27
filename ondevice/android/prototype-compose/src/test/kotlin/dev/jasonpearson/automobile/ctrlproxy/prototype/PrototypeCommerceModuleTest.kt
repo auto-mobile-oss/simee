@@ -309,6 +309,11 @@ class PrototypeCommerceModuleTest {
       shown.changes(),
     )
     assertTrue(checkNotNull(shown.simulate("{}")).startsWith("invalid_args: commerce.entitl"))
+    // It goes into the device's log, so it doesn't repeat the id.
+    assertEquals(
+      "invalid_args: no transaction with that id is open",
+      shown.simulate("""{"transactionId":"p9","resolution":"approved"}"""),
+    )
   }
 
   @Test
