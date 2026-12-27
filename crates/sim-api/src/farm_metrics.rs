@@ -87,7 +87,7 @@ fn devices(r: &mut Registry, platform: &str, states: impl IntoIterator<Item = &'
 
 /// Each AVD's state, from its advertisement, its locks and its park record.
 fn android_states(android: &Android, state: Option<&Path>) -> Vec<&'static str> {
-    let list = android.devices();
+    let list = android.listed_devices();
     let parked = state.map(|d| {
         crate::android_park::parked_states_in(
             &crate::android_park::Records::at(d.join(sim_core::park::PARKED_DIR).join(ANDROID_DIR)),
