@@ -32,7 +32,7 @@ pub fn take(path: &Path, timeout: Duration, waiting: &dyn Fn(), canceled: &dyn F
             waiting();
         }
         if canceled() {
-            return Err(Error::Setup("canceled: host_test was canceled while it waited for another call".into()));
+            return Err(Error::Setup("canceled while waiting for another call".into()));
         }
         if started.elapsed() >= timeout {
             return Err(Error::Setup(format!("another call has held {} for {} s", path.display(), timeout.as_secs())));

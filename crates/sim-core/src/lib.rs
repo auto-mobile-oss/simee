@@ -141,6 +141,7 @@ pub mod emu_flags;
 pub mod emu_help;
 pub mod failure_feed;
 pub mod failure_group;
+pub mod host_app;
 pub mod host_art;
 pub mod host_config;
 pub mod host_ready;

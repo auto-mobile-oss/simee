@@ -1,0 +1,60 @@
+// Where the app's windows and the system bars are.
+package simee.host
+
+import android.graphics.Rect
+import android.os.IBinder
+import android.os.IInterface
+import android.view.Gravity
+import android.view.InsetsSource
+import android.view.InsetsState
+import android.view.WindowInsets
+import android.view.WindowManager
+
+/** The heights of a phone's system bars, with three buttons: what the stock image has at this size. */
+const val TOP_BAR = 63
+const val NAVIGATION_BAR = 126
+
+/** Says where the system bars are. Nothing draws them: they are not the app's. */
+fun bars(state: InsetsState) {
+  state.setDisplayFrame(Rect(0, 0, WIDTH, HEIGHT))
+  val top = Rect(0, 0, WIDTH, TOP_BAR)
+  val bottom = Rect(0, HEIGHT - NAVIGATION_BAR, WIDTH, HEIGHT)
+  fun bar(n: Int, type: Int, at: Rect) = state.getOrCreateSource(InsetsSource.createId(null, n, type), type).setFrame(at).setVisible(true)
+  bar(0, WindowInsets.Type.statusBars(), top)
+  bar(0, WindowInsets.Type.navigationBars(), bottom)
+  for (type in listOf(WindowInsets.Type.mandatorySystemGestures(), WindowInsets.Type.tappableElement())) {
+    bar(0, type, top)
+    bar(1, type, bottom)
+  }
+}
+
+/** Where each window is: what the window manager's layout gives an app's own windows. */
+class Windows(private val screen: Rect) {
+  private class Window(val attrs: WindowManager.LayoutParams) { val frame = Rect() }
+
+  private val all = HashMap<IBinder, Window>()
+
+  private fun key(client: Any?) = (client as IInterface).asBinder()
+
+  fun add(client: Any?, attrs: WindowManager.LayoutParams) {
+    all[key(client)] = Window(WindowManager.LayoutParams().apply { copyFrom(attrs) })
+  }
+
+  /** [attrs] is null when they are as they were. */
+  fun lay(client: Any?, attrs: WindowManager.LayoutParams?, w: Int, h: Int): Rect {
+    val it = all.getOrPut(key(client)) { Window(WindowManager.LayoutParams()) }
+    if (attrs != null) it.attrs.copyFrom(attrs)
+    val a = it.attrs
+    // A panel is placed in the window it is attached to; any other in the screen.
+    val sub = a.type in WindowManager.LayoutParams.FIRST_SUB_WINDOW..WindowManager.LayoutParams.LAST_SUB_WINDOW
+    val within = if (sub) all[a.token]?.frame ?: screen else Rect(screen)
+    if (!sub && a.fitInsetsTypes and WindowInsets.Type.statusBars() != 0) within.top += TOP_BAR
+    if (!sub && a.fitInsetsTypes and WindowInsets.Type.navigationBars() != 0) within.bottom -= NAVIGATION_BAR
+    val width = if (a.width == WindowManager.LayoutParams.MATCH_PARENT) within.width() else w
+    val height = if (a.height == WindowManager.LayoutParams.MATCH_PARENT) within.height() else h
+    Gravity.apply(a.gravity, width, height, within, a.x, a.y, it.frame)
+    // Kept on the screen, unless it asks not to be.
+    if (a.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS == 0) Gravity.applyDisplay(a.gravity, screen, it.frame)
+    return it.frame
+  }
+}

@@ -98,6 +98,7 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
             classpath: &classpath,
             framework: job.framework,
             runner_args: args,
+            libraries: None,
             cwd: job.cwd,
             timeout: job.timeout,
             output_limit: job.output_limit,

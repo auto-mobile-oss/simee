@@ -16,7 +16,7 @@ use crate::tools::{CORE, LONG_RUNNING, SET_TOOL, Toolsets, VIEW_TOOL};
 const METHOD_DIR: &str = "docs/api/methods";
 
 /// The toolsets that serve `tool`: `core` and its group, as `SIMEE_MCP_TOOLSETS` names them.
-fn toolsets_of(tool: &str) -> Vec<&'static str> {
+pub(crate) fn toolsets_of(tool: &str) -> Vec<&'static str> {
     let names = std::iter::once(CORE).chain(Group::ALL.iter().map(|g| g.name()));
     names.filter(|name| members(name).contains(&tool)).collect()
 }

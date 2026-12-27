@@ -169,12 +169,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "base_revision" | "after_sequence" | "advance_time_ms" => Int,
         "event" | "call" | "icon" if method == "prototype" => Str,
         "data" | "outcome" if method == "prototype" => Obj,
-        "assets" if method == "prototype" => Objects,
+        "assets" if method == "prototype" || method == "prototype_export" => Objects,
         "pin" if method == "prototype" => Bool,
         // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
         "mock_backends" => Obj,
         "backend_id" | "room" if method == "prototype" => Str,
         "definition" | "frame" if method == "prototype" => Doc,
+        // A device frame's id.
+        "frame" if method == "prototype_export" => Str,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -332,6 +334,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
             Str
         }
         "timeout_s" if method == "build_app" => Int,
+        // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
+        "apk" | "activity" | "system_image" if method == "host_app" => Str,
+        "steps" if method == "host_app" => Strings,
+        "strict" | "install" if method == "host_app" => Bool,
+        "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
         "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
@@ -403,7 +410,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "title" if matches!(method, "notification" | "notification_post") => Str,
         // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
         "contains" | "reply" if method == "notification" => Str,
-        "picture" if method == "notification_post" => Str,
+        "picture" | "importance" if method == "notification_post" => Str,
+        // Its buttons: {label, intent}.
+        "actions" if method == "notification_post" => Objects,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
@@ -688,7 +697,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_stage on iOS (#3663): a shared runtime cache, a directory or an https mirror
         "cache" => Str,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
-        "api" | "abi" => Str,
+        "api" => Doc,
+        "abi" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
         // tooling_install and create (#3029): the caller accepts the license of what is downloaded
@@ -1205,7 +1215,7 @@ fn property(method: &str, param: &Param) -> Value {
             json!({"type": ["string", "integer"]})
         }
         // What each of these handlers reads (#4846).
-        Some(Ty::Doc) if param.name == "text_size" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if matches!(param.name.as_str(), "text_size" | "api") => json!({"type": ["string", "integer"]}),
         Some(Ty::Doc) if param.name == "task" => json!({"type": ["integer", "string"]}),
         Some(Ty::Doc) if param.name == "dnd" => json!({"type": ["string", "boolean"]}),
         Some(Ty::Doc) if param.name == "frame" => json!({"type": ["string", "object"]}),
@@ -1541,6 +1551,11 @@ mod tests {
                 p["scheme"] = json!("App");
                 text(crate::build_app::options(&p))
             }
+            (Platform::Android, "host_app") => text(crate::host_app::options(&{
+                let mut p = p.clone();
+                p["apk"] = json!("/app.apk");
+                p
+            })),
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
@@ -1639,6 +1654,7 @@ mod tests {
             (Platform::Ios, "wait_idle") => text(crate::idle::options(crate::idle::QUIET, p)),
             (_, "highlight") => text(crate::highlight::options(p)),
             (_, "screenshot") => text(crate::highlight::wanted(p)),
+            (_, "observe" | "watch") => text(crate::observe_shot::wanted(p)),
             (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
             (_, "wait_for") => {
                 let mut p = p.clone();

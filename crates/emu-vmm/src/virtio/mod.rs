@@ -75,6 +75,18 @@ pub trait VirtioDevice: Send {
     }
     /// Driver reset: stop workers and forget queue state.
     fn reset(&mut self);
+    /// The driver reset the device while it ran, and may only be resuming. Linux resets every virtio device when the
+    /// guest wakes, and a driver without `freeze` and `restore` then goes on as if nothing happened, with the queues
+    /// and the state it had. A device with such a driver stops touching guest memory, keeps its state and answers true:
+    /// either [`VirtioDevice::go_on`] or [`VirtioDevice::reset`] follows (the transport decides which).
+    fn keep(&mut self) -> bool {
+        false
+    }
+    /// The driver did only resume: go on from where [`VirtioDevice::keep`] stopped.
+    fn go_on(&mut self) {}
+    /// The driver takes `queue` away from a running device, as Linux's drivers do when the guest suspends: the device leaves it alone
+    /// from now on. The reset and the next bring-up come when the guest resumes.
+    fn taken_down(&mut self, _queue: usize) {}
     /// Shared memory region `id` as (guest physical base, length), if the device has one.
     fn shm_region(&self, _id: u8) -> Option<(u64, u64)> {
         None

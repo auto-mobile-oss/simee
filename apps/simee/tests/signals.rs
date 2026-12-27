@@ -103,6 +103,56 @@ fn serve_stops_on(sig: &str, code: i32) {
     assert!(!socket.exists(), "the socket is removed");
 }
 
+/// #5463: the record a supervisor finds the server by.
+#[test]
+fn serve_writes_a_pid_file_refuses_a_live_one_and_removes_its_own() {
+    let dir = Dir::new("pidfile");
+    let (socket, pid_file) = (dir.0.join("api.sock"), dir.0.join("serve.pid"));
+    // Stale: no process has this PID (over every host's limit).
+    std::fs::write(&pid_file, r#"{"pid": 2000000000}"#).expect("stale");
+    let args = ["serve", "--socket", socket.to_str().expect("path"), "--pid-file", pid_file.to_str().expect("path")];
+    let simee = Simee::start(&dir.0, &args);
+    wait_for_server(&socket);
+    let read = || std::fs::read_to_string(&pid_file).expect("the PID file");
+    let record: serde_json::Value = serde_json::from_str(&read()).expect("JSON");
+    let id = sim_api::call(&socket, "identity", serde_json::json!({})).expect("identity");
+    assert_eq!(record["pid"], simee.0.id());
+    assert_eq!(record["socket"], socket.to_str().expect("path"));
+    for key in ["version", "build", "state_dir"] {
+        assert_eq!(record[key], id[key], "{key}");
+    }
+    // Another server over a live record: refused, its socket gone, the record untouched.
+    let second = dir.0.join("second.sock");
+    let refused = Simee::command(&dir.0, &["serve", "--socket", second.to_str().expect("path"), "--pid-file", args[4]])
+        .stderr(Stdio::piped())
+        .output()
+        .expect("simee runs");
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(said.contains(&format!("names process {}", simee.0.id())), "{said}");
+    assert!(!second.exists());
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&read()).expect("JSON"), record);
+    simee.signal("-TERM");
+    assert_eq!(simee.exit().code(), Some(143));
+    assert!(!pid_file.exists() && !socket.exists());
+}
+
+#[test]
+fn serve_drains_once_its_launcher_is_gone_and_no_connection_is_open() {
+    let dir = Dir::new("orphan");
+    let (socket, pid_file) = (dir.0.join("api.sock"), dir.0.join("serve.pid"));
+    let mut launcher = Command::new("sleep").arg("600").spawn().expect("sleep");
+    let pid = launcher.id().to_string();
+    let (socket_arg, file_arg) = (socket.to_str().expect("path"), pid_file.to_str().expect("path"));
+    let args = ["serve", "--socket", socket_arg, "--pid-file", file_arg, "--launcher-pid", &pid, "--orphan-idle", "1"];
+    let simee = Simee::start(&dir.0, &args);
+    wait_for_server(&socket);
+    launcher.kill().expect("kill");
+    launcher.wait().expect("reaped");
+    assert_eq!(simee.exit().code(), Some(143), "as SIGTERM");
+    assert!(!pid_file.exists() && !socket.exists());
+}
+
 #[test]
 fn serve_on_sigint_removes_its_socket_and_exits_130() {
     serve_stops_on("-INT", 130);

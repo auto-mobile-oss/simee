@@ -324,6 +324,99 @@ fn a_step_while_running_runs_on_from_its_end() {
     assert!(lead > (60 * SEC - 100 * MS) as i64 && lead <= (60 * SEC) as i64, "lead {lead}");
 }
 
+/// A guest with an alarm every `every` of its time that sleeps between them, until `stop`: the times it woke at, in ns since the start.
+fn sleeper(rig: &Rig, every: u64, stop: &Arc<AtomicBool>) -> JoinHandle<Vec<u64>> {
+    let (clock, guest, stop) = (rig.clock.clone(), rig.guest.clone(), stop.clone());
+    let start = guest.now();
+    let due = Arc::new(AtomicU64::new(start + every));
+    let next = (due.clone(), guest.clone());
+    clock.set_alarm(Box::new(move || Some(next.0.load(Ordering::SeqCst).saturating_sub(next.1.now()))));
+    std::thread::spawn(move || {
+        let mut woke = Vec::new();
+        while !stop.load(Ordering::SeqCst) {
+            clock.fell_asleep();
+            while guest.now() < due.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            woke.push(guest.now() - start);
+            due.store(guest.now() + every, Ordering::SeqCst);
+            clock.woke();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        woke
+    })
+}
+
+#[test]
+fn a_step_through_sleep_stops_at_each_alarm() {
+    let rig = Rig::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let guest = sleeper(&rig, 1000 * SEC, &stop);
+    let slept = rig.clock.step_asleep(3500 * SEC, Duration::from_secs(10)).expect("applied");
+    stop.store(true, Ordering::SeqCst);
+    let woke = guest.join().expect("the guest");
+    assert_eq!(slept, Slept { naps: 4, left_ns: 0 });
+    // The guest's own millisecond or so awake adds to each.
+    for (n, at) in (1..).zip(&woke[..3]) {
+        assert!((n * 1000 * SEC..(n * 1000 + 5) * SEC).contains(at), "alarm {n} at {at}");
+    }
+    let lead = rig.clock.lead_ns();
+    assert!(lead > (3499 * SEC) as i64 && lead <= (3500 * SEC) as i64, "lead {lead}");
+}
+
+#[test]
+fn alarms_close_together_fire_together() {
+    let rig = Rig::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let guest = sleeper(&rig, SEC, &stop);
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_secs(10)).expect("applied");
+    stop.store(true, Ordering::SeqCst);
+    guest.join().expect("the guest");
+    assert_eq!(slept, Slept { naps: NAPS, left_ns: 0 });
+}
+
+#[test]
+fn a_guest_that_stays_awake_is_left_the_rest_of_the_step() {
+    let rig = Rig::new();
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_millis(20)).expect("nothing to apply");
+    assert_eq!(slept, Slept { naps: 0, left_ns: 3600 * SEC });
+    assert_eq!(rig.clock.lead_ns(), 0);
+}
+
+/// Only the look at the alarm comes between the clock seeing the guest asleep and the jump: here it wakes just then.
+#[test]
+fn a_guest_that_wakes_before_the_jump_is_not_jumped() {
+    let rig = Rig::new();
+    let clock = rig.clock.clone();
+    rig.clock.set_alarm(Box::new(move || {
+        clock.woke();
+        None
+    }));
+    rig.clock.fell_asleep();
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_millis(20)).expect("applied");
+    assert_eq!(slept, Slept { naps: 0, left_ns: 3600 * SEC });
+    assert_eq!(rig.clock.lead_ns(), 0);
+}
+
+#[test]
+fn only_a_sleeping_guest_is_roused() {
+    let clock = GuestClock::new();
+    assert!(!clock.may_sleep());
+    clock.allow_sleep();
+    assert!(clock.may_sleep() && !clock.is_asleep());
+    clock.fell_asleep();
+    assert!(!clock.take_rouse());
+    assert!(clock.wait_asleep(true, Duration::ZERO) && !clock.wait_asleep(false, Duration::ZERO));
+    clock.rouse();
+    assert!(clock.take_rouse() && !clock.take_rouse(), "once");
+    clock.woke();
+    assert!(!clock.is_asleep());
+    // A key pressed while the guest is falling asleep.
+    clock.rouse();
+    clock.fell_asleep();
+    assert!(clock.take_rouse());
+}
+
 #[test]
 fn a_fast_rate_fires_a_timer_in_a_tenth_of_the_time() {
     let rig = Rig::new();

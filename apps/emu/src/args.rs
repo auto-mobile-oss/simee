@@ -138,6 +138,11 @@ options:
                     (docs/android.md, \"What emu changes in the Android image\"). For every boot of
                     one AVD: simee.image=unmodified in its config.ini. Refused together with
                     -debug-boot, -balloon and whatever else changes the image
+  -allow-suspend    let Android sleep (suspend to RAM) while its screen is off, as a phone does; adb
+                    drops for as long. A console `clock step` of 5 minutes or more then passes as
+                    sleep: the clock moves, uptime doesn't. Apple silicon only so far. For every boot
+                    of one AVD: simee.suspend=allow in its config.ini. -prop qemu.allowsuspend=1 is
+                    the same
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
                     (simee's own CPU); -no-accel is -accel off. EMU_X86_BOARD=qemu runs the guest
@@ -287,6 +292,8 @@ pub struct Opts {
     pub debug_boot: bool,
     /// `-unmodified-image`: nothing of the Android image is changed in memory (`emu_avd::unmodified`).
     pub unmodified_image: bool,
+    /// `-allow-suspend`: Android may sleep (`emu_avd::suspend`).
+    pub allow_suspend: bool,
     pub no_window: bool,
     /// `-no-audio` (or `-audio none`): the sound card neither plays nor records on the host.
     pub no_audio: bool,
@@ -601,7 +608,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             "lowram" => o.guest.low_ram = true,
             "append-userspace-opt" => {
-                o.guest.userspace_opts.push(guest_flags::parse_userspace_opt(&value(flag)?).map_err(anyhow::Error::msg)?);
+                let (name, v) = guest_flags::parse_userspace_opt(&value(flag)?).map_err(anyhow::Error::msg)?;
+                o.allow_suspend |= emu_avd::suspend::is_asked_by(&name, &v);
+                o.guest.userspace_opts.push((name, v));
             }
             "bootchart" => o.guest.bootchart = guest_flags::parse_bootchart(&value(flag)?).map_err(anyhow::Error::msg)?,
             "dalvik-vm-checkjni" => o.guest.check_jni = true,
@@ -626,6 +635,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "camera-hq-edge" => o.camera_hq_edge = true,
             "debug-boot" => o.debug_boot = true,
             "unmodified-image" => o.unmodified_image = true,
+            "allow-suspend" => o.allow_suspend = true,
             "no-window" => o.no_window = true,
             "sensors-on-change" => o.sensors_on_change = true,
             "report-console" => {
@@ -729,7 +739,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "abi" => o.abi = Some(value(flag)?),
             "dry-run" => o.dry_run = true,
             "refresh" => o.refresh = true,
-            "prop" => o.props.push(parse_prop(&value(flag)?)?),
+            "prop" => {
+                let (name, v) = parse_prop(&value(flag)?)?;
+                o.allow_suspend |= emu_avd::suspend::is_asked_by(&name, &v);
+                o.props.push((name, v));
+            }
             "camera-back" | "camera-front" => {
                 let v = camera_value(value(flag)?, host_camera);
                 if let Err(e) = emu_vmm::pipe::camera::parse_link(&v) {
@@ -1053,6 +1067,10 @@ mod tests {
         let shipped = p("-avd pixel -unmodified-image -port 5570");
         assert!(shipped.unmodified_image && shipped.ignored.is_empty());
         assert_eq!(shipped.port, Some(5570), "-unmodified-image takes no value");
+        assert!(!o.allow_suspend && p("-avd pixel -allow-suspend -port 5570").allow_suspend);
+        assert!(p("-avd pixel -prop qemu.allowsuspend=1").allow_suspend);
+        assert!(p("-avd pixel -append-userspace-opt androidboot.qemu.allowsuspend=1").allow_suspend);
+        assert!(!p("-avd pixel -prop qemu.allowsuspend=0").allow_suspend);
         assert_eq!(o.gpu.as_deref(), Some("swiftshader_indirect"));
         assert_eq!(o.grpc, Some(8554));
         assert!(!o.ignored.iter().any(|i| i.starts_with("-grpc")), "{:?}", o.ignored);
