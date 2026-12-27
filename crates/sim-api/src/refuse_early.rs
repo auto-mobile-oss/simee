@@ -124,6 +124,7 @@ const IOS: &[(&str, Early)] = &[
     }),
     ("location", |p| location_request(p).map(drop)),
     ("push", |p| push_request(p).map(drop)),
+    ("notification_post", |p| post_request(p).map(drop)),
     ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p, &StatusBar::default())).map(drop)),
     ("content_size", |p| content_size_request(p).map(drop)),
     ("ca_debug", |p| ca_debug_request(p).map(drop)),
@@ -334,6 +335,25 @@ pub(crate) fn location_request(p: &Value) -> Result<Option<(f64, f64)>, String> 
 pub(crate) fn push_request(p: &Value) -> Result<(&Value, &str), String> {
     let payload = p.get("payload").ok_or("missing parameter `payload`")?;
     Ok((payload, need_str(p, "bundle_id")?))
+}
+
+/// iOS `notification_post`'s push (#2471): the payload with the title and text, and the app it goes
+/// to. No host tool posts an app's local notification, so what only Android's post has is refused.
+pub(crate) fn post_request(p: &Value) -> Result<(Value, &str), String> {
+    use sim_core::error_detail::coded;
+    if let Some(key) = ["tag", "picture", "channel", "importance", "actions"].into_iter().find(|k| p.get(k).is_some_and(|v| !v.is_null())) {
+        return Err(coded(
+            "unsupported",
+            format!("`{key}` is Android's: on iOS the post is a push, whose looks the app decides (`push` sends a payload of your own)"),
+        ));
+    }
+    let text = need_str(p, "text")?;
+    let (_, title, text) = sim_core::notifications::post_args(None, str_param(p, "title"), text)?;
+    let mut alert = json!({"body": text});
+    if let Some(title) = title {
+        alert["title"] = json!(title);
+    }
+    Ok((json!({"aps": {"alert": alert}}), need_str(p, "bundle_id")?))
 }
 
 /// iOS `content_size`'s category: the table's index for the size asked, `None` for a read.
@@ -885,6 +905,22 @@ mod tests {
             ("db_exec", json!({"bundle_id": "a.b", "path": "a.db", "sql": "delete from t", "stop_app": false})),
         ] {
             assert_eq!(ios(ok.0, ok.1.clone()), Ok(()), "{} {}", ok.0, ok.1);
+        }
+    }
+
+    /// iOS's `notification_post` is a push (#2471): the title and text as an alert, an app to send
+    /// it to, and none of what only Android's post has.
+    #[test]
+    fn an_ios_post_is_a_push_with_the_title_and_text() {
+        let (payload, app) = (json!({"aps": {"alert": {"title": "T", "body": "hi"}}}), "com.example.app");
+        assert_eq!(post_request(&json!({"text": "hi", "title": "T", "bundle_id": app, "tag": null})), Ok((payload, app)));
+        let plain = post_request(&json!({"text": "hi", "bundle_id": app})).expect("no title").0;
+        assert_eq!(plain, json!({"aps": {"alert": {"body": "hi"}}}));
+        assert!(post_request(&json!({"text": "hi"})).expect_err("no app").contains("bundle_id"));
+        assert!(post_request(&json!({"text": " ", "bundle_id": app})).expect_err("no text").contains("`text`"));
+        for key in ["tag", "picture", "channel", "importance", "actions"] {
+            let e = post_request(&json!({"text": "hi", "bundle_id": app, key: "x"})).expect_err(key);
+            assert!(e.starts_with("unsupported: ") && e.contains(key), "{e}");
         }
     }
 

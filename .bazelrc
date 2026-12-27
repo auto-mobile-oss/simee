@@ -63,10 +63,15 @@ common --downloader_config=bazel/downloader.cfg
 
 # grotz (tinkworks/grotz): the remote cache and x86_64 Linux build machine. Its address and key go
 # in user.bazelrc (docs/bazel.md), never here: whoever knows the address can wake the machine.
-build:cache --remote_timeout=10m
+# A cache call gives up after a minute (Bazel's default) and is tried again. grotz sometimes stops answering
+# every open call until the callers give up; with 10 minutes here, each time cost every running build 8 to
+# 10 minutes (docs/bazel.md "When grotz stops answering").
+build:cache --remote_timeout=60s
 
 # The same, with compiles and tests on grotz.
 build:rbe --config=cache
+# An action that runs on grotz may take longer than a cache call.
+build:rbe --remote_timeout=10m
 build:rbe --extra_execution_platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64
 build:rbe --jobs=16

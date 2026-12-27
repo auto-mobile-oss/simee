@@ -6,7 +6,7 @@
 //
 //   SimeeRunner --results FILE [--native-lib LIB]... [--props FILE] [--fonts DIR]
 //               [--list] [--scan PATH]... [--select CLASS[#METHOD]]... [--select-file FILE]
-//               [--filter PATTERN]
+//               [--filter PATTERN] | [--main CLASS ARG...]
 //
 // --scan         a jar, APK or dex whose classes are candidates: every one but abstract, anonymous,
 //                local and inner (non-static nested) classes; engines decide which hold tests
@@ -20,6 +20,9 @@
 //                --props: set the system properties of a build.prop, and --fonts: load the system
 //                fonts of a directory (font_fallback.xml and the font files), as a device does at
 //                boot; with a native lib the main Looper is prepared on the runner's thread
+//
+// --main         run no tests: with the framework ready, call CLASS's main with FILE and the ARGs
+//                (`host_app`'s program, app/src/HostApp.kt)
 //
 // Jupiter (and any other JUnit Platform engine on the classpath) runs through the platform
 // launcher. JUnit 4 and JUnit 3 classes run through JUnitCore when no vintage engine is present.
@@ -56,6 +59,7 @@ import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -104,6 +108,8 @@ public final class SimeeRunner {
     List<String> nativeLibs = new ArrayList<>();
     String props = null;
     String fonts = null;
+    String program = null;
+    String[] rest = null;
     boolean list = false;
     List<String> scan = new ArrayList<>();
     List<String> select = new ArrayList<>();
@@ -118,6 +124,11 @@ public final class SimeeRunner {
         case "--native-lib": nativeLibs.add(args[++i]); break;
         case "--props": props = args[++i]; break;
         case "--fonts": fonts = args[++i]; break;
+        case "--main":
+          program = args[++i];
+          rest = Arrays.copyOfRange(args, i + 1, args.length);
+          i = args.length;
+          break;
         default: throw new IllegalArgumentException("unknown argument " + args[i]);
       }
     }
@@ -152,6 +163,14 @@ public final class SimeeRunner {
         out.close();
         Runtime.getRuntime().halt(0);
       }
+    }
+
+    if (program != null) {
+      // Another program in place of the tests, with the framework ready: it writes the results itself.
+      List<String> given = new ArrayList<>(Arrays.asList(rest));
+      given.add(0, results);
+      Class.forName(program).getMethod("main", String[].class).invoke(null, (Object) given.toArray(new String[0]));
+      Runtime.getRuntime().halt(0);
     }
 
     // The classes to run, and the method glob that was named for a class (or null: all of it).

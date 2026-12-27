@@ -757,6 +757,46 @@ fn app_ops_and_notification_policy_native_and_stock_agree_on_android() {
     assert_eq!(call("app_ops", &op, json!({})).expect("auto")["backend_used"], "native", "auto prefers native from API 30");
 }
 
+/// `notification_post` by each path and `notifications` read alike by both after each (#2471): a post
+/// replaced under its tag at once, then a channel, its importance and buttons by the agent. The posts
+/// are cleared.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn notification_post_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(avd);
+        sim_api::call_method(&mut session, method, &p)
+    };
+    let shell = json!({"device": avd, "bundle_id": "com.android.shell"});
+    for backend in ["native", "stock"] {
+        for text in ["one", "two", "three"] {
+            let out = call("notification_post", json!({"text": text, "title": "Parity", "tag": "parity", "backend": backend}))
+                .unwrap_or_else(|e| panic!("{backend} {text}: {e}"));
+            assert_eq!((&out["notification"]["text"], &out["notification"]["channel"]), (&json!(text), &json!("shell_cmd")), "{out}");
+        }
+        let run = parity("notifications", &shell);
+        assert!(run.diffs.is_empty(), "after {backend}: {:?}\nnative {}\nstock {}", run.diffs, run.native, run.stock);
+    }
+    let look = json!({"text": "Lunch?", "tag": "parity", "channel": "simee_parity", "importance": "high",
+        "actions": [{"label": "Reply", "intent": {"action": "dev.simee.parity.REPLY", "kind": "broadcast"}},
+            {"label": "Open", "intent": {"data": "https://example.com"}}]});
+    let out = call("notification_post", look.clone()).expect("auto");
+    let n = &out["notification"];
+    assert_eq!((&out["backend_used"], &n["channel"], &n["importance"]), (&json!("native"), &json!("simee_parity"), &json!(4)), "{out}");
+    assert_eq!(n["actions"], json!(["Reply", "Open"]), "{out}");
+    let run = parity("notifications", &shell);
+    assert!(run.diffs.is_empty(), "{:?}\nnative {}\nstock {}", run.diffs, run.native, run.stock);
+    let mut stock = look;
+    stock["backend"] = json!("stock");
+    assert!(call("notification_post", stock).expect_err("no option for them").contains("has no option for a channel"));
+    call("notification", json!({"action": "clear_all", "bundle_id": "com.android.shell"})).expect("cleared");
+}
+
 /// `app_links get` both ways (#2617): `DomainVerificationManager` and `pm get-app-links` read the
 /// same report for a package with verified domains (`SIMEE_E2E_LINKS_APP`, else Google Messages,
 /// which Google images carry), with and without a user's selections.
@@ -1005,6 +1045,13 @@ fn settings_native_and_stock_agree_on_ios() {
     let refused = |backend: &str| json!({"bundle_id": "dev.simee.none", "payload": {"aps": {"alert": "hi"}}, "backend": backend});
     let (native, stock) = (call("push", refused("native")), call("push", refused("stock")));
     assert!(native.is_err() && native == stock, "{native:?} / {stock:?}");
+    // `notification_post` is the same push (#2471): the same refusal, and to an app that takes one it says what it was.
+    let post = |app: &str, backend: &str| json!({"bundle_id": app, "title": "simee", "text": "hi", "backend": backend});
+    for backend in ["native", "stock"] {
+        assert_eq!(call("notification_post", post("dev.simee.none", backend)), native, "{backend}");
+        let sent = call("notification_post", post("com.apple.Preferences", backend)).unwrap_or_else(|e| panic!("{backend}: {e}"));
+        assert_eq!((&sent["via"], &sent["backend_used"]), (&json!("push"), &json!(backend)), "{sent}");
+    }
     call("content_size", json!({"size": size})).expect("size put back");
     call("appearance", json!({"mode": mode})).expect("mode put back");
 }

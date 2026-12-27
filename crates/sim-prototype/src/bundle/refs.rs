@@ -27,6 +27,11 @@ fn has_placeholder(id: &str) -> bool {
     })
 }
 
+/// The images `spec` names in its tree, its share arguments, its uploads and its players.
+pub(crate) fn image_references(spec: &Value) -> Vec<String> {
+    References::of(spec).images
+}
+
 impl References {
     pub(super) fn read(spec: &[u8]) -> Result<References> {
         let document = json::parse(spec, C::SpecInvalidJson, "spec.json", Some(C::SpecInvalid))?;
@@ -39,6 +44,10 @@ impl References {
         if validate_spec(&document.text, &options).is_err() {
             return fail(C::SpecInvalid, "spec.json");
         }
+        Ok(References::of(value))
+    }
+
+    fn of(value: &Value) -> References {
         let mut references = References::default();
         if let Some(root) = value.get("root") {
             references.collect(root);
@@ -49,7 +58,7 @@ impl References {
         dedupe(&mut references.images);
         dedupe(&mut references.fonts);
         dedupe(&mut references.media);
-        Ok(references)
+        references
     }
 
     fn image(&mut self, slot: Option<&Value>) {
