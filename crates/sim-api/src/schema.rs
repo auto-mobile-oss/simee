@@ -170,6 +170,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "event" | "call" | "icon" if method == "prototype" => Str,
         "data" | "outcome" if method == "prototype" => Obj,
         "assets" if method == "prototype" || method == "prototype_export" => Objects,
+        // Its device media items (#4055): what to do, host files, a `/data` pointer.
+        "files" if method == "prototype" => Strings,
+        "into" if method == "prototype" => Str,
         "pin" if method == "prototype" => Bool,
         // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
         "mock_backends" => Obj,

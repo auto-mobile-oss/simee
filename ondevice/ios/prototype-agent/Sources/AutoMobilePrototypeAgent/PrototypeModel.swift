@@ -616,6 +616,9 @@
             return outcome
         }
 
+        /// The shown prototype's device media items (#4055), where a host can put some.
+        @ObservationIgnored var deviceMedia: PrototypeDeviceMedia?
+
         /// Uploaded assets are tracked independently of session transitions.
         func putAsset(_ id: String, _ image: UIImage, data: Data) {
             assets[id] = image

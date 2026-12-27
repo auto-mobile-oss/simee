@@ -108,6 +108,9 @@ internal class PrototypePlatformDispatcher(
     require(module.supportsSimulation) {
       "unsupported: platform module does not support simulation"
     }
+    if (module is PrototypeScriptedResultModule) {
+      outcome["result"]?.let { module.checkScripted(call, it) }
+    }
     synchronized(pending) {
       check(!closed) { "Prototype is inactive" }
       outcomes.enqueue(call, outcome)
@@ -215,18 +218,23 @@ internal class PrototypePlatformDispatcher(
   }
 
   /**
-   * A queued sign-in or purchase still takes effect, so its module turns the outcome into its own
-   * answer.
+   * A queued outcome as the call gets it, since what it means can depend on the call: a queued pick
+   * names media items (#4055), and a queued sign-in or purchase still takes effect (#4094).
    */
   private fun scriptedResult(
     call: Pending,
     args: JsonObject?,
     scripted: PlatformCallResult,
-  ): PlatformCallResult =
-    (registry.module(call.action.call) as? PrototypeStagedCallModule)?.outcome(
-      PlatformCall(call.id, call.action.call, args ?: JsonObject(emptyMap())),
-      scripted,
-    ) ?: scripted
+  ): PlatformCallResult {
+    val asked = PlatformCall(call.id, call.action.call, args ?: JsonObject(emptyMap()))
+    return when (val module = registry.module(call.action.call)) {
+      is PrototypeStagedCallModule -> module.outcome(asked, scripted)
+      is PrototypeScriptedResultModule ->
+        if (scripted is PlatformCallResult.Success) module.scripted(asked, scripted.value)
+        else scripted
+      else -> scripted
+    }
+  }
 
   private suspend fun settle(call: Pending, result: PlatformCallResult) {
     if (call.action.call == "clipboard.paste" && result is PlatformCallResult.Success) {
