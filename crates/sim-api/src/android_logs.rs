@@ -55,7 +55,7 @@ const SILENT_RETRY: Duration = Duration::from_secs(30);
 const FIRST_LINE: Duration = Duration::from_millis(1_500);
 
 /// How many lines a regex read scans before the regex and `lines` cut them: all a window holds.
-const SCAN_ALL: usize = 1 << 24;
+pub(crate) const SCAN_ALL: usize = 1 << 24;
 
 /// Lines `logs` answers when `lines` isn't given.
 const DEFAULT_LINES: u64 = 1_000;
