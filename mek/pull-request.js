@@ -146,6 +146,7 @@ await Promise.all([
   // them). mek fetches with the network and builds offline on a warm slot, reading grotz through mek job's proxy.
   bazel({
     report: "ondevice-android", // the name scripts/ci/job-scope.sh maps the job to
+    when: ondevice,
     command: "test",
     configs: ["android", "ci"],
     targets: [
