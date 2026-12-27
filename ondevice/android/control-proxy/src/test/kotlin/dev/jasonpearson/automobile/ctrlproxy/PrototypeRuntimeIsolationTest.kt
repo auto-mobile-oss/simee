@@ -221,6 +221,7 @@ class PrototypeRuntimeIsolationTest {
     private const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
     private val SERVICE_MODULES =
       setOf(
+        "auth",
         "haptics",
         "sound",
         "location",

@@ -2,7 +2,7 @@
 //! `act_around.rs` before and after each input (its `METHODS`) and plan step. Off by default.
 //!
 //! The policy is `sim_core::alert_policy`'s: a mode (`report`, `allow`, `deny`, `allow_once`) and
-//! optional `match` entries that name a button for an alert whose text contains something. It is
+//! optional `match` entries that name a button for an alert whose text contains something, or leave it. It is
 //! kept in the memory of the process that serves the API (as a `watch` feed is), per device, and
 //! ends with that process: a CLI call that runs in-process (no `simee serve` to forward to) sets
 //! nothing that outlasts it, so a front end that keeps no server passes `system_alerts` on the call. Both platforms (iOS #4560).
@@ -10,10 +10,8 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use sim_core::alert_policy::{Mode, Policy};
-
-use crate::params::str_param;
 
 static POLICIES: Mutex<Option<HashMap<String, Policy>>> = Mutex::new(None);
 
@@ -45,40 +43,26 @@ fn set(udid: &str, policy: Option<Policy>) {
     }
 }
 
-fn describe(policy: Option<&Policy>) -> Value {
-    match policy {
-        None => json!({"mode": "off", "match": []}),
-        Some(p) => json!({"mode": p.mode.as_str(), "match": p.matches}),
-    }
-}
-
 /// Runs `system_alert_policy` on the device `udid`: without `mode` or `match`, reads the
 /// policy; with `mode`, sets it (`off` clears it) together with `match`.
 pub(crate) fn call(udid: &str, p: &Value) -> Result<Value, String> {
-    let mode = match p.get("mode") {
-        None | Some(Value::Null) => None,
-        Some(_) => Some(Mode::parse(str_param(p, "mode").ok_or_else(|| format!("`mode` is one of {}", Mode::CHOICES))?)?),
-    };
-    let matches = Policy::matches_from(p.get("match"))?;
-    match mode {
-        None if !matches.is_empty() || p.get("match").is_some_and(|m| !m.is_null()) => {
-            Err(format!("`match` goes with a `mode` (one of {}): the policy is set whole", Mode::CHOICES))
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if !given("mode") {
+        if given("match") {
+            return Err(format!("`match` goes with a `mode` (one of {}): the policy is set whole", Mode::CHOICES));
         }
-        None => Ok(describe(get(udid).as_ref())),
-        Some(None) => {
-            set(udid, None);
-            Ok(describe(None))
-        }
-        Some(Some(mode)) => {
-            let policy = Policy { mode, matches };
-            set(udid, Some(policy.clone()));
-            Ok(describe(Some(&policy)))
-        }
+        return Ok(Policy::to_json(get(udid).as_ref()));
     }
+    let policy = Policy::parse(p)?;
+    let answer = Policy::to_json(policy.as_ref());
+    set(udid, policy);
+    Ok(answer)
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

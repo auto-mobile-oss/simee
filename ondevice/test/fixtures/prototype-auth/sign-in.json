@@ -1,0 +1,56 @@
+{
+  "auth": {
+    "provider": "fake",
+    "accounts": [
+      { "id": "u1", "name": "Ada Lovelace", "email": "ada@example.test", "avatar": "ada" },
+      { "id": "u2", "name": "Grace Hopper", "email": "grace@example.com" }
+    ],
+    "sessionTtlSeconds": 120
+  },
+  "cases": [
+    {
+      "name": "a listed account signs in for the authored time",
+      "nowMs": 1000,
+      "tokenId": "id-1",
+      "outcome": { "result": { "userId": "u1" } },
+      "session": { "token": "fake-id-1", "userId": "u1", "expiresAtMs": 121000 },
+      "result": { "userId": "u1", "name": "Ada Lovelace", "email": "ada@example.test" },
+      "platform": { "signedIn": true, "userId": "u1" }
+    },
+    {
+      "name": "an account the spec does not list",
+      "nowMs": 1000,
+      "tokenId": "id-1",
+      "outcome": { "result": { "userId": "u9" } },
+      "error": { "code": "platform_error", "message": "no account u9" }
+    },
+    {
+      "name": "a result without a userId",
+      "nowMs": 1000,
+      "tokenId": "id-1",
+      "outcome": { "result": { "userId": 7 } },
+      "error": { "code": "platform_error", "message": "the sign-in result names no userId" }
+    },
+    {
+      "name": "cancelled keeps its code",
+      "nowMs": 1000,
+      "tokenId": "id-1",
+      "outcome": { "error": { "code": "cancelled", "message": "Sign-in cancelled" } },
+      "error": { "code": "cancelled", "message": "Sign-in cancelled" }
+    },
+    {
+      "name": "unavailable keeps its code",
+      "nowMs": 1000,
+      "tokenId": "id-1",
+      "outcome": { "error": { "code": "unavailable", "message": "offline" } },
+      "error": { "code": "unavailable", "message": "offline" }
+    },
+    {
+      "name": "any other code is a platform error",
+      "nowMs": 1000,
+      "tokenId": "id-1",
+      "outcome": { "error": { "code": "timeout", "message": "slow" } },
+      "error": { "code": "platform_error", "message": "slow" }
+    }
+  ]
+}

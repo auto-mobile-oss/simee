@@ -18,7 +18,7 @@ use std::time::Duration;
 use sim_core::dex_critical;
 use sim_core::host_art::{self, ApiProfile, Framework};
 
-use crate::{Error, Result, lock};
+use crate::{Error, Result, lock, mapped};
 
 /// The file that marks an extraction as finished, holding what it was made for.
 const DONE: &str = ".complete";
@@ -297,14 +297,15 @@ fn image_jars(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     }
 }
 
-/// Rewrites each boot jar's dex so the classes layoutlib registers with plain JNI are called that way
+/// Rewrites each boot jar so ART can map its dex, and so the classes layoutlib registers with plain JNI are called that way
 /// ([`sim_core::dex_critical`]).
 fn patch_jars(dir: &Path, profile: &ApiProfile) -> Result<()> {
     let prefixes = rewritten(profile);
     for (_, jar) in image_jars(dir)? {
         let bytes = std::fs::read(&jar).map_err(Error::io(&jar))?;
         let mut zin = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
-        let mut changed = false;
+        // Stored and aligned, so ART maps the dex from the file: an image's own are stored on any address.
+        let mut changed = !mapped::mappable(&mut zin);
         let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for i in 0..zin.len() {
             let entry = zin.by_index(i).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
@@ -321,9 +322,7 @@ fn patch_jars(dir: &Path, profile: &ApiProfile) -> Result<()> {
                     changed = true;
                 }
             }
-            // Stored, so ART maps the dex from the file.
-            out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))
-                .map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
+            out.start_file(name, mapped::stored()).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
             out.write_all(&data).map_err(Error::io(&jar))?;
         }
         if changed {
@@ -475,6 +474,10 @@ mod tests {
         extract(Path::new(&image), &dir).expect("extracts");
         patch_jars(&dir, host_art::LINUX_X86_64.api_profile(35).expect("35")).expect("patches");
         let jars = image_jars(&dir).expect("every jar is there");
+        for (_, jar) in &jars {
+            let mut zip = zip::ZipArchive::new(File::open(jar).expect("jar")).expect("zip");
+            assert!(mapped::mappable(&mut zip), "{}", jar.display());
+        }
         assert!(jars.len() > 30 && jars.iter().any(|(d, _)| d == "/system/framework/framework.jar"), "{jars:#?}");
     }
 }

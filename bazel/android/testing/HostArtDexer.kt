@@ -10,6 +10,7 @@ import com.android.tools.r8.DiagnosticsHandler
 import com.android.tools.r8.DexIndexedConsumer
 import com.android.tools.r8.origin.Origin
 import java.io.File
+import java.time.LocalDateTime
 import java.util.TreeMap
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -73,7 +74,9 @@ object HostArtDexer {
       error("no test class could be dexed: " + if (rejected.isEmpty()) "the module has none" else "D8 refused\n$refused")
     }
     ZipOutputStream(File(out).outputStream().buffered()).use { zip ->
-      dex.values.forEachIndexed { i, data -> zip.store(if (i == 0) "classes.dex" else "classes${i + 1}.dex", data) }
+      // First, so where each one starts follows from the ones before it.
+      var at = 0
+      dex.values.forEachIndexed { i, data -> at = zip.storeAligned(if (i == 0) "classes.dex" else "classes${i + 1}.dex", data, at) }
       zip.store(REJECTED, rejectedJson(rejected, kind == "tests").toByteArray())
       resources.forEach { (name, data) -> zip.store(name, data) }
     }
@@ -156,13 +159,28 @@ object HostArtDexer {
     append('"')
   }
 
+  /**
+   * [store]s [data] of an entry that starts [at] bytes into the zip on a multiple of 4, the only place ART maps a dex
+   * from, and answers where the next entry starts.
+   */
+  private fun ZipOutputStream.storeAligned(name: String, data: ByteArray, at: Int): Int {
+    val header = 30 + name.length
+    // An extra field is 4 bytes and what it holds. This one is zipalign's.
+    val padding = (4 - (at + header) % 4) % 4
+    val extra = if (padding == 0) ByteArray(0) else byteArrayOf(0x35, 0xD9.toByte(), padding.toByte(), 0) + ByteArray(padding)
+    store(name, data, extra)
+    return at + header + extra.size + data.size
+  }
+
   /** Stored, so ART maps the dex from the file, and with no time of day, so equal inputs make equal jars. */
-  private fun ZipOutputStream.store(name: String, data: ByteArray) {
+  private fun ZipOutputStream.store(name: String, data: ByteArray, extra: ByteArray = ByteArray(0)) {
     val entry = ZipEntry(name)
+    if (extra.isNotEmpty()) entry.extra = extra
     entry.method = ZipEntry.STORED
     entry.size = data.size.toLong()
     entry.crc = CRC32().apply { update(data) }.value
-    entry.time = 0
+    // From a month after a zip's first, for which Java would add a field of its own.
+    entry.timeLocal = LocalDateTime.of(1980, 2, 1, 0, 0)
     putNextEntry(entry)
     write(data)
     closeEntry()

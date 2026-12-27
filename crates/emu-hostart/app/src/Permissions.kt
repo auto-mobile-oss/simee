@@ -2,10 +2,10 @@
 package simee.host
 
 import android.content.pm.PackageManager
-import android.content.pm.PackageParser
 import android.content.pm.PermissionInfo
 import android.content.pm.permission.SplitPermissionInfoParcelable
 import java.io.File
+import org.xmlpull.v1.XmlPullParser
 
 /**
  * A normal permission the manifest asks for is granted from the start, one the user has to allow only once the app has
@@ -16,7 +16,7 @@ class Permissions(resources: File) {
   /** Set once the app's manifest has been read, which asks for [splits] already. */
   var app: App? = null
 
-  private val system by lazy { PackageParser().parsePackage(resources, 0).permissions.associate { it.info.name to it.info } }
+  private val system by lazy { defined(resources) }
   private val splits = splits(resources.resolveSibling("platform.xml"))
   private val allowed = HashSet<String>()
 
@@ -66,6 +66,30 @@ class Permissions(resources: File) {
       "shouldShowRequestPermissionRationale" to { _ -> false },
     )
 
+  /** The permissions the system's manifest defines. PackageParser refuses that manifest: it has flags newer than the parser. */
+  private fun defined(resources: File): Map<String, PermissionInfo> {
+    val made = HashMap<String, PermissionInfo>()
+    manifest(resources).second.use { p ->
+      while (true) {
+        val event = p.next()
+        if (event == XmlPullParser.END_DOCUMENT) return made
+        if (event != XmlPullParser.START_TAG || p.name != "permission") continue
+        @Suppress("DEPRECATION")
+        val one =
+          PermissionInfo().apply {
+            name = p.getAttributeValue(ANDROID, "name")
+            packageName = "android"
+            group = p.getAttributeValue(ANDROID, "permissionGroup")
+            protectionLevel = PermissionInfo.fixProtectionLevel(p.getAttributeIntValue(ANDROID, "protectionLevel", PermissionInfo.PROTECTION_NORMAL))
+            flags = p.getAttributeIntValue(ANDROID, "permissionFlags", 0)
+            labelRes = p.getAttributeResourceValue(ANDROID, "label", 0)
+            descriptionRes = p.getAttributeResourceValue(ANDROID, "description", 0)
+          }
+        made[one.name] = one
+      }
+    }
+  }
+
   /** SystemConfig's reading of `<split-permission name targetSdk><new-permission name/></split-permission>`. */
   private fun splits(xml: File): List<SplitPermissionInfoParcelable> {
     val made = ArrayList<SplitPermissionInfoParcelable>()
@@ -77,14 +101,14 @@ class Permissions(resources: File) {
       val new = ArrayList<String>()
       while (true) {
         when (p.next()) {
-          org.xmlpull.v1.XmlPullParser.END_DOCUMENT -> return made
-          org.xmlpull.v1.XmlPullParser.START_TAG ->
+          XmlPullParser.END_DOCUMENT -> return made
+          XmlPullParser.START_TAG ->
             if (p.name == "split-permission") {
               name = p.getAttributeValue(null, "name")
               sdk = p.getAttributeValue(null, "targetSdk")?.toIntOrNull() ?: (android.os.Build.VERSION_CODES.CUR_DEVELOPMENT + 1)
               new.clear()
             } else if (p.name == "new-permission" && name != null) new += p.getAttributeValue(null, "name")
-          org.xmlpull.v1.XmlPullParser.END_TAG ->
+          XmlPullParser.END_TAG ->
             if (p.name == "split-permission") {
               if (name != null && new.isNotEmpty()) made += SplitPermissionInfoParcelable(name, ArrayList(new), sdk)
               name = null

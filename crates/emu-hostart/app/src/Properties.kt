@@ -4,11 +4,20 @@ package simee.host
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import android.content.res.Resources
+import android.content.res.XmlResourceParser
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import com.android.internal.R
 import java.io.File
 import org.xmlpull.v1.XmlPullParser
+
+const val ANDROID = "http://schemas.android.com/apk/res/android"
+
+/** An APK's own manifest, with the assets it is read from. */
+fun manifest(apk: File): Pair<AssetManager, XmlResourceParser> {
+  val assets = AssetManager.Builder().addApkAssets(android.content.res.ApkAssets.loadFromPath(apk.path)).build()
+  return assets to assets.openXmlResourceParser(assets.findCookieForPath(apk.path), "AndroidManifest.xml")
+}
 
 /** The properties [pkg]'s APK gives itself and its components, as a package manager answers for them. */
 class Properties(apk: File, private val pkg: String) {
@@ -26,10 +35,10 @@ class Properties(apk: File, private val pkg: String) {
   private fun whole(name: String) = if (name.startsWith(".")) pkg + name else if ('.' in name) name else "$pkg.$name"
 
   private fun read(apk: File): List<Entry> {
-    val assets = AssetManager.Builder().addApkAssets(android.content.res.ApkAssets.loadFromPath(apk.path)).build()
+    val (assets, parser) = manifest(apk)
     @Suppress("DEPRECATION") val res = Resources(assets, DisplayMetrics().apply { setToDefaults() }, null)
     val made = ArrayList<Entry>()
-    assets.openXmlResourceParser(assets.findCookieForPath(apk.path), "AndroidManifest.xml").use { p ->
+    parser.use { p ->
       var kind = 0
       var of: String? = null
       while (true) {
@@ -62,7 +71,6 @@ class Properties(apk: File, private val pkg: String) {
     }
 
   private companion object {
-    const val ANDROID = "http://schemas.android.com/apk/res/android"
     val KINDS =
       mapOf(
         "application" to PackageManager.TYPE_APPLICATION,

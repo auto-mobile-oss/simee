@@ -48,7 +48,7 @@ window's texts are, which activity is on top and whether the app went `home`.
 | `service` | a call to a system service that simee has no answer of its own for |
 | `native` | a framework function in C++ that isn't there |
 | `library` | a native library in the APK: host ART loads none yet (#5573) |
-| `outside` | another app, a dialog, a share sheet, the on-screen keyboard, the network, a broadcast nothing receives |
+| `outside` | another app, a dialog, a share sheet, the on-screen keyboard, the network, a broadcast nothing here receives or answers, one the system keeps |
 
 `from` is the app's own line that asked, when there is one. An entry has `harmless`, with the reason, when it is on
 the reviewed list (`sim_core::host_app`): someone read what the framework does with the answer, and it can't
@@ -58,7 +58,7 @@ the screen may differ from a device's; `exact: true` doesn't promise that it won
 `--strict` ends the run at the first entry that isn't on the list (`status: refused`), and refuses an APK with an
 unreviewed native library before it starts.
 
-The list has 57 entries: all that starting our Playground app uses on Android 15 and 16, and most of what 18 steps through it do. A copy of
+The list has 60 entries: all that starting our Playground app uses on Android 15 and 16, and most of what 18 steps through it do. A copy of
 that app without its native library starts under `--strict` with `exact: true`. Expect other apps to reach calls that
 nobody has read yet; `stood_in` names them. A field that brings up the keyboard, a permission dialog, a name looked up
 on the network and an app's own native library always make a run inexact.
@@ -77,6 +77,12 @@ on the network and an app's own native library always make a run inexact.
 - A permission the user decides on is denied until the app asks for it, and then granted with no dialog shown (listed as
   `outside`). It is never refused.
 - Other apps don't exist: a share sheet or a browser is listed as `outside` and nothing opens.
+- A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
+  before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
+  for a result, which another app might have changed. Of the system's own
+  broadcasts only the battery's is sent, full and on a charger as on an emulator. Registering for another that a phone
+  answers at once (the ringer mode, the state of Wi-Fi, USB or Bluetooth audio) is listed as `outside`; the rest are not,
+  as if nothing had happened.
 - A `native` entry never has a `from`, and under `--strict` the run ends after the piece of work that called it, not
   inside it.
 - A native library is listed because the APK has it, whether or not the app loads it.

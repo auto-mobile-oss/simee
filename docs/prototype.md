@@ -181,6 +181,7 @@ device. It works the same way on Android and on iOS simulators:
 | `event: ble.adapter` with `state` and `peripherals` | the `ble.*` calls answer from those peripherals ("Bluetooth Low Energy" below) |
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
+| `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
 
@@ -243,6 +244,30 @@ so `connection` is never `connecting`, and a link the host turns off with the ad
 `ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
 `prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
 
+## Asking for location
+
+- **What asks.** A call the prototype makes, never opening or importing one: `permissions.request` with the name
+  `location`, or `location.request`. A `location` block on its own doesn't ask, on Android as on iOS. Its updates
+  start with the grant, without opening the prototype again. A `map`'s `showUserLocation` doesn't ask either.
+- **Where on Android** (#5556). ProtoViewer asks through `permissions.request` only: its import refuses
+  `location.request`, which is a sensitive call. An imported prototype can draw the position with a `map`'s
+  `showUserLocation` but can't read it: `location.updated` is refused too, and the position can't be copied into
+  its data. A prototype saved on CtrlProxy's launcher can use both calls. CtrlProxy's overlay has no activity to
+  show a prompt over, and the app shell's manifest declares no location permission: there nothing asks, and a
+  missing grant is `permission_denied` at once.
+- **The prompt.** `permissions.request` asks for fine and coarse together. So does `location.request` with
+  `accuracy: "precise"`, the default; `"approximate"` asks for coarse alone. An approximate location is a grant:
+  `/platform/permissions/location` is `granted`, as on iOS, positions say `approximate: true`, and nothing asks again.
+  After a refusal the state is `denied` and the next call asks again; after a refusal for good it is `blocked` and
+  no prompt shows. Android doesn't tell a new process about a refusal for good, so there the state reads
+  `notDetermined`, though still no prompt shows.
+- **`location.request` alone.** A refusal is `permission_denied`. With location services off the call is
+  `unavailable` (`disabled`) without a prompt. On Android `timeoutMs` (10 seconds by default) starts after the
+  prompt is answered; on iOS it includes the time in the prompt.
+- **One prompt at a time**, for every permission of the activity: while another is open the call ends with
+  `too_many_in_flight` in its event, which a location's `__meta` shows as `platform_error`. Calls to
+  `location.request` made while its prompt is open share the answer. Closing the prototype cancels it.
+
 ## ProtoViewer
 
 ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a
@@ -267,6 +292,43 @@ developer tool wouldn't need (#4065). They are Android only so far: iOS waits fo
 
 Bazel builds ProtoViewer debuggable. For a build with the release rule, set `debuggable = False` in
 `ondevice/android/protoviewer/BUILD.bazel`.
+
+## Signing in with the built-in fake provider
+
+A spec with an `auth` block and `auth` in `requires.platform` can sign a user in without any identity
+provider (#4094). `auth.signIn` opens a chooser that the runtime draws in the prototype's own window,
+titled "Simulated sign-in", with the block's `accounts` and Cancel. It shows no provider's name or
+button, and `style: button` opens the same chooser. Rows carry the ids `__signInSheet/account/<id>` and
+`__signInSheet/cancel`, so a test can tap them.
+
+- **Signing in** writes `{userId, name, email}` to `into` (`/data/session` without one) and sets
+  `/platform/auth` to `{signedIn: true, userId}`. If `/data` can't hold the result or the device can't
+  store the session, the call fails with `platform_error` and whoever was signed in stays so.
+- **Relaunch.** The session (a token made on the device, the user's id and when it ends) is kept per
+  prototype id: encrypted with an Android Keystore key, or in the iOS Keychain. The next show of that id
+  starts signed in. `/data/session` is not restored; list it in `storage.keys` if the screen reads it.
+- **Expiry** comes after `sessionTtlSeconds` (3600 without one), counted while the prototype is
+  away too. The stored session goes and `auth.sessionExpired` runs its handler, at the next show if the
+  time ran out while nothing was shown. The handler decides what happens to `/data`. `advance_time_ms`
+  moves the prototype's timers, not this clock: send `auth.sessionExpired` instead.
+- **Signing out** deletes the session and removes what `into` holds. `clear_storage` deletes it as well
+  and signs out the prototype if it is shown.
+- **From the host**, `simulate` with `call: auth.signIn` and `outcome: {result: {userId: "u2"}}` signs that
+  account in without the chooser. `{error: {code}}` keeps `cancelled` and `unavailable`; any other code
+  arrives as `platform_error`, as does an account the spec doesn't list. A cancelled call runs
+  `onError`; `statusKey` and `<into>__meta` say so too.
+
+The token is written to that store and to nothing else: no state, `/data`, event, `inspect` answer, log or
+error carries it, and a failed write is reported by the error's type alone.
+
+`status` reports the module's mode as `fake`. It is there in CtrlProxy, in the Android app shell and in the
+iOS prototype agent. ProtoViewer and an embedded prototype view don't have it. On iOS the session belongs to the app the agent was inserted into (Keychain service
+`dev.automobile.prototype.auth#<id>`) and can outlive that app, so use `clear_storage` to remove it. An
+app signed without an application identifier can't use the Keychain: there the agent doesn't advertise
+`prototype_platform_auth_v1`, and refuses the spec with the reason.
+
+Not yet: a fake store. A spec with `commerce` validates, but no runtime runs `purchase` or `restore`, and none
+advertises `prototype_platform_commerce_v1`. Real identity providers are not planned here.
 
 ## Input and errors
 
@@ -330,6 +392,30 @@ this crate accepts because the check that rejects them is not ported yet.
 mismatch and on a fixture that now matches but is still listed
 (`PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it).
 
+## The platform look
+
+`theme: {"design": "platform"}` asks for the platform's own controls. `designCoverage` in
+`contract/prototype-spec-contract.json` has a row for every node: `native` (the system's control),
+`convention` (what the platform does where it has no such control, with the reason in `why`),
+`material` (still the Material drawing) or `neutral` (nothing to choose). On iOS (#4074):
+
+| Node | Drawn as |
+| --- | --- |
+| `switch` | `UISwitch`; a tap on the label toggles too |
+| `segmentedButton` | `UISegmentedControl` |
+| `select` | a pop-up button with the system menu |
+| `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
+| `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
+| `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
+
+Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
+option already chosen still runs `onTap`. A list item's trailing switch, the bars, dialogs, menus and
+sheets are still drawn as Material. Android's look is Material 3 either way.
+
+`scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
+it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where
+there is more to scroll to; `none` draws nothing, and `fadeEdges` wins when a scroll has both.
+
 ## The `map` node on Android
 
 iOS draws a `map` node with MapKit. On Android ProtoViewer draws it with MapLibre Native (#4098),
@@ -365,8 +451,9 @@ offline style; no bundled tile source or key; the APK size recorded (below).
   the last one applied from the spec or written is skipped, so the authored camera is never written
   back; where a `fit` left the map is written, as on iOS.
 - **`showUserLocation`** (#4683). A dot at the location module's position, tagged `<node id>/user`,
-  while the app is in the foreground and already holds the location permission. The map never asks
-  for it, and reading the position changes neither `/platform/location` nor its events.
+  while the app is in the foreground and holds the location permission, one granted while the prototype
+  is open included. The map never asks for it, and reading the position changes neither
+  `/platform/location` nor its events.
 - **In a `repeat`.** The row binds `camera.data`, `markers.path`, each `polylines[].path` and
   `onMarkerTap`; the marker's own placeholders wait for the marker's row. A marker alias with the
   repeat's name shadows it in `onMarkerTap`.
