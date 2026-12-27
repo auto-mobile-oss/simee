@@ -38,6 +38,9 @@ struct Fake {
     restore_answer: Value,
     platform: &'static str,
     goldens: Value,
+    /// What `failures_watch` and `logs_watch` have after the open.
+    failures: Value,
+    log: Vec<&'static str>,
     calls: Vec<(String, Value)>,
 }
 
@@ -60,6 +63,8 @@ impl Fake {
             restore_answer: json!({"clean": true, "failed": []}),
             platform: "android",
             goldens: json!([]),
+            failures: json!([]),
+            log: Vec::new(),
             calls: Vec::new(),
         }
     }
@@ -101,6 +106,22 @@ impl Methods for Fake {
             self.verdict = "admit";
         }
         match method {
+            "failures_watch" if params["cursor"].is_null() => Ok(json!({"cursor": "f1", "failures": []})),
+            "failures_watch" => Ok(json!({"cursor": "f2", "failures": self.failures})),
+            "logs_watch" => {
+                // A page of one line.
+                let at = params["cursor"].as_str().map_or(0, |c| c.parse::<usize>().expect("cursor"));
+                let line = self.log.get(at).filter(|_| !params["cursor"].is_null());
+                let next = at + usize::from(line.is_some());
+                Ok(json!({"cursor": next.to_string(), "lines": line.into_iter().collect::<Vec<_>>(), "more": next < self.log.len()}))
+            }
+            "logs" => Ok(json!({"lines": self.log, "backend_used": "native"})),
+            "record_start" => Ok(json!({"id": "rec-1"})),
+            "record_stop" => Ok(json!({"id": params["id"]})),
+            "recording_export" => {
+                std::fs::write(params["path"].as_str().expect("path"), b"mp4").expect("writes");
+                Ok(json!({"path": params["path"]}))
+            }
             "golden_list" => Ok(self.goldens.clone()),
             "clone" => {
                 let name = params["name"].as_str().expect("name").to_owned();
@@ -458,7 +479,7 @@ fn session_artifacts_land_in_one_folder_and_close_writes_the_manifest() {
     std::fs::write(art.join("shot.png"), b"abc").expect("writes");
     let id = opened["session"].as_str().expect("session").to_owned();
     let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
-    assert_eq!(out["artifacts"]["files"], 1);
+    assert_eq!((&out["artifacts"]["files"], &out["artifacts"]["incidents"]), (&json!(1), &json!(0)));
     let manifest: Value = serde_json::from_str(&std::fs::read_to_string(art.join("manifest.json")).expect("manifest")).expect("json");
     assert_eq!(manifest["version"], 1);
     assert_eq!(manifest["session"], id);
@@ -940,4 +961,72 @@ fn a_golden_is_cloned_once_and_reset_after() {
     t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": false, "stale_reason": "its runtime changed"}]);
     let err = t.open(&dir, &p).expect_err("stale");
     assert!(err.starts_with("state_unavailable: the golden `golden-17` is stale (its runtime changed)"), "{err}");
+}
+
+/// What a session's `manifest.json` says.
+fn manifest_of(art: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(art.join("manifest.json")).expect("manifest")).expect("json")
+}
+
+#[test]
+fn a_session_captures_crashes_logs_and_a_recording_from_open_to_close() {
+    for platform in ["android", "ios"] {
+        let dir = state_dir(&format!("capture-{platform}"));
+        let art = dir.join("out");
+        let mut t = Fake::new(&[("a", "Booted")]);
+        t.platform = platform;
+        let p = json!({"requirements": {"platform": platform}, "artifacts": {"dir": art, "capture": ["crashes", "logs", "recording"]}});
+        let opened = t.open(&dir, &p).expect("opens");
+        assert!(opened["artifacts"].get("warnings").is_none(), "{opened}");
+        t.log = vec!["one", "two", "three"];
+        t.failures = json!([{"at": "12-26 10:00:00", "kind": "crash", "tag": "data_app_crash", "process": "com.example", "pid": 7,
+            "package": "com.example", "summary": "boom", "report": "boom\nat a.b"}]);
+        t.calls.clear();
+        let now = t.clock.get();
+        let out = close(&mut t, &dir, &json!({"session": opened["session"]}), now).expect("closes");
+        assert_eq!((&out["artifacts"]["files"], &out["artifacts"]["incidents"]), (&json!(3), &json!(1)), "{out}");
+        let manifest = manifest_of(&art);
+        assert_eq!(manifest["incidents"][0]["summary"], "boom");
+        assert_eq!(manifest["incidents"][0]["file"], "crashes/001-crash-com.example.txt");
+        assert!(manifest["incidents"][0].get("report").is_none(), "the text is in the file");
+        assert_eq!(std::fs::read_to_string(art.join("crashes/001-crash-com.example.txt")).expect("report"), "boom\nat a.b");
+        assert_eq!(std::fs::read_to_string(art.join("logs/device.log")).expect("log"), "one\ntwo\nthree\n");
+        assert!(art.join("recordings/rec-1.mp4").is_file());
+        let calls = t.methods();
+        let at = |m: &str| calls.iter().position(|c| *c == m).expect(m);
+        assert!(at("failures_watch") < at("reset") && at("record_stop") < at("reset"), "{calls:?}");
+        let wait = &t.called("failures_watch")[0]["wait_ms"];
+        assert_eq!(wait, if platform == "ios" { 25_000 } else { 0 });
+    }
+}
+
+#[test]
+fn a_session_whose_device_is_gone_leaves_a_manifest_that_says_so() {
+    let dir = state_dir("capture-lost");
+    let art = dir.join("out");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let p = json!({"requirements": {"platform": "android"}, "artifacts": {"dir": art, "capture": ["crashes"]}});
+    t.open(&dir, &p).expect("opens");
+    t.devices.clear();
+    let now = t.clock.get();
+    list(&mut t, &dir, &json!({}), now).expect("lists");
+    let manifest = manifest_of(&art);
+    assert_eq!(manifest["incidents"], json!([{"kind": "device_lost", "at_ms": now}]));
+    assert!(manifest["warnings"][0].as_str().is_some_and(|w| w.contains("the device is gone")));
+}
+
+#[test]
+fn a_sessions_calls_find_its_artifact_directory_while_it_is_open() {
+    let dir = state_dir("artifact-dir");
+    let art = dir.join("out");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let mut p = want();
+    p["artifacts"] = json!({"dir": art});
+    let opened = t.open(&dir, &p).expect("opens");
+    let session = opened["session"].as_str().expect("session").to_owned();
+    assert_eq!(saved::dir_in(&dir, &session), Some(art.to_path_buf()));
+    assert_eq!(saved::dir_in(&dir, "other"), None);
+    let now = t.clock.get();
+    close(&mut t, &dir, &json!({"session": session}), now).expect("closes");
+    assert_eq!(saved::dir_in(&dir, &session), None);
 }

@@ -586,6 +586,17 @@ impl Android {
         Some(info)
     }
 
+    /// The vCPUs AVD `name` asked for: the `-cores` its running emulator was started with, else its
+    /// config's `hw.cpu.ncore`. `None` when no AVD has that name or its config can't be read.
+    pub fn vcpus(&self, name: &str) -> Option<u32> {
+        if !self.env.has_avd(name) {
+            return None;
+        }
+        let line = self.running_of(name).and_then(|r| self.instance_command_line(&r));
+        let started = line.and_then(|(argv, _)| sim_core::relaunch::flag_value(&argv, "cores")?.parse().ok());
+        started.or_else(|| self.describe(name, &[]).avd.map(|a| a.cpus()))
+    }
+
     /// Whether an AVD is named exactly `name` (its UDID), without loading or listing any: one
     /// stat of its pointer, in exact case ([`emu_avd::Env::has_avd`]).
     pub fn has_avd(&self, name: &str) -> bool {
