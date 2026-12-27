@@ -23,8 +23,8 @@ env:
   ARM_ENV: now=EMU_GUEST_SLEEP_SHORT=1
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
-  MODE: ""
-  ROUNDS: "4"
+  MODE: "--guest-profile"
+  ROUNDS: "1"
 
 jobs:
   driver:
@@ -75,8 +75,8 @@ jobs:
       fail-fast: false
       max-parallel: 12
       matrix:
-        image: [36-default, 35-default, 35-google_apis, 34-default, 34-google_apis]
-        replica: [0, 1, 2, 3, 4, 5]
+        image: [36-default]
+        replica: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
