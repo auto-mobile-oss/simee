@@ -56,6 +56,7 @@ class InboundFrameLimits internal constructor(private val maxBytesByType: Map<St
             PrototypeMediaLimits().maxEncodedChunkLength + ENVELOPE_ALLOWANCE_BYTES,
           "put_prototype_asset_commit" to ENVELOPE_ALLOWANCE_BYTES,
           "put_prototype_asset_abort" to ENVELOPE_ALLOWANCE_BYTES,
+          "put_prototype_media_item" to ENVELOPE_ALLOWANCE_BYTES,
         ),
       )
   }

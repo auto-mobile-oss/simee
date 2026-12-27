@@ -23,6 +23,7 @@ import dev.jasonpearson.automobile.protocol.InstallCaCert
 import dev.jasonpearson.automobile.protocol.InstallCaCertFromPath
 import dev.jasonpearson.automobile.protocol.ListDataStores
 import dev.jasonpearson.automobile.protocol.ListPreferenceFiles
+import dev.jasonpearson.automobile.protocol.ListPrototypeMedia
 import dev.jasonpearson.automobile.protocol.ListSavedPrototypes
 import dev.jasonpearson.automobile.protocol.NetworkMockRuleDto
 import dev.jasonpearson.automobile.protocol.PatchPrototype
@@ -34,10 +35,13 @@ import dev.jasonpearson.automobile.protocol.PutPrototypeAssetAbort
 import dev.jasonpearson.automobile.protocol.PutPrototypeAssetBegin
 import dev.jasonpearson.automobile.protocol.PutPrototypeAssetChunk
 import dev.jasonpearson.automobile.protocol.PutPrototypeAssetCommit
+import dev.jasonpearson.automobile.protocol.PutPrototypeMediaItem
 import dev.jasonpearson.automobile.protocol.QueuePrototypeCallOutcome
+import dev.jasonpearson.automobile.protocol.ReadPrototypeMedia
 import dev.jasonpearson.automobile.protocol.RemoveCaCert
 import dev.jasonpearson.automobile.protocol.RemovePreference
 import dev.jasonpearson.automobile.protocol.RemovePrototypeAsset
+import dev.jasonpearson.automobile.protocol.RemovePrototypeMedia
 import dev.jasonpearson.automobile.protocol.RequestAction
 import dev.jasonpearson.automobile.protocol.RequestActivateAccessibilityLink
 import dev.jasonpearson.automobile.protocol.RequestCancelImeCommit
@@ -327,6 +331,7 @@ class CtrlProxyMessageHandler(
             request.mimeType,
             request.size,
             request.sha256,
+            request.item,
           )
         is PutPrototypeAssetChunk ->
           actions.putPrototypeMediaChunk(
@@ -337,6 +342,18 @@ class CtrlProxyMessageHandler(
           )
         is PutPrototypeAssetCommit -> actions.commitPrototypeMedia(request.requestId, request.id)
         is PutPrototypeAssetAbort -> actions.abortPrototypeMedia(request.requestId, request.id)
+        is PutPrototypeMediaItem ->
+          actions.putPrototypeMediaItem(
+            request.requestId,
+            request.id,
+            request.upload,
+            request.name,
+          )
+        is ListPrototypeMedia -> actions.listPrototypeMedia(request.requestId, request.id)
+        is ReadPrototypeMedia ->
+          actions.readPrototypeMedia(request.requestId, request.id, request.item, request.offset)
+        is RemovePrototypeMedia ->
+          actions.removePrototypeMedia(request.requestId, request.id, request.items)
         else -> error("Unexpected prototype request")
       }
     }
@@ -858,6 +875,10 @@ private class RequestRoute(request: WebSocketRequest) {
       is PutPrototypeAssetChunk,
       is PutPrototypeAssetCommit,
       is PutPrototypeAssetAbort,
+      is PutPrototypeMediaItem,
+      is ListPrototypeMedia,
+      is ReadPrototypeMedia,
+      is RemovePrototypeMedia,
       is RemovePrototypeAsset -> RequestGroup.PROTOTYPE
       is ListPreferenceFiles,
       is GetPreferences,

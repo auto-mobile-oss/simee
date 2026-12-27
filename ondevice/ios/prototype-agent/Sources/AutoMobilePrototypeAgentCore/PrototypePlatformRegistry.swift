@@ -281,7 +281,8 @@ public final class PrototypePlatformRegistry {
         let simulation = supportsSimulation ? Self.simulationCapabilities : []
         let moduleCapabilities = modules.values.flatMap { module in
             (module as? PrototypeNotificationsModule)?.capabilities ?? [module.capability]
-        } + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])
+        } + modules.values.flatMap { ($0 as? PrototypeInjectedMediaModule)?.otherCapabilities ?? [] }
+            + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])
         return Set(moduleCapabilities + simulation).sorted()
     }
 
@@ -310,7 +311,8 @@ public final class PrototypePlatformRegistry {
         secureStorage: (any PrototypeSecureValueStore)? = nil,
         auth: (any PrototypeAuthSessionStore)? = nil,
         share: (any PrototypeShareSheet)? = nil,
-        fakeMedia: Bool = false
+        fakeMedia: Bool = false,
+        deviceMedia: PrototypeDeviceMedia? = nil
     )
         -> PrototypePlatformRegistry
     {
@@ -323,6 +325,7 @@ public final class PrototypePlatformRegistry {
             PrototypeBleModule(),
         ] + deviceStatus
         if fakeMedia { modules.append(PrototypeFakeMediaModule()) }
+        if let deviceMedia { modules += PrototypeInjectedMediaModule.all(deviceMedia) }
         if let auth { modules.append(PrototypeAuthModule(store: auth)) }
         if let location { modules.append(PrototypeLocationModule(source: location, bundle: bundle)) }
         if let biometric { modules.append(PrototypeBiometricModule(source: biometric, bundle: bundle)) }
