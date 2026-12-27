@@ -1,7 +1,9 @@
 //! The unit files that run `simee serve` or `simee mcp` as a host service (#4280): a macOS
 //! LaunchDaemon plist and a Linux systemd system unit, each restarting the process when it fails
 //! and stopping it with SIGTERM, which simee drains on (`sim_api_core::shutdown`: calls in flight
-//! stop at a safe point, leases and sessions stay on disk). Pure text: nothing here writes a file
+//! stop at a safe point, leases and sessions stay on disk). Only the server is stopped
+//! (`KillMode=process`, `AbandonProcessGroup`): the emulators it started run on and the next one
+//! finds them. A server killed by hand, with SIGTERM too, comes back. Pure text: nothing here writes a file
 //! or talks to launchctl or systemctl.
 
 use std::path::PathBuf;
@@ -39,6 +41,8 @@ pub struct Unit {
     pub config: PathBuf,
     /// The account the service runs as; required, so a system unit never runs as root by default.
     pub user: String,
+    /// The account's home directory, which launchd doesn't give a daemon (systemd sets `HOME`).
+    pub home: Option<PathBuf>,
     /// Extra arguments after the subcommand and `--config` (`--http 127.0.0.1:8931` for `mcp`).
     pub args: Vec<String>,
 }
@@ -73,7 +77,8 @@ impl Unit {
         if !user_ok {
             return Err(format!("user {:?}: use letters, digits, `_`, `-` and `.`", self.user));
         }
-        let lines = [self.exe.to_string_lossy(), self.config.to_string_lossy()];
+        let home = self.home.as_deref().map(|h| h.to_string_lossy()).unwrap_or_default();
+        let lines = [self.exe.to_string_lossy(), self.config.to_string_lossy(), home];
         if lines.iter().any(|s| s.contains(['\n', '\r'])) || self.args.iter().any(|a| a.contains(['\n', '\r'])) {
             return Err("a path or argument holds a line break".into());
         }
@@ -103,15 +108,21 @@ impl Unit {
     fn plist(&self) -> String {
         let args: String = self.argv().iter().map(|a| format!("    <string>{}</string>\n", xml(a))).collect();
         let log = format!("/var/log/{}.log", name(self.command));
+        let home = self.home.as_deref().map_or_else(String::new, |h| {
+            let h = xml(&h.to_string_lossy());
+            format!("  <key>EnvironmentVariables</key>\n  <dict>\n    <key>HOME</key>\n    <string>{h}</string>\n  </dict>\n")
+        });
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\">\n<dict>\n\
              \x20 <key>Label</key>\n  <string>dev.simee.{cmd}</string>\n\
              \x20 <key>UserName</key>\n  <string>{user}</string>\n\
+             {home}\
              \x20 <key>ProgramArguments</key>\n  <array>\n{args}  </array>\n\
              \x20 <key>RunAtLoad</key>\n  <true/>\n\
              \x20 <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n\
+             \x20 <key>AbandonProcessGroup</key>\n  <true/>\n\
              \x20 <key>ThrottleInterval</key>\n  <integer>5</integer>\n\
              \x20 <key>ExitTimeOut</key>\n  <integer>{stop}</integer>\n\
              \x20 <key>StandardOutPath</key>\n  <string>{log}</string>\n\
@@ -127,8 +138,9 @@ impl Unit {
         let exec: Vec<String> = self.argv().iter().map(|a| systemd_quote(a)).collect();
         format!(
             "[Unit]\nDescription=simee {cmd} (host service)\nAfter=network-online.target\nWants=network-online.target\n\n\
-             [Service]\nType=simple\nUser={user}\nExecStart={exec}\nKillSignal=SIGTERM\nTimeoutStopSec={stop}\n\
-             Restart=on-failure\nRestartSec=5\nSuccessExitStatus=143\nStateDirectory=simee\nRuntimeDirectory=simee\n\n\
+             [Service]\nType=simple\nUser={user}\nExecStart={exec}\nExecReload=/bin/kill -HUP $MAINPID\n\
+             KillSignal=SIGTERM\nKillMode=process\nTimeoutStopSec={stop}\n\
+             Restart=on-failure\nRestartSec=5\nSuccessExitStatus=143\nRestartForceExitStatus=143\nStateDirectory=simee\nRuntimeDirectory=simee\n\n\
              [Install]\nWantedBy=multi-user.target\n",
             cmd = self.command.word(),
             user = self.user,

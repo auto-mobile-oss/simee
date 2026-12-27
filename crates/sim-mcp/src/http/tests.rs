@@ -1893,3 +1893,30 @@ fn orphan_watchdog_fires_after_the_idle_bound_when_a_harness_dies_with_a_session
     assert_eq!(look(IDLE), None, "expired: the idle window starts now");
     assert_eq!(look(IDLE + WINDOW), Some(crate::daemon::Reason::Orphaned));
 }
+
+#[test]
+fn readyz_needs_no_token_and_says_no_more_than_the_method() {
+    let scratch = Scratch::new("readyz");
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(scratch.0.join("t"));
+    });
+    let ask = |head: &str| raw_exchange(rig.running.addr(), format!("{head}\r\nConnection: close\r\n\r\n").as_bytes(), WAIT);
+    let get = || ask("GET /readyz HTTP/1.1\r\nHost: localhost");
+
+    let ready = json!({"ready": true, "reasons": [], "capacity": {}});
+    rig.fake.answer("ready", Ok(ready.clone()));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 200 ") && r.ends_with(&ready.to_string()), "{r}");
+    rig.fake.answer("ready", Ok(json!({"ready": false, "reasons": ["golden `x` is missing or stale"]})));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 503 ") && r.contains("golden `x`"), "{r}");
+    // An error may name a path: it stays here.
+    rig.fake.answer("ready", Err("can't read /Users/ann/x".into()));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 503 ") && r.contains("\"ready\":false") && !r.contains("ann"), "{r}");
+
+    assert!(ask("DELETE /readyz HTTP/1.1\r\nHost: localhost").starts_with("HTTP/1.1 405 "));
+    assert!(ask("GET /readyz HTTP/1.1\r\nHost: evil.example").starts_with("HTTP/1.1 403 "), "DNS rebinding");
+    assert!(ask("GET /mcp HTTP/1.1\r\nHost: localhost").starts_with("HTTP/1.1 401 "), "the endpoint still asks for the token");
+}

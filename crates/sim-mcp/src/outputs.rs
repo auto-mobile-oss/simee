@@ -224,7 +224,9 @@ impl Outputs {
             Some(path) => path,
             None => self.dir.as_ref()?.join(name),
         };
-        sim_core::private_file::write(&path, &json).map_err(|e| eprintln!("simee mcp: {e}; the result is sent inline")).ok()?;
+        sim_core::private_file::write(&path, &json)
+            .map_err(|e| sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: {e}; the result is sent inline")))
+            .ok()?;
         let link = self.keep(owner, tool, args, path.clone(), ours, format!("{tool} result"))?;
         let uri = link["uri"].as_str()?;
         let text = format!(

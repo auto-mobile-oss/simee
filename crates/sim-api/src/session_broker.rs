@@ -82,7 +82,7 @@ const NO_STATE: &str = "no state directory for the broker: set HOME (LOCALAPPDAT
 /// The longest `timeout_s`, and the longest a device lease can be asked for.
 const MAX_S: u64 = 3600;
 /// What the owner of a session's lease starts with; its id follows.
-const OWNER: &str = "session:";
+pub(crate) const OWNER: &str = "session:";
 /// The answer to a `ttl_s`, which sessions had before #5119.
 const NO_TTL: &str = "a session has no `ttl_s`: it lasts while it is used. It is released 120 s after its last call ends, or about 10 s \
                       after its client's last `session_heartbeat`; only a one-shot CLI session can ask for a longer idle window \
