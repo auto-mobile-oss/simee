@@ -204,9 +204,19 @@ impl Outputs {
         if self.inline_max == 0 || !crate::tools::exceeds(value, self.inline_max) {
             return None;
         }
-        let json = serde_json::to_vec(value).ok()?;
+        // A session's inline token goes in the reply, never in a file it didn't ask for.
+        let json = if crate::scope::inline_token(value).is_some() {
+            let mut kept = value.clone();
+            kept["mcp"]["token"] = sim_core::redact::REDACTED.into();
+            serde_json::to_vec(&kept)
+        } else {
+            serde_json::to_vec(value)
+        }
+        .ok()?;
         let path = self.dir.as_ref()?.join(format!("{tool}-{}.json", crate::tasks::new_id()));
-        sim_core::private_file::write(&path, &json).map_err(|e| eprintln!("simee mcp: {e}; the result is sent inline")).ok()?;
+        sim_core::private_file::write(&path, &json)
+            .map_err(|e| sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: {e}; the result is sent inline")))
+            .ok()?;
         let link = self.keep(owner, tool, args, path.clone(), true, format!("{tool} result"))?;
         let uri = link["uri"].as_str()?;
         let text = format!(
@@ -390,6 +400,18 @@ mod tests {
         assert!(outputs.read(&Policy(true), "me", &format!("{uri}?offset=99999999")).unwrap_err().message.contains("past the end"));
         drop(outputs);
         assert_eq!(std::fs::read_dir(dir.join("o")).unwrap().count(), 0, "its files go with the server");
+    }
+
+    #[test]
+    fn a_sessions_inline_token_stays_in_the_reply_and_out_of_the_kept_file() {
+        let dir = Scratch::new("simee-outputs-token");
+        let outputs = Outputs::at(Some(dir.join("o")), 100);
+        let opened = json!({"session": "s", "requirement": {"platform": "android"}, "receipt": {"session": "s", "profile": "p".repeat(200)},
+            "mcp": {"url": "http://127.0.0.1:1/mcp", "token": "f00d".repeat(16)}});
+        let reply = shaped(&outputs, "session_open", opened.clone());
+        assert_eq!(reply["structuredContent"]["mcp"], opened["mcp"], "{reply}");
+        let kept = outputs.read(&Policy(true), "me", &link(&reply)).unwrap();
+        assert!(kept["text"].as_str().is_some_and(|t| t.contains("[redacted]") && !t.contains("f00df00d")), "{kept}");
     }
 
     #[test]

@@ -119,6 +119,8 @@ enum PrototypeStrictCapabilities {
                 "chart": "chart",
                 "list": "lazy_list",
                 "menu": "menus",
+                "contextMenu": "context_menu",
+                "popover": "context_menu",
                 "tooltip": "tooltip",
                 "drawer": "drawer",
                 "adaptive": "adaptive",

@@ -153,6 +153,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_retention" | "perf_record_delete" | "mem_artifact_delete" => Destroy,
         // The farm (#207): its status reads; the ceiling, given one, is set for every process.
         "farm_status" => Read,
+        "ready" => Read,
         "farm_ceiling" => Set,
         // The lease table (#2461): taking, renewing, releasing and forcing change who may act; a
         // status reads (`call_effect`).
@@ -781,11 +782,11 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling"
-        | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
-        | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install"
-        | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
-        | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
+        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "farm_status" | "ready"
+        | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play"
+        | "scene_record" | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage"
+        | "tooling_install" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
+        | "tooling_xcode" | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "device_snapshot" | "info"
         | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,

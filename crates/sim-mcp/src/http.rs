@@ -56,8 +56,10 @@ mod tls;
 use conn::Conn;
 pub use oauth::{METADATA_PREFIX, OAuth};
 
-/// The one path the transport serves.
+/// The path the transport serves MCP at.
 pub const ENDPOINT: &str = "/mcp";
+/// Where a load balancer asks whether this host can take work: no token, no session.
+pub const READY: &str = "/readyz";
 /// Where `simee mcp --http` listens when given no address.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8377";
 /// The token file's name in simee's state directory.
@@ -1756,7 +1758,7 @@ impl Exchange<'_> {
             return self.video();
         }
         let metadata = self.shared.oauth.as_ref().filter(|o| head.path == o.metadata_path());
-        if head.path != ENDPOINT && metadata.is_none() {
+        if head.path != ENDPOINT && head.path != READY && metadata.is_none() {
             return self.fail(404, INVALID_REQUEST, &format!("the MCP endpoint is {ENDPOINT}"), &[]);
         }
         if self.shared.loopback && head.header("host").is_some_and(|h| !loopback_host(host_of(h))) {
@@ -1764,6 +1766,9 @@ impl Exchange<'_> {
         }
         if head.header("origin").is_some_and(|o| !origin_allowed(o)) {
             return self.fail(403, INVALID_REQUEST, "requests from this origin are refused (only loopback origins are served)", &[]);
+        }
+        if head.path == READY {
+            return self.ready();
         }
         if let Some(oauth) = metadata {
             // Protected resource metadata (RFC 9728): public, so a client can find where to sign in.
@@ -1799,6 +1804,23 @@ impl Exchange<'_> {
             "DELETE" => self.delete(),
             _ => self.fail(405, INVALID_REQUEST, "the MCP endpoint takes POST, GET and DELETE", &[("Allow", "GET, POST, DELETE".into())]),
         }
+    }
+
+    /// `GET /readyz` (#4280): the `ready` method's answer, 200 when the host can take work and 503 when
+    /// it can't, for a load balancer that has no token. It names pools and goldens, no path; an
+    /// error, which might, is only said to be one.
+    fn ready(self) -> bool {
+        if self.head.method != "GET" {
+            return self.fail(405, INVALID_REQUEST, "the readiness check takes GET", &[("Allow", "GET".into())]);
+        }
+        let unready = |why: &str| json!({"ready": false, "reasons": [why]});
+        let answer = if sim_api::shutdown::shutting_down() {
+            unready("the server is shutting down")
+        } else {
+            self.shared.backend.call("ready", &json!({})).unwrap_or_else(|_| unready("the host's state can't be read"))
+        };
+        let status = if answer["ready"] == true { 200 } else { 503 };
+        write_response(self.stream(), status, &[("Cache-Control", "no-store".into())], answer.to_string().as_bytes(), false).is_ok()
     }
 
     /// `GET /stream.avcc?t=<ticket>`: a device's live video for the device view (`crate::viewer`).

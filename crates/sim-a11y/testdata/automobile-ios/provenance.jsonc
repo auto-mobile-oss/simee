@@ -1,0 +1,8 @@
+{
+  "provenance": "derived",
+  "summary": "settings.json, form.json, alert.json: what AutoMobile's own iOS converter answers for three screens simee recorded, as the nodes under the application node (#5457)",
+  "source": "AutoMobile (https://github.com/auto-mobile-oss/auto-mobile) at commit c6edacc84f7cb96cb97d769bff6d8640e487af58, src/features/observe/ios/IosHierarchyConverter.ts and src/features/observe/android/StableNodeIdentity.ts, run by compare.ts beside this file",
+  "derivedFrom": "../a11y-axserver-accessibility-ios27.2.json (Settings' Accessibility page), ../a11y-axserver-webauth-ios27.2.json (a sample app's sign-in page in ASWebAuthenticationSession) and ../a11y-axserver-alert-ios26.5.json (the location prompt over Maps), each made an observe frame as `frame` in ios_automobile_tests.rs does",
+  "edits": "not a recording of AutoMobile's runner: compare.ts writes the runner's fields from simee's frame; members sorted by name",
+  "date": "2026-12-26",
+}

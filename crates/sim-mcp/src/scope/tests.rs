@@ -1,4 +1,10 @@
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
 use super::*;
+use crate::backend::fake::{Fake, Scratch};
+use crate::rpc::{EXT_TASKS, META_CLIENT_CAPS, META_VERSION, MODERN};
+use crate::server::Timing;
 
 fn target<'a>(session: &'a str, device: &'a str) -> Target<'a> {
     Target { session, device, owner: "session:s-1" }
@@ -113,6 +119,7 @@ fn what_session_open_asks_is_checked_before_a_device_is_taken() {
         json!({"tools_disabled": ["not_a_tool"]}),
         json!({"tools_disabled": [1]}),
         json!({"devices": ["*"]}),
+        json!({"inline_token": "yes"}),
     ] {
         assert!(Ask::parse(&bad).is_err(), "{bad}");
     }
@@ -167,4 +174,68 @@ fn fleet_tools_are_named_by_prefix_and_by_name() {
     for tool in ["tap", "type", "screenshot", "observe", "boot", "shutdown", "install", "launch", "devices", "logs", "network_flows"] {
         assert!(!is_fleet(tool), "{tool}");
     }
+}
+
+/// The token asked for inline is in the live reply, or a task's first answer, and nowhere a call is
+/// recorded: not the call `sim-api` sees (so no session record, receipt or trace), nor the audit log.
+#[test]
+fn an_inline_token_is_in_the_reply_alone() {
+    let scratch = Scratch::new("inline-token");
+    let log_path = scratch.0.join("audit.log");
+    let log = crate::audit::AuditLog::open(crate::audit::Config::new(log_path.clone())).expect("audit log");
+    let safety = Arc::new(Safety::new(crate::policy::Policy::default(), Some(log)));
+    let fake = Arc::new(Fake::with_devices());
+    fake.answer("session_open", Ok(json!({"session": "s-1", "device": "phone", "owner": "session:s-1"})));
+    let scopes = Arc::new(Scopes::default());
+    let scoping = Arc::new(Scoping {
+        inner: fake.clone(),
+        scopes: scopes.clone(),
+        base: Arc::new(Safety::default()),
+        url: "http://127.0.0.1:1/mcp".into(),
+        dir: Some(scratch.0.join("tokens")),
+        authenticated: true,
+        keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+    });
+    let (tx, rx) = channel::<String>();
+    let tx = Mutex::new(tx);
+    let sink: crate::tasks::Sink = Arc::new(move |line| drop(lock(&tx).send(line)));
+    let server = Server::with_safety(scoping, sink, Timing::default(), Toolsets::all(), safety);
+    let ask = |method: &str, mut params: Value, tasks: bool| {
+        let caps = if tasks { json!({"extensions": {EXT_TASKS: {}}}) } else { json!({}) };
+        params["_meta"] = json!({META_VERSION: MODERN, META_CLIENT_CAPS: caps});
+        server.handle_line(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string());
+        serde_json::from_str::<Value>(&rx.recv_timeout(Duration::from_secs(10)).expect("a reply")).expect("json")["result"].clone()
+    };
+    let open = |mcp: Value| json!({"name": "session_open", "arguments": {"requirements": {"platform": "android"}, "mcp": mcp}});
+    let live = || lock(&scopes.entries)[0].token().to_owned();
+
+    // Not asked for: the reply names the file alone.
+    let plain = ask("tools/call", open(json!({})), false);
+    assert!(plain["structuredContent"]["mcp"]["token_file"].is_string() && !plain.to_string().contains(&live()), "{plain}");
+
+    let reply = ask("tools/call", open(json!({"inline_token": true})), false);
+    let first = live();
+    assert_eq!(reply["structuredContent"]["mcp"]["token"], json!(first), "{reply}");
+
+    // A task hands it over once, then keeps the result without it.
+    let task = ask("tools/call", open(json!({"inline_token": true})), true)["taskId"].clone();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let done = loop {
+        let got = ask("tasks/get", json!({"taskId": task}), true);
+        if got["status"] == "completed" {
+            break got;
+        }
+        assert!(std::time::Instant::now() < deadline, "{got}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let second = live();
+    assert_eq!(done["result"]["structuredContent"]["mcp"]["token"], json!(second), "{done}");
+    let again = ask("tasks/get", json!({"taskId": task}), true);
+    assert_eq!(again["result"]["structuredContent"]["mcp"]["token"], "[redacted]", "{again}");
+    assert!(!again.to_string().contains(&second), "{again}");
+
+    assert!(fake.called("session_open").iter().all(|p| p.get("mcp").is_none()), "sim-api isn't told of the token");
+    let log = std::fs::read_to_string(&log_path).expect("audit log");
+    assert_eq!(log.lines().filter(|l| l.contains("session_open")).count(), 3, "{log}");
+    assert!(!log.contains(&first) && !log.contains(&second), "{log}");
 }

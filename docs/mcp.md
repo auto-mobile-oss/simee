@@ -48,8 +48,19 @@ Logs: `simee mcp` (and `simee serve`) take `--log-format text|json`, `--log-sink
 `--log-level` (a level or `RUST_LOG`-style directives such as `warn,sim_mcp=debug`) and `--log-dir`,
 or `SIMEE_LOG_FORMAT`, `SIMEE_LOG_SINK`, `SIMEE_LOG_LEVEL` and `SIMEE_LOG_DIR`. The default is the
 text on stderr it always was. With `json`, every line on stderr is one object with `time`, `level`,
-`target` and `message`. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
+`target` and `message`, a panic and the error the server ends with included. An API call that fails
+is logged as a warning, and each one's start and success at `debug`, from `sim_api::call`
+(`--log-level info,sim_api::call=debug` keeps them, `info,sim_api::call=off` drops them all) with `method`, `device` as the call gave it, `session` or `lease`
+when the call names its `owner`, and at its end `code` (the error's, [api.md](api.md)) and `elapsed_ms`; never a
+parameter's value or the error's text, which can hold what was typed. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
 directory (default `<state dir>/serve`).
+
+With any of the four given (a flag or its variable), the server also logs `simee: heartbeat` at
+`info` from `sim_api::heartbeat` as it starts and every 30 seconds after, with `in_flight` (the API
+calls running) and `oldest_ms` (the oldest one's age, 0 with none). It has a thread of its own, so a
+stuck call doesn't stop it: no heartbeat for three intervals means a dead or hung process, and an
+`oldest_ms` that keeps growing a stuck call (a long poll or a boot is a long call too). Plain defaults
+log none; `--log-level info,sim_api::heartbeat=off` turns it off.
 
 A test or smoke run sets `SIMEE_STATE_DIR` (or `SIMEE_MCP_AUDIT_DIR`, or passes `--no-audit-log`) so
 its calls stay out of the user's own log.
@@ -386,7 +397,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `app_info`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `ready`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `app_info`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
 | `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad` | Android |
@@ -839,6 +850,11 @@ CI job) need no agreed ports. The TLS and non-loopback rules apply to every port
 `simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
 the server printed.
 
+`GET /readyz` says whether this host can take work: 200 or 503, with `ready`'s answer (`{ready, reasons,
+capacity: {ios: {free, max}, android: {free, max}}}`) as JSON. It needs no token, so a load balancer can poll it
+every few seconds: it starts no process, and its reasons name pools and goldens but no path. On a loopback
+bind it answers loopback host names only, as `/mcp` does. [farm.md](farm.md#a-host-service) says what `ready` checks.
+
 ### Private daemon
 
 A harness that starts `simee mcp --http` for its own use can have it clean up after itself
@@ -1025,7 +1041,8 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
   "When a session is released").
 - `session_open` with `mcp` over HTTP mints a bearer token for one session's device only, with no fleet
   tools, that dies at `session_close` or the session's end ([mcp-safety.md](mcp-safety.md) "A token for one
-  session's device").
+  session's device"). The client sends it to the answered `mcp.url` as `Authorization: Bearer <token>`: the
+  token is the line in the file `mcp.token_file` names, or `mcp.token` when `inline_token: true` asked for it.
 - A `--no-default-features` build has no TLS and no OAuth. Over HTTPS the token is protected from the
   network. Without TLS, for access from another
   machine put the server behind a TLS-terminating reverse proxy (nginx, Caddy) on the same host,

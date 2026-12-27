@@ -353,7 +353,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "requirements" if method == "session_open" => Obj,
         "one_shot" if method == "session_open" => Bool,
         "idle_s" if method == "session_open" => Int,
-        // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?}, served by `simee mcp --http`.
+        // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?, inline_token?}, served by `simee mcp --http`.
         "mcp" if method == "session_open" => Obj,
         // session_open's hosted device (#4122): the provider's name in providers.json.
         "provider" if method == "session_open" => Str,
