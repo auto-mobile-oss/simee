@@ -248,7 +248,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Writes the video at `out`; reads the clip and draws on the host's CPU (#3605).
         "demo_render" => Act,
         // Runs the code in the files it is given, on the host (host ART) or through Gradle (#4486).
-        "host_test" => Danger,
+        "host_app" | "host_test" => Danger,
         // Runs the build code of the project it is given, on the host (#4784).
         "build_app" => Danger,
         "pool_run" => Act,
@@ -808,6 +808,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "pools"
         | "demo_list"
         | "demo_render"
+        | "host_app"
         | "host_test"
         | "build_app"
         | "pool_run"

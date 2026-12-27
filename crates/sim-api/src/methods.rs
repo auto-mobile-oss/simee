@@ -29,7 +29,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "identity",
         "",
-        "This process's build, executable and environment (hashed): the CLI forwards a command to a server only when they match its own",
+        "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment \
+         (hashed), app (`simee`, or `simee-desktop` for the window) and state_dir. The CLI forwards a command to a server only when \
+         they all match its own",
     ),
     (
         "host",
@@ -66,7 +68,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free \
          disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
-         counts the findings by status. `simee doctor` renders it",
+         counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
     ),
     (
         "devices_usage",
@@ -1048,7 +1050,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
-         `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
+         `screen`'s units, which differ on a folded Android foldable). captured_ns is when simee had the pixels, on the clock of an observe frame's. simulate shows the screen as a viewer with that color vision \
          or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
          0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. \
          crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read \
@@ -1455,13 +1457,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype_export",
-        "spec, format(compose|swiftui|embed), path?, package?, overwrite?",
+        "spec, format(compose|swiftui|embed|web), path?, package?, overwrite?, frame?, assets?",
         "A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose \
          (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web \
          package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with \
          no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents \
-         is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. Not yet: the web page itself and its \
-         live preview",
+         is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a \
+         browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it \
+         needs path, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB) and also returns frame, \
+         icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. Not yet: a live preview",
     ),
     (
         "demo_list",
@@ -1488,6 +1492,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Gradle runs `<module>:assemble<Variant>` (module `app`, variant `debug`) with the project's wrapper and answers that variant's APKs, newest first (`debug` answers every flavor's; an unsigned one can't be installed and isn't answered). \
          Bazel builds the label `target` with `--config=<configuration>` (default: `android` where the workspace defines it), and gives a `.app` when `target_os` is an Apple one. \
          One build of a project runs at a time. Runs the project's own build code on this host: not a read. Names no device. Long-running",
+    ),
+    (
+        "host_app",
+        "apk, activity?, steps?, strict?, timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+        "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). \
+         `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
+         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
+         steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, error?}. \
+         No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
+         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. \
+         The app's code runs as this user with no sandbox round it: run only APKs you trust. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
     ),
     (
         "host_test",
@@ -1677,25 +1693,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "pinch",
-        "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; \
+        "device, x?, y?, coordinate_space?(absolute|normalized|percent), direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "Two-finger pinch about pixel (x, y) (or coordinate_space, as tap's; default: screen center) from distance_start to distance_end pixels apart (or scale times the start; \
          direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
     ),
     (
         "multi_touch",
-        "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
+        "device, action(tap|long_press|swipe), x?, y?, coordinate_space?(absolute|normalized|percent), fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "2-5 fingers (default 2) in a row about (x, y) (pixels, or coordinate_space, as tap's) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction. finger_spacing and distance are always pixels",
     ),
     (
         "drag_path",
-        "device, points, hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
+        "device, points, coordinate_space?(absolute|normalized|percent), hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "One finger along points [{x, y, duration_ms?}] (pixels, or coordinate_space, as tap's; 2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
     ),
     (
         "drag_and_drop",
-        "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+        "device, from, to, coordinate_space?(absolute|normalized|percent), search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
         "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over \
-         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or \
+         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} (pixels, or coordinate_space, as tap's) or \
          a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true \
          first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting \
          SpringBoard once, until false or shutdown)",
@@ -2844,7 +2860,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50), screenshot?(false); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
@@ -2882,7 +2898,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; \
          the answer's scope says applied, nodes_before, nodes_after, app and region. suggest: N adds suggestions, the N likeliest \
          things to do on the main display, best first: {type: input|toggle|scroll|navigation|action, label, confidence, method, params, window, key}, where method \
-         with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. Android: simee's UiAutomation server (app_process, no APK), started by the \
+         with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. screenshot: true adds screenshot, the main display's PNG taken right after the read: \
+         {png, width, height, captured_ns, seq (the frame's), skew_ms (how long after the frame's captured_ns)}. Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
          process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
@@ -2900,7 +2917,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?, screenshot?(false); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -2916,7 +2933,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it \
          (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
-         is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
+         is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). screenshot: true adds observe's screenshot, of the last frame, to an answer that has one. Errors as \
          observe's",
     ),
     (
@@ -3188,7 +3205,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a \
          one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own \
          dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any \
-         language) on an alert whose title or message contains the text (any alert without it); a match entry wins over the mode, and an ANR of a system process is \
+         language) on an alert whose title or message contains the text (any alert without it), or {text_contains?, leave: true}, which leaves that alert \
+         showing for a test of the undecided state while the mode answers the others: a phase that ends on it says left: true and alert {kind, title, message}, with no warning; a match entry wins over the mode, and an ANR of a system process is \
          still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and \
          buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts \
          {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the \
@@ -3542,13 +3560,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "notification_post",
-        "device, text, title?, tag?, picture?, backend?(auto|native|stock)",
-        "Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
+        "device, text, title?, backend?(auto|native|stock); iOS: bundle_id, set?; Android: tag?, picture?, channel?, importance?(min|low|default|high), actions?",
+        "Posts a notification (#2471). Android, a local one: `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
          `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
          `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. picture: a PNG, JPEG, GIF or WebP file on the host \
-         (16 MiB at most), shown as the big picture and read back as `picture: true`. The shell command has no option for a channel (its posts are in `shell_cmd`) or for action buttons. Posting needs the \
+         (16 MiB at most), shown as the big picture and read back as `picture: true`. channel (an id: letters, digits, `.`, `_`, `-`) is made when it isn't there, with importance (default `default`; one that is there can be lowered, never raised, \
+         which is an error with nothing posted); without it the post is in `shell_cmd`. actions are up to 3 buttons, [{label, intent}], intent an object with \
+         `intent`'s action, data, type, categories, component, bundle_id, extras, flags and kind. Both are read back, and go by the native path only, since the shell \
+         command has no option for them. Posting needs the \
          notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; \
-         native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS",
+         native (API 30+) is simee's guest agent running the same command through the service's binder. iOS: a push, not a local notification, since \
+         no host tool posts one: an APNs payload with the title and text delivered to bundle_id (required) by `push`'s two paths, answering {via: `push`, bundle_id, note}; the app has to be allowed to \
+         show notifications, and one in front decides whether it is shown. `push` sends a payload of your own",
     ),
     (
         "app_compat",
@@ -4453,6 +4476,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "push",
     "notify",
     "biometric",
+    // A local one on Android, a push on iOS (#2471).
+    "notification_post",
     // Android: the guest's media stream, over adb, and emu's playback tap (#417).
     "audio_state",
     "audio_volume",
@@ -4523,6 +4548,8 @@ const ALL_PLATFORMS: &[&str] = &[
 const ANDROID_ONLY: &[&str] = &[
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
+    // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).
+    "host_app",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -4548,8 +4575,6 @@ const ANDROID_ONLY: &[&str] = &[
     // App ops and the notification policy (#2472).
     "app_ops",
     "notification_policy",
-    // Posting a notification (#2471).
-    "notification_post",
     // Users and system properties (#2474).
     "users",
     "getprop",
@@ -6639,6 +6664,11 @@ fn poke_watchers(s: &mut Session, method: &str, p: &Value) {
     }
 }
 
+/// A `screenshot`'s `captured_ns`, where its path didn't stamp the pixels before it encoded them.
+fn shot_time(method: &str, result: Result<Value, String>) -> Result<Value, String> {
+    if method == "screenshot" { crate::params::captured_at(sim_hostclock::mono_ns(), result) } else { result }
+}
+
 fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // `camera_back` / `camera_front` are linked (and saved) first, so the boot passes them to emu.
     if method == "boot" {
@@ -6665,6 +6695,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     // Opt-in: the device's highlight shapes drawn over the screenshot (#2525).
     if method == "screenshot" && crate::highlight::wanted(p)? {
         return crate::highlight::screenshot(s, p, |s, p| dispatch_method(s, method, p));
+    }
+    // The frame and a picture of it (#5507).
+    if matches!(method, "observe" | "watch") && crate::observe_shot::wanted(p)? {
+        return crate::observe_shot::call(s, method, p, dispatch_method);
     }
     match method {
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
@@ -6712,6 +6746,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
         m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
         m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
+        // Runs an APK's activity on host ART for one call; no device (#4487).
+        m if crate::host_app::is_method(m) => crate::host_app::call(p),
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
@@ -7126,11 +7162,11 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                             p[crate::keyboard::KEYBOARD_TOP] = json!(top);
                         }
                     }
-                    let result = crate::ios::call(&mut s.ios, m, &p);
+                    let result = shot_time(m, crate::ios::call(&mut s.ios, m, &p));
                     note_input(s, platform, need_str(&p, "device")?, m, result)
                 }
                 Platform::Android => {
-                    let result = crate::android::call(&mut s.android, m, p, &udid);
+                    let result = shot_time(m, crate::android::call(&mut s.android, m, p, &udid));
                     note_input(s, platform, &udid, m, result)
                 }
             }
@@ -7223,11 +7259,11 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         };
         return crate::ui_state::run(&mut live, platform, p, &req);
     }
-    // Given as a part of the screen (#4785): sent as the same call in pixels.
-    if matches!(method, "tap" | "swipe")
+    // Given as a part of the screen (#4785, #5468): sent as the same call in pixels.
+    if matches!(method, "tap" | "swipe" | "pinch" | "multi_touch" | "drag_path" | "drag_and_drop")
         && let Some(max) = sim_core::coordinate_space::scale(p)?
     {
-        if crate::by_selector::wanted(method, p) {
+        if crate::by_selector::only_elements(method, p) {
             return Err(format!("`coordinate_space` says what `{method}`'s coordinates are; an element has none"));
         }
         crate::by_selector::check_points(method, p)?;
@@ -8710,6 +8746,34 @@ pub(crate) mod tests {
             (json!({"device": "fold", "selector": {"text": "a"}, "coordinate_space": "normalized"}), "an element has none"),
         ] {
             assert!(call(&mut s, "tap", &p).expect_err("refused").contains(says), "{p}");
+        }
+    }
+
+    /// #5468: the gestures' points too; a distance stays pixels, and a drag between elements has no point.
+    #[test]
+    fn gestures_take_parts_of_the_screen() {
+        use sim_android::testing::wait_for;
+        let (mut s, fake, _root) = running_foldable("gestures", false);
+        let screen = call(&mut s, "screen", &json!({"device": "fold"})).expect("screen");
+        let half = |k: &str| (screen[k].as_f64().expect("size") / 2.0).round();
+        let (x, y) = (half("width"), half("height"));
+        let path = json!({"device": "fold", "points": [{"x": 0.5, "y": 0.5}, {"x": 0, "y": 0, "duration_ms": 20}], "coordinate_space": "normalized"});
+        call(&mut s, "drag_path", &path).expect("drag_path");
+        assert_eq!(wait_for(&fake.display, 1)[0], format!("touch {x} {y} down"));
+        let pinch = json!({"device": "fold", "x": 50, "y": 50, "distance_start": 100, "distance_end": 200, "duration_ms": 20, "coordinate_space": "percent"});
+        assert_eq!(call(&mut s, "pinch", &pinch).expect("pinch")["distance_end"], 200.0);
+        for (method, p, says) in [
+            ("pinch", json!({"x": 101, "y": 1, "coordinate_space": "percent"}), "`x` must be between 0 and 100"),
+            ("multi_touch", json!({"action": "tap", "x": 2, "y": 1, "coordinate_space": "normalized"}), "`x` must be between 0 and 1"),
+            ("drag_path", json!({"points": [{"x": 0, "y": 5}], "coordinate_space": "normalized"}), "`points[0].y` must be between 0 and 1"),
+            ("drag_and_drop", json!({"from": {"x": 1, "y": 1}, "to": {"x": 1, "y": 200}, "coordinate_space": "percent"}), "`to.y`"),
+            ("drag_and_drop", json!({"from": {"text": "a"}, "to": {"text": "b"}, "coordinate_space": "percent"}), "an element has none"),
+            ("pinch", json!({"x": 1, "y": 1, "coordinate_space": "feet"}), "absolute, normalized or percent"),
+        ] {
+            let mut p = p;
+            p["device"] = json!("fold");
+            let e = call(&mut s, method, &p).expect_err("refused");
+            assert!(e.contains(says), "{method} {p}: {e}");
         }
     }
 
@@ -10981,6 +11045,7 @@ pub(crate) mod tests {
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
         ),
+        ("host_app", "names no device and runs the APK it is given; host_app_tests.rs drives its parameters on a fake runtime"),
         (
             "host_test",
             "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",

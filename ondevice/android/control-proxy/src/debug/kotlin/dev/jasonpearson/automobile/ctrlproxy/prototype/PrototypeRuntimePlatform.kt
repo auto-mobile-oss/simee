@@ -14,8 +14,11 @@ internal fun prototypeRuntimePlatform(
   clipboard: PrototypeClipboard? = null,
   /** What moves the overlay off the share sheet; an activity host is under the sheet already. */
   sheetGate: PrototypeSystemSheetGate = NoPrototypeSystemSheetGate,
-): PrototypePlatform =
-  PrototypePlatform(
+): PrototypePlatform {
+  // A saved prototype's Activity can ask; the overlay has none. It shows one dialog at a time.
+  val activity = context as? ComponentActivity
+  val prompts = PrototypePromptSlot()
+  return PrototypePlatform(
     PrototypeCaptureModules.retain(
       prototypeFeedbackModules(context) +
         listOfNotNull(
@@ -26,11 +29,13 @@ internal fun prototypeRuntimePlatform(
         listOfNotNull(
           (context as? Activity)?.let { PrototypeBiometricModule(AndroidBiometricSource(it)) },
           (context as? Activity)?.let { PrototypeSecureStorageModule.fileBacked(it) },
-          (context as? ComponentActivity)?.let {
-            PrototypePermissionsModule(androidPrototypePermissionSources(it))
+          activity?.let {
+            PrototypePermissionsModule(androidPrototypePermissionSources(it, prompts))
           },
         ) +
-        PrototypeLocationModule(AndroidLocationSource(context)) +
+        PrototypeLocationModule(
+          AndroidLocationSource(context, activity?.let { AndroidLocationPrompt(it, prompts) }),
+        ) +
         PrototypeNotificationsModule(AndroidNotificationSource(context)) +
         PrototypeSensorsModule(AndroidSensorSource(context)) +
         PrototypeBleModule() +
@@ -44,3 +49,4 @@ internal fun prototypeRuntimePlatform(
       AndroidPrototypeCaptureSupport(context),
     ),
   )
+}
