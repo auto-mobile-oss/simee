@@ -241,7 +241,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
             | [{code: string, class: string, retryable: boolean, same_device: boolean, meaning: string}]",
     ),
-    ("identity", "{build: string, exe: string|null, env: string}"),
+    ("identity", "{version: string, build: string, exe: string|null, env: string, app: string, state_dir: string|null}"),
     (
         "devtools",
         "{host: {pid: number, age_ms: number, version?: number}, panels?: [{id: string, name: string, summary: string, published: boolean}], panel?: string, snapshot?: object}",
@@ -1537,7 +1537,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
         "prototype_export",
-        r#"{id: any, format: "compose"|"swiftui"|"embed", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
+        r#"{id: any, format: "compose"|"swiftui"|"embed"|"web", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
+            frame?: string, images_missing?: [string],
             bytes: number, sha256: string, source?: string, path?: string}"#,
     ),
     (
@@ -1550,6 +1551,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{status: "built"|"failed"|"timeout"|"no_artifact", built: boolean, tool: "xcode"|"gradle"|"bazel",
             target_os: "ios"|"tvos"|"watchos"|"visionos"|"android"|null, artifact?: string, artifacts?: [string], errors?: [string], exit_code?: number,
             duration_ms: number, command: [string], output: string, output_truncated: boolean}"#,
+    ),
+    (
+        "host_app",
+        r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, package?: string, activity?: string, start_ms?: number,
+            steps: [{step: string, ok: boolean, ms: number, activity?: string, home?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
+            screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
+            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean,
+            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi: number},
+            runtime: {release: string, api: number}, pid: number, duration_ms: number, timeout_s: number, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),
     (
         "host_test",

@@ -61,7 +61,8 @@ blocked until the process ends) or a half-close.
 Not covered on Windows yet: the server cannot drain on Ctrl-C (#245's console events), so Ctrl-C
 ends it at once, and `simee mcp --http` likewise has no drain.
 
-**State directory.** `<state dir>` in this document is `$SIMEE_STATE_DIR` when set, else
+**State directory.** `<state dir>` in this document is the `DIR` of `simee --state-dir DIR` when
+given (any command, `serve` and `mcp` too; it sets the variable for that command), else `$SIMEE_STATE_DIR` when set, else
 `~/Library/Application Support/simee` on macOS, `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`)
 on Linux and `%LOCALAPPDATA%\simee` on Windows (#2014). Windows doesn't look at `HOME`, so Git Bash's
 doesn't move it, and with neither `SIMEE_STATE_DIR` nor `LOCALAPPDATA` set there is no state
@@ -131,7 +132,7 @@ server's HID client outlives the command). The output is byte for byte the same.
 
 - **Handshake.** Before forwarding, the CLI calls `identity` with a 1 s deadline for connecting and
   answering. It forwards only when the answer equals its own: the same build (crate version and a
-  hash of the method table), the same executable (on macOS its Mach-O `LC_UUID`, which the linker
+  hash of the method table, `0.5.1+<16 hex digits>`; `version` is the first part alone), the same executable (on macOS its Mach-O `LC_UUID`, which the linker
   derives from the linked code: changed code never matches, a relink or copy of the same code
   does; elsewhere path, inode, size and mtime unchanged since the server started), and the same
   environment (a hash of every `ANDROID_*`, `EMU_*` and `SIMEE_*` variable, `DEVELOPER_DIR`,
@@ -157,6 +158,13 @@ server's HID client outlives the command). The output is byte for byte the same.
   instead of running here (methods that never forward still run here). `simee call`, which always
   needs a server, answers a missing or dead socket with the path tried, whether it came from
   `--socket`, `SIMEE_SOCKET` or the default, and the `simee serve` command for that same path.
+- **Private server** (#5463). `simee serve --pid-file PATH` writes `{"pid", "version", "build", "socket", "state_dir"}`
+  once the socket listens (atomically, mode 0600): `socket` is the path bound, and the others are what `identity`
+  answers. It is removed on a clean exit and on the SIGINT/SIGTERM drain; a file left by a process that is gone is
+  replaced, and one naming a running process is refused. Removing it makes the server drain and exit.
+  `--launcher-pid PID` with `--orphan-idle SECS` (default 900) drains the server, as SIGTERM does (exit code 143), once
+  that process is gone and no connection has been made or open for `SECS` (Unix only). `simee mcp --http` takes the
+  same flags ([mcp.md](mcp.md) "Private daemon").
 - **Auto-start** (#116, opt-in). With `--autostart` (or `SIMEE_AUTOSTART=1`), a command whose
   method may be forwarded and that finds nothing serving the socket (no file, or a stale one)
   starts `simee serve --socket <path>` itself: the same executable, detached (its own process
@@ -188,8 +196,8 @@ server's HID client outlives the command). The output is byte for byte the same.
   `network_inspect`, `network_clear` (the shaping proxy is a thread of the process that starts it),
   `audio_capture_start`, `audio_capture_stop`, `audio_mute` and `audio_state` (a capture or mute is
   a helper process its caller owns), and `storage`, `reclaim`, `tooling_cleanup`, `tooling_check`, `tooling_setup_plan` and `tooling_setup` (a project's
-  `.simee/tooling.toml` pins are read from the caller's working directory, not a server's). These always run in the caller, and need no handshake. Two commands run here though their
-  methods may be forwarded, since a Ctrl-C must reach what they started: `simee host-test`, and `simee record start` in the foreground for a
+  `.simee/tooling.toml` pins are read from the caller's working directory, not a server's). These always run in the caller, and need no handshake. Three commands run here though their
+  methods may be forwarded, since a Ctrl-C must reach what they started: `simee host-test`, `simee host-app`, and `simee record start` in the foreground for a
   take it owns. `SIMEE_REQUIRE_SERVER=1` doesn't stop them.
 
 **Stopping a server** (#388). On SIGINT (Ctrl-C) or SIGTERM, `simee serve` shuts down in order.

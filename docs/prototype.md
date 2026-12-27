@@ -3,7 +3,7 @@
 `crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
 (`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
 process. It has no device code and no FFI; `sim-api`'s `prototype` method shows what it accepts on a
-device, and `prototype_export` writes it as Compose or SwiftUI code.
+device, and `prototype_export` writes it as Compose or SwiftUI code, or as a web page.
 
 | Piece | Module | What it does |
 | --- | --- | --- |
@@ -58,6 +58,34 @@ What this doesn't do:
 - Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
 - The node, image and depth limits are unchanged. Nobody has measured a renderer at ten times them
   (#4054).
+
+## As a web page
+
+`simee prototype-export spec.json --format web -o page.html` writes one HTML file. It opens from disk in a
+current browser, draws the spec in a device frame, and asks the network for nothing: its policy allows the
+script it holds, by hash, and `data:` images. The controls turn the frame, zoom it, pick a screen of the
+outermost stack, and set a foldable's posture; a tap on the prototype does nothing.
+
+The script is AutoMobile's own page renderer, minified (`crates/sim-prototype/src/web_page/page.js`; NOTICE.md
+beside the crate says which commit). It is carried as a file, so building or running simee needs no JavaScript
+tools. The Rust around it (`web_page`) writes the document, the spec as JSON and the images.
+
+| What | Rule |
+| --- | --- |
+| The page | At most 2 MiB (2,097,152 bytes), of which the script is 221,309 |
+| Images | The ones given as `assets`, in that order, each while it fits. One that doesn't is drawn as an empty box and listed in `images_missing`. They aren't scaled down or compressed again |
+| An image with no size of its own | One point a pixel, on every frame |
+| Frames | `--frame`: `pixel-9` (default), `iphone-16` and 12 more; an unknown name lists them |
+
+What the page doesn't do yet:
+
+- Icons are a box with the first letter of the name (`icons_missing` lists them): the shapes aren't in simee.
+- `webView`, `loadingIndicator`, `contextMenu` and `popover` are a box with the type's name.
+- A node's `testTag` is its element's `data-testid`; a node's `id` isn't in the document.
+- The script draws everything, so a browser with scripts off shows a sentence, and a tool that doesn't run
+  them sees no screen.
+- A JPEG's rotation tag is applied on every frame, though Android ignores it.
+- A page holds one revision of one prototype.
 
 ## Showing one on a device
 

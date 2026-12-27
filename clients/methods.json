@@ -20,7 +20,7 @@
     },
     {
       "deprecated": null,
-      "description": "This process's build, executable and environment (hashed): the CLI forwards a command to a server only when they match its own",
+      "description": "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window) and state_dir. The CLI forwards a command to a server only when they all match its own",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -5893,15 +5893,25 @@
     },
     {
       "deprecated": null,
-      "description": "A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. Not yet: the web page itself and its live preview",
+      "description": "A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it needs path, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB) and also returns frame, icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. Not yet: a live preview",
       "input_schema": {
         "properties": {
+          "assets": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
           "format": {
             "enum": [
               "compose",
               "swiftui",
-              "embed"
+              "embed",
+              "web"
             ],
+            "type": "string"
+          },
+          "frame": {
             "type": "string"
           },
           "overwrite": {
@@ -5934,7 +5944,7 @@
         "type": "object"
       },
       "name": "prototype_export",
-      "parameters": "spec, format(compose|swiftui|embed), path?, package?, overwrite?",
+      "parameters": "spec, format(compose|swiftui|embed|web), path?, package?, overwrite?, frame?, assets?",
       "platforms": [
         "Android",
         "iOS"
@@ -6062,6 +6072,57 @@
       "platforms": [
         "Android",
         "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, error?}. No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. The app's code runs as this user with no sandbox round it: run only APKs you trust. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
+      "input_schema": {
+        "properties": {
+          "activity": {
+            "type": "string"
+          },
+          "apk": {
+            "type": "string"
+          },
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "install": {
+            "type": "boolean"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "strict": {
+            "type": "boolean"
+          },
+          "system_image": {
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 120,
+            "description": "seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "apk"
+        ],
+        "type": "object"
+      },
+      "name": "host_app",
+      "parameters": "apk, activity?, steps?, strict?, timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+      "platforms": [
+        "Android"
       ]
     },
     {
