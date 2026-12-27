@@ -8,7 +8,8 @@ docker build -q -t simee-website-check . >/dev/null
 id=$(docker run -d --rm -p 127.0.0.1::8080 simee-website-check)
 trap 'docker stop -t 2 "$id" >/dev/null' EXIT
 base=http://$(docker port "$id" 8080/tcp | head -1)
-curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null "$base/healthz"
+# Docker takes connections before Caddy listens and resets them, which only --retry-all-errors retries.
+curl -fsS --retry 20 --retry-all-errors --retry-delay 1 -o /dev/null "$base/healthz"
 
 failed=0
 # check NAME PATH STATUS TEXT: the status, and TEXT somewhere in the headers or the body.
