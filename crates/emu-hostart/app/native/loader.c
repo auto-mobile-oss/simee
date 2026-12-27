@@ -26,14 +26,20 @@ static _Noreturn void die(const char *library, const char *kind, const char *nam
 #define SLOTS 64
 static pthread_key_t tls_key;
 static uint64_t guard;
+static void variables_make(uint64_t *tp); // elftls.c
+static void variables_free(uint64_t *tp);
 static void *tls_make(void) {
-  uint64_t *block = calloc(SLOTS * 2, 8), *tp = block + SLOTS;
-  tp[1] = (uint64_t)pthread_self();
-  tp[5] = guard;
-  pthread_setspecific(tls_key, tp);
+  uint64_t *tp = pthread_getspecific(tls_key);
+  if (!tp) {
+    tp = (uint64_t *)calloc(SLOTS * 2, 8) + SLOTS;
+    tp[1] = (uint64_t)pthread_self();
+    tp[5] = guard;
+    pthread_setspecific(tls_key, tp);
+  }
+  variables_make(tp);
   return tp;
 }
-static void tls_free(void *tp) { free((uint64_t *)tp - SLOTS); }
+static void tls_free(void *tp) { variables_free(tp); free((uint64_t *)tp - SLOTS); }
 // Called with every register live but x30.
 __attribute__((naked, used)) static void tls_slow(void) {
   __asm__("sub sp, sp, #720\n stp x0, x1, [sp]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n stp x6, x7, [sp, #48]\n"
@@ -94,10 +100,12 @@ static void thread_pointer(struct code *c, uint32_t *site) {
 
 // --- JNI. A library gets its own environment: x0 of every call is swapped for the real one. The entries with
 // variable arguments (`...` and va_list) differ between the two ABIs and are named when called.
-struct library { char name[128]; uint8_t *base; size_t span; struct code code; object loader; const char *missing[512]; int missing_n, bound, needed, relocations, reads, init_n; int32_t (*on_load)(void *, void *); void (**init)(int, char **, char **); };
-struct guest_env { void **table; env real; };
+struct phdr { uint32_t type, flags; uint64_t offset, vaddr, paddr, filesz, memsz, align; };
+struct library { char name[128]; uint8_t *base; size_t span; struct code code; object loader; const char *missing[512]; int missing_n, bound, needed, relocations, reads, init_n; void (**init)(int, char **, char **);
+  // What link.c needs of it once it is mapped.
+  char path[1024]; struct library *next, *needs[64]; const char *need[64]; uint64_t d[40], relr, relrsz, hash, mapped; struct phdr *ph; int ph_n, state; int64_t tls_slot; };
+struct guest_env { void **table; env real; struct library *loading; }; // `loading` while this thread runs its JNI_OnLoad
 static void *guest_table[235];
-static struct library *current;
 static pthread_key_t env_key;
 static struct guest_env *guest(env real) {
   struct guest_env *g = pthread_getspecific(env_key);
@@ -108,13 +116,14 @@ static struct guest_env *guest(env real) {
 static object find_class(struct guest_env *g, const char *name) {
   // ART takes the loader of the caller, and the caller here is ours: ask the library's own loader.
   env e = g->real;
-  object cls = JNI(e, 31, object, object)(e, current->loader);
+  if (!g->loading) return FIND_CLASS(e)(e, name); // the calling method's class loader, as on Android
+  object loader = g->loading->loader, cls = JNI(e, 31, object, object)(e, loader);
   void *id = JNI(e, 33, void *, object, const char *, const char *)(e, cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
   char dotted[512];
   snprintf(dotted, sizeof dotted, "%s", name);
   for (char *p = dotted; *p; p++) if (*p == '/') *p = '.';
   int64_t arg = (int64_t)JNI(e, 167, object, const char *)(e, dotted);
-  return JNI(e, 36, object, object, void *, const int64_t *)(e, current->loader, id, &arg);
+  return JNI(e, 36, object, object, void *, const int64_t *)(e, loader, id, &arg);
 }
 // A registered native's entry: x16 is the library's function, x17 is guest().
 __attribute__((naked, used)) static void enter(void) {
@@ -124,6 +133,8 @@ __attribute__((naked, used)) static void enter(void) {
           "ldp x7, x16, [sp, #64]\n ldp x5, x6, [sp, #48]\n ldp x3, x4, [sp, #32]\n ldp x1, x2, [sp, #16]\n"
           "ldp x29, x30, [sp], #160\n br x16\n" :: "i"(guest));
 }
+static void *stacked(struct code *, const char *signature, int critical, void *function); // jnivar.c
+#define STACKED (4 * 600ull)
 // Whether Apple's and Android's calls agree: they do until arguments go on the stack, which Apple packs.
 static int in_registers(const char *sig, int fixed) {
   int ints = fixed, floats = 0;
@@ -138,7 +149,9 @@ static int in_registers(const char *sig, int fixed) {
 static int32_t register_natives(struct guest_env *g, object cls, const method *m, int32_t n) {
   env e = g->real;
   method *own = calloc((size_t)n, sizeof *own);
-  size_t room = ((size_t)n * 36 + PAGE - 1) & ~(PAGE - 1);
+  size_t room = 0;
+  for (int i = 0; i < n; i++) room += in_registers(m[i].signature, 2) ? 36 : STACKED;
+  room = (room + PAGE - 1) & ~(PAGE - 1);
   struct code own_code = executable(room), *c = &own_code;
   uint32_t *first = c->at;
   for (int i = 0; i < n; i++) {
@@ -148,14 +161,13 @@ static int32_t register_natives(struct guest_env *g, object cls, const method *m
     if (!id) return -1;
     // ArtMethod: the class, then the access flags, where 0x200000 is @CriticalNative (no environment, no class).
     int critical = !((uintptr_t)id & 1) && (((uint32_t *)id)[1] & 0x00200000) && (((uint32_t *)id)[1] & 0x100);
-    if (!in_registers(sig, critical ? 0 : 2)) die(current->name, "for a native with arguments on the stack,", m[i].name);
     own[i] = m[i];
-    if (!critical) {
+    if (!in_registers(sig, critical ? 0 : 2)) own[i].function = stacked(c, sig, critical, m[i].function);
+    else if (!critical) {
       own[i].function = c->at;
       address(c, 16, m[i].function); address(c, 17, (void *)enter);
       word(c, 0xd61f0220u);
     }
-    SAY("%s registers %s%s%s", current->name, m[i].name, sig, critical ? " (critical)" : "");
   }
   mprotect(first, room, PROT_READ | PROT_EXEC);
   sys_icache_invalidate(first, room);
@@ -172,14 +184,14 @@ static int32_t vm_get_env(void **vm, void **out, int32_t version) {
 static void *guest_vm_table[8], *guest_vm[2] = {guest_vm_table, 0};
 static int32_t get_vm(struct guest_env *g, void **out) { *out = guest_vm; return 0; }
 
+static void variable_call(struct code *, int slot); // jnivar.c
+static void variable_table(struct code *);
 static void jni_table(struct code *c) {
-  static char names[235][16];
   for (int i = 0; i < 235; i++) {
     // 28-29 NewObject, 34-141 and 143 Call*Method in threes (`...`, V, A), but for the Get*ID and field entries.
     int calls = (i >= 34 && i <= 93) ? (i - 34) % 3 : (i >= 114 && i <= 143) ? (i - 114) % 3 : (i == 28 || i == 29) ? i - 28 : 2;
     if (calls != 2) {
-      snprintf(names[i], sizeof names[i], "%d", i);
-      guest_table[i] = constant_call(c, "a library", "JNI variable-argument function", names[i], (void *)die);
+      variable_call(c, i);
       continue;
     }
     guest_table[i] = c->at;
@@ -193,40 +205,30 @@ static void jni_table(struct code *c) {
   guest_table[219] = (void *)get_vm;
   for (int i = 0; i < 8; i++) guest_vm_table[i] = constant_call(c, "a library", "JNI", "a JavaVM function", (void *)die);
   guest_vm_table[6] = (void *)vm_get_env;
+  variable_table(c);
 }
-
-// --- bionic, as far as one small library goes.
-static char sdk[8] = "36";
-static int property_get(const char *name, char *value) {
-  const char *v = !strcmp(name, "ro.build.version.sdk") ? sdk : "";
-  strcpy(value, v);
-  return (int)strlen(v);
-}
-static int at_exit(void (*f)(void *), void *arg, void *dso) { return 0; } // nothing is ever unloaded
-static void finalize(void *dso) {}
-static int at_fork(void (*a)(void), void (*b)(void), void (*c)(void), void *dso) { return pthread_atfork(a, b, c); }
-static void smashed(void) { SAY("a library's stack guard was overwritten"); _exit(97); }
-static const struct { const char *name; void *function; } layer[] = {
-  {"__system_property_get", (void *)property_get}, {"__cxa_atexit", (void *)at_exit}, {"__cxa_finalize", (void *)finalize},
-  {"__register_atfork", (void *)at_fork}, {"__stack_chk_fail", (void *)smashed},
-  // The same function on both sides, checked by hand.
-  {"atoi", (void *)atoi}, {"malloc", (void *)malloc}, {"free", (void *)free}};
 
 // --- ELF.
 struct ehdr { uint8_t ident[16]; uint16_t type, machine; uint32_t version; uint64_t entry, phoff, shoff; uint32_t flags; uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx; };
-struct phdr { uint32_t type, flags; uint64_t offset, vaddr, paddr, filesz, memsz, align; };
 struct sym { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t value, size; };
 struct rela { uint64_t offset, info; int64_t addend; };
 #define THUNKS (256 * 1024ull)
 #define NO(...) do { snprintf(why, 256, __VA_ARGS__); return 0; } while (0)
 
+static void *bionic(const char *name); // bionic.c
+static uint64_t defined(struct library *root, const char *name, struct library **where, const struct sym **symbol); // link.c
+static void *variable(struct library *l, const char *name, int64_t addend); // elftls.c
+static uint32_t *variable_address;
+static struct library *root; // of the group being loaded
 static void *import(struct library *l, const char *name, int weak) {
-  for (size_t i = 0; i < sizeof layer / sizeof *layer; i++) if (!strcmp(name, layer[i].name)) { l->bound++; return layer[i].function; }
+  void *known = bionic(name);
+  if (known) { l->bound++; return known; }
   if (weak) return 0;
   if (l->missing_n < 512) l->missing[l->missing_n++] = name;
   return constant_call(&l->code, l->name, "the C function", name, (void *)die);
 }
 
+enum { STRTAB = 5, SYMTAB = 6, RELA = 7, RELASZ = 8, STRSZ = 10, PLTRELSZ = 2, JMPREL = 23, INIT = 25, INITSZ = 27 };
 static struct library *load_elf(const char *path, char *why) {
   int fd = open(path, O_RDONLY);
   struct stat st;
@@ -241,7 +243,6 @@ static struct library *load_elf(const char *path, char *why) {
   uint64_t span = 0;
   for (int i = 0; i < h->phnum; i++) {
     if (ph[i].type == 2) dynamic = &ph[i];
-    if (ph[i].type == 7) NO("it has thread-local variables (PT_TLS)");
     if (ph[i].type != 1) continue;
     if (ph[i].align % PAGE) NO("its segments are aligned to %llu bytes, and this Mac's pages are 16384", ph[i].align);
     if (ph[i].filesz > ph[i].memsz || ph[i].offset > size || ph[i].filesz > size - ph[i].offset || ph[i].vaddr > 1ull << 32 || ph[i].memsz > 1ull << 32) NO("a segment is out of bounds");
@@ -250,6 +251,11 @@ static struct library *load_elf(const char *path, char *why) {
   if (!dynamic || dynamic->vaddr + dynamic->memsz > span) NO("no dynamic section");
   span = (span + PAGE - 1) & ~(PAGE - 1);
   struct library *l = calloc(1, sizeof *l);
+  snprintf(l->path, sizeof l->path, "%s", path);
+  l->ph = calloc(h->phnum, sizeof *ph);
+  memcpy(l->ph, ph, h->phnum * sizeof *ph);
+  l->ph_n = h->phnum;
+  l->mapped = span;
   snprintf(l->name, sizeof l->name, "%s", strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
   l->span = span + THUNKS;
   l->base = mmap(0, l->span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -259,17 +265,36 @@ static struct library *load_elf(const char *path, char *why) {
 
   uint64_t d[40] = {0}, relr = 0, relrsz = 0;
   for (const int64_t *t = (void *)(l->base + dynamic->vaddr); (uint8_t *)(t + 2) <= l->base + dynamic->vaddr + dynamic->memsz && t[0]; t += 2) {
-    if (t[0] == 1) l->needed++;
+    if (t[0] == 1 && l->needed == 64) NO("it needs more than 64 libraries");
+    if (t[0] == 1) l->need[l->needed++] = (char *)t[1];
     if (t[0] > 0 && t[0] < 40) d[t[0]] = (uint64_t)t[1];
-    if (t[0] == 36) relr = (uint64_t)t[1];
-    if (t[0] == 35) relrsz = (uint64_t)t[1];
+    if (t[0] == 36 || t[0] == 0x6fffe000) relr = (uint64_t)t[1];
+    if (t[0] == 0x6ffffef5) l->hash = (uint64_t)t[1];
+    if (t[0] == 35 || t[0] == 0x6fffe001) relrsz = (uint64_t)t[1];
     if (t[0] == 0x6000000f || t[0] == 0x60000011) NO("its relocations are in Android's packed form");
   }
-  enum { STRTAB = 5, SYMTAB = 6, RELA = 7, RELASZ = 8, STRSZ = 10, PLTRELSZ = 2, JMPREL = 23, INIT = 25, INITSZ = 27 };
 #define IN(at, n) ((at) <= span && (n) <= span - (at))
   if (!IN(d[STRTAB], d[STRSZ]) || !d[STRSZ] || !IN(d[SYMTAB], 0) || !IN(d[RELA], d[RELASZ]) || !IN(d[JMPREL], d[PLTRELSZ]) || !IN(d[INIT], d[INITSZ]) || !IN(relr, relrsz)) NO("a table is out of bounds");
   const char *names = (char *)l->base + d[STRTAB];
   if (names[d[STRSZ] - 1]) NO("its names don't end");
+  for (int i = 0; i < l->needed; i++) {
+    if ((uint64_t)l->need[i] >= d[STRSZ]) NO("a name is out of bounds");
+    l->need[i] = names + (uint64_t)l->need[i];
+  }
+  memcpy(l->d, d, sizeof d);
+  l->relr = relr;
+  l->relrsz = relrsz;
+  l->init = (void (**)(int, char **, char **))(l->base + d[INIT]);
+  l->init_n = (int)(d[INITSZ] / 8);
+  munmap(file, size);
+  return l;
+}
+
+// Once every library of the group is mapped: addresses, imports, the thread pointer, protections.
+static int relocate_elf(struct library *l, char *why) {
+  const uint64_t *d = l->d, span = l->mapped, relr = l->relr, relrsz = l->relrsz;
+  const char *names = (char *)l->base + d[STRTAB];
+  const struct phdr *ph = l->ph;
   const struct sym *syms = (void *)(l->base + d[SYMTAB]);
   uint64_t where = 0;
   for (uint64_t i = 0; i < relrsz / 8; i++) {
@@ -293,10 +318,21 @@ static struct library *load_elf(const char *path, char *why) {
       if (!IN(r->offset, 8)) NO("a relocation is out of bounds");
       uint64_t value = (uint64_t)l->base;
       if (type != 1027) {
-        if (type != 1025 && type != 1026 && type != 257) NO("relocation type %u", type);
+        if (type != 1025 && type != 1026 && type != 257 && type != 1031) NO("relocation type %u", type);
         if (!IN(d[SYMTAB] + n * sizeof *syms, sizeof *syms) || syms[n].name >= d[STRSZ]) NO("a symbol is out of bounds");
         const struct sym *y = &syms[n];
-        value = y->shndx ? (uint64_t)l->base + y->value : (uint64_t)import(l, names + y->name, y->info >> 4 == 2);
+        if (type == 1031) {
+          if (!IN(r->offset, 16)) NO("a relocation is out of bounds");
+          void *v = variable(l, n ? names + y->name : 0, r->addend + (int64_t)(n ? y->value : 0));
+          if (!v) NO("a thread-local variable isn't there: %s", n ? names + y->name : "its own");
+          ((void **)(l->base + r->offset))[0] = (void *)variable_address;
+          ((void **)(l->base + r->offset))[1] = v;
+          l->relocations++;
+          continue;
+        }
+        // By name even where this library has it: the first library of the group that does is everyone's.
+        value = y->info >> 4 ? defined(root, names + y->name, 0, 0) : 0;
+        if (!value) value = y->shndx ? (uint64_t)l->base + y->value : (uint64_t)import(l, names + y->name, y->info >> 4 == 2);
       }
       *(uint64_t *)(l->base + r->offset) = value + (uint64_t)r->addend;
       l->relocations++;
@@ -304,15 +340,12 @@ static struct library *load_elf(const char *path, char *why) {
   }
   // Every executable word that reads Android's thread pointer. Data among the code could look like one: a real
   // loader would have to tell them apart.
-  for (int i = 0; i < h->phnum; i++) {
+  for (int i = 0; i < l->ph_n; i++) {
     if (ph[i].type != 1 || !(ph[i].flags & 1)) continue;
     uint32_t *w = (uint32_t *)(l->base + ph[i].vaddr), *end = w + ph[i].filesz / 4;
     for (; w < end; w++) if ((*w & ~31u) == 0xd53bd040u) { thread_pointer(&l->code, w); l->reads++; }
   }
-  uint32_t load = 0;
-  for (uint32_t i = 1; IN(d[SYMTAB] + i * sizeof *syms, sizeof *syms) && d[SYMTAB] + i * sizeof *syms < d[STRTAB] && syms[i].name < d[STRSZ]; i++)
-    if (syms[i].shndx && !strcmp(names + syms[i].name, "JNI_OnLoad")) load = (uint32_t)syms[i].value;
-  for (int i = 0; i < h->phnum; i++) {
+  for (int i = 0; i < l->ph_n; i++) {
     if (ph[i].type != 1) continue;
     int prot = (ph[i].flags & 4 ? PROT_READ : 0) | (ph[i].flags & 2 ? PROT_WRITE : 0) | (ph[i].flags & 1 ? PROT_EXEC : 0);
     uint64_t from = ph[i].vaddr & ~(PAGE - 1), to = (ph[i].vaddr + ph[i].memsz + PAGE - 1) & ~(PAGE - 1);
@@ -323,14 +356,12 @@ static struct library *load_elf(const char *path, char *why) {
   SAY("%s: %d libraries needed, %d relocations, %d imports answered, %d missing, %d reads of the thread pointer moved, %ld bytes of thunks",
       l->name, l->needed, l->relocations, l->bound, l->missing_n, l->reads, (long)((uint8_t *)l->code.at - (l->base + span)));
   for (int i = 0; i < l->missing_n; i++) SAY("%s: missing %s", l->name, l->missing[i]);
-  l->on_load = load ? (int32_t(*)(void *, void *))(l->base + load) : 0;
-  l->init = (void (**)(int, char **, char **))(l->base + d[INIT]);
-  l->init_n = (int)(d[INITSZ] / 8);
-  munmap(file, size);
-  return l;
+  return 1;
 }
 
 // Runtime.nativeLoad, which System.loadLibrary ends in: ours for an ELF file, the runtime's own for the rest.
+static struct library *load_group(const char *path, char *why); // link.c
+static void bind_exports(struct guest_env *, struct library *); // jnivar.c
 static object (*runtime_load)(env, object, object, object, object);
 static object native_load(env e, object c, object file, object loader, object caller) {
   const char *path = GET_CHARS(e)(e, file, 0);
@@ -338,15 +369,20 @@ static object native_load(env e, object c, object file, object loader, object ca
   int fd = open(path, O_RDONLY);
   if (fd >= 0) { (void)!read(fd, magic, 4); close(fd); }
   if (memcmp(magic, "\177ELF", 4)) { RELEASE_CHARS(e)(e, file, path); return runtime_load(e, c, file, loader, caller); }
-  struct library *l = load_elf(path, why);
-  if (l) {
-    current = l;
+  struct library *l = load_group(path, why);
+  if (l && l->loader) {
+    if (!JNI(e, 24, uint8_t, object, object)(e, l->loader, loader)) snprintf(why, sizeof why, "already loaded by another class loader");
+  } else if (l) {
     l->loader = JNI(e, 21, object, object)(e, loader);
-    for (int i = 0; i < l->init_n; i++) l->init[i](0, 0, 0);
-    guest(e);
-    int32_t version = l->on_load ? l->on_load(guest_vm, 0) : 0;
+    struct guest_env *g = guest(e);
+    struct library *outer = g->loading;
+    g->loading = l;
+    bind_exports(g, l);
+    int32_t (*on_load)(void *, void *) = (void *)defined(l, "JNI_OnLoad", 0, 0);
+    int32_t version = on_load ? on_load(guest_vm, 0) : 0;
+    g->loading = outer;
     if (EXCEPTION_CHECK(e)(e)) snprintf(why, sizeof why, "JNI_OnLoad threw");
-    else if (l->on_load && version < 0x10001) snprintf(why, sizeof why, "JNI_OnLoad answered %d", version);
+    else if (on_load && version < 0x10001) snprintf(why, sizeof why, "JNI_OnLoad answered %d", version);
     else SAY("%s: loaded, JNI version 0x%x", l->name, (unsigned)version);
   }
   if (*why) SAY("%s: not loaded: %s", path, why);
@@ -354,13 +390,19 @@ static object native_load(env e, object c, object file, object loader, object ca
   return *why ? JNI(e, 167, object, const char *)(e, why) : 0;
 }
 
+static void bionic_start(void);
+static void variable_code(struct code *); // elftls.c
+static object natives; // the Kotlin side, simee.host.Natives
 EXPORT uint8_t Java_simee_host_Natives_loader(env e, object c, object runtime, int64_t original) {
+  bionic_start();
+  natives = JNI(e, 21, object, object)(e, c);
   runtime_load = (object(*)(env, object, object, object, object))original;
   pthread_key_create(&tls_key, tls_free);
   pthread_key_create(&env_key, free);
   arc4random_buf(&guard, sizeof guard);
   ((int32_t(*)(env, void **))(*e)[219])(e, &guest_vm[1]);
   struct code k = executable(64 * 1024);
+  variable_code(&k);
   jni_table(&k);
   mprotect(k.end - 16384, 64 * 1024, PROT_READ | PROT_EXEC);
   sys_icache_invalidate(k.end - 16384, 64 * 1024);

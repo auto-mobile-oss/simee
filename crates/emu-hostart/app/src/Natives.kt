@@ -48,6 +48,30 @@ object Natives {
     check(loader(Runtime::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
   }
 
+  /** The signature of a method a library has an id of (native/jnivar.c). */
+  @JvmStatic
+  fun signatureOf(m: Any): String =
+    when (m) {
+      is Method -> signature(m)
+      is java.lang.reflect.Constructor<*> -> m.parameterTypes.joinToString("", "(", ")V") { descriptor(it) }
+      else -> error("not a method: $m")
+    }
+
+  /** The native method that a library's Java_package_Class_method[__arguments] is: its class, name, signature and ArtMethod. */
+  @JvmStatic
+  fun exported(loader: ClassLoader?, symbol: String): Array<Any>? {
+    val split = symbol.removePrefix("Java_").split("__", limit = 2)
+    fun plain(s: String) = Regex("_(0[0-9a-f]{4}|[123])|_").replace(s) {
+      when (val code = it.groupValues[1]) { "" -> "/"; "1" -> "_"; "2" -> ";"; "3" -> "["; else -> code.drop(1).toInt(16).toChar().toString() }
+    }
+    val name = plain(split[0])
+    val c = try { Class.forName(name.substringBeforeLast('/').replace('/', '.'), false, loader) } catch (e: ClassNotFoundException) { return null }
+    val m = c.declaredMethods.firstOrNull {
+      Modifier.isNative(it.modifiers) && it.name == name.substringAfterLast('/') && (split.size == 1 || signature(it).substringBefore(')') == "(" + plain(split[1]))
+    } ?: return null
+    return arrayOf(c, m.name, signature(m), artMethod.getLong(m).toString())
+  }
+
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
 
