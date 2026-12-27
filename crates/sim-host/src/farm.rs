@@ -81,6 +81,9 @@ pub struct Queued {
     pub devices: Vec<String>,
     /// `waiting` for its turn or the host, or `booting`.
     pub state: &'static str,
+    /// It waits for one of `devices`, which others hold, or for nothing: it holds back no boot.
+    #[serde(skip)]
+    pub for_devices: bool,
     /// Seconds since it joined the queue.
     pub waited_s: f64,
     /// Seconds since it started booting, while it boots.
@@ -103,6 +106,7 @@ pub struct Ticket {
     booting_ms: Option<u64>,
     /// The boots in progress this is for ([`Farm::start`]); `None` for a place in the queue.
     boots: Option<(Platform, usize)>,
+    for_devices: bool,
     /// Already removed (a failed `join`): `Drop` must not take `queue.lock`, which is held.
     cleaned: bool,
 }
@@ -243,6 +247,7 @@ impl Farm {
             enqueued_ms: now_ms(),
             booting_ms: None,
             boots,
+            for_devices: false,
             cleaned: false,
         };
         if let Err(e) = t.write() {
@@ -385,6 +390,28 @@ impl Ticket {
         self.write()
     }
 
+    /// Says that this waits for one of `devices`, which others hold: the boots queued behind it
+    /// needn't wait for it.
+    pub fn wait_for_devices(&mut self, devices: Vec<String>) -> io::Result<()> {
+        self.wait_for(devices, true)
+    }
+
+    /// Says that this waits for the host's room, to boot one of `devices`: as a new ticket does.
+    pub fn wait_for_host(&mut self, devices: Vec<String>) -> io::Result<()> {
+        self.wait_for(devices, false)
+    }
+
+    fn wait_for(&mut self, devices: Vec<String>, for_devices: bool) -> io::Result<()> {
+        if self.entry.devices == devices && self.for_devices == for_devices && self.booting_ms.is_none() {
+            return Ok(());
+        }
+        let _held = self.farm.lock()?;
+        self.entry.devices = devices;
+        self.for_devices = for_devices;
+        self.booting_ms = None;
+        self.write()
+    }
+
     /// How many devices it may boot at once ([`Farm::start`]); 0 for a place in the queue.
     pub fn boots(&self) -> usize {
         self.boots.map_or(0, |(_, n)| n)
@@ -413,6 +440,9 @@ impl Ticket {
         }
         if let Some((platform, n)) = self.boots {
             text.push_str(&format!("{}_boots={n}\n", platform.as_str()));
+        }
+        if self.for_devices {
+            text.push_str("for_devices=1\n");
         }
         for d in &self.entry.devices {
             text.push_str(&format!("device={}\n", one_line(d)));
@@ -485,6 +515,7 @@ struct TicketText {
     enqueued_ms: u64,
     booting_ms: Option<u64>,
     boots: Option<(Platform, usize)>,
+    for_devices: bool,
 }
 
 impl TicketText {
@@ -500,6 +531,7 @@ impl TicketText {
                 "booting_ms" => t.booting_ms = v.parse().ok(),
                 ANDROID_BOOTS => t.boots = v.parse().ok().map(|n| (Platform::Android, n)),
                 IOS_BOOTS => t.boots = v.parse().ok().map(|n| (Platform::Ios, n)),
+                "for_devices" => t.for_devices = v == "1",
                 "device" => t.entry.devices.push(v.to_owned()),
                 _ => {}
             }
@@ -517,6 +549,7 @@ impl TicketText {
             subject: self.entry.subject,
             devices: self.entry.devices,
             state: if self.booting_ms.is_some() { "booting" } else { "waiting" },
+            for_devices: self.for_devices,
             waited_s: secs(self.enqueued_ms),
             booting_s: self.booting_ms.map(secs),
         }
@@ -772,7 +805,9 @@ pub fn apply_ceiling(a: &mut Admission, running: usize, ceiling: usize) {
 }
 
 /// Holds `a` while other boots are queued before it (`ahead`, in order): only the head may start.
+/// A caller that waits for a device another holds isn't a boot, and holds nothing back.
 pub fn hold_for_queue(a: &mut Admission, ahead: &[Queued]) {
+    let ahead: Vec<&Queued> = ahead.iter().filter(|q| !q.for_devices).collect();
     let Some(first) = ahead.first() else { return };
     let n = ahead.len();
     let boots = if n == 1 { "1 boot".to_owned() } else { format!("{n} boots") };
@@ -1292,6 +1327,7 @@ mod tests {
             subject: String::new(),
             devices: vec!["a".into(), "b".into()],
             state: "booting",
+            for_devices: false,
             waited_s: 12.0,
             booting_s,
         };
@@ -1299,12 +1335,35 @@ mod tests {
         let before = a.clone();
         hold_for_queue(&mut a, &[]);
         assert_eq!(a, before, "the head is judged by the host alone");
+        hold_for_queue(&mut a, &[Queued { for_devices: true, ..q(1, None) }]);
+        assert_eq!(a, before, "one that waits for a held device holds back no boot");
         hold_for_queue(&mut a, &[q(1, Some(3.5)), q(2, None)]);
         assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
         assert_eq!(a.reasons[0], "queue: 2 boots ahead of this one (first: pid 42's boot_many of a, b, booting for 3.5 s)");
         let mut a = admission(1);
         hold_for_queue(&mut a, &[q(1, None)]);
         assert_eq!(a.reasons[0], "queue: 1 boot ahead of this one (first: pid 42's boot_many of a, b, waiting for 12 s)");
+    }
+
+    #[test]
+    fn a_ticket_says_what_it_waits_for() {
+        let farm = Farm::at(dir("waits-for"));
+        let mut t = farm.join(who("session_open", "a")).expect("joins");
+        let said = |farm: &Farm| {
+            let q = farm.queue().expect("queue").remove(0);
+            (q.devices, q.for_devices, q.state)
+        };
+        assert_eq!(said(&farm), (vec!["a".to_owned()], false, "waiting"));
+        t.wait_for_devices(vec!["b".into(), "c".into()]).expect("devices");
+        assert_eq!(said(&farm), (vec!["b".to_owned(), "c".to_owned()], true, "waiting"));
+        t.wait_for_host(vec!["b".into()]).expect("host");
+        t.booting().expect("booting");
+        assert_eq!(said(&farm), (vec!["b".to_owned()], false, "booting"));
+        // Its device didn't boot: it waits again.
+        t.wait_for_host(vec!["b".into()]).expect("host");
+        assert_eq!(said(&farm).2, "waiting");
+        drop(t);
+        fs::remove_dir_all(farm.dir()).ok();
     }
 
     #[test]

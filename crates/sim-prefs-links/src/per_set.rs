@@ -39,6 +39,11 @@ impl<T> PerSet<T> {
         Ok(&mut self.0.last_mut().expect("just pushed").1)
     }
 
+    /// Whether `set`'s is kept.
+    pub fn has(&self, set: &Option<String>) -> bool {
+        self.0.iter().any(|(s, _)| s == set)
+    }
+
     /// How many sets are kept.
     pub fn len(&self) -> usize {
         self.0.len()

@@ -2,9 +2,10 @@
 //! from the error text at the edge (the socket's response, MCP's `structuredContent`), so the
 //! text stays what it was and `error_detail` rides beside it.
 //!
-//! A message that starts with a code from [`CODES`] (`device_owned_by_other: ...`, the broker's
-//! `device_cap: ...`) has that code. Any other message is matched by the phrases the backends
-//! use; what nothing matches is `failed` in class `internal`.
+//! The contract is the text: a source that knows its code writes `code: message` with [`coded`],
+//! and [`classify`] reads it back, under what a caller wrapped it in too. A message no source
+//! tagged is matched by the phrases the backends use; what nothing matches is `failed` in class
+//! `internal`.
 
 use serde_json::{Value, json};
 
@@ -89,8 +90,18 @@ pub const CODES: &[Code] = &[
     row("session_ended", Class::Ownership, false, false, "the broker session was released: open another"),
     row("session_cap", Class::Capacity, true, true, "the session ceiling is reached"),
     row("device_cap", Class::Capacity, true, false, "every matching device is held or the device ceiling is reached"),
+    row(
+        "not_ready",
+        Class::Device,
+        true,
+        false,
+        "`session_open`'s device wasn't ready before the deadline, or never answered; it was given back",
+    ),
     row("host_hold", Class::Capacity, true, false, "the host is loaded and holds new devices"),
     row("host_backoff", Class::Capacity, true, false, "the host asks for a backoff before new devices"),
+    row("not_ready", Class::Device, true, false, "a session's device wasn't ready within the open's timeout_s"),
+    row("app_unavailable", Class::App, false, true, "an app a session's requirement names isn't there or didn't install"),
+    row("state_unavailable", Class::Host, false, true, "no matching device can be put at the state a session's requirement names"),
     row("device_lost", Class::Device, true, false, "the device exited, hung or dropped off adb"),
     row(
         "control_connection_lost",
@@ -104,6 +115,7 @@ pub const CODES: &[Code] = &[
     row("tool_missing", Class::Host, false, true, "a host tool (adb, simctl, ffmpeg) isn't installed"),
     row("host_resource", Class::Host, true, true, "the host is out of disk, memory or ports, or has no hypervisor"),
     row("app_not_installed", Class::App, false, true, "the app isn't installed on the device"),
+    row("app_unavailable", Class::App, false, true, "an app `session_open` asks for isn't on the device and couldn't be installed"),
     row("app_install_failed", Class::App, false, true, "installing the app failed"),
     row("app_launch_failed", Class::App, true, true, "launching the app failed"),
     row("app_crashed", Class::App, false, true, "the app under test crashed"),
@@ -138,6 +150,66 @@ pub fn lookup(code: &str) -> Option<&'static Code> {
     CODES.iter().find(|c| c.code == code)
 }
 
+/// `message` as a source that knows its code writes it, `code: message`; one that starts with a code
+/// already keeps that one, which is nearer the cause.
+pub fn coded(code: &str, message: impl std::fmt::Display) -> String {
+    debug_assert!(lookup(code).is_some(), "`{code}` isn't in error_detail::CODES");
+    let message = message.to_string();
+    if prefix(&message).is_some() { message } else { format!("{code}: {message}") }
+}
+
+/// The code `message` starts with, and the text after it.
+pub fn prefix(message: &str) -> Option<(&'static Code, &str)> {
+    let (head, rest) = message.split_once(": ")?;
+    lookup(head).map(|c| (c, rest))
+}
+
+/// A failed install or launch as `code` (`app_install_failed`, `app_launch_failed`), unless the
+/// platform's text says the step never got that far: the device or its connection went away, the
+/// app isn't there, or the time ran out.
+pub fn app_failure(code: &str, message: impl std::fmt::Display) -> String {
+    let message = message.to_string();
+    let seen = classify(&message);
+    let nearer = matches!(seen.class, Class::Device | Class::Timeout) || seen.code == "app_not_installed";
+    coded(if nearer { seen.code } else { code }, message)
+}
+
+/// `error`, of a `method` that ran on `device` and found it up, when the device is now gone. What
+/// the request or its caller got wrong stays what it was.
+pub fn lost(device: &str, method: &str, error: String) -> String {
+    let seen = classify(&error);
+    if seen.code == "device_lost" && prefix(&error).is_some()
+        || matches!(seen.class, Class::Request | Class::Unsupported | Class::Ownership | Class::Capacity)
+    {
+        return error;
+    }
+    format!("device_lost: {device} exited during {method}: {error}")
+}
+
+/// The codes `observe`, `watch` and `act` start their errors with (docs/observe.md "Errors") that
+/// aren't the table's own. `ambiguous` (the action may have run) must not be sent again, so it is
+/// never the retryable code its text would match.
+const ALIASES: &[(&str, &str)] = &[
+    ("not_booted", "device_not_booted"),
+    ("busy", "device_busy"),
+    ("not_built", "tool_missing"),
+    ("ambiguous", "failed"),
+    ("not_connected", "control_connection_lost"),
+];
+
+/// The code a source wrote at the start of `message`.
+fn tagged(message: &str) -> Option<&'static Code> {
+    let (head, _) = message.split_once(": ")?;
+    lookup(head).or_else(|| ALIASES.iter().find(|(a, _)| *a == head).and_then(|(_, c)| lookup(c)))
+}
+
+/// The first code a source wrote that a caller put its own words before (`native failed:
+/// app_install_failed: ...`). Only a code of two words or more: `timeout` or `failed` there is prose.
+fn wrapped(message: &str) -> Option<&'static Code> {
+    let (heads, _) = message.rsplit_once(": ")?;
+    heads.split(": ").filter(|head| head.contains('_')).find_map(lookup)
+}
+
 /// How a message (lowercased) that refuses the request itself reads, checked before [`PHRASES`]: such
 /// a message quotes parameter names and what the caller wrote, which can hold any phrase
 /// (`timeout_s` in the list of the parameters a method takes, #4845).
@@ -149,7 +221,11 @@ fn request_mistake(lower: &str) -> bool {
         || lower.contains(" has no parameter ")
         || lower.contains("missing field `")
         || lower.starts_with("nothing is held as ")
-        || (lower.starts_with('`') && lower.contains("` must be "))
+        || (lower.starts_with('`') && ["` must be ", "` needs `", "` has no string `"].iter().any(|p| lower.contains(p)))
+        || lower.starts_with("give ")
+        || lower.contains(": give an absolute path")
+        || lower.starts_with("no device type `")
+        || lower.contains("` matches several devices")
 }
 
 /// Whether a message (lowercased) says an app is not on the device, not that a host tool is missing:
@@ -166,18 +242,33 @@ fn app_missing(lower: &str) -> bool {
 const PHRASES: &[(&str, &str)] = &[
     ("unknown method", "unknown_method"),
     ("no device matches", "device_not_found"),
+    ("` a simulator of ", "device_not_found"),
     ("bad request", "bad_request"),
+    ("name the element to focus", "bad_request"),
+    ("runs only a reviewed plan", "bad_request"),
+    ("no host audio device has the uid", "bad_request"),
+    ("no recording is running and no ring", "bad_request"),
+    ("nothing to make a baseline of", "bad_request"),
+    ("isn't available on", "unsupported"),
+    ("not yet available on ios", "unsupported"),
+    ("need a macos host", "unsupported"),
     ("is leased by", "device_owned_by_other"),
     ("exited during", "device_lost"),
     ("ctrlproxy connection", "control_connection_lost"),
     ("ctrlproxy closed the connection", "control_connection_lost"),
     ("console closed the session", "control_connection_lost"),
     ("connection lost", "control_connection_lost"),
+    ("connection dropped", "control_connection_lost"),
+    ("ui server closed the connection", "control_connection_lost"),
+    ("no devices/emulators found", "device_lost"),
     ("device offline", "device_lost"),
     ("device not found", "device_lost"),
     ("device '", "device_lost"),
     ("is not booted", "device_not_booted"),
     ("not booted", "device_not_booted"),
+    ("isn't booted", "device_not_booted"),
+    ("isn't running; boot", "device_not_booted"),
+    ("in current state: shutdown", "device_not_booted"),
     ("not supported", "unsupported"),
     ("unsupported", "unsupported"),
     ("isn't supported", "unsupported"),
@@ -191,6 +282,8 @@ const PHRASES: &[(&str, &str)] = &[
     ("crashed", "app_crashed"),
     ("timed out", "timeout"),
     ("timeout", "timeout"),
+    ("didn't return within", "timeout"),
+    ("no reply to ", "timeout"),
     ("admission hold", "host_hold"),
     ("admission backoff", "host_backoff"),
     ("no space left", "host_resource"),
@@ -207,14 +300,14 @@ const PHRASES: &[(&str, &str)] = &[
 
 /// The detail of a failed call from its error text.
 pub fn classify(message: &str) -> ErrorDetail {
-    let code = message
-        .split_once(": ")
-        .map(|(head, _)| head)
-        .and_then(lookup)
+    let code = tagged(message)
         .or_else(|| {
             let lower = message.to_ascii_lowercase();
             if request_mistake(&lower) {
                 return lookup("bad_request");
+            }
+            if let Some(code) = wrapped(message) {
+                return Some(code);
             }
             if app_missing(&lower) {
                 return lookup("app_not_installed");
@@ -238,7 +331,7 @@ fn retry_after_ms(message: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The table as the `help` method and the docs list it.
+/// The table as `help {errors: true}` answers it.
 pub fn table_json() -> Value {
     Value::Array(
         CODES
@@ -318,6 +411,14 @@ mod tests {
             ("`tap` isn't supported on Apple TV, which has no touch screen: use `button`", "unsupported"),
             ("tv has no touch screen (hw.screen=no-touch); use button up|down|left|right|select", "unsupported"),
             ("the back button doesn't exist on an Apple phone", "unsupported"),
+            ("`tap` needs `x`, `y` in pixels, or `selector`, the element to tap", "bad_request"),
+            ("give `link` (an id `links` lists) or `device`", "bad_request"),
+            ("a.png: give an absolute path", "bad_request"),
+            ("`ops[0]` has no string `key`", "bad_request"),
+            ("`getprop` isn't available on iOS devices (it works on Android)", "unsupported"),
+            ("cannot create an iOS device: iOS simulator devices need a macOS host with Xcode", "unsupported"),
+            ("/d/nope/data doesn't exist: is `nope` a simulator of the default device set?", "device_not_found"),
+            ("not_connected: `com.example` has no connection to the SDK channel", "control_connection_lost"),
         ] {
             assert_eq!(classify(text).code, code, "{text}");
         }
@@ -349,6 +450,61 @@ mod tests {
         }
         assert!(classify("admission hold: memory").retryable);
         assert!(!classify("`exec` has no parameter `argv`; it takes timeout_s. Nothing was done.").retryable);
+    }
+
+    /// Every code the broker refuses with is a row, as retryable as the broker says it is.
+    #[test]
+    fn the_brokers_codes_are_the_tables() {
+        use crate::broker::admission::Code as Broker;
+        for code in Broker::ALL {
+            let row = lookup(code.as_str()).unwrap_or_else(|| panic!("`{}` isn't in CODES", code.as_str()));
+            assert_eq!(row.retryable, code.retryable(), "{}", row.code);
+            assert_eq!(classify(&format!("{}: timeout_s 30 isn't installed", code.as_str())).code, code.as_str());
+        }
+    }
+
+    #[test]
+    fn a_source_names_its_code_once_and_a_wrapped_one_is_read() {
+        assert_eq!(coded("device_cap", "full"), "device_cap: full");
+        assert_eq!(coded("app_launch_failed", "device_lost: gone"), "device_lost: gone");
+        for (text, code) in [
+            ("native failed: app_install_failed: pm failed: odd; then stock failed: app_install_failed: odd", "app_install_failed"),
+            ("the lease: device_owned_by_other: d is leased by `a`", "device_owned_by_other"),
+            ("missing parameter `x`: device_lost: x", "bad_request"),
+            ("a build step: failed: something odd", "failed"),
+            ("not_booted: Pixel isn't running; boot it first", "device_not_booted"),
+            ("busy: another process reads it", "device_busy"),
+            ("not_built: the UI server's dex can't be built: javac isn't there", "tool_missing"),
+            ("extract: the UI server closed the connection (is it running? `ui_start` starts it)", "control_connection_lost"),
+            ("ambiguous: the action may or may not have run: the UI server closed the connection", "failed"),
+            ("`Phone` matches several devices; use a UDID: A; B", "bad_request"),
+        ] {
+            assert_eq!(classify(text).code, code, "{text}");
+        }
+        assert!(!classify("ambiguous: the UI server closed the connection").retryable);
+    }
+
+    #[test]
+    fn an_app_step_keeps_a_nearer_cause() {
+        for (text, code) in [
+            ("pm failed: Failure [INSTALL_FAILED_INVALID_APK: unsupported]", "app_install_failed"),
+            ("adb failed: error: device offline", "device_lost"),
+            ("`pm install` timed out after 60s; stopped it", "timeout"),
+            ("`com.nope` isn't installed on this device", "app_not_installed"),
+        ] {
+            let said = app_failure("app_install_failed", text);
+            assert_eq!(said, format!("{code}: {text}"));
+            assert_eq!(classify(&said).code, code);
+        }
+    }
+
+    #[test]
+    fn a_device_that_went_away_is_lost_unless_the_request_was_wrong() {
+        let gone = lost("emulator-5554", "tap", "console 5554: refused".into());
+        assert_eq!(gone, "device_lost: emulator-5554 exited during tap: console 5554: refused");
+        assert_eq!(lost("emulator-5554", "tap", gone.clone()), gone);
+        assert!(lost("d", "launch", "app_launch_failed: x".into()).starts_with("device_lost: d exited during launch: "));
+        assert_eq!(lost("d", "tap", "missing number parameter `y`".into()), "missing number parameter `y`");
     }
 
     #[test]

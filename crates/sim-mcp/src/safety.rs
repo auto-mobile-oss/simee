@@ -1727,11 +1727,16 @@ impl Backend for Guard {
     }
 }
 
+/// `message` without the error code it starts with.
+fn after_code(message: &str) -> &str {
+    sim_core::error_detail::prefix(message).map_or(message, |(_, text)| text)
+}
+
 /// How a call that ran is filed in the audit log.
 pub fn outcome(ran: &Result<Value, String>) -> (&'static str, Option<String>, Option<String>) {
     match ran {
         Ok(value) => (audit::status::OK, None, value["admission"]["verdict"].as_str().map(str::to_owned)),
-        Err(message) if message.starts_with(REFUSED) || message.starts_with("admission ") => {
+        Err(message) if message.starts_with(REFUSED) || after_code(message).starts_with("admission ") => {
             (audit::status::REFUSED, Some(message.clone()), None)
         }
         Err(message) => (audit::status::ERROR, Some(message.clone()), None),
