@@ -222,6 +222,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
+        // Reads APKs on the host, and a device's properties and installed signer when one is named (#5474).
+        "apk_check" => Read,
         // Listens to the device's audio tap until it hears what it waits for (#2951).
         "audio_wait" => Read,
         // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
@@ -824,7 +826,7 @@ pub fn group(method: &str) -> Option<Group> {
         "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
-        "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
+        "open_url" | "install" | "apk_check" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
         // AutoMobile's prototype agent inserted at launch (#2528).

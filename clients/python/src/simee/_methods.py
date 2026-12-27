@@ -938,6 +938,12 @@ class Methods:
         params.update(extra)
         return self.call("install", {k: v for k, v in params.items() if v is not None})
 
+    def apk_check(self, *, path: str, device: Optional[str] = None, paths: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
+        """Whether an app's APKs will install and run, and why not (#5474), before `install`. path and paths as `install` takes them: an .apk or a directory of splits, and more splits. The files are read on this host; with `device`, its ABIs, API level, page size and the installed copy's signer are read over the adb `install` uses (simee's own client, else the `adb` binary), so there is no `backend`. Checks: native libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, reason}]}: read `not_checked` before trusting `nothing_found`. An `install` the package manager refuses has the matching findings in its error Platforms: Android."""
+        params: Dict[str, Any] = {"path": path, "device": device, "paths": paths, "platform": platform}
+        params.update(extra)
+        return self.call("apk_check", {k: v for k, v in params.items() if v is not None})
+
     def uninstall(self, *, bundle_id: str, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, keep_data: Optional[bool] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, signing_sha256: Optional[List[Any]] = None, user: Optional[Any] = None, **extra: Any) -> Any:
         """Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have Platforms: Android, iOS."""
         params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "backend": backend, "keep_data": keep_data, "package": package, "platform": platform, "set": set, "signing_sha256": signing_sha256, "user": user}
@@ -1989,7 +1995,7 @@ class Methods:
         return self.call("battery", {k: v for k, v in params.items() if v is not None})
 
     def cellular(self, *, device: str, data: Optional[Literal["home", "roaming", "searching", "denied", "unregistered"]] = None, platform: Optional[Literal["ios", "android"]] = None, rssi: Optional[int] = None, voice: Optional[Literal["home", "roaming", "searching", "denied", "unregistered"]] = None, **extra: Any) -> Any:
-        """The emulator's cellular radio (the console's `gsm`): the signal strength (rssi, TS 27.007's 0 for -113 dBm or less to 31 for -51 dBm or more, shown as bars) and the voice and data registrations (data unregistered, searching or denied drops guest IP traffic at the emulator's NAT: Wi-Fi is off by default, so that is all of it, DNS included, and only adb keeps working; with EMU_VIRTIO_WIFI=1 Wi-Fi traffic is unaffected; stock only reports the change and passes traffic (checked in an API 36 guest, #160); on API 31+ the radio HAL reports data registration from voice's, so `dumpsys telephony.registry` shows only voice changes; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as `gsm status` reports them (null for a state it calls unknown) Platforms: Android."""
+        """The emulator's cellular radio (the console's `gsm`): the signal strength (rssi, TS 27.007's 0 for -113 dBm or less to 31 for -51 dBm or more, shown as bars) and the voice and data registrations (data unregistered, searching or denied drops guest IP traffic at the emulator's NAT: Wi-Fi is off by default, so that is all of it, DNS included, and only adb keeps working; with EMU_VIRTIO_WIFI=1 Wi-Fi traffic is unaffected; stock lets the traffic through, #160). On API 31+ the guest has one state for voice and data, on stock too: either one off shows both out of service in `dumpsys telephony.registry` and suspends the mobile network, and calls still ring; API 30 shows them apart. network_shape offline (airplane mode) takes the whole device offline. Returns voice and data as `gsm status` reports them (null for a state it calls unknown) Platforms: Android."""
         params: Dict[str, Any] = {"device": device, "data": data, "platform": platform, "rssi": rssi, "voice": voice}
         params.update(extra)
         return self.call("cellular", {k: v for k, v in params.items() if v is not None})
@@ -2307,6 +2313,7 @@ METHOD_NAMES = (
     "repair_input",
     "open_url",
     "install",
+    "apk_check",
     "uninstall",
     "launch",
     "terminate",
