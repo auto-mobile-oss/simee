@@ -2279,7 +2279,7 @@ enum Cmd {
         /// Android: the channel's importance: min, low, default or high.
         #[arg(long, requires = "channel")]
         importance: Option<String>,
-        /// Android: a button, as JSON: {"label": "Open", "intent": {"data": "https://example.com"}}. Up to 3.
+        /// Android: a button, as JSON: `{"label": "Open", "intent": {"data": "https://example.com"}}`. Up to 3.
         #[arg(long = "action", value_parser = json_value)]
         actions: Vec<serde_json::Value>,
         /// auto (default), native or stock.
