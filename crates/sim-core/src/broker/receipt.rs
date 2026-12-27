@@ -393,6 +393,7 @@ mod tests {
             started_at_ms: done - total,
             completed_at_ms: Some(done),
             phases: AcquisitionPhases { create_ms: create, total_ms: Some(total), ..Default::default() },
+            baseline: None,
         }
     }
 
