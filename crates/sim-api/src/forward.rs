@@ -253,8 +253,20 @@ fn environment() -> String {
 /// rebuild of its executable afterwards is seen as a different build).
 pub fn identity() -> &'static Value {
     static IDENTITY: OnceLock<Value> = OnceLock::new();
-    IDENTITY.get_or_init(|| json!({"build": build(), "exe": executable(), "env": environment(), "app": APP.get()}))
+    IDENTITY.get_or_init(|| {
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "build": build(),
+            "exe": executable(),
+            "env": environment(),
+            "app": APP.get().unwrap_or(&CLI_APP),
+            "state_dir": crate::state_dir().map(|d| d.display().to_string()),
+        })
+    })
 }
+
+/// What a program that names none with [`set_app`] is: the `simee` command, `serve` and `mcp` included.
+const CLI_APP: &str = "simee";
 
 /// What the desktop window names itself ([`set_app`]).
 pub const DESKTOP_APP: &str = "simee-desktop";
@@ -439,7 +451,10 @@ mod tests {
     #[test]
     fn identity_names_this_build_executable_and_environment() {
         let id = identity();
-        assert!(id["build"].as_str().is_some_and(|b| b.starts_with(env!("CARGO_PKG_VERSION"))));
+        assert_eq!(id["version"], env!("CARGO_PKG_VERSION"));
+        assert!(id["build"].as_str().is_some_and(|b| b.starts_with(concat!(env!("CARGO_PKG_VERSION"), "+"))));
+        assert_eq!(id["app"], "simee", "never null");
+        assert_eq!(id["state_dir"].as_str().map(std::path::PathBuf::from), crate::state_dir());
         assert!(id["exe"].as_str().is_some_and(|e| e.contains(':')));
         assert_eq!(id["env"].as_str().map(str::len), Some(16));
         assert_ne!(fnv(["a", "b"]), fnv(["ab"]), "parts are delimited");

@@ -67,7 +67,7 @@ decide() {
   reaches() { [[ $tests == all || " $tests " == *" $1 "* ]]; }
   case $job in
     "") echo true ;;
-    linux | linux-lint | linux-tls-off) is linux && echo true || echo false ;;
+    linux | linux-host | linux-lint | linux-tls-off) is linux && echo true || echo false ;;
     # Coverage runs after the merge only (owner decision, 2026-12-18): a pull request or merge
     # group runs every test without instrumentation in `linux` instead.
     linux-coverage)

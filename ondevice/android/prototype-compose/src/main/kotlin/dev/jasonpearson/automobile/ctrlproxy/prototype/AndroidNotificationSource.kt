@@ -112,15 +112,15 @@ internal constructor(
   }
 
   private fun permission(): PrototypePermissionState {
-    val permission = PrototypeRuntimePermission.NOTIFICATIONS
+    val permission = PrototypeRuntimePermission.NOTIFICATIONS.manifests.single()
     val granted =
       Build.VERSION.SDK_INT < 33 ||
-        context.checkSelfPermission(permission.manifest) == PackageManager.PERMISSION_GRANTED
+        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     return when {
       granted ->
         if (manager.areNotificationsEnabled()) PrototypePermissionState.GRANTED
         else PrototypePermissionState.BLOCKED
-      activity?.shouldShowRequestPermissionRationale(permission.manifest) == false ->
+      activity?.shouldShowRequestPermissionRationale(permission) == false ->
         PrototypePermissionState.NOT_DETERMINED
       else -> PrototypePermissionState.DENIED
     }

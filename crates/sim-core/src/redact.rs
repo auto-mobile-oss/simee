@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 9;
+pub const RULES: u32 = 10;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -53,7 +53,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         // Android's settings provider takes any text: a Wi-Fi password, a custom keyboard's word list (#4625).
         "settings" | "setprop" => &["value"],
         // A notification's title and text are a message's content (#4625).
-        "notification_post" => &["text", "title"],
+        "notification_post" => &["text", "title", "actions"],
         "notification" => &["text", "title", "contains", "reply"],
         // What is spoken into the WAV, and later into the microphone (#4625).
         "audio_synthesize" => &["text"],

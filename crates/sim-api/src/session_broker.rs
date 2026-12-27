@@ -9,7 +9,8 @@
 //!   one requirement skips the device the first holds. With every match held, or the host on hold
 //!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`).
 //!   When nothing matches at all, one is created (`sim_core::broker::requirement::provision`),
-//!   tagged `created_by: broker`, its `reset` baseline recorded before anything is put on it.
+//!   tagged `created_by: broker`. Any device without a `reset` baseline has one recorded before
+//!   anything is put on it (#5570), and the receipt's `reset_baseline` says so, or why it has none.
 //! - The session exists once its device is ready (`prepare`): booted, answering, the requirement's
 //!   `apps` on it, all inside one deadline (`timeout_s`). An open that passes it is refused
 //!   (`not_ready`) and gives the device back as it found it.
@@ -41,8 +42,8 @@
 //!   requirement's `state` is restored before the session is returned ([`state`]).
 //!
 //! Not yet: there is no catalog or defaults source, so a
-//! requirement matches the device rows as `devices` lists them (hardware by device type or name,
-//! `os` against the release of the row's runtime).
+//! requirement matches the device rows as `devices` lists them (hardware by device type, never by the
+//! device's name or id, `os` against the release of the row's runtime).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -73,6 +74,7 @@ pub(crate) use live::Lease;
 use live::{Ending, InCall, Live};
 use prepare::{Deadline, Fail, Ready, Target};
 use queue::{Halt, Turn};
+pub(crate) use state::goldens;
 
 pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "session_heartbeat", "sessions"];
 
@@ -264,20 +266,64 @@ struct Listed {
     row: Value,
 }
 
+impl Listed {
+    fn new(row: &Value) -> Option<Listed> {
+        Some(Listed { id: row["udid"].as_str()?.to_owned(), booted: row["state"] == "Booted", row: row.clone() })
+    }
+}
+
 fn list_devices(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Listed>, String> {
     let platform = match platform {
         Platform::Android => "android",
         Platform::Ios => "ios",
     };
     let v = t.call("devices", &json!({"platform": platform, "brief": true})).map_err(|e| format!("devices: {e}"))?;
-    Ok(v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|d| {
-            let id = d["udid"].as_str()?.to_owned();
-            Some(Listed { booted: d["state"] == "Booted", id, row: d.clone() })
-        })
-        .collect())
+    Ok(v.as_array().into_iter().flatten().filter_map(Listed::new).collect())
+}
+
+/// Whether `d` is one of `goldens`: a session never gets one, only its clones.
+fn is_golden(d: &Listed, goldens: &[Value]) -> bool {
+    goldens.iter().any(|g| g["udid"] == d.id.as_str())
+}
+
+/// The devices open sessions have.
+fn in_sessions(records: &[Record]) -> Vec<&str> {
+    records.iter().filter(|r| r.state == State::Open).map(|r| r.device.as_str()).collect()
+}
+
+/// The booted devices of one platform and form factor, and what a `session_open` finds of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Booted {
+    pub booted: usize,
+    pub held: usize,
+    /// How many opens in a row would each get one without a boot.
+    pub reusable: usize,
+}
+
+/// Counts `rows` (`devices`') as [`attempt`] picks from them: `leased` says whether anyone holds a
+/// device. A provider's hosted devices aren't this host's.
+pub(crate) fn booted(
+    state: Option<&Path>,
+    rows: &[Value],
+    goldens: &[Value],
+    (platform, form_factor): (Platform, FormFactor),
+    leased: impl Fn(&str) -> bool,
+) -> Booted {
+    let records = state.map(|s| Store::new(s).read().unwrap_or_default()).unwrap_or_default();
+    let in_sessions = in_sessions(&records);
+    let out_of_service = state.map(|s| crate::pool_runner::out_of_service(s, pool_platform(platform))).unwrap_or_default();
+    let want = Requirement { form_factor: Some(form_factor), ..Requirement::new(platform) };
+    let mut n = Booted::default();
+    for d in rows.iter().filter(|r| r["remote"] != true).filter_map(Listed::new) {
+        if !d.booted || !satisfies(&want, &d, &[]) {
+            continue;
+        }
+        let held = leased(&d.id) || in_sessions.contains(&d.id.as_str());
+        n.booted += 1;
+        n.held += usize::from(held);
+        n.reusable += usize::from(!held && !is_golden(&d, goldens) && !out_of_service.contains(&d.id));
+    }
+    n
 }
 
 /// Whether a listed device satisfies the requirement. A field the row doesn't carry never does.
@@ -306,8 +352,7 @@ fn satisfies(req: &Requirement, d: &Listed, runtimes: &[RuntimeInfo]) -> bool {
     match &req.hardware {
         None => {}
         Some(Hardware::Exact(name)) => {
-            let hit = |k: &str| text(k).is_some_and(|v| v.eq_ignore_ascii_case(name));
-            if !(hit("device_type_id") || hit("name") || hit("udid")) {
+            if !text("device_type_id").is_some_and(|v| v.eq_ignore_ascii_case(name)) {
                 return false;
             }
         }
@@ -322,6 +367,31 @@ fn satisfies(req: &Requirement, d: &Listed, runtimes: &[RuntimeInfo]) -> bool {
             .find(|r| Some(r.identifier.as_str()) == text("runtime_id"))
             .is_some_and(|r| requirement::runtime_satisfies(os, r)),
     }
+}
+
+/// Reads `requirements`: simee's own form, or AutoMobile's `SessionDeviceRequirement`, which names its
+/// `schemaVersion`.
+fn requirement_of(wire: &Value) -> Result<Requirement, String> {
+    if wire.get("schemaVersion").is_some() { from_automobile_v1(wire) } else { Requirement::from_json(wire) }
+        .map_err(|r| refuse(r.code.into(), &r.message))
+}
+
+/// Makes the namespace's own device set, `<state>/ios-set`, when an iOS open finds it is the
+/// environment's `set` and nothing has made it (#5505). Any other missing set stays refused: only
+/// `create` makes a set somebody named, so a mistyped one fails (#409).
+fn make_own_set(state: &Path, set: Option<&str>, p: &Value) -> Result<(), String> {
+    let Some(set) = set else { return Ok(()) };
+    let ios = p.get("requirements").is_some_and(|w| requirement_of(w).is_ok_and(|r| r.platform == Platform::Ios));
+    if !ios || !is_own_set(state, set) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(set).map_err(|e| format!("the device set {set}: {e}"))
+}
+
+/// Whether `set`, as a call resolves it, is the one a namespace with this state directory derives.
+fn is_own_set(state: &Path, set: &str) -> bool {
+    let own = state.join(sim_core::namespace::DEVICE_SET);
+    own.to_str().is_some_and(|own| crate::params::device_set_with(&json!({"set": own}), None).is_ok_and(|own| own.as_deref() == Some(set)))
 }
 
 /// The profile key receipts group by: the requirement as the device must be, without its apps.
@@ -438,9 +508,7 @@ fn open_session(
         ));
     }
     let wire = p.get("requirements").ok_or("missing `requirements`: session_open needs {platform, form_factor?, hardware?, os?}")?;
-    // AutoMobile's `SessionDeviceRequirement` names its `schemaVersion`; simee's own form doesn't.
-    let req = if wire.get("schemaVersion").is_some() { from_automobile_v1(wire) } else { Requirement::from_json(wire) }
-        .map_err(|r| refuse(r.code.into(), &r.message))?;
+    let req = requirement_of(wire)?;
     let seconds = |key: &str, default: u64| match p.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v
@@ -531,25 +599,22 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         Err(e) if req.state.is_some() => return Err(e.into()),
         listed => listed.unwrap_or_default(),
     };
-    let (kept, devices): (Vec<Listed>, Vec<Listed>) =
-        list_devices(t, req.platform)?.into_iter().partition(|d| goldens.iter().any(|g| g["udid"] == d.id.as_str()));
+    let (kept, devices): (Vec<Listed>, Vec<Listed>) = list_devices(t, req.platform)?.into_iter().partition(|d| is_golden(d, &goldens));
     let records = open.store.read()?;
-    let open_devices: Vec<&str> = records.iter().filter(|r| r.state == State::Open).map(|r| r.device.as_str()).collect();
+    let open_devices = in_sessions(&records);
     // The rows name a runtime, not its release: that is read only when the requirement asks for one.
     let runtimes = if req.os.is_some() { prepare::runtimes(t, req.platform)? } else { Vec::new() };
     let mut want = req.clone();
     if !devices.iter().any(|d| satisfies(&want, d, &runtimes))
         && let Some(Hardware::Exact(name)) = &req.hardware
-        && let Some(ty) = prepare::device_types(t, req.platform)?
-            .into_iter()
-            .find(|ty| [&ty.identifier, &ty.name, &ty.model].iter().any(|n| n.eq_ignore_ascii_case(name)))
+        && let Some(ty) = requirement::find_type(&prepare::device_types(t, req.platform)?, req.platform, name)
     {
         // `iPhone 17` or `iPhone18,3`: the rows have the type's identifier. Android's plain `phone`
         // and `tablet` leave no name in the device they make: any of that form factor is one, or
         // each open would create another.
         want.hardware = match ty.form_factor {
             Some(f) if ty.identifier == f.as_str() => Some(Hardware::Archetype(Archetype(f))),
-            _ => Some(Hardware::Exact(ty.identifier)),
+            _ => Some(Hardware::Exact(ty.identifier.clone())),
         };
     }
     let pool = pool_platform(req.platform);
@@ -751,6 +816,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
                 completed_at_ms: Some(done),
                 phases: ready.phases,
                 baseline: ready.baseline,
+                reset_baseline: ready.reset_baseline,
             }),
             release: None,
         },
@@ -1286,7 +1352,12 @@ pub(crate) fn unix_now_ms() -> u64 {
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let state = crate::state_dir().ok_or(NO_STATE)?;
     match method {
-        "session_open" => open(s, &state, p, unix_now_ms()),
+        "session_open" => {
+            // An unusable set fails the calls that reach the simulators, with its reason.
+            let set = crate::methods::environment_set(s).ok().flatten();
+            make_own_set(&state, set.as_deref(), p)?;
+            open(s, &state, p, unix_now_ms())
+        }
         "session_close" => close(s, &state, p, unix_now_ms()),
         "session_heartbeat" => heartbeat(&state, p, unix_now_ms()),
         "sessions" => list(s, &state, p, unix_now_ms()),

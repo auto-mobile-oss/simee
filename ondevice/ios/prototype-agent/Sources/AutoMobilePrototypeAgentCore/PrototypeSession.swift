@@ -1978,6 +1978,39 @@ extension PrototypeSession {
         return finishPlatform(pending, result, durationMs: durationMs)
     }
 
+    /// Whether `/data` can hold `result` and its metadata; nothing is changed.
+    func acceptsPlatformResult(_ id: String, _ result: PlatformCallResult, durationMs: Int, simulated: Bool) -> Bool {
+        guard isShown, var pending = platformCalls[id] else { return false }
+        pending.simulated = simulated
+        guard case let .success(value) = result, !Self.removesInto(pending), let into = Self.into(pending)
+        else { return true }
+        var trial = self
+        return trial.writePlatformResult(pending, result, value: value, into: into, durationMs: durationMs) != nil
+    }
+
+    /// A sign-in writes to `/data/session` when its action names no `into` (#4094).
+    private static func into(_ pending: PrototypeInFlightPlatformCall) -> String? {
+        pending.action.into ?? (pending.job.call.moduleName == "auth" ? PrototypeAuthSession.defaultInto : nil)
+    }
+
+    private static func removesInto(_ pending: PrototypeInFlightPlatformCall) -> Bool {
+        pending.job.call.call == PrototypeAuthModule.signOut
+    }
+
+    /// The value and its metadata, or nil when either is refused, which leaves `self` half written.
+    private mutating func writePlatformResult(
+        _ pending: PrototypeInFlightPlatformCall, _ result: PlatformCallResult, value: JSONValue, into: String,
+        durationMs: Int
+    )
+        -> [PrototypeEvent]?
+    {
+        guard case let .success(written) = commitDataWrite(.set, path: into, value: value),
+              case let .success(metaEvents) = commitDataWrite(
+                  .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
+              ) else { return nil }
+        return written + metaEvents
+    }
+
     private mutating func finishPlatform(
         _ pending: PrototypeInFlightPlatformCall, _ result: PlatformCallResult, durationMs: Int
     )
@@ -1986,20 +2019,25 @@ extension PrototypeSession {
         let saved = self
         var result = result
         var events: [PrototypeEvent] = []
-        if case let .success(value) = result, let into = pending.action.into {
+        let into = Self.into(pending)
+        if case let .success(value) = result, let into {
             // Both the data limit and rebuilding the rendered tree must accept body plus metadata.
-            if case let .success(written) = commitDataWrite(.set, path: into, value: value),
-               case let .success(metaEvents) = commitDataWrite(
-                   .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
-               )
-            {
-                events += written + metaEvents
+            if Self.removesInto(pending) {
+                // A sign-out never depends on `/data`: it removes what `into` holds, when that is allowed.
+                if case let .success(removed) = commitDataWrite(.remove, path: into, value: nil) { events += removed }
+                if case let .success(written) = commitDataWrite(
+                    .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
+                ) { events += written }
+            } else if let written = writePlatformResult(
+                pending, result, value: value, into: into, durationMs: durationMs
+            ) {
+                events += written
             } else {
                 self = saved
                 result = .failure(.platformError, "Platform result and metadata could not be stored")
             }
         }
-        if case .failure = result, let into = pending.action.into,
+        if case .failure = result, let into,
            case let .success(written) = commitDataWrite(
                .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
            ) { events += written }

@@ -40,8 +40,15 @@ pub fn for_avd(avd: &crate::Avd) -> Option<Result<Patch, String>> {
 /// [`for_avd`] computed from `system_img`, the image the boot actually reads (a
 /// `-writable-system` boot's copy, #3593).
 pub fn for_image(avd: &crate::Avd, system_img: &Path) -> Option<Result<Patch, String>> {
-    vendor_fix::for_api(avd.api_level()).next()?;
-    Some(patch(system_img, vendor_fix::for_api(avd.api_level())))
+    let mut fixes = wanted(avd.api_level(), avd.sensor_mask()).peekable();
+    fixes.peek()?;
+    Some(patch(system_img, fixes))
+}
+
+/// The fixes for a device of API level `api` with the sensors in `sensors`: the wrist tilt sensor's only where it has one.
+fn wanted(api: Option<u32>, sensors: u32) -> impl Iterator<Item = &'static VendorFix> {
+    let tilts = sim_core::goldfish::sensor_handle("wrist-tilt").is_some_and(|h| sensors & (1 << h) != 0);
+    vendor_fix::for_api(api).chain(vendor_fix::WRIST_TILT.iter().filter(move |f| tilts && Some(f.api) == api))
 }
 
 /// `EMU_GUEST_WAITS=stock` leaves the guest's waits for the host as shipped.
@@ -154,6 +161,18 @@ mod tests {
     fn sha(b: &[u8]) -> &'static str {
         let mut r = b;
         Box::leak(sim_core::desktop_fetch::sha256_hex(&mut r).expect("sha").into_boxed_str())
+    }
+
+    #[test]
+    fn only_a_device_with_the_wrist_tilt_sensor_gets_its_fixes() {
+        let tilt = 1 << sim_core::goldfish::sensor_handle("wrist-tilt").expect("a handle");
+        let count = |api, sensors| wanted(Some(api), sensors).filter(|f| vendor_fix::WRIST_TILT.contains(f)).count();
+        for api in [34, 35, 36] {
+            assert_eq!((count(api, tilt), count(api, !tilt)), (2, 0), "API {api}: one build per ABI");
+        }
+        assert_eq!((count(33, tilt), count(37, tilt)), (0, 0));
+        assert_eq!(wanted(Some(36), !tilt).count(), 0, "an API 36 phone's image isn't read");
+        assert_eq!(wanted(None, tilt).count(), 0);
     }
 
     #[test]

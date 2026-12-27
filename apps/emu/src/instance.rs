@@ -280,12 +280,19 @@ fn unmodified_with(avd: &Avd, opts: &Opts, timeouts: Option<&str>) -> anyhow::Re
         let changes = [
             ("-debug-boot", opts.debug_boot),
             ("-balloon", opts.balloon),
+            ("-allow-suspend (or simee.suspend=allow)", opts.allow_suspend || avd.get(emu_avd::suspend::CONFIG_KEY) == Some("allow")),
             (emu_avd::slow_guest::MULTIPLIER_ENV, stretched),
             ("a CA declared for this AVD (simee keeps it in simee/system-ca)", !emu_avd::system_ca::declared(&avd.dir).0.is_empty()),
         ];
         refuse_changes(by, &changes).map_err(anyhow::Error::msg)?;
     }
     Ok(by)
+}
+
+/// Whether Android may sleep on this boot (`emu_avd::suspend`): only on Hypervisor.framework, whose backend answers the guest's suspend.
+fn may_suspend(avd: &Avd, opts: &Opts) -> std::result::Result<bool, String> {
+    let can = cfg!(target_os = "macos") && !avd.is_x86_64();
+    emu_avd::suspend::asked(opts.allow_suspend, avd.get(emu_avd::suspend::CONFIG_KEY), can)
 }
 
 #[cfg(boots)]
@@ -303,6 +310,7 @@ impl Instance {
     /// has it (`crate::software`).
     pub fn prepare(avd: &Avd, opts: &Opts, own_x86_board: bool) -> Result<Instance> {
         let unmodified = unmodified_image(avd, opts)?;
+        may_suspend(avd, opts).map_err(anyhow::Error::msg)?;
         let dir = emu_avd::state_dir(&avd.dir);
         emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {
@@ -684,6 +692,9 @@ impl Instance {
             if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let logcat = self.logcat.clone();
 
+        if plan.may_suspend {
+            self.clock.allow_sleep();
+        }
         Ok(emu_vmm::MachineConfig {
             cpus: plan.cpus,
             api_level: self.avd.api_level(),
@@ -1396,6 +1407,8 @@ pub struct BootPlan {
     pub wifi: bool,
     /// What asks for the image as shipped (`emu_avd::unmodified`): the changes below that emu makes by itself are left out then.
     pub unmodified: Option<String>,
+    /// Android may sleep ([`may_suspend`]): the image keeps a wake lock otherwise.
+    pub may_suspend: bool,
     /// `-debug-boot` (#424): the userdebug image whose policy this boot's debug ramdisk carries,
     /// or why there is none (the boot refuses to start). None on a normal boot.
     pub debug_boot: Option<std::result::Result<emu_avd::debug_boot::Source, String>>,
@@ -1559,6 +1572,8 @@ impl BootPlan {
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
             unmodified,
+            // What can't be read, `Instance::prepare` has refused before a boot. The image as shipped has no driver for it.
+            may_suspend: !as_shipped && may_suspend(avd, opts).unwrap_or(false),
             debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
             // Patches are computed from the image this boot reads (#3593): a writable boot's copy
             // may differ from the SDK's image (the guest's writes, or an image updated since).
@@ -1633,6 +1648,9 @@ impl BootPlan {
         }
         for (k, v) in opts.guest.bootconfig() {
             bc.set(k, v);
+        }
+        if plan.may_suspend {
+            bc.set(emu_avd::suspend::BOOT_PROPERTY, "1");
         }
         if takes_bootconfig(avd) {
             for (k, v) in &opts.guest.userspace_opts {
@@ -1729,6 +1747,13 @@ impl BootPlan {
                 if let emu_avd::init_wait::Init::Short(archive) = init {
                     initrd.extend_from_slice(archive);
                 }
+            }
+        }
+        if self.may_suspend {
+            // After the balloon's archive: the kernel keeps the last file of a name.
+            match std::fs::read(&self.ramdisk).map_err(|e| e.to_string()).and_then(|r| emu_avd::suspend::archive(&r)) {
+                Ok(archive) => initrd.extend(archive),
+                Err(why) => eprintln!("emu: the guest's vsock driver is as shipped, so adb may hang after the guest slept: {why}"),
             }
         }
         if !self.bootconfig.entries().is_empty() {
@@ -2789,7 +2814,7 @@ pub fn no_gl_for(avd: &Avd) -> Option<NoGl> {
         let default = default_egl(avd.api_level(), image, ANGLE_34);
         let var = std::env::var("EMU_GUEST_EGL").ok();
         asked_off_angle(var.as_deref(), avd.feature_override("GuestAngle"), default)
-            .map_or_else(|| NoGl::Image(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
+            .map_or_else(|| (if image.glasses { NoGl::Kind } else { NoGl::Image })(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
     })
 }
 
@@ -4369,6 +4394,24 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
     }
 
     #[test]
+    fn a_guest_may_sleep_only_when_asked_and_where_it_can() {
+        let s = sdk("allow-suspend");
+        let mut avd = s.env.load("phone").expect("load");
+        let property = |avd: &Avd, opts: &Opts| {
+            let plan = BootPlan::new(avd, opts, None);
+            assert_eq!(plan.may_suspend, plan.bootconfig.get(emu_avd::suspend::BOOT_PROPERTY) == Some("1"));
+            plan.may_suspend
+        };
+        let flag = Opts { allow_suspend: true, ..Opts::default() };
+        let can = cfg!(target_os = "macos") && !avd.is_x86_64();
+        assert!(!property(&avd, &Opts::default()));
+        assert_eq!(property(&avd, &flag), can);
+        assert_eq!(may_suspend(&avd, &flag).is_ok(), can);
+        std::sync::Arc::make_mut(&mut avd.config).insert("simee.suspend".into(), "allow".into());
+        assert_eq!(property(&avd, &Opts::default()), can);
+    }
+
+    #[test]
     fn an_unmodified_image_and_a_change_to_it_are_refused_together() {
         let s = sdk("unmodified-refused");
         let mut avd = s.env.load("phone").expect("load");
@@ -4379,6 +4422,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(why(&avd, flag(), Some("10")).contains("EMU_TIMEOUT_MULTIPLIER would change it"));
         assert!(why(&avd, Opts { balloon: true, ..flag() }, None).contains("-balloon would change it"));
         assert!(why(&avd, Opts { debug_boot: true, ..flag() }, None).contains("-debug-boot would change it"));
+        assert!(why(&avd, Opts { allow_suspend: true, ..flag() }, None).contains("-allow-suspend"));
         std::sync::Arc::make_mut(&mut avd.config).insert("simee.image".into(), "shipped".into());
         assert!(why(&avd, Opts::default(), None).contains("expected unmodified or fast"));
         emu_avd::system_ca::declare(&avd.dir, ROOT).expect("declare");

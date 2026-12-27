@@ -27,7 +27,7 @@ impl Drop for Scratch {
 }
 
 fn record(pid: u32) -> Record {
-    Record { pid, addr: "127.0.0.1:8379".into(), version: "1.2.3".into(), token_file: Some("/t/mcp-token".into()) }
+    Record { pid, fields: json!({"addr": "127.0.0.1:8379", "version": "1.2.3"}) }
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn pid_file_is_written_with_the_bound_address_and_mode_0600() {
     let file = PidFile::write(&dir.file(), &record(4242), |_| false).expect("written");
     let text = std::fs::read_to_string(file.path()).expect("read");
     let v: Value = serde_json::from_str(&text).expect("JSON");
-    assert_eq!(v, json!({"pid": 4242, "addr": "127.0.0.1:8379", "version": "1.2.3", "token_file": "/t/mcp-token"}));
+    assert_eq!(v, json!({"pid": 4242, "addr": "127.0.0.1:8379", "version": "1.2.3"}));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -44,6 +44,22 @@ fn pid_file_is_written_with_the_bound_address_and_mode_0600() {
     }
     let names: Vec<_> = std::fs::read_dir(&dir.0).expect("dir").map(|e| e.expect("entry").file_name()).collect();
     assert_eq!(names, ["mcp.pid"], "the temporary name is gone");
+}
+
+#[test]
+fn pid_file_of_an_api_server_says_what_identity_says() {
+    let v = Record::of_socket(Path::new("/run/simee.sock")).to_json();
+    let id = sim_api::identity();
+    assert_eq!(
+        v,
+        json!({
+            "pid": std::process::id(),
+            "version": id["version"],
+            "build": id["build"],
+            "socket": "/run/simee.sock",
+            "state_dir": id["state_dir"],
+        })
+    );
 }
 
 #[test]

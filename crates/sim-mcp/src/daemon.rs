@@ -1,9 +1,9 @@
-//! `simee mcp --http` as a harness-private daemon (#3537): a PID file that says where it listens,
-//! and a watchdog that ends it when whatever launched it is gone.
+//! `simee mcp --http` (#3537) and `simee serve` (#5463) as a harness-private daemon: a PID file
+//! that says where it listens, and a watchdog that ends it when whatever launched it is gone.
 //!
 //! [`PidFile`] is written once the server listens and removed when the process shuts down. The
 //! watchdog ([`Watchdog`] decides, [`spawn`] polls) asks three questions every second: is the
-//! launcher alive, is any MCP session open, is the PID file still there. A removed PID file ends
+//! launcher alive, is any session (a connection, for `serve`) open, is the PID file still there. A removed PID file ends
 //! the server at once; a dead launcher ends it once no session has been open for the idle window.
 //! Both questions are closures, so the tests drive them with fakes and an injected clock.
 
@@ -27,31 +27,38 @@ pub const POLL: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     pub pid: u32,
-    /// The address bound (`running.addr()`), never the one asked for: a range binds one of its ports.
-    pub addr: String,
-    pub version: String,
-    /// The bearer token file, where there is one.
-    pub token_file: Option<PathBuf>,
+    /// The file's other fields.
+    pub fields: Value,
 }
 
 impl Record {
-    /// This process, as `running` serves it.
+    /// This process, as `running` serves it. The address is the one bound (`running.addr()`), never
+    /// the one asked for: a range binds one of its ports.
     pub fn of(running: &Running) -> Record {
-        Record {
-            pid: std::process::id(),
-            addr: running.addr().to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            token_file: running.token_file().map(Path::to_path_buf),
+        Record::this(json!({
+            "addr": running.addr().to_string(),
+            "url": running.url(),
+            "token_file": running.token_file().map(|p| p.display().to_string()),
+        }))
+    }
+
+    /// This process serving the API (`simee serve`) on `socket`.
+    pub fn of_socket(socket: &Path) -> Record {
+        Record::this(json!({"build": sim_api::identity()["build"], "socket": socket.display().to_string()}))
+    }
+
+    /// This process, its version and state directory as `identity` says them, and `fields`.
+    fn this(mut fields: Value) -> Record {
+        for key in ["version", "state_dir"] {
+            fields[key] = sim_api::identity()[key].clone();
         }
+        Record { pid: std::process::id(), fields }
     }
 
     fn to_json(&self) -> Value {
-        json!({
-            "pid": self.pid,
-            "addr": self.addr,
-            "version": self.version,
-            "token_file": self.token_file.as_ref().map(|p| p.display().to_string()),
-        })
+        let mut record = self.fields.clone();
+        record["pid"] = json!(self.pid);
+        record
     }
 }
 
@@ -220,7 +227,7 @@ impl Watchdog {
 pub struct Watch {
     /// Whether the launcher is alive; `None` watches only the PID file.
     pub launcher_alive: Option<Box<dyn Fn() -> bool + Send>>,
-    /// How many MCP sessions are open.
+    /// How many sessions are open.
     pub sessions: Box<dyn Fn() -> usize + Send>,
     /// The PID file whose removal, or replacement by another process's, ends the server.
     pub pid_file: Option<PathBuf>,
@@ -230,7 +237,7 @@ pub struct Watch {
 
 /// Starts the watchdog thread; it calls `end` once, with why, and stops.
 pub fn spawn(watch: Watch, end: impl FnOnce(Reason) + Send + 'static) -> io::Result<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new().name("simee-mcp-watchdog".into()).spawn(move || {
+    std::thread::Builder::new().name("simee-watchdog".into()).spawn(move || {
         let mut dog = Watchdog::new(watch.idle);
         loop {
             std::thread::sleep(watch.poll);
