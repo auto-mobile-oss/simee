@@ -1,6 +1,6 @@
 //! Device media items (#4055): host files put on the device for a shown prototype, as `media` asks or as a
 //! simulated `mediaLibrary.pick` or `camera.capture` names them, and an item's bytes read back. A file goes
-//! there as any media upload does ([`super::assets`]), then becomes an item of the prototype's. Neither a
+//! there as any media upload does ([`mod@super::assets`]), then becomes an item of the prototype's. Neither a
 //! file's name nor its bytes are logged.
 
 use std::fs::File;
