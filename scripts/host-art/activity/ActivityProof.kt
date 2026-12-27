@@ -1,15 +1,22 @@
 // Starts one Activity of an APK on host ART, with no emulator and no system_server (simee#4487): the
 // framework's own ActivityThread, LoadedApk, PhoneWindow and ViewRootImpl run, and in-process fakes
-// answer the system services they ask. Then taps a view, and writes what a person would see (a PNG)
-// and what `observe` would read (a uiautomator XML dump). A proof, not an API.
+// answer the system services they ask, an activity stack and window layout included. Then does what each
+// step says, and after each one writes what a person would see (a PNG) and what `observe` would read (a
+// uiautomator XML dump). A proof, not an API.
 //
-//   ActivityProof <noop lib> <apk> <activity class> <out dir> [--tap TEXT]...
+//   ActivityProof <noop lib> <apk> <activity class> <out dir> [STEP]...
+//
+// A STEP is `--tap TEXT`, `--at X,Y`, `--swipe X1,Y1,X2,Y2,MS`, `--text TEXT`, `--back`, or `--serve`: from then
+// on it reads steps from stdin, one a line without the dashes, and answers each with one line of JSON.
 package simee.host
 
 import android.app.Activity
 import android.app.ActivityThread
 import android.app.Application
+import android.app.ActivityManager
 import android.app.ContentProviderHolder
+import android.app.IRequestFinishCallback
+import android.app.ResultInfo
 import android.app.servertransaction.PendingTransactionActions
 import android.content.ComponentName
 import android.content.IContentProvider
@@ -20,6 +27,7 @@ import android.content.pm.PackageManager
 import android.content.pm.PackageParser
 import android.content.pm.ParceledListSlice
 import android.content.pm.ProviderInfo
+import android.content.pm.ResolveInfo
 import android.content.pm.pkg.FrameworkPackageUserState
 import android.content.res.CompatibilityInfo
 import android.content.res.Configuration
@@ -39,10 +47,13 @@ import android.os.SystemClock
 import android.os.SystemProperties
 import android.view.Display
 import android.view.DisplayInfo
+import android.view.Gravity
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.WindowManagerGlobal
 import android.view.WindowRelayoutResult
 import android.view.accessibility.AccessibilityNodeInfo
@@ -237,6 +248,16 @@ class App(apk: File, data: File) {
 
   fun activity(c: ComponentName) = activities.find { it.name == c.className }
 
+  /** This app's activities an intent reaches: the one it names, or those with a filter for it. */
+  fun resolve(intent: Intent, type: String?): List<ActivityInfo> {
+    intent.component?.let { return if (it.packageName == name) listOfNotNull(activity(it)) else emptyList() }
+    if (intent.`package` != null && intent.`package` != name) return emptyList()
+    return pkg.activities.filter { a -> a.intents.any { it.match(intent.action, type ?: intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 } }
+      .mapNotNull { a -> activities.find { it.name == a.info.name } }
+  }
+
+  private fun resolved(a: Array<out Any?>) = resolve(a[0] as Intent, a[1] as String?).map { ResolveInfo().apply { activityInfo = it } }
+
   /** The package manager's answers about this app. An unknown component is null: NameNotFoundException. */
   val answers: Map<String, Answer> =
     mapOf(
@@ -246,6 +267,8 @@ class App(apk: File, data: File) {
       "getReceiverInfo" to { a -> receivers.find { it.name == (a[0] as ComponentName).className } },
       "getServiceInfo" to { a -> services.find { it.name == (a[0] as ComponentName).className } },
       "getProviderInfo" to { a -> providers.find { it.name == (a[0] as ComponentName).className } },
+      "resolveIntent" to { a -> resolved(a).firstOrNull() },
+      "queryIntentActivities" to { a -> ParceledListSlice(resolved(a)) },
       "getPackagesForUid" to { _ -> arrayOf(name) },
       "getPackageUid" to { _ -> info.uid },
       "hasSystemFeature" to { a -> a[0] == PackageManager.FEATURE_TOUCHSCREEN },
@@ -269,7 +292,7 @@ class App(apk: File, data: File) {
 }
 
 /** The services an app's process asks while it starts and draws. Any other answers defaults. */
-fun services(app: App, config: Configuration): Map<String, Map<String, Answer>> {
+fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<String, Answer>> {
   val screen = Rect(0, 0, WIDTH, HEIGHT)
   val mode = Display.Mode(1, WIDTH, HEIGHT, 60f)
   val display =
@@ -297,11 +320,14 @@ fun services(app: App, config: Configuration): Map<String, Map<String, Answer>> 
       state = Display.STATE_ON
       committedState = Display.STATE_ON
     }
+  val windows = Windows(screen)
   val session: Map<String, Answer> =
     mapOf(
+      "addToDisplayAsUser" to { a -> windows.add(a[0], a[1] as WindowManager.LayoutParams); 0 },
       "relayout" to { a ->
         val out = a.last() as WindowRelayoutResult
-        for (r in listOf(out.frames.frame, out.frames.displayFrame, out.frames.parentFrame)) r.set(screen)
+        out.frames.frame.set(windows.lay(a[0], a[1] as WindowManager.LayoutParams?, a[2] as Int, a[3] as Int))
+        for (r in listOf(out.frames.displayFrame, out.frames.parentFrame)) r.set(screen)
         out.mergedConfiguration.setConfiguration(config, config)
         0
       },
@@ -320,6 +346,7 @@ fun services(app: App, config: Configuration): Map<String, Map<String, Answer>> 
           }
         },
       ),
+    "activity_task" to stack.answers,
     "user" to mapOf("isUserUnlockingOrUnlocked" to { _ -> true }, "isUserUnlocked" to { _ -> true }, "isUserRunning" to { _ -> true }),
     "display" to
       mapOf(
@@ -342,6 +369,179 @@ fun services(app: App, config: Configuration): Map<String, Map<String, Answer>> 
   )
 }
 
+/** Where each window is: what the window manager's layout gives an app's own windows. */
+class Windows(private val screen: Rect) {
+  private class Window(val attrs: WindowManager.LayoutParams) { val frame = Rect() }
+
+  private val all = HashMap<IBinder, Window>()
+
+  private fun key(client: Any?) = (client as IInterface).asBinder()
+
+  fun add(client: Any?, attrs: WindowManager.LayoutParams) {
+    all[key(client)] = Window(WindowManager.LayoutParams().apply { copyFrom(attrs) })
+  }
+
+  /** [attrs] is null when they are as they were. */
+  fun lay(client: Any?, attrs: WindowManager.LayoutParams?, w: Int, h: Int): Rect {
+    val it = all.getOrPut(key(client)) { Window(WindowManager.LayoutParams()) }
+    if (attrs != null) it.attrs.copyFrom(attrs)
+    val a = it.attrs
+    // A panel is placed in the window it is attached to; any other in the screen.
+    val sub = a.type in WindowManager.LayoutParams.FIRST_SUB_WINDOW..WindowManager.LayoutParams.LAST_SUB_WINDOW
+    val within = if (sub) all[a.token]?.frame ?: screen else screen
+    val width = if (a.width == WindowManager.LayoutParams.MATCH_PARENT) within.width() else w
+    val height = if (a.height == WindowManager.LayoutParams.MATCH_PARENT) within.height() else h
+    Gravity.apply(a.gravity, width, height, within, a.x, a.y, it.frame)
+    // Kept on the screen, unless it asks not to be.
+    if (a.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS == 0) Gravity.applyDisplay(a.gravity, screen, it.frame)
+    return it.frame
+  }
+}
+
+/** The app's activities, as an ActivityTaskManager with one task keeps them. */
+class Stack(private val app: App, private val config: Configuration) {
+  private class Entry(val token: IBinder, val record: Any, val info: ActivityInfo, val resultTo: IBinder?, val who: String?, val request: Int, val caller: ComponentName?) {
+    var result = Activity.RESULT_CANCELED
+    var data: Intent? = null
+    var finishing = false
+    var stopped = false
+  }
+
+  private val entries = ArrayList<Entry>()
+  lateinit var thread: ActivityThread
+
+  /** The last activity went away: a device would show its home screen. */
+  var home = false
+    private set
+
+  private val main = Handler(Looper.getMainLooper())
+
+  private fun of(token: Any?) = entries.find { it.token === token }
+
+  private val top get() = entries.lastOrNull { !it.finishing }
+
+  val names: List<String> get() = entries.map { it.info.name }
+
+  private fun act(name: String, args: Int, vararg a: Any?) = method(ActivityThread::class.java, name, args).on(thread, *a)
+
+  private val client: Map<String, Answer> =
+    mapOf(
+      "finishActivity" to { a -> finish(a[0], a[1] as Int, a[2] as Intent?) },
+      "finishActivityAffinity" to { _ -> entries.reversed().forEach { finish(it.token, Activity.RESULT_CANCELED, null) }; true },
+      "isTopOfTask" to { a -> top?.token === a[0] },
+      "getTaskForActivity" to { a -> if (a[1] as Boolean && entries.firstOrNull()?.token !== a[0]) -1 else 1 },
+      "getTaskConfiguration" to { _ -> config },
+      "getCallingActivity" to { a -> of(a[0])?.caller },
+      "getCallingPackage" to { a -> of(a[0])?.caller?.packageName },
+      "getLaunchedFromPackage" to { _ -> app.name },
+      "getLaunchedFromUid" to { _ -> app.info.uid },
+      // Only a task's root asks: back on it goes home and keeps the activity, as a device does for a launcher's.
+      "onBackPressed" to { a -> if (entries.size > 1) (a[1] as IRequestFinishCallback).requestFinish() else home = true; null },
+      "moveActivityTaskToBack" to { _ -> home = true; true },
+    )
+
+  val answers: Map<String, Answer> =
+    mapOf(
+      "getActivityClientController" to { _ -> Fake(client).let { it.implement(android.app.IActivityClientController::class.java, client) } },
+      "startActivity" to { a -> start(a[3] as Intent, a[4] as String?, a[5] as IBinder?, a[6] as String?, a[7] as Int) },
+      "startActivities" to { a -> (a[3] as Array<*>).map { start(it as Intent, null, a[5] as IBinder?, null, -1) }.min() },
+    )
+
+  /** From the app: resolved now, for its answer, and started once the app's own message is over. */
+  private fun start(asked: Intent, type: String?, resultTo: IBinder?, who: String?, request: Int): Int {
+    if (asked.action == "android.content.pm.action.REQUEST_PERMISSIONS") {
+      // Every permission is granted, so the answer comes without a dialog.
+      val names = asked.getStringArrayExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES").orEmpty()
+      val granted = Intent(asked.action).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", names).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS", IntArray(names.size))
+      main.post { of(resultTo)?.let { deliver(it, who, request, Activity.RESULT_OK, granted) } }
+      return ActivityManager.START_SUCCESS
+    }
+    // There is no share sheet: a chooser goes to the app's own match, when it has one.
+    @Suppress("DEPRECATION") val intent = if (asked.action == Intent.ACTION_CHOOSER) asked.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: asked else asked
+    val info = app.resolve(intent, type).firstOrNull()
+    if (info == null) {
+      println("nothing to start for $asked")
+      return if (asked.component != null) ActivityManager.START_CLASS_NOT_FOUND else ActivityManager.START_INTENT_NOT_RESOLVED
+    }
+    val own = Intent(intent).setComponent(ComponentName(info.packageName, info.name))
+    val t = top
+    val single = info.launchMode != ActivityInfo.LAUNCH_MULTIPLE || own.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0
+    if (single && t != null && t.info.name == info.name) {
+      main.post { act("handlePauseActivity", 6, t.record, false, false, false, null, "host"); newIntent(t, own); act("handleResumeActivity", 5, t.record, false, false, false, "host") }
+      return ActivityManager.START_DELIVERED_TO_TOP
+    }
+    main.post { launch(info, own, resultTo, who, request) }
+    return ActivityManager.START_SUCCESS
+  }
+
+  private fun newIntent(e: Entry, intent: Intent) =
+    act("handleNewIntent", 2, e.record, listOf(com.android.internal.content.ReferrerIntent(intent, app.name)))
+
+  /** What an ActivityTaskManager's launch and resume transaction does. */
+  fun launch(asked: ActivityInfo, intent: Intent, resultTo: IBinder? = null, who: String? = null, request: Int = -1): Activity {
+    val under = top
+    if (under != null) act("handlePauseActivity", 6, under.record, false, true, false, null, "host")
+    // Each window is drawn on its own by OffScreen: there is no surface for the app's own renderer.
+    val info = ActivityInfo(asked).apply { flags = flags and ActivityInfo.FLAG_HARDWARE_ACCELERATED.inv() }
+    val token = Binder()
+    val window = ActivityWindowInfo().apply { set(false, Rect(0, 0, WIDTH, HEIGHT), Rect(0, 0, WIDTH, HEIGHT)) }
+    val make = Class.forName("android.app.ActivityThread\$ActivityClientRecord").declaredConstructors.first { it.parameterCount == 21 }.apply { isAccessible = true }
+    val r =
+      make.newInstance(
+        token, intent, 0, info, Configuration(config), null, null, null, null, null, null, null, true, null,
+        thread, Binder(), Binder(), false, Binder(), null, window,
+      )
+    val e = Entry(token, r, info, resultTo.takeIf { request >= 0 }, who, request, of(resultTo)?.takeIf { request >= 0 }?.let { ComponentName(app.name, it.info.name) })
+    entries += e
+    home = false
+    val actions = PendingTransactionActions()
+    val activity = act("handleLaunchActivity", 4, r, actions, 0, null) as Activity
+    if (e.finishing) return activity // It finished itself in onCreate: gone() is posted.
+    act("handleStartActivity", 3, r, actions, null)
+    act("handleResumeActivity", 5, r, true, true, false, "host")
+    val covers = !ActivityInfo.isTranslucentOrFloating(activity.window.windowStyle)
+    if (under != null && covers) stop(under)
+    return activity
+  }
+
+  private fun stop(e: Entry) {
+    if (e.stopped || e !in entries) return
+    e.stopped = true
+    act("handleStopActivity", 4, e.record, PendingTransactionActions(), false, "host")
+  }
+
+  private fun finish(token: Any?, code: Int, data: Intent?): Boolean {
+    val e = of(token) ?: return false
+    if (e.finishing) return true
+    e.finishing = true
+    e.result = code
+    e.data = data
+    main.post { gone(e) }
+    return true
+  }
+
+  private fun gone(e: Entry) {
+    val shown = entries.last() === e
+    if (shown && !e.stopped) act("handlePauseActivity", 6, e.record, true, false, false, null, "host")
+    entries -= e
+    of(e.resultTo)?.let { deliver(it, e.who, e.request, e.result, e.data, resume = false) }
+    val next = top
+    if (shown && next != null) {
+      if (next.stopped) act("performRestartActivity", 2, next.record, true)
+      next.stopped = false
+      act("handleResumeActivity", 5, next.record, true, false, false, "host")
+    }
+    if (next == null) home = true
+    act("handleDestroyActivity", 4, e.record, true, false, "host")
+  }
+
+  private fun deliver(to: Entry, who: String?, request: Int, code: Int, data: Intent?, resume: Boolean = true) {
+    if (resume) act("handlePauseActivity", 6, to.record, false, false, false, null, "host")
+    act("handleSendResult", 3, to.record, listOf(ResultInfo(who, request, code, data)), "host")
+    if (resume) act("handleResumeActivity", 5, to.record, false, false, false, "host")
+  }
+}
+
 /** ServiceManager's cache, holding a fake for every name but the ones an app can do without. */
 class FakeServices : HashMap<String, IBinder>() {
   /** Set once the app is known: reading its manifest asks services already. */
@@ -356,11 +556,13 @@ class FakeServices : HashMap<String, IBinder>() {
   override fun get(key: String): IBinder? = if (key in absent) null else super.get(key) ?: Fake(answers[key].orEmpty()).also { put(key, it) }
 }
 
+private val loopOnce = method(Looper::class.java, "loopOnce", 3)
+
 /** Runs the main Looper for [ms]. */
 fun pump(ms: Long) {
   var over = false
   Handler(Looper.getMainLooper()).postDelayed({ over = true }, ms)
-  val once = method(Looper::class.java, "loopOnce", 3)
+  val once = loopOnce
   while (!over) check(once.on(null, Looper.myLooper(), Binder.clearCallingIdentity(), 0) as Boolean) { "the main Looper quit" }
 }
 
@@ -427,6 +629,7 @@ class OffScreen(private val w: Int, private val h: Int) {
   private val node = android.graphics.RenderNode("host").apply { setPosition(0, 0, w, h) }
   private val renderer = android.graphics.HardwareRenderer().apply {
     setSurface(reader.surface)
+    isOpaque = false
     setContentRoot(node)
   }
 
@@ -442,34 +645,86 @@ class OffScreen(private val w: Int, private val h: Int) {
     for (y in 0 until h) {
       pixels.position(y * plane.rowStride)
       pixels.asIntBuffer().get(row)
+      // The buffer's colours are multiplied by their alpha, and setPixels wants them plain.
+      for (x in 0 until w) {
+        val p = row[x]
+        val a = p ushr 24
+        if (a == 255) continue
+        fun plain(c: Int) = if (a == 0) 0 else minOf(255, ((p ushr c and 255) * 255 + a / 2) / a) shl c
+        row[x] = a shl 24 or plain(16) or plain(8) or plain(0)
+      }
       to.setPixels(row, 0, w, 0, y, w, 1)
     }
     image.close()
   }
 }
 
-class Screen(private val activity: Activity, private val out: File) {
-  private val root = WindowManagerGlobal.getInstance().get("mRoots").let { (it as List<*>).last()!! }
+class Screen(private val out: File) {
+  private class Window(val root: Any, val view: View, val attrs: WindowManager.LayoutParams)
+
+  private val renderers = HashMap<Point, OffScreen>()
+  private var focused: Any? = null
   private var shots = 0
 
-  fun save(): Dump {
-    val decor = activity.window.decorView
-    val b = rendered(decor)
-    val n = shots++
-    File(out, "screen$n.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    return Dump(decor).also { File(out, "screen$n.xml").writeText(it.toString()) }
+  /** The app's windows on the screen, lowest first. */
+  private fun windows(): List<Window> {
+    val g = WindowManagerGlobal.getInstance()
+    val roots = g.get("mRoots") as List<*>
+    val views = g.get("mViews") as List<*>
+    val attrs = g.get("mParams") as List<*>
+    return roots.indices.map { Window(roots[it]!!, views[it] as View, attrs[it] as WindowManager.LayoutParams) }.filter { it.view.visibility == View.VISIBLE && it.view.width > 0 }
   }
 
-  private var renderer: OffScreen? = null
+  private fun List<Window>.active() = lastOrNull { it.attrs.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0 }
+
+  /** Gives the focus to the top window that takes it, as the window manager does. */
+  private fun focus() {
+    val now = windows().active()?.root
+    if (now === focused) return
+    focused?.let { old -> if (old in (WindowManagerGlobal.getInstance().get("mRoots") as List<*>)) method(old.javaClass, "windowFocusChanged", 1).on(old, false) }
+    now?.let { method(it.javaClass, "windowFocusChanged", 1).on(it, true) }
+    focused = now
+  }
+
+  /** Runs the app until it has asked for no frame for [quiet] ms, or [most] ms have passed (an animation that never ends). */
+  fun settle(quiet: Long = 60, most: Long = 1500) {
+    val choreographer = android.view.Choreographer.getInstance()
+    val end = SystemClock.uptimeMillis() + most
+    var last = SystemClock.uptimeMillis()
+    while (true) {
+      pump(8)
+      focus()
+      val now = SystemClock.uptimeMillis()
+      if (choreographer.get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }) last = now
+      if (now - last >= quiet || now >= end) return
+    }
+  }
+
+  fun observe(): Dump? = windows().active()?.let { Dump(it.view) }
+
+  fun save(): Dump? {
+    val n = shots++
+    File(out, "screen$n.png").outputStream().use { picture().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    return observe()?.also { File(out, "screen$n.xml").writeText(it.toString()) }
+  }
+
+  /** Every window where it is, with the dimming a dialog asks for under it. */
+  fun picture(): Bitmap {
+    val screen = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLACK) }
+    val c = Canvas(screen)
+    for (w in windows()) {
+      if (w.attrs.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) c.drawColor(((w.attrs.dimAmount * 255).toInt() shl 24))
+      val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
+      c.drawBitmap(rendered(w.view), at[0].toFloat(), at[1].toFloat(), null)
+    }
+    return screen
+  }
 
   /** What the app's own render thread would draw, into an off-screen buffer: a software canvas has no RuntimeShader. */
   private fun rendered(v: View): Bitmap {
-    val (w, h) = v.width to v.height
-    val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
     try {
-      val r = renderer ?: OffScreen(w, h).also { renderer = it }
-      r.draw(v, b)
-      println("drawn by HardwareRenderer")
+      renderers.getOrPut(Point(v.width, v.height)) { OffScreen(v.width, v.height) }.draw(v, b)
       return b
     } catch (t: Throwable) {
       println("HardwareRenderer: $t")
@@ -480,20 +735,48 @@ class Screen(private val activity: Activity, private val out: File) {
     return b
   }
 
-  /** A finger down and up at a point, through the window's own input stages. */
-  fun tap(x: Float, y: Float) {
-    val dispatch = root.javaClass.getMethod("dispatchInputEvent", android.view.InputEvent::class.java)
+  private fun send(root: Any, e: android.view.InputEvent) = root.javaClass.getMethod("dispatchInputEvent", android.view.InputEvent::class.java).on(root, e)
+
+  /** A finger from one point to another through the window's own input stages; the same point is a tap. */
+  fun finger(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long) {
+    // The top window there; one that is modal takes a touch outside it too.
+    val w =
+      checkNotNull(windows().lastOrNull {
+        val at = IntArray(2).also { a -> it.view.getLocationOnScreen(a) }
+        val modal = it.attrs.flags and (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0
+        it.attrs.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0 && (modal || Rect(at[0], at[1], at[0] + it.view.width, at[1] + it.view.height).contains(x1.toInt(), y1.toInt()))
+      }) { "no window to touch" }
+    val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
     val down = SystemClock.uptimeMillis()
-    dispatch.on(root, event(down, MotionEvent.ACTION_DOWN, x, y))
-    pump(50)
-    dispatch.on(root, event(down, MotionEvent.ACTION_UP, x, y))
-    pump(500)
+    fun event(action: Int, x: Float, y: Float) =
+      MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN; offsetLocation(-at[0].toFloat(), -at[1].toFloat()) }
+    send(w.root, event(MotionEvent.ACTION_DOWN, x1, y1))
+    val moves = if (x1 == x2 && y1 == y2) 0 else (ms / 17).toInt().coerceAtLeast(1)
+    for (i in 1..moves) {
+      pump(17)
+      val f = i.toFloat() / moves
+      send(w.root, event(MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f))
+    }
+    if (moves == 0) pump(ms)
+    send(w.root, event(MotionEvent.ACTION_UP, x2, y2))
   }
 
-  private fun event(down: Long, action: Int, x: Float, y: Float) =
-    MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+  fun back() {
+    val root = checkNotNull(windows().active()) { "no window" }.root
+    val down = SystemClock.uptimeMillis()
+    for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+      send(root, KeyEvent(down, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD))
+      pump(10)
+    }
+  }
 
-  fun focus() = method(root.javaClass, "windowFocusChanged", 1).on(root, true)
+  /** Text into the focused field, the way a keyboard commits it. */
+  fun type(text: String) {
+    val field = checkNotNull(windows().active()?.view?.findFocus()) { "nothing has the focus" }
+    val info = android.view.inputmethod.EditorInfo().apply { packageName = field.context.packageName; fieldId = field.id }
+    val connection = checkNotNull(field.onCreateInputConnection(info)) { "${field.javaClass.name} takes no text" }
+    check(connection.commitText(text, 1)) { "the text was refused" }
+  }
 }
 
 fun configuration() =
@@ -548,38 +831,49 @@ fun frames() {
   choreographer.set("mDisplayEventReceiver", receiver.newInstance(choreographer, Looper.getMainLooper(), 0, 0L))
 }
 
-/** What an ActivityTaskManager's launch and resume transaction does. */
-fun launch(thread: ActivityThread, app: App, name: String, config: Configuration): Activity {
-  val component = ComponentName(app.name, name)
-  // Software drawing: there is no GPU and no surface to draw to.
-  val info = ActivityInfo(checkNotNull(app.activity(component)) { "$name is not in the manifest" }).apply { flags = flags and ActivityInfo.FLAG_HARDWARE_ACCELERATED.inv() }
-  val intent = Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-  val token = Binder()
-  val window = ActivityWindowInfo().apply { set(false, Rect(0, 0, WIDTH, HEIGHT), Rect(0, 0, WIDTH, HEIGHT)) }
-  val record = Class.forName("android.app.ActivityThread\$ActivityClientRecord")
-  val make = record.declaredConstructors.first { it.parameterCount == 21 }.apply { isAccessible = true }
-  val r =
-    make.newInstance(
-      token, intent, 0, info, Configuration(config), null, null, null, null, null, null, null, true, null,
-      thread, Binder(), Binder(), false, Binder(), null, window,
-    )
-  val actions = PendingTransactionActions()
-  val activity = method(ActivityThread::class.java, "handleLaunchActivity", 4).on(thread, r, actions, 0, null) as Activity
-  method(ActivityThread::class.java, "handleStartActivity", 3).on(thread, r, actions, null)
-  method(ActivityThread::class.java, "handleResumeActivity", 5).on(thread, r, true, true, false, "host")
-  return activity
+/** The steps of a run. */
+class Session(val stack: Stack, val screen: Screen) {
+  fun run(name: String, arg: String): String {
+    fun numbers(n: Int) = arg.split(",").map { it.trim().toFloat() }.also { require(it.size == n) { "$name takes $n numbers" } }
+    val said =
+      when (name) {
+        "tap" -> {
+          val seen = checkNotNull(screen.observe()) { "no window" }
+          val (_, at) = checkNotNull(seen.nodes.find { it.first.equals(arg, ignoreCase = true) }) { "no \"$arg\" to tap" }
+          screen.finger(at.exactCenterX(), at.exactCenterY(), at.exactCenterX(), at.exactCenterY(), 50)
+          "tapped \"$arg\" at ${at.centerX()},${at.centerY()}"
+        }
+        "at" -> numbers(2).let { (x, y) -> screen.finger(x, y, x, y, 50); "tapped $arg" }
+        "swipe" -> numbers(5).let { (x1, y1, x2, y2, ms) -> screen.finger(x1, y1, x2, y2, ms.toLong()); "swiped $arg" }
+        "text" -> { screen.type(arg); "typed \"$arg\"" }
+        "back" -> { screen.back(); "went back" }
+        else -> error("no step `$name`")
+      }
+    screen.settle()
+    return said
+  }
+
+  fun shown(said: String) {
+    val seen = screen.save()
+    ActivityProof.step("$said; ${if (stack.home) "home, over " else ""}${stack.names.map { it.substringAfterLast('.') }}, ${seen?.nodes?.size ?: 0} nodes")
+    println(seen?.nodes.orEmpty().map { it.first }.filter { it.isNotEmpty() })
+  }
+
+  companion object {
+    val PLAIN = setOf("back")
+  }
 }
 
 object ActivityProof {
   private val start = System.nanoTime()
 
-  private fun step(what: String) = println("%6d ms  %s".format((System.nanoTime() - start) / 1_000_000, what))
+  fun step(what: String) = println("%6d ms  %s".format((System.nanoTime() - start) / 1_000_000, what))
 
   @JvmStatic
   fun main(args: Array<String>) {
     val out = File(args[3]).absoluteFile.apply { mkdirs() }
     val main = Thread.currentThread()
-    Thread {
+    if ("--serve" !in args) Thread {
         repeat(2) {
           Thread.sleep(if (it == 0) 45_000 else 1_000)
           println("still running; the main thread:")
@@ -621,27 +915,51 @@ object ActivityProof {
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
     val app = App(File(args[1]).absoluteFile, File(out, "data").apply { mkdirs() })
     step("parsed ${app.name}")
-    fakes.answers = services(app, config)
+    val stack = Stack(app, config)
+    fakes.answers = services(app, config, stack)
     val thread = bind(app, config)
+    stack.thread = thread
     step("bound ${thread.application.javaClass.name}")
     frames()
-    val activity = launch(thread, app, args[2], config)
+    val component = ComponentName(app.name, args[2])
+    val intent = Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val activity = stack.launch(checkNotNull(app.activity(component)) { "${args[2]} is not in the manifest" }, intent)
     step("resumed ${activity.javaClass.name}")
-    pump(1000)
-    val screen = Screen(activity, out)
-    screen.focus()
-    pump(500)
-    var seen = screen.save()
-    step("drew ${activity.window.decorView.width}x${activity.window.decorView.height}, ${seen.nodes.size} nodes")
-    println(seen.nodes.map { it.first }.filter { it.isNotEmpty() })
+    val screen = Screen(out)
+    screen.settle()
+    val session = Session(stack, screen)
+    session.shown("start")
     var i = 4
-    while (i + 1 < args.size && args[i] == "--tap") {
-      val (_, at) = checkNotNull(seen.nodes.find { it.first.equals(args[i + 1], ignoreCase = true) }) { "no \"${args[i + 1]}\" to tap" }
-      screen.tap(at.exactCenterX(), at.exactCenterY())
-      seen = screen.save()
-      step("tapped \"${args[i + 1]}\" at ${at.centerX()},${at.centerY()}")
-      println(seen.nodes.map { it.first }.filter { it.isNotEmpty() })
-      i += 2
+    while (i < args.size) {
+      val name = args[i++].removePrefix("--")
+      if (name == "serve") return serve(session)
+      session.shown(session.run(name, if (name in Session.PLAIN) "" else args[i++]))
+    }
+  }
+
+  /** One JSON answer for each line of stdin: {"ok", "ms", "said", "activities"}, and "xml" or "png" for those two. */
+  private fun serve(session: Session) {
+    val lines = java.util.concurrent.LinkedBlockingQueue<String>()
+    Thread { generateSequence(::readLine).forEach(lines::add); lines += "quit" }.apply { isDaemon = true }.start()
+    println("READY")
+    while (true) {
+      val line = lines.poll() ?: run { pump(4); null } ?: continue
+      if (line == "quit") return
+      val began = System.nanoTime()
+      val answer = org.json.JSONObject()
+      try {
+        val (name, rest) = line.trim().split(" ", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+        when (name) {
+          "observe" -> answer.put("xml", session.screen.observe()?.toString() ?: "")
+          "screenshot" -> File(rest).outputStream().use { session.screen.picture().compress(Bitmap.CompressFormat.PNG, 100, it) }.also { answer.put("png", rest) }
+          else -> answer.put("said", session.run(name, rest))
+        }
+        answer.put("ok", true)
+      } catch (t: Throwable) {
+        answer.put("ok", false).put("error", t.toString())
+      }
+      println("ANSWER " + answer.put("ms", (System.nanoTime() - began) / 1_000_000).put("activities", org.json.JSONArray(session.stack.names)))
+      System.out.flush()
     }
   }
 }
