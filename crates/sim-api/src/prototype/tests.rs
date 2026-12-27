@@ -12,6 +12,7 @@ use tungstenite::Message;
 use super::*;
 
 mod media;
+mod preview;
 
 /// The requests the fake received, in order, once the client hung up.
 type Seen = JoinHandle<Vec<Value>>;

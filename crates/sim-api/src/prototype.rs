@@ -19,6 +19,8 @@
 //! `define_backend`, `clear_backend`, `backend_log`, `publish` and `mock_backends` on `show` (#2532) keep the
 //! mock backends its requests and channels may name, in this process ([`host::mocks`]).
 //!
+//! `serve` and `stop` (#2533) run a web page of the device's prototypes that follows them ([`preview`]).
+//!
 //! There is one path per platform (native: the socket). `adb` and `simctl` have no command that shows or
 //! patches a prototype, so `backend: stock` answers unsupported.
 
@@ -45,6 +47,7 @@ use crate::params::{need_str, str_param};
 mod assets;
 mod host;
 mod link;
+mod preview;
 
 pub(crate) use assets::images;
 use assets::{Asset, assets, upload};
@@ -92,10 +95,12 @@ enum Action {
     ClearBackend,
     BackendLog,
     Publish,
+    Serve,
+    Stop,
 }
 
 /// Every action, by its name.
-const ACTIONS: [(&str, Action); 15] = [
+const ACTIONS: [(&str, Action); 17] = [
     ("show", Action::Show),
     ("patch", Action::Patch),
     ("dismiss", Action::Dismiss),
@@ -111,6 +116,8 @@ const ACTIONS: [(&str, Action); 15] = [
     ("clear_backend", Action::ClearBackend),
     ("backend_log", Action::BackendLog),
     ("publish", Action::Publish),
+    ("serve", Action::Serve),
+    ("stop", Action::Stop),
 ];
 
 /// What `simulate` sends.
@@ -180,6 +187,9 @@ pub(crate) struct State {
     host: Option<Host>,
     /// The mock backends their requests and channels may name.
     mocks: Mocks,
+    /// The images last sent to the device, for the web preview.
+    images: Vec<assets::Image>,
+    preview: Option<preview::Preview>,
 }
 
 impl State {
@@ -408,7 +418,13 @@ fn parse(p: &Value) -> Result<Plan, String> {
                 return Err("prototype: `dismiss` needs exactly one of `id` and `all: true`".into());
             }
         }
-        Action::Status => {}
+        Action::Status | Action::Serve => {}
+        Action::Stop => {
+            if plan.id.is_some() {
+                let why = "prototype: `stop` ends the device's preview server and takes no `id`; `dismiss` takes a prototype away";
+                return Err(sim_core::error_detail::coded("bad_request", why));
+            }
+        }
         Action::Inspect | Action::ListSaved => {
             if plan.id.is_some() {
                 return Err(format!("prototype: `{name}` lists every prototype; `id` is for the other actions"));
@@ -654,7 +670,8 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
     // One connection serves every message of a call, files included.
     let mut connect = Some(connect);
     let connect = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
-    match plan.action {
+    let recorded = matches!(plan.action, Action::Show | Action::Patch);
+    let answer = match plan.action {
         Action::Status => status(state, device, plan.id.as_deref()),
         Action::Show => show(state, device, plan, connect, now_ms),
         Action::Patch => patch(state, device, plan, connect, now_ms),
@@ -663,6 +680,8 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
             let reply = exchange(state, device, connect, Request::new("inspect_prototypes", json!({})).map_err(|e| e.to_string())?)?;
             Ok(Value::Object(reply.body))
         }
+        Action::Serve => preview::serve(state, device, plan.id.as_deref()),
+        Action::Stop => Ok(preview::stop(state)),
         Action::Simulate => simulate(state, device, plan, connect),
         Action::Save => save(state, device, plan, connect),
         Action::ListSaved => {
@@ -681,7 +700,12 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
         Action::DefineBackend | Action::ClearBackend | Action::BackendLog | Action::Publish => {
             mocked(&state.mocks, plan).map_err(|e| format!("prototype: {e}"))
         }
+    };
+    if let Some(preview) = state.preview.as_ref().filter(|_| recorded) {
+        // A refused patch too: it may have recorded what the device holds.
+        preview.changed();
     }
+    answer
 }
 
 /// An action on a mock backend, which is this process's alone: the device isn't asked.

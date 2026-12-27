@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
+use sim_core::error_detail::coded;
 use sim_core::prototype_agent::LEFT_FILE;
 use sim_prototype::asset::{CHUNK_BYTES, Kind, MAX_FILES, MAX_TOTAL_BYTES, check, check_sized, kind};
 use sim_prototype::media_upload::{self as media, Outgoing};
+use sim_prototype::web_page::MAX_PAGE_BYTES;
 
 use super::link::Link;
 use super::{State, send};
@@ -92,15 +94,30 @@ pub(super) fn assets(v: Option<&Value>) -> Result<Vec<Asset>, String> {
 }
 
 /// An image's id, type and bytes.
-type Image = (String, &'static str, Vec<u8>);
+pub(super) type Image = (String, &'static str, Vec<u8>);
 
 /// The files of `assets` as images for a web page (`prototype_export`).
 pub(crate) fn images(v: Option<&Value>) -> Result<Vec<Image>, String> {
     let image = |a: Asset| match a.content {
         Content::Whole(bytes) if a.kind.mime.starts_with("image/") => Ok((a.id, a.kind.mime, bytes)),
-        _ => Err(format!("prototype: a web page takes PNG, JPEG and WebP images; asset `{}` is {}", a.id, a.kind.mime)),
+        _ => {
+            Err(coded("bad_request", format!("prototype: a web page takes PNG, JPEG and WebP images; asset `{}` is {}", a.id, a.kind.mime)))
+        }
     };
     assets(v)?.into_iter().map(image).collect()
+}
+
+/// Keeps an image the device now has for the web preview, in place of the last one of its id. The oldest go
+/// once all of them are over the limit of one call's.
+fn keep_image(images: &mut Vec<Image>, a: &Asset, bytes: &[u8]) {
+    images.retain(|(id, ..)| *id != a.id);
+    // One larger than a page never fits in it.
+    if a.kind.mime.starts_with("image/") && bytes.len() < MAX_PAGE_BYTES {
+        images.push((a.id.clone(), a.kind.mime, bytes.to_vec()));
+    }
+    while images.iter().map(|(.., b)| b.len()).sum::<usize>() > MAX_TOTAL_BYTES {
+        images.remove(0);
+    }
 }
 
 /// The file at `path`: its first bytes say whether it is media, which is only read through for its checksum.
@@ -142,6 +159,7 @@ pub(super) fn upload(
             Content::Whole(bytes) => {
                 let fields = json!({"id": a.id, "mimeType": a.kind.mime, "dataBase64": encode(bytes)});
                 send(state, device, &mut *connect, "put_prototype_asset", fields).map_err(named)?;
+                keep_image(&mut state.images, a, bytes);
             }
             Content::Media { path, size, sha256 } => {
                 let check = Outgoing::begin(&a.id, a.kind.mime, *size, sha256).map_err(|e| named(format!("prototype: {e}")))?;

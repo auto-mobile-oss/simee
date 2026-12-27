@@ -241,7 +241,7 @@ fn domain_host_valid(host: &str) -> bool {
     !(numeric || hex) || ipv4_valid(&labels)
 }
 
-fn percent_decode(text: &str) -> Option<String> {
+pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

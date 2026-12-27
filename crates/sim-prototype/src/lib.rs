@@ -57,6 +57,7 @@ mod timers;
 pub mod validate;
 pub mod web_export;
 pub mod web_page;
+pub mod web_preview;
 mod widgets;
 
 pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};

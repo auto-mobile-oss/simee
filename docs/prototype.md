@@ -87,6 +87,20 @@ What the page doesn't do yet:
 - A JPEG's rotation tag is applied on every frame, though Android ignores it.
 - A page holds one revision of one prototype.
 
+### A page that follows the prototype
+
+`simee prototype <device> serve --id home`, with `simee serve` running, prints the address of a page that draws
+the prototype as last shown and loads it again on each `show` and `patch`. `url` is the list of the device's
+prototypes, `page_url` the one asked for; add `&frame=iphone-16` to it for another device frame. Images are the
+ones sent with `show` or `save`. A page loaded again starts at the first screen.
+
+The server is a thread of the process that answered the call and ends with it, on `stop`, or after 30 minutes
+with no page open. It listens on a free port of 127.0.0.1 and nowhere else, and answers `GET` only. The address
+holds a random token (128 bits), new each time it starts. A request without it gets a 404, one whose `Host`
+isn't `127.0.0.1` or `localhost` with that port a 421, and one whose `Origin` is another site a 403.
+AutoMobile's server can also listen on the network (`remote`) and at a `port` or idle time of the caller's
+choice; this one doesn't.
+
 ## Showing one on a device
 
 `prototype` has the same actions and answers on both platforms; what draws the spec differs:
