@@ -28,6 +28,7 @@ internal fun prototypeRuntimePlatform(
             PrototypePermissionsModule(androidPrototypePermissionSources(it))
           },
         ) +
+        PrototypeAuthModule.keystoreBacked(context) +
         PrototypeLocationModule(AndroidLocationSource(context)) +
         PrototypeNotificationsModule(AndroidNotificationSource(context)) +
         PrototypeSensorsModule(AndroidSensorSource(context)) +

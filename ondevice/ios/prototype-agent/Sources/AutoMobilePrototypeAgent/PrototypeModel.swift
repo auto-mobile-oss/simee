@@ -150,7 +150,11 @@
 
         /// `clear_prototype_storage`: the number of stored keys removed for `id`.
         func clearStorage(id: String) throws -> Int {
-            try storage?.clear(id: id) ?? 0
+            let stored = try storage?.clear(id: id) ?? 0
+            guard let auth = platformRegistry.modules["auth"] as? PrototypeAuthModule else { return stored }
+            let sessions = try auth.clear(id: id)
+            updatePlatformState(platformRegistry.snapshot)
+            return stored + sessions
         }
 
         var safeInsets = UIEdgeInsets.zero
@@ -283,6 +287,12 @@
                     simulated: simulated
                 ) }
             }
+            driver.accepts = { [weak self] id, result, duration, simulated in
+                self?.session.acceptsPlatformResult(id, result, durationMs: duration, simulated: simulated) ?? false
+            }
+            (platformRegistry.modules["auth"] as? PrototypeAuthModule)?.onChooser = { [weak self] chooser in
+                self?.signInChooser = chooser
+            }
             driver.onState = { [weak self] snapshot in self?.updatePlatformState(snapshot) }
             driver.onEvent = { [weak self] event in
                 self?.apply(activity: false) { session in
@@ -308,6 +318,16 @@
                 return []
             }
         }
+
+        /// The open account chooser of `auth.signIn` (#4094), drawn over everything the spec draws.
+        private(set) var signInChooser: PrototypeSignInChooser? {
+            didSet {
+                if signInChooser != nil { endEditing() }
+                onSignInChooserChange?()
+            }
+        }
+
+        @ObservationIgnored var onSignInChooserChange: (() -> Void)?
 
         /// Runs the `request` actions the session starts and cancels (#12529).
         @ObservationIgnored var requestDriver: PrototypeRequestDriver?
@@ -850,6 +870,7 @@
                 platformRegistry.configure(locationBlock: nil)
                 platformRegistry.configure(sensorsBlock: nil)
                 platformRegistry.configureMedia(for: nil)
+                platformRegistry.configureAuth(for: nil)
                 hitRects.removeAll()
                 onVisibilityChange?(false)
             }

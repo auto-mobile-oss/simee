@@ -1221,6 +1221,12 @@
                         .reportFrame(key: "modal.select", model: model)
                 }
             }
+            .overlay {
+                if let chooser = model.signInChooser {
+                    PrototypeSignInSheet(chooser: chooser, model: model)
+                        .reportFrame(key: "modal.signIn", model: model)
+                }
+            }
             .onChange(of: modals.map(\.identity), initial: true) { _, _ in
                 for drawer in modals
                     where drawer.type == "drawer" && !retainedDrawers.contains(where: { $0 === drawer })

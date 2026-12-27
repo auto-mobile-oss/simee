@@ -58,7 +58,7 @@
     {"name": "prototype_persistence_replay_v1", "spec": false, "on": ["ctrlproxy"], "about": "A device-persistent prototype keeps its events while no host is connected and replays them, and inspect_prototypes says what it is showing."},
     {"name": "prototype_platform_audioRecorder_v1", "spec": true, "on": []},
     {"name": "prototype_platform_audio_v1", "spec": true, "on": []},
-    {"name": "prototype_platform_auth_v1", "spec": true, "on": []},
+    {"name": "prototype_platform_auth_v1", "spec": true, "on": ["app_shell"], "about": "The built-in fake identity provider: an account chooser and a stored session. CtrlProxy and the iOS agent add it from their modules."},
     {"name": "prototype_platform_battery_v1", "spec": true, "on": []},
     {"name": "prototype_platform_biometric_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_calendar_v1", "spec": true, "on": []},

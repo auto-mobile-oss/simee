@@ -141,7 +141,8 @@ internal class PrototypePlatformDispatcher(
           call.simulated = scripted != null
           call.job =
             scope.launch(start = CoroutineStart.LAZY) {
-              if (scripted != null) exclusively { settle(call, scripted) }
+              if (scripted != null)
+                exclusively { settle(call, scriptedResult(call, args, scripted)) }
               else runCall(call, action, checkNotNull(args))
             }
           pending[call.id] = call
@@ -176,9 +177,11 @@ internal class PrototypePlatformDispatcher(
     call.simulated = (registry.module(action.call) as? PrototypeSimulatedModule)?.simulating == true
     val result =
       try {
-        // A permission dialog waits for the user. Teardown/caller cancellation still releases it;
-        // an elapsed wall-clock deadline must not report an error while the OS can still grant.
-        if (action.call == "permissions.request") invokeModule(registry, call, action, args)
+        // A permission dialog and the account chooser wait for the user. Teardown/caller
+        // cancellation
+        // still releases them; an elapsed wall-clock deadline must not report an error while the
+        // user can still answer.
+        if (action.call in WAITS_FOR_USER) invokeModule(registry, call, action, args)
         else
           withTimeoutOrNull((action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()) {
             invokeModule(registry, call, action, args)
@@ -197,6 +200,17 @@ internal class PrototypePlatformDispatcher(
       }
     exclusively { settle(call, result) }
   }
+
+  /** A queued sign-in still signs in, so its module turns the outcome into its own answer. */
+  private fun scriptedResult(
+    call: Pending,
+    args: JsonObject?,
+    scripted: PlatformCallResult,
+  ): PlatformCallResult =
+    (registry.module(call.action.call) as? PrototypeStagedCallModule)?.outcome(
+      PlatformCall(call.id, call.action.call, args ?: JsonObject(emptyMap())),
+      scripted,
+    ) ?: scripted
 
   private suspend fun settle(call: Pending, result: PlatformCallResult) {
     if (call.action.call == "clipboard.paste" && result is PlatformCallResult.Success) {
@@ -255,6 +269,7 @@ internal class PrototypePlatformDispatcher(
   companion object {
     val MAX_IN_FLIGHT = PrototypePlatformCalls.maxInFlight
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
+    private val WAITS_FOR_USER = setOf("permissions.request", PrototypeAuthModule.SIGN_IN)
 
     fun failure(code: PlatformErrorCode, message: String) =
       PlatformCallResult.Failure(PlatformError(code, message.take(512)))

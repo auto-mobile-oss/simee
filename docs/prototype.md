@@ -88,6 +88,7 @@ device. It works the same way on Android and on iOS simulators:
 | `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
+| `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
 
@@ -95,6 +96,43 @@ A simulated value holds over later readings of the device, in that prototype alo
 next `show`. `status` reports the module's mode as `simulated`, and events and call results made
 this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
 changes nothing.
+
+## Signing in with the built-in fake provider
+
+A spec with an `auth` block and `auth` in `requires.platform` can sign a user in without any identity
+provider (#4094). `auth.signIn` opens a chooser that the runtime draws in the prototype's own window,
+titled "Simulated sign-in", with the block's `accounts` and Cancel. It shows no provider's name or
+button, and `style: button` opens the same chooser. Rows carry the ids `__signInSheet/account/<id>` and
+`__signInSheet/cancel`, so a test can tap them.
+
+- **Signing in** writes `{userId, name, email}` to `into` (`/data/session` without one) and sets
+  `/platform/auth` to `{signedIn: true, userId}`. If `/data` can't hold the result or the device can't
+  store the session, the call fails with `platform_error` and whoever was signed in stays so.
+- **Relaunch.** The session (a token made on the device, the user's id and when it ends) is kept per
+  prototype id: encrypted with an Android Keystore key, or in the iOS Keychain. The next show of that id
+  starts signed in. `/data/session` is not restored; list it in `storage.keys` if the screen reads it.
+- **Expiry** comes after `sessionTtlSeconds` (3600 without one), counted while the prototype is
+  away too. The stored session goes and `auth.sessionExpired` runs its handler, at the next show if the
+  time ran out while nothing was shown. The handler decides what happens to `/data`. `advance_time_ms`
+  moves the prototype's timers, not this clock: send `auth.sessionExpired` instead.
+- **Signing out** deletes the session and removes what `into` holds. `clear_storage` deletes it as well
+  and signs out the prototype if it is shown.
+- **From the host**, `simulate` with `call: auth.signIn` and `outcome: {result: {userId: "u2"}}` signs that
+  account in without the chooser. `{error: {code}}` keeps `cancelled` and `unavailable`; any other code
+  arrives as `platform_error`, as does an account the spec doesn't list. A cancelled call runs `onError` on
+  iOS and no follow-up on Android; `statusKey` and `<into>__meta` say so on both.
+
+The token is written to that store and to nothing else: no state, `/data`, event, `inspect` answer, log or
+error carries it, and a failed write is reported by the error's type alone.
+
+`status` reports the module's mode as `fake`. It is there in CtrlProxy, in the Android app shell and in the
+iOS prototype agent. ProtoViewer and an embedded prototype view don't have it. On iOS the session belongs to the app the agent was inserted into (Keychain service
+`dev.automobile.prototype.auth#<id>`) and can outlive that app, so use `clear_storage` to remove it. An
+app signed without an application identifier can't use the Keychain: there the agent doesn't advertise
+`prototype_platform_auth_v1`, and refuses the spec with the reason.
+
+Not yet: a fake store. A spec with `commerce` validates, but no runtime runs `purchase` or `restore`, and none
+advertises `prototype_platform_commerce_v1`. Real identity providers are not planned here.
 
 ## Input and errors
 

@@ -91,6 +91,13 @@ fn result_error(call: &str, result: &Value) -> Option<String> {
                 "a share.open result is {outcome: \"shared\" or \"unknown\", target?}; for a cancel, give {error: {code: \"cancelled\"}}".into()
             })
         }
+        // The device looks the account up in the spec and signs it in, so a result says who and no more.
+        "auth.signIn" => {
+            let ok = |r: &Map<String, Value>| r.len() == 1 && r.get("userId").is_some_and(Value::is_string);
+            (!result.as_object().is_some_and(ok)).then(|| {
+                "an auth.signIn result is {userId: an id in the spec's auth.accounts}; for a cancel, give {error: {code: \"cancelled\"}}".into()
+            })
+        }
         _ => None,
     }
 }
@@ -122,6 +129,9 @@ mod tests {
             ("test.echo", json!({"result": null})),
             ("share.open", json!({"result": {"outcome": "shared", "target": "Mail"}})),
             ("camera.capture", json!({"error": {"code": "cancelled"}})),
+            ("auth.signIn", json!({"result": {"userId": "u2"}})),
+            ("auth.signIn", json!({"error": {"code": "unavailable"}})),
+            ("auth.signOut", json!({"result": {}})),
             ("biometric.authenticate", json!({"error": {"code": "permission_denied", "message": "no"}})),
         ] {
             check_outcome(call, &outcome).unwrap();
@@ -134,6 +144,8 @@ mod tests {
             ("test.echo", json!({"error": {"code": "timeout", "message": "m".repeat(201)}}), "200 characters"),
             ("test.echo", json!({"result": "r".repeat(4096)}), "over the 4096-byte limit"),
             ("share.open", json!({"result": {"outcome": "shared", "simulated": true}}), "share.open result"),
+            ("auth.signIn", json!({"result": {"userId": "u2", "token": "t"}}), "auth.signIn result"),
+            ("auth.signIn", json!({"result": {"userId": 2}}), "auth.signIn result"),
             ("mediaLibrary.pick", json!({"result": {"files": ["/a.png"]}}), "no runtime takes"),
         ] {
             let e = check_outcome(call, &outcome).unwrap_err();

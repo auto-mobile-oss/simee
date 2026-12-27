@@ -100,6 +100,7 @@
                     .hostAuthorities() : [:],
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: secureStorage,
+                auth: KeychainPrototypeSecureValueStore.authSessions(),
                 fakeMedia: true
             )
         }

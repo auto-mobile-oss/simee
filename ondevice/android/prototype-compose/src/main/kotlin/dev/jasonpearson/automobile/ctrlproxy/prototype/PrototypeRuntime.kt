@@ -18,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -588,12 +589,21 @@ class PrototypeRuntime(
     }
   }
 
+  private val authModule: PrototypeAuthModule?
+    get() = platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeAuthModule }
+
+  /** The account chooser `auth.signIn` waits on, when the spec signs in; drawn by the content. */
+  internal val signInChooser: StateFlow<PrototypeSignInChooser?>?
+    get() = authModule?.chooser
+
   /** Start streams only after the host has installed this runtime in its surface table. */
   fun startPlatformModules() {
     platformRegistry.modules.filterIsInstance<PrototypeAssetAwareModule>().forEach {
       it.useAssets(uploadAssets)
     }
     configureSpecModules()
+    // A restored sign-in is in the first frame, not a frame after a signed-out one (#4094).
+    authModule?.let { publishModuleState(it.name, it.state.value) }
     platformDispatcher.subscribe()
     platformModulesStarted = true
     startPlatformUpdates()
@@ -896,7 +906,10 @@ class PrototypeRuntime(
       PrototypeInteraction.HostDismiss -> dismiss()
       // Hidden screens retain their paths but cannot take stack Back focus. If none is visible and
       // eligible, preserve the existing Back dismissal rather than changing a hidden screen.
-      PrototypeInteraction.Back -> if (!popTopmostStack()) dismiss()
+      PrototypeInteraction.Back -> {
+        val chooser = signInChooser?.value
+        if (chooser != null) chooser.cancel() else if (!popTopmostStack()) dismiss()
+      }
       is PrototypeInteraction.Tap -> control(emptyMap(), interaction.actions)
       is PrototypeInteraction.WebNavigation -> control(interaction.writes, interaction.actions)
       is PrototypeInteraction.TimerFire -> fireTimer(interaction.actions)
@@ -1808,6 +1821,8 @@ class PrototypeRuntime(
     error: PlatformError?,
     duration: Long,
   ): PlatformError? {
+    val staged = stagedModule(call.action.call)
+    if (staged != null) return writeStagedResult(call, result, error, duration, staged)
     val into = call.action.into ?: return error
     val writes = mutableListOf<PrototypeDataWrite>()
     if (result is PlatformCallResult.Success) writes += PrototypeDataWrite.Set(into, result.value)
@@ -1829,6 +1844,47 @@ class PrototypeRuntime(
         platformResultMeta(call, result, reported, duration),
       ),
     )
+    return reported
+  }
+
+  private fun stagedModule(call: String): PrototypeStagedCallModule? =
+    platformRegistry.modules.firstOrNull { it.name == call.substringBefore('.') }
+      as? PrototypeStagedCallModule
+
+  /**
+   * Like [writePlatformResult] for a module whose change waits for the write (#4094): a result
+   * `/data` can't hold signs nobody in, and a session the store refuses leaves `/data` alone. A
+   * sign-out never depends on `/data`: it removes what `into` holds, when that is allowed.
+   */
+  private suspend fun writeStagedResult(
+    call: PrototypePlatformDispatcher.Pending,
+    result: PlatformCallResult,
+    error: PlatformError?,
+    duration: Long,
+    module: PrototypeStagedCallModule,
+  ): PlatformError? {
+    val into = call.action.into ?: module.defaultInto(call.action.call)
+    val removes = module.removesInto(call.action.call)
+    fun meta(reported: PlatformError?) =
+      PrototypeDataWrite.Set(
+        PrototypeRequests.metaPath(into),
+        platformResultMeta(call, result, reported, duration),
+      )
+    var reported = error
+    if (error == null && result is PlatformCallResult.Success) {
+      val value =
+        if (removes) PrototypeDataWrite.Remove(into) else PrototypeDataWrite.Set(into, result.value)
+      val refused = trialDataWrites(if (removes) listOf(value) else listOf(value, meta(null)))
+      if (refused != null && !removes) {
+        module.discard(call.id)
+        reported = PlatformError(PlatformErrorCode.PLATFORM_ERROR, refused.message.take(512))
+      } else {
+        reported = module.commit(call.id)
+        if (reported == null && refused == null) applyDataWrite(value)
+      }
+      publishModuleState(module.name, module.state.value)
+    }
+    applyDataWrite(meta(reported))
     return reported
   }
 
@@ -1899,6 +1955,7 @@ class PrototypeRuntime(
       val initial = (result as? PlatformCallResult.Failure)?.error
       val duration = (clock() - call.startedAt).coerceAtLeast(0)
       if (!current.active) {
+        stagedModule(call.action.call)?.discard(call.id)
         if (initial?.code == PlatformErrorCode.CANCELLED) {
           val closed = PlatformError(PlatformErrorCode.CANCELLED, "Prototype closed")
           emit(
