@@ -168,6 +168,40 @@ fn the_default_socket_is_in_the_state_directory() {
     assert!(!b.join("simee.sock").exists(), "another state directory has its own");
 }
 
+/// #5499: `--state-dir` is `SIMEE_STATE_DIR` as a flag, for the server and its clients.
+#[test]
+fn a_server_and_a_client_given_the_same_state_dir_flag_meet_there() {
+    let root = Root::new("stateflag");
+    let (dir, other) = (root.0.join("mine"), root.0.join("other"));
+    let flag = dir.to_str().unwrap();
+    // The flag beats the variable.
+    let _server = Server(
+        root.simee(&["serve", "--state-dir", flag])
+            .env("SIMEE_STATE_DIR", &other)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("simee"),
+    );
+    wait_for(&dir.join("simee.sock"));
+    assert!(!other.join("simee.sock").exists());
+    let out = root.simee(&["--state-dir", flag, "call", "identity"]).output().expect("simee");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let id: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(id["state_dir"], flag);
+    // A relative one is this directory's.
+    let out = root.simee(&["--state-dir", "mine", "call", "identity"]).current_dir(&root.0).output().expect("simee");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_state_dir_flag_in_a_namespace_is_refused() {
+    let root = Root::new("stateboth");
+    let out = root.simee(&["--namespace", "job-a", "--state-dir", "/tmp/x", "form-factors"]).output().expect("simee");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("both name a state directory"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 fn wait_for(path: &Path) {
     let until = Instant::now() + DEADLINE;
     while sim_api::call(path, "identity", json!({})).is_err() {

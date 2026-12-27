@@ -296,7 +296,7 @@ mod xctrace;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -771,7 +771,26 @@ pub fn call_method_binary(session: &mut methods::Session, method: &str, params: 
 /// Requests are read through a buffer this large, and responses read back through one too.
 const IO_BUFFER: usize = 64 * 1024;
 
+/// The API connections open now, and how many were ever made.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+static MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// How many API connections this process has open, and how many it has served since it started: a
+/// watcher that looks now and then still sees one that came and went between two looks.
+pub fn connections() -> (usize, usize) {
+    (OPEN.load(Ordering::SeqCst), MADE.load(Ordering::SeqCst))
+}
+
 fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send + Sync)) {
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    OPEN.fetch_add(1, Ordering::SeqCst);
+    MADE.fetch_add(1, Ordering::SeqCst);
+    let _open = Open;
     let mut session = make();
     // A socket connection is a lease holder of its own; its close ends the leases it holds.
     session.lease.bind();
@@ -960,26 +979,29 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 ///
 /// Once a signal arrives, [`call_canceled`] is true for every call in this process, as a watched
 /// caller's cancel is for its own call.
+///
+/// `listening` is called once the socket is bound; its error ends the server.
 #[cfg(unix)]
-pub fn serve(path: &Path) -> std::io::Result<i32> {
+pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     record::startup_scan();
     watch_sessions();
     run_pools();
-    serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
+    serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, listening)
 }
 
 /// Listens on the named pipe `path` names (`transport.rs`) and serves connections until the
 /// process is stopped. Windows has no signals, and its console events aren't watched yet (#245),
 /// so there is no orderly shutdown here: a Ctrl-C ends the process, the pipe goes with it, and a
-/// call in flight is cut off.
+/// call in flight is cut off. `listening` is called once the pipe is bound; its error ends the server.
 #[cfg(not(unix))]
-pub fn serve(path: &Path) -> std::io::Result<i32> {
+pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
+    listening()?;
     watch_sessions();
     run_pools();
     let threads = Threads::new(Arc::new(methods::Session::default));
@@ -1008,9 +1030,14 @@ fn reconcile_pairs(make: &MakeSession) {
 
 /// [`serve`]'s loop and shutdown, with each connection's session made by `make` and `drain` for
 /// how long the calls in flight get; `ready` is called once the socket is bound and the signals
-/// are watched.
+/// are watched, and its error ends the server.
 #[cfg(unix)]
-fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: impl FnOnce()) -> std::io::Result<i32> {
+fn serve_until_signal(
+    path: &Path,
+    make: MakeSession,
+    drain: Duration,
+    ready: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<i32> {
     let listener = bind(path)?;
     // Held until the shutdown has removed the file: a socket still bound keeps its inode.
     shutdown::remove_on_exit(path);
@@ -1023,10 +1050,13 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
         shut_down(drain, at_exit);
         let _ = (&says_done).write_all(&[1]);
     })?;
+    if let Err(e) = ready() {
+        shutdown::remove_sockets();
+        return Err(e);
+    }
     // The saved Wear OS pairs whose devices still run after a restart get their bridges back.
     reconcile_pairs(&make);
     let threads = Threads::new(make);
-    ready();
     let served = accept_until_done(&listener, &done, &threads);
     if served.is_err() {
         shut_down(drain, Arc::clone(&threads.make));
