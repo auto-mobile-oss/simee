@@ -112,6 +112,7 @@
 - `test-android-bench-summary.sh` (tests for `android-bench-summary.sh` on synthetic result lines, no device)
 - `test-cargo-recover.sh` (tests for `cargo-recover.sh`, #1770: each signature maps to its narrow action, a plain compile error is not retried, a forced corruption recovers on the retry)
 - `test-check-new-crates.sh` (tests for `check-new-crates.sh`, #1430, against a local fake crates.io index: a missing crate stops with the steps, a complete index passes, an unreachable one only warns)
+- `test-volumes.sh` (mounts ext4, XFS, Btrfs, exFAT, tmpfs, overlayfs and NFS, or APFS and exFAT disk images on a Mac, and runs emu-avd's file system probe and a device's clone, write and move on each, #5614)
 - `test-coverage-prune.sh` (tests for `coverage-prune.sh` with a stub `llvm-profdata`: an unreadable profile is dropped and named, readable ones kept, a warning only when something was dropped)
 - `test-desktop-app.sh` (tests for `desktop-app.sh` with stub cargo, codesign and shim build: the bundle carries the iOS camera shim, is signed after it, and builds in its own target directory)
 - `test-ios-safe-areas.sh` (tests for `ios-safe-areas.sh`, #1582, against a stub simee, xcrun and sleep: an orientation with no reading exits nonzero after the simulator is deleted)

@@ -316,11 +316,21 @@ impl Instance {
         let lock = if opts.read_only {
             None
         } else {
-            let f = File::create(dir.join("instance.lock"))?;
-            if f.try_lock().is_err() {
-                bail!("AVD '{}' is already running (use -read-only to start another instance)", avd.name);
+            let at = dir.join("instance.lock");
+            let f = File::create(&at)?;
+            match emu_avd::volume::take_lock(&f, &at) {
+                Ok(()) => Some(f),
+                Err(emu_avd::volume::LockError::Held) => {
+                    bail!("AVD '{}' is already running (use -read-only to start another instance)", avd.name);
+                }
+                Err(emu_avd::volume::LockError::Unsafe(why)) => {
+                    bail!(
+                        "not starting '{}': {why} in {}, so a second emulator could corrupt its disks (docs/storage.md)",
+                        avd.name,
+                        dir.display()
+                    );
+                }
             }
-            Some(f)
         };
         if opts.wipe_data && opts.read_only {
             bail!("-wipe-data and -read-only can't be combined");
