@@ -917,6 +917,9 @@ enum Cmd {
         /// The center, in pixels.
         #[arg(long, num_args = 2, value_names = ["X", "Y"])]
         at: Option<Vec<f64>>,
+        /// What the center is in: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long)]
+        coordinate_space: Option<String>,
         /// The fingers' distance apart at the start, in pixels.
         #[arg(long)]
         distance_start: Option<f64>,
@@ -943,6 +946,9 @@ enum Cmd {
         /// The center of the row, in pixels.
         #[arg(long, num_args = 2, value_names = ["X", "Y"])]
         at: Option<Vec<f64>>,
+        /// What the center is in: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long)]
+        coordinate_space: Option<String>,
         /// swipe: up, down, left or right.
         #[arg(long)]
         direction: Option<String>,
@@ -966,6 +972,9 @@ enum Cmd {
         /// The points' coordinates, X Y pairs.
         #[arg(required = true, num_args = 4.., value_names = ["X", "Y"])]
         points: Vec<f64>,
+        /// What the points are in: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long)]
+        coordinate_space: Option<String>,
         /// Each segment's duration (default 200).
         #[arg(long)]
         segment_ms: Option<u64>,
@@ -998,6 +1007,9 @@ enum Cmd {
         /// Where to drop it, as --from.
         #[arg(long, value_parser = place, requires = "from")]
         to: Option<Value>,
+        /// What the points are in: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long)]
+        coordinate_space: Option<String>,
         /// How long to look for the elements, in milliseconds (default 0: once).
         #[arg(long, requires = "from")]
         search_ms: Option<u64>,
@@ -4775,22 +4787,28 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display } => {
+        Cmd::Pinch { device, scale, direction, rotation, at, coordinate_space, distance_start, distance_end, duration_ms, display } => {
             let gesture = PinchArgs { scale, direction, rotation, at, distance_start, distance_end, duration_ms, display };
-            writeln!(out, "{}", pinch_line(&call("pinch", pinch_params(&device, gesture))?))?;
+            let mut params = pinch_params(&device, gesture);
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
+            writeln!(out, "{}", pinch_line(&call("pinch", params)?))?;
             input = true;
         }
-        Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display } => {
+        Cmd::MultiTouch { device, action, fingers, at, coordinate_space, direction, distance, spacing, duration_ms, display } => {
             let gesture = MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms, display };
-            let r = call("multi_touch", multi_touch_params(&device, gesture)?)?;
+            let mut params = multi_touch_params(&device, gesture)?;
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
+            let r = call("multi_touch", params)?;
             writeln!(out, "{} fingers, {} px apart", r["fingers"], number(&r["finger_spacing"]))?;
             if let Some(w) = r["warning"].as_str() {
                 writeln!(err, "simee: {w}")?;
             }
             input = true;
         }
-        Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display } => {
-            call("drag_path", drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms, &display)?)?;
+        Cmd::DragPath { device, points, coordinate_space, segment_ms, hold_ms, release_hold_ms, display } => {
+            let mut params = drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms, &display)?;
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
+            call("drag_path", params)?;
             input = true;
         }
         Cmd::DragAndDrop {
@@ -4801,6 +4819,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             to_y,
             from,
             to,
+            coordinate_space,
             search_ms,
             hold_ms,
             duration_ms,
@@ -4814,6 +4833,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             put(
                 &mut params,
                 [
+                    ("coordinate_space", json!(coordinate_space)),
                     ("search_ms", json!(search_ms)),
                     ("hold_ms", json!(hold_ms)),
                     ("duration_ms", json!(duration_ms)),
@@ -8007,7 +8027,7 @@ mod tests {
     #[test]
     fn pinch_and_multi_touch_parse_and_send_what_was_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display }) =
+        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display, .. }) =
             parse(&["pinch", "Pixel", "--scale", "2", "--rotation", "-45", "--at", "500", "900"])
         else {
             panic!("pinch didn't parse");
@@ -8016,6 +8036,9 @@ mod tests {
             pinch_params(&device, PinchArgs { scale, direction, rotation, at, distance_start, distance_end, duration_ms, display });
         assert_eq!(params, json!({"device": "Pixel", "display": "main", "x": 500.0, "y": 900.0, "scale": 2.0, "rotation_degrees": -45.0}));
         assert!(parse(&["pinch", "Pixel", "--at", "500"]).is_err(), "--at takes X and Y");
+        assert!(
+            matches!(parse(&["pinch", "Pixel", "--at", "50", "50", "--coordinate-space", "percent"]), Ok(Cmd::Pinch { coordinate_space: Some(ref c), .. }) if c == "percent")
+        );
         assert_eq!(
             pinch_line(&json!({"distance_start": 180, "distance_end": 360, "scale": 2, "rotation_degrees": 0})),
             "180 -> 360 px apart, scale 2"
@@ -8025,7 +8048,7 @@ mod tests {
             "300 -> 150 px apart, scale 0.5, turned -45°"
         );
 
-        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display }) =
+        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display, .. }) =
             parse(&["multi-touch", "Pixel", "long-press", "--fingers", "3", "--spacing", "120", "--duration-ms", "1500"])
         else {
             panic!("multi-touch didn't parse");
@@ -8049,7 +8072,7 @@ mod tests {
     #[test]
     fn multi_touch_refuses_an_unknown_action_in_the_cli_spelling() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display }) =
+        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display, .. }) =
             parse(&["multi-touch", "Pixel", "pinch"])
         else {
             panic!("multi-touch didn't parse");
@@ -8373,7 +8396,7 @@ mod tests {
     #[test]
     fn drag_path_parses_pairs_into_points() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display }) =
+        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display, .. }) =
             parse(&["drag-path", "Pixel", "100", "200", "300", "400", "500", "-1", "--segment-ms", "150", "--hold-ms", "600"])
         else {
             panic!("drag-path didn't parse");
@@ -8401,7 +8424,7 @@ mod tests {
     #[test]
     fn gestures_take_display() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display }) =
+        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display, .. }) =
             parse(&["pinch", "Duo", "--scale", "0.5", "--display", "inner"])
         else {
             panic!("pinch --display didn't parse");
@@ -8410,7 +8433,7 @@ mod tests {
             pinch_params(&device, PinchArgs { scale, direction, rotation, at, distance_start, distance_end, duration_ms, display });
         assert_eq!(params["display"], "inner");
 
-        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display }) =
+        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display, .. }) =
             parse(&["multi-touch", "Duo", "tap", "--display", "outer"])
         else {
             panic!("multi-touch --display didn't parse");
@@ -8420,7 +8443,7 @@ mod tests {
                 .expect("a known action");
         assert_eq!(params["display"], "outer");
 
-        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display }) =
+        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display, .. }) =
             parse(&["drag-path", "Duo", "1", "2", "3", "4", "--display", "inner"])
         else {
             panic!("drag-path --display didn't parse");
