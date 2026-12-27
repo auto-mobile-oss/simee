@@ -440,6 +440,7 @@ const NEVER: &[&str] = &[
     "scene_set",
     // The performance store (#664): files on the host, keyed by device id, never the device.
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -486,6 +487,7 @@ const NEVER: &[&str] = &[
     "pool_set",
     "pool_drain",
     "pool_delete",
+    "device_incidents",
     "sessions",
     "session_heartbeat",
     "plan_list",
@@ -895,6 +897,7 @@ mod tests {
             "trace_stop",
             "audio_capture_stop",
             "perf_series",
+            "perf_watch",
             "perf_metrics",
             "perf_records",
             "perf_record",

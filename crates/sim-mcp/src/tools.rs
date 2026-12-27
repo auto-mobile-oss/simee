@@ -50,6 +50,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "prototype",
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
+    // Waits up to 60 s for a sample after its cursor (#2469).
+    "perf_watch",
     // Waits up to 60 s for a log line after its cursor (#3574).
     "logs_watch",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).
