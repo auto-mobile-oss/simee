@@ -136,9 +136,20 @@ the screen goes off or on, to wake the watch when the arm is raised. In these im
 (`android.hardware.sensors@2.1-impl.ranchu.so`) has no first value for it and ends its own process (`unexpected sensor type: 26`), so
 the sensor service restarts each time, on the stock emulator too. Google's images from Wear OS 36.1 on have the missing case: the
 sensor starts with the value 1. emu adds the same to the older builds, one per version and ABI, known by the file's SHA-256
-(`sim_core::vendor_fix::WRIST_TILT`). The watch keeps the sensors stock gives it. The line `vendor` of `-verbose` says when it is
+(`sim_core::vendor_fix::WRIST_TILT`). The watch keeps the sensors stock gives it. The line `vendor` of `-dry-run` says when it is
 there. A tilt from the console, `sensor set wrist-tilt 1`, goes to the watch with a number of its own, as stock sends it: the HAL
 drops one without.
+
+Measured on the x86_64 images of Wear OS 34, 35 and 36 on KVM (GitHub's `ubuntu-24.04` runners, 2026-12-27), 2 boots each with the
+same result on all three. The screen went off and on 10 times in each boot, and later 3 tilts were sent to a sleeping watch:
+
+| | Ends of the sensor service, per boot | An app can turn the sensor on | A tilt wakes the watch |
+| --- | --- | --- | --- |
+| Stock emulator | 20 | no | no |
+| emu | 0 | yes | yes, 3 of 3 |
+| emu with `-unmodified-image` | 20 | no | no |
+
+The first value doesn't wake the watch: 5 s after each time the screen went off it was still asleep.
 
 **The graphics driver's waits, for less CPU (#5470).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. On x86_64 Linux
@@ -152,7 +163,7 @@ on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
-files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon`, `-allow-suspend` (one jump in the vsock driver,
+files (`sim_core::vendor_fix`, the `vendor` line of `-dry-run`). `-debug-boot`, `-balloon`, `-allow-suspend` (one jump in the vsock driver,
 [guest clock](#guest-clock)) and a CA you declare change the guest only
 when you ask for them.
 
