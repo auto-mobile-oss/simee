@@ -375,8 +375,7 @@ impl Profile {
 
 /// Where simee keeps the built dylib and per-device profiles.
 pub fn cache_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    home.join("Library/Caches/simee/netshape")
+    sim_core::dirs::cache_subdir("netshape")
 }
 
 /// Where per-device profiles live: `netshape/` under simee's state directory (`SIMEE_STATE_DIR`

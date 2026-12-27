@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -508,6 +509,16 @@ def library_dex(cache, d8_jar, android_jar, api, out, libs, work_in):
         return [tuple(r) for r in json.loads(z.read(REJECTED))]
 
 
+def store_dex(z, name, data):
+    """Stored on a multiple of 4, the only place ART maps a dex from."""
+    info = zipfile.ZipInfo(name)
+    # An extra field is 4 bytes and what it holds. This one is zipalign's.
+    padding = -(z.fp.tell() + 30 + len(name)) % 4
+    if padding:
+        info.extra = struct.pack("<HH", 0xD935, padding) + bytes(padding)
+    z.writestr(info, data)
+
+
 def join(out, dex_jars, sources):
     """One jar of the dex of `dex_jars` in order, then the resources of `sources` (jars and
     directories), META-INF/services merged. Stored, so ART maps the dex from the file."""
@@ -518,7 +529,7 @@ def join(out, dex_jars, sources):
                 names = [x for x in z.namelist() if re.fullmatch(r"classes\d*\.dex", x)]
                 for name in sorted(names, key=lambda x: int(x[7:-4] or 1)):
                     n += 1
-                    o.writestr("classes.dex" if n == 1 else f"classes{n}.dex", z.read(name))
+                    store_dex(o, "classes.dex" if n == 1 else f"classes{n}.dex", z.read(name))
         for s in sources:
             for name, data in entries(s):
                 if name.endswith((".class", ".dex", ".SF", ".RSA", ".DSA")) or name.startswith(("META-INF/MANIFEST", "META-INF/versions/", "META-INF/simee/")):
@@ -600,10 +611,10 @@ def main():
         with zipfile.ZipFile(tests_dex) as z:
             if "classes.dex" not in z.namelist():
                 die("no test class could be dexed: " + ("D8 refused " + ", ".join(c for c, _ in bad_tests) if bad_tests else f"{module} has no unit test classes"))
-        with zipfile.ZipFile(tests_dex, "a") as z:
-            listed = [{"class": c, "reason": why, "test": True} for c, why in bad_tests] + [{"class": c, "reason": why, "test": False} for c, why in bad_rest]
+        listed = [{"class": c, "reason": why, "test": True} for c, why in bad_tests] + [{"class": c, "reason": why, "test": False} for c, why in bad_rest]
+        join(os.path.join(out, "tests.jar"), [tests_dex], [tests_dex])
+        with zipfile.ZipFile(os.path.join(out, "tests.jar"), "a") as z:
             z.writestr(REJECTED, json.dumps(listed))
-        shutil.copy(tests_dex, os.path.join(out, "tests.jar"))
         join(os.path.join(out, "classpath.jar"), [own_dex, libs_dex], tests + rest)
     finally:
         shutil.rmtree(work, ignore_errors=True)
