@@ -2845,6 +2845,7 @@ enum Cmd {
         metrics: Option<String>,
         #[command(flatten)]
         mcp: Box<ServeMcp>,
+        #[command(flatten)]
         daemon: Box<ServeDaemon>,
     },
     /// Check or apply a host config: one file with this host's pools, ceilings and server settings (docs/farm.md "A host service").
