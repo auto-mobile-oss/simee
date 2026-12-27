@@ -1560,7 +1560,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, package?: string, activity?: string, start_ms?: number,
             steps: [{step: string, ok: boolean, ms: number, activity?: string, home?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
             screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
-            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean,
+            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean,
             refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi: number},
             runtime: {release: string, api: number}, pid: number, duration_ms: number, timeout_s: number, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),

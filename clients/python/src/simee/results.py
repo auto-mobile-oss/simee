@@ -2690,6 +2690,7 @@ class _HostAppResult(TypedDict):
     output_truncated: bool
     pid: float
     runtime: HostAppResultRuntime
+    sandboxed: bool
     screen: HostAppResultScreen
     status: Literal["done", "step_failed", "crashed", "not_started", "refused", "timeout", "exit", "crash"]
     steps: List[HostAppResultStepsItem]
