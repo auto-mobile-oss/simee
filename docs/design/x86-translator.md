@@ -1324,11 +1324,11 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 ### Where it stands
 
 Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, medians of 3 rounds. These runners are never quiet, so none of this is a row in
-[benchmarks.md](../benchmarks.md), and most of the runs had blocks that are copied, a change that isn't merged.
+[benchmarks.md](../benchmarks.md), and most of the runs had blocks that are copied, a change merged on 2026-12-26 (#5526).
 
 - **Boots.** API 36 on an EPYC 7763, first and second boot to `sys.boot_completed`: 113 and 57.7 s, against QEMU's 158 and 83.4 s
   ([run 51850924050](https://github.com/auto-mobile-oss/simee/actions/runs/51850924050)).
-- **The build that ships**, without copied blocks, 5 rounds behind the quiet gate on [hosted runners](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363) (EPYC 7763 and 9V74), and
+- **The build before copied blocks**, 5 rounds behind the quiet gate on [hosted runners](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363) (EPYC 7763 and 9V74), and
   all but boots, frames, app starts, idle CPU and memory on a cloud VM (Xeon at 3.6 GHz) too:
   - **Faster:** boots, frames while scrolling and swiping, app starts, file transfers, installs, `dex2oat`, floating point, copying and setting memory, page faults,
     system calls, `mprotect`. Memory and idle CPU are lower.
