@@ -44,6 +44,16 @@ pub fn release(r: &RuntimeInfo) -> Option<(String, Precision)> {
     }
 }
 
+/// The device type or AVD profile `name` names, ignoring case: an identifier, else a product model,
+/// else a display name. Never a device's own name.
+pub fn find_type<'a>(types: &'a [DeviceTypeInfo], platform: Platform, name: &str) -> Option<&'a DeviceTypeInfo> {
+    let by = |field: fn(&DeviceTypeInfo) -> &str| types.iter().find(|t| t.platform == platform && field(t).eq_ignore_ascii_case(name));
+    if name.is_empty() {
+        return None;
+    }
+    by(|t| &t.identifier).or_else(|| by(|t| &t.model)).or_else(|| by(|t| &t.name))
+}
+
 /// Whether runtime `r` satisfies `os`.
 pub fn runtime_satisfies(os: &OsSpec, r: &RuntimeInfo) -> bool {
     release(r).is_some_and(|(version, precision)| match r.platform {
@@ -56,17 +66,13 @@ pub fn runtime_satisfies(os: &OsSpec, r: &RuntimeInfo) -> bool {
 /// `host_abi` breaks a tie between two images of one release.
 pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTypeInfo], host_abi: &str) -> Result<Provision, Refusal> {
     let platform = req.platform;
-    let types: Vec<&DeviceTypeInfo> = types.iter().filter(|t| t.platform == platform).collect();
     let exact = match &req.hardware {
-        Some(Hardware::Exact(name)) => {
-            let hit = |s: &str| s.eq_ignore_ascii_case(name);
-            Some(*types.iter().find(|t| hit(&t.identifier) || hit(&t.name) || hit(&t.model)).ok_or_else(|| {
-                Refusal::unsupported(
-                    format!("hardware {name:?} is no device here and no device type to create one from (`device_types` lists them)"),
-                    Some("hardware"),
-                )
-            })?)
-        }
+        Some(Hardware::Exact(name)) => Some(find_type(types, platform, name).ok_or_else(|| {
+            Refusal::unsupported(
+                format!("no device here has the hardware {name:?} and no device type is called that (`device_types` lists them)"),
+                Some("hardware"),
+            )
+        })?),
         _ => None,
     };
     let archetype = match &req.hardware {
@@ -95,7 +101,7 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
             (Platform::Ios, Some(t)) => runtime_runs(r, Some(&t.identifier)).then(|| Some(t.identifier.clone())),
             (Platform::Ios, None) => types
                 .iter()
-                .find(|t| t.form_factor == Some(form_factor) && runtime_runs(r, Some(&t.identifier)))
+                .find(|t| t.platform == platform && t.form_factor == Some(form_factor) && runtime_runs(r, Some(&t.identifier)))
                 .map(|t| Some(t.identifier.clone())),
         }
     };
@@ -230,7 +236,7 @@ mod tests {
     #[test]
     fn hardware_is_kept_or_refused_never_swapped() {
         let exact = |n: &str| Requirement { hardware: Some(Hardware::Exact(n.into())), ..ios() };
-        for name in [OLD, "iphone 17"] {
+        for name in [OLD, "iphone 17", &format!("{OLD}-model")] {
             assert_eq!(pick(&exact(name)).unwrap().hardware.as_deref(), Some(OLD), "{name}");
         }
         let duo = pick(&exact("iPhone Duo")).unwrap();

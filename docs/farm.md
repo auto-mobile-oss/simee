@@ -1078,7 +1078,7 @@ settings below from the name; or by setting `SIMEE_SOCKET`, `SIMEE_STATE_DIR`, `
 Namespaces: a name is 1 to 64 letters, digits, `.`, `_` or `-`. With hash = the first 10 hex digits of its SHA-256, the
 socket is `$TMPDIR/simee-<hash>.sock` (under `/tmp` when `$TMPDIR` would push it past 103 bytes, so a deep state directory
 never matters), the state directory `<user state dir>/namespaces/<name>` (else `$TMPDIR/simee-<hash>`), the iOS device
-set `<state dir>/ios-set`, and the console ports a block of 16 (eight emulators) from the pool 6000-6511, clear of
+set `<state dir>/ios-set` (made by the first `create` or iOS `session_open`), and the console ports a block of 16 (eight emulators) from the pool 6000-6511, clear of
 stock's 5554-5682. The block starts at a stable hash of the name and moves on to the next when another live namespace
 holds it; claims are files in `$TMPDIR/simee-ns/`, held while that namespace's socket exists or for ten minutes. Each
 of `SIMEE_SOCKET`, `SIMEE_STATE_DIR`, `SIMEE_IOS_DEVICE_SET` and `SIMEE_EMU_PORTS` still overrides its part. The CLI
