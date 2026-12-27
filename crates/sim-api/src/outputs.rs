@@ -560,6 +560,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             count: number}]}], records: [@perf_record], note?: string}"#,
     ),
     (
+        "perf_watch",
+        "{device: string, cursor: string, samples: [{t: number, values: object}], more?: boolean, missed_possible?: boolean, note?: string}",
+    ),
+    (
         "perf_metrics",
         r#"{root: string, devices: [{device: string, records: number, metrics: [{metric: string, unit: string|null,
             tiers: [{tier: "raw"|"mid"|"long", from: number, to: number, points: number}]}]}], retention: @perf_retention, note?: string}"#,
@@ -1593,6 +1597,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "sessions",
         r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
             admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, close_reason?: string}]}"#,
+    ),
+    (
+        "device_incidents",
+        r#"{incidents: [{id: string, observed_at_ms: number, updated_at_ms: number, device: string, avd_name?: string,
+            detection: "watched_process_exit"|"discovery_miss"|"adb_transport_failure"|"adb_server_reset"|"serial_reuse",
+            process_exit?: {code: number|null, signal?: string}, output_tail?: string, output_unavailable?: "adopted", last_adb_state?: string,
+            last_frame?: string, session?: {session: string, state: "recovering"|"active"|"awaiting_device"|"released", last_heartbeat_ms: number,
+            has_received_heartbeat: boolean, heartbeat_timeout_ms: number}, replacement_device?: string,
+            recovery: {policy: {on_loss: boolean, max_attempts: number}, attempts: [{attempt: number, outcome: "failed"|"succeeded"}],
+            outcome?: "recovered"|"exhausted"|"not_attempted"}}], note?: string}"#,
     ),
     ("session_heartbeat", "{session: string}"),
     (

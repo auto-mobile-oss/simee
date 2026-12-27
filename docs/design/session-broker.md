@@ -77,7 +77,7 @@ requirement ──session_open──▶ session ──holds──▶ lease ─�
 
 ### Device key and incarnation
 
-Every table that names a device (leases, sessions, journal, members, incidents) stores its
+Every table that names a device (leases, sessions, journal, members) stores its
 key, typed `{platform, home, id}`:
 
 - Android: `home` is the AVD home directory, canonicalized (absolute, symlinks resolved, and on
@@ -634,9 +634,13 @@ A step is a method call made through the dispatcher with the run's lease, so eve
 
 ### Feeds and incidents (#2469)
 
-`watch {feed: perf | failures | logs}` serves them with observe's cursor long-poll; a lost device
-leaves a `device_incident` row in the broker store (exit reason, `emu.log` tail, last frame path),
-read by `device_incidents {device?}`. Nothing here differs from #2469's own notes.
+Each feed is a method of its own with observe's cursor long-poll: `perf_watch`, `failures_watch`,
+`logs_watch` (built). A lost device leaves a `device_incident` (exit reason, `emu.log` tail, last
+frame path), read by `device_incidents {device?, limit?}` (built for emulators simee booted). It is
+written where the loss is seen, by whichever process that is, so it is kept in
+`<state dir>/incidents/`, not in the broker store. A session that ends with `device_lost` names
+itself on its device's incident, or opens one (`device_incidents::session_lost`; the call from the
+session's end is not made yet).
 
 ### The backend rule (#2428)
 
@@ -914,8 +918,8 @@ One SQLite database, `<state dir>/broker/broker.db` (owner-only mode, busy timeo
 the holder and device locks. `$SIMEE_STATE_DIR` moves it, as it moves everything else; without a
 state directory the broker methods say so and leases can't be taken. Tables: `schema`,
 `config`, `holders`, `maintainer`, `leases`, `sessions` (requests and receipts), `journal`,
-`host_stack`, `pools`, `members`, `plan_runs`, `plan_steps`, `incidents`. Plan artifacts are
-files under `broker/plans/`; the perf store gets each run's step timings as a series (#2468).
+`host_stack`, `pools`, `members`, `plan_runs`, `plan_steps`. Plan artifacts are
+files under `broker/plans/`, device incidents under `incidents/` beside `broker/` (#2469); the perf store gets each run's step timings as a series (#2468).
 
 Why SQLite and not JSON lines under the state directory (simee's other state):
 
@@ -1073,7 +1077,7 @@ it to bring it in line with this design (the issues still need these edits).
 | 7 | #2466 pools | `sim_core::broker::pool`, `pool_*` methods, warm-up and shedding by verdict | Warm-up uses `admission: refuse` and yields to waiting sessions; `backoff` sheds idle members |
 | 8 | #2465 sessions | `sim_core::broker::admission` and its decision order, `session_*`, `sessions`, `session_requirement_check`, `broker_config` (strict, per-kind retention), `broker_stats`, receipts, `from_automobile_v1`, the config converter, restart recovery tests | Storage is SQLite (decided here); `request_id` replay and `reissue: true` on `session_open` rotate the lease secret when the session is ready (`session_status` never does), and `request_id` of at least 122 random bits (AutoMobile's v4 UUIDs accepted); refusal codes; retention 30 days by default, per kind; no adoption of `ambroker-*` devices or receipts |
 | 9 | #2468 plan runs | `plan_*` methods over the dispatcher, run rows, artifacts, perf series | Runs are not resumed after a crash (`interrupted`) |
-| 10 | #2469 feeds and incidents | `watch` feeds, `device_incident(s)` rows in the broker store; strict mode on by default once AutoMobile's broker is removed | Incidents live in the broker store |
+| 10 | #2469 feeds and incidents | `perf_watch`, `failures_watch` and `logs_watch`, `device_incidents` (all built); strict mode on by default once AutoMobile's broker is removed | Incidents are files in the state directory, written by the process that sees the loss |
 | 11 | #2494 desktop ownership | Holder badge, take over, pools and sessions view | Reads `device_leases`, `sessions`, `pools`; the implicit input lease itself lands in #2461 |
 
 #2463 and #2464 can proceed in parallel once #2462 lands. #2466 needs #2464 (members reset

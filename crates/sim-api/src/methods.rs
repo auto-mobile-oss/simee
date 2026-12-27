@@ -924,6 +924,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, metrics, app?, from?, to?, last_s?, step_s?",
         "A device's recorded metrics over a window (Unix ms; default the last 900 s), with overlapping records",
     ),
+    (
+        "perf_watch",
+        "device, metrics?, app?, cursor?, wait_ms?",
+        "A device's performance samples as a feed, a long poll like failures_watch's: without a cursor it answers {cursor, samples: []} (where \
+         the feed stands now; `perf_series` has the past); with the cursor, the samples recorded after it, oldest first, waiting up to wait_ms \
+         (at most 60000) for one, and the next cursor. Each sample is {t (Unix ms), values: {metric: number}}: the metrics recorded at that time, \
+         those of `metrics` (default frames.fps, frames.long, frames.still, cpu.pct, mem.footprint, energy.w and host.load_per_cpu; with app: that \
+         app's cpu.pct, mem.footprint and energy.w). The device is sampled once a second from the first call until 90 s after the last, with no \
+         need for `SIMEE_PERF_SAMPLE`. At most 2000 times an answer (more: true says call again); missed_possible: true says the cursor is older \
+         than the raw samples kept (24 h by default). One path (the host's store), as perf_series",
+    ),
     ("perf_metrics", "device?", "Recorded metrics per device and the span of each tier"),
     ("perf_records", "device?, kind?, app?, from?, to?", "List performance records (traces, hangs, audits)"),
     ("perf_record", "id", "One performance record's manifest"),
@@ -1557,6 +1568,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "session",
         "Say that a broker session's client is alive (#5119). A client that isn't a one-shot command sends it every 2 s from `session_open` to `session_close`: about 10 s after the last one the session is released, its device reset. \
          It doesn't move the 2-minute idle window, which only calls carrying the session's `owner` do. `simee mcp` and the clients in `clients/` send it themselves. Returns session; `session_ended` when the session is over, and then it is time to stop. Needs no device",
+    ),
+    (
+        "device_incidents",
+        "device?, limit?",
+        "The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it \
+         (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection \
+         (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} \
+         when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when \
+         none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device",
     ),
     (
         "sessions",
@@ -4458,6 +4478,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "session_close",
     "session_heartbeat",
     "sessions",
+    // Emulators are followed; a simulator is here when a session lost it (#2469).
+    "device_incidents",
     // What an app's SDK answers over the SDK channel (`sdk_request.rs`, #3338).
     "sdk_capabilities",
     "sdk_request",
@@ -4939,12 +4961,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if trace.is_none() && log.is_none() && !crate::metrics::enabled() {
         return call_untraced(s, method, p);
     }
+    let refused = crate::metrics::refused();
     let started = std::time::Instant::now();
     let result = call_untraced(s, method, p);
     if let Some(trace) = trace {
         crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
     }
-    crate::metrics::record_call(method, started.elapsed(), &result);
+    crate::metrics::record_call(method, started.elapsed(), &result, refused);
     if let Some(log) = log {
         log.finish(method, p, started.elapsed(), &result);
     }
@@ -5161,10 +5184,15 @@ fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> R
         Ok((platform, query)) => {
             // Asked only of a call that would wake a parked device (#4541).
             let refuse = || crate::refuse_early::refuse(platform, method, p);
-            match platform {
+            let started = std::time::Instant::now();
+            let prior = match platform {
                 Platform::Ios => crate::ios::ensure_unparked(&mut s.ios, &query, method, passive, &refuse),
                 Platform::Android => crate::android_park::ensure_unparked(&mut s.android, &query, method, passive, &refuse),
+            };
+            if let Ok(Prior::Unparked { .. }) = prior {
+                crate::farm_metrics::unparked(platform, started.elapsed());
             }
+            prior
         }
         _ => Ok(Prior::Untouched),
     }
@@ -5512,10 +5540,15 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let _ = t.booting();
     }
     let booted = booting.clone();
+    let timed =
+        booting.as_ref().and_then(|(udid, at)| crate::farm_metrics::Boot::begin(*at, udid, p, s.ios.set().ok()?, s.android.backend()));
     let result = match booting {
         Some((udid, platform)) if has_call_hooks() => boot_watched(s, p, udid, platform)?,
         _ => dispatch(s, method, p)?,
     };
+    if let Some(timed) = timed {
+        timed.done(&result);
+    }
     if let Some((udid, platform)) = booted {
         crate::storage::note_booted(s, platform, &[udid]);
     }
@@ -6022,6 +6055,8 @@ impl Booter for Fleet {
     }
 
     fn boot_many(&self, p: &Value, hook: &dyn BootHook) -> Result<Value, String> {
+        let set = self.ios_set.clone().ok().flatten();
+        let hook = &crate::farm_metrics::Timed::new(hook, p, self.clones.is_some(), set, &self.android);
         match &self.clones {
             Some(plan) => crate::ios::boot_many_cloning(&mut self.session().ios, p, hook, plan),
             None => boot_many_hooked(&mut self.session(), p, hook),
@@ -6553,6 +6588,15 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
+        // A device that was deleted since still has its incidents: the literal name filters them.
+        "device_incidents" => {
+            let (resolved, note) = perf_params(s, p);
+            let mut out = crate::device_incidents::call(s, &resolved)?;
+            if let (Some(note), Some(obj)) = (note, out.as_object_mut()) {
+                obj.insert("note".into(), json!(note));
+            }
+            Ok(out)
+        }
         m if crate::perf::is_method(m) => {
             // Records are filed under a device's id (a UDID, an AVD name): a name or serial finds
             // them too. A device that no longer resolves filters on the literal value.
@@ -6659,6 +6703,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             };
             // The AVDs are listed once: their links (below) read each one's file from this listing.
             let avds = if platform == Some(Platform::Ios) { None } else { Some(s.android.backend().listed_devices()) };
+            // An emulator found gone is an incident (#2469): one failed open for each AVD that is off.
+            s.android.backend().sweep_lost(avds.iter().flatten());
             for d in avds.iter().flatten() {
                 if !booted || d.info.state == sim_core::device::DeviceState::Booted {
                     list.push(d.info.clone());

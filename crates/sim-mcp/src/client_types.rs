@@ -164,6 +164,9 @@ fn a_results_objects_become_named_records() {
     assert_eq!(field("lease").ty, Ty::Record("SessionOpenResultLease".into()));
     assert_eq!(result("prefs_watch"), Ty::Record("PrefsWatchResult".into()));
     assert!(types.records.contains_key("PrefsWatchResultEventsItem"));
+    // `help` is one of two lists.
+    let items = |name: &str| Ty::List(Box::new(Ty::Record(name.into())));
+    assert_eq!(result("help"), Ty::Union(vec![items("HelpResultItem"), items("HelpResult2Item")]));
     // `usage` is shared, and its nullable `@rate` is the shared type or null.
     let energy = types.records["Usage"].fields.iter().find(|f| f.name == "energy_w").expect("energy_w");
     assert_eq!(energy.ty, Ty::Union(vec![Ty::Record("Rate".into()), Ty::Null]));

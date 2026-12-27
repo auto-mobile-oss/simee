@@ -152,6 +152,13 @@ fn yes() -> bool {
     true
 }
 
+/// How many sessions the store in `state` has on record in each state.
+pub(crate) fn counts(state: &Path) -> Result<[(&'static str, usize); 3], String> {
+    let records = Store::new(state).read()?;
+    let n = |s: State| records.iter().filter(|r| r.state == s).count();
+    Ok([("open", n(State::Open)), ("closed", n(State::Closed)), ("failed", n(State::Failed))])
+}
+
 /// The sessions file, under a lock for each change.
 struct Store {
     path: PathBuf,
