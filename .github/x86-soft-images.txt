@@ -1,15 +1,13 @@
-# simee#5377: the launcher of API 37.0 google_apis_playstore died in 1 of 2 boots on simee's own CPU, with "synchronization barrier token has
-# not been posted or has already been removed" (MessageQueue.removeSyncBarrierDeliQueue). Is it our CPU, or a slow host?
-# 36 first boots an arm, each from a new AVD, the three arms in turn on the same hosts: our CPU, KVM, and KVM with 12% of a CPU a vCPU.
+# simee#5377, a second control for run 52131185202 (branch x86-soft-images/launcher37). Written with that run half done: 8 of 18 boots crashed on
+# simee's own CPU, 0 of 18 on KVM and 0 of 18 on KVM at 12%. Each crash came after the launcher's loaderExecutor thread had quit: a frame that
+# was still due took away a barrier that couldn't be added any more. On KVM at 12% the thread quit in only 1 of 18 boots, so that arm hardly
+# tried the case. These two arms are slowed less, to boot in about the time ours takes (median 132 s).
 #
-# The rule, written before the run. Counted: boots that reached sys.boot_completed in which a process of com.google.android.apps.nexuslauncher
-# died with that message, each boot once. Other crashes are listed, not counted. P is Fisher's exact test, one-sided, ours above the other arm.
-#   NOT OURS   a KVM arm has at least one such boot, and ours isn't above the KVM arm with more of them at P < 0.05.
-#   OURS       both KVM arms have none, and ours is above the slowed KVM at P < 0.05 (with 36 boots each: 5 or more).
-#   OURS MORE  a KVM arm has at least one, and ours is above both at P < 0.05: something of ours makes it more likely.
-#   NO VERDICT anything else, or fewer than 24 counted boots in an arm. A slowed KVM that boots faster than ours in the median says less about
-#              a slow host: the result then says so.
-soft+kvm+kvm@12 37.0:google_apis_playstore*9
-soft+kvm+kvm@12 37.0:google_apis_playstore*9
-soft+kvm+kvm@12 37.0:google_apis_playstore*9
-soft+kvm+kvm@12 37.0:google_apis_playstore*9
+# The rule, written before this run. A boot counts if the launcher logs "sending message to a Handler on a dead thread", which says that a
+# thread had quit. Hit: a counted boot whose launcher dies with "barrier token has not been posted or has already been removed".
+#   A RACE OF THE GUEST'S   at least one hit on KVM, in either arm: a right CPU at another speed does it too.
+#   STILL OURS TO EXPLAIN   no hit in 24 or more counted boots of the two arms together. Then our CPU stays the suspect, not proven.
+#   NO VERDICT              no hit, and fewer than 24 counted boots.
+# Also listed, for no verdict: boots with "Unexpected error while adding sync barrier", the step before the crash.
+kvm@20+kvm@35 37.0:google_apis_playstore*18
+kvm@20+kvm@35 37.0:google_apis_playstore*18
