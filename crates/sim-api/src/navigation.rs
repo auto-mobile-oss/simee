@@ -166,7 +166,7 @@ pub(crate) fn send_recorded(io: &mut dyn Io, platform: Platform, store: Store, m
     let before = nav.look().ok();
     let answer = nav.io.send(method, p.clone())?;
     if let Err(e) = nav.led_to(before.as_ref(), method, p) {
-        eprintln!("simee: nav_graph: {method} wasn't recorded: {e}");
+        sim_core::serve_log::warn("sim_api", &format!("simee: nav_graph: {method} wasn't recorded: {e}"));
     }
     Ok(answer)
 }

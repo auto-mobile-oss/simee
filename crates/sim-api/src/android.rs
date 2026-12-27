@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sim_android::Android;
 use sim_core::device::DeviceInfo;
+use sim_core::error_detail::app_failure;
 use sim_core::fold::StockPosture;
 use sim_core::form_factor::Posture;
 use sim_core::hid::Direction;
@@ -16,8 +17,7 @@ use sim_core::xr::XrCommand;
 use crate::ime_typing::ImeTyping;
 use crate::params::{
     button, image_result, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_screen_result,
-    shot_path_ready, shot_shape, str_param, strings, swipe_samples, swipe_samples_every, tap_samples, touch_sample, vehicle_area,
-    vehicle_value,
+    shot_path_ready, shot_shape, str_param, swipe_samples, swipe_samples_every, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -200,17 +200,7 @@ impl InstallPlan {
             Some(Value::String(package)) => Some(sim_android::apps::package_name(package)?.to_owned()),
             Some(_) => return Err("`existing` is the package name another user has installed".into()),
         };
-        if p.get("paths").is_some_and(|v| !v.is_null() && !v.is_array()) {
-            return Err("`paths` is a list of .apk paths".into());
-        }
-        let mut files: Vec<std::path::PathBuf> = str_param(p, "path").map(std::path::PathBuf::from).into_iter().collect();
-        // A directory of splits is every APK in it, the base first (#4780).
-        if let [dir] = files.as_slice()
-            && dir.is_dir()
-        {
-            files = crate::install_guard::splits_in(dir)?;
-        }
-        files.extend(strings(p, "paths").into_iter().map(std::path::PathBuf::from));
+        let files = crate::install_guard::files(p)?;
         let bundle = sim_core::android_install::Bundle::from_params(p)?;
         if existing.is_some() {
             if !files.is_empty() {
@@ -311,6 +301,7 @@ fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, andr
                     None => adb.install_native(&plan.files, &plan.options),
                 }
                 .map(|()| plan.answer())
+                .map_err(|e| app_failure("app_install_failed", e))
             },
         ),
         (
@@ -324,6 +315,7 @@ fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, andr
                     },
                 }
                 .map(|()| plan.answer())
+                .map_err(|e| app_failure("app_install_failed", e))
             },
         ),
     )
@@ -349,10 +341,14 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             plan.prepare(p, d, android)?;
             let answer = if guard.any() {
                 let package = plan.package()?;
-                guard.install(&d.adb(android)?, &package, || install_with(p, &mut plan, d, android))?
+                guard.install(&d.adb(android)?, &package, || install_with(p, &mut plan, d, android))
             } else {
-                install_with(p, &mut plan, d, android)?
+                install_with(p, &mut plan, d, android)
             };
+            // What `apk_check` says of the files a device refused (#5474); bundletool picks a set's.
+            let answer = answer.map_err(|e| {
+                if plan.existing.is_some() || plan.bundletool() { e } else { crate::apk_check::beside(e, &plan.files, || d.adb(android)) }
+            })?;
             match check {
                 Some(c) => c.after(&d.adb(android)?, &d.info.udid, answer),
                 None => Ok(answer),
@@ -381,7 +377,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
                 return launch_intent(android, d, package, restart, plan, p);
             }
             if backtraces {
-                let b = d.adb(android)?.launch_with_backtraces(package)?;
+                let b = d.adb(android)?.launch_with_backtraces(package).map_err(launch_failed)?;
                 let mut answer = json!({"pid": b.launched.pid, "activity": b.launched.activity, "malloc_stack_logging": b.verified});
                 if !b.verified {
                     answer["warnings"] = json!([
@@ -393,7 +389,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             }
             // A wrap property a dead malloc_stack_logging launch left behind would slow this start too.
             let warning = d.adb(android)?.clear_stale_wrap(package)?;
-            let l = d.adb(android)?.launch(package, restart)?;
+            let l = d.adb(android)?.launch(package, restart).map_err(launch_failed)?;
             let mut answer = json!({"pid": l.pid, "activity": l.activity});
             let warnings: Vec<String> = warning.into_iter().chain(no_process(package, l.pid)).collect();
             if !warnings.is_empty() {
@@ -404,7 +400,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         "startup_time" => {
             let (package, kind, runs) = startup_request(p)?;
             let setup = crate::startup::android_setup(p, kind)?;
-            let t = d.adb(android)?.startup_time(package, kind, runs, setup)?;
+            let t = d.adb(android)?.startup_time(package, kind, runs, setup).map_err(launch_failed)?;
             let samples: Vec<f64> = t.runs.iter().map(|ms| *ms as f64).collect();
             let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
             answer["activity"] = json!(t.activity);
@@ -535,7 +531,7 @@ fn launch_intent(
                  send: &dyn Fn(&sim_android::apps::Adb, &sim_core::intent::Intent) -> Result<Value, String>| {
         let (component, leanback) = match &named {
             Some(c) => (c.clone(), false),
-            None => adb.launcher(package, user.as_ref()).map(|l| (l.component, l.leanback))?,
+            None => adb.launcher(package, user.as_ref()).map(|l| (l.component, l.leanback)).map_err(launch_failed)?,
         };
         let mut params = sim_core::launch::intent_params(&component, p);
         if leanback {
@@ -547,9 +543,9 @@ fn launch_intent(
         }
         let since = std::time::Instant::now();
         send(adb, &intent)?;
-        let pid = adb.started_pid(&component, since)?;
+        let pid = adb.started_pid(&component, since).map_err(launch_failed)?;
         if wait {
-            adb.wait_foreground(package, adb.deadlines.start)?;
+            adb.wait_foreground(package, adb.deadlines.start).map_err(launch_failed)?;
         }
         let mut answer = json!({"pid": pid, "activity": component});
         if let Some(w) = no_process(package, pid) {
@@ -572,13 +568,18 @@ fn launch_intent(
             |_: &mut (), adb| {
                 // An agent that never came up started nothing: the refusal lets `auto` run stock.
                 start(&adb, &|adb, i| {
-                    crate::android_intent::send_native(adb, android, i)
-                        .map_err(|e| if sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(e) } else { e })
+                    crate::android_intent::send_native(adb, android, i).map_err(|e| {
+                        if sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(e) } else { launch_failed(e) }
+                    })
                 })
             },
         ),
-        (|_: &mut ()| d.adb(android), |_: &mut (), adb| start(&adb, &|adb, i| crate::android_intent::send(adb, i))),
+        (|_: &mut ()| d.adb(android), |_: &mut (), adb| start(&adb, &|adb, i| crate::android_intent::send(adb, i).map_err(launch_failed))),
     )
+}
+
+fn launch_failed(e: String) -> String {
+    app_failure("app_launch_failed", e)
 }
 
 /// The longest `exec` `timeout_s`: a day.
@@ -1730,6 +1731,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
         sim_core::android_install::signers(p).map(drop)
     }),
     ("terminate", |p| package_user(p).map(drop)),
+    ("apk_check", |p| crate::apk_check::files(p).map(drop)),
     ("launch", |p| launch_request(p).map(drop)),
     ("open_url", |p| url_param(p).map(drop)),
     ("startup_time", |p| startup_request(p).map(drop)),
@@ -1765,6 +1767,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("window_mode", |p| unless_native(p, || crate::tasks::request(p).map(drop))),
     ("failures_watch", crate::android_crash::failures_watch_request),
     ("logs_watch", |p| crate::android_logs::watch_request(p).map(drop)),
+    ("stand_ins", |p| crate::android_stand_ins::app(p).map(drop)),
     ("port_reverse", |p| crate::android_net::reverse_request(p).map(drop)),
     ("cert_install", |p| crate::certs::android_request("cert_install", p).map(drop)),
     ("cert_remove", |p| crate::certs::android_request("cert_remove", p).map(drop)),
@@ -1808,6 +1811,15 @@ pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
 fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let android = s.backend().clone();
     let d = android.device(udid)?;
+    let running = d.running.clone();
+    on_device(s, method, p, udid, android, d).map_err(|e| match running {
+        // The emulator that ran when the call began has exited, and not because the call asked.
+        Some(r) if !matches!(method, "shutdown" | "delete" | "erase") && !r.alive() => sim_core::error_detail::lost(&r.serial(), method, e),
+        _ => e,
+    })
+}
+
+fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Android, d: sim_android::Device) -> Result<Value, String> {
     if let Some(name) = crate::android_displays::named(p) {
         return crate::android_displays::call(&android, &d, method, p, name);
     }
@@ -2469,6 +2481,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 (|_: &mut ()| d.adb_stock(&android), |_: &mut (), adb| crate::app_info::android(&adb, package)),
             )
         }
+        // The files are read on the host, the device through the adb `install` uses (#5474).
+        "apk_check" => {
+            crate::apk_check::files(p)?;
+            crate::apk_check::call(p, Some(&d.adb(&android)?))
+        }
         // Names, types and versions (#4770); the ids alone are `app`'s.
         "apps" if crate::app_list::wanted(p) => crate::backend::run(
             "apps",
@@ -2495,6 +2512,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "crash_reports" => crate::android_crash::crash_reports(&android, &d, p),
         "failures_watch" => crate::android_crash::failures_watch(&android, &d, p),
         "logs_watch" => crate::android_logs::logs_watch(&android, &d, p),
+        "stand_ins" => crate::android_stand_ins::stand_ins(&android, &d, p),
         // An app's lifecycle (#2442): its state, a wait for one, Home and a kill, a crash.
         m if crate::app_state::METHODS.contains(&m) => crate::android_app_state::call(&android, &d, m, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
@@ -3441,6 +3459,8 @@ mod tests {
                         // `android_users.rs` drives it on a fake guest.
                         | "setprop"
                         | "logs"
+                        // Reads the same log, by the same paths: `stand_ins_lists_each_use_once_and_ordinary_apps_never`.
+                        | "stand_ins"
                         | "display_profile"
                         | "screen_lock"
                         | "haptics"
@@ -4450,6 +4470,101 @@ mod tests {
             assert!(e.contains(why), "{p}: {e}");
         }
         assert_eq!(adb.calls().len(), before, "nothing reached the device");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// An APK of `com.example.app` that runs from API 35, with one arm64 library aligned for 4 KB pages.
+    fn checked_apk(cert: Option<&[u8]>) -> Vec<u8> {
+        use sim_core::axml::testing::Value::{Int, Text};
+        let manifest: &[(&str, &[_])] = &[
+            ("manifest", &[("package", Text("com.example.app")), ("android:versionCode", Int(1))]),
+            ("uses-sdk", &[("android:minSdkVersion", Int(35))]),
+        ];
+        let library = sim_core::apk_check::testing::elf(&[4096]);
+        sim_core::apk_check::testing::apk(manifest, &[("lib/arm64-v8a/liba.so", &library, true)], cert)
+    }
+
+    /// `apk_check` (#5474) on the files alone and against a device: its properties, and the installed
+    /// copy's signer, which `app_info`'s reads give.
+    #[test]
+    fn apk_check_reads_the_files_and_the_device_when_named() {
+        let (mut s, root, adb, _emulator) = session("apk-check");
+        let tools = root.join("sdk/platform-tools");
+        std::fs::write(tools.join("users.list"), "Users:\n\tUserInfo{0:Owner:c13} running\n").expect("one user");
+        let apk = root.join("a.apk");
+        std::fs::write(&apk, checked_apk(Some(b"cert"))).expect("apk");
+        let codes = |v: &Value| -> Vec<String> {
+            v["findings"].as_array().expect("findings").iter().map(|f| f["code"].as_str().expect("code").to_owned()).collect()
+        };
+
+        // No device is asked of, though one is running.
+        let before = adb.calls().len();
+        let out = crate::methods::call(&mut crate::Session::default(), "apk_check", &json!({"path": apk})).expect("host");
+        assert_eq!((out["verdict"].as_str(), codes(&out)), (Some("may_fail"), vec!["elf_not_16kb_aligned".to_owned()]), "{out}");
+        assert_eq!((&out["device"], &out["package"], &out["failure"]), (&Value::Null, &json!("com.example.app"), &Value::Null));
+        assert_eq!(out["not_checked"].as_array().map(Vec::len), Some(3), "{out}");
+        assert_eq!(adb.calls().len(), before, "no adb");
+
+        std::fs::write(tools.join("apk-check.facts"), "abis=arm64-v8a\napi=35\npage=4096\n").expect("facts");
+        let out = run(&mut s, "apk_check", json!({"path": apk})).expect("device");
+        assert_eq!((out["verdict"].as_str(), &out["not_checked"]), (Some("nothing_found"), &json!([])), "{out}");
+        assert_eq!(out["device"], json!({"api": 35, "abis": ["arm64-v8a"], "page_size": 4096, "installed": false}));
+
+        // An older x86 device that has the app with another key.
+        std::fs::write(tools.join("apk-check.facts"), "abis=x86\napi=30\npage=4096\n").expect("facts");
+        std::fs::write(tools.join("base.apk"), sim_core::apk_sign::testing::signed_apk(b"another")).expect("installed");
+        let out = run(&mut s, "apk_check", json!({"path": apk})).expect("device");
+        assert_eq!(codes(&out), ["no_matching_abi", "min_sdk_too_high", "installed_signer_mismatch"], "{out}");
+        let failure = crate::failure::of("apk_check", &json!({}), &out).expect("it can't be installed");
+        assert!(failure.contains("no_matching_abi"), "{failure}");
+
+        std::fs::write(root.join("junk.apk"), b"PK").expect("junk");
+        for (p, why) in [
+            (json!({}), "`path`"),
+            (json!({"path": root.join("a.aab")}), "bundletool"),
+            (json!({"path": root.join("none.apk")}), "none.apk"),
+            (json!({"path": root.join("junk.apk")}), "ZIP"),
+        ] {
+            let e = run(&mut s, "apk_check", p.clone()).expect_err("refused");
+            assert!(e.contains(why), "{p}: {e}");
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A refused `install` carries what `apk_check` finds (#5474), and only then: a good install, a file
+    /// it can't read and an install that never reached the package manager answer as they did.
+    #[test]
+    fn a_refused_install_says_what_apk_check_finds() {
+        let (mut s, root, adb, _emulator) = session("apk-check-install");
+        let tools = root.join("sdk/platform-tools");
+        std::fs::write(tools.join("apk-check.facts"), "abis=x86\napi=30\npage=4096\n").expect("facts");
+        let (good, down) = (root.join("a.apk"), root.join("downgrade.apk"));
+        for f in [&good, &down] {
+            std::fs::write(f, checked_apk(None)).expect("apk");
+        }
+        let install = |s: &mut Session, path: &std::path::Path| run(s, "install", json!({"path": path, "backend": "stock"}));
+        let e = install(&mut s, &down).expect_err("refused");
+        let (refusal, found) = e.split_once("\napk_check: ").expect("findings");
+        assert!(refusal.contains("downgrade refused"), "the package manager's error comes first: {e}");
+        for code in ["no_matching_abi", "min_sdk_too_high", "unsigned"] {
+            assert!(found.contains(&format!("({code}, {})", down.display())), "{code}: {e}");
+        }
+        assert!(!found.contains("16 KB"), "what shows only when the app runs isn't why: {e}");
+
+        // The device doesn't say what it is: the files alone still tell.
+        std::fs::remove_file(tools.join("apk-check.facts")).expect("rm");
+        let e = install(&mut s, &down).expect_err("refused");
+        assert!(e.contains("(unsigned, ") && !e.contains("no_matching_abi"), "{e}");
+
+        std::fs::write(&down, b"PK").expect("damaged");
+        let e = install(&mut s, &down).expect_err("refused");
+        assert!(e.contains("downgrade refused") && !e.contains("apk_check"), "{e}");
+        let asked = |adb: &FakeAdb| adb.calls().iter().filter(|c| c.contains("getconf")).count();
+        let before = asked(&adb);
+        assert_eq!(install(&mut s, &good).expect("installed")["installed"], json!([good]), "a finding never stops an install");
+        let e = run(&mut s, "install", json!({"path": good, "backend": "native"})).expect_err("no client");
+        assert!(!e.contains("apk_check"), "{e}");
+        assert_eq!(asked(&adb), before, "neither asked the device anything");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -5586,6 +5701,38 @@ mod tests {
     /// The `lines` of an unrouted `logs` answer, which is the routed shape too.
     fn lines_of(answer: Result<Value, String>) -> Result<Value, String> {
         answer.map(|a| a["lines"].clone())
+    }
+
+    #[test]
+    fn stand_ins_lists_each_use_once_and_ordinary_apps_never() {
+        let (mut s, root, adb, _emulator) = session("standins");
+        let start = |pid: u32, app: &str| {
+            format!(
+                "12-26 21:50:47.865   640   671 I ActivityManager: Start proc {pid}:{app}/u0a150 for next-top-activity {{{app}/{app}.MainActivity}}"
+            )
+        };
+        let asks = |ms: u32| {
+            format!(
+                "12-26 21:50:49.{ms:03}  2414  2440 W GooglePlayServicesUtil: com.example.maps requires Google Play services, but they are missing."
+            )
+        };
+        let lines = [start(2414, "com.example.maps"), start(2500, "com.example.plain"), asks(1), asks(2)];
+        adb.guest_logcat(&lines.each_ref().map(String::as_str));
+        let all = run(&mut s, "stand_ins", json!({"backend": "stock"})).expect("stand_ins");
+        assert_eq!(all["backend_used"], "stock", "{all}");
+        assert!(all.get("lines").is_none(), "{all}");
+        let list = all["stand_ins"].as_array().expect("list");
+        assert_eq!(list.len(), 1, "{all}");
+        assert_eq!((&list[0]["app"], &list[0]["feature"]), (&json!("com.example.maps"), &json!("Google Play services")));
+        assert_eq!(list[0]["evidence"], json!(lines[2]));
+        assert!(list[0]["at"].as_str().is_some_and(|at| at.ends_with("12-26 21:50:49.001")), "{all}");
+        let one = |s: &mut Session, app: &str| {
+            run(s, "stand_ins", json!({"backend": "stock", "bundle_id": app})).expect("one")["stand_ins"].clone()
+        };
+        assert_eq!(one(&mut s, "com.example.maps").as_array().map(Vec::len), Some(1));
+        assert_eq!(one(&mut s, "com.example.plain"), json!([]));
+        assert!(run(&mut s, "stand_ins", json!({"bundle_id": "not a package"})).expect_err("bad").contains("package"));
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

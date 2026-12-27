@@ -966,10 +966,20 @@ mod device {
             let observer = self
                 .observer(device, &tracker)
                 .inspect_err(|why| {
-                    eprintln!("simee: {app}'s preferences feed follows the files (cfprefsd writes them about every 10 s): {why}");
+                    sim_core::serve_log::warn(
+                        "sim_prefs_links",
+                        &format!("simee: {app}'s preferences feed follows the files (cfprefsd writes them about every 10 s): {why}"),
+                    );
                 })
                 .ok();
-            super::run_feed(tracker, sink, Kqueue(watch), move || super::booted(&device_dir), observer, |line| eprintln!("{line}"))
+            super::run_feed(
+                tracker,
+                sink,
+                Kqueue(watch),
+                move || super::booted(&device_dir),
+                observer,
+                |line| sim_core::serve_log::warn("sim_prefs_links", &line),
+            )
         }
     }
 }

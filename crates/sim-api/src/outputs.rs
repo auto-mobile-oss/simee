@@ -236,7 +236,11 @@ const DEFS: &[(&str, &str)] = &[
 
 /// (method, what a successful call returns). `null` is a call with nothing to report.
 pub const OUTPUTS: &[(&str, &str)] = &[
-    ("help", "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]"),
+    (
+        "help",
+        "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
+            | [{code: string, class: string, retryable: boolean, same_device: boolean, meaning: string}]",
+    ),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
         "devtools",
@@ -439,6 +443,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
+    (
+        "ready",
+        "{ready: boolean, reasons: [string],
+            capacity: {ios: {free: number|null, max: number|null}, android: {free: number|null, max: number|null}}}",
+    ),
     ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, by_form_factor: {name: number}}"),
     (
         "device_lease",
@@ -549,6 +558,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{device: string, from: number, to: number, series: [{metric: string, unit: string|null, tier: "raw"|"mid"|"long",
             step_ms: number, raw: boolean, points: [{t: number, min: number, max: number, mean: number, p95: number,
             count: number}]}], records: [@perf_record], note?: string}"#,
+    ),
+    (
+        "perf_watch",
+        "{device: string, cursor: string, samples: [{t: number, values: object}], more?: boolean, missed_possible?: boolean, note?: string}",
     ),
     (
         "perf_metrics",
@@ -748,6 +761,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "install",
         "null|object",
+    ),
+    (
+        "apk_check",
+        r#"{verdict: "will_fail"|"may_fail"|"nothing_found",
+            findings: [{code: string, severity: "will_fail"|"may_fail", file: string, message: string, libraries?: [string]}],
+            not_checked: [{check: "abis"|"page_size"|"splits"|"api_level"|"signature", file?: string, reason: string}],
+            files: [string], package: string|null, version_code: number|null,
+            device: null|{api: number|null, abis: [string], page_size: number|null, installed: boolean|null}}"#,
     ),
     ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
     ("launch", "{pid: number|null, activity?: string, backend_used?: string, fallback_reason?: string}"),
@@ -1304,6 +1325,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             through: "sqlite_locking", note: string}"#,
     ),
     ("crash_reports", "[string]"),
+    (
+        "stand_ins",
+        r#"{stand_ins: [{app: string, feature: string, instead: string, evidence: string, at: string}],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean}"),
     (
         "failures_watch",
@@ -1558,7 +1584,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
-            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string]}"#,
+            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string],
+            mcp?: {url: string, token_file?: string, token?: string}}"#,
     ),
     (
         "session_close",
@@ -1570,6 +1597,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "sessions",
         r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
             admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, close_reason?: string}]}"#,
+    ),
+    (
+        "device_incidents",
+        r#"{incidents: [{id: string, observed_at_ms: number, updated_at_ms: number, device: string, avd_name?: string,
+            detection: "watched_process_exit"|"discovery_miss"|"adb_transport_failure"|"adb_server_reset"|"serial_reuse",
+            process_exit?: {code: number|null, signal?: string}, output_tail?: string, output_unavailable?: "adopted", last_adb_state?: string,
+            last_frame?: string, session?: {session: string, state: "recovering"|"active"|"awaiting_device"|"released", last_heartbeat_ms: number,
+            has_received_heartbeat: boolean, heartbeat_timeout_ms: number}, replacement_device?: string,
+            recovery: {policy: {on_loss: boolean, max_attempts: number}, attempts: [{attempt: number, outcome: "failed"|"succeeded"}],
+            outcome?: "recovered"|"exhausted"|"not_attempted"}}], note?: string}"#,
     ),
     ("session_heartbeat", "{session: string}"),
     (

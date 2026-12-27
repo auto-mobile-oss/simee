@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -149,6 +150,21 @@ class PrototypeRuntimeIsolationTest {
   }
 
   @Test
+  fun `CtrlProxy cannot load MapLibre and registers no map module`() {
+    // MapLibre Native is for ProtoViewer and apps like it (#4098). The build's own check of what
+    // the
+    // APK packages is //ondevice/android/control-proxy:dependency_boundary.
+    for (name in MAP_CLASSES) {
+      assertThrows(name, ClassNotFoundException::class.java) {
+        Class.forName(name, false, javaClass.classLoader)
+      }
+    }
+    assertFalse("map" in registered(overlay) + registered(saved))
+    val advertised = overlay.registry.capabilities + saved.registry.capabilities
+    assertTrue(advertised.none { it.startsWith("prototype_platform_map") })
+  }
+
+  @Test
   fun `service blocked modules and per call capabilities are not advertised`() {
     assertAdvertisement(overlay, SERVICE_MODULES + debugModules)
   }
@@ -195,6 +211,11 @@ class PrototypeRuntimeIsolationTest {
   }
 
   companion object {
+    val MAP_CLASSES =
+      listOf(
+        "org.maplibre.android.MapLibre",
+        "dev.jasonpearson.automobile.prototype.map.maplibre.MapLibrePrototypeEngine",
+      )
     private const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
     private val SERVICE_MODULES =
       setOf(
@@ -251,6 +272,10 @@ class PrototypeRuntimeIsolationTest {
     private fun capabilities(module: JsonObject): List<String> =
       listOf(module.getValue("capability").jsonPrimitive.content) +
         module.getValue("calls").jsonObject.values.mapNotNull {
+          it.jsonObject["capability"]?.jsonPrimitive?.content
+        } +
+        // A map's backends (`prototype_platform_map_maplibre_v1`): CtrlProxy advertises none.
+        (module["backends"]?.jsonObject?.values.orEmpty()).mapNotNull {
           it.jsonObject["capability"]?.jsonPrimitive?.content
         }
 

@@ -4453,8 +4453,7 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         return Ok(json!({"strokes": strokes, "via": "drag"}));
     }
     if which == duo::Display::Active
-        && !panel
-        && let Some(answer) = wheel_on(input, udid, at, dx, dy)?
+        && let Some(answer) = wheel_on(input, udid, panel, at, dx, dy)?
     {
         return Ok(answer);
     }
@@ -4475,14 +4474,15 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
 
 /// `scroll` on an iPad as a trackpad does it: the pointer moves to `at` (as `pointer` moves it),
 /// then a phased scroll of `(dx, dy)` pixels in points goes to the pointer service
-/// ([`sim_core::scroll::wheel`]), resting before it ends so the content doesn't coast. `None`
+/// ([`sim_core::scroll::wheel`]), resting before it ends so the content doesn't coast. With `panel`,
+/// the point and the distance are the panel's own pixels, as a stream's viewer gives them. `None`
 /// (drag instead) on anything but an iPad, while `pointer` holds a button (on this process, or on
 /// another: the device's [`PointerMark`] says so, #2192), or where the runtime
 /// can't scroll the pointer ([`Hid::can_pointer_scroll`], checked before the pointer moves, so a
 /// device that drags never homes it). The device's pointer mark ([`PointerMark`]) is held from the
 /// move to the scroll's end, so another simee process's pointer can't move in between. A failure
 /// after the scroll began still ends it ([`sim_core::scroll::send_wheel`]).
-fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Result<Option<Value>, String> {
+fn wheel_on(input: &mut Input, udid: &str, panel: bool, at: Point, dx: f64, dy: f64) -> Result<Option<Value>, String> {
     let boot = input.boot(udid)?;
     if !matches!(input.pointer.get(boot), Held::Nothing) {
         return Ok(None);
@@ -4492,6 +4492,16 @@ fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Resul
         Ok(_) => 1.0,
         Err(sim_coresim::Error::Unavailable(_) | sim_coresim::Error::Invalid(_)) => return Ok(None),
         Err(other) => return Err(err(other)),
+    };
+    // The pointer and its scroll are in the interface's frame: a point and a distance on the panel
+    // (a stream's viewer, #943) turn with the screen.
+    let (at, dx, dy) = if panel {
+        let (turn, raw) =
+            input.run_on(udid, Some(duo::Display::Active), false, |_, s| s.map(|s| (s.turn, s.raw)).ok_or("no screen size".into()))?;
+        let ((x, y), (dx, dy)) = turn.panel_to_upright((at.x, at.y), (dx, dy), raw);
+        (Point::new(x, y), dx, dy)
+    } else {
+        (at, dx, dy)
     };
     let plan = sim_core::scroll::wheel(dx / scale, dy / scale);
     if plan.is_empty() {
@@ -6247,8 +6257,56 @@ fn explained(mut runtimes: Vec<sim_core::device::RuntimeInfo>, detail: bool) -> 
     runtimes
 }
 
+/// Whether a call of `method` that worked shows its device was booted.
+fn needs_booted(method: &str) -> bool {
+    INPUT_METHODS.contains(&method)
+        || matches!(method, "boot" | "launch" | "screenshot" | "foreground" | "wait_idle" | "wake_and_unlock" | "open_url" | "rotate")
+}
+
+/// The devices, as calls name them, that a call found booted in this process ([`explain_gone`]).
+static SEEN_BOOTED: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 /// Dispatches one device method.
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let result = dispatch(s, method, p);
+    let query = str_param(p, "device").unwrap_or("booted");
+    match result {
+        Ok(v) => {
+            let mut seen = SEEN_BOOTED.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(method, "shutdown" | "erase" | "delete") {
+                // Stopped on purpose, under whatever name the other calls give it.
+                seen.clear();
+            } else if needs_booted(method) && !seen.contains(query) {
+                seen.insert(query.to_owned());
+            }
+            Ok(v)
+        }
+        Err(e) if needs_booted(method) && method != "boot" => Err(explain_gone(s, method, p, e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// `error` of a `method` that needs its device booted, when it no longer is: `device_lost` if an
+/// earlier call found it booted, else `device_not_booted`.
+fn explain_gone(s: &mut Session, method: &str, p: &Value, error: String) -> String {
+    use sim_core::error_detail::{Class, classify, coded, lost};
+    // Refused before any device was asked: nothing to look up, and no service to connect to for it.
+    let asked = s.set.as_ref().is_ok_and(|set| s.ctxs.has(set));
+    if !asked || matches!(classify(&error).class, Class::Request | Class::Unsupported) {
+        return error;
+    }
+    let off = |d: &Device| matches!(d.state(), DeviceState::Shutdown | DeviceState::ShuttingDown);
+    let Some(d) = s.device(p).ok().filter(off) else { return error };
+    // Once: the next call finds a device that isn't booted.
+    let was_up = SEEN_BOOTED.lock().unwrap_or_else(|e| e.into_inner()).remove(str_param(p, "device").unwrap_or("booted"));
+    match classify(&error).class {
+        _ if was_up => lost(&d.info().name, method, error),
+        Class::Internal => coded("device_not_booted", error),
+        _ => error,
+    }
+}
+
+fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let ok = |r: sim_coresim::Result<()>| r.map(|()| Value::Null).map_err(err);
     if (INPUT_METHODS.contains(&method) || matches!(method, "screen" | "screenshot")) && p.get("display").is_some_and(|v| !v.is_null()) {
         refuse_absent_display(s, p)?;
@@ -6887,7 +6945,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                         add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), &bundle), || app_shim(&d))?;
                         let out =
                             prototype::launch(ready, &mut env, prototype::CONNECT_WITHIN, |env| launch_app(&d, &bundle, &args, env, true))?;
-                        prototype::remember(&d.info().udid, &bundle, &out);
+                        prototype::remember(&d.info().udid, Path::new(&d.data_path()), &bundle, &out);
                         Ok(out)
                     },
                 ),

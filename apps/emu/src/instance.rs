@@ -670,6 +670,9 @@ impl Instance {
         plan.warn_unpatched();
         #[cfg(soft)]
         self.warn_no_video(&plan);
+        #[cfg(soft)]
+        let sleeps = !emulated
+            && plan.sleep_in_waits(&self.avd, std::env::var(emu_avd::vendor_fix::WAITS_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -760,6 +763,10 @@ impl Instance {
                             return;
                         }
                         booted.store(true, std::sync::atomic::Ordering::Release);
+                        #[cfg(soft)]
+                        if sleeps && let Err(e) = emu_vmm::hv::set_halt_poll(std::time::Duration::ZERO) {
+                            eprintln!("emu: the host still polls for halted vCPUs, which costs CPU while Android draws: {e}");
+                        }
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
                         for change in [&locale, &refresh_rate].into_iter().flatten() {
@@ -927,7 +934,7 @@ impl Instance {
             height: h,
             display: display.clone(),
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
-            features_off: image_renderer_features_off(&self.avd),
+            features_off: software_renderer_features_off(&self.avd),
             pages: guest_pages(&self.avd),
             verbose: opts.verbose,
         });
@@ -1780,6 +1787,35 @@ impl BootPlan {
 }
 
 impl BootPlan {
+    /// For a guest on KVM: has the guest's graphics driver sleep while it waits for the host, in memory (#5470,
+    /// `emu_avd::vendor_fix::sleeping_waits`), `var` being `EMU_GUEST_WAITS`'s value. Whether this boot has it: not one as
+    /// shipped, nor an image with another driver.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn sleep_in_waits(&mut self, avd: &Avd, var: Option<&str>) -> std::result::Result<bool, String> {
+        if !emu_avd::vendor_fix::waits_wanted(var)? || self.unmodified.is_some() {
+            return Ok(false);
+        }
+        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source).unwrap_or_else(|why| {
+            eprintln!("emu: Android spins while it waits for the renderer on this boot: {why}");
+            Default::default()
+        });
+        Ok(self.lay_over_system(patch))
+    }
+
+    /// Adds `patch` to what the system disk's in-memory copy gets. Whether there was anything to add.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn lay_over_system(&mut self, patch: emu_avd::vendor_fix::Patch) -> bool {
+        let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system").filter(|_| !patch.is_empty()) else { return false };
+        let mut writes = system.patch.take().map(|p| p.to_vec()).unwrap_or_default();
+        writes.extend(patch.writes);
+        system.patch = Some(std::sync::Arc::new(writes));
+        eprintln!(
+            "emu: Android's graphics driver is changed in memory: it sleeps while it waits for the renderer ({}=stock boots it as shipped)",
+            emu_avd::vendor_fix::WAITS_ENV
+        );
+        true
+    }
+
     /// Says on stderr which of the system disk's patches this boot goes without, and why.
     #[cfg_attr(not(boots), allow(dead_code))]
     fn warn_unpatched(&self) {
@@ -2706,7 +2742,7 @@ const PROP_VALUE_MAX: usize = 91;
 fn guest_egl(avd: &Avd) -> String {
     std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| match avd.feature_override("GuestAngle") {
         Some(false) => "emulation".into(),
-        _ => default_egl(avd.api_level(), AngleImage::of(avd), CAR_34_ON_ANGLE).into(),
+        _ => default_egl(avd.api_level(), AngleImage::of(avd), ANGLE_34).into(),
     })
 }
 
@@ -2720,29 +2756,28 @@ fn guest_egl(avd: &Avd) -> String {
 ///   KosmicKrisp and lavapipe, which compile it, the input reads garbage: the screen stays
 ///   black, launcher and SurfaceFlinger's own screenshots included (#1290, #412, #495). On the
 ///   encoder the phone draws its launcher (boot 15.8 s against 9 to 10 s on ANGLE, no ANR).
-///   Automotive's ANGLE is a newer build (2.1.25633) and draws right on x86-64 Linux (`car_34`,
-///   [`CAR_34_ON_ANGLE`]);
+///   On x86-64 Linux the ones that were checked draw right on it (`angle_34`, [`ANGLE_34`]);
 /// - display glasses (`ai-glasses`): they show the paired phone's stream, which their projection
 ///   client decodes into YUV buffers and draws with GL. On ANGLE binding a decoded frame fails
 ///   (`bindTextureImage: clearing GL error: 0x506`, then `EGL_BAD_SURFACE` on every swap) and the
 ///   display stays black; on the encoder, as stock runs them (the image doesn't ask for
 ///   `GuestAngle`), the phone's projected clock shows (#1519).
-fn default_egl(api: Option<u32>, image: AngleImage, car_34: bool) -> &'static str {
+fn default_egl(api: Option<u32>, image: AngleImage, angle_34: bool) -> &'static str {
     if image.glasses {
         return "emulation";
     }
     match api {
         Some(..34) => "emulation",
-        Some(34) if !(image.guest_angle || image.car && car_34) => "emulation",
+        Some(34) if !(image.guest_angle || image.draws_34 && angle_34) => "emulation",
         _ => "angle",
     }
 }
 
-/// Whether API 34 Automotive draws on its ANGLE on this host: on x86-64 Linux, where there is no host
-/// GL for the encoder. What left API 34 screens black on lavapipe was the memory ANGLE writes its
-/// vertices to, which the GPU never saw (#5317). With that shared the phones and Wear OS draw too, but
-/// not everything ([`own_angle_fault`]). Other hosts have the encoder, or weren't checked (arm64 Linux).
-const CAR_34_ON_ANGLE: bool = cfg!(soft);
+/// Whether API 34's phones, Wear OS and Automotive draw on their ANGLE on this host ([`AngleImage::draws_34`]): on x86-64
+/// Linux, where there is no host GL for the encoder. What left API 34 screens black on lavapipe was the memory ANGLE
+/// writes its vertices to, which the GPU never saw (#5317), and the phones' unfinished screenshots were a fence the
+/// renderer lost (#5355). Other hosts have the encoder, or weren't checked (arm64 Linux).
+const ANGLE_34: bool = cfg!(soft);
 
 /// Why a guest can't have its graphics on this host ([`host_gl_missing`], [`emu_avd::gpu::renderer_gap`]): a
 /// setting that takes it off ANGLE, or what is wrong when its image draws on it. None when it can.
@@ -2751,7 +2786,7 @@ pub fn no_gl_for(avd: &Avd) -> Option<NoGl> {
         // Without `-feature`, which `AngleImage` would read as the image's own answer.
         let shipped = Avd { features: Default::default(), ..avd.clone() };
         let image = AngleImage::of(&shipped);
-        let default = default_egl(avd.api_level(), image, CAR_34_ON_ANGLE);
+        let default = default_egl(avd.api_level(), image, ANGLE_34);
         let var = std::env::var("EMU_GUEST_EGL").ok();
         asked_off_angle(var.as_deref(), avd.feature_override("GuestAngle"), default)
             .map_or_else(|| NoGl::Image(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
@@ -2801,8 +2836,8 @@ fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
         _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
         Some(34) if cfg!(target_arch = "x86_64") => {
-            "on its own ANGLE a screenshot can be unfinished, and Automotive's Play Store image plays no videos \
-             (EMU_GUEST_EGL=angle boots it like that)"
+            "of API 34's images, only the current phone and Wear OS images and Automotive with Google APIs are \
+             known to work on their own ANGLE (EMU_GUEST_EGL=angle tries another)"
         }
         Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
         _ => "its own ANGLE can't draw Android's screen",
@@ -2821,14 +2856,32 @@ struct AngleImage {
     /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
     /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
     glasses: bool,
-    /// Android Automotive without the Play Store: API 34's draws right on its ANGLE on x86-64 Linux
-    /// ([`CAR_34_ON_ANGLE`]). The Play Store image's vendor partition is EROFS, which no vendor fix is
-    /// written to, so videos don't play on it.
-    car: bool,
+    /// A phone, Wear OS or Automotive image whose API 34 was checked on its ANGLE on x86-64 Linux ([`ANGLE_34`]): the screen,
+    /// screenshots and videos are right. Not Automotive with the Play Store: its vendor partition is EROFS, which no
+    /// vendor fix is written to, so videos don't play on it.
+    draws_34: bool,
     /// A build whose guest Vulkan driver can't import BGRA_8888 by external format
     /// ([`VK_BGRA_BROKEN_BUILDS`]), so SurfaceFlinger's RenderEngine stays on Skia GL.
     vk_bgra_broken: bool,
 }
+
+/// [`AngleImage::draws_34`] for an API 34 image; `known` is whether its Vulkan driver is the build that was checked. The
+/// Play Store images of 2023 have an older one, and get no window surface from their ANGLE.
+fn draws_34(avd: &Avd, known: impl FnOnce() -> bool) -> bool {
+    let tags = avd.image_tags();
+    if avd.is_car() {
+        return !tags.contains("playstore");
+    }
+    tags.split(',').all(|t| CHECKED_34_TAGS.contains(&t.trim())) && known()
+}
+
+/// Whether the Vulkan driver of an API 34 phone or watch is the build `emu` has a fix for.
+fn known_34_driver(avd: &Avd) -> bool {
+    matches!(emu_avd::vendor_fix::for_avd(avd), Some(Ok(p)) if p.fixed.contains(&sim_core::vendor_fix::YV12_COLORS_API34))
+}
+
+/// The tags of the phones' images, which tablets and foldables boot too, and of Wear OS's.
+const CHECKED_34_TAGS: [&str; 4] = ["default", "google_apis", "google_apis_playstore", "android-wear"];
 
 impl AngleImage {
     fn of(avd: &Avd) -> Self {
@@ -2836,7 +2889,7 @@ impl AngleImage {
             virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
             guest_angle: avd.image_feature("GuestAngle") == Some(true),
             glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
-            car: avd.is_car() && !avd.image_tags().contains("playstore"),
+            draws_34: ANGLE_34 && avd.api_level() == Some(34) && draws_34(avd, || known_34_driver(avd)),
             vk_bgra_broken: vk_bgra_broken(&avd.build_props()),
         }
     }
@@ -2930,6 +2983,17 @@ fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
 #[cfg_attr(not(boots), allow(dead_code))]
 fn image_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_off(|name| avd.image_feature(name) == Some(false))
+}
+
+/// [`image_renderer_features_off`] for the QEMU board, where API 34 has to map Vulkan memory as blobs, as on `emu`'s own
+/// board on Linux: nothing puts it in the address space device's blocks (#5317). google-xr 34 (`GuestAngle`) does so anyway.
+#[cfg_attr(not(soft), allow(dead_code))]
+fn software_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
+    let mut off = image_renderer_features_off(avd);
+    if avd.api_level() == Some(34) && avd.image_feature("GuestAngle") != Some(true) {
+        off.push("GlDirectMem");
+    }
+    off
 }
 
 /// [`image_renderer_features`] for software mode's x86 board. An image before API 36 goes without the
@@ -3173,6 +3237,13 @@ mod tests {
         assert_eq!(of("new"), ["YuvCache"]);
         assert_eq!(of("old"), ["Yuv420888ToNv21"]);
         assert_eq!(software_renderer_features(&s.env.load("old").expect("load"), true), ["YuvCache", "Yuv420888ToNv21"]);
+        // Only API 34 asks for its Vulkan memory in a way the QEMU board can't share, and google-xr doesn't.
+        let off = |name: &str| software_renderer_features_off(&s.env.load(name).expect("load")).contains(&"GlDirectMem");
+        assert_eq!([off("old"), off("new")], [false; 2]);
+        for (name, features, want) in [("phone34", "YUVCache = on\n", true), ("xr34", "GuestAngle = on\n", false)] {
+            add_image(&s, name, 34, features);
+            assert_eq!(off(name), want, "{name}");
+        }
 
         // An x86_64 image is looked at too; this one has no vendor partition to fix.
         add_image_for(&s, "x86-35", 35, "x86_64", "YUVCache = on\n");
@@ -3641,8 +3712,8 @@ mod tests {
     fn images_below_api_34_get_the_gles_encoder() {
         // API 31–33's ANGLE gives SurfaceFlinger no EGL config on the renderer's Vulkan.
         for api in [31, 32, 33] {
-            for car in [false, true] {
-                let image = AngleImage { car, ..AngleImage::default() };
+            for draws_34 in [false, true] {
+                let image = AngleImage { draws_34, ..AngleImage::default() };
                 assert_eq!(default_egl(Some(api), image, true), "emulation", "API {api}");
             }
         }
@@ -3652,12 +3723,17 @@ mod tests {
     }
 
     #[test]
-    fn api_34_draws_on_angle_only_where_the_image_asks_for_it() {
+    fn api_34_draws_on_angle_where_the_image_asks_for_it_or_was_checked() {
         // The API 34 phone's own ANGLE draws a black screen on the renderer's Vulkan (#1290).
         assert_eq!(default_egl(Some(34), AngleImage::default(), false), "emulation");
-        assert_eq!(default_egl(Some(34), AngleImage::default(), true), "emulation", "on x86-64 Linux too");
+        assert_eq!(default_egl(Some(34), AngleImage::default(), true), "emulation", "one that wasn't checked");
         let xr = AngleImage { guest_angle: true, ..AngleImage::default() };
         assert_eq!(default_egl(Some(34), xr, false), "angle", "google-xr 34 (GuestAngle) draws on ANGLE");
+        // On another host and on x86-64 Linux. `known`: the image's driver is the one that was checked.
+        let egls = |avd: &Avd, known: bool| {
+            let image = AngleImage { draws_34: draws_34(avd, || known), ..AngleImage::of(avd) };
+            [false, true].map(|on| default_egl(avd.api_level(), image, on))
+        };
         // From the images' own advancedFeatures.ini, at the API level a real one states.
         let s = sdk("egl34");
         for (dir, api) in [
@@ -3669,13 +3745,12 @@ mod tests {
             let props = s.root.join("sdk/system-images").join(dir).join("arm64-v8a/source.properties");
             std::fs::write(props, format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
         }
-        // Automotive only on x86-64 Linux, which has no host GL and where it was checked (#5317).
+        // Automotive and the phones only on x86-64 Linux, which has no host GL and where they were checked (#5317).
         for (name, want, on_x86_linux) in
             [("phone", "angle", "angle"), ("tv", "emulation", "emulation"), ("car", "emulation", "angle"), ("headset", "angle", "angle")]
         {
             let avd = s.env.load(name).expect("load");
-            let image = AngleImage::of(&avd);
-            assert_eq!([false, true].map(|on| default_egl(avd.api_level(), image, on)), [want, on_x86_linux], "{name}");
+            assert_eq!(egls(&avd, true), [want, on_x86_linux], "{name}");
         }
         // The Play Store car can't have the fix its videos need.
         let config = s.root.join("avd/car.avd/config.ini");
@@ -3684,10 +3759,27 @@ mod tests {
         std::fs::write(&config, ini + "tag.ids=android-automotive,google_apis_playstore\n").expect("config.ini");
         let play = s.env.load("car").expect("load");
         assert!(play.is_car());
-        assert_eq!(default_egl(play.api_level(), AngleImage::of(&play), true), "emulation");
+        assert_eq!(egls(&play, true), ["emulation"; 2]);
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
-        let u = s.env.load("u").expect("load");
-        assert_eq!(default_egl(u.api_level(), AngleImage::of(&u), false), "emulation", "the API 34 phone");
+        for tags in [
+            "google_apis",
+            "default",
+            "google_apis_playstore",
+            "google_apis, google_apis_playstore",
+            "android-wear",
+            "android-tv",
+            "google_apis,android-desktop",
+        ] {
+            let config = s.root.join("avd/u.avd/config.ini");
+            let ini = std::fs::read_to_string(&config).expect("config.ini");
+            let ini: String = ini.lines().filter(|l| !l.starts_with("tag.id")).map(|l| format!("{l}\n")).collect();
+            std::fs::write(&config, format!("{ini}tag.ids={tags}\n")).expect("config.ini");
+            let u = s.env.load("u").expect("load");
+            let on_x86_linux = if tags.contains("tv") || tags.contains("desktop") { "emulation" } else { "angle" };
+            assert_eq!(egls(&u, true), ["emulation", on_x86_linux], "{tags}");
+            assert_eq!(egls(&u, false), ["emulation"; 2], "{tags}, with a driver that wasn't checked");
+            assert!(!AngleImage::of(&u).draws_34, "this image has no vendor files");
+        }
     }
 
     #[test]
@@ -3696,7 +3788,7 @@ mod tests {
         let plain = AngleImage::default();
         assert!(fault(33, plain).contains("can't draw Android's screen"));
         assert!(fault(36, AngleImage { glasses: true, ..plain }).contains("paired phone"));
-        assert_eq!(fault(34, plain).contains("screenshot"), cfg!(target_arch = "x86_64"));
+        assert_eq!(fault(34, plain).contains("current phone and Wear OS images"), cfg!(target_arch = "x86_64"));
         assert!(fault(34, plain).contains("EMU_GUEST_EGL=angle"));
     }
 
@@ -3731,7 +3823,7 @@ mod tests {
     #[test]
     fn a_boot_whose_videos_wont_play_says_so() {
         let plain = AngleImage::default();
-        let car = AngleImage { car: true, ..plain };
+        let car = AngleImage { draws_34: true, ..plain };
         let why = video_gap(Some(34), car, false, true).expect("another build of the allocator");
         assert!(why.contains("no fix for this build"), "{why}");
         let why = video_gap(Some(34), car, false, false).expect("a system disk that keeps its writes");
@@ -3929,6 +4021,29 @@ mod tests {
         let phone = plan(&s, "phone");
         assert!(phone.vendor_fix.is_none(), "API 36: no fix, the image isn't read");
         assert!(!phone.to_string().contains("vendor    fix"), "{phone}");
+    }
+
+    /// On KVM the guest's waits for the host are changed beside the other patches (#5470), but not on a boot as shipped or with
+    /// `EMU_GUEST_WAITS=stock`, and an image without the driver they are for boots as it is.
+    #[test]
+    fn the_guests_waits_are_changed_beside_the_other_patches() {
+        let s = sdk("waits");
+        let avd = s.env.load("x86").expect("load");
+        let system = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
+        let mut p = BootPlan::new(&avd, &Opts::default(), None);
+        assert_eq!(p.sleep_in_waits(&avd, None), Ok(false), "no vendor partition to change");
+        assert_eq!(p.sleep_in_waits(&avd, Some("stock")), Ok(false));
+        assert!(p.sleep_in_waits(&avd, Some("off")).is_err());
+        assert!(!p.lay_over_system(Default::default()));
+        assert_eq!(system(&p), None);
+
+        let patch = |at| emu_avd::vendor_fix::Patch { writes: vec![(at, vec![1])], fixed: vec!["waits"] };
+        assert!(p.lay_over_system(patch(7)) && p.lay_over_system(patch(9)));
+        assert_eq!(system(&p).as_deref(), Some(&vec![(7, vec![1]), (9, vec![1])]));
+
+        let mut shipped = BootPlan::new(&avd, &Opts { unmodified_image: true, ..Opts::default() }, None);
+        assert_eq!(shipped.sleep_in_waits(&avd, None), Ok(false));
+        assert_eq!(system(&shipped), None);
     }
 
     /// sim-core's test root CA (`0297e8ef.0`).

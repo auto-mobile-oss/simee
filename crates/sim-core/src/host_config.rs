@@ -4,9 +4,11 @@
 //! keep ensured, MCP toolsets and policy, and logging. Pure: [`parse`] checks the text and names a
 //! bad key or value; [`HostConfig::env`] turns it into the variables the server reads (a flag or
 //! variable the caller already set wins); [`HostConfig::pool_set_calls`] turns each pool into the
-//! `pool_set` arguments; [`pool_changes`] diffs the declared pools against the ones present.
+//! `pool_set` arguments; [`pool_changes`] diffs the declared pools against the ones present, and
+//! [`Applied`] remembers what the file declared last time, so only what it stopped naming is undone.
 //! Reading the file, `SIGHUP` and applying belong to the front ends.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::ops::RangeInclusive;
@@ -60,6 +62,21 @@ pub struct HostConfig {
     pub log_level: Option<String>,
     pub log_file: Option<PathBuf>,
 }
+
+/// What the last apply of a host config declared, kept in `<state dir>/`[`APPLIED`]: a pool or a cap
+/// it lists and the file no longer names is removed; one made by hand is left alone. `ready` reads
+/// the goldens from here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Applied {
+    pub pools: Vec<String>,
+    /// The `farm_ceiling` parameters set (`ceiling`, `android`, `ios`).
+    pub ceilings: Vec<String>,
+    pub goldens: Vec<String>,
+}
+
+/// Where [`Applied`] is kept, under the state directory.
+pub const APPLIED: &str = "host/applied.json";
 
 /// What applying a config does to the pools present: set (new or changed) and delete (gone from the file).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -198,6 +215,7 @@ pub fn parse(text: &str) -> R<HostConfig> {
         let a = v.as_array_of_tables().ok_or("`pools` must be an array of tables: [[pools]]")?;
         for (i, t) in a.iter().enumerate() {
             let p = parse_pool(t, i)?;
+            crate::broker::pool_state::PoolConfig::render(&p.name, &pool_settings(&p)).map_err(|e| format!("`pools[{i}]`: {e}"))?;
             if c.pools.iter().any(|q| q.name == p.name) {
                 return Err(format!("`pools[{i}].name` {:?} is declared twice", p.name));
             }
@@ -247,6 +265,12 @@ impl HostConfig {
         if let Some(r) = &self.emu_ports {
             all.push(("SIMEE_EMU_PORTS", format!("{}-{}", r.start(), r.end()).into()));
         }
+        if let Some(t) = self.mcp.toolsets.as_ref().filter(|t| !t.is_empty()) {
+            all.push(("SIMEE_MCP_TOOLSETS", t.join(",").into()));
+        }
+        if let Some(l) = &self.log_level {
+            all.push((crate::serve_log::LEVEL_ENV, l.into()));
+        }
         all.into_iter().filter(|(k, _)| !is_set(k)).collect()
     }
 
@@ -262,13 +286,54 @@ impl HostConfig {
         (!o.is_empty()).then_some(Value::Object(o))
     }
 
+    /// [`HostConfig::farm_ceiling_args`] with 0 (no cap) for each cap `was` set that the file no
+    /// longer names; `None` when there is nothing to set.
+    pub fn ceiling_changes(&self, was: &Applied) -> Option<Value> {
+        let mut args = self.farm_ceiling_args().unwrap_or_else(|| json!({}));
+        for k in &was.ceilings {
+            if args.get(k).is_none() {
+                args[k] = json!(0);
+            }
+        }
+        args.as_object().is_some_and(|o| !o.is_empty()).then_some(args)
+    }
+
+    /// The settings that differ from `running`'s and that a running server can't take: they hold
+    /// from its next start.
+    pub fn restart_changes(&self, running: &HostConfig) -> Vec<&'static str> {
+        [
+            ("namespace", self.namespace != running.namespace),
+            ("state_dir", self.state_dir != running.state_dir),
+            ("socket", self.socket != running.socket),
+            ("ports.emu", self.emu_ports != running.emu_ports),
+            ("mcp.toolsets", self.mcp.toolsets != running.mcp.toolsets),
+            ("mcp.read_only", self.mcp.read_only != running.mcp.read_only),
+            ("mcp.http", self.mcp.http != running.mcp.http),
+            ("logging.level", self.log_level != running.log_level),
+            ("logging.file", self.log_file != running.log_file),
+        ]
+        .into_iter()
+        .filter_map(|(k, changed)| changed.then_some(k))
+        .collect()
+    }
+
     /// One `pool_set` argument object per pool, unset options left out so `pool_set`'s defaults fill in.
     pub fn pool_set_calls(&self) -> Vec<Value> {
         self.pools.iter().map(pool_args).collect()
     }
 }
 
-fn pool_args(p: &Pool) -> Value {
+/// [`pool_args`] without the name: what `pool_set` checks as the pool's settings.
+fn pool_settings(p: &Pool) -> Value {
+    let mut v = pool_args(p);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("name");
+    }
+    v
+}
+
+/// The `pool_set` arguments of one pool.
+pub fn pool_args(p: &Pool) -> Value {
     let mut o = serde_json::Map::new();
     o.insert("name".into(), json!(p.name));
     o.insert("platform".into(), json!(p.platform));
@@ -298,7 +363,7 @@ pub fn pool_changes(declared: &[Pool], present: &[(String, Value)]) -> PoolChang
         let same = present
             .iter()
             .find(|(n, _)| *n == p.name)
-            .is_some_and(|(_, have)| want.as_object().is_some_and(|w| w.iter().all(|(k, v)| have.get(k) == Some(v))));
+            .is_some_and(|(_, have)| want.as_object().is_some_and(|w| w.iter().all(|(k, v)| k == "name" || have.get(k) == Some(v))));
         if !same {
             out.set.push(p.clone());
         }

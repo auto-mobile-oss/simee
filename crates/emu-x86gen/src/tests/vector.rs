@@ -8,7 +8,7 @@ use super::{block, user};
 use crate::*;
 
 /// Every one of them with registers 1 and 2, with REX's extra bits, and with [rbx] and [rbx + rcx*4 + 8].
-fn every(mut f: impl FnMut(&[u8], &Insn)) {
+pub(super) fn every(mut f: impl FnMut(&[u8], &Insn)) {
     let mut one = |bytes: &[u8]| {
         let mut padded = [0; 15];
         padded[..bytes.len()].copy_from_slice(bytes);
