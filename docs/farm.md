@@ -927,10 +927,13 @@ simee call farm_status                     # the ceiling, devices running, the q
   next chunk) starts. Waiting boots of a capped platform start beside one that is already booting,
   up to the cap, still in the queue's order. A boot started before the cap was set, or outside
   simee, isn't counted, nor is the one `golden_ensure` does to prepare a golden.
-- **`farm_status`**: `ceiling`, `limits` (the host ceiling and each cap: `scope`, `used`, `limit`, `remaining`), `running` and `devices` (each with its CPU, footprint and, on Android, `vcpus`), `queue`
+- **`farm_status`**: `ceiling`, `limits` (the host ceiling and each cap: `scope`, `used`, `limit`, `remaining`), `running` and `devices` (each with its CPU, footprint, `lease` (`{owner, session?, expires_in_s, persist}`, null for a free one; `devices` rows have it too) and, on Android, `vcpus`), `queue`
   in order (position, pid, method, devices, `waiting` or `booting`, `waited_s`, `booting_s`) and
   `headroom`: per platform, how many more phones the host admits now booting one at a time,
-  ceiling included, and the verdict and reasons for one more; and `recordings`: what the host's
+  ceiling included, the verdict and reasons for one more, and of the devices already running how
+  many are `booted`, `held` and `reusable` (free to a session: that many `session_open`s of the
+  platform and form factor each take one without a boot, picked as `session_open` picks; null when
+  the devices can't be listed; form factors other than phones appear when one is booted); and `recordings`: what the host's
   `recordings/` takes (`bytes`, `kept_bytes`, `quota`, and the `backlog` waiting for the
   transcode with its `ceiling`), with `rings`: the always-on rings of the answering process
   (`devices`, `budget_bytes`, `resident_bytes` and `reserved_bytes`).

@@ -29,6 +29,7 @@ internal fun prototypeRuntimePlatform(
             PrototypePermissionsModule(androidPrototypePermissionSources(it, prompts))
           },
         ) +
+        PrototypeAuthModule.keystoreBacked(context) +
         PrototypeLocationModule(
           AndroidLocationSource(context, activity?.let { AndroidLocationPrompt(it, prompts) }),
         ) +

@@ -336,8 +336,23 @@ fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[Running]
     host.into_iter().chain(caps.usage(kinds, booting).iter().map(|u| json!(u))).collect()
 }
 
-/// `farm_status`: the ceiling, the devices running, the boots queued (in order, with how long
-/// each has waited or booted) and how many more phones of each platform the host admits now.
+/// A platform's booted devices as `devices` lists them, and its goldens; `None` when they can't be
+/// listed.
+fn booted_devices(s: &mut Session, platform: Platform) -> Option<(Vec<Value>, Vec<Value>)> {
+    #[cfg(test)]
+    if let Some(rows) = &s.fake_running {
+        let booted = |r: &Value| json!({"udid": r["id"], "state": "Booted", "platform": r["platform"], "form_factor": r["form_factor"], "available": true});
+        return Some((rows.iter().filter(|r| r["platform"] == json!(platform)).map(booted).collect(), Vec::new()));
+    }
+    let rows = crate::methods::call(s, "devices", &json!({"platform": platform, "booted": true, "brief": true})).ok()?;
+    let rows = rows.as_array().cloned().unwrap_or_default();
+    let goldens = if rows.is_empty() { Vec::new() } else { crate::session_broker::goldens(s, platform).unwrap_or_default() };
+    Some((rows, goldens))
+}
+
+/// `farm_status`: the ceiling, the devices running and who holds each, the boots queued (in order,
+/// with how long each has waited or booted), how many more phones of each platform the host admits
+/// now and how many booted ones a session could have without a boot.
 fn status(s: &mut Session) -> Result<Value, String> {
     let farm = farm(s);
     let ceiling = ceiling(s);
@@ -346,23 +361,45 @@ fn status(s: &mut Session) -> Result<Value, String> {
         Some(f) => f.queue().map_err(|e| format!("can't read the boot queue in {}: {e}", f.dir().display()))?,
         None => Vec::new(),
     };
-    let devices = running_rated(s);
+    let mut devices = running_rated(s);
+    let leases = crate::lease::all_held();
+    for row in &mut devices {
+        leases.put(row, "id");
+    }
+    #[cfg(test)]
+    let state = s.fake_state_dir.clone();
+    #[cfg(not(test))]
+    let state = crate::state_dir();
     let kinds = kinds(&devices);
     let booting = booting(s);
     crate::methods::observe(s);
     let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
-    let headroom: Vec<Value> = platforms
-        .iter()
-        .map(|&platform| {
-            let item = Item { platform, form_factor: Some(FormFactor::Phone), profile: Profile::Default, vcpus: None };
+    let listed: Vec<_> = platforms.iter().map(|&p| (p, booted_devices(s, p))).collect();
+    // A phone of each platform, then every other kind that has one booted.
+    let mut form_factors = FormFactor::ALL.to_vec();
+    form_factors.sort_by_key(|f| *f != FormFactor::Phone);
+    let headroom: Vec<Value> = form_factors
+        .into_iter()
+        .flat_map(|f| listed.iter().map(move |l| (f, l)))
+        .filter_map(|(form_factor, (platform, listed))| {
+            let platform = *platform;
+            let n = listed.as_ref().map(|(rows, goldens)| {
+                let leased = |id: &str| leases.holds(&json!(platform), id);
+                crate::session_broker::booted(state.as_deref(), rows, goldens, (platform, form_factor), leased)
+            });
+            if form_factor != FormFactor::Phone && n.is_none_or(|n| n.booted == 0) {
+                return None;
+            }
+            let item = Item { platform, form_factor: Some(form_factor), profile: Profile::Default, vcpus: None };
             let mut one = crate::methods::host_admission(s, &[item], 1);
             let mut many = crate::methods::host_admission(s, &[item; HEADROOM_PROBE], 1);
             apply(&mut one, &[item], &kinds, devices.len(), ceiling, &caps);
             sim_host::farm::apply_boot_caps(&mut one, &[item], booting, &caps);
             apply(&mut many, &[item; HEADROOM_PROBE], &kinds, devices.len(), ceiling, &caps);
             sim_host::farm::apply_boot_caps(&mut many, &[item; HEADROOM_PROBE], booting, &caps);
-            json!({"platform": platform, "form_factor": "phone", "admissible": many.predicted.admissible,
-                "verdict": verdict_name(one.verdict), "reasons": one.reasons})
+            Some(json!({"platform": platform, "form_factor": form_factor, "admissible": many.predicted.admissible,
+                "booted": n.map(|n| n.booted), "held": n.map(|n| n.held), "reusable": n.map(|n| n.reusable),
+                "verdict": verdict_name(one.verdict), "reasons": one.reasons}))
         })
         .collect();
     Ok(json!({

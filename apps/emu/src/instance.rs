@@ -2814,7 +2814,7 @@ pub fn no_gl_for(avd: &Avd) -> Option<NoGl> {
         let default = default_egl(avd.api_level(), image, ANGLE_34);
         let var = std::env::var("EMU_GUEST_EGL").ok();
         asked_off_angle(var.as_deref(), avd.feature_override("GuestAngle"), default)
-            .map_or_else(|| NoGl::Image(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
+            .map_or_else(|| (if image.glasses { NoGl::Kind } else { NoGl::Image })(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
     })
 }
 

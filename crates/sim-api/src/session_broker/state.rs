@@ -22,7 +22,7 @@ const SNAPSHOT_MAX_S: u64 = 1800;
 
 /// The goldens recorded on this host, as `golden_list` has them. A session never gets one: its
 /// clones are only as good as it is.
-pub(super) fn goldens(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Value>, String> {
+pub(crate) fn goldens(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Value>, String> {
     if platform != Platform::Ios {
         return Ok(Vec::new());
     }
