@@ -3673,7 +3673,9 @@ reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads
   alerts are answered, each once two reads 250 ms apart (8 at most) agree on its text and its buttons' places, and the gate
   waits 250 ms after a press before it reads again; an alert still showing after its answer is left. Answers `system_alerts {mode, before, after}`, each
   `{answered: [{kind, title, message, button, button_kind}], warnings, reads}`. The reads and presses are
-  `system_alert`'s, by the call's `backend`; a press goes by the path that read the alert. The policy lives in the
+  `system_alert`'s, by the call's `backend`; a press goes by the path that read the alert. A device with an open broker session has
+  that session's policy instead: given to `session_open`, or set here with the session's `owner`, kept with the session
+  and gone when it ends (#5512). Any other policy lives in the
   memory of the process serving the API and ends with it: the CLI forwards to a matching `simee serve` when one
   listens (so the policy outlasts the call), and run in-process (`--local`, or no server) a policy ends with its call,
   so a front end that keeps no server passes `system_alerts` on the action.
