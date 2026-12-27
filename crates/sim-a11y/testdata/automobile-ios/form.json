@@ -1,0 +1,414 @@
+[
+ {
+  "$": {
+   "bounds": {
+    "bottom": 407,
+    "left": -1013,
+    "right": 1415,
+    "top": 377
+   },
+   "class": "UIButton",
+   "clickable": "true",
+   "role": "button",
+   "text": "Open Safari View",
+   "view-id": "s2-0bc3f9541b7b5873"
+  }
+ },
+ {
+  "$": {
+   "bounds": {
+    "bottom": 457,
+    "left": -1013,
+    "right": 1415,
+    "top": 427
+   },
+   "class": "UIButton",
+   "clickable": "true",
+   "role": "button",
+   "text": "Open Auth Session",
+   "view-id": "s2-d8f49a454e4f2dec"
+  }
+ },
+ {
+  "$": {
+   "bounds": {
+    "bottom": 497,
+    "left": -1013,
+    "right": 1415,
+    "top": 477
+   },
+   "class": "UILabel",
+   "resource-id": "status",
+   "role": "text",
+   "text": "Status: AUTH error Optional(Error Domain=com.apple.AuthenticationServices.WebAuthenticationSession Code=3 \"The UIWindowScene for the returned window was not in the foreground active state.\" UserInfo={NSDebugDescription=The UIWindowScene for the returned window was not in the foreground active state.})",
+   "view-id": "status"
+  }
+ },
+ {
+  "$": {
+   "bounds": {
+    "bottom": 1024,
+    "left": -150,
+    "right": 552,
+    "top": -88
+   },
+   "class": "UIImageView",
+   "clickable": "true",
+   "role": "image",
+   "view-id": "s2-7edfbf5215a4f07c"
+  }
+ },
+ {
+  "$": {
+   "bounds": {
+    "bottom": 874,
+    "left": 0,
+    "right": 402,
+    "top": 62
+   },
+   "class": "UIView",
+   "resource-id": "BrowserView?IsPageLoaded=true&WebViewProcessID=29784",
+   "view-id": "BrowserView?IsPageLoaded=true&WebViewProcessID=29784"
+  },
+  "node": [
+   {
+    "$": {
+     "bounds": {
+      "bottom": 132,
+      "left": 0,
+      "right": 402,
+      "top": 62
+     },
+     "class": "UIView",
+     "resource-id": "TopBrowserBar",
+     "view-id": "TopBrowserBar"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 122,
+        "left": 16,
+        "right": 386,
+        "top": 78
+       },
+       "class": "UIButton",
+       "clickable": "true",
+       "resource-id": "URL",
+       "role": "button",
+       "text": "Address",
+       "view-id": "URL"
+      },
+      "node": [
+       {
+        "$": {
+         "bounds": {
+          "bottom": 108,
+          "left": 167,
+          "right": 234,
+          "top": 87
+         },
+         "class": "UIView",
+         "resource-id": "URL",
+         "text": "Address",
+         "view-id": "URL"
+        }
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 122,
+          "left": 342,
+          "right": 386,
+          "top": 78
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "MoreMenuButton",
+         "role": "button",
+         "text": "Page Menu",
+         "view-id": "MoreMenuButton"
+        }
+       }
+      ]
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 122,
+        "left": 16,
+        "right": 60,
+        "top": 78
+       },
+       "class": "UIButton",
+       "clickable": "true",
+       "resource-id": "Close",
+       "role": "button",
+       "text": "Cancel",
+       "view-id": "Close"
+      }
+     }
+    ]
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 874,
+      "left": 0,
+      "right": 402,
+      "top": 62
+     },
+     "class": "WKWebView",
+     "scrollable": "true",
+     "view-id": "s2-2a2b93eb0138bdb6"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 874,
+        "left": 0,
+        "right": 402,
+        "top": 62
+       },
+       "class": "WKWebView",
+       "scrollable": "true",
+       "view-id": "s2-dfe5eb4fd307bf57"
+      },
+      "node": [
+       {
+        "$": {
+         "bounds": {
+          "bottom": 874,
+          "left": 0,
+          "right": 402,
+          "top": 62
+         },
+         "class": "WKWebView",
+         "scrollable": "true",
+         "view-id": "s2-71055644ea8e6f49"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 798,
+            "left": 0,
+            "right": 402,
+            "top": 132
+           },
+           "class": "UIView",
+           "text": "Probe Login",
+           "view-id": "s2-c7d55e19dc7471a0"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 192,
+              "left": 8,
+              "right": 394,
+              "top": 153
+             },
+             "class": "UIView",
+             "role": "heading",
+             "text": "Probe Login",
+             "view-id": "s2-f231fed1394a1bf5"
+            },
+            "node": [
+             {
+              "$": {
+               "bounds": {
+                "bottom": 191,
+                "left": 8,
+                "right": 178,
+                "top": 154
+               },
+               "class": "UILabel",
+               "role": "heading",
+               "text": "Probe Login",
+               "view-id": "s2-f835d487497d9a74"
+              }
+             }
+            ]
+           },
+           {
+            "$": {
+             "bounds": {
+              "bottom": 320,
+              "left": 8,
+              "right": 394,
+              "top": 212
+             },
+             "class": "UIView",
+             "text": "form",
+             "view-id": "s2-97ea900ec904c362"
+            },
+            "node": [
+             {
+              "$": {
+               "bounds": {
+                "bottom": 233,
+                "left": 8,
+                "right": 73,
+                "top": 213
+               },
+               "class": "UIView",
+               "text": "Username",
+               "view-id": "s2-1becad5699bfad5f"
+              },
+              "node": [
+               {
+                "$": {
+                 "bounds": {
+                  "bottom": 233,
+                  "left": 8,
+                  "right": 73,
+                  "top": 213
+                 },
+                 "class": "UILabel",
+                 "role": "text",
+                 "text": "Username",
+                 "view-id": "s2-eb5bac799df16a5c"
+                }
+               }
+              ]
+             },
+             {
+              "$": {
+               "actions": [
+                "set_text",
+                "clear_text"
+               ],
+               "bounds": {
+                "bottom": 276,
+                "left": 8,
+                "right": 331,
+                "top": 232
+               },
+               "class": "UITextField",
+               "clickable": "true",
+               "hint-text": "Username",
+               "role": "textfield",
+               "text": "Username",
+               "value": "",
+               "view-id": "s2-494ff61c7e4acdc9"
+              }
+             },
+             {
+              "$": {
+               "bounds": {
+                "bottom": 320,
+                "left": 8,
+                "right": 128,
+                "top": 275
+               },
+               "class": "UIButton",
+               "clickable": "true",
+               "role": "button",
+               "text": "Sign in",
+               "view-id": "s2-d51e4fa7193d52e8"
+              }
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 798,
+          "left": 369,
+          "right": 399,
+          "top": 132
+         },
+         "class": "UIView",
+         "text": "Vertical scroll bar, 1 page",
+         "view-id": "s2-edd1e9ee444fedac"
+        }
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 795,
+          "left": 62,
+          "right": 340,
+          "top": 765
+         },
+         "class": "UIView",
+         "text": "Horizontal scroll bar, 1 page",
+         "view-id": "s2-a79830a9c63cf5c5"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 846,
+      "left": 7,
+      "right": 395,
+      "top": 798
+     },
+     "class": "UIToolbar",
+     "resource-id": "BottomBrowserToolbar",
+     "text": "Toolbar",
+     "view-id": "BottomBrowserToolbar"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 841,
+        "left": 22,
+        "right": 60,
+        "top": 803
+       },
+       "class": "UIButton",
+       "resource-id": "BackButton",
+       "role": "button",
+       "text": "Back",
+       "view-id": "BackButton"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 841,
+        "left": 286,
+        "right": 327,
+        "top": 803
+       },
+       "class": "UIButton",
+       "clickable": "true",
+       "resource-id": "ShareButton",
+       "role": "button",
+       "text": "Share",
+       "view-id": "ShareButton"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 841,
+        "left": 341,
+        "right": 380,
+        "top": 803
+       },
+       "class": "UIButton",
+       "clickable": "true",
+       "resource-id": "ReloadButton",
+       "role": "button",
+       "text": "Reload",
+       "view-id": "ReloadButton"
+      }
+     }
+    ]
+   }
+  ]
+ }
+]

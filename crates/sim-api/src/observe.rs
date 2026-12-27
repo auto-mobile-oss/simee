@@ -937,9 +937,9 @@ pub struct ViewArgs {
     pub supplement: bool,
 }
 
-/// Reads `view?` (`raw`, the default, or `automobile`), `display?` (an id, `active` or `all`) and
-/// `supplement?` (`observe`'s, the reader's frame): Android's only, and each refused where it
-/// would mean nothing rather than ignored.
+/// Reads `view?` (`raw`, the default, or `automobile`), and Android's `display?` (an id, `active` or
+/// `all`) and `supplement?` (`observe`'s, the reader's frame), each refused where it would mean
+/// nothing rather than ignored.
 ///
 /// With no `display` the reader's frame is every display's, as it was before `display` (callers of
 /// `observe` that name none read what they always did), and AutoMobile's tree is the display
@@ -951,9 +951,6 @@ pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs
         Some(Value::String(v)) if v == observe_view::AUTOMOBILE => true,
         Some(other) => return Err(format!("`view` is `raw` or `automobile`, not {other}")),
     };
-    if automobile && platform != Platform::Android {
-        return Err("`view: automobile` is Android's: AutoMobile's tree rules read Android's accessibility nodes".to_owned());
-    }
     let display = DisplaySel::parse(p.get("display"))?;
     if display.is_some() && platform != Platform::Android {
         return Err("`display` is Android's: it picks the windows AutoMobile's capture reads for one display".to_owned());

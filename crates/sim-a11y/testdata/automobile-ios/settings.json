@@ -1,0 +1,760 @@
+[
+ {
+  "$": {
+   "bounds": {
+    "bottom": 116,
+    "left": 0,
+    "right": 402,
+    "top": 62
+   },
+   "class": "UINavigationBar",
+   "resource-id": "Accessibility",
+   "view-id": "Accessibility"
+  },
+  "node": [
+   {
+    "$": {
+     "bounds": {
+      "bottom": 106,
+      "left": 16,
+      "right": 60,
+      "top": 62
+     },
+     "class": "UIButton",
+     "clickable": "true",
+     "resource-id": "BackButton",
+     "role": "button",
+     "text": "Settings",
+     "view-id": "BackButton"
+    }
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 94,
+      "left": 150,
+      "right": 251,
+      "top": 73
+     },
+     "class": "UILabel",
+     "role": "heading",
+     "text": "Accessibility",
+     "view-id": "s2-ada43a6393f41eb4-1"
+    }
+   }
+  ]
+ },
+ {
+  "$": {
+   "bounds": {
+    "bottom": 840,
+    "left": 0,
+    "right": 402,
+    "top": 116
+   },
+   "class": "UIView",
+   "resource-id": "AccessibilitySettingsControllerView",
+   "view-id": "AccessibilitySettingsControllerView"
+  },
+  "node": [
+   {
+    "$": {
+     "bounds": {
+      "bottom": 874,
+      "left": 0,
+      "right": 402,
+      "top": 0
+     },
+     "class": "UITableView",
+     "role": "list",
+     "scrollable": "true",
+     "view-id": "s2-ec2dc2603b0715df"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 1255,
+        "left": 16,
+        "right": 386,
+        "top": 116
+       },
+       "class": "UIScrollView",
+       "scrollable": "true",
+       "view-id": "s2-012f2384bfb93e59"
+      },
+      "node": [
+       {
+        "$": {
+         "bounds": {
+          "bottom": 356,
+          "left": 16,
+          "right": 386,
+          "top": 133
+         },
+         "class": "UIView",
+         "resource-id": "ACCESSIBILITY_PLACARD",
+         "view-id": "ACCESSIBILITY_PLACARD"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 209,
+            "left": 36,
+            "right": 96,
+            "top": 149
+           },
+           "class": "UIImageView",
+           "clickable": "true",
+           "role": "image",
+           "view-id": "s2-7edfbf5215a4f07c-1"
+          }
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 250,
+            "left": 36,
+            "right": 167,
+            "top": 224
+           },
+           "class": "UILabel",
+           "role": "heading",
+           "text": "Accessibility",
+           "view-id": "s2-ada43a6393f41eb4-2"
+          }
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 341,
+            "left": 36,
+            "right": 357,
+            "top": 254
+           },
+           "class": "UILabel",
+           "role": "heading",
+           "text": "Personalize iPhone in ways that work best for you with accessibility features for vision, mobility, hearing, speech, and cognition. Learn more…",
+           "view-id": "s2-0707e724cdcc2aec"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 340,
+              "left": 115,
+              "right": 214,
+              "top": 320
+             },
+             "class": "UILink",
+             "clickable": "true",
+             "resource-id": "learn-more://open?id=accessibility",
+             "role": "link",
+             "semantic-links": [
+              {
+               "occurrence": 0,
+               "text": "Learn more…"
+              }
+             ],
+             "text": "Learn more…",
+             "view-id": "learn-more://open?id=accessibility"
+            }
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 464,
+          "left": 16,
+          "right": 386,
+          "top": 411
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "VOICEOVER_TITLE",
+         "role": "button",
+         "text": "VoiceOver, Off",
+         "view-id": "VOICEOVER_TITLE"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 452,
+            "left": 34,
+            "right": 347,
+            "top": 424
+           },
+           "class": "UIButton",
+           "clickable": "true",
+           "resource-id": "VOICEOVER_TITLE",
+           "role": "button",
+           "text": "VoiceOver, Off",
+           "view-id": "VOICEOVER_TITLE"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 452,
+              "left": 34,
+              "right": 62,
+              "top": 424
+             },
+             "class": "UIImageView",
+             "clickable": "true",
+             "role": "image",
+             "view-id": "s2-7edfbf5215a4f07c-2"
+            }
+           },
+           {
+            "$": {
+             "bounds": {
+              "bottom": 448,
+              "left": 76,
+              "right": 154,
+              "top": 428
+             },
+             "class": "UILabel",
+             "role": "text",
+             "text": "VoiceOver",
+             "view-id": "s2-8640efe880458bc3"
+            }
+           },
+           {
+            "$": {
+             "bounds": {
+              "bottom": 448,
+              "left": 323,
+              "right": 347,
+              "top": 428
+             },
+             "class": "UILabel",
+             "role": "text",
+             "text": "Off",
+             "view-id": "s2-88aa21edb3684ff2-1"
+            }
+           }
+          ]
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 445,
+            "left": 355,
+            "right": 366,
+            "top": 431
+           },
+           "class": "UIButton",
+           "role": "button",
+           "text": "chevron",
+           "view-id": "s2-6633ba99530f1e14-1"
+          }
+         }
+        ]
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 517,
+          "left": 16,
+          "right": 386,
+          "top": 464
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "HOVERTEXT_TITLE",
+         "role": "button",
+         "text": "Hover Text, Off",
+         "view-id": "HOVERTEXT_TITLE"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 505,
+            "left": 34,
+            "right": 347,
+            "top": 477
+           },
+           "class": "UIButton",
+           "clickable": "true",
+           "resource-id": "HOVERTEXT_TITLE",
+           "role": "button",
+           "text": "Hover Text, Off",
+           "view-id": "HOVERTEXT_TITLE"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 505,
+              "left": 34,
+              "right": 62,
+              "top": 477
+             },
+             "class": "UIImageView",
+             "clickable": "true",
+             "role": "image",
+             "view-id": "s2-7edfbf5215a4f07c-3"
+            }
+           },
+           {
+            "$": {
+             "bounds": {
+              "bottom": 501,
+              "left": 76,
+              "right": 157,
+              "top": 481
+             },
+             "class": "UILabel",
+             "role": "text",
+             "text": "Hover Text",
+             "view-id": "s2-59dcf00fac550d8c"
+            }
+           },
+           {
+            "$": {
+             "bounds": {
+              "bottom": 501,
+              "left": 323,
+              "right": 347,
+              "top": 481
+             },
+             "class": "UILabel",
+             "role": "text",
+             "text": "Off",
+             "view-id": "s2-88aa21edb3684ff2-2"
+            }
+           }
+          ]
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 498,
+            "left": 355,
+            "right": 366,
+            "top": 484
+           },
+           "class": "UIButton",
+           "role": "button",
+           "text": "chevron",
+           "view-id": "s2-6633ba99530f1e14-2"
+          }
+         }
+        ]
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 570,
+          "left": 16,
+          "right": 386,
+          "top": 517
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "DISPLAY_AND_TEXT",
+         "role": "button",
+         "text": "Display & Text Size",
+         "view-id": "DISPLAY_AND_TEXT"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 558,
+            "left": 34,
+            "right": 220,
+            "top": 530
+           },
+           "class": "UIButton",
+           "clickable": "true",
+           "resource-id": "DISPLAY_AND_TEXT",
+           "role": "button",
+           "text": "Display & Text Size",
+           "view-id": "DISPLAY_AND_TEXT"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 558,
+              "left": 34,
+              "right": 62,
+              "top": 530
+             },
+             "class": "UIImageView",
+             "clickable": "true",
+             "role": "image",
+             "view-id": "s2-7edfbf5215a4f07c-4"
+            }
+           }
+          ]
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 551,
+            "left": 355,
+            "right": 366,
+            "top": 537
+           },
+           "class": "UIButton",
+           "role": "button",
+           "text": "chevron",
+           "view-id": "s2-6633ba99530f1e14-3"
+          }
+         }
+        ]
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 623,
+          "left": 16,
+          "right": 386,
+          "top": 570
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "MOTION_TITLE",
+         "role": "button",
+         "text": "Motion",
+         "view-id": "MOTION_TITLE"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 611,
+            "left": 34,
+            "right": 128,
+            "top": 583
+           },
+           "class": "UIButton",
+           "clickable": "true",
+           "resource-id": "MOTION_TITLE",
+           "role": "button",
+           "text": "Motion",
+           "view-id": "MOTION_TITLE"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 611,
+              "left": 34,
+              "right": 62,
+              "top": 583
+             },
+             "class": "UIImageView",
+             "clickable": "true",
+             "role": "image",
+             "view-id": "s2-7edfbf5215a4f07c-5"
+            }
+           }
+          ]
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 604,
+            "left": 355,
+            "right": 366,
+            "top": 590
+           },
+           "class": "UIButton",
+           "role": "button",
+           "text": "chevron",
+           "view-id": "s2-6633ba99530f1e14-4"
+          }
+         }
+        ]
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 676,
+          "left": 16,
+          "right": 386,
+          "top": 623
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "SPEECH_TITLE",
+         "role": "button",
+         "text": "Spoken Content",
+         "view-id": "SPEECH_TITLE"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 664,
+            "left": 34,
+            "right": 198,
+            "top": 636
+           },
+           "class": "UIButton",
+           "clickable": "true",
+           "resource-id": "SPEECH_TITLE",
+           "role": "button",
+           "text": "Spoken Content",
+           "view-id": "SPEECH_TITLE"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 664,
+              "left": 34,
+              "right": 62,
+              "top": 636
+             },
+             "class": "UIImageView",
+             "clickable": "true",
+             "role": "image",
+             "view-id": "s2-7edfbf5215a4f07c-6"
+            }
+           }
+          ]
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 657,
+            "left": 355,
+            "right": 366,
+            "top": 643
+           },
+           "class": "UIButton",
+           "role": "button",
+           "text": "chevron",
+           "view-id": "s2-6633ba99530f1e14-5"
+          }
+         }
+        ]
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 785,
+          "left": 16,
+          "right": 386,
+          "top": 732
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "FACE_ID",
+         "role": "button",
+         "text": "Face ID & Attention",
+         "view-id": "FACE_ID"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 772,
+            "left": 34,
+            "right": 222,
+            "top": 744
+           },
+           "class": "UIButton",
+           "clickable": "true",
+           "resource-id": "FACE_ID",
+           "role": "button",
+           "text": "Face ID & Attention",
+           "view-id": "FACE_ID"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 772,
+              "left": 34,
+              "right": 62,
+              "top": 744
+             },
+             "class": "UIImageView",
+             "clickable": "true",
+             "role": "image",
+             "view-id": "s2-7edfbf5215a4f07c-7"
+            }
+           }
+          ]
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 765,
+            "left": 355,
+            "right": 366,
+            "top": 751
+           },
+           "class": "UIButton",
+           "role": "button",
+           "text": "chevron",
+           "view-id": "s2-6633ba99530f1e14-6"
+          }
+         }
+        ]
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 838,
+          "left": 16,
+          "right": 386,
+          "top": 785
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "CONTROL_NEARBY_DEVICES",
+         "role": "button",
+         "text": "Control Nearby Devices",
+         "view-id": "CONTROL_NEARBY_DEVICES"
+        },
+        "node": [
+         {
+          "$": {
+           "bounds": {
+            "bottom": 825,
+            "left": 34,
+            "right": 256,
+            "top": 797
+           },
+           "class": "UIButton",
+           "clickable": "true",
+           "resource-id": "CONTROL_NEARBY_DEVICES",
+           "role": "button",
+           "text": "Control Nearby Devices",
+           "view-id": "CONTROL_NEARBY_DEVICES"
+          },
+          "node": [
+           {
+            "$": {
+             "bounds": {
+              "bottom": 825,
+              "left": 34,
+              "right": 62,
+              "top": 797
+             },
+             "class": "UIImageView",
+             "clickable": "true",
+             "role": "image",
+             "view-id": "s2-7edfbf5215a4f07c-8"
+            }
+           }
+          ]
+         },
+         {
+          "$": {
+           "bounds": {
+            "bottom": 818,
+            "left": 355,
+            "right": 366,
+            "top": 804
+           },
+           "class": "UIButton",
+           "role": "button",
+           "text": "chevron",
+           "view-id": "s2-6633ba99530f1e14-7"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 411,
+        "left": 16,
+        "right": 386,
+        "top": 373
+       },
+       "class": "UIView",
+       "role": "heading",
+       "text": "Vision",
+       "view-id": "s2-bd9d1ed144bb788b"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 732,
+        "left": 16,
+        "right": 386,
+        "top": 694
+       },
+       "class": "UIView",
+       "role": "heading",
+       "text": "Physical and Motor",
+       "view-id": "s2-f013b5ce8409ff59"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 893,
+        "left": 16,
+        "right": 386,
+        "top": 855
+       },
+       "class": "UIView",
+       "role": "heading",
+       "text": "Hearing",
+       "view-id": "s2-5c4e69f69caa590b"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 812,
+        "left": 369,
+        "right": 399,
+        "top": 116
+       },
+       "class": "UIView",
+       "text": "Vertical scroll bar, 2 pages",
+       "view-id": "s2-3b9b6552ae2ad908"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 871,
+        "left": 62,
+        "right": 340,
+        "top": 841
+       },
+       "class": "UIView",
+       "text": "Horizontal scroll bar, 1 page",
+       "view-id": "s2-a79830a9c63cf5c5"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "$": {
+   "bounds": {
+    "bottom": 874,
+    "left": 0,
+    "right": 402,
+    "top": 0
+   },
+   "class": "UIToolbar",
+   "resource-id": "Toolbar",
+   "text": "Toolbar",
+   "view-id": "Toolbar"
+  }
+ }
+]
