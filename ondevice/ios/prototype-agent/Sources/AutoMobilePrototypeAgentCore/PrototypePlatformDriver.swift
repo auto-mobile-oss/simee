@@ -151,7 +151,7 @@ final class PrototypePlatformDriver {
     private func start(_ job: PrototypePlatformJob) {
         let id = job.call.callId
         started[id] = clock.nowMilliseconds
-        if Self.hasDeadline(job.call.call) {
+        if Self.hasDeadline(job.call.call), !job.waitsForUser {
             deadlines[id] = clock.schedule(afterMilliseconds: job.timeoutMs) { [weak self] in
                 MainActor.assumeIsolated {
                     self?.finish(id, .failure(.timeout, "Platform call timed out"))
@@ -237,6 +237,11 @@ final class PrototypePlatformDriver {
         }
         if call.call == "links.open",
            let error = PrototypeLinks.argumentsError(call.args, path: "args", resolved: true)
+        {
+            return .failure(.invalidArgs, error.message)
+        }
+        if call.call == "share.open",
+           let error = PrototypeShare.argumentsError(call.args, path: "args", resolved: true)
         {
             return .failure(.invalidArgs, error.message)
         }

@@ -118,6 +118,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 None => None,
             };
             let (platform, device) = crate::methods::resolve(s, p)?;
+            let device = crate::methods::ios_state_id(s, platform, &device)?;
             let store = store()?;
             run(&store, &device, named, || device_body(s, platform, &device, p), p)
         }

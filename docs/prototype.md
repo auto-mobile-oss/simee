@@ -8,12 +8,56 @@ device, and `prototype_export` writes it as Compose or SwiftUI code.
 | Piece | Module | What it does |
 | --- | --- | --- |
 | Validator | `validate`, `semantic`, `policy`, `platform`, `state_types`, `check_pattern`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
-| Limits | `contract`, `validate` | 1 MiB, 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
+| Limits | `contract`, `validate` | 1 MiB to show (4 MiB in a bundle or a saved prototype, below), 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
 | Capability gates | `capability` | A gate names a capability and finds the fields that need it. `ValidationOptions::supported_capabilities` refuses a spec the renderer cannot draw: `$`: `Unsupported capabilities: a, b`. |
 | Patches | `patch` | `add`, `replace`, `remove`, `test` on `/data` and `/state`, and `replaceNode`. Pure and atomic; at most 64 ops; the first error in op order wins. |
 | Revisions | `revisions` | The specs the host saw land, per id: the first show is 1, each show or landed patch adds one, 20 kept per id, 32 MiB overall, session filters. |
 | Conflicts | `conflict` | A host `/data` patch after a device data write needs a `baseRevision`, and conflicts when a newer write touched an overlapping path (`DataPatchGuard`); `parse_patch_reply` keeps the well-formed fields of a device's answer. |
 | Events | `events` | One bounded buffer (64) per session, device and prototype; the high-water sequence drops duplicates and late arrivals; delivery is destructive and filtered. |
+
+## Share bundles and saved prototypes
+
+A share bundle is a zip (`bundle`), a saved prototype a directory (`saved`). Rust, Kotlin
+(`ondevice/android/protocol`, `prototype-saved`) and Swift (`ondevice/ios/prototype-agent`) read
+them with the same limits and refuse them with the same codes; the cases in
+`ondevice/test/fixtures/prototype-bundle` run in all three.
+
+| What | Limit |
+| --- | --- |
+| `spec.json` | 4 MiB (4,194,304 bytes), the spec size of `prototype_large_budget_v1`, whose data and list limits apply too |
+| `bundle.json` | 64 KiB |
+| Images and fonts | 4 MiB an image, 2 MiB a font, 16 MiB together |
+| Media, one file | 64 MiB; captions 256 KiB (262,144 bytes) |
+| Media, one bundle | 16 files, 128 MiB together: the live upload's limits (`ondevice/schemas/prototype-asset-contract.json`) |
+| Entries | 52: 36 that are not media, plus 16 media files |
+| Expanded, and the zip itself | 148 MiB plus 64 KiB (155,254,784 bytes): images and fonts, the spec, the manifest and media |
+
+A media file is `media/<sha256>.<ext>`, with `mp4`, `webm`, `m4a`, `mp3`, `ogg` or `vtt` for its
+type. In a bundle it is stored, never deflated (`method_unsupported`), so a reader hashes it where it
+lies and never inflates it. Media doesn't count toward the 100 to 1 compression ratio.
+
+A bundle with media says `bundleFormatVersion` 2 and lists its files under `media`; a saved prototype
+says `formatVersion` 2. Without media both are version 1 with no `media` key, as before, so older
+readers still open them. Version 1 with `media`, and version 2 without any, are `manifest_invalid`.
+
+The spec decides which files a bundle carries: every asset a player, a queue or a caption track names,
+and as images its posters and queue artwork. A `media:` id (the device's own library) and an id with a
+`{placeholder}` name no file. One that is missing is `asset_missing`, one that nothing names is
+`unreferenced_asset`.
+
+What this doesn't do:
+
+- `show` and `prototype_export` still take a spec of at most 1 MiB, on both platforms. `save` takes
+  4 MiB and is Android only. The iOS viewer loads and shares a larger spec, but reports its size
+  instead of drawing it.
+- No renderer plays a saved prototype's media yet. CtrlProxy keeps the files with the prototype, but
+  neither viewer app (ProtoViewer on Android, the prototype library on iOS) has the `media` module, so
+  both refuse to import a spec that uses it, as they did before.
+- ProtoViewer reads a bundle of at most 20 MiB plus 64 KiB, the limit without media, because it holds
+  what another app or a link sends it in memory.
+- Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
+- The node, image and depth limits are unchanged. Nobody has measured a renderer at ten times them
+  (#4054).
 
 ## Showing one on a device
 
@@ -139,8 +183,8 @@ button, and `style: button` opens the same chooser. Rows carry the ids `__signIn
   and signs out the prototype if it is shown.
 - **From the host**, `simulate` with `call: auth.signIn` and `outcome: {result: {userId: "u2"}}` signs that
   account in without the chooser. `{error: {code}}` keeps `cancelled` and `unavailable`; any other code
-  arrives as `platform_error`, as does an account the spec doesn't list. A cancelled call runs `onError` on
-  iOS and no follow-up on Android; `statusKey` and `<into>__meta` say so on both.
+  arrives as `platform_error`, as does an account the spec doesn't list. A cancelled call runs
+  `onError`; `statusKey` and `<into>__meta` say so too.
 
 The token is written to that store and to nothing else: no state, `/data`, event, `inspect` answer, log or
 error carries it, and a failed write is reported by the error's type alone.

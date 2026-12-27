@@ -23,7 +23,24 @@ internal data class PrototypeBundleManifest(
   val assets: List<PrototypeBundleManifestAsset>,
   val fonts: List<PrototypeBundleManifestAsset>,
   val requires: List<String>,
+  val media: List<PrototypeBundleManifestAsset>,
 )
+
+/** What a manifest list holds: its key and folder, and the codes its problems have. */
+internal enum class PrototypeBundleGroup(val folder: String) {
+  ASSETS("assets"),
+  FONTS("fonts"),
+  MEDIA("media");
+
+  companion object {
+    fun of(mediaType: String): PrototypeBundleGroup =
+      when {
+        mediaType in PrototypeMediaContract.MIME_TYPES -> MEDIA
+        mediaType.startsWith("font/") -> FONTS
+        else -> ASSETS
+      }
+  }
+}
 
 internal object PrototypeBundleManifestCodec {
   private val shaPattern = Regex("[0-9a-f]{64}")
@@ -36,7 +53,14 @@ internal object PrototypeBundleManifestCodec {
       "image/webp" to "webp",
       "font/ttf" to "ttf",
       "font/otf" to "otf",
+      "video/mp4" to "mp4",
+      "video/webm" to "webm",
+      "audio/mp4" to "m4a",
+      "audio/mpeg" to "mp3",
+      "audio/ogg" to "ogg",
+      "text/vtt" to "vtt",
     )
+  private val plainKeys = setOf("bundleFormatVersion", "specSha256", "assets", "fonts", "requires")
 
   fun sha(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
@@ -49,26 +73,31 @@ internal object PrototypeBundleManifestCodec {
       !PrototypeAssetContract.isMediaId(id)
 
   fun file(type: String, sha: String) =
-    "${if (type.startsWith("font/")) "fonts" else "assets"}/$sha.${extensions.getValue(type)}"
+    "${PrototypeBundleGroup.of(type).folder}/$sha.${extensions.getValue(type)}"
 
   fun parse(bytes: ByteArray): PrototypeBundleManifest {
     val root = PrototypeBundleJson.parse(bytes, manifest_invalid, "bundle.json") as? JsonObject
-    bundleRequire(
-      root != null &&
-        root.keys == setOf("bundleFormatVersion", "specSha256", "assets", "fonts", "requires"),
-      manifest_invalid,
-      "bundle.json",
-    )
+    val version =
+      (root?.get("bundleFormatVersion") as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
+    // Version 2 is version 1 with media, so a bundle without media still opens in an older reader.
+    val keys =
+      when (version) {
+        1.0 -> plainKeys
+        2.0 -> plainKeys + "media"
+        else -> null
+      }
+    bundleRequire(root != null && root.keys == keys, manifest_invalid, "bundle.json")
     val obj = checkNotNull(root)
+    val listed = obj["media"]
     bundleRequire(
-      (obj["bundleFormatVersion"] as? JsonPrimitive)?.let {
-        !it.isString && it.doubleOrNull == 1.0
-      } == true && shaPattern.matches(text(obj["specSha256"]).orEmpty()),
+      shaPattern.matches(text(obj["specSha256"]).orEmpty()) &&
+        (listed == null || (listed as? JsonArray)?.isNotEmpty() == true),
       manifest_invalid,
       "bundle.json",
     )
-    val assets = records(obj["assets"])
-    val fonts = records(obj["fonts"])
+    val assets = records(obj["assets"], media = false)
+    val fonts = records(obj["fonts"], media = false)
+    val media = listed?.let { records(it, media = true) }.orEmpty()
     val requires = obj["requires"] as? JsonArray
     bundleRequire(
       requires != null && requires.all { text(it)?.let(capabilityPattern::matches) == true },
@@ -78,15 +107,32 @@ internal object PrototypeBundleManifestCodec {
     val names = checkNotNull(requires).map { checkNotNull(text(it)) }
     bundleRequire(names.zipWithNext().all { (a, b) -> a < b }, requires_invalid, "bundle.json")
     val ids = HashSet<String>()
-    for ((entries, font) in listOf(assets to false, fonts to true)) for (entry in entries) {
+    val groups =
+      listOf(
+        assets to PrototypeBundleGroup.ASSETS,
+        fonts to PrototypeBundleGroup.FONTS,
+        media to PrototypeBundleGroup.MEDIA,
+      )
+    for ((entries, group) in groups) for (entry in entries) {
       bundleRequire(ids.add(entry.id), manifest_invalid, entry.id)
-      bundleRequire(entry.mediaType.startsWith("font/") == font, manifest_invalid, entry.file)
+      bundleRequire(
+        PrototypeBundleGroup.of(entry.mediaType) == group,
+        manifest_invalid,
+        entry.file,
+      )
       bundleRequire(entry.file == file(entry.mediaType, entry.sha256), manifest_invalid, entry.file)
     }
-    return PrototypeBundleManifest(checkNotNull(text(obj["specSha256"])), assets, fonts, names)
+    return PrototypeBundleManifest(
+      checkNotNull(text(obj["specSha256"])),
+      assets,
+      fonts,
+      names,
+      media,
+    )
   }
 
-  private fun records(value: JsonElement?): List<PrototypeBundleManifestAsset> {
+  /** A list's records; [media] says which kind of type it holds. */
+  private fun records(value: JsonElement?, media: Boolean): List<PrototypeBundleManifestAsset> {
     bundleRequire(value is JsonArray, manifest_invalid, "bundle.json")
     return (value as JsonArray).map {
       val record = it as? JsonObject
@@ -111,7 +157,8 @@ internal object PrototypeBundleManifestCodec {
           file != null &&
           sha != null &&
           shaPattern.matches(sha) &&
-          type in extensions,
+          type in extensions &&
+          (type in PrototypeMediaContract.MIME_TYPES) == media,
         manifest_invalid,
         "bundle.json",
       )

@@ -11,6 +11,7 @@ struct PrototypeContractValidator {
         let checkControls: [String: [String]]
         let definitions: [String: JSONValue]
         let limits: [String: Int]
+        let runtimeBudgets: [String: [String: Int]]
         let platformModules: [String: JSONValue]
     }
 
@@ -56,6 +57,11 @@ struct PrototypeContractValidator {
     static let stringOpaqueFields = Set(contract?.stringOpaqueFields ?? [])
 
     static func limit(_ name: String) -> Int { contract?.limits[name] ?? 0 }
+    /// The limit under `prototype_large_budget_v1`, which raises a few and leaves the rest.
+    static func largeLimit(_ name: String) -> Int {
+        contract?.runtimeBudgets["prototype_large_budget_v1"]?[name] ?? limit(name)
+    }
+
     static func definition(_ name: String) -> JSONValue? { contract?.definitions[name] }
     static let checkPatternMaxLength = Int(
         contract?.definitions["check"]?.objectFields?["fields"]?

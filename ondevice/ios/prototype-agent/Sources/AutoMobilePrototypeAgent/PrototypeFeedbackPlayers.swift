@@ -101,6 +101,7 @@
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: secureStorage,
                 auth: KeychainPrototypeSecureValueStore.authSessions(),
+                share: UIKitShareSheet(),
                 fakeMedia: true
             )
         }

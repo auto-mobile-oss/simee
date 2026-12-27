@@ -5,6 +5,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPermissionsSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidShareSheet
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
@@ -12,6 +13,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeShaderCapabilities
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
 
@@ -30,6 +32,7 @@ fun appShellPlatform(activity: ComponentActivity): PrototypePlatform =
       PrototypeNotificationsModule(AndroidNotificationSource(activity)),
       PrototypePermissionsModule(AndroidPermissionsSource(activity)),
       PrototypeSecureStorageModule.fileBacked(activity),
+      PrototypeShareModule(AndroidShareSheet(activity)),
     ),
   )
 
