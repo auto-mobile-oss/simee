@@ -28,6 +28,8 @@ pub mod backend;
 mod bind;
 #[cfg(test)]
 mod client_gen;
+#[cfg(test)]
+mod client_types;
 pub mod daemon;
 #[cfg(test)]
 mod docs_gen;

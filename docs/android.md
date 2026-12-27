@@ -89,7 +89,7 @@ because they make a boot faster or keep known faults away.
 | --- | --- |
 | `/init` without its wait | x86_64, API 31 and later: a boot takes about 2 s longer |
 | The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
-| The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang |
+| The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts as the screen goes off or on |
 | Sleeping while it waits for the renderer | API 36 on x86_64 Linux with KVM: Android takes more CPU while it draws |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
@@ -131,19 +131,43 @@ As shipped, adb also loses the device for about 1 s at the end of each good boot
 offline in 1 of 60 boots before and in 0 of 42 after, too few to tell. The arm64 image of 36 has the same init files and `services.jar`;
 its boots weren't counted.
 
+**The wrist tilt sensor of Wear OS 34, 35 and 36, to keep the sensor service running (#5447).** Android turns this sensor on as
+the screen goes off or on, to wake the watch when the arm is raised. In these images the sensor HAL
+(`android.hardware.sensors@2.1-impl.ranchu.so`) has no first value for it and ends its own process (`unexpected sensor type: 26`), so
+the sensor service restarts each time, on the stock emulator too. Google's images from Wear OS 36.1 on have the missing case: the
+sensor starts with the value 1. emu adds the same to the older builds, one per version and ABI, known by the file's SHA-256
+(`sim_core::vendor_fix::WRIST_TILT`). The watch keeps the sensors stock gives it. The line `vendor` of `-dry-run` says when it is
+there. A tilt from the console, `sensor set wrist-tilt 1`, goes to the watch with a number of its own, as stock sends it: the HAL
+drops one without.
+
+Measured on the x86_64 images of Wear OS 34, 35 and 36 on KVM (GitHub's `ubuntu-24.04` runners, 2026-12-27), 2 boots each with the
+same result on all three. The screen went off and on 10 times in each boot, and later 3 tilts were sent to a sleeping watch:
+
+| | Ends of the sensor service, per boot | An app can turn the sensor on | A tilt wakes the watch |
+| --- | --- | --- | --- |
+| Stock emulator | 20 | no | no |
+| emu | 0 | yes | yes, 3 of 3 |
+| emu with `-unmodified-image` | 20 | no | no |
+
+The first value doesn't wake the watch: 5 s after each time the screen went off it was still asleep.
+
 **The graphics driver's waits, for less CPU (#5470).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. On x86_64 Linux
-with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 36 sleep after 20,000 looks: one number at nine places
-(eight before API 36) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second. Those sleeps are shorter than the time KVM itself looks for work before it lets a halted
+with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 36 sleep after 20,000 looks: the limit, at nine places
+(eight before API 36) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second.
+The driver's own sleeps are 1 µs and then 2, and setting timers that short took about 20% of the guest's busy CPU, so emu makes them 50 and then 100 µs
+(#5582): the first length, at five places in each library (six before API 36). Those sleeps are still shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
-To turn off both, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, all CPU falls by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
+To turn all of it off, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
 on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
+The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Settings scroll on three of the five images measured, with no clear change on `default` of API 35 and 34
+([benchmarks](benchmarks.md#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582)).
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
-files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon`, `-allow-suspend` (one jump in the vsock driver,
+files (`sim_core::vendor_fix`, the `vendor` line of `-dry-run`). `-debug-boot`, `-balloon`, `-allow-suspend` (one jump in the vsock driver,
 [guest clock](#guest-clock)) and a CA you declare change the guest only
 when you ask for them.
 
@@ -493,7 +517,7 @@ bridge, and the cost of translated code. They need a Linux host with `/dev/kvm`.
 | `crates/emu-ext4` | Native ext4 formatter for first-boot userdata: writes only metadata, so a fresh 10 GiB image takes under 1 MB on disk |
 | `crates/emu-fdt` | Flattened device tree writer |
 | `crates/emu-container` | Host probe, backend selection (KVM, container, TCG) and the Redroid-style container launcher for Linux hosts with binder ([below](#container-backend-linux-with-binder-and-no-kvm)) |
-| `crates/emu-hostart` | Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind `host_test`, which runs a module's JUnit tests on it ([host-test.md](host-test.md)) |
+| `crates/emu-hostart` | Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind `host_test`, which runs a module's JUnit tests on it ([host-test.md](host-test.md)), and `host_app`, which starts an app's activity on it ([host-app.md](host-app.md), experimental) |
 | `apps/emu` | The `emu` CLI: SDK-emulator-compatible flags, per-AVD instance state, console server, display server |
 | `crates/sim-android` | The client front ends use: AVDs as devices, starting `emu`, the console and display-socket clients |
 | `desktop/` | simee's Rune window (both platforms), its own workspace |

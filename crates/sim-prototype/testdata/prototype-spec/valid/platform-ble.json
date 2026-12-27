@@ -1,0 +1,224 @@
+{
+  "id": "platform-ble",
+  "window": {
+    "placement": {
+      "type": "fullscreen"
+    }
+  },
+  "data": {
+    "devices": [],
+    "heart": {},
+    "last": {}
+  },
+  "state": {
+    "scanStatus": "",
+    "linkStatus": "",
+    "beats": 0
+  },
+  "requires": {
+    "platform": ["ble"],
+    "permissions": [
+      {
+        "name": "bluetooth",
+        "purpose": "Find your heart rate strap"
+      }
+    ]
+  },
+  "platform": {
+    "on": {
+      "ble.notification": [
+        {
+          "type": "setData",
+          "path": "/data/heart",
+          "value": {
+            "event": "/value"
+          }
+        },
+        {
+          "type": "increment",
+          "key": "beats"
+        }
+      ],
+      "ble.connection": [
+        {
+          "type": "setState",
+          "key": "linkStatus",
+          "value": "lost"
+        }
+      ],
+      "ble.adapter": [
+        {
+          "type": "emit",
+          "name": "adapter_changed"
+        }
+      ]
+    }
+  },
+  "root": {
+    "type": "column",
+    "children": [
+      {
+        "type": "text",
+        "text": "Bluetooth is off",
+        "visibleWhen": {
+          "platform": "/ble/state",
+          "equals": "off"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Link {platform:/ble/connection}, beats {beats}"
+      },
+      {
+        "type": "button",
+        "label": "Scan",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "ble.scan",
+            "args": {
+              "services": {
+                "value": ["180D"]
+              },
+              "namePrefix": {
+                "value": "Polar"
+              },
+              "durationMs": {
+                "value": 1000
+              }
+            },
+            "into": "/data/devices",
+            "statusKey": "scanStatus"
+          }
+        ]
+      },
+      {
+        "type": "button",
+        "label": "Connect",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "ble.connect",
+            "args": {
+              "device": {
+                "value": "hr-1"
+              }
+            },
+            "statusKey": "linkStatus",
+            "onSuccess": [
+              {
+                "type": "platform",
+                "call": "ble.subscribe",
+                "args": {
+                  "device": {
+                    "value": "hr-1"
+                  },
+                  "service": {
+                    "value": "180D"
+                  },
+                  "characteristic": {
+                    "value": "2A37"
+                  },
+                  "decode": {
+                    "value": "gatt.heart_rate_measurement"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "button",
+        "label": "Read battery",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "ble.read",
+            "args": {
+              "device": {
+                "value": "hr-1"
+              },
+              "service": {
+                "value": "180F"
+              },
+              "characteristic": {
+                "value": "00002a19-0000-1000-8000-00805f9b34fb"
+              },
+              "decode": {
+                "value": "gatt.battery_level"
+              }
+            },
+            "into": "/data/last"
+          }
+        ]
+      },
+      {
+        "type": "button",
+        "label": "Reset energy",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "ble.write",
+            "args": {
+              "device": {
+                "value": "hr-1"
+              },
+              "service": {
+                "value": "180D"
+              },
+              "characteristic": {
+                "value": "2A39"
+              },
+              "value": {
+                "value": 1
+              },
+              "encode": {
+                "value": "uint8"
+              },
+              "withResponse": {
+                "value": true
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "button",
+        "label": "Stop",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "ble.unsubscribe",
+            "args": {
+              "device": {
+                "value": "hr-1"
+              },
+              "service": {
+                "value": "180D"
+              },
+              "characteristic": {
+                "value": "2A37"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "button",
+        "label": "Disconnect",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "ble.disconnect",
+            "args": {
+              "device": {
+                "value": "hr-1"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

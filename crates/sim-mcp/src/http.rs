@@ -288,8 +288,7 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
 /// the orphan watchdog start there (`daemon.rs`). Its error ends the server.
 pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnOnce(&Running) -> io::Result<()>) -> io::Result<()> {
     let running = start(backend, config)?;
-    let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
-    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr()));
+    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {}", running.url()));
     match running.tls_fingerprint() {
         Some(fingerprint) => {
             sim_core::serve_log::info(
@@ -381,6 +380,12 @@ impl Running {
     /// The address bound (with the port the OS chose for port 0).
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The endpoint at that address, such as `http://127.0.0.1:8379/mcp`: `https` with TLS.
+    pub fn url(&self) -> String {
+        let scheme = if self.shared.tls.is_some() { "https" } else { "http" };
+        format!("{scheme}://{}{ENDPOINT}", self.addr)
     }
 
     /// Blocks while the server accepts connections.

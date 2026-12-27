@@ -3,7 +3,7 @@
 `crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
 (`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
 process. It has no device code and no FFI; `sim-api`'s `prototype` method shows what it accepts on a
-device, and `prototype_export` writes it as Compose or SwiftUI code.
+device, and `prototype_export` writes it as Compose or SwiftUI code, or as a web page.
 
 | Piece | Module | What it does |
 | --- | --- | --- |
@@ -58,6 +58,34 @@ What this doesn't do:
 - Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
 - The node, image and depth limits are unchanged. Nobody has measured a renderer at ten times them
   (#4054).
+
+## As a web page
+
+`simee prototype-export spec.json --format web -o page.html` writes one HTML file. It opens from disk in a
+current browser, draws the spec in a device frame, and asks the network for nothing: its policy allows the
+script it holds, by hash, and `data:` images. The controls turn the frame, zoom it, pick a screen of the
+outermost stack, and set a foldable's posture; a tap on the prototype does nothing.
+
+The script is AutoMobile's own page renderer, minified (`crates/sim-prototype/src/web_page/page.js`; NOTICE.md
+beside the crate says which commit). It is carried as a file, so building or running simee needs no JavaScript
+tools. The Rust around it (`web_page`) writes the document, the spec as JSON and the images.
+
+| What | Rule |
+| --- | --- |
+| The page | At most 2 MiB (2,097,152 bytes), of which the script is 221,309 |
+| Images | The ones given as `assets`, in that order, each while it fits. One that doesn't is drawn as an empty box and listed in `images_missing`. They aren't scaled down or compressed again |
+| An image with no size of its own | One point a pixel, on every frame |
+| Frames | `--frame`: `pixel-9` (default), `iphone-16` and 12 more; an unknown name lists them |
+
+What the page doesn't do yet:
+
+- Icons are a box with the first letter of the name (`icons_missing` lists them): the shapes aren't in simee.
+- `webView`, `loadingIndicator`, `contextMenu` and `popover` are a box with the type's name.
+- A node's `testTag` is its element's `data-testid`; a node's `id` isn't in the document.
+- The script draws everything, so a browser with scripts off shows a sentence, and a tool that doesn't run
+  them sees no screen.
+- A JPEG's rotation tag is applied on every frame, though Android ignores it.
+- A page holds one revision of one prototype.
 
 ## Showing one on a device
 
@@ -150,8 +178,10 @@ device. It works the same way on Android and on iOS simulators:
 | --- | --- |
 | `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
 | `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
+| `event: ble.adapter` with `state` and `peripherals` | the `ble.*` calls answer from those peripherals ("Bluetooth Low Energy" below) |
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
+| `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
 
@@ -159,6 +189,84 @@ A simulated value holds over later readings of the device, in that prototype alo
 next `show`. `status` reports the module's mode as `simulated`, and events and call results made
 this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
 changes nothing.
+
+## Bluetooth Low Energy
+
+A spec with `ble` in `requires.platform` and the `bluetooth` permission can scan, connect, read, write
+and subscribe. No runtime has a radio behind it yet (#4095): on Android and iOS every call answers
+`unavailable` with the message `hardware_unavailable`, and `/platform/ble/state` is `unsupported`, until
+the host describes peripherals:
+
+```json
+{"action": "simulate", "id": "hr", "event": "ble.adapter", "data": {"peripherals": [
+  {"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [
+    {"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}]},
+    {"uuid": "180F", "characteristics": [{"uuid": "2A19", "properties": ["read"], "value": "5a"}]}]}]}}
+```
+
+| `simulate` event | Data | Effect |
+| --- | --- | --- |
+| `ble.adapter` | `state` (`on`, the default, `off` or `unauthorized`), `peripherals` | new peripherals take the old ones' place and end every link; without `peripherals` the old ones stay; `off` and `unauthorized` end every link; `{}` goes back to the device |
+| `ble.notification` | `device`, `characteristic`, `value` (hex) | sets the value; the handler runs when the prototype subscribed, with `{device, service, characteristic, value}`, or `error` in place of `value` when the codec can't read it |
+| `ble.connection` | `device`, `connection: disconnected` | the link is lost and its subscriptions end; the handler runs |
+
+| Call | Arguments | Result |
+| --- | --- | --- |
+| `ble.scan` | `services`, `namePrefix`, `durationMs` (100 to 8000, default 2000), all optional | after that time, `[{id, name, rssi, connectable, services}]`, strongest first; a device with any of `services` matches |
+| `ble.connect` | `device` | `{device, name, services: [{uuid, characteristics: [{uuid, properties}]}]}` |
+| `ble.disconnect` | `device` | `{device, connection}`, connected or not |
+| `ble.read` | `device`, `service`, `characteristic`, `decode` | the decoded value |
+| `ble.write` | the same three, `value`, `encode`, `withResponse` (default true) | `{bytes}`; without a response the characteristic needs `write_no_response`, else `write` |
+| `ble.subscribe`, `ble.unsubscribe` | the same three; `decode` to subscribe | `{device, service, characteristic}` |
+
+A UUID is given as 4 or 8 hex digits or in full, and comes back in lower case, short (`180d`) when it can be.
+`decode` is `utf8`, `hex`, `base64`, `uint8`, `uint16le`, `int16le`, `uint32le`, `float32le`,
+`gatt.battery_level` or `gatt.heart_rate_measurement`; `encode` is any but the `gatt.` ones. To keep
+notifications in `/data`, handle the event:
+`{"ble.notification": [{"type": "setData", "path": "/data/heart", "value": {"event": "/value"}}]}`, or
+`upsertData` keyed by `/characteristic` for several.
+
+`/platform/ble` has `state`, `scanning`, `connected` (how many links), and `connection` with the `device`
+it is about: the last one whose link changed. A failed call's message is one word to test for:
+
+| Code | Messages |
+| --- | --- |
+| `unavailable` | `hardware_unavailable`, `adapter_off`, `device_not_found`, `connection_failed` (not `connectable`), `not_connected`, `too_many_connections`, `too_many_subscriptions` |
+| `permission_denied` | `bluetooth_unauthorized` |
+| `invalid_args` | `service_not_found`, `characteristic_not_found`, `encode_length`, `encode_range`, `encode_format` |
+| `unsupported` | `not_readable`, `not_writable`, `not_notifiable` |
+| `platform_error` | `decode_length`, `decode_range`, `decode_format` |
+
+Limits: 8 peripherals, 8 services each, 16 characteristics a service, 512 bytes a value, 4 links and 16
+subscriptions at once; one `simulate` event is at most 4096 bytes, which is reached first. Links,
+subscriptions and peripherals belong to one prototype and end with it. A simulated link is made at once,
+so `connection` is never `connecting`, and a link the host turns off with the adapter has no
+`ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
+`prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
+
+## Asking for location
+
+- **What asks.** A call the prototype makes, never opening or importing one: `permissions.request` with the name
+  `location`, or `location.request`. A `location` block on its own doesn't ask, on Android as on iOS. Its updates
+  start with the grant, without opening the prototype again. A `map`'s `showUserLocation` doesn't ask either.
+- **Where on Android** (#5556). ProtoViewer asks through `permissions.request` only: its import refuses
+  `location.request`, which is a sensitive call. An imported prototype can draw the position with a `map`'s
+  `showUserLocation` but can't read it: `location.updated` is refused too, and the position can't be copied into
+  its data. A prototype saved on CtrlProxy's launcher can use both calls. CtrlProxy's overlay has no activity to
+  show a prompt over, and the app shell's manifest declares no location permission: there nothing asks, and a
+  missing grant is `permission_denied` at once.
+- **The prompt.** `permissions.request` asks for fine and coarse together. So does `location.request` with
+  `accuracy: "precise"`, the default; `"approximate"` asks for coarse alone. An approximate location is a grant:
+  `/platform/permissions/location` is `granted`, as on iOS, positions say `approximate: true`, and nothing asks again.
+  After a refusal the state is `denied` and the next call asks again; after a refusal for good it is `blocked` and
+  no prompt shows. Android doesn't tell a new process about a refusal for good, so there the state reads
+  `notDetermined`, though still no prompt shows.
+- **`location.request` alone.** A refusal is `permission_denied`. With location services off the call is
+  `unavailable` (`disabled`) without a prompt. On Android `timeoutMs` (10 seconds by default) starts after the
+  prompt is answered; on iOS it includes the time in the prompt.
+- **One prompt at a time**, for every permission of the activity: while another is open the call ends with
+  `too_many_in_flight` in its event, which a location's `__meta` shows as `platform_error`. Calls to
+  `location.request` made while its prompt is open share the answer. Closing the prototype cancels it.
 
 ## ProtoViewer
 
@@ -184,6 +292,43 @@ developer tool wouldn't need (#4065). They are Android only so far: iOS waits fo
 
 Bazel builds ProtoViewer debuggable. For a build with the release rule, set `debuggable = False` in
 `ondevice/android/protoviewer/BUILD.bazel`.
+
+## Signing in with the built-in fake provider
+
+A spec with an `auth` block and `auth` in `requires.platform` can sign a user in without any identity
+provider (#4094). `auth.signIn` opens a chooser that the runtime draws in the prototype's own window,
+titled "Simulated sign-in", with the block's `accounts` and Cancel. It shows no provider's name or
+button, and `style: button` opens the same chooser. Rows carry the ids `__signInSheet/account/<id>` and
+`__signInSheet/cancel`, so a test can tap them.
+
+- **Signing in** writes `{userId, name, email}` to `into` (`/data/session` without one) and sets
+  `/platform/auth` to `{signedIn: true, userId}`. If `/data` can't hold the result or the device can't
+  store the session, the call fails with `platform_error` and whoever was signed in stays so.
+- **Relaunch.** The session (a token made on the device, the user's id and when it ends) is kept per
+  prototype id: encrypted with an Android Keystore key, or in the iOS Keychain. The next show of that id
+  starts signed in. `/data/session` is not restored; list it in `storage.keys` if the screen reads it.
+- **Expiry** comes after `sessionTtlSeconds` (3600 without one), counted while the prototype is
+  away too. The stored session goes and `auth.sessionExpired` runs its handler, at the next show if the
+  time ran out while nothing was shown. The handler decides what happens to `/data`. `advance_time_ms`
+  moves the prototype's timers, not this clock: send `auth.sessionExpired` instead.
+- **Signing out** deletes the session and removes what `into` holds. `clear_storage` deletes it as well
+  and signs out the prototype if it is shown.
+- **From the host**, `simulate` with `call: auth.signIn` and `outcome: {result: {userId: "u2"}}` signs that
+  account in without the chooser. `{error: {code}}` keeps `cancelled` and `unavailable`; any other code
+  arrives as `platform_error`, as does an account the spec doesn't list. A cancelled call runs
+  `onError`; `statusKey` and `<into>__meta` say so too.
+
+The token is written to that store and to nothing else: no state, `/data`, event, `inspect` answer, log or
+error carries it, and a failed write is reported by the error's type alone.
+
+`status` reports the module's mode as `fake`. It is there in CtrlProxy, in the Android app shell and in the
+iOS prototype agent. ProtoViewer and an embedded prototype view don't have it. On iOS the session belongs to the app the agent was inserted into (Keychain service
+`dev.automobile.prototype.auth#<id>`) and can outlive that app, so use `clear_storage` to remove it. An
+app signed without an application identifier can't use the Keychain: there the agent doesn't advertise
+`prototype_platform_auth_v1`, and refuses the spec with the reason.
+
+Not yet: a fake store. A spec with `commerce` validates, but no runtime runs `purchase` or `restore`, and none
+advertises `prototype_platform_commerce_v1`. Real identity providers are not planned here.
 
 ## Input and errors
 
@@ -229,23 +374,47 @@ field of the first row left after `where`, `sort` and `limit`, as it is in the d
 
 `crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied at commit
 `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`; `ondevice/`
-links to it and to the contract, so both sides read one copy (#4056). It holds 496 valid
-specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
+links to it and to the contract, so both sides read one copy (#4056). It holds 498 valid
+specs, 2203 invalid ones with the path (and for some, the message) each must be rejected at, 118
 patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
 it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
 
 | Corpus | Result |
 | --- | --- |
-| `valid/` (496) | all accepted |
+| `valid/` (498) | all accepted |
 | `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
 | `invalid/` (2189) | 2000 rejected at the recorded path, with the recorded message where every host compares it |
-| capability sets of the valid specs | the gate table names exactly the recorded set for all 496 |
+| capability sets of the valid specs | the gate table names exactly the recorded set for all 498 |
 
 No invalid spec is rejected at a different path than the corpus names: the other 189 are specs
 this crate accepts because the check that rejects them is not ported yet.
 `testdata/corpus-baseline.txt` lists them. It only shrinks: `tests/corpus.rs` fails on a new
 mismatch and on a fixture that now matches but is still listed
 (`PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it).
+
+## The platform look
+
+`theme: {"design": "platform"}` asks for the platform's own controls. `designCoverage` in
+`contract/prototype-spec-contract.json` has a row for every node: `native` (the system's control),
+`convention` (what the platform does where it has no such control, with the reason in `why`),
+`material` (still the Material drawing) or `neutral` (nothing to choose). On iOS (#4074):
+
+| Node | Drawn as |
+| --- | --- |
+| `switch` | `UISwitch`; a tap on the label toggles too |
+| `segmentedButton` | `UISegmentedControl` |
+| `select` | a pop-up button with the system menu |
+| `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
+| `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
+| `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
+
+Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
+option already chosen still runs `onTap`. A list item's trailing switch, the bars, dialogs, menus and
+sheets are still drawn as Material. Android's look is Material 3 either way.
+
+`scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
+it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where
+there is more to scroll to; `none` draws nothing, and `fadeEdges` wins when a scroll has both.
 
 ## The `map` node on Android
 
@@ -282,8 +451,9 @@ offline style; no bundled tile source or key; the APK size recorded (below).
   the last one applied from the spec or written is skipped, so the authored camera is never written
   back; where a `fit` left the map is written, as on iOS.
 - **`showUserLocation`** (#4683). A dot at the location module's position, tagged `<node id>/user`,
-  while the app is in the foreground and already holds the location permission. The map never asks
-  for it, and reading the position changes neither `/platform/location` nor its events.
+  while the app is in the foreground and holds the location permission, one granted while the prototype
+  is open included. The map never asks for it, and reading the position changes neither
+  `/platform/location` nor its events.
 - **In a `repeat`.** The row binds `camera.data`, `markers.path`, each `polylines[].path` and
   `onMarkerTap`; the marker's own placeholders wait for the marker's row. A marker alias with the
   repeat's name shadows it in `onMarkerTap`.
