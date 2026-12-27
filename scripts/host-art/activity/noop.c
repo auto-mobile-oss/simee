@@ -64,3 +64,12 @@ JNIEXPORT jboolean JNICALL Java_simee_host_Natives_noHandles(JNIEnv *env, jclass
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   return r == JNI_OK;
 }
+
+static jboolean yes(void) { return JNI_TRUE; }
+
+JNIEXPORT jboolean JNICALL Java_simee_host_Natives_unchangedApks(JNIEnv *env, jclass c, jclass assets) {
+  JNINativeMethod m = {"nativeIsUpToDate", "(J)Z", (void *)yes};
+  jint r = (*env)->RegisterNatives(env, assets, &m, 1);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  return r == JNI_OK;
+}

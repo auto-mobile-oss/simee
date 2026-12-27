@@ -73,6 +73,9 @@ object Natives {
   /** SystemProperties.find() finds nothing: layoutlib 15 ends the process there ("supported only on device"). */
   @JvmStatic external fun noHandles(systemProperties: Class<*>): Boolean
 
+  /** An APK is always as it was when opened: layoutlib 15's own answer locks a mutex that isn't there. */
+  @JvmStatic external fun unchangedApks(apkAssets: Class<*>): Boolean
+
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
 
@@ -604,6 +607,8 @@ object ActivityProof {
     field(android.graphics.Typeface::class.java, "sSystemFontMapBuffer").set(null, java.nio.ByteBuffer.allocate(0))
     step("stubbed ${Natives.stubMissing(File(out, "stubbed.txt"))} natives")
     check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
+    // API 36's is another method, and layoutlib 16 answers it.
+    if (android.os.Build.VERSION.SDK_INT < 36) check(Natives.unchangedApks(android.content.res.ApkAssets::class.java)) { "ApkAssets.nativeIsUpToDate was not replaced" }
     SystemProperties.set("debug.choreographer.vsync", "false")
     val apart = System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()
     if (kotlin.math.abs(apart) > 1000) step("SystemClock was $apart ms off System.nanoTime(); one clock now: ${Natives.oneClock(SystemClock::class.java)}")
