@@ -73,7 +73,8 @@ ok "a job that used its waiting time asks for a second" "$(has '--wait 1s' log)"
 
 # Every step that builds or tests in the two Mac jobs and the lint action goes through the script.
 root="$here/../.."
-missing=$(python3 -I - "$root" <<'P'
+missing=$(
+  python3 -I - "$root" <<'P'
 import re, sys
 root = sys.argv[1]
 for path in (".github/workflows/ci.yml", ".github/workflows/post-merge-mac.yml", ".github/actions/macos-lint/action.yml"):
