@@ -1,6 +1,5 @@
 package dev.jasonpearson.automobile.protoviewer
 
-import dev.jasonpearson.automobile.protocol.PrototypeBundleLimits
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.net.InetAddress
@@ -89,7 +88,7 @@ class ShareBundleClientTest {
 
   @Test
   fun declaredSizeOverExistingBundleLimitIsRejectedWithoutReading() {
-    val response = FakeResponse(length = PrototypeBundleLimits.MAX_COMPRESSED_BYTES.toLong() + 1)
+    val response = FakeResponse(length = MAX_IMPORT_BYTES.toLong() + 1)
     responses += response
     assertFailure(ShareImportError.TooLarge) { client().download(URL) }
     assertEquals(0, response.reads)
@@ -138,7 +137,7 @@ class ShareBundleClientTest {
     assertTrue(loop.all { it.closed })
   }
 
-  private fun client(maxBytes: Int = PrototypeBundleLimits.MAX_COMPRESSED_BYTES) =
+  private fun client(maxBytes: Int = MAX_IMPORT_BYTES) =
     PolicyShareBundleClient(resolver, connection, maxBytes = maxBytes)
 
   private fun assertFailure(expected: ShareImportError, action: () -> Unit) {

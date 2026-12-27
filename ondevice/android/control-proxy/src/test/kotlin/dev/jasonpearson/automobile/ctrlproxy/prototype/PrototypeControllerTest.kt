@@ -50,7 +50,7 @@ class PrototypeControllerTest {
 
   private fun createController(
     requestScope: CoroutineScope,
-    clearAssets: () -> Unit = {},
+    dropAssets: () -> Unit = {},
   ) =
     PrototypeController(
       host,
@@ -63,7 +63,7 @@ class PrototypeControllerTest {
       eventSink = PrototypeEventSink { if (connected) events += it },
       clock = { 42L },
       requestScope = requestScope,
-      clearAssets = clearAssets,
+      retireAssets = { PrototypeAssetRelease { dropAssets() } },
       lifecycle = PrototypeLifecycle(FakePrototypeTimer()),
       render = { spec ->
         mapPrototypeSpec(spec).also { models += it }.request()
@@ -908,7 +908,7 @@ class PrototypeControllerTest {
     var assetsCleared = 0
     // Requests and the controller's independent cleanup job must share this test's scheduler.
     val requestScope = CoroutineScope(coroutineContext + StandardTestDispatcher(testScheduler))
-    val controller = createController(requestScope, clearAssets = { assetsCleared++ })
+    val controller = createController(requestScope, dropAssets = { assetsCleared++ })
     val actions =
       object : NoOpCtrlProxyActions() {
         override suspend fun showPrototype(

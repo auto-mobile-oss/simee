@@ -114,6 +114,13 @@ pub fn carried_flags(argv: &[String]) -> Vec<String> {
     out
 }
 
+/// The value `argv` gives the flag `name` (`cores` for `-cores 4`): the last one before `-qemu`, as
+/// emu's parser takes it.
+pub fn flag_value<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
+    let end = argv.iter().position(|w| flag_name(w) == Some("qemu")).unwrap_or(argv.len());
+    argv[..end].windows(2).rev().find(|w| flag_name(&w[0]) == Some(name)).map(|w| w[1].as_str())
+}
+
 /// Whether `flags` keep every disk write in memory (`-read-only`): then nothing a boot writes
 /// survives to the next one.
 pub fn read_only(flags: &[String]) -> bool {
@@ -171,6 +178,8 @@ mod tests {
         // A line that starts at its flags has no program to drop.
         assert_eq!(carried_flags(&words("-avd pixel -cores 2")), words("-cores 2"));
         assert!(carried_flags(&[]).is_empty());
+        assert_eq!(flag_value(&words("emu -avd x -cores 2 --cores 6 -qemu -cores 8"), "cores"), Some("6"));
+        assert_eq!(flag_value(&words("emu -avd x -cores"), "cores"), None);
     }
 
     #[test]

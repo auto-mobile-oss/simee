@@ -33,10 +33,7 @@ enum PrototypeBundleCommit {
             let parent = destination.deletingLastPathComponent()
             try fileSystem.assertRealDirectory(parent)
             try fileSystem.assertAbsent(destination)
-            let files = try PrototypeBundle.canonicalFiles(.init(
-                spec: bundle.spec, assets: { bundle.assets[PrototypeBundleID($0)] },
-                fonts: { bundle.fonts[PrototypeBundleID($0)] }
-            ), requires: bundle.requires)
+            let files = try PrototypeBundle.canonicalFiles(.init(bundle), requires: bundle.requires)
             let fresh = try fileSystem.makeStagingDirectory(parent: parent, mode: 0o700).standardizedFileURL
             guard fresh.deletingLastPathComponent().path == parent.path, fresh.path != destination.path else {
                 throw PrototypeBundleStorageFailure(
@@ -46,7 +43,7 @@ enum PrototypeBundleCommit {
             }
             stage = fresh
             try fileSystem.assertRealDirectory(fresh)
-            for directory in ["assets", "fonts"] {
+            for directory in ["assets", "fonts"] + (bundle.media.isEmpty ? [] : ["media"]) {
                 let path = fresh.appendingPathComponent(directory)
                 try fileSystem.mkdir(path, mode: 0o700)
                 try fileSystem.assertRealDirectory(path)

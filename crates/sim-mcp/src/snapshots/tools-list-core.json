@@ -613,7 +613,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The screen as a full-size PNG by default. To read it, use max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as a PNG by default. To read it, use max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; resizing adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -704,6 +704,9 @@
           },
           "image_width": {
             "type": "number"
+          },
+          "path": {
+            "type": "string"
           },
           "width": {
             "type": "number"
@@ -1619,7 +1622,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only (#4139). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?. Toolsets: core, apps.",
+      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only. Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "activity": {

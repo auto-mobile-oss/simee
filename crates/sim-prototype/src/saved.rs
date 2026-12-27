@@ -1,29 +1,34 @@
 //! The on-disk layout of a saved prototype, ported from AutoMobile's `savedPrototypeLayout.ts`: the
 //! spec is validated, each asset is checked against the asset caps, and the result is the manifest
 //! (`formatVersion` 1, `specFile` `spec.json`, content-addressed `assets/` and `fonts/` files) plus
-//! the files to write. Nothing touches the disk here: the store writes `Layout::files` and owns the
-//! atomic replace. Custom shader assets are refused as an unsupported media type, as bundle import
-//! does.
+//! the files to write. With video, audio or captions the manifest is `formatVersion` 2 and has a
+//! `media` list of `media/` files; without them it is what version 1 always was. Nothing touches the
+//! disk here: the store writes `Layout::files` and owns the atomic replace. Custom shader assets are
+//! refused as an unsupported media type, as bundle import does.
 
-use crate::bundle::manifest::{extension, file_name, is_media_id, type_matches};
+use crate::asset::{MAX_MEDIA_FILES, MAX_MEDIA_TOTAL_BYTES, media_cap};
+use crate::bundle::manifest::{extension, file_name, folder, is_media_id, type_matches};
 use crate::bundle::sha256_hex;
 use crate::json::utf16_len;
 use crate::{ValidationOptions, validate_spec};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 
-/// `formatVersion` of the manifest.
+/// `formatVersion` of the manifest of a prototype without media.
 pub const FORMAT_VERSION: u32 = 1;
+/// `formatVersion` of the manifest of a prototype with media.
+pub const MEDIA_FORMAT_VERSION: u32 = 2;
 /// The spec's file name inside a saved prototype.
 pub const SPEC_FILE: &str = "spec.json";
 /// The manifest's file name inside a saved prototype.
 pub const MANIFEST_FILE: &str = "manifest.json";
-/// Most bytes a spec may take.
-pub const MAX_SPEC_BYTES: usize = 1_048_576;
+/// Most bytes a spec may take: the largest a renderer shows.
+pub const MAX_SPEC_BYTES: usize = 4_194_304;
 /// Most assets (images and fonts together) one prototype may carry.
 pub const MAX_ASSET_COUNT: usize = 32;
-/// Most bytes all assets together may take, counting each manifest entry even when bytes repeat.
+/// Most bytes all images and fonts together may take, counting each manifest entry even when bytes repeat.
 pub const MAX_ASSET_TOTAL_BYTES: usize = 16_777_216;
 /// Longest asset id, in UTF-16 units.
 pub const MAX_ASSET_ID_LENGTH: usize = 256;
@@ -56,6 +61,8 @@ pub struct Manifest {
     pub spec_file: String,
     pub assets: Vec<ManifestAsset>,
     pub fonts: Vec<ManifestAsset>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<ManifestAsset>,
 }
 
 impl Manifest {
@@ -110,20 +117,16 @@ impl std::error::Error for Rejection {}
 
 /// A prototype ready to write.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Layout {
+pub struct Layout<'a> {
     pub manifest: Manifest,
     /// Relative path and bytes: each distinct asset file once in first-use order, then `spec.json`,
     /// then `manifest.json` last, so a partial write never has a manifest naming missing files.
-    pub files: Vec<(String, Vec<u8>)>,
+    pub files: Vec<(String, Cow<'a, [u8]>)>,
 }
 
 /// The path of an asset inside a saved prototype, or `None` for a media type with no extension.
 pub fn asset_path(media_type: &str, sha256: &str) -> Option<String> {
     extension(media_type).map(|_| file_name(media_type, sha256))
-}
-
-fn is_font(media_type: &str) -> bool {
-    media_type.starts_with("font/")
 }
 
 fn check_asset(asset: &Asset) -> Result<(), Rejection> {
@@ -137,53 +140,73 @@ fn check_asset(asset: &Asset) -> Result<(), Rejection> {
     if asset.bytes.is_empty() {
         return Err(Rejection::EmptyAsset);
     }
-    let font = is_font(&asset.media_type);
-    if asset.bytes.len() > if font { MAX_FONT_BYTES } else { MAX_IMAGE_BYTES } {
+    let (cap, mismatch) = match (media_cap(&asset.media_type), folder(&asset.media_type)) {
+        (Some(cap), _) => (cap, Some(Rejection::UnsupportedMimeType)),
+        (None, "fonts") => (MAX_FONT_BYTES, Some(Rejection::InvalidFont)),
+        (None, _) => (MAX_IMAGE_BYTES, None),
+    };
+    if asset.bytes.len() > cap {
         return Err(Rejection::AssetTooLarge);
     }
-    if font && !type_matches(&asset.media_type, &asset.bytes) {
-        return Err(Rejection::InvalidFont);
+    match mismatch {
+        Some(kind) if !type_matches(&asset.media_type, &asset.bytes) => Err(kind),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn check(spec_json: &str, assets: &[Asset]) -> Result<(), Rejection> {
     if spec_json.len() > MAX_SPEC_BYTES {
         return Err(Rejection::SpecTooLarge);
     }
-    if validate_spec(spec_json, &ValidationOptions::default()).is_err() {
+    // The format takes the largest runtime budget; the runtime that opens it applies its own.
+    if validate_spec(spec_json, &ValidationOptions { large_budget: true, ..ValidationOptions::default() }).is_err() {
         return Err(Rejection::InvalidSpec);
     }
-    if assets.len() > MAX_ASSET_COUNT {
+    let media_count = assets.iter().filter(|asset| media_cap(&asset.media_type).is_some()).count();
+    if media_count > MAX_MEDIA_FILES || assets.len() - media_count > MAX_ASSET_COUNT {
         return Err(Rejection::CountLimit);
     }
     let mut ids = BTreeSet::new();
-    let mut total = 0usize;
+    let (mut total, mut media_total) = (0usize, 0usize);
     for asset in assets {
         check_asset(asset)?;
         if !ids.insert(asset.id.as_str()) {
             return Err(Rejection::DuplicateAssetId);
         }
-        total += asset.bytes.len();
+        *if media_cap(&asset.media_type).is_some() { &mut media_total } else { &mut total } += asset.bytes.len();
     }
-    if total > MAX_ASSET_TOTAL_BYTES { Err(Rejection::TotalLimit) } else { Ok(()) }
+    if total > MAX_ASSET_TOTAL_BYTES || media_total > MAX_MEDIA_TOTAL_BYTES { Err(Rejection::TotalLimit) } else { Ok(()) }
 }
 
-/// Validates the spec and the assets and lays them out. The spec is kept byte for byte.
-pub fn plan(spec_json: &str, assets: &[Asset]) -> Result<Layout, Rejection> {
+/// Validates the spec and the assets and lays them out. The spec is kept byte for byte, and the
+/// files borrow the bytes they were given.
+pub fn plan<'a>(spec_json: &'a str, assets: &'a [Asset]) -> Result<Layout<'a>, Rejection> {
     check(spec_json, assets)?;
-    let mut manifest = Manifest { format_version: FORMAT_VERSION, spec_file: SPEC_FILE.to_owned(), assets: Vec::new(), fonts: Vec::new() };
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut manifest = Manifest {
+        format_version: FORMAT_VERSION,
+        spec_file: SPEC_FILE.to_owned(),
+        assets: Vec::new(),
+        fonts: Vec::new(),
+        media: Vec::new(),
+    };
+    let mut files: Vec<(String, Cow<'a, [u8]>)> = Vec::new();
     for asset in assets {
         let sha256 = sha256_hex(&asset.bytes);
         let file = file_name(&asset.media_type, &sha256);
         if !files.iter().any(|(path, _)| *path == file) {
-            files.push((file.clone(), asset.bytes.clone()));
+            files.push((file.clone(), Cow::Borrowed(asset.bytes.as_slice())));
         }
         let entry = ManifestAsset { id: asset.id.clone(), file, sha256, media_type: asset.media_type.clone() };
-        if is_font(&asset.media_type) { manifest.fonts.push(entry) } else { manifest.assets.push(entry) }
+        match folder(&asset.media_type) {
+            "media" => manifest.media.push(entry),
+            "fonts" => manifest.fonts.push(entry),
+            _ => manifest.assets.push(entry),
+        }
     }
-    files.push((SPEC_FILE.to_owned(), spec_json.as_bytes().to_vec()));
-    files.push((MANIFEST_FILE.to_owned(), manifest.to_json().into_bytes()));
+    if !manifest.media.is_empty() {
+        manifest.format_version = MEDIA_FORMAT_VERSION;
+    }
+    files.push((SPEC_FILE.to_owned(), Cow::Borrowed(spec_json.as_bytes())));
+    files.push((MANIFEST_FILE.to_owned(), Cow::Owned(manifest.to_json().into_bytes())));
     Ok(Layout { manifest, files })
 }
