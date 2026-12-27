@@ -22,6 +22,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeCheckboxNode
 import dev.jasonpearson.automobile.protocol.PrototypeChipNode
 import dev.jasonpearson.automobile.protocol.PrototypeColumnNode
 import dev.jasonpearson.automobile.protocol.PrototypeCondition
+import dev.jasonpearson.automobile.protocol.PrototypeContextMenuNode
 import dev.jasonpearson.automobile.protocol.PrototypeDataWhere
 import dev.jasonpearson.automobile.protocol.PrototypeDatePickerNode
 import dev.jasonpearson.automobile.protocol.PrototypeDecrementAction
@@ -46,12 +47,14 @@ import dev.jasonpearson.automobile.protocol.PrototypeListNode
 import dev.jasonpearson.automobile.protocol.PrototypeLoadingIndicatorNode
 import dev.jasonpearson.automobile.protocol.PrototypeMapNode
 import dev.jasonpearson.automobile.protocol.PrototypeMenuEntry
+import dev.jasonpearson.automobile.protocol.PrototypeMenuItem
 import dev.jasonpearson.automobile.protocol.PrototypeMenuNode
 import dev.jasonpearson.automobile.protocol.PrototypeNode
 import dev.jasonpearson.automobile.protocol.PrototypeObjectDataValue
 import dev.jasonpearson.automobile.protocol.PrototypePagerNode
 import dev.jasonpearson.automobile.protocol.PrototypePasteButtonNode
 import dev.jasonpearson.automobile.protocol.PrototypePlatformAction
+import dev.jasonpearson.automobile.protocol.PrototypePopoverNode
 import dev.jasonpearson.automobile.protocol.PrototypePrependDataAction
 import dev.jasonpearson.automobile.protocol.PrototypeProgressNode
 import dev.jasonpearson.automobile.protocol.PrototypePushAction
@@ -148,7 +151,18 @@ private fun hasSingleChild(node: PrototypeNode): Boolean =
     node is PrototypeBottomSheetNode ||
     node is PrototypeDrawerNode ||
     node is PrototypeDialogNode ||
+    node is PrototypeContextMenuNode ||
+    node is PrototypePopoverNode ||
     node is PrototypeSearchBarNode
+
+private fun PrototypeMenuItem.bound(instance: RepeatInstance): PrototypeMenuItem =
+  if (this is PrototypeMenuEntry)
+    copy(
+      label = instance.display(label),
+      trailingText = trailingText?.let(instance::display),
+      onTap = onTap?.map { it.bound(instance) },
+    )
+  else this
 
 private fun adaptiveChildEntries(
   node: PrototypeAdaptiveNode,
@@ -701,16 +715,7 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         shared = shared,
         visibleWhen = visibleWhen,
         openWhen = openWhen.copy(key = instance.interpolate(openWhen.key)),
-        items =
-          items.map { item ->
-            if (item is PrototypeMenuEntry)
-              item.copy(
-                label = instance.display(item.label),
-                trailingText = item.trailingText?.let(instance::display),
-                onTap = item.onTap?.map { it.bound(instance) },
-              )
-            else item
-          },
+        items = items.map { it.bound(instance) },
       )
     is PrototypeListItemNode ->
       copy(
@@ -725,6 +730,28 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         visibleWhen = visibleWhen,
         trailing = trailing?.bound(instance),
         swipeActions = swipeActions?.bound(instance),
+      )
+    is PrototypeContextMenuNode ->
+      copy(
+        semantics = semantics,
+        onAppear = onAppear,
+        onTap = onTap,
+        styleWhen = styleWhen,
+        shared = shared,
+        visibleWhen = visibleWhen,
+        items = items.map { it.bound(instance) },
+        child = child.bound(instance),
+      )
+    is PrototypePopoverNode ->
+      copy(
+        semantics = semantics,
+        onAppear = onAppear,
+        onTap = onTap,
+        styleWhen = styleWhen,
+        shared = shared,
+        visibleWhen = visibleWhen,
+        openWhen = openWhen.copy(key = instance.interpolate(openWhen.key)),
+        child = child.bound(instance),
       )
     is PrototypeDialogNode ->
       copy(
@@ -998,12 +1025,34 @@ private fun PrototypeRequestAction.boundRequest(instance: RepeatInstance): Proto
 private fun PrototypePlatformAction.boundPlatform(instance: RepeatInstance) =
   copy(
     args =
-      args?.mapValues { (_, value) -> (value as? JsonObject)?.let(instance::dataValue) ?: value },
+      args?.mapValues { (_, value) ->
+        (value as? JsonObject)?.let { instance.platformArgument(call, it) } ?: value
+      },
     into = into?.let(instance::dataPath),
     statusKey = statusKey?.let(instance::interpolate),
     onSuccess = onSuccess?.map { it.bound(instance) },
     onError = onError?.map { it.bound(instance) },
   )
+
+/**
+ * `share.open` is the one call whose literal text takes placeholders, so its `{item.field}` and
+ * `{index}` are filled in here, where the row is known; the tap fills in the rest.
+ */
+private fun RepeatInstance.platformArgument(
+  call: String,
+  binding: EmitContextBinding,
+): EmitContextBinding {
+  val literal = binding["value"]
+  if (call != "share.open" || literal == null) return dataValue(binding)
+  fun bind(value: JsonElement): JsonElement =
+    when {
+      value is JsonObject -> JsonObject(value.mapValues { bind(it.value) })
+      value is JsonArray -> JsonArray(value.map(::bind))
+      value is JsonPrimitive && value.isString -> JsonPrimitive(interpolate(value.content))
+      else -> value
+    }
+  return JsonObject(binding + ("value" to bind(literal)))
+}
 
 /** This object with the text at [key] interpolated; anything else there stays. */
 private fun JsonObject.boundText(key: String, instance: RepeatInstance): JsonObject {

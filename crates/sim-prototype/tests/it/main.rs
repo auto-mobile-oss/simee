@@ -11,6 +11,7 @@ mod corpus;
 mod embed_export;
 mod library_modules;
 mod limits;
+mod media_upload;
 mod mock;
 mod mock_rooms;
 mod motion;

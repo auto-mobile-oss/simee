@@ -1,0 +1,94 @@
+{
+  "id": "context-menu",
+  "window": {
+    "placement": {
+      "type": "fullscreen"
+    }
+  },
+  "state": {
+    "open": false
+  },
+  "root": {
+    "type": "column",
+    "children": [
+      {
+        "type": "contextMenu",
+        "testTag": "photo",
+        "child": {
+          "type": "card",
+          "children": [
+            {
+              "type": "text",
+              "text": "Lake at dawn"
+            }
+          ]
+        },
+        "items": [
+          {
+            "label": "Share",
+            "icon": "share",
+            "trailingText": "Send",
+            "onTap": [
+              {
+                "type": "emit",
+                "name": "share"
+              }
+            ]
+          },
+          {
+            "type": "divider"
+          },
+          {
+            "label": "Delete",
+            "icon": "delete",
+            "enabled": false
+          }
+        ]
+      },
+      {
+        "type": "box",
+        "children": [
+          {
+            "type": "button",
+            "label": "Details",
+            "onTap": [
+              {
+                "type": "setState",
+                "key": "open",
+                "value": true
+              }
+            ]
+          },
+          {
+            "type": "popover",
+            "testTag": "details",
+            "openWhen": {
+              "key": "open",
+              "equals": true
+            },
+            "child": {
+              "type": "column",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Taken in May"
+                },
+                {
+                  "type": "button",
+                  "label": "Done",
+                  "onTap": [
+                    {
+                      "type": "setState",
+                      "key": "open",
+                      "value": false
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

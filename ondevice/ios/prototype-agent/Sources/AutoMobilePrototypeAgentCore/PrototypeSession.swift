@@ -174,7 +174,7 @@ struct PrototypeSession {
         guard let root = spec?.root else { return [] }
         func visit(_ node: PrototypeNode, _ path: String) -> [(String, [PrototypeAction])] {
             guard node.visibleWhen?.holds(state) ?? true else { return [] }
-            if ["bottomSheet", "dialog", "menu", "snackbar"].contains(node.type),
+            if ["bottomSheet", "dialog", "menu", "popover", "snackbar"].contains(node.type),
                !(node.openWhen?.holds(state) ?? false) { return [] }
             let own = node.onAppear.map { [(path, $0)] } ?? []
             return own + node.currentChildEntries(path: path, pages: pages, stacks: stacks, state: state)
@@ -1882,6 +1882,17 @@ extension PrototypeSession {
         return events + completePlatformCall(id, .success(PrototypeClipboardModule.pasteValue(text)), durationMs: 0)
     }
 
+    /// Whether a binding copies a secure state key, by name, through a derived value or in an object.
+    private static func readsSecureState(_ binding: JSONValue, secure: Set<String>, spec: PrototypeSpec) -> Bool {
+        guard !secure.isEmpty, let fields = binding.objectFields else { return false }
+        if let members = fields["object"]?.objectFields {
+            return members.values.contains { readsSecureState($0, secure: secure, spec: spec) }
+        }
+        if let key = fields["state"]?.stringValue { return secure.contains("state:\(key)") }
+        guard let name = fields["derived"]?.stringValue, let entry = spec.derive?[name] else { return false }
+        return PrototypeDerive.stateKeys(entry).contains { secure.contains("state:\($0)") }
+    }
+
     private mutating func runPlatform(_ action: PrototypeAction) -> [PrototypeEvent] {
         guard let spec else { return [] }
         var events: [PrototypeEvent] = []
@@ -1903,11 +1914,28 @@ extension PrototypeSession {
             case let .failure(error): failure = .failure(.invalidArgs, error.message)
             }
         }
+        if action.call == "share.open" {
+            // A secure key is left out, so its placeholder stays as written; a binding to one is refused.
+            let secure = Set(spec.storage?.secure ?? [])
+            if (action.args ?? [:]).values.contains(where: { Self.readsSecureState($0, secure: secure, spec: spec) }) {
+                failure = .failure(.invalidArgs, "Secure state cannot be copied to platform args")
+            }
+            var shareInputs: [String: JSONValue] = [
+                "state": .object(state.filter { !secure.contains("state:\($0.key)") }),
+            ]
+            shareInputs["data"] = spec.data.map(JSONValue.object)
+            for (name, value) in args {
+                args[name] = PrototypeShare.bindArgument(name, value, shareInputs)
+            }
+        }
         let call = PlatformCall(callId: "p-\(platformIssued)", call: action.call ?? "", args: args)
+        // The share sheet waits for the user unless the action sets `timeoutMs`: the default is far
+        // shorter than choosing where to share. Teardown still closes it.
         let job = PrototypePlatformJob(
             call: call,
             timeoutMs: action.timeoutMs.flatMap { Int(exactly: $0) }
-                ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS")
+                ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS"),
+            waitsForUser: action.call == "share.open" && action.timeoutMs == nil
         )
         let pending = PrototypeInFlightPlatformCall(
             job: job, action: action, eventData: platformEventData,

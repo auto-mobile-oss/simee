@@ -106,8 +106,12 @@ mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
+#[cfg(all(test, unix))]
+mod error_codes_tests;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
+pub use pool_timer::run_pools;
+mod device_incidents;
 mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -119,6 +123,7 @@ mod device_reset;
 mod device_snapshot;
 mod failure;
 mod farm;
+mod farm_metrics;
 mod finish;
 mod focus_navigate;
 mod forward;
@@ -149,8 +154,10 @@ mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod pool_timer;
 mod prototype;
 mod prototype_export;
+mod ready;
 mod record_calls;
 mod record_touches;
 mod sdk_request;
@@ -186,6 +193,7 @@ mod methods;
 pub mod metrics;
 mod mic_source;
 mod perf_query;
+mod perf_watch;
 #[cfg(test)]
 mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
@@ -951,6 +959,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     perf::start_sampler();
     record::startup_scan();
     watch_sessions();
+    run_pools();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -964,6 +973,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     perf::start_sampler();
     let listener = bind(path)?;
     watch_sessions();
+    run_pools();
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
     loop {

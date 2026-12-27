@@ -103,7 +103,7 @@ func prototypeModalChangeEndsEditing(
 )
     -> Bool
 {
-    let dialogsAfter = modalsAfter.filter { ["dialog", "menu"].contains($0.type) }
+    let dialogsAfter = modalsAfter.filter { ["dialog", "menu", "popover"].contains($0.type) }
     guard dialogsBefore != dialogsAfter.map(ObjectIdentifier.init) else { return false }
     return !(dialogsAfter.last?.containsVisibleTextField(state: state, pages: pages, stacks: stacks) ?? false)
 }
@@ -111,6 +111,6 @@ func prototypeModalChangeEndsEditing(
 extension [PrototypeNode] {
     /// Identities of the open dialogs and menus among these modals, for `prototypeModalChangeEndsEditing`.
     var dialogIdentities: [ObjectIdentifier] {
-        filter { ["dialog", "menu"].contains($0.type) }.map(ObjectIdentifier.init)
+        filter { ["dialog", "menu", "popover"].contains($0.type) }.map(ObjectIdentifier.init)
     }
 }

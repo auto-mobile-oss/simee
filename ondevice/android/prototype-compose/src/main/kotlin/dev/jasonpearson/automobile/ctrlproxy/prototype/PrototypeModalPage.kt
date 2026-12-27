@@ -22,7 +22,7 @@ internal fun PrototypeModalPage(
   val targets = LocalPrototypeTooltipTargets.current
   val pageBlocked =
     LocalPrototypeDrawerLayers.current.retained.values.any {
-      it.role in setOf("drawer", "dialog", "menu")
+      it.role in setOf("drawer", "dialog", "menu", "popover")
     } || modals.any { blocksPrototypePage(it, layers, targets) }
   LaunchedEffect(pageBlocked) {
     if (pageBlocked) pageFocus.saveFocusedChild() else pageFocus.restoreFocusedChild()
@@ -44,7 +44,7 @@ private fun blocksPrototypePage(
   targets: Map<String, String>,
 ): Boolean {
   if (!node.sheetOpen) return false
-  if (node.role in setOf("dialog", "menu", "drawer")) return true
+  if (node.role in setOf("dialog", "menu", "popover", "drawer")) return true
   return (node.source as? PrototypeTooltipNode)?.spotlight != null &&
     prototypeTooltipHasTarget(node, layers, targets)
 }

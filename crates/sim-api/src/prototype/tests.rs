@@ -11,6 +11,8 @@ use tungstenite::Message;
 
 use super::*;
 
+mod media;
+
 /// The requests the fake received, in order, once the client hung up.
 type Seen = JoinHandle<Vec<Value>>;
 
@@ -580,6 +582,7 @@ fn save_sends_its_files_first_then_pins_and_a_refused_pin_keeps_the_save() {
     let files = json!([{"id": "logo", "path": png}, {"id": "clip", "path": mp4}]);
     let saved = call(&mut state, json!({"action": "save", "spec": spec("a"), "assets": files, "icon": "logo", "pin": true})).unwrap();
     assert_eq!((&saved["saved"]["slug"], &saved["uploaded"]), (&json!("home"), &json!(["logo", "clip"])));
+    assert_eq!(saved["media_sent"], "chunks");
     assert!(saved["pin_error"].as_str().unwrap().contains("device locked"), "{saved}");
     assert_eq!(call(&mut state, json!({"action": "list_saved"})).unwrap()["saved"][0]["label"], "Home");
     assert_eq!(call(&mut state, json!({"action": "clear_storage", "id": "home"})).unwrap()["cleared"], 3);
@@ -601,6 +604,18 @@ fn save_sends_its_files_first_then_pins_and_a_refused_pin_keeps_the_save() {
     );
     assert_eq!((&seen[1]["size"], &seen[3]["offset"]), (&json!(clip.len()), &json!(sim_prototype::asset::CHUNK_BYTES)));
     assert_eq!((&seen[5]["label"], &seen[5]["icon"]), (&json!("home"), &json!("logo")));
+}
+
+/// A saved prototype opens in an activity, whose budget is 4 MiB; the overlay's is 1 MiB (#4054).
+#[test]
+fn save_takes_a_spec_that_show_is_too_small_for() {
+    let mut large = spec("a");
+    large["data"]["note"] = json!("n".repeat(1_100_000));
+    let bad = |p: Value| parse(&p).expect_err("refused");
+    assert!(bad(json!({"action": "show", "spec": large})).contains("invalid spec"));
+    assert!(parse(&json!({"action": "save", "spec": large})).is_ok());
+    large["data"]["note"] = json!("n".repeat(4_194_304));
+    assert!(bad(json!({"action": "save", "spec": large})).contains("invalid spec"));
 }
 
 /// #4874: an MCP client's calls each run on a thread and session of their own. What one shows, the
@@ -755,7 +770,15 @@ fn a_mock_backend_answers_a_shown_prototype() {
 
 /// A fake prototype agent: takes one connection's `hello`, then answers each line from `reply`
 /// (nothing closes the socket).
-fn fake_agent(mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (link::Agent, Seen) {
+fn fake_agent(reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (link::Agent, Seen) {
+    fake_agent_with(&[], reply)
+}
+
+/// [`fake_agent`] with more capabilities.
+fn fake_agent_with(
+    more: &'static [&'static str],
+    mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static,
+) -> (link::Agent, Seen) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = thread::spawn(move || {
@@ -763,7 +786,7 @@ fn fake_agent(mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'stat
         let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
         let hello: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(hello, json!({"type": "hello", "token": "t0"}));
-        let supported = [
+        let mut supported = vec![
             "show_prototype",
             "patch_prototype",
             "dismiss_prototype",
@@ -771,6 +794,7 @@ fn fake_agent(mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'stat
             "put_prototype_asset",
             "simulate_prototype_platform",
         ];
+        supported.extend(more);
         let hello = json!({"type": "hello_result", "agentVersion": "1", "protocolVersion": 1, "capabilities": supported});
         writeln!(stream, "{hello}").unwrap();
         let mut seen = Vec::new();

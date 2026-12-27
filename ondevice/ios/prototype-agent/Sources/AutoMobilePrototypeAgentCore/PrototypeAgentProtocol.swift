@@ -25,6 +25,11 @@ enum PrototypeAgentProtocol {
         "dismiss_prototype",
         "put_prototype_asset",
         "remove_prototype_asset",
+        "put_prototype_asset_begin",
+        "put_prototype_asset_chunk",
+        "put_prototype_asset_commit",
+        "put_prototype_asset_abort",
+        mediaCommitFileCapability,
         "get_prototype_status",
         patchRequest,
         hideForCaptureRequest,
@@ -33,9 +38,14 @@ enum PrototypeAgentProtocol {
         clearStorageRequest,
         advanceClockRequest,
     ] + PrototypeCapabilityLists.agent
+    /// `put_prototype_asset_commit` takes `file`, the name of a file the host left in the app's media folder
+    /// in place of chunks (#4053): only a host that shares the app's file system can.
+    static let mediaCommitFileCapability = "prototype_media_commit_file_v1"
     static let linksCapability = "prototype_links_v1"
     /// Advertised only through the registered `PrototypeSettingsModule`, never the static list.
     static let settingsCapability = "prototype_platform_settings_v1"
+    /// Advertised only through the registered `PrototypeShareModule`.
+    static let shareCapability = "prototype_platform_share_v1"
     static let nestedRepeatCapability = "prototype_nested_repeat_v1"
     /// `style.effects` (#15130): all ten looks render, the shader-sampled ones falling back to no effect
     /// on a node SwiftUI backs with a platform view, reported in `degradedEffects`.

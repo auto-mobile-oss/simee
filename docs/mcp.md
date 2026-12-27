@@ -397,7 +397,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `app_info`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `ready`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `app_info`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
 | `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad` | Android |
@@ -468,6 +468,8 @@ reverse):
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS watch-phone: `adb-forward`, saved in both AVDs and rebuilt on boot, see [design/device-links.md](design/device-links.md)) |
 | `boot` with `companions` | Android, iOS (also boots the devices it is linked to, the phone first, each as `boot`, the group admitted as one with refuse or wait (all or none); the result's `companions` lists each with `booted` or its `error`, and a client limited to some devices is refused unless every linked device is allowed; and a companion that fails doesn't fail the call; it is the same task as `boot`) |
 | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_query`, `perf_record_compare`, `perf_record_delete`, `perf_retention`, `mem_artifacts`, `mem_artifact`, `mem_artifact_delete` | Android, iOS (`mem_artifact*` are the memory tools' kept heap dumps and reports: `mem_artifact_delete` always confirms; the performance store in `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows), by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` always confirms, and `perf_retention` confirms a change (a shorter retention deletes what it drops) but not a read with no limit named; see [research/perf-store.md](research/perf-store.md)) |
+| `perf_watch` | Android, iOS (the device's samples as they are recorded, a long poll by cursor; the device is sampled once a second from the first call until 90 s after the last; a task) |
+| `device_incidents` | Android, iOS (the emulators simee booted that went away without `shutdown`, newest first: exit code or signal, the end of `emu.log`, the last kept frame; a simulator has none until a broker session records its loss) |
 | `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` folds a window into an unexpired baseline of the same name at `weight`, and refuses one otherwise unless `replace: true` starts it over; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
@@ -520,6 +522,9 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/apps/{bundle_id}` | One app's version and build, signing, entry points and deep links (`app_info`) |
 | `simee://devices/{device}/tree` | Every window's accessibility tree now (`observe`; a booted device); a subscription says when what is on the screen changed |
 | `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; a booted device) |
+| `simee://devices/{device}/failures` | The device's 20 newest crash reports (`crash_reports`; a booted device); a subscription follows `failures_watch` |
+| `simee://devices/{device}/perf` | The last minute of its recorded frame rate, CPU and memory (`perf_series`); a subscription samples the device and follows `perf_watch` |
+| `simee://devices/{device}/incidents` | The times its emulator went away without simee stopping it (`device_incidents`); a subscription says when it is lost again |
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
 | `simee://devices/{device}/sdk-events/{bundle_id}` | The events the AutoMobile SDK in an app sent (`sdk_events` without a cursor): the oldest 1000 the log holds, with `cursor`, `dropped` and `connected`; a subscription says when the log changes |
@@ -546,9 +551,9 @@ toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` tools
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `simee://outputs/{id}` is served by every server, to the client that made the call.
 `resources/list` includes each device's resources that apply to it (screens for a booted device,
-its tree, logs, processes and apps too, and the apps of a simulator that is off), and `resources/templates/list` the
+its tree, logs, processes, failures, performance and apps too, and the apps of a simulator that is off), and `resources/templates/list` the
 templates. Preferences, database queries and an app's details are templates only, since every app
-has some. (An emulator's console is the `console` tool.) A device that doesn't exist is the
+has some, and so are a device's losses, which most never have. (An emulator's console is the `console` tool.) A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier
 ones); one that isn't running is an internal error that says so.
 
@@ -589,6 +594,8 @@ state at that moment:
 | `logs` | 1 s, through the device's log stream (the first read starts it; later reads spawn no `log show`) | A new newest line: lines aging out of the window say nothing, and a burst is one notification |
 | `network` | 1 s | A request was logged (the newest `seq` moves, or a request's `proxy_id` is not the one you last saw: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
 | `network/errors`, `network/slow`, `network/stats` | 1 s | Another request failed, another took 2 s or more, or any was logged; a proxy restart asks you to read again, as for `network` |
+| `perf` | 1 s, a poll of `perf_watch` | Samples were recorded |
+| `failures` | 2 s, a poll of `failures_watch` | A failure was filed, also one filed while the device couldn't be read |
 | `tree` | 1 s | A window, a node or the focus differs; when the tree was read and how long it took don't count |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
@@ -850,6 +857,11 @@ CI job) need no agreed ports. The TLS and non-loopback rules apply to every port
 `simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
 the server printed.
 
+`GET /readyz` says whether this host can take work: 200 or 503, with `ready`'s answer (`{ready, reasons,
+capacity: {ios: {free, max}, android: {free, max}}}`) as JSON. It needs no token, so a load balancer can poll it
+every few seconds: it starts no process, and its reasons name pools and goldens but no path. On a loopback
+bind it answers loopback host names only, as `/mcp` does. [farm.md](farm.md#a-host-service) says what `ready` checks.
+
 ### Private daemon
 
 A harness that starts `simee mcp --http` for its own use can have it clean up after itself
@@ -1036,7 +1048,8 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
   "When a session is released").
 - `session_open` with `mcp` over HTTP mints a bearer token for one session's device only, with no fleet
   tools, that dies at `session_close` or the session's end ([mcp-safety.md](mcp-safety.md) "A token for one
-  session's device").
+  session's device"). The client sends it to the answered `mcp.url` as `Authorization: Bearer <token>`: the
+  token is the line in the file `mcp.token_file` names, or `mcp.token` when `inline_token: true` asked for it.
 - A `--no-default-features` build has no TLS and no OAuth. Over HTTPS the token is protected from the
   network. Without TLS, for access from another
   machine put the server behind a TLS-terminating reverse proxy (nginx, Caddy) on the same host,

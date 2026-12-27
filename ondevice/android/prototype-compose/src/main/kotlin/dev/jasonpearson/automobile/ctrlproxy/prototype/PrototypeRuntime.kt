@@ -1729,7 +1729,27 @@ class PrototypeRuntime(
         is PrototypeDataValue.Failure -> return resolved
       }
     }
+    if (action.call == "share.open") {
+      val inputs = shareInputs()
+      args.entries.forEach { it.setValue(PrototypeShare.bindArgument(it.key, it.value, inputs)) }
+    }
     return PrototypeDataValue.Resolved(JsonObject(args))
+  }
+
+  /** What the placeholders in shared text read. A secure key is left out, so its name stays. */
+  private fun shareInputs(): JsonObject {
+    val secure = current.spec.storage?.secure.orEmpty()
+    return buildJsonObject {
+      put(
+        "state",
+        JsonObject(
+          current.state
+            .filterKeys { "state:$it" !in secure }
+            .mapValues { EmitContextResolver.scalar(it.value) },
+        ),
+      )
+      current.spec.data?.let { put("data", it) }
+    }
   }
 
   private fun platformCallPayload(
@@ -1836,7 +1856,8 @@ class PrototypeRuntime(
     call: PrototypePlatformDispatcher.Pending,
     error: PlatformError?,
   ) {
-    if (error?.code == PlatformErrorCode.CANCELLED) return
+    // A user's cancel runs onError like any failure; a call the runtime ended runs nothing.
+    if (call.ended) return
     val action = call.action
     val actions = (if (error == null) action.onSuccess else action.onError).orEmpty()
     if (actions.isEmpty() || !current.active || !requireValid(actions)) return
@@ -2661,6 +2682,8 @@ internal fun prototypeDescendants(node: PrototypeNode): List<PrototypeNode> =
     is PrototypeBottomSheetNode -> listOf(node.child)
     is PrototypeDrawerNode -> listOf(node.child)
     is PrototypeDialogNode -> listOfNotNull(node.child)
+    is PrototypeContextMenuNode -> listOf(node.child)
+    is PrototypePopoverNode -> listOf(node.child)
     is PrototypeSearchBarNode -> listOfNotNull(node.child)
     else -> emptyList()
   }

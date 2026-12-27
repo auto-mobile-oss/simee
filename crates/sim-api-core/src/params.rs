@@ -415,7 +415,7 @@ fn opt_number(p: &Value, key: &str) -> Result<Option<f64>, String> {
 }
 
 /// An optional whole number (a count, milliseconds): absent is `None`, anything else is refused.
-fn opt_whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
+pub fn opt_whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("`{key}` must be a whole number")),
