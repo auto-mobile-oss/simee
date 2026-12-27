@@ -6675,6 +6675,7 @@ class SessionCloseResult(_SessionCloseResult, total=False):
     reset_error: str
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionCloseResultLease(TypedDict):
@@ -6715,6 +6716,7 @@ class SessionOpenResult(_SessionOpenResult, total=False):
     label: str
     mcp: SessionOpenResultMcp
     replayed: bool
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionOpenResultLease(TypedDict):
@@ -6772,6 +6774,7 @@ class SessionStatusResult(_SessionStatusResult, total=False):
     reset_error: str
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionStatusResult2(TypedDict):
@@ -6844,6 +6847,7 @@ class SessionsResultSessionsItem(_SessionsResultSessionsItem, total=False):
     reset_error: str
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionsResultSessionsItemLease(TypedDict):
