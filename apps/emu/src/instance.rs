@@ -1437,6 +1437,9 @@ pub struct BootPlan {
     /// with the balloon's, or why the image has none (the boot goes on as it was). None on arm64 and
     /// on a board without virtio-gpu ([`pipe_gles`]).
     pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
+    /// The touchscreen's driver (#5643, `emu_avd::balloon_driver::input`), loaded the same way on the
+    /// same boards as [`Self::gpu_driver`], or why the image has none.
+    pub input_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
     /// The first stage's `/init` (#4826, `emu_avd::init_wait`): the image's own without a 2 s wait, or as shipped, or a setting that
     /// can't be read (the boot refuses to start). None on arm64 and on API 30 and older, which boot as they are.
     pub init: Option<std::result::Result<emu_avd::init_wait::Init, String>>,
@@ -1594,6 +1597,8 @@ impl BootPlan {
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
             gpu_driver: (avd.is_x86_64() && !pipe_gles(avd) && !as_shipped)
                 .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string())),
+            input_driver: (avd.is_x86_64() && !pipe_gles(avd) && !as_shipped)
+                .then(|| emu_avd::balloon_driver::input(&avd.sysdir).map_err(|e| e.to_string())),
             init: None,
             timeouts: None,
             watch_adb: None,
@@ -1713,7 +1718,9 @@ impl BootPlan {
         }
         // One archive for every driver: a second one's module lists would replace the first's.
         let mut drivers = None::<emu_avd::balloon_driver::Driver>;
-        for (what, driver) in [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver)] {
+        for (what, driver) in
+            [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver), ("the touchscreen driver", &self.input_driver)]
+        {
             match driver {
                 Some(Ok(d)) => {
                     drivers = Some(match drivers.take() {
@@ -1970,6 +1977,14 @@ impl std::fmt::Display for BootPlan {
                 writeln!(f, "gpu       {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
             }
             Some(Err(why)) => writeln!(f, "gpu       no driver at boot: {why}")?,
+        }
+        match &self.input_driver {
+            None => {}
+            Some(Ok(d)) => {
+                let names: Vec<&str> = d.modules.iter().map(|(n, ..)| n.as_str()).collect();
+                writeln!(f, "input     {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
+            }
+            Some(Err(why)) => writeln!(f, "input     no driver at boot: {why}")?,
         }
         match &self.init {
             None => {}
@@ -4198,6 +4213,36 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(missing.to_string().contains("balloon   no driver at boot"), "{missing}");
     }
 
+    /// An x86_64 image gets its touchscreen's driver from first-stage init too (#5643), in the GPU's
+    /// archive; arm64 is left alone, and an image without the module boots with the GPU's only.
+    #[test]
+    fn x86_touchscreen_driver_is_appended_with_the_gpus() {
+        const KO: &[u8] = b"\x7fELF\0vermagic=6.12.81-android17-0 SMP preempt mod_unload x86_64\0";
+        let s = sdk("input-driver");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        let ramdisk = emu_avd::testing::ramdisk("virtio_mmio.ko\n", "/lib/modules/virtio_mmio.ko:\n");
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        let modules_load = |plan: &BootPlan| {
+            let initrd = plan.initrd().expect("initrd");
+            let added = &initrd[ramdisk.len()..initrd.len() - plan.bootconfig.encode().len()];
+            let unpacked = emu_avd::debug_boot::unlz4_legacy(added).expect("added");
+            let es = sim_core::initramfs::entries(&unpacked).expect("entries");
+            String::from_utf8(sim_core::initramfs::file(&es, "lib/modules/modules.load").expect("load").to_vec()).expect("utf8")
+        };
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", KO), ("virtio_input.ko", KO), ("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(plan.to_string().contains("input     virtio_input.ko from system_dlkm"), "{plan}");
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\nvirtio_input.ko\n");
+
+        let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
+        assert!(arm.input_driver.is_none());
+
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", KO), ("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(plan.to_string().contains("input     no driver at boot"), "{plan}");
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\n");
+    }
+
     /// An x86_64 image gets its GPU driver from first-stage init (#4983, #5423), alone or with the
     /// balloon's in one archive; arm64 and a board without virtio-gpu get nothing; a missing module
     /// is a line on stderr and the boot goes on.
@@ -4391,7 +4436,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
         let as_shipped = |p: &BootPlan, by: &str| {
             assert_eq!(p.unmodified.as_deref(), Some(by));
-            assert!(p.init.is_none() && p.gpu_driver.is_none() && p.vendor_fix.is_none() && p.system_ca.is_none(), "{p}");
+            assert!(
+                p.init.is_none() && p.gpu_driver.is_none() && p.input_driver.is_none() && p.vendor_fix.is_none() && p.system_ca.is_none(),
+                "{p}"
+            );
             assert!(p.disks.iter().all(|d| d.patch.is_none()), "{p}");
             assert!(p.initrd().expect("initrd").starts_with(&ramdisk));
             assert_eq!(added(p), 0, "the ramdisk and the bootconfig, no more");

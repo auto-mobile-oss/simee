@@ -606,6 +606,8 @@ data class PutPrototypeAssetBegin(
   val mimeType: String,
   val size: Long,
   val sha256: String,
+  /** The upload becomes a device media item (#4055), which may also be a PNG, JPEG or WebP. */
+  val item: Boolean = false,
 ) : WebSocketRequest()
 
 /**
@@ -636,6 +638,48 @@ data class PutPrototypeAssetCommit(override val requestId: String? = null, val i
 @SerialName("put_prototype_asset_abort")
 data class PutPrototypeAssetAbort(override val requestId: String? = null, val id: String) :
   WebSocketRequest()
+
+/**
+ * Turns the committed upload [upload] into a device media item (#4055) of the shown prototype [id].
+ * The upload is gone afterwards; the reply's `mediaItems` holds the one new item. [toString] never
+ * renders [name], which is the user's file name.
+ */
+@Serializable
+@SerialName("put_prototype_media_item")
+data class PutPrototypeMediaItem(
+  override val requestId: String? = null,
+  val id: String,
+  val upload: String,
+  val name: String? = null,
+) : WebSocketRequest() {
+  override fun toString(): String =
+    "PutPrototypeMediaItem(requestId=$requestId, id=$id, upload=$upload)"
+}
+
+/** The media items the shown prototype [id] holds, in the order they came. */
+@Serializable
+@SerialName("list_prototype_media")
+data class ListPrototypeMedia(override val requestId: String? = null, val id: String) :
+  WebSocketRequest()
+
+/** One chunk of an [item] of the shown prototype [id], or of its thumbnail, from [offset]. */
+@Serializable
+@SerialName("read_prototype_media")
+data class ReadPrototypeMedia(
+  override val requestId: String? = null,
+  val id: String,
+  val item: String,
+  val offset: Long,
+) : WebSocketRequest()
+
+/** Drops [items] of the shown prototype [id]. Idempotent. */
+@Serializable
+@SerialName("remove_prototype_media")
+data class RemovePrototypeMedia(
+  override val requestId: String? = null,
+  val id: String,
+  val items: List<String>,
+) : WebSocketRequest()
 
 // =============================================================================
 // Storage Requests
