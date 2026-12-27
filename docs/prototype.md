@@ -50,9 +50,9 @@ What this doesn't do:
 - `show` and `prototype_export` still take a spec of at most 1 MiB, on both platforms. `save` takes
   4 MiB and is Android only. The iOS viewer loads and shares a larger spec, but reports its size
   instead of drawing it.
-- No renderer plays a saved prototype's media yet. CtrlProxy keeps the files with the prototype, but
-  neither viewer app (ProtoViewer on Android, the prototype library on iOS) has the `media` module, so
-  both refuse to import a spec that uses it, as they did before.
+- Only CtrlProxy plays a saved prototype's media: it keeps the files with the prototype and its
+  `videoPlayer` reads them there. Neither viewer app (ProtoViewer on Android, the prototype library on iOS)
+  has the `media` module, so both refuse to import a spec that uses it, as they did before.
 - ProtoViewer reads a bundle of at most 20 MiB plus 64 KiB, the limit without media, because it holds
   what another app or a link sends it in memory.
 - Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
@@ -200,7 +200,8 @@ also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, nam
 the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
 An image is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
 full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM: such an
-item has no size, duration or thumbnail there. No node plays a video item yet.
+item has no size, duration or thumbnail there. No node plays a video item yet: a
+`videoPlayer` whose source names one stops with `source_not_found`.
 
 Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
 left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
@@ -487,7 +488,8 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
   `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
   it, by a slider for one, seeks once it has rested for 250 ms.
-- **What it plays.** Uploads only: a source is `{asset}`, or `{data}` that names one. A URL is refused with
+- **What it plays.** Uploads, and the media saved with a prototype that CtrlProxy opens from its shortcut: a source
+  is `{asset}`, or `{data}` that names one. A URL is refused with
   `blocked_egress` before any player exists, because playing one through the network switch and the egress
   policy isn't written yet. Media3 is linked without an HTTP client and gets files and packaged assets only.
   iOS refuses WebM and Ogg with `unsupported_format` and says why: AVFoundation can't open them.
@@ -501,10 +503,11 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
 - **Simulating.** `prototype {action: simulate}` takes `media.ended` and `media.error` for a real player. It no longer
   moves a player's clock (`media.statusChanged` with `advanceMs`), and queues, which only the fake players
   had, are refused in both agents (`prototype_platform_media_queue_v1`).
-- **What it adds to the apps.** CtrlProxy's APK went from 30,385,178 to 32,953,370 B (+2,568,192 B, 2.45 MiB) and
-  the app shell's from 22,788,704 to 25,422,432 B (+2,633,728 B, 2.51 MiB): Media3's classes and what they bring,
-  nearly all of it dex. Measured 2026-12-27 on the plain Bazel builds of this change and of 75b6838e3; those builds
-  don't shrink code (R8), so a shrunk one would add less.
+- **What it adds to the apps.** CtrlProxy's APK went from 30,524,521 to 33,080,425 B (+2,555,904 B, 2.44 MiB) and
+  the app shell's from 22,899,375 to 25,524,911 B (+2,625,536 B, 2.50 MiB): Media3's classes and what they bring,
+  nearly all of it dex. ProtoViewer's grew by 40,960 B, the shared renderer's part without Media3. Measured
+  2026-12-27 on the plain Bazel builds of this change and of f3773751d; those builds don't shrink code (R8), so a
+  shrunk one would add less.
 - **Not there.** Captions (`media.setCaptions` is refused), the samples `tone440` and others, queues, HLS, DASH
   and a media session. The contract has no field or call for fullscreen, so there is none.
 
