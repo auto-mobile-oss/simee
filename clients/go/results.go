@@ -1536,6 +1536,69 @@ type DeviceFinishResultSwatchesItem struct {
 	Label string `json:"label"`
 }
 
+// DeviceIncidentsResult is part of a result.
+type DeviceIncidentsResult struct {
+	Incidents []DeviceIncidentsResultIncidentsItem `json:"incidents"`
+	Note      *string                              `json:"note,omitzero"`
+}
+
+// DeviceIncidentsResultIncidentsItem is part of a result.
+type DeviceIncidentsResultIncidentsItem struct {
+	AvdName *string `json:"avd_name,omitzero"`
+	// One of "watched_process_exit", "discovery_miss", "adb_transport_failure", "adb_server_reset", "serial_reuse".
+	Detection    string  `json:"detection"`
+	Device       string  `json:"device"`
+	Id           string  `json:"id"`
+	LastAdbState *string `json:"last_adb_state,omitzero"`
+	LastFrame    *string `json:"last_frame,omitzero"`
+	ObservedAtMs float64 `json:"observed_at_ms"`
+	OutputTail   *string `json:"output_tail,omitzero"`
+	// One of "adopted".
+	OutputUnavailable *string                                        `json:"output_unavailable,omitzero"`
+	ProcessExit       *DeviceIncidentsResultIncidentsItemProcessExit `json:"process_exit,omitzero"`
+	Recovery          DeviceIncidentsResultIncidentsItemRecovery     `json:"recovery"`
+	ReplacementDevice *string                                        `json:"replacement_device,omitzero"`
+	Session           *DeviceIncidentsResultIncidentsItemSession     `json:"session,omitzero"`
+	UpdatedAtMs       float64                                        `json:"updated_at_ms"`
+}
+
+// DeviceIncidentsResultIncidentsItemProcessExit is part of a result.
+type DeviceIncidentsResultIncidentsItemProcessExit struct {
+	Code   *float64 `json:"code"`
+	Signal *string  `json:"signal,omitzero"`
+}
+
+// DeviceIncidentsResultIncidentsItemRecovery is part of a result.
+type DeviceIncidentsResultIncidentsItemRecovery struct {
+	Attempts []DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem `json:"attempts"`
+	// One of "recovered", "exhausted", "not_attempted".
+	Outcome *string                                          `json:"outcome,omitzero"`
+	Policy  DeviceIncidentsResultIncidentsItemRecoveryPolicy `json:"policy"`
+}
+
+// DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem is part of a result.
+type DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem struct {
+	Attempt float64 `json:"attempt"`
+	// One of "failed", "succeeded".
+	Outcome string `json:"outcome"`
+}
+
+// DeviceIncidentsResultIncidentsItemRecoveryPolicy is part of a result.
+type DeviceIncidentsResultIncidentsItemRecoveryPolicy struct {
+	MaxAttempts float64 `json:"max_attempts"`
+	OnLoss      bool    `json:"on_loss"`
+}
+
+// DeviceIncidentsResultIncidentsItemSession is part of a result.
+type DeviceIncidentsResultIncidentsItemSession struct {
+	HasReceivedHeartbeat bool    `json:"has_received_heartbeat"`
+	HeartbeatTimeoutMs   float64 `json:"heartbeat_timeout_ms"`
+	LastHeartbeatMs      float64 `json:"last_heartbeat_ms"`
+	Session              string  `json:"session"`
+	// One of "recovering", "active", "awaiting_device", "released".
+	State string `json:"state"`
+}
+
 // DeviceLeaseResult is part of a result.
 type DeviceLeaseResult struct {
 	Action    string                          `json:"action"`
@@ -2529,6 +2592,15 @@ type HardwareKeyboardResult struct {
 	// One of "native", "stock".
 	BackendUsed string `json:"backend_used"`
 	On          bool   `json:"on"`
+}
+
+// HelpResult2Item is part of a result.
+type HelpResult2Item struct {
+	Class      string `json:"class"`
+	Code       string `json:"code"`
+	Meaning    string `json:"meaning"`
+	Retryable  bool   `json:"retryable"`
+	SameDevice bool   `json:"same_device"`
 }
 
 // HelpResultItem is part of a result.
@@ -4591,6 +4663,22 @@ type PerfSeriesResultSeriesItemPointsItem struct {
 	T     float64 `json:"t"`
 }
 
+// PerfWatchResult is part of a result.
+type PerfWatchResult struct {
+	Cursor         string                       `json:"cursor"`
+	Device         string                       `json:"device"`
+	MissedPossible *bool                        `json:"missed_possible,omitzero"`
+	More           *bool                        `json:"more,omitzero"`
+	Note           *string                      `json:"note,omitzero"`
+	Samples        []PerfWatchResultSamplesItem `json:"samples"`
+}
+
+// PerfWatchResultSamplesItem is part of a result.
+type PerfWatchResultSamplesItem struct {
+	T      float64        `json:"t"`
+	Values map[string]any `json:"values"`
+}
+
 // PhoneCallResultItem is part of a result.
 type PhoneCallResultItem struct {
 	// One of "inbound", "outbound".
@@ -5275,6 +5363,31 @@ type Reading struct {
 	Property string  `json:"property"`
 	Status   string  `json:"status"`
 	Value    any     `json:"value"`
+}
+
+// ReadyResult is part of a result.
+type ReadyResult struct {
+	Capacity ReadyResultCapacity `json:"capacity"`
+	Ready    bool                `json:"ready"`
+	Reasons  []string            `json:"reasons"`
+}
+
+// ReadyResultCapacity is part of a result.
+type ReadyResultCapacity struct {
+	Android ReadyResultCapacityAndroid `json:"android"`
+	Ios     ReadyResultCapacityIos     `json:"ios"`
+}
+
+// ReadyResultCapacityAndroid is part of a result.
+type ReadyResultCapacityAndroid struct {
+	Free *float64 `json:"free"`
+	Max  *float64 `json:"max"`
+}
+
+// ReadyResultCapacityIos is part of a result.
+type ReadyResultCapacityIos struct {
+	Free *float64 `json:"free"`
+	Max  *float64 `json:"max"`
 }
 
 // ReclaimResult is part of a result.
@@ -6377,6 +6490,7 @@ type SessionOpenResult struct {
 	Installed []string                  `json:"installed,omitzero"`
 	Lease     SessionOpenResultLease    `json:"lease"`
 	Liveness  SessionOpenResultLiveness `json:"liveness"`
+	Mcp       *SessionOpenResultMcp     `json:"mcp,omitzero"`
 	Owner     string                    `json:"owner"`
 	// One of "android", "ios".
 	Platform    string                   `json:"platform"`
@@ -6397,6 +6511,13 @@ type SessionOpenResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
+}
+
+// SessionOpenResultMcp is part of a result.
+type SessionOpenResultMcp struct {
+	Token     *string `json:"token,omitzero"`
+	TokenFile *string `json:"token_file,omitzero"`
+	Url       string  `json:"url"`
 }
 
 // SessionOpenResultReceipt is part of a result.
