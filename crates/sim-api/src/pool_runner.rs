@@ -696,7 +696,9 @@ pub(crate) fn drain(t: &mut dyn Methods, state: &Path, name: &str, confirm: bool
         return Err(format!("`{name}` isn't a pool name"));
     }
     if !confirm {
-        return Err(format!("pool_drain shuts down pool `{name}`'s members and deletes those it created: pass confirm: true"));
+        return Err(format!(
+            "missing parameter `confirm`: pool_drain shuts down pool `{name}`'s members and deletes those it created: pass confirm: true"
+        ));
     }
     let mut config = load_config(state, name)?;
     let _held = lock_pool(state, name)?;
@@ -868,7 +870,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "pool_set" => {
             let name = name.ok_or("missing parameter `name`")?;
             if ["platform", "requirements"].iter().all(|k| p.get(k).is_none_or(Value::is_null)) {
-                return Err("missing parameter `platform`: `android` or `ios`, or `requirements` that name it".to_owned());
+                return Err("bad_request: a pool needs its `platform` (`android` or `ios`), or `requirements` that name it".to_owned());
             }
             let mut settings = p.clone();
             if let Some(fields) = settings.as_object_mut() {
