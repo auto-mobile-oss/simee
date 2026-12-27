@@ -2768,6 +2768,8 @@ enum Cmd {
         /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
         metrics: Option<String>,
+        #[command(flatten)]
+        mcp: Box<ServeMcp>,
     },
     /// Check or apply a host config: one file with this host's pools, ceilings and server settings (docs/farm.md "A host service").
     Config {
@@ -3034,6 +3036,64 @@ struct InstallAndroid {
     /// Android: if the installed copy is newer or signed with another key, uninstall it, with its data, and install this one.
     #[arg(long)]
     allow_destructive_recovery: bool,
+}
+
+/// `simee serve --mcp-http` (#5460): MCP over HTTP in the socket server's process, with the flags, rules
+/// and defaults `simee mcp --http` has.
+#[derive(clap::Args, Debug, Default)]
+struct ServeMcp {
+    /// Also serve MCP's Streamable HTTP transport on ADDR, as `simee mcp --http ADDR` does (bare: the host config's `mcp.http`, else
+    /// 127.0.0.1:8377), so that `session_open {mcp}` on the socket answers an MCP endpoint for the session's device.
+    // Its id is `http`: the flags below require it as they do `simee mcp`'s.
+    #[arg(id = "http", long = "mcp-http", value_name = "ADDR", num_args = 0..=1)]
+    http: Option<Option<String>>,
+    /// The MCP listener's bearer tokens, one per line (default: `mcp-token` in simee's state directory, created if missing).
+    #[arg(long, value_name = "PATH", requires = "http")]
+    token_file: Option<std::path::PathBuf>,
+    /// Serve MCP without a token, on a loopback ADDR only.
+    #[arg(long, requires = "http", conflicts_with = "token_file")]
+    no_auth: bool,
+    /// Serve MCP on a non-loopback ADDR over plain HTTP: the token crosses the network in the clear.
+    #[arg(long, alias = "insecure", requires = "http")]
+    insecure_remote: bool,
+    #[command(flatten)]
+    safety: mcp_safety::McpSafety,
+    #[command(flatten)]
+    tls: McpTls,
+    #[command(flatten)]
+    oauth: McpOauth,
+    #[command(flatten)]
+    tools: McpTools,
+}
+
+impl ServeMcp {
+    /// Starts the listener and makes it the socket's MCP front; `None` without `--mcp-http`.
+    fn start(&self, host: Option<&sim_core::host_config::HostConfig>) -> Result<Option<sim_mcp::http::Running>> {
+        let Some(addr) = self.addr(host)? else { return Ok(None) };
+        self.safety.install()?;
+        let mut config = mcp_http_config(&addr, self.token_file.clone(), self.no_auth, self.insecure_remote, &self.tls)?;
+        config.oauth = self.oauth.config();
+        config.toolsets = self.tools.toolsets()?;
+        let running = sim_mcp::http::start(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config)?;
+        sim_mcp::http::announce(&running);
+        sim_api::set_mcp_front(running.front());
+        Ok(Some(running))
+    }
+
+    /// Where to listen, if anywhere. The flags that limit MCP clients are refused without a listener:
+    /// they limit nothing on the socket, and an operator could think they did.
+    fn addr(&self, host: Option<&sim_core::host_config::HostConfig>) -> Result<Option<String>> {
+        match &self.http {
+            Some(addr) => {
+                let addr = addr.clone().or_else(|| host.and_then(|h| h.mcp.http.clone()));
+                Ok(Some(addr.unwrap_or_else(|| sim_mcp::http::DEFAULT_ADDR.to_owned())))
+            }
+            None if self.safety != Default::default() || self.tools != Default::default() => {
+                anyhow::bail!("the MCP flags of `simee serve` (policy, audit log, tools) need --mcp-http: they don't limit the socket")
+            }
+            None => Ok(None),
+        }
+    }
 }
 
 /// `simee mcp --http`'s TLS flags. They need a build with the `tls` feature (on by default; `cargo build -p simee
@@ -3372,12 +3432,18 @@ fn real_main() -> Result<()> {
             safety.set_read_only();
         }
     }
+    if let (Cmd::Serve { mcp, .. }, Some((_, config))) = (&mut cli.command, &host)
+        && mcp.http.is_some()
+        && config.mcp.read_only
+    {
+        mcp.safety.set_read_only();
+    }
     let log_file = host.as_ref().and_then(|(_, c)| c.log_file.as_deref());
     let keep_applied = |name| host.as_ref().map_or(Ok(()), |(path, config)| host_cli::keep_applied(name, path, config));
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket, log, metrics, .. } => {
+        Cmd::Serve { socket, log, metrics, mcp, .. } => {
             log.install("serve", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
@@ -3388,9 +3454,12 @@ fn real_main() -> Result<()> {
             }
             sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
             keep_applied("serve")?;
+            // The MCP front first: a `session_open {mcp}` on the socket needs its listener.
+            let _mcp = mcp.start(host.as_ref().map(|(_, config)| config))?;
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
-            let code = sim_api::serve(&path)?;
-            std::process::exit(code);
+            let served = sim_api::serve(&path);
+            sim_mcp::daemon::remove_registered();
+            std::process::exit(served?);
         }
         Cmd::TranscodeWorker => {
             let code = sim_api::run_transcode_worker().map_err(anyhow::Error::msg)?;
@@ -9242,6 +9311,55 @@ mod tests {
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn serve_takes_mcps_http_flags_under_mcp_http() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(["simee", "serve"].iter().chain(args)).map(|c| c.command) {
+            Ok(Cmd::Serve { mcp, .. }) => Ok(mcp),
+            Ok(_) => panic!("serve"),
+            Err(e) => Err(e.to_string()),
+        };
+        let mut host = sim_core::host_config::HostConfig::default();
+        let addr = |args: &[&str], host: Option<&_>| parse(args).expect("parses").addr(host).expect("an address");
+        assert_eq!(addr(&[], Some(&host)), None);
+        assert_eq!(addr(&["--mcp-http"], Some(&host)).as_deref(), Some(sim_mcp::http::DEFAULT_ADDR));
+        host.mcp.http = Some("127.0.0.1:9100".into());
+        assert_eq!(addr(&[], Some(&host)), None, "the file's address is `simee mcp`'s until the flag asks for it");
+        assert_eq!(addr(&["--mcp-http"], Some(&host)).as_deref(), Some("127.0.0.1:9100"));
+        assert_eq!(addr(&["--mcp-http", "127.0.0.1:0"], Some(&host)).as_deref(), Some("127.0.0.1:0"));
+        // The rules of `simee mcp --http`: each flag needs the listener, and they exclude the same ones.
+        for args in [
+            &["--no-auth"][..],
+            &["--token-file", "t"],
+            &["--insecure-remote"],
+            &["--tls-self-signed"],
+            &["--tls-cert", "c", "--tls-key", "k"],
+            &["--oauth-resource", "u", "--oauth-issuer", "i", "--oauth-jwks", "j"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?} without --mcp-http");
+            assert!(parse(&[&["--mcp-http", "127.0.0.1:0"], args].concat()).is_ok(), "{args:?}");
+        }
+        assert!(parse(&["--mcp-http", "127.0.0.1:0", "--no-auth", "--token-file", "t"]).is_err());
+        for args in [&["--read-only"][..], &["--allow-device", "x"], &["--no-audit-log"], &["--tools", "exec"]] {
+            let refused = parse(args).expect("parses").addr(None).expect_err("refused").to_string();
+            assert!(refused.contains("--mcp-http"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn serve_refuses_an_mcp_bind_that_simee_mcp_would_refuse() {
+        for args in [&["--mcp-http", "0.0.0.0:0"][..], &["--mcp-http", "0.0.0.0:0", "--no-auth", "--insecure-remote"]] {
+            let Cmd::Serve { mcp, .. } =
+                Cli::try_parse_from(["simee", "serve", "--no-audit-log"].iter().chain(args)).expect("parses").command
+            else {
+                panic!("serve")
+            };
+            let mut config = mcp_http_config(args[1], None, mcp.no_auth, mcp.insecure_remote, &mcp.tls).expect("config");
+            config.oauth = mcp.oauth.config();
+            let refused = sim_mcp::http::start(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config).err().expect("refused");
+            assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{refused}");
+        }
     }
 
     #[test]

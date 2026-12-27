@@ -859,6 +859,18 @@ CI job) need no agreed ports. The TLS and non-loopback rules apply to every port
 `simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
 the server printed.
 
+### One process for the socket and MCP
+
+`simee serve --mcp-http ADDR` serves the [JSON socket](api.md) and this transport from one process: `ADDR` and every flag of
+`simee mcp --http` for the bind, TLS, tokens, OAuth, policy, audit log and tools mean the same, with the same refusals (the
+flags that limit clients limit MCP's, not the socket's, and are refused without `--mcp-http`). With no `ADDR` it is the host config's
+`mcp.http`, else 127.0.0.1:8377. `session_open {mcp: {}}` on the socket then answers a session's own
+endpoint ([mcp-safety.md](mcp-safety.md) "A token for one session's device"), and `session_close` on either front ends it.
+A session that another process ends loses its token within 2 seconds. A SIGTERM waits for the calls of both. `--pid-file`
+and `--launcher-pid` are `simee mcp --http`'s only.
+
+### Readiness
+
 `GET /readyz` says whether this host can take work: 200 or 503, with `ready`'s answer (`{ready, reasons,
 capacity: {ios: {free, max}, android: {free, max}}}`) as JSON. It needs no token, so a load balancer can poll it
 every few seconds: it starts no process, and its reasons name pools and goldens but no path. On a loopback

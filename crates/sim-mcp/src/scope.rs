@@ -23,7 +23,7 @@
 //! The token's client can't heartbeat the session (it is served no session tools), so the server
 //! does for as long as it runs (`Keeper`): the session ends 2 minutes after the client's last call.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_api::{CallMethod, McpFront};
 use sim_core::error_detail::coded;
 
 use crate::backend::Backend;
@@ -171,6 +172,7 @@ impl Scope {
     fn remove_file(&self) {
         self.ended.store(true, Ordering::SeqCst);
         if let Some(path) = &self.file {
+            lock(&FILES).remove(path);
             let _ = std::fs::remove_file(path);
         }
     }
@@ -181,6 +183,16 @@ struct Ended {
     hash: String,
     why: String,
     at: Instant,
+}
+
+/// The files of the live tokens: a signal's exit runs no destructors ([`remove_files`]).
+static FILES: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Removes every live token's file: the process is about to exit, and its tokens with it.
+pub fn remove_files() {
+    for path in std::mem::take(&mut *lock(&FILES)) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// The live scoped tokens, and for [`ENDED_KEPT`] the ended ones.
@@ -348,6 +360,7 @@ fn write_token(dir: &Path, session: &str, token: &str) -> io::Result<PathBuf> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         match options.open(&path) {
             Ok(mut file) => {
+                lock(&FILES).insert(path.clone());
                 file.write_all(format!("{token}\n").as_bytes())?;
                 return Ok(path);
             }
@@ -392,19 +405,20 @@ pub(crate) struct Scoping {
 }
 
 impl Scoping {
-    fn open(&self, params: &Value) -> Result<Value, String> {
+    /// Runs `session_open` through `call`, with a token when it asks for one.
+    fn open(&self, params: &Value, call: CallMethod<'_>) -> Result<Value, String> {
         let mut params = params.clone();
         let ask = match params.as_object_mut().and_then(|fields| fields.remove("mcp")) {
-            Some(Value::Null) | None => return self.inner.call("session_open", &params),
+            Some(Value::Null) | None => return call("session_open", &params),
             Some(value) => Ask::parse(&value)?,
         };
         if !self.authenticated {
-            return Err("`mcp` needs an authenticated server: start `simee mcp --http` with a token file (a token on a server with --no-auth protects nothing)".into());
+            return Err("`mcp` needs an authenticated server: start its HTTP listener with a token file (a token on a server with --no-auth protects nothing)".into());
         }
         let Some(dir) = self.dir.as_deref() else {
             return Err("`mcp` needs a state directory for the token file: set HOME or SIMEE_STATE_DIR".into());
         };
-        let mut opened = self.inner.call("session_open", &params)?;
+        let mut opened = call("session_open", &params)?;
         let minted = (|| {
             let session = opened["session"].as_str().ok_or("session_open answered no session")?;
             let device = opened["device"].as_str().ok_or("session_open answered no device")?;
@@ -426,7 +440,7 @@ impl Scoping {
             Err(e) => {
                 // No half-open session: the caller asked for an endpoint and gets none.
                 if let Some(session) = opened["session"].as_str() {
-                    let _ = self.inner.call("session_close", &json!({"session": session}));
+                    let _ = call("session_close", &json!({"session": session}));
                 }
                 Err(format!("session_open: {e}"))
             }
@@ -434,10 +448,11 @@ impl Scoping {
     }
 }
 
-impl Backend for Scoping {
-    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+/// What `sim-api`'s socket calls the sessions' methods through, when one process serves both (#5460).
+impl McpFront for Scoping {
+    fn call(&self, method: &str, params: &Value, call: CallMethod<'_>) -> Result<Value, String> {
         match method {
-            "session_open" => self.open(params),
+            "session_open" => self.open(params, call),
             "session_close" => {
                 // Revoked first: the token is dead before the device is reset, even if the reset fails.
                 if let Some(session) = params["session"].as_str() {
@@ -445,10 +460,20 @@ impl Backend for Scoping {
                     self.scopes.revoke(session, &coded("session_ended", closed));
                     self.keeper.release(session);
                 }
-                self.inner.call(method, params)
+                call(method, params)
             }
-            _ => self.inner.call(method, params),
+            _ => call(method, params),
         }
+    }
+
+    fn drain(&self, limit: Duration) -> bool {
+        crate::Drain::shared().finish(limit)
+    }
+}
+
+impl Backend for Scoping {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        McpFront::call(self, method, params, &mut |method, params| self.inner.call(method, params))
     }
 
     fn permits(&self, method: &str, params: &Value) -> Result<(), String> {

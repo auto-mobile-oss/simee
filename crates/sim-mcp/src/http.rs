@@ -288,6 +288,14 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
 /// the orphan watchdog start there (`daemon.rs`). Its error ends the server.
 pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnOnce(&Running) -> io::Result<()>) -> io::Result<()> {
     let running = start(backend, config)?;
+    announce(&running);
+    listening(&running)?;
+    running.wait();
+    Ok(())
+}
+
+/// Says where `running` listens and what it takes for a credential, on the server's log.
+pub fn announce(running: &Running) {
     let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
     sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr()));
     match running.tls_fingerprint() {
@@ -320,9 +328,6 @@ pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnO
     if let Some(url) = running.oauth_metadata_url() {
         sim_core::serve_log::info("sim_mcp", &format!("simee mcp: OAuth access tokens accepted; protected resource metadata at {url}"));
     }
-    listening(&running)?;
-    running.wait();
-    Ok(())
 }
 
 /// Binds and starts serving on a thread of its own.
@@ -338,7 +343,7 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     let viewer = Arc::new(if authenticated { viewer.authenticated() } else { viewer });
     // `session_open`'s `mcp` mints a scoped token and `session_close` revokes it, in front of the real backend.
     let scopes = Arc::new(Scopes::default());
-    let backend: Arc<dyn Backend> = Arc::new(Scoping {
+    let front = Arc::new(Scoping {
         keeper: Keeper::new(backend.clone(), config.timing.session),
         inner: backend,
         scopes: scopes.clone(),
@@ -347,6 +352,7 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
         dir: config.scope_dir.clone().or_else(|| state_dir().map(|d| d.join(scope::DIR))),
         authenticated,
     });
+    let backend: Arc<dyn Backend> = front.clone();
     let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone())
         .with_viewer(viewer.clone());
     let shared = Arc::new(Shared {
@@ -367,13 +373,14 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     });
     let accepting = shared.clone();
     let accept = std::thread::Builder::new().name("simee-mcp-http".into()).spawn(move || accept_loop(&accepting, &listener))?;
-    Ok(Running { addr, shared, accept: Some(accept) })
+    Ok(Running { addr, shared, front, accept: Some(accept) })
 }
 
 /// A server that is listening. Dropping it stops accepting connections (open ones finish).
 pub struct Running {
     addr: SocketAddr,
     shared: Arc<Shared>,
+    front: Arc<Scoping>,
     accept: Option<JoinHandle<()>>,
 }
 
@@ -381,6 +388,12 @@ impl Running {
     /// The address bound (with the port the OS chose for port 0).
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// What a socket server in this process opens and closes sessions through, so that
+    /// `session_open {mcp}` there gets a token for this endpoint ([`sim_api::set_mcp_front`]).
+    pub fn front(&self) -> Arc<dyn sim_api::McpFront> {
+        self.front.clone()
     }
 
     /// Blocks while the server accepts connections.
