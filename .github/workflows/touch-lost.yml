@@ -43,9 +43,9 @@ jobs:
       fail-fast: false
       max-parallel: 12
       matrix:
-        image: [37.2-google_apis, 37.2-google_apis_ps16k, 37.2-android-wear-signed, 37.0-google_apis, 36.1-google_apis_ps16k, 36.1-android-automotive, 36-android-tv, 36-android-wear-signed]
+        image: [37.2-android-wear-signed, 36-android-tv]
         replica: [0]
-        rounds: [5]
+        rounds: [2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

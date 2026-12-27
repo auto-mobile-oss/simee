@@ -17,8 +17,9 @@ sh_() { with_timeout "$BENCH_ADB" -s "$serial" shell "$@" 2>&1 | tr -d '\r'; }
 boot() { # ROUND ARM
   local r=$1 arm=$2 avd=touch-$2 l="$out/$1-$2" has frames early crash
   BENCH_EMU=$PWD/bin/$arm/emu
-  if ! BOOT_TIMEOUT=600 android_boot emu "$avd" "$port" "$l-emu.log" -accel on -gpu lavapipe; then
+  if ! BOOT_TIMEOUT=240 android_boot emu "$avd" "$port" "$l-emu.log" -accel on -gpu lavapipe; then
     echo "RESULT $r $arm noboot"
+    "$BENCH_ADB" devices -l; ls -l ~/.android; grep "boot completed in" "$l-emu.log"
     android_stop "$BOOT_PID" "$port"
     return
   fi
@@ -44,7 +45,7 @@ boot() { # ROUND ARM
   gzip -f "$l-logcat.txt"
   android_stop "$BOOT_PID" "$port"
 }
-for arm in main fix; do avd_create "touch-$arm" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320; done
+for arm in fix main; do avd_create "touch-$arm" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320; done
 for r in $(seq 0 "$3"); do
-  if [ $((r % 2)) = 0 ]; then boot "$r" main; boot "$r" fix; else boot "$r" fix; boot "$r" main; fi
+  if [ $((r % 2)) = 1 ]; then boot "$r" main; boot "$r" fix; else boot "$r" fix; boot "$r" main; fi
 done
