@@ -138,6 +138,10 @@ options:
                     (docs/android.md, \"What emu changes in the Android image\"). For every boot of
                     one AVD: simee.image=unmodified in its config.ini. Refused together with
                     -debug-boot, -balloon and whatever else changes the image
+  -allow-suspend    let Android sleep (suspend to RAM) while its screen is off, as a phone does; adb
+                    drops for as long. A console `clock step` of 5 minutes or more then passes as
+                    sleep: the clock moves, uptime doesn't. Apple silicon only so far. For every boot
+                    of one AVD: simee.suspend=allow in its config.ini
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
                     (simee's own CPU); -no-accel is -accel off. EMU_X86_BOARD=qemu runs the guest
@@ -287,6 +291,8 @@ pub struct Opts {
     pub debug_boot: bool,
     /// `-unmodified-image`: nothing of the Android image is changed in memory (`emu_avd::unmodified`).
     pub unmodified_image: bool,
+    /// `-allow-suspend`: Android may sleep (`emu_avd::suspend`).
+    pub allow_suspend: bool,
     pub no_window: bool,
     /// `-no-audio` (or `-audio none`): the sound card neither plays nor records on the host.
     pub no_audio: bool,
@@ -626,6 +632,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "camera-hq-edge" => o.camera_hq_edge = true,
             "debug-boot" => o.debug_boot = true,
             "unmodified-image" => o.unmodified_image = true,
+            "allow-suspend" => o.allow_suspend = true,
             "no-window" => o.no_window = true,
             "sensors-on-change" => o.sensors_on_change = true,
             "report-console" => {
@@ -1053,6 +1060,7 @@ mod tests {
         let shipped = p("-avd pixel -unmodified-image -port 5570");
         assert!(shipped.unmodified_image && shipped.ignored.is_empty());
         assert_eq!(shipped.port, Some(5570), "-unmodified-image takes no value");
+        assert!(!o.allow_suspend && p("-avd pixel -allow-suspend -port 5570").allow_suspend);
         assert_eq!(o.gpu.as_deref(), Some("swiftshader_indirect"));
         assert_eq!(o.grpc, Some(8554));
         assert!(!o.ignored.iter().any(|i| i.starts_with("-grpc")), "{:?}", o.ignored);

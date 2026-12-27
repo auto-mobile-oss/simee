@@ -129,6 +129,20 @@ impl Core {
         self.queues.get_mut(sel)
     }
 
+    /// The driver sets whether queue `sel` is in use.
+    pub fn set_ready(&mut self, sel: usize, ready: bool) {
+        let running = self.activated;
+        let Some(q) = self.queue_mut(sel) else { return };
+        let was = std::mem::replace(&mut q.ready, ready && q.num != 0);
+        if running
+            && was
+            && !ready
+            && let Some(d) = self.dev.as_mut()
+        {
+            d.taken_down(sel);
+        }
+    }
+
     /// The driver's notification of `queue`; ignored before DRIVER_OK.
     pub fn notify(&mut self, queue: u32) {
         if self.activated

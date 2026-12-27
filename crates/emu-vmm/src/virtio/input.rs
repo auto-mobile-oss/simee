@@ -819,6 +819,13 @@ impl VirtioDevice for Input {
     fn reset(&mut self) {
         self.stop_worker();
     }
+    /// What comes from now on waits for the driver that comes back: in this queue nobody would read it, and it is what wakes a
+    /// sleeping guest.
+    fn taken_down(&mut self, queue: usize) {
+        if queue == EVENTQ {
+            self.stop_worker();
+        }
+    }
 }
 
 struct Worker {
@@ -1428,6 +1435,34 @@ mod tests {
         h.pointer(5, 6, None);
         let Ok(Msg::Events(ev)) = rx.try_recv() else { panic!("no events") };
         assert_eq!(ev.len(), 3);
+    }
+
+    #[test]
+    fn events_for_a_suspended_driver_wait_until_it_is_back() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let (mut dev, keys) = Input::new(Kind::Keyboard, KEYBOARD_NAME);
+        let mut drv = Driver::new(8);
+        for i in 0..4 {
+            drv.push(&mem, &[(RAM_BASE + 0x20000 + i * 8, 8, true)]);
+        }
+        let up = |dev: &mut Input| {
+            let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+            dev.activate(Activation { mem: mem.clone(), irq, features: 0, queues: vec![Some(drv.cfg), None] }).expect("activated");
+        };
+        up(&mut dev);
+        dev.taken_down(STATUSQ);
+        assert!(dev.worker.is_some());
+        dev.taken_down(EVENTQ);
+        keys.tap_key(116);
+        assert_eq!(dev.take_queued().len(), 1, "nothing took it");
+        keys.tap_key(116);
+        dev.reset();
+        up(&mut dev);
+        let start = std::time::Instant::now();
+        while drv.used_idx(&mem) < 4 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(30), "the new driver got no events");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]

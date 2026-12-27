@@ -24,12 +24,12 @@ pub mod ramdisk_props;
 pub mod sdk_device;
 pub mod slow_guest;
 pub mod stock_scan;
+pub mod suspend;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod unmodified;
 pub mod vendor_fix;
-pub mod vsock_resume;
 pub mod watch_adb;
 
 use std::collections::BTreeMap;

@@ -154,11 +154,7 @@ impl MmioDevice for MmioTransport {
                     q.num = if v.is_power_of_two() && v <= u32::from(max) { v } else { 0 };
                 }
             }
-            0x044 => {
-                if let Some(q) = s.core.queue_mut(sel) {
-                    q.ready = v == 1 && q.num != 0;
-                }
-            }
+            0x044 => s.core.set_ready(sel, v == 1),
             QUEUE_NOTIFY => s.core.notify(v),
             0x070 => {
                 if v == 0 {
@@ -203,6 +199,7 @@ mod tests {
         notified: Vec<u16>,
         config_writes: Vec<(u64, Vec<u8>)>,
         resets: u32,
+        taken_down: Vec<usize>,
     }
 
     struct FakeDevice {
@@ -249,6 +246,9 @@ mod tests {
         }
         fn keep(&mut self) -> bool {
             self.resumes
+        }
+        fn taken_down(&mut self, queue: usize) {
+            self.seen.lock().expect("seen").taken_down.push(queue);
         }
         fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
             (id == 1).then_some((0x1_2345_6000, 0x8000_0000))
@@ -403,6 +403,25 @@ mod tests {
         s.w(0x070, 0);
         s.w(0x070, STATUS_FAILED);
         assert_eq!(resets(), 5);
+    }
+
+    #[test]
+    fn a_running_device_hears_that_its_driver_takes_a_queue_away() {
+        let s = slot(false);
+        let ready = |queue, v| {
+            s.w(0x030, queue);
+            s.w(0x044, v);
+        };
+        s.negotiate(FEATURE_A | F_VERSION_1);
+        s.queue(0, 16, 0x4000_4000);
+        ready(0, 0);
+        assert!(s.seen.lock().expect("seen").taken_down.is_empty(), "it isn't running yet");
+        ready(0, 1);
+        s.w(0x070, 0xf);
+        ready(1, 0);
+        ready(0, 0);
+        ready(0, 0);
+        assert_eq!(s.seen.lock().expect("seen").taken_down, [0], "queue 1 was never in use, and queue 0 goes once");
     }
 
     /// An ioeventfd delivers QueueNotify off the MMIO path: it must mean exactly what the store

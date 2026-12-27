@@ -143,7 +143,8 @@ boots take as long as before ([benchmarks](benchmarks.md#linux-with-kvm-androids
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
-files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon` and a CA you declare add to the guest only
+files (`sim_core::vendor_fix`, the `vendor` line of `-verbose`). `-debug-boot`, `-balloon`, `-allow-suspend` (one jump in the vsock driver,
+[guest clock](#guest-clock)) and a CA you declare change the guest only
 when you ask for them.
 
 ## SDK emulator flags (#3274)
@@ -2263,11 +2264,39 @@ for its deadline with a kick. `clock vtimer` stays a `KO` there: the TSC isn't t
 clock, so a recording maps the guest's stamps by its adb pair. `scripts/ci/x86-native-clock.sh` checks
 all of this from inside a guest whose four CPUs are busy reading four clocks.
 
-**A step of a day restarts Android's framework** ([#5037](https://github.com/auto-mobile-oss/simee/issues/5037)), and
-the apps that were open go with it. Each of its 256 jumps is 337 s of uptime, and Android's watchdog ends `system_server` when a thread
-looks blocked for 60 s. On API 36, one step of an hour and five of a day restarted it in 50 of 50 runs on KVM, mostly at each
-day's step; Hypervisor.framework does the same. Until a long step passes as sleep does (decided on 2026-12-26: the
-wall clock and `elapsedRealtime()` will move, uptime won't), raise the watchdog's limit around it:
+**A long step restarts Android's framework, unless the device may sleep**
+([#5037](https://github.com/auto-mobile-oss/simee/issues/5037)). Each of a day's 256 jumps is 337 s of uptime, and Android's watchdog ends
+`system_server`, with every open app, when a thread looks blocked for 60 s. On API 36, one step of an hour and five of a day restarted it
+in 50 of 50 runs on KVM, mostly at each day's step; Hypervisor.framework does the same. A phone left alone for a day sleeps through
+it, and its uptime stands still meanwhile. An emulated device can do that too:
+
+- **`emu -allow-suspend`**, or `simee.suspend=allow` in the AVD's `config.ini`, lets Android sleep. Google's images hold a wake lock from
+  boot on (`emulator_wake_lock`), and the boot property `qemu.allowsuspend=1` has them let go of it. Off by default, as on the stock
+  emulator: with its screen off, such a device suspends to RAM by itself, and **adb drops until it wakes**. Its alarms wake it, and so does
+  any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). Apple silicon only so far.
+- **A `clock step` of 5 minutes or more** then passes as sleep: emu takes the device off its charger (on it, Android starts its nightly
+  work and stays awake), turns the screen off, waits for the guest to suspend, and moves the clock to its next alarm, again and again. The wall
+  clock and `elapsedRealtime()` move, `uptimeMillis()` doesn't, and alarms fire. Then the charger and the screen come back, behind the lock
+  screen if there is one. The answer says how often it slept: `step substeps=16 deadlines=0 naps=16`.
+- **Alarms can be late by up to a sixteenth of the step** (90 minutes of a day), so that a step has at most 16 naps: Android keeps itself
+  awake for about 5 s at each. To test something at a given time, step to that time.
+- **If the guest won't sleep** for 30 s, the rest of the step passes with it awake, in jumps, and the answer says so. An app holding a wake lock
+  does that (`dumpsys power` lists them). On API 33 `google_apis` it is Google's dialer, whose voicemail setup waits for a carrier
+  for minutes after each boot.
+
+Measured on 2026-12-26 (API 36 `google_apis`, M-series Mac): a day passed in 75 s, uptime went from 21 s to 96 s, and `system_server`,
+SurfaceFlinger and the open Settings app were the same processes after it.
+
+How the guest sleeps: emu answers as PSCI 1.0 then, and Linux finds `SYSTEM_SUSPEND` (`hv/hvf.rs`), its `deep` sleep. Suspend-to-idle
+(`echo freeze > /sys/power/state`) isn't enough: this board has no idle driver, so Linux never stops its clocks and uptime runs on. The
+PL031's alarm wakes it. On resume Linux resets every virtio device, and the drivers differ in what they do about it:
+
+- virtio-gpu's (up to 6.6) and vsock's on 5.15 can't suspend and go on with the queues they had, so the device keeps them until it is
+  clear which it is (`VirtioDevice::keep`, `virtio/transport.rs`).
+- vsock's, from 5.18 up to at least 6.6.66, forgets to reset a count, and after two sleeps gives the device no more receive buffers, so adb hangs.
+  With `-allow-suspend`, emu gives the guest the image's own module with one jump changed, in memory (`emu_avd::suspend`).
+
+Without it, on a device whose framework has to survive a long step, raise the watchdog's limit around it:
 
 ```bash
 adb -s emulator-5554 shell settings put global system_server_watchdog_timeout_ms 604800000

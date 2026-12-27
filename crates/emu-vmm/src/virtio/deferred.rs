@@ -129,6 +129,11 @@ impl VirtioDevice for Deferred {
     fn keep(&mut self) -> bool {
         self.built() && self.with(|d| d.keep()).unwrap_or(false)
     }
+    fn taken_down(&mut self, queue: usize) {
+        if self.built() {
+            let _ = self.with(|d| d.taken_down(queue));
+        }
+    }
     fn go_on(&mut self) {
         if self.built() {
             let _ = self.with(|d| d.go_on());

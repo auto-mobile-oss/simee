@@ -297,7 +297,19 @@ fn clock(info: &ConsoleInfo, words: &[&str]) -> String {
         ["step", duration] => match parse_duration(duration) {
             Ok(ns) => match step(info, ns) {
                 Ok((r, naps)) => {
-                    let naps = naps.map(|n| format!(" naps={n}")).unwrap_or_default();
+                    let naps = match naps {
+                        Some(s) if s.left_ns == 0 => format!(" naps={}", s.naps),
+                        Some(s) => format!(
+                            " naps={}\r\nnote: the guest stayed awake for the last {} s of it, so uptime moved too; \
+                             `dumpsys power` lists the wake locks that keep it awake",
+                            s.naps,
+                            s.left_ns / 1_000_000_000
+                        ),
+                        None if ns >= LONG_STEP_NS => "\r\nnote: uptime moved too, and a long step can restart Android; \
+                             a device started with emu -allow-suspend sleeps through it"
+                            .to_string(),
+                        None => String::new(),
+                    };
                     format!("step substeps={} deadlines={}{naps}\r\n{}\r\nOK", r.substeps, r.deadlines, r.status.to_line())
                 }
                 Err(e) => format!("KO: {e}"),
@@ -308,18 +320,22 @@ fn clock(info: &ConsoleInfo, words: &[&str]) -> String {
     }
 }
 
+/// From here on a `clock step` is long: Android's watchdog restarts the framework when a jump of its uptime makes a thread look
+/// blocked for a minute.
+const LONG_STEP_NS: u64 = 5 * 60 * 1_000_000_000;
+
 /// `clock step`: a long one passes while the guest sleeps, if it may, so its uptime stays where it is, as on a phone left alone
 /// (#5037); with the times it slept then. A guest that was awake is put to sleep and woken for it. What it doesn't sleep through, and
 /// a short step, passes with the guest awake.
-fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Option<u64>), emu_vmm::clock::ClockError> {
-    const LONG_NS: u64 = 5 * 60 * 1_000_000_000;
+fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Option<emu_vmm::clock::Slept>), emu_vmm::clock::ClockError> {
     use emu_vmm::devices::goldfish_battery::Status;
-    /// Linux's `KEY_SLEEP` and `KEY_WAKEUP`, which Android takes as one direction each, unlike the power key.
+    /// Linux's `KEY_SLEEP`, which only ever turns the screen off, and `KEY_POWER`, which turns one that is off on: API 36's key layout
+    /// for this keyboard has no `KEY_WAKEUP`.
     const SLEEP: u16 = 142;
-    const WAKEUP: u16 = 143;
+    const POWER: u16 = 116;
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
     let clock = &info.clock;
-    if ns < LONG_NS || !clock.may_sleep() || clock.is_frozen() {
+    if ns < LONG_STEP_NS || !clock.may_sleep() || clock.is_frozen() {
         return Ok((clock.step(ns)?, None));
     }
     let was_awake = !clock.is_asleep();
@@ -334,13 +350,13 @@ fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Opti
     key(SLEEP);
     let slept = clock.step_asleep(ns, PATIENCE);
     info.battery.update(|b| (b.ac_online, b.status) = (power.ac_online, power.status));
-    key(WAKEUP);
+    key(POWER);
     let slept = slept?;
     let report = match slept.left_ns {
         0 => emu_vmm::clock::StepReport { substeps: slept.naps, deadlines: 0, status: clock.status() },
         left => clock.step(left)?,
     };
-    Ok((report, Some(slept.naps)))
+    Ok((report, Some(slept)))
 }
 
 /// simee extension (#186): `profile start [<rate Hz>] [<seconds>]` samples every vCPU from the
@@ -2769,6 +2785,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let nowhere = ConsoleInfo { profile_dir: None, ..console(FormFactor::Phone) };
         assert_eq!(run(&nowhere, "profile start"), "KO: no state directory to write the profile to");
+    }
+
+    /// A bound clock, whose guest here never sleeps by itself: the test says it does.
+    #[test]
+    fn a_long_clock_step_passes_as_sleep_only_where_the_guest_may_sleep() {
+        struct Host(std::time::Instant);
+        impl emu_vmm::clock::ClockBackend for Host {
+            fn host_ticks(&self) -> u64 {
+                self.0.elapsed().as_nanos() as u64
+            }
+            fn freq_hz(&self) -> u64 {
+                1_000_000_000
+            }
+            fn kick_all(&self) {}
+            fn apply_offset(&self, _offset: u64) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let info = console(FormFactor::Phone);
+        let _gate = info.clock.bind(std::sync::Arc::new(Host(std::time::Instant::now())), 1);
+        let long = run(&info, "clock step 1h");
+        assert!(
+            long.starts_with("step substeps=") && long.contains("\r\nnote: uptime moved too") && long.contains("-allow-suspend"),
+            "{long}"
+        );
+        assert!(!run(&info, "clock step 60s").contains("note:"));
+        info.clock.allow_sleep();
+        info.clock.fell_asleep();
+        let power = info.battery.state();
+        let slept = run(&info, "clock step 24h");
+        assert!(slept.starts_with("step substeps=1 deadlines=0 naps=1\r\nstate=running"), "{slept}");
+        assert_eq!(info.battery.state(), power, "back on its charger");
+        assert!(!run(&info, "clock step 60s").contains("naps="), "a short one is as before");
     }
 
     #[test]

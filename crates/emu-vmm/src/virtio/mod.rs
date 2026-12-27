@@ -84,6 +84,9 @@ pub trait VirtioDevice: Send {
     }
     /// The driver did only resume: go on from where [`VirtioDevice::keep`] stopped.
     fn go_on(&mut self) {}
+    /// The driver takes `queue` away from a running device, as Linux's drivers do when the guest suspends: the device leaves it alone
+    /// from now on. The reset and the next bring-up come when the guest resumes.
+    fn taken_down(&mut self, _queue: usize) {}
     /// Shared memory region `id` as (guest physical base, length), if the device has one.
     fn shm_region(&self, _id: u8) -> Option<(u64, u64)> {
         None

@@ -435,8 +435,8 @@ struct Slumber {
     allowed: AtomicBool,
     asleep: Mutex<bool>,
     changed: Condvar,
-    /// Someone wants the sleeping guest awake.
-    roused: AtomicBool,
+    /// When someone last wanted the guest awake.
+    roused: Mutex<Option<Instant>>,
     /// How far the RTC's next alarm is, in nanoseconds of guest time (`None`: none set).
     alarm: Mutex<Option<NextAlarm>>,
 }
@@ -488,7 +488,6 @@ impl GuestClock {
 
     /// The guest suspended: its last vCPU says so, and [`GuestClock::woke`] when it starts again.
     pub fn fell_asleep(&self) {
-        self.sleep.roused.store(false, Ordering::SeqCst);
         self.set_asleep(true);
     }
 
@@ -502,19 +501,24 @@ impl GuestClock {
     }
 
     /// Wakes the guest if it sleeps, as the power key does a phone: what the host has for it (input) can't reach it otherwise, since the
-    /// drivers are suspended too.
+    /// drivers are suspended too. A guest just about to sleep wakes again at once: its drivers were suspended first.
     pub fn rouse(&self) {
+        if !self.may_sleep() {
+            return;
+        }
+        *locked(&self.sleep.roused) = Some(Instant::now());
         if self.is_asleep() {
-            self.sleep.roused.store(true, Ordering::SeqCst);
             if let Some(b) = self.bound() {
                 b.backend.kick_all();
             }
         }
     }
 
-    /// Whether [`GuestClock::rouse`] was called since the guest fell asleep.
+    /// Whether a sleeping guest is wanted awake ([`GuestClock::rouse`]), by a call since it fell asleep or while it was about to.
     pub fn take_rouse(&self) -> bool {
-        self.sleep.roused.swap(false, Ordering::SeqCst)
+        /// More than Linux takes from suspending its drivers to the sleep itself.
+        const FALLING_ASLEEP: Duration = Duration::from_secs(1);
+        locked(&self.sleep.roused).take().is_some_and(|at| at.elapsed() < FALLING_ASLEEP)
     }
 
     /// `next` says how far the alarm is that wakes the guest.

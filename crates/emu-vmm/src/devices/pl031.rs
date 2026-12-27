@@ -227,8 +227,14 @@ mod tests {
             write(ICR, 1);
             assert_eq!((read(RIS), line.level()), (0, false), "cleared");
         }
+        assert_eq!(rtc.next_alarm_ns(), None);
         // A new match replaces one that hasn't come.
         write(MR, read(DR) + 1000);
+        let ahead = rtc.next_alarm_ns().expect("set") / 1_000_000_000;
+        assert!((990..=1000).contains(&ahead), "{ahead} s");
+        write(IMSC, 0);
+        assert_eq!(rtc.next_alarm_ns(), None, "masked, it wakes nobody");
+        write(IMSC, 1);
         write(MR, read(DR) + 1);
         until_due();
     }

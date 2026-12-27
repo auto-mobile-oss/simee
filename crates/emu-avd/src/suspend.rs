@@ -1,4 +1,8 @@
-//! A vsock driver that still works after the guest slept twice (#5037), for a guest that may sleep ([`ALLOW_SUSPEND`]).
+//! A guest that may sleep (#5037). Google's images hold a wake lock from boot to the end, so Android on the stock emulator never does.
+//! [`FLAG`] or [`CONFIG_KEY`] boots without it: with the screen off and nothing to do, Android suspends to RAM as a phone does, and a long
+//! `clock step` passes that way. adb drops for as long as the guest sleeps, which is why it isn't the default.
+//!
+//! Such a boot also gets a vsock driver that still works after the guest slept twice, or adb would hang.
 //!
 //! Linux's `virtio_transport.c` counts the receive buffers it has given the device (`rx_buf_nr`) and gives it more when fewer than half
 //! of the most it ever had (`rx_buf_max_nr`) are left. On sleep it frees them all. Up to at least 6.6.66 it doesn't put the count back
@@ -15,8 +19,32 @@ use sim_core::initramfs::{TRAILER, entries, entry, file};
 
 use crate::debug_boot::{lz4_legacy, unlz4_legacy};
 
-/// The boot property that makes the image's `init.ranchu-core.sh` let go of `emulator_wake_lock`, so Android may sleep.
-pub const ALLOW_SUSPEND: &str = "androidboot.qemu.allowsuspend";
+/// For one boot.
+pub const FLAG: &str = "-allow-suspend";
+
+/// For one AVD, in its `config.ini`: `allow`, or `never` (the default).
+pub const CONFIG_KEY: &str = "simee.suspend";
+
+/// The boot property that makes the image's `init.ranchu-core.sh` let go of `emulator_wake_lock`.
+pub const BOOT_PROPERTY: &str = "androidboot.qemu.allowsuspend";
+
+/// Whether the guest may sleep, `flag` being whether [`FLAG`] was given, `config` [`CONFIG_KEY`]'s value and `can` whether this machine
+/// can suspend. An error is a value that is neither, or a flag that can't be followed; an AVD's setting is left out there, with a word.
+pub fn asked(flag: bool, config: Option<&str>, can: bool) -> Result<bool, String> {
+    let config = match config {
+        None | Some("" | "never") => false,
+        Some("allow") => true,
+        Some(other) => return Err(format!("{CONFIG_KEY}={other}: expected allow or never")),
+    };
+    const WHERE: &str = "a guest can sleep only on Apple silicon so far (#5037)";
+    if flag && !can {
+        return Err(format!("{FLAG}: {WHERE}"));
+    }
+    if config && !can {
+        eprintln!("emu: {CONFIG_KEY}=allow is left out: {WHERE}");
+    }
+    Ok((flag || config) && can)
+}
 
 const MODULE: &str = "lib/modules/vmw_vsock_virtio_transport.ko";
 const FILE_0644: u32 = 0o100_644;
@@ -68,6 +96,17 @@ fn unsigned(ko: &[u8]) -> Result<&[u8], String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_flag_or_the_avd_lets_the_guest_sleep_where_it_can() {
+        assert_eq!(asked(false, None, true), Ok(false));
+        assert_eq!(asked(false, Some("never"), true), Ok(false));
+        assert_eq!(asked(true, Some("never"), true), Ok(true));
+        assert_eq!(asked(false, Some("allow"), true), Ok(true));
+        assert_eq!(asked(false, Some("allow"), false), Ok(false));
+        assert!(asked(true, None, false).expect_err("x86").contains("Apple silicon"));
+        assert!(asked(false, Some("yes"), true).expect_err("yes").contains("allow or never"));
+    }
+
     fn module(checks: usize) -> Vec<u8> {
         let mut ko = vec![0u8; 64];
         ko[..4].copy_from_slice(b"\x7fELF");
@@ -118,7 +157,7 @@ mod tests {
         assert_eq!(file(&es, MODULE), Some(&fixed(&ko).expect("fixed")[..]));
     }
 
-    /// `SIMEE_RAMDISKS=a:b cargo nextest run -p simee-emu-avd --run-ignored only vsock_resume`: ramdisks as Google ships them.
+    /// `SIMEE_RAMDISKS=a:b cargo nextest run -p simee-emu-avd --run-ignored only suspend`: ramdisks as Google ships them.
     #[test]
     #[ignore = "needs SIMEE_RAMDISKS, the ramdisk.img of arm64 images from API 34 on"]
     fn googles_images_have_the_check() {
