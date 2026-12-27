@@ -99,8 +99,6 @@ pub const CODES: &[Code] = &[
     ),
     row("host_hold", Class::Capacity, true, false, "the host is loaded and holds new devices"),
     row("host_backoff", Class::Capacity, true, false, "the host asks for a backoff before new devices"),
-    row("not_ready", Class::Device, true, false, "a session's device wasn't ready within the open's timeout_s"),
-    row("app_unavailable", Class::App, false, true, "an app a session's requirement names isn't there or didn't install"),
     row("state_unavailable", Class::Host, false, true, "no matching device can be put at the state a session's requirement names"),
     row("device_lost", Class::Device, true, false, "the device exited, hung or dropped off adb"),
     row(
@@ -240,6 +238,7 @@ fn app_missing(lower: &str) -> bool {
 
 /// Phrases (lowercased) and the code they name, first match wins.
 const PHRASES: &[(&str, &str)] = &[
+    ("the host didn't admit the boot", "host_hold"),
     ("unknown method", "unknown_method"),
     ("no device matches", "device_not_found"),
     ("` a simulator of ", "device_not_found"),
@@ -443,6 +442,7 @@ mod tests {
             ("xcodes isn't installed (brew install xcodes)", "tool_missing"),
             ("admission hold: ceiling: 1 devices run and the farm's ceiling is 1", "host_hold"),
             ("admission backoff: memory", "host_backoff"),
+            ("admission: the host didn't admit the boot within 60 s (hold: load timeout); nothing was booted", "host_hold"),
             ("stale: the window is gone; observe again", "stale"),
             ("missing system image system-images;android-36;google_apis;arm64-v8a", "missing_runtime"),
         ] {

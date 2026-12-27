@@ -437,7 +437,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("admission_check", "@admission"),
     (
         "farm_status",
-        r#"{ceiling: number|null, running: number, devices: [object], queue: [{position: number, pid: number, method: string,
+        r#"{ceiling: number|null, limits: [{scope: string, used: number, limit: number, remaining: number}], running: number,
+            devices: [object], queue: [{position: number, pid: number, method: string,
             subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
             headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
@@ -448,7 +449,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{ready: boolean, reasons: [string],
             capacity: {ios: {free: number|null, max: number|null}, android: {free: number|null, max: number|null}}}",
     ),
-    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, by_form_factor: {name: number}}"),
+    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, android_boots: number|null, ios_boots: number|null, by_form_factor: {name: number}}"),
     (
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
@@ -558,6 +559,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{device: string, from: number, to: number, series: [{metric: string, unit: string|null, tier: "raw"|"mid"|"long",
             step_ms: number, raw: boolean, points: [{t: number, min: number, max: number, mean: number, p95: number,
             count: number}]}], records: [@perf_record], note?: string}"#,
+    ),
+    (
+        "perf_watch",
+        "{device: string, cursor: string, samples: [{t: number, values: object}], more?: boolean, missed_possible?: boolean, note?: string}",
     ),
     (
         "perf_metrics",
@@ -1593,6 +1598,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "sessions",
         r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
             admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, close_reason?: string}]}"#,
+    ),
+    (
+        "device_incidents",
+        r#"{incidents: [{id: string, observed_at_ms: number, updated_at_ms: number, device: string, avd_name?: string,
+            detection: "watched_process_exit"|"discovery_miss"|"adb_transport_failure"|"adb_server_reset"|"serial_reuse",
+            process_exit?: {code: number|null, signal?: string}, output_tail?: string, output_unavailable?: "adopted", last_adb_state?: string,
+            last_frame?: string, session?: {session: string, state: "recovering"|"active"|"awaiting_device"|"released", last_heartbeat_ms: number,
+            has_received_heartbeat: boolean, heartbeat_timeout_ms: number}, replacement_device?: string,
+            recovery: {policy: {on_loss: boolean, max_attempts: number}, attempts: [{attempt: number, outcome: "failed"|"succeeded"}],
+            outcome?: "recovered"|"exhausted"|"not_attempted"}}], note?: string}"#,
     ),
     ("session_heartbeat", "{session: string}"),
     (

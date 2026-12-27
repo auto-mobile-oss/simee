@@ -120,6 +120,9 @@ struct Record {
     /// The artifact directory `session_open` named (#4283); absent without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     artifacts: Option<artifacts::Config>,
+    /// What `artifacts.capture` started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture: Option<capture::Started>,
     /// `session_open` made the device (#2465).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     created: bool,
@@ -150,6 +153,13 @@ struct Remote {
 
 fn yes() -> bool {
     true
+}
+
+/// How many sessions the store in `state` has on record in each state.
+pub(crate) fn counts(state: &Path) -> Result<[(&'static str, usize); 3], String> {
+    let records = Store::new(state).read()?;
+    let n = |s: State| records.iter().filter(|r| r.state == s).count();
+    Ok([("open", n(State::Open)), ("closed", n(State::Closed)), ("failed", n(State::Failed))])
 }
 
 /// The sessions file, under a lock for each change.
@@ -360,8 +370,26 @@ fn open_clocked(
     let mut out = open_session(t, state, providers, p, clock)?;
     if let Some(c) = config {
         let session = out["session"].as_str().unwrap_or_default().to_owned();
-        Store::new(state).update(|rs| rs.iter_mut().find(|r| r.session == session).map(|r| r.artifacts = Some(c.clone())))?;
+        let store = Store::new(state);
+        let set = |started: Option<capture::Started>| {
+            store.update(|rs| {
+                let r = rs.iter_mut().find(|r| r.session == session)?;
+                (r.artifacts, r.capture) = (Some(c.clone()), started);
+                Some(r.clone())
+            })
+        };
+        let record = set(None)?;
         out["artifacts"] = json!({"dir": c.dir, "capture": c.capture});
+        if let Some(r) = record.filter(|_| !c.capture.is_empty()) {
+            let started = match r.remote {
+                None => capture::start(t, &r.device, r.platform, &r.owner, &c.capture, clock()),
+                Some(_) => capture::Started::nothing("a provider's device has no capture"),
+            };
+            if !started.warnings.is_empty() {
+                out["artifacts"]["warnings"] = json!(started.warnings);
+            }
+            set(Some(started))?;
+        }
     }
     Ok(out)
 }
@@ -686,6 +714,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
         },
         remote: open.remote.clone(),
         artifacts: None,
+        capture: None,
         created: target.created,
         installed: ready.installed,
         close_reason: None,
@@ -845,6 +874,11 @@ fn finish(
         let why = record.close_reason.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
         return Err(format!("session `{session}` is already {}{why}", serde_json::to_value(record.state).unwrap_or_default()));
     }
+    // Before the reset, which takes the apps and their logs away.
+    let captured = match (&record.artifacts, &record.capture) {
+        (Some(c), Some(on)) => capture::finish(t, &c.dir, &record, on, outcome == "session_close"),
+        _ => capture::Captured::default(),
+    };
     // Before the reset, which a recorder would slow or outlive (#668).
     if record.remote.is_none() {
         crate::trace::end_device(&record.device);
@@ -896,19 +930,7 @@ fn finish(
     let closed = closed.ok_or_else(|| format!("session `{session}` vanished from the store"))?;
     let mut out = record_json(&closed);
     if let Some(c) = &closed.artifacts {
-        out["artifacts"] = match artifacts::build(
-            &c.dir,
-            session,
-            &closed.device,
-            record.receipt.acquisition.as_ref().map_or(0, |a| a.started_at_ms),
-            now_ms,
-            Vec::new(),
-        )
-        .and_then(|m| artifacts::write(&c.dir, &m).map(|path| (m, path)))
-        {
-            Ok((m, path)) => json!({"dir": c.dir, "manifest": path, "files": m.files.len()}),
-            Err(e) => json!({"dir": c.dir, "error": e}),
-        };
+        out["artifacts"] = manifest(c, &closed, captured, now_ms);
     }
     out["released"] = json!(released);
     out["reset"] = json!(record.remote.is_none() && reset.is_ok());
@@ -920,6 +942,25 @@ fn finish(
         out["reset_error"] = json!(e);
     }
     Ok(out)
+}
+
+/// Writes the session's `manifest.json`, and says where.
+fn manifest(c: &artifacts::Config, r: &Record, captured: capture::Captured, now_ms: u64) -> Value {
+    let opened = r.receipt.acquisition.as_ref().map_or(0, |a| a.started_at_ms);
+    let written = artifacts::build(&c.dir, &r.session, &r.device, opened, now_ms, captured.incidents).and_then(|mut m| {
+        m.warnings = captured.warnings;
+        artifacts::write(&c.dir, &m).map(|path| (m, path))
+    });
+    match written {
+        Ok((m, path)) => {
+            let mut out = json!({"dir": c.dir, "manifest": path, "files": m.files.len(), "incidents": m.incidents.len()});
+            if !m.warnings.is_empty() {
+                out["warnings"] = json!(m.warnings);
+            }
+            out
+        }
+        Err(e) => json!({"dir": c.dir, "error": e}),
+    }
 }
 
 /// Gives a hosted device back to its provider; a provider no longer configured can't, and says so.
@@ -1160,6 +1201,10 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
     if let Some(r) = record {
         store.live.remove(&r.session);
         let _ = lease(t, &r.device, "release", &r.owner, 1);
+        if let Some(c) = &r.artifacts {
+            let left = capture::lost(t, &c.dir, &r, &r.capture.clone().unwrap_or_default(), now_ms);
+            let _ = manifest(c, &r, left, now_ms);
+        }
         if let Some(remote) = &r.remote {
             // The hosted device is gone, but its reservation may still cost: give it back.
             let _ = release_remote(providers, remote);
@@ -1168,7 +1213,7 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
     Ok(())
 }
 
-fn unix_now_ms() -> u64 {
+pub(crate) fn unix_now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -1183,10 +1228,12 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     }
 }
 
+mod capture;
 mod host;
 mod live;
 mod prepare;
 mod queue;
+pub(crate) mod saved;
 mod state;
 #[cfg(test)]
 mod tests;

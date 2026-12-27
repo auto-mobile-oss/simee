@@ -142,6 +142,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
         // deletes every record), so it is a deletion like `perf_record_delete`.
         "perf_series"
+        | "perf_watch"
         | "perf_metrics"
         | "perf_records"
         | "perf_record"
@@ -255,7 +256,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "pool_set" => Set,
         "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434), a heartbeat keeps it held (#5119).
-        "sessions" => Read,
+        "sessions" | "device_incidents" => Read,
         "session_open" | "session_close" | "session_heartbeat" => Act,
         // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
         "sdk_request" => Danger,
@@ -435,13 +436,12 @@ pub fn effect(method: &str) -> Option<Effect> {
 /// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
 /// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file
 /// ([`crate::reveals_secrets`]), so each is `Danger`; a read-only client can't make it and any
-/// other confirms it. Lowered: a `farm_ceiling` with no `ceiling` only reads.
+/// other confirms it. Lowered: a `farm_ceiling` with no limit given only reads.
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
     }
-    // With no ceiling given, `farm_ceiling` only reads it.
-    if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+    if method == "farm_ceiling" && !crate::farm::sets_limits(params) {
         return Some(Effect::Read);
     }
     if method == "screenshot_compare" && !crate::compare::baseline::records(params) {
@@ -817,6 +817,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "session_close"
         | "session_heartbeat"
         | "sessions"
+        | "device_incidents"
         | "system_alert_policy" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"

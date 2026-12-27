@@ -468,6 +468,8 @@ reverse):
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS watch-phone: `adb-forward`, saved in both AVDs and rebuilt on boot, see [design/device-links.md](design/device-links.md)) |
 | `boot` with `companions` | Android, iOS (also boots the devices it is linked to, the phone first, each as `boot`, the group admitted as one with refuse or wait (all or none); the result's `companions` lists each with `booted` or its `error`, and a client limited to some devices is refused unless every linked device is allowed; and a companion that fails doesn't fail the call; it is the same task as `boot`) |
 | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_query`, `perf_record_compare`, `perf_record_delete`, `perf_retention`, `mem_artifacts`, `mem_artifact`, `mem_artifact_delete` | Android, iOS (`mem_artifact*` are the memory tools' kept heap dumps and reports: `mem_artifact_delete` always confirms; the performance store in `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows), by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` always confirms, and `perf_retention` confirms a change (a shorter retention deletes what it drops) but not a read with no limit named; see [research/perf-store.md](research/perf-store.md)) |
+| `perf_watch` | Android, iOS (the device's samples as they are recorded, a long poll by cursor; the device is sampled once a second from the first call until 90 s after the last; a task) |
+| `device_incidents` | Android, iOS (the emulators simee booted that went away without `shutdown`, newest first: exit code or signal, the end of `emu.log`, the last kept frame; a simulator has none until a broker session records its loss) |
 | `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` folds a window into an unexpired baseline of the same name at `weight`, and refuses one otherwise unless `replace: true` starts it over; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
@@ -520,6 +522,9 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/apps/{bundle_id}` | One app's version and build, signing, entry points and deep links (`app_info`) |
 | `simee://devices/{device}/tree` | Every window's accessibility tree now (`observe`; a booted device); a subscription says when what is on the screen changed |
 | `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; a booted device) |
+| `simee://devices/{device}/failures` | The device's 20 newest crash reports (`crash_reports`; a booted device); a subscription follows `failures_watch` |
+| `simee://devices/{device}/perf` | The last minute of its recorded frame rate, CPU and memory (`perf_series`); a subscription samples the device and follows `perf_watch` |
+| `simee://devices/{device}/incidents` | The times its emulator went away without simee stopping it (`device_incidents`); a subscription says when it is lost again |
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
 | `simee://devices/{device}/sdk-events/{bundle_id}` | The events the AutoMobile SDK in an app sent (`sdk_events` without a cursor): the oldest 1000 the log holds, with `cursor`, `dropped` and `connected`; a subscription says when the log changes |
@@ -546,9 +551,9 @@ toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` tools
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `simee://outputs/{id}` is served by every server, to the client that made the call.
 `resources/list` includes each device's resources that apply to it (screens for a booted device,
-its tree, logs, processes and apps too, and the apps of a simulator that is off), and `resources/templates/list` the
+its tree, logs, processes, failures, performance and apps too, and the apps of a simulator that is off), and `resources/templates/list` the
 templates. Preferences, database queries and an app's details are templates only, since every app
-has some. (An emulator's console is the `console` tool.) A device that doesn't exist is the
+has some, and so are a device's losses, which most never have. (An emulator's console is the `console` tool.) A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier
 ones); one that isn't running is an internal error that says so.
 
@@ -573,6 +578,8 @@ the connection it already has.
   while the device policy still allows that call. After that, or once the file is gone, the read says
   it expired. The newest 256 are kept.
 - Clients of the 2025-03-26 revision, which has no `resource_link`, are sent every result inline.
+- In a broker session opened with `artifacts`, a kept result goes to `outputs/` in the session's directory
+  instead, and stays there.
 - Kept results are files only their owner can read, under `<state dir>/mcp-outputs/`, deleted after
   they expire or when the server ends. A file a tool wrote stays where it is.
 
@@ -589,6 +596,8 @@ state at that moment:
 | `logs` | 1 s, through the device's log stream (the first read starts it; later reads spawn no `log show`) | A new newest line: lines aging out of the window say nothing, and a burst is one notification |
 | `network` | 1 s | A request was logged (the newest `seq` moves, or a request's `proxy_id` is not the one you last saw: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
 | `network/errors`, `network/slow`, `network/stats` | 1 s | Another request failed, another took 2 s or more, or any was logged; a proxy restart asks you to read again, as for `network` |
+| `perf` | 1 s, a poll of `perf_watch` | Samples were recorded |
+| `failures` | 2 s, a poll of `failures_watch` | A failure was filed, also one filed while the device couldn't be read |
 | `tree` | 1 s | A window, a node or the focus differs; when the tree was read and how long it took don't count |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |

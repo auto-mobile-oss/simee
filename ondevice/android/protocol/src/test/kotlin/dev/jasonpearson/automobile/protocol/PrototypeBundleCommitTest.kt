@@ -37,6 +37,21 @@ class PrototypeBundleCommitTest {
   }
 
   @Test
+  fun `a bundle with media gets a media directory`() {
+    val case = PrototypeBundleCorpus.cases.single { it.name == "golden-media-video" }
+    val media =
+      assertIs<PrototypeBundleReadResult.Success>(PrototypeBundleReader.read(case.bytes)).bundle
+    val fs = FakeFileSystem()
+    assertEquals(
+      PrototypeBundleCommitResult.Success(destination),
+      PrototypeBundleCommit.commit(media, destination, fs),
+    )
+    assertEquals(4, fs.modes.size)
+    val written = fs.files.entries.single { it.key.parent.fileName.toString() == "media" }
+    assertContentEquals(media.media.getValue("clip").content.bytes(), written.value)
+  }
+
+  @Test
   fun `write failure removes staging without publishing`() {
     val fs = FakeFileSystem(failOn = "write")
     assertIs<PrototypeBundleCommitResult.Failure>(

@@ -82,7 +82,7 @@ fn state_key(text: &str) -> bool {
 }
 
 /// `prototypeDataPathPointer`: the pointer of a `/data/<pointer>` path.
-fn data_path_pointer(path: Option<&Value>) -> Option<&str> {
+pub(crate) fn data_path_pointer(path: Option<&Value>) -> Option<&str> {
     let text = path?.as_str()?;
     text.strip_prefix("/data").filter(|p| text.starts_with("/data/") && is_data_pointer(p))
 }
