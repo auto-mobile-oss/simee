@@ -1290,7 +1290,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null, readable: boolean|null, empty: boolean|null}]"),
     (
         "db_tables",
-        "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number}]}]",
+        "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number, \
+         attribute?: string, attribute_type?: string|null, relationship?: string}], entities?: [string]}]",
     ),
     (
         "db_query",

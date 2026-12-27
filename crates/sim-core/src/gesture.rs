@@ -190,6 +190,40 @@ pub fn edge_swipe(edge: ScreenEdge, (width, height): (f64, f64), inset: f64, at:
     }
 }
 
+/// How far apart planned gestures move the finger: a frame of a 60 Hz display.
+pub const FRAME: Duration = Duration::from_millis(17);
+
+/// How many moves, at most `step` apart, take the place of one that comes `delay` after the sample before it. A longer wait than
+/// any planned move has (a drag's, [`DRAG_PATH_MOVE_INTERVAL_MS`]) is a hold, such as the long press before a drag, and stays one.
+///
+/// [`DRAG_PATH_MOVE_INTERVAL_MS`]: crate::multitouch::DRAG_PATH_MOVE_INTERVAL_MS
+pub(crate) fn pieces(delay: Duration, step: Duration) -> u32 {
+    if step.is_zero() || step >= FRAME || delay > Duration::from_millis(crate::multitouch::DRAG_PATH_MOVE_INTERVAL_MS) {
+        return 1;
+    }
+    u32::try_from(delay.as_nanos().div_ceil(step.as_nanos())).unwrap_or(1).max(1)
+}
+
+/// `samples` for a display that draws a frame every `step`: more moves along the same path, in the same time. A plan's own moves
+/// are a 60 Hz frame apart or more, and a drag is drawn no more often than the finger moves. Unchanged at 60 Hz and below.
+pub fn finer(samples: &[Sample], step: Duration) -> Vec<Sample> {
+    let mut out: Vec<Sample> = Vec::with_capacity(samples.len());
+    for s in samples {
+        match out.last().map(|l| l.point) {
+            Some(from) if s.phase == Phase::Move => {
+                let n = pieces(s.delay, step);
+                out.extend((1..=n).map(|i| Sample {
+                    point: if i == n { s.point } else { from.lerp(s.point, f64::from(i) / f64::from(n)) },
+                    phase: s.phase,
+                    delay: s.delay / n,
+                }));
+            }
+            _ => out.push(*s),
+        }
+    }
+    out
+}
+
 /// Plays `delays` (each the wait before its step, as in [`Sample::delay`]) against absolute
 /// deadlines measured from the start of the gesture: step `i` is due at the sum of the first
 /// `i + 1` delays, however long the earlier sends and sleeps actually took. Sleeping each delay
@@ -231,6 +265,21 @@ pub fn pace_samples<E>(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn a_fast_display_gets_more_moves_on_the_same_path_in_the_same_time() {
+        let (a, b) = (Point::new(0.0, 0.0), Point::new(300.0, 0.0));
+        let mut plan = swipe(a, b, Duration::from_millis(306), FRAME, true);
+        assert_eq!(finer(&plan, FRAME), plan, "60 Hz is unchanged");
+        // A long press before the drag.
+        plan[1].delay = Duration::from_millis(500);
+        let fast = finer(&plan, Duration::from_millis(8));
+        let took = |s: &[Sample]| s.iter().map(|s| s.delay).sum::<Duration>();
+        assert!(took(&plan).abs_diff(took(&fast)) < Duration::from_micros(1));
+        assert_eq!((fast[0], fast[1], fast.last()), (plan[0], plan[1], plan.last()), "the hold is still one wait");
+        assert_eq!(fast.len(), 2 + 17 * 3 + 2, "each later 17 ms move in three; the settle and the lift stay");
+        assert!(fast.windows(2).all(|w| w[1].point.x >= w[0].point.x) && plan.iter().all(|p| fast.iter().any(|f| f.point == p.point)));
+    }
 
     #[test]
     fn an_up_needs_a_down_first_on_the_same_device() {

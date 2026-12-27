@@ -3,6 +3,7 @@
 
 mod area;
 mod golden;
+mod groups;
 mod measure;
 mod rules;
 mod sweep;
@@ -34,7 +35,8 @@ pub fn block_on(host: HostCpu, key: &Key, source: &[u8]) -> Option<(Unit, Counts
     let (mut unit, mut counts) = (Unit::default(), Counts::default());
     TRACE.take();
     generate_counting(host, &Model::ANDROID_SHA_AES, key, Some(7), source, &mut unit, &mut counts).ok()?;
-    rules::check(&unit, key);
+    let covered = rules::check(&unit, key);
+    assert_eq!(u64::from(covered), counts.covered, "each covered access is there to be seen");
     rules::check_flags(&unit, &TRACE.take());
     Some((unit, counts))
 }

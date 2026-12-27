@@ -373,6 +373,14 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.simee-emu-x86diff]
 opt-level = 2
+[profile.dev.package.simee-emu-x86cache]
+opt-level = 2
+[profile.dev.package.simee-emu-x86math]
+opt-level = 2
+[profile.dev.package.simee-emu-x86cpu]
+opt-level = 2
+[profile.dev.package.simee-emu-x86walk]
+opt-level = 2
 
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental
 # test build after a sim-core change from ~17 s to ~10 s (opt-level 1 is for running `emu`).

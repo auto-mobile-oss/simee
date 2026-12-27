@@ -52,11 +52,6 @@ impl Sources {
     fn files(&self) -> [(&'static str, &str); 2] {
         [(KOTLIN_OUTPUT, &self.kotlin), (SWIFT_OUTPUT, &self.swift)]
     }
-
-    /// The files that `read` doesn't have or that say something else, line endings aside.
-    fn stale(&self, read: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, &str)> {
-        stale(self.files(), read)
-    }
 }
 
 /// The `files` that `read` doesn't have or that say something else, line endings aside.

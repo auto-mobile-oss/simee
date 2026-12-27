@@ -92,7 +92,7 @@ fn the_committed_capability_lists_are_current() {
 fn the_committed_models_are_current() {
     let expected = sources(COMMITTED_CONTRACT).unwrap();
     let committed = |path: &str| Some(if path == KOTLIN_OUTPUT { COMMITTED_KOTLIN } else { COMMITTED_SWIFT }.to_owned());
-    let stale = expected.stale(committed);
+    let stale = stale(expected.files(), committed);
     assert!(stale.is_empty(), "{}", report(&stale));
 }
 
