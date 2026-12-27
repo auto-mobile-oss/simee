@@ -1,5 +1,5 @@
-//! Session-scoped MCP tokens (#4282): `session_open` with `mcp: {toolsets?, tools_disabled?}` over
-//! `simee mcp --http` also mints a bearer token that works on the MCP endpoint for that session's
+//! Session-scoped MCP tokens (#4282): `session_open` with `mcp: {toolsets?, tools_disabled?,
+//! inline_token?}` over `simee mcp --http` also mints a bearer token that works on the MCP endpoint for that session's
 //! device only.
 //!
 //! A scoped token carries the server's default policy ([`Safety::scoped`]) narrowed three ways,
@@ -12,8 +12,11 @@
 //!   names, and a call that names no `device` goes to the session's, with its `owner`.
 //!
 //! The token is 256 random bits in a 0600 file under a private directory; the result names the
-//! file, never the token, so it stays out of tool results and logs. It is compared in constant time
-//! against every live scope. It dies when `session_close` runs (revoked before the device is reset),
+//! file, never the token, so it stays out of tool results and logs. A client that can't read this
+//! host's files asks for the value with `inline_token: true` (#5456): it is added to the reply here,
+//! above `sim-api`, so no session record, receipt or call trace ever holds it; a result kept as a
+//! file leaves it out (`inline_token`) and a finished task gives it to one `tasks/get`
+//! (`forget_token`). It is compared in constant time against every live scope. It dies when `session_close` runs (revoked before the device is reset),
 //! when the session ends any other way, or when the server stops.
 //!
 //! The token's client can't heartbeat the session (it is served no session tools), so the server
@@ -69,12 +72,14 @@ pub struct Ask {
     pub toolsets: Option<Vec<String>>,
     /// Tools to remove besides the fleet ones.
     pub tools_disabled: Vec<String>,
+    /// Whether the reply carries the token itself beside its file.
+    pub inline_token: bool,
 }
 
 impl Ask {
     /// Reads `session_open`'s `mcp` object.
     pub fn parse(value: &Value) -> Result<Ask, String> {
-        let Value::Object(fields) = value else { return Err("`mcp` is an object: {toolsets?, tools_disabled?}".into()) };
+        let Value::Object(fields) = value else { return Err("`mcp` is an object: {toolsets?, tools_disabled?, inline_token?}".into()) };
         let mut ask = Ask::default();
         for (key, value) in fields {
             let list = |what: &str| -> Result<Vec<String>, String> {
@@ -94,7 +99,8 @@ impl Ask {
                     }
                     ask.tools_disabled = names;
                 }
-                other => return Err(format!("unknown key `mcp.{other}` (choose from toolsets, tools_disabled)")),
+                "inline_token" => ask.inline_token = value.as_bool().ok_or("`mcp.inline_token` is true or false")?,
+                other => return Err(format!("unknown key `mcp.{other}` (choose from toolsets, tools_disabled, inline_token)")),
             }
         }
         Ok(ask)
@@ -299,6 +305,23 @@ fn write_token(dir: &Path, session: &str, token: &str) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "the token file keeps reappearing"))
 }
 
+/// The token in a `session_open` result opened with `inline_token`.
+pub(crate) fn inline_token(opened: &Value) -> Option<&str> {
+    opened["mcp"]["token"].as_str()
+}
+
+/// Takes an inline token out of a `CallToolResult`, its text included, that is kept after it was
+/// delivered.
+pub(crate) fn forget_token(result: &mut Value) {
+    let Some(token) = inline_token(&result["structuredContent"]).map(str::to_owned) else { return };
+    result["structuredContent"]["mcp"]["token"] = sim_core::redact::REDACTED.into();
+    for block in result["content"].as_array_mut().into_iter().flatten() {
+        if let Some(text) = block["text"].as_str().filter(|t| t.contains(&token)) {
+            block["text"] = text.replace(&token, sim_core::redact::REDACTED).into();
+        }
+    }
+}
+
 /// What the HTTP server wraps its backend in: `session_open` with `mcp` mints a token, and
 /// `session_close` revokes it before the device is reset. Everything else passes through.
 pub(crate) struct Scoping {
@@ -334,14 +357,17 @@ impl Scoping {
             let device = opened["device"].as_str().ok_or("session_open answered no device")?;
             let owner = opened["owner"].as_str().ok_or("session_open answered no owner")?;
             let (scope, file) = self.scopes.mint(Target { session, device, owner }, &ask, &self.base, Some(dir))?;
-            Ok::<_, String>((scope.session.clone(), file))
+            Ok::<_, String>((scope, file))
         })();
         match minted {
-            Ok((session, file)) => {
-                let scopes = self.scopes.clone();
-                self.keeper.hold(&session.clone(), move || drop(scopes.revoke(&session)));
+            Ok((scope, file)) => {
+                let (scopes, session) = (self.scopes.clone(), scope.session.clone());
+                self.keeper.hold(&scope.session, move || drop(scopes.revoke(&session)));
                 let file = file.map(|f| f.display().to_string());
                 opened["mcp"] = json!({"url": self.url, "token_file": file});
+                if ask.inline_token {
+                    opened["mcp"]["token"] = json!(scope.token());
+                }
                 Ok(opened)
             }
             Err(e) => {
