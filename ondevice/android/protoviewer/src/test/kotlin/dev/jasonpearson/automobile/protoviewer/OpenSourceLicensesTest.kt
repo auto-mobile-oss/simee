@@ -41,6 +41,20 @@ class OpenSourceLicensesTest {
   }
 
   @Test
+  fun mapLibreShowsTheLicensesOfWhatItsNativeLibraryIsBuiltFrom() {
+    // Its POM names only its own BSD license (#4098).
+    val shown =
+      generated.libraries
+        .single { it.uniqueId == "org.maplibre.gl:android-sdk" }
+        .licenses
+        .joinToString("\n") { generated.licenses.getValue(it).content.orEmpty() }
+    for (project in
+      listOf("MapLibre contributors", "FreeType", "HarfBuzz", "ICU 61", "glslang", "PMTiles")) {
+      assertTrue(project, project in shown)
+    }
+  }
+
+  @Test
   fun everyLibraryNamesItsOwner() {
     val unowned = generated.libraries.filter { it.owner == null }.map { it.uniqueId }
     assertEquals(emptyList<String>(), unowned)

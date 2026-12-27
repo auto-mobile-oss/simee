@@ -191,7 +191,7 @@
 
     ["androidx.exifinterface:exifinterface:1.4.2@aar","6bb2b68682a2023c55f35f941444ffea0157947b061e4fd7606ba935e2e77425",-653297989,{"requests":[{"force_version":true}]}],
 
-    ["androidx.fragment:fragment:1.5.4@aar","bc3c2431dda42e94bb9511c587eae890d276e4aafe393a8da7b00169186dafde",70346889,{"requests":[{"force_version":true}]}],
+    ["androidx.fragment:fragment:1.8.9@aar","12de5b89ab6641c1d8da82b63dc816652622b06d2781b949b6fbd2dff9fac492",663609154,{"requests":[{"force_version":true}]}],
 
     ["androidx.graphics:graphics-path:1.1.0@aar","d031370d45ba4129a175fe9de913328a512b01a3c267e0eaf6b9b759f35842ae",-1972738458,{"requests":[{"force_version":true}]}],
 
@@ -429,7 +429,7 @@
 
     ["com.google.code.findbugs:jsr305:3.0.2","766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",-898095146,{"requests":[{"force_version":true}]}],
 
-    ["com.google.code.gson:gson:2.8.9","d3999291855de495c94c743761b8ab5176cfeabe281a5ab0d8e8d45326fd703e",1957544070,{"requests":[{}]}],
+    ["com.google.code.gson:gson:2.10.1","4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593",1476782678,{"requests":[{"force_version":true}]}],
 
     ["com.google.errorprone:error_prone_annotations:2.50.0","4667724877f1d37a689202da191e23efa7657c62eef93ccdac406eccfe5cdd0a",76755737,{"requests":[{"force_version":true}]}],
 
@@ -444,6 +444,8 @@
     ["com.google.testparameterinjector:test-parameter-injector:1.25","e1b347a1d40f16470e8b23107971f23ad797fe16b1b8eb4e2cf53792e96e2a51",-1813232355,{"requests":[{"force_version":true}]}],
 
     ["com.ibm.icu:icu4j:79.1","28b292e60d0d00c496bae88a15b2615f89f781be13670aeac9dc90f189570e07",1471476795,{"requests":[{"force_version":true}]}],
+
+    ["com.jakewharton.timber:timber:5.0.1@aar","c6edddfcc8eff42a1604c8577fcfa4b4ffd9f252122c52ea36cfe7967f512f71",509039530,{"requests":[{"force_version":true}]}],
 
     ["com.networknt:json-schema-validator:3.0.9","6a2aab21c6b64f4ff8acc63a0745d7103e2248b7385ca8cd1a95bccd0e7fd61d",-729244892,{"requests":[{"force_version":true}]}],
 
@@ -876,6 +878,14 @@
     ["org.junit.platform:junit-platform-launcher:6.1.3","1dec64b1fc0b7c47a11302aa5b4d37d8160c041b396e27067709ce775601a7b6",-1551538748,{"requests":[{"force_version":true}]}],
 
     ["org.junit.vintage:junit-vintage-engine:6.1.3","37a1e6ade75c09c5385c2830b7cda21c4b1f24a5f36ed7cd7397bc40f7dc71bc",289836258,{"requests":[{"force_version":true}]}],
+
+    ["org.maplibre.gl:android-sdk-geojson:6.0.1","0c4e4258ce258da9740c17c76f3ae90f89fcfa5822a797f5d466b35410571363",781348256,{"requests":[{"force_version":true}]}],
+
+    ["org.maplibre.gl:android-sdk-turf:6.0.1","c0fd543d17fbd3b7c2e946515caf2d53b602f0eac1438ad4dca731d9a508af79",1657103155,{"requests":[{"force_version":true}]}],
+
+    ["org.maplibre.gl:android-sdk:13.8.0@aar","d6705cb8759117e0ba49cdf1ccbfcbb8810b2f55fa110e11ceb57f742b27beb4",931837635,{"requests":[{"force_version":true}]}],
+
+    ["org.maplibre.gl:maplibre-android-gestures:0.0.4@aar","44ff4fc2dd8bfbcf54a06f219e7ab40a2062eb6b4a10dcbf1f4e02b4a30c61af",1425333516,{"requests":[{"force_version":true}]}],
 
     ["org.objenesis:objenesis:3.4","95488102feaf2e2858adf6b299353677dac6c15294006f8ed1c5556f8e3cd251",1335128125,{"requests":[{"force_version":true}]}],
 
@@ -1683,9 +1693,11 @@
       "androidx.collection:collection",
       "androidx.core:core-ktx:aar",
       "androidx.lifecycle:lifecycle-livedata-core:aar",
+      "androidx.lifecycle:lifecycle-runtime:aar",
       "androidx.lifecycle:lifecycle-viewmodel-savedstate:aar",
       "androidx.lifecycle:lifecycle-viewmodel:aar",
       "androidx.loader:loader:aar",
+      "androidx.profileinstaller:profileinstaller:aar",
       "androidx.savedstate:savedstate:aar",
       "androidx.viewpager:viewpager:aar",
       "org.jetbrains.kotlin:kotlin-stdlib"
@@ -2545,6 +2557,10 @@
       "org.jetbrains.kotlin:kotlin-reflect",
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.yaml:snakeyaml"
+    ],
+    "com.jakewharton.timber:timber:aar": [
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains:annotations"
     ],
     "com.networknt:json-schema-validator": [
       "com.ethlo.time:itu",
@@ -3871,6 +3887,29 @@
       "org.jspecify:jspecify",
       "org.junit.platform:junit-platform-engine"
     ],
+    "org.maplibre.gl:android-sdk-geojson": [
+      "com.google.code.gson:gson"
+    ],
+    "org.maplibre.gl:android-sdk-turf": [
+      "org.maplibre.gl:android-sdk-geojson"
+    ],
+    "org.maplibre.gl:android-sdk:aar": [
+      "androidx.annotation:annotation",
+      "androidx.fragment:fragment:aar",
+      "androidx.interpolator:interpolator:aar",
+      "com.jakewharton.timber:timber:aar",
+      "com.squareup.okhttp3:okhttp",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains.kotlinx:kotlinx-coroutines-core",
+      "org.maplibre.gl:android-sdk-geojson",
+      "org.maplibre.gl:android-sdk-turf",
+      "org.maplibre.gl:maplibre-android-gestures:aar"
+    ],
+    "org.maplibre.gl:maplibre-android-gestures:aar": [
+      "androidx.annotation:annotation",
+      "androidx.core:core-ktx:aar",
+      "org.jetbrains.kotlin:kotlin-stdlib"
+    ],
     "org.ow2.asm:asm-commons": [
       "org.ow2.asm:asm",
       "org.ow2.asm:asm-tree"
@@ -4198,6 +4237,7 @@
       "com.google.j2objc:j2objc-annotations",
       "com.google.testparameterinjector:test-parameter-injector",
       "com.ibm.icu:icu4j",
+      "com.jakewharton.timber:timber:aar",
       "com.networknt:json-schema-validator",
       "com.slack.circuit:circuit-backstack",
       "com.slack.circuit:circuit-backstack-android:aar",
@@ -4414,6 +4454,10 @@
       "org.junit.platform:junit-platform-engine",
       "org.junit.platform:junit-platform-launcher",
       "org.junit.vintage:junit-vintage-engine",
+      "org.maplibre.gl:android-sdk-geojson",
+      "org.maplibre.gl:android-sdk-turf",
+      "org.maplibre.gl:android-sdk:aar",
+      "org.maplibre.gl:maplibre-android-gestures:aar",
       "org.objenesis:objenesis",
       "org.opentest4j:opentest4j",
       "org.ow2.asm:asm",
@@ -4662,6 +4706,7 @@
       "com.google.j2objc:j2objc-annotations",
       "com.google.testparameterinjector:test-parameter-injector",
       "com.ibm.icu:icu4j",
+      "com.jakewharton.timber:timber:aar",
       "com.networknt:json-schema-validator",
       "com.slack.circuit:circuit-backstack",
       "com.slack.circuit:circuit-backstack-android:aar",
@@ -4878,6 +4923,10 @@
       "org.junit.platform:junit-platform-engine",
       "org.junit.platform:junit-platform-launcher",
       "org.junit.vintage:junit-vintage-engine",
+      "org.maplibre.gl:android-sdk-geojson",
+      "org.maplibre.gl:android-sdk-turf",
+      "org.maplibre.gl:android-sdk:aar",
+      "org.maplibre.gl:maplibre-android-gestures:aar",
       "org.objenesis:objenesis",
       "org.opentest4j:opentest4j",
       "org.ow2.asm:asm",

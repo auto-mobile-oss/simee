@@ -69,12 +69,30 @@ const COMMITTED_KOTLIN: &str = include_str!(
 const COMMITTED_SWIFT: &str =
     include_str!("../../../ondevice/ios/prototype-agent/Sources/AutoMobilePrototypeAgentCore/PrototypeSpecModels.generated.swift");
 
+const COMMITTED_CAPABILITIES: &str = include_str!("../../../crates/sim-prototype/contract/prototype-capabilities.json");
+/// In the order `capabilities::render` writes them.
+const COMMITTED_LISTS: [&str; 3] = [
+    include_str!(
+        "../../../ondevice/android/protocol/src/main/kotlin/dev/jasonpearson/automobile/protocol/PrototypeCapabilityLists.generated.kt"
+    ),
+    include_str!("../../../ondevice/ios/prototype-agent/Sources/AutoMobilePrototypeAgentCore/PrototypeCapabilityLists.generated.swift"),
+    include_str!("../../../ondevice/android/prototype-app-shell/src/base/assets/capabilities.json"),
+];
+
+#[test]
+fn the_committed_capability_lists_are_current() {
+    let lists = capabilities::render(COMMITTED_CAPABILITIES).unwrap();
+    for ((path, text), committed) in lists.iter().zip(COMMITTED_LISTS) {
+        assert_eq!(&committed.replace('\r', ""), text, "{}", report(&[(path, text)]));
+    }
+}
+
 /// The drift check CI runs with the other tests.
 #[test]
 fn the_committed_models_are_current() {
     let expected = sources(COMMITTED_CONTRACT).unwrap();
     let committed = |path: &str| Some(if path == KOTLIN_OUTPUT { COMMITTED_KOTLIN } else { COMMITTED_SWIFT }.to_owned());
-    let stale = expected.stale(committed);
+    let stale = stale(expected.files(), committed);
     assert!(stale.is_empty(), "{}", report(&stale));
 }
 
@@ -98,6 +116,10 @@ fn check_names_stale_and_missing_files_and_writes_nothing() {
     };
     let read = |path: &str| std::fs::read_to_string(root.join(path));
     put(CONTRACT, COMMITTED_CONTRACT);
+    put(capabilities::SOURCE, COMMITTED_CAPABILITIES);
+    for (path, text) in capabilities::render(COMMITTED_CAPABILITIES).unwrap() {
+        put(path, &text);
+    }
     let stale = |path: &str| format!("{path} is stale; regenerate: cargo xtask prototype-models");
 
     assert_eq!(update(&root, true), Err(format!("{}\n{}", stale(KOTLIN_OUTPUT), stale(SWIFT_OUTPUT))));

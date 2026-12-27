@@ -12,3 +12,15 @@ doesn't have (auto-mobile-oss/auto-mobile#19518 and #19515), under the same lice
 Playground apps' Shantell Sans font is under the SIL Open Font License 1.1
 (ondevice/ios/Playground/licenses/ShantellSans-OFL.txt). See
 ondevice/android/UPSTREAM.md and ondevice/ios/UPSTREAM.md for what changed. The rest of simee is Apache-2.0 too (LICENSE).
+
+Third-party code linked into the on-device apps
+
+ondevice/android/prototype-map-maplibre links MapLibre Native for Android (org.maplibre.gl:android-sdk
+and its gestures library, https://github.com/maplibre/maplibre-native), Copyright (c) 2021 MapLibre
+contributors, Copyright (c) 2018-2021 MapTiler.com, Copyright (c) 2014-2020 Mapbox, under the BSD
+2-Clause License. Its native library is built from other projects' code too (FreeType, HarfBuzz, ICU,
+Boost, glslang, SQLite and others), its gestures library holds code of the Android Gesture Detectors
+Framework and the Android Support Library, and its Java utilities (android-sdk-geojson and
+android-sdk-turf) are Copyright (c) 2018 Mapbox under the MIT License. ProtoViewer links that module and
+shows all of their license texts in its licenses screen
+(ondevice/android/protoviewer/license-config/licenses/); CtrlProxy does not link it.

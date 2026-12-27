@@ -43,6 +43,8 @@ mod kvm_notify;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 mod kvm_raw;
 // On x86-64 these are KVM's alone: `map_memory`, `map_pages` and `unmap_memory` ask the CPU that runs the guest.
+#[cfg(hv_kvm_x86)]
+pub use kvm_raw::set_halt_poll;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 pub use kvm_raw::{map_raw, unmap_raw};
 #[cfg(hv_kvm_x86)]

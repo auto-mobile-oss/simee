@@ -1178,7 +1178,7 @@ pub fn emu_binary() -> PathBuf {
         static NOTED: std::sync::Once = std::sync::Once::new();
         NOTED.call_once(|| {
             if let Some(note) = stale_note(&chosen, &Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")) {
-                eprintln!("{note}");
+                sim_core::serve_log::warn("sim_android", &note);
             }
         });
     }
@@ -1413,9 +1413,12 @@ fn emulator_launch_path(bin: &Path) -> PathBuf {
         Err(e) => {
             static NOTED: std::sync::Once = std::sync::Once::new();
             NOTED.call_once(|| {
-                eprintln!(
-                    "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
-                    bin.display()
+                sim_core::serve_log::warn(
+                    "sim_android",
+                    &format!(
+                        "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                        bin.display()
+                    ),
                 )
             });
             bin.to_path_buf()
@@ -1425,9 +1428,12 @@ fn emulator_launch_path(bin: &Path) -> PathBuf {
     stage_emulator_copy(bin).unwrap_or_else(|e| {
         static NOTED: std::sync::Once = std::sync::Once::new();
         NOTED.call_once(|| {
-            eprintln!(
-                "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
-                bin.display()
+            sim_core::serve_log::warn(
+                "sim_android",
+                &format!(
+                    "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                    bin.display()
+                ),
             )
         });
         bin.to_path_buf()
@@ -1843,9 +1849,9 @@ impl Device {
         touch_step(self.avd.as_ref().map_or(60, Avd::vsync_hz))
     }
 
-    /// The display's refresh rate: the AVD's (`hw.lcd.vsync`), 60 for a device with no AVD.
-    pub fn refresh_hz(&self) -> f64 {
-        f64::from(self.avd.as_ref().map_or(60, Avd::vsync_hz))
+    /// The display's refresh rate, the AVD's (`hw.lcd.vsync`); `None` for a device with no AVD.
+    pub fn refresh_hz(&self) -> Option<f64> {
+        self.avd.as_ref().map(|a| f64::from(a.vsync_hz()))
     }
 
     /// The size the guest lays out for, which [`play`](Self::play) and [`touch`](Self::touch)
@@ -2006,7 +2012,7 @@ impl Device {
         // config.ini, so they come back on every boot.
         if let Some(avd) = &self.avd {
             for warning in saved_cameras_warnings(&avd.dir) {
-                eprintln!("{warning}");
+                sim_core::serve_log::warn("sim_android", &warning);
             }
             for (facing, source) in saved_cameras(&avd.dir) {
                 cmd.arg(format!("-camera-{facing}")).arg(camera_arg(&avd.dir, &facing, &source));
@@ -2391,13 +2397,7 @@ impl Device {
         if from.0.max(to.0) >= w || from.1.max(to.1) >= h {
             return Err(format!("the touchpad is {w}x{h}"));
         }
-        let step = self.touch_step();
-        // A 60 Hz display's swipe has always been ten moves.
-        let steps = if step < sim_core::gesture::FRAME {
-            u32::try_from(duration.as_nanos().div_ceil(step.as_nanos())).unwrap_or(u32::MAX).max(10)
-        } else {
-            10
-        };
+        let steps = u32::try_from(duration.as_nanos().div_ceil(self.touch_step().as_nanos())).unwrap_or(u32::MAX).max(10);
         let lerp = |a: u32, b: u32, i: u32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(i) / f64::from(steps)).round() as u32;
         let mut lines = vec![format!("touchpad {} {} down", from.0, from.1)];
         lines.extend((1..=steps).map(|i| format!("touchpad {} {} move", lerp(from.0, to.0, i), lerp(from.1, to.1, i))));

@@ -26,6 +26,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
         &[
             "in_process long=in-process default=false num_args=0 action=SetTrue global=true",
             "autostart long=autostart default=false num_args=0 action=SetTrue",
+            "log_dir long=log-dir num_args=1 action=Set",
             "verbose long=verbose default=false num_args=0 action=SetTrue global=true",
             "set long=set num_args=1 action=Set global=true",
             "namespace long=namespace num_args=1 action=Set global=true",
@@ -258,7 +259,17 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
         ["terminate", device, bundle_id] => Cmd::Terminate { device: s(device), bundle_id: s(bundle_id) },
         _ => return None,
     };
-    Some(Cli { in_process: false, autostart: false, verbose: false, set: None, namespace: None, allow_shared: false, owner, command })
+    Some(Cli {
+        in_process: false,
+        autostart: false,
+        log_dir: None,
+        verbose: false,
+        set: None,
+        namespace: None,
+        allow_shared: false,
+        owner,
+        command,
+    })
 }
 
 /// A `screenshot`'s size and format flags.

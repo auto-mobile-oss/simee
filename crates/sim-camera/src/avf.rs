@@ -648,7 +648,10 @@ pub(crate) fn watch() -> Result<Box<dyn Signals>> {
     if let Err(note) = own_notification_thread() {
         // Notifications then depend on the host running a main run loop; the hub's stall
         // detection still reports an unplugged camera's capture.
-        eprintln!("sim-camera: hot-plug notifications may not be delivered without a main run loop ({note})");
+        sim_core::serve_log::warn(
+            "sim_camera",
+            &format!("sim-camera: hot-plug notifications may not be delivered without a main run loop ({note})"),
+        );
     }
     if api.plugged.len() < 2 {
         return Err(Error::Unavailable("AVCaptureDeviceWasConnectedNotification".into()));

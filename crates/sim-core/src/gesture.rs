@@ -198,14 +198,16 @@ pub const FRAME: Duration = Duration::from_millis(17);
 ///
 /// [`DRAG_PATH_MOVE_INTERVAL_MS`]: crate::multitouch::DRAG_PATH_MOVE_INTERVAL_MS
 pub(crate) fn pieces(delay: Duration, step: Duration) -> u32 {
-    if step.is_zero() || step >= FRAME || delay > Duration::from_millis(crate::multitouch::DRAG_PATH_MOVE_INTERVAL_MS) {
+    // A plan's 60 Hz moves come a little late when they are stretched to end on time: often enough for a 60 Hz display.
+    let often_enough = step >= FRAME && delay <= FRAME * 3 / 2;
+    if step.is_zero() || often_enough || delay > Duration::from_millis(crate::multitouch::DRAG_PATH_MOVE_INTERVAL_MS) {
         return 1;
     }
     u32::try_from(delay.as_nanos().div_ceil(step.as_nanos())).unwrap_or(1).max(1)
 }
 
 /// `samples` for a display that draws a frame every `step`: more moves along the same path, in the same time. A plan's own moves
-/// are a 60 Hz frame apart or more, and a drag is drawn no more often than the finger moves. Unchanged at 60 Hz and below.
+/// are a 60 Hz frame apart, a drag's 50 ms, and a drag is drawn no more often than the finger moves.
 pub fn finer(samples: &[Sample], step: Duration) -> Vec<Sample> {
     let mut out: Vec<Sample> = Vec::with_capacity(samples.len());
     for s in samples {
