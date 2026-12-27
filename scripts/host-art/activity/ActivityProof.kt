@@ -6,7 +6,7 @@
 //
 //   ActivityProof <noop lib> <apk> <activity class> <out dir> [STEP]...
 //
-// A STEP is `--tap TEXT`, `--at X,Y`, `--swipe X1,Y1,X2,Y2,MS`, `--text TEXT`, `--back`, or `--serve`: from then
+// A STEP is `--tap TEXT`, `--hold TEXT`, `--at X,Y`, `--swipe X1,Y1,X2,Y2,MS`, `--text TEXT`, `--back`, or `--serve`: from then
 // on it reads steps from stdin, one a line without the dashes, and answers each with one line of JSON.
 package simee.host
 
@@ -291,6 +291,12 @@ class App(apk: File, data: File) {
   }
 }
 
+private fun service() =
+  android.accessibilityservice.AccessibilityServiceInfo().apply {
+    eventTypes = -1
+    feedbackType = android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_GENERIC
+  }
+
 /** The services an app's process asks while it starts and draws. Any other answers defaults. */
 fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<String, Answer>> {
   val screen = Rect(0, 0, WIDTH, HEIGHT)
@@ -323,7 +329,7 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
   val windows = Windows(screen)
   val session: Map<String, Answer> =
     mapOf(
-      "addToDisplayAsUser" to { a -> windows.add(a[0], a[1] as WindowManager.LayoutParams); 0 },
+      "addToDisplayAsUser" to { a -> windows.add(a[0], a[1] as WindowManager.LayoutParams); WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE or WindowManagerGlobal.ADD_FLAG_APP_VISIBLE },
       "relayout" to { a ->
         val out = a.last() as WindowRelayoutResult
         out.frames.frame.set(windows.lay(a[0], a[1] as WindowManager.LayoutParams?, a[2] as Int, a[3] as Int))
@@ -347,6 +353,25 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
         },
       ),
     "activity_task" to stack.answers,
+    // An accessibility service is on, as simee's is on a device: Compose keeps its nodes current only then.
+    "accessibility" to mapOf(
+      "addClient" to { _ -> 1L },
+      "getEnabledAccessibilityServiceList" to { _ -> listOf(service()) },
+      "getInstalledAccessibilityServiceList" to { _ -> ParceledListSlice(listOf(service())) },
+      "getRecommendedTimeoutMillis" to { _ -> 0L },
+    ),
+    // The one input device a phone always has: the virtual keyboard, with no characters of its own.
+    "input" to mapOf(
+      "getInputDeviceIds" to { _ -> intArrayOf(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD) },
+      "getInputDevice" to { a ->
+        val make = Class.forName("android.view.InputDevice\$Builder")
+        val b = make.getDeclaredConstructor().newInstance()
+        method(make, "setId", 1).on(b, a[0])
+        method(make, "setSources", 1).on(b, InputDevice.SOURCE_KEYBOARD)
+        method(make, "setKeyCharacterMap", 1).on(b, method(android.view.KeyCharacterMap::class.java, "obtainEmptyMap", 1).on(null, a[0]))
+        method(make, "build", 0).on(b)
+      },
+    ),
     "user" to mapOf("isUserUnlockingOrUnlocked" to { _ -> true }, "isUserUnlocked" to { _ -> true }, "isUserRunning" to { _ -> true }),
     "display" to
       mapOf(
@@ -686,16 +711,41 @@ class Screen(private val out: File) {
     focused = now
   }
 
-  /** Runs the app until it has asked for no frame for [quiet] ms, or [most] ms have passed (an animation that never ends). */
-  fun settle(quiet: Long = 60, most: Long = 1500) {
+  private val recording = android.graphics.RenderNode("frame")
+
+  /**
+   * Runs the app for [ms], and draws what it marked dirty, as a frame does. With no surface ViewRootImpl
+   * skips that, and Compose only finishes a scroll's layout when it draws. Recorded, not rendered.
+   */
+  private fun frame(ms: Long) {
+    pump(ms)
+    focus()
+    for (w in windows()) {
+      val dirty = w.root.get("mDirty") as Rect
+      if (dirty.isEmpty) continue
+      dirty.setEmpty()
+      recording.setPosition(0, 0, w.view.width, w.view.height)
+      w.view.draw(recording.beginRecording(w.view.width, w.view.height))
+      recording.endRecording()
+    }
+  }
+
+  /** Whether the main thread has work queued for the next [ms]: Compose updates its nodes 100 ms after a change. */
+  private fun due(ms: Long): Boolean {
+    var m = Looper.myQueue().get("mMessages") as android.os.Message?
+    while (m != null && m.target == null) m = m.get("next") as android.os.Message? // A barrier is no work.
+    return m != null && m.`when` < SystemClock.uptimeMillis() + ms
+  }
+
+  /** Runs the app until it has asked for no frame and queued nothing for [quiet] ms, or [most] ms have passed (an animation that never ends). */
+  fun settle(quiet: Long = 40, most: Long = 1500) {
     val choreographer = android.view.Choreographer.getInstance()
     val end = SystemClock.uptimeMillis() + most
     var last = SystemClock.uptimeMillis()
     while (true) {
-      pump(8)
-      focus()
+      frame(8)
       val now = SystemClock.uptimeMillis()
-      if (choreographer.get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }) last = now
+      if (due(120) || choreographer.get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }) last = now
       if (now - last >= quiet || now >= end) return
     }
   }
@@ -753,11 +803,12 @@ class Screen(private val out: File) {
     send(w.root, event(MotionEvent.ACTION_DOWN, x1, y1))
     val moves = if (x1 == x2 && y1 == y2) 0 else (ms / 17).toInt().coerceAtLeast(1)
     for (i in 1..moves) {
-      pump(17)
+      frame(17)
       val f = i.toFloat() / moves
       send(w.root, event(MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f))
     }
-    if (moves == 0) pump(ms)
+    var held = 0L
+    while (moves == 0 && held < ms) { frame(10); held += 10 }
     send(w.root, event(MotionEvent.ACTION_UP, x2, y2))
   }
 
@@ -837,11 +888,11 @@ class Session(val stack: Stack, val screen: Screen) {
     fun numbers(n: Int) = arg.split(",").map { it.trim().toFloat() }.also { require(it.size == n) { "$name takes $n numbers" } }
     val said =
       when (name) {
-        "tap" -> {
+        "tap", "hold" -> {
           val seen = checkNotNull(screen.observe()) { "no window" }
           val (_, at) = checkNotNull(seen.nodes.find { it.first.equals(arg, ignoreCase = true) }) { "no \"$arg\" to tap" }
-          screen.finger(at.exactCenterX(), at.exactCenterY(), at.exactCenterX(), at.exactCenterY(), 50)
-          "tapped \"$arg\" at ${at.centerX()},${at.centerY()}"
+          screen.finger(at.exactCenterX(), at.exactCenterY(), at.exactCenterX(), at.exactCenterY(), if (name == "hold") 700 else 50)
+          "${if (name == "hold") "held" else "tapped"} \"$arg\" at ${at.centerX()},${at.centerY()}"
         }
         "at" -> numbers(2).let { (x, y) -> screen.finger(x, y, x, y, 50); "tapped $arg" }
         "swipe" -> numbers(5).let { (x1, y1, x2, y2, ms) -> screen.finger(x1, y1, x2, y2, ms.toLong()); "swiped $arg" }
