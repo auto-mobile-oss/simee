@@ -70,6 +70,9 @@ object Natives {
   /** SystemClock's uptime on System.nanoTime()'s clock: a frame compares the two, and on a Mac they differ. */
   @JvmStatic external fun oneClock(systemClock: Class<*>): Boolean
 
+  /** SystemProperties.find() finds nothing: layoutlib 15 ends the process there ("supported only on device"). */
+  @JvmStatic external fun noHandles(systemProperties: Class<*>): Boolean
+
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
 
@@ -600,6 +603,7 @@ object ActivityProof {
     // Marks the fonts as sent by system_server, or binding looks for /system/etc's.
     field(android.graphics.Typeface::class.java, "sSystemFontMapBuffer").set(null, java.nio.ByteBuffer.allocate(0))
     step("stubbed ${Natives.stubMissing(File(out, "stubbed.txt"))} natives")
+    check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
     SystemProperties.set("debug.choreographer.vsync", "false")
     val apart = System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()
     if (kotlin.math.abs(apart) > 1000) step("SystemClock was $apart ms off System.nanoTime(); one clock now: ${Natives.oneClock(SystemClock::class.java)}")

@@ -55,3 +55,12 @@ JNIEXPORT jboolean JNICALL Java_simee_host_Natives_oneClock(JNIEnv *env, jclass 
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   return r == JNI_OK;
 }
+
+static jlong no_handle(JNIEnv *env, jclass c, jstring name) { return 0; }
+
+JNIEXPORT jboolean JNICALL Java_simee_host_Natives_noHandles(JNIEnv *env, jclass c, jclass properties) {
+  JNINativeMethod m = {"native_find", "(Ljava/lang/String;)J", (void *)no_handle};
+  jint r = (*env)->RegisterNatives(env, properties, &m, 1);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  return r == JNI_OK;
+}
