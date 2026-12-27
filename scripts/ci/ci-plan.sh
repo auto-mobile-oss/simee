@@ -55,6 +55,7 @@ add runner-scope true "no if: it always runs"
 route_script="$(dirname "${BASH_SOURCE[0]}")/mek-route.sh"
 add mek-route false "skipped with MEK_JOBS empty; ci-ok's mek-route.sh --verify judges it"
 routed() { [[ $event == pull_request && -n $(bash "$route_script" --checks "$1") ]]; }
+add linux-host false "only when MEK_JOBS names linux; ci-ok's mek-route.sh --verify judges it"
 add mac-route true "no if: it always runs"
 for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm; do
   # Their scope is decided inside the job (scripts/ci/job-scope.sh), so a scoped-out one still succeeds.

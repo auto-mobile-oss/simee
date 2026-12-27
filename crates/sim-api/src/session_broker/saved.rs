@@ -210,17 +210,17 @@ mod tests {
     fn recordings_are_exported_into_the_directory() {
         let d = dir("rec");
         let p = with_path(&d, "recording_export", &json!({"id": "rec-1", "format": "perfetto"})).expect("path").expect("one");
-        assert_eq!(p["path"], json!(d.join("recordings/rec-1.perfetto-trace")));
+        assert_eq!(p["path"], json!(d.join("recordings").join("rec-1.perfetto-trace")));
         let p = with_path(&d, "recording_export", &json!({"id": "../../x", "format": "har"})).expect("path").expect("one");
-        assert_eq!(p["path"], json!(d.join("recordings/.._.._x.har")), "inside, whatever the id");
+        assert_eq!(p["path"], json!(d.join("recordings").join(".._.._x.har")), "inside, whatever the id");
         assert_eq!(with_path(&d, "screenshot", &json!({})).expect("none"), None);
         let mut asked = Vec::new();
         let out = keep(&d, "record_stop", json!({"id": "rec-1"}), 7, &mut |p| {
             asked.push(p.clone());
             Ok(json!({}))
         });
-        assert_eq!(out["path"], json!(d.join("recordings/rec-1.mp4")));
-        assert_eq!(asked, [json!({"id": "rec-1", "format": "mp4", "path": d.join("recordings/rec-1.mp4")})]);
+        assert_eq!(out["path"], json!(d.join("recordings").join("rec-1.mp4")));
+        assert_eq!(asked, [json!({"id": "rec-1", "format": "mp4", "path": d.join("recordings").join("rec-1.mp4")})]);
         let out = keep(&d, "record_stop", json!({"id": "rec-1"}), 7, &mut |_| Err("no video".into()));
         assert!(out["warning"].as_str().is_some_and(|w| w.contains("no video")) && out.get("path").is_none(), "{out}");
         assert_eq!(keep(&d, "record_stop", json!({"already": true}), 7, &mut no_export), json!({"already": true}));

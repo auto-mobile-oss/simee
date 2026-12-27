@@ -1,6 +1,7 @@
 //! `notifications` and `notification_post` on Android (#2471): the active notifications read from
 //! `dumpsys notification --noredact`'s `Notification List:` (`NotificationRecord` lines, each with
-//! its `extras={…}` and `actions={…}`), and the arguments `cmd notification post` takes. One
+//! its `extras={…}` and `actions={…}`), the arguments `cmd notification post` takes, and the
+//! channel and action buttons only simee's guest agent can post with ([`Look`]). One
 //! [`Notification`] type. iOS has no such list: its rows are `notification_tray`'s.
 
 use serde_json::{Value, json};
@@ -73,13 +74,8 @@ pub fn picture_ext(head: &[u8]) -> Result<&'static str, String> {
 /// [`DEFAULT_TAG`]; it is the handle the post is read back by, so it is restricted to a name.
 pub fn post_args(tag: Option<&str>, title: Option<&str>, text: &str) -> Result<(String, Option<String>, String), String> {
     let tag = tag.unwrap_or(DEFAULT_TAG);
-    // A leading `-` would be read as one of `cmd notification post`'s options.
-    let name = !tag.is_empty()
-        && !tag.starts_with('-')
-        && tag.len() <= MAX_TAG
-        && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if !name {
-        return Err(format!("`tag` is 1 to {MAX_TAG} letters, digits, `.`, `_` or `-`, and doesn't start with `-`: `{tag}`"));
+    if !is_name(tag) {
+        return Err(name_rule("tag", tag));
     }
     let plain = |what: &str, v: &str, max: usize| match v.chars().any(|c| c == '\0') || v.chars().count() > max {
         true => Err(format!("`{what}` is at most {max} characters with no NUL")),
@@ -93,6 +89,93 @@ pub fn post_args(tag: Option<&str>, title: Option<&str>, text: &str) -> Result<(
         plain("title", t, MAX_TITLE)?;
     }
     Ok((tag.to_owned(), title.filter(|t| !t.is_empty()).map(str::to_owned), text.to_owned()))
+}
+
+/// The channel `cmd notification post` files its posts in.
+pub const SHELL_CHANNEL: &str = "shell_cmd";
+
+/// The most action buttons Android shows on a notification.
+pub const MAX_ACTIONS: usize = 3;
+pub const MAX_LABEL: usize = 100;
+
+/// What a post carries that `cmd notification post` has no option for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub channel: String,
+    /// `NotificationManager.IMPORTANCE_*`; `None` leaves a channel that exists as it is.
+    pub importance: Option<i32>,
+    pub actions: Vec<Action>,
+}
+
+/// An action button: its label, and the intent it sends as the guest agent reads one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    pub label: String,
+    pub intent: Value,
+}
+
+impl Look {
+    /// `channel`, `importance` and `actions` of a post's parameters; `None` when it gives none.
+    pub fn parse(p: &Value) -> Result<Option<Look>, String> {
+        let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+        let (channel, importance, actions) = (given("channel"), given("importance"), given("actions"));
+        if channel.is_none() && importance.is_none() && actions.is_none() {
+            return Ok(None);
+        }
+        if importance.is_some() && channel.is_none() {
+            return Err("`importance` is a channel's: give `channel` too".into());
+        }
+        let channel = channel.map_or(Ok(SHELL_CHANNEL), |c| c.as_str().filter(|c| is_name(c)).ok_or_else(|| name_rule("channel", c)))?;
+        let importance = importance
+            .map(|v| match v.as_str() {
+                Some("min") => Ok(1),
+                Some("low") => Ok(2),
+                Some("default") => Ok(3),
+                Some("high") => Ok(4),
+                _ => Err(format!("`importance` is min, low, default or high, not {v}")),
+            })
+            .transpose()?;
+        let actions = match actions {
+            None => Vec::new(),
+            Some(Value::Array(list)) if list.len() <= MAX_ACTIONS => list.iter().map(Action::parse).collect::<Result<_, _>>()?,
+            Some(_) => return Err(format!("`actions` is a list of at most {MAX_ACTIONS} buttons, what Android shows")),
+        };
+        Ok(Some(Look { channel: channel.to_owned(), importance, actions }))
+    }
+
+    /// Whether `n`, read back, is in this channel with these buttons.
+    pub fn is_on(&self, n: &Notification) -> bool {
+        n.channel.as_deref() == Some(&self.channel) && n.actions.iter().eq(self.actions.iter().map(|a| &a.label))
+    }
+}
+
+impl Action {
+    fn parse(v: &Value) -> Result<Action, String> {
+        let label = v.get("label").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty());
+        let label = label.ok_or("each of `actions` is {label, intent}: a `label` is missing")?;
+        if label.chars().count() > MAX_LABEL || label.chars().any(char::is_control) {
+            return Err(format!("an action's `label` is one line of at most {MAX_LABEL} characters"));
+        }
+        let intent = v.get("intent").filter(|i| i.is_object());
+        let intent = intent.ok_or_else(|| format!("action `{label}` has no `intent` (an object with `intent`'s fields)"))?;
+        let intent = crate::intent::Intent::parse(intent).map_err(|e| format!("action `{label}`: {e}"))?;
+        if intent.wait || intent.dry_run || intent.user.is_some() {
+            return Err(format!("action `{label}`: `wait`, `dry_run` and `user` don't go with a button's intent"));
+        }
+        Ok(Action { label: label.to_owned(), intent: intent.agent_request() })
+    }
+}
+
+/// Whether `s` reads back whole from the dump and is no option of `cmd notification post`.
+fn is_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.len() <= MAX_TAG
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn name_rule(what: &str, given: impl std::fmt::Display) -> String {
+    format!("`{what}` is 1 to {MAX_TAG} letters, digits, `.`, `_` or `-`, and doesn't start with `-`: `{given}`")
 }
 
 fn indent(line: &str) -> usize {
@@ -294,6 +377,35 @@ Current Notification Manager state:
         assert!(post_args(None, None, "  ").expect_err("refused").contains("`text`"));
         assert!(post_args(None, Some(&"t".repeat(201)), "x").expect_err("refused").contains("`title`"));
         assert!(post_args(None, None, "a\0b").is_err());
+    }
+
+    #[test]
+    fn a_posts_channel_and_buttons_are_checked_and_read_back() {
+        let look = |p: Value| Look::parse(&p);
+        assert_eq!(look(json!({"text": "x", "channel": null})), Ok(None));
+        let open = json!({"label": " Open ", "intent": {"data": "https://example.com"}});
+        let got = look(json!({"channel": "alerts", "importance": "high", "actions": [open]})).expect("ok").expect("a look");
+        assert_eq!((got.channel.as_str(), got.importance), ("alerts", Some(4)));
+        assert_eq!((got.actions[0].label.as_str(), &got.actions[0].intent["kind"]), ("Open", &json!("start")));
+        let buttons = look(json!({"actions": [open]})).expect("ok").expect("a look");
+        assert_eq!((buttons.channel.as_str(), buttons.importance), (SHELL_CHANNEL, None), "buttons alone post where the shell does");
+        for (bad, why) in [
+            (json!({"importance": "high"}), "give `channel`"),
+            (json!({"channel": "a b"}), "`channel` is 1 to"),
+            (json!({"channel": "a", "importance": "none"}), "min, low, default or high"),
+            (json!({"actions": [open, open, open, open]}), "at most 3"),
+            (json!({"actions": [{"intent": {"data": "a:b"}}]}), "`label` is missing"),
+            (json!({"actions": [{"label": "a\nb", "intent": {"data": "a:b"}}]}), "one line"),
+            (json!({"actions": [{"label": "Go"}]}), "has no `intent`"),
+            (json!({"actions": [{"label": "Go", "intent": {}}]}), "action `Go`: give `action`"),
+            (json!({"actions": [{"label": "Go", "intent": {"action": "a.B", "wait": true}}]}), "don't go with"),
+        ] {
+            let e = look(bad.clone()).expect_err(&bad.to_string());
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        let n = Notification { channel: Some("alerts".into()), actions: vec!["Open".into()], ..parse(DUMP).remove(0) };
+        assert!(got.is_on(&n) && !buttons.is_on(&n), "another channel");
+        assert!(!got.is_on(&Notification { actions: Vec::new(), ..n }), "no button");
     }
 
     /// A post is found by its tag, title and text: the one it replaced, under the same tag, is not

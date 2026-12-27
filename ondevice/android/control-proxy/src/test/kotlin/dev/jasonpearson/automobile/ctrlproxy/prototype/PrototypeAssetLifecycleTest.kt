@@ -35,9 +35,12 @@ class PrototypeAssetLifecycleTest {
       clock = { timer.now },
       lifecycle = lifecycle,
       requestScope = cleanupScope,
-      clearAssets = {
-        clearFailure?.let { throw it }
-        store.clear()
+      retireAssets = {
+        val release = store.release()
+        PrototypeAssetRelease { inUse ->
+          clearFailure?.let { throw it }
+          release.drop(inUse)
+        }
       },
     )
 

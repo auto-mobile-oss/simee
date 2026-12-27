@@ -73,6 +73,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // integrity (#2514).
         "preset" if method == "integrity" => Str,
         "signals" if method == "integrity" => Obj,
+        // pool_set (#2466): how far a member goes after a session.
+        "reset" if method == "pool_set" => Str,
         "reset" if method == "integrity" => Bool,
         "fields" if method == "set_ui_state" => Objects,
         // An app's screens (#4035).
@@ -343,7 +345,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "clip" | "out" | "quality" | "benchmarks" if method == "demo_render" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
-        // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
+        // pool_set, pool_drain, pool_delete (#2466): the settings, and the confirmations.
+        "requirements" if method == "pool_set" => Obj,
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,
@@ -402,7 +405,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "title" if matches!(method, "notification" | "notification_post") => Str,
         // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
         "contains" | "reply" if method == "notification" => Str,
-        "picture" if method == "notification_post" => Str,
+        "picture" | "importance" if method == "notification_post" => Str,
+        // Its buttons: {label, intent}.
+        "actions" if method == "notification_post" => Objects,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,

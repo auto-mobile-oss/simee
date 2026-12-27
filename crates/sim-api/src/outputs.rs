@@ -1419,7 +1419,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "notification_post",
-        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}, backend_used: "native"|"stock", fallback_reason?: string} | {via: "push", bundle_id: string, note: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification_policy",
@@ -1570,19 +1570,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "pools",
         r#"{pools: [{name: string, platform?: "android"|"ios", warm_min?: number, max?: number|null, idle_ttl_s?: number, max_uses?: number,
-            park?: boolean, quarantine_after?: number, candidates?: [string], verdict?: "admit"|"hold"|"backoff", held_by?: string|null,
+            park?: boolean, quarantine_after?: number, candidates?: [string], requirements?: object|null, reset?: string, draining?: boolean, verdict?: "admit"|"hold"|"backoff", held_by?: string|null,
             members?: [{id: string, state: "creating"|"warming"|"idle"|"assigned"|"resetting"|"quarantined"|"destroying",
-            platform: "android"|"ios", uses: number, idle_since_s: number, parked: boolean, lost: boolean, failures: number}],
+            platform: "android"|"ios", uses: number, idle_since_s: number, parked: boolean, lost: boolean, failures: number, created: boolean}],
             next?: [{action: "boot"|"park"|"unpark"|"shutdown"|"retire"|"replace", count?: number, id?: string, reason?: string}],
             error?: string}]}"#,
     ),
     (
         "pool_run",
-        r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
+        r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], created?: [string], booted?: [string],
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
     ),
-    ("pool_set", r#"{name: string, created: boolean, path: string, pool: {platform: "android"|"ios", candidates: [string], warm_min: number, max?: number, idle_ttl_s: number, max_uses: number, park: boolean, quarantine_after: number}}"#),
-    ("pool_delete", r#"{name: string, shut_down: [string], removed: [string]}"#),
+    ("pool_set", r#"{name: string, created: boolean, path: string, pool: {platform: "android"|"ios", candidates: [string], warm_min: number, max?: number, idle_ttl_s: number, max_uses: number, park: boolean, quarantine_after: number, reset: string, requirements?: object}}"#),
+    ("pool_drain", r#"{name: string, draining: boolean, drained: [string], assigned: [string], quarantined: [string], cleanup_pending: [string], errors: [string]}"#),
+    ("pool_delete", r#"{name: string, shut_down: [string], deleted: [string], removed: [string]}"#),
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",

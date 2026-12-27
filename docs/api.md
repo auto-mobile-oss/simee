@@ -307,7 +307,7 @@ screenshot says to use native. Other methods refuse the key.
 | `delete` | n/a | n/a | CoreSimulator's `deleteDevice:` | `simctl delete` |
 | `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | Notification Center, opened with simee's input and read by `observe`'s helper | missing (simctl lists no notifications) |
 | `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
-| `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
+| `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; with a `channel` or `actions` the agent posts through `INotificationManager` itself; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure); no `channel` or `actions` | a push with the title and text, as `push` | `simctl push`, as `push` |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
 | `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
 | `set_ui_state` | `observe`, `act` and `tap` | the same, by `uiautomator dump` and `input`: about 40 s a field | `observe`'s helper and simee's HID | missing (simctl reads no elements) |
@@ -559,8 +559,12 @@ simee notification booted clear_all
 - iOS has no list but Notification Center: `bundle_id` is matched by the name the device shows for the app, a stack is opened for what is under
   its top, and a dismissal is read back from the rows. A locked device is an error.
 - `clear_all` leaves what an app keeps there (Android's ongoing notifications, counted in `kept`).
-- `notification_post` can't choose a channel or add action buttons: `cmd notification post` has no option for either. A notification with
-  buttons has to come from an app.
+- `notification_post` on Android takes a `channel` with its `importance` and up to three `actions`, each a label and the intent it sends (`intent`'s
+  fields): `--channel alerts --importance high --action '{"label": "Open", "intent": {"data": "https://example.com"}}'`. simee's guest agent posts
+  those (API 30+); `cmd notification post` has no option for either, so `backend: stock` refuses them. Android lets an app lower a channel's
+  importance and never raise it, so asking more of a channel that is there is an error, and nothing is posted.
+- On iOS `notification_post` is a push, not a local notification: no host tool posts an app's local one. It needs `bundle_id`, and an app
+  allowed to show notifications. `push` sends a payload of your own (a category's buttons, a service extension's picture).
 
 ## An app's screens (`nav_graph`, `navigate_to`, `explore`)
 
@@ -1179,10 +1183,10 @@ says what an agent needs to choose and call it. The rest is here.
   gesture; AutoMobile's `boomerang` sends two.
 - `scroll` (#1243): planned in `sim_core::scroll`. A stroke moves 2 pixels per millisecond (60 to 400 ms), rests 150 ms where it
   lifts so the velocity at the lift is zero, and the next one touches down 40 ms later; at most 32 strokes a call (a longer scroll is
-  refused, not cut short). A stroke stays 8% in from each side of the screen and within a quarter of the side of (x, y);
-  one that would leave that span lifts and comes down again on the span's far side of the axis it ran out of, on the content
-  the first stroke touched, not a navigation or tab bar. No stroke but a whole scroll's one is shorter than 40 pixels (past
-  every platform's touch slop): a shorter leftover joins the stroke before it. A delta under a pixel plans nothing. Stream
+  refused, not cut short). A stroke stays 8% in from each side of the screen. A scroll longer than
+  the way from (x, y) to there is several equal strokes, each down at (x, y) again, so in the same view however short it is (#5533).
+  Only a point with less than an eighth of the side ahead of it is moved back, to have that much or what the scroll needs; give a
+  point away from the end the finger moves toward, as that start can be outside a very short view at the screen's edge. A delta under a pixel plans nothing. Stream
   `wheel` events behind a scroll still waiting add to it. Android drags through its touch path: its display-socket wheel is the rotary encoder, which
   goes to the focused view and only vertically. Each stroke loses the platform's touch slop
   (about 10 points) before the content moves. Stream input's `wheel` and the desktop's wheel and trackpad call it.
