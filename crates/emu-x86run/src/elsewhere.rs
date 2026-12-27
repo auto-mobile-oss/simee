@@ -34,6 +34,10 @@ impl CodeMemory {
         match self.never {}
     }
 
+    pub fn read(&self, _at: u32, _into: &mut [u8]) {
+        match self.never {}
+    }
+
     pub fn patch(&self, _p: Patch) {
         match self.never {}
     }
