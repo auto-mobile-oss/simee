@@ -30,7 +30,8 @@ impl Backend for Host {
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
         self.calls.lock().expect("lock").push((method.to_owned(), params.clone()));
         let id = |key: &str| params[key].as_str().unwrap_or("").to_owned();
-        let known = |id: String| if id.contains("mine") || id.contains("other") { Ok(device_of(&id)) } else { Err(format!("no such `{id}`")) };
+        let known =
+            |id: String| if id.contains("mine") || id.contains("other") { Ok(device_of(&id)) } else { Err(format!("no such `{id}`")) };
         let rows = |key: &str| json!([{key: MINE}, {key: OTHER}]);
         Ok(match method {
             "info" => {
@@ -45,7 +46,9 @@ impl Backend for Host {
             }
             "devices" => json!([{"udid": MINE, "name": "ci-1", "state": "Booted"}, {"udid": OTHER, "name": "desk", "state": "Booted"}]),
             "devices_usage" => json!({"devices": [{"id": MINE, "name": "ci-1"}, {"id": OTHER, "name": "desk"}]}),
-            "farm_status" => json!({"devices": [{"id": MINE, "name": "ci-1"}, {"id": OTHER, "name": "desk"}], "queue": [{"devices": [OTHER]}]}),
+            "farm_status" => {
+                json!({"devices": [{"id": MINE, "name": "ci-1"}, {"id": OTHER, "name": "desk"}], "queue": [{"devices": [OTHER]}], "within": params[sim_api::WITHIN]})
+            }
             "memory_sample" => json!({"devices": [{"udid": MINE, "name": "ci-1"}, {"udid": OTHER, "name": "desk"}]}),
             "links" => json!([{"id": "L-other", "members": [{"device": OTHER, "name": "desk"}]}]),
             "recordings" => json!({"recordings": [{"device": OTHER}]}),
@@ -144,7 +147,10 @@ fn every_method_keeps_a_limited_client_to_its_devices() {
             Reach::Resolved => {
                 for args in through(method, "other") {
                     refused(args);
-                    assert!(matches!(*method, "plan_status" | "perf_record" | "mem_artifact" | "recording") || host.ran(method).is_none(), "{method} ran");
+                    assert!(
+                        matches!(*method, "plan_status" | "perf_record" | "mem_artifact" | "recording") || host.ran(method).is_none(),
+                        "{method} ran"
+                    );
                 }
             }
             Reach::Filtered => {
@@ -163,9 +169,24 @@ fn every_method_keeps_a_limited_client_to_its_devices() {
 #[test]
 fn a_limited_client_uses_what_is_its_own() {
     for method in [
-        "session_close", "session_heartbeat", "pool_run", "pool_set", "pool_drain", "pool_delete", "plan_status", "plan_cancel",
-        "perf_record", "perf_record_open", "perf_record_delete", "perf_record_query", "perf_record_compare", "recording_attach",
-        "mem_artifact", "mem_artifact_delete", "trace_stop", "storage_mark",
+        "session_close",
+        "session_heartbeat",
+        "pool_run",
+        "pool_set",
+        "pool_drain",
+        "pool_delete",
+        "plan_status",
+        "plan_cancel",
+        "perf_record",
+        "perf_record_open",
+        "perf_record_delete",
+        "perf_record_query",
+        "perf_record_compare",
+        "recording_attach",
+        "mem_artifact",
+        "mem_artifact_delete",
+        "trace_stop",
+        "storage_mark",
     ] {
         for args in through(method, "mine") {
             let (host, _, client) = guarded(r#""ci-*""#);
@@ -180,6 +201,7 @@ fn a_limited_client_uses_what_is_its_own() {
     let newest = client.call("device_incidents", &json!({"limit": 1})).expect("incidents");
     assert_eq!(newest["incidents"], json!([{"device": MINE}]), "the limit counts its own");
     assert_eq!(client.call("plan_runs", &json!({})).expect("runs")["within"], json!({"devices": [MINE]}));
+    assert_eq!(client.call("farm_status", &json!({})).expect("status")["within"], json!({"devices": [MINE]}));
     for args in [json!({"a": "/tmp/a", "b": "/tmp/b"}), json!({"a": "device", "b": "device:ci-1", "device": "ci-1"})] {
         client.call("screenshot_compare", &args).expect("files, or its own screen");
     }
@@ -210,7 +232,8 @@ fn a_call_that_carries_another_sessions_owner_is_refused() {
 /// A farm's client: name patterns, and what it made itself.
 #[test]
 fn a_farm_client_runs_drains_and_deletes_pools_of_its_own_devices() {
-    let farm = |v: Value| Some(json!({"name": "farm", "candidates": v["candidates"], "members": v["members"], "requirements": v["requirements"]}));
+    let farm =
+        |v: Value| Some(json!({"name": "farm", "candidates": v["candidates"], "members": v["members"], "requirements": v["requirements"]}));
     let makes = json!({"platform": "android"});
     for (devices, pool, ok) in [
         (r#""ci-*", "@created""#, json!({"candidates": [MINE], "members": [{"id": MINE}]}), true),

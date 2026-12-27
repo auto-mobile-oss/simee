@@ -1005,6 +1005,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("prefs_read", &["app"]),
     ("session_open", &["ttl_s", crate::WITHIN]),
     ("plan_runs", &[crate::WITHIN]),
+    ("farm_status", &[crate::WITHIN]),
 ];
 
 /// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),

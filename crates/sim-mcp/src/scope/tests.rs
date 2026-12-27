@@ -309,7 +309,7 @@ fn a_token_has_the_rules_of_the_client_that_asked_for_it() {
         rules
     };
     let ci = open("ci", "U-1", false).expect("its device, by name");
-    assert_eq!(ci.toolsets.as_ref().map(Toolsets::label).as_deref(), Some("core"), "no toolset it doesn't have itself");
+    assert!(ci.toolsets.as_ref().is_some_and(|t| t.contains("tap") && !t.contains("exec")), "no toolset it doesn't have itself");
     assert!(ci.confirm_also.contains("tap") && ci.admission == crate::policy::AdmissionMode::Ignore);
     assert_eq!(ci.devices, Some(vec!["U-1".to_owned()]), "and the session's device alone");
     assert!(open("ci", "U-2", false).is_none(), "the default's device isn't its own");

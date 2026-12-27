@@ -38,20 +38,51 @@ pub(super) enum Reach {
 /// What `method` reaches; `None` for one nobody has put in this table.
 pub(super) fn reach(method: &str) -> Option<Reach> {
     Some(match method {
-        "session_open" | "session_close" | "session_heartbeat" | "pool_run" | "pool_set" | "pool_drain" | "pool_delete" | "plan_status"
-        | "plan_cancel" | "perf_record" | "perf_record_open" | "perf_record_delete" | "perf_record_query" | "perf_record_compare"
-        | "mem_artifact" | "mem_artifact_delete" | "trace_stop" | "stream_status" | "stream_stop" | "record_status" | "record_stop"
-        | "record_mark" | "recording" | "recording_events" | "recording_frame" | "recording_attach" | "recording_export"
-        | "recording_delete" | "audio_capture_stop" | "link" | "unlink" | "link_status" | "storage_mark" | "golden_ensure" => Reach::Resolved,
+        "session_open"
+        | "session_close"
+        | "session_heartbeat"
+        | "pool_run"
+        | "pool_set"
+        | "pool_drain"
+        | "pool_delete"
+        | "plan_status"
+        | "plan_cancel"
+        | "perf_record"
+        | "perf_record_open"
+        | "perf_record_delete"
+        | "perf_record_query"
+        | "perf_record_compare"
+        | "mem_artifact"
+        | "mem_artifact_delete"
+        | "trace_stop"
+        | "stream_status"
+        | "stream_stop"
+        | "record_status"
+        | "record_stop"
+        | "record_mark"
+        | "recording"
+        | "recording_events"
+        | "recording_frame"
+        | "recording_attach"
+        | "recording_export"
+        | "recording_delete"
+        | "audio_capture_stop"
+        | "link"
+        | "unlink"
+        | "link_status"
+        | "storage_mark"
+        | "golden_ensure" => Reach::Resolved,
         "devices" | "devices_usage" | "memory_sample" | "farm_status" | "links" | "recordings" | "sessions" | "pools" | "golden_list"
         | "plan_runs" | "device_incidents" | "inspect_ca" | "scene_get" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
-        | "gym_check" | "scene_describe" | "scene_render" | "device_finish" => Reach::MustName,
+        | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
         "boot_many" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare" | "apk_check" => Reach::Named,
         "farm_ceiling" | "perf_retention" => Reach::HostWide,
         "create" | "import" => Reach::Makes,
-        "storage" | "reclaim" | "tooling_cleanup" | "tooling_images" | "errors" | "devtools" | "doctor" => Reach::Inventory,
-        "help" | "identity" | "host" | "form_factors" | "runtimes" | "device_types" | "admission_check" | "ready" | "tooling_check"
+        "storage" | "reclaim" | "tooling_cleanup" | "tooling_images" | "tooling_inventory" | "errors" | "devtools" | "doctor" | "ready" => {
+            Reach::Inventory
+        }
+        "help" | "identity" | "host" | "form_factors" | "runtimes" | "device_types" | "admission_check" | "tooling_check"
         | "tooling_sdk" | "tooling_install" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_setup_plan"
         | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_export" | "demo_list"
         | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize" | "camera_sources" => {
@@ -215,8 +246,7 @@ impl Limit<'_> {
             return Ok(()); // The method says what is missing.
         }
         let listed = self.backend.call("pools", &json!({})).map_err(|e| unresolved_refusal(method, &e))?;
-        let pools: Vec<&Value> =
-            listed["pools"].as_array().into_iter().flatten().filter(|p| name.is_none_or(|n| p["name"] == n)).collect();
+        let pools: Vec<&Value> = listed["pools"].as_array().into_iter().flatten().filter(|p| name.is_none_or(|n| p["name"] == n)).collect();
         for pool in &pools {
             self.permit_pool(method, pool["name"].as_str().unwrap_or(""), pool)?;
         }
@@ -335,8 +365,12 @@ impl Limit<'_> {
     }
 
     /// The name of each device on the host, by id: what a listing's rows are judged with.
-    fn names(&self) -> Result<HashMap<String, String>, String> {
-        let listed = self.backend.call("devices", &json!({"brief": true}))?;
+    fn names(&self, set: Option<&Value>) -> Result<HashMap<String, String>, String> {
+        let mut query = json!({"brief": true});
+        if let Some(set) = set {
+            query["set"] = set.clone();
+        }
+        let listed = self.backend.call("devices", &query)?;
         let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
         Ok(listed.as_array().into_iter().flatten().map(|d| (text(&d["udid"]), text(&d["name"]))).collect())
     }
@@ -346,8 +380,9 @@ impl Limit<'_> {
     pub fn narrowed(&self, method: &str, params: &Value) -> Result<Option<Value>, String> {
         let mut params = params.clone();
         match method {
-            "session_open" | "plan_runs" => {
-                let mine: Vec<String> = self.names()?.into_iter().filter(|(id, name)| self.touches(id, name)).map(|(id, _)| id).collect();
+            "session_open" | "plan_runs" | "farm_status" => {
+                let mine: Vec<String> =
+                    self.names(call_set(&params))?.into_iter().filter(|(id, name)| self.touches(id, name)).map(|(id, _)| id).collect();
                 params[sim_api::WITHIN] = json!({"devices": mine});
                 if method == "session_open" {
                     // It names the devices it makes after the session, so only `@created` (or `*`) covers them.
@@ -371,7 +406,7 @@ impl Limit<'_> {
         ) {
             return Ok(());
         }
-        let names = self.names()?;
+        let names = self.names(call_set(params))?;
         let mine = |id: &Value| id.as_str().is_some_and(|id| self.touches(id, names.get(id).map_or("", String::as_str)));
         let keep = |rows: &mut Value, mine: &dyn Fn(&Value) -> bool| {
             if let Some(rows) = rows.as_array_mut() {

@@ -189,12 +189,14 @@ How `devices` is applied:
   them, not set them.
 - `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`
   and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
-  counts only runs on devices that are still on the host and the client's. `streams`, `traces`, `camera_links`, `perf_metrics`,
-  `perf_records`, `perf_baselines`, `mem_artifacts`, `highlight`, `gym_check`, `scene_describe`,
+  counts only runs on devices that are still on the host and the client's. `farm_status` leaves out the others' devices (with who
+  holds them) and queued boots, and counts only the client's in `headroom`'s `booted`, `held` and `reusable`; `running`, `limits` and
+  what the host admits stay the whole host's, since the ceiling judges by them. `streams`, `traces`, `camera_links`, `perf_metrics`,
+  `perf_records`, `perf_baselines`, `mem_artifacts`, `highlight`, `environment`, `gym_check`, `scene_describe`,
   `scene_render` and `device_finish` reach any device without `device`, so they are refused without it
   (the last three also take a `body` instead).
 - The host's own inventory and logs aren't cut: `storage`, the plans of `reclaim` and `tooling_cleanup`,
-  `tooling_images`, `errors`, `devtools` and `doctor` can name any device. Leave their toolsets out of
+  `tooling_images`, `tooling_inventory`, `errors`, `devtools`, `doctor` and `ready` can name any device or pool. Leave their toolsets out of
   a client that shouldn't read those names.
 - A list with `*` in it (`"devices": ["*"]`, how `clients` lets one client out of the default's list) is no limit.
 - Every method is in one table, `crates/sim-mcp/src/safety/reach.rs`, that says which devices it reaches. One that isn't there is refused

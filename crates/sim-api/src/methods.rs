@@ -9735,6 +9735,11 @@ pub(crate) mod tests {
             .map(|h| json!([h["form_factor"], h["booted"], h["held"], h["reusable"]]))
             .collect();
         assert_eq!(json!(counts), json!([["phone", 3, 2, 1], ["watch", 1, 0, 1]]));
+        // For a client limited to one of them, the counts are of that one.
+        let mine = call(&mut s, "farm_status", &json!({crate::WITHIN: {"devices": ["farm-lease-b"]}})).expect("status");
+        let android: Vec<_> = mine["headroom"].as_array().into_iter().flatten().filter(|h| h["platform"] == "android").collect();
+        assert_eq!(android.len(), 1, "no watch of its own: {mine}");
+        assert_eq!((&android[0]["booted"], &android[0]["held"], &android[0]["reusable"]), (&json!(1), &json!(1), &json!(0)));
         crate::lease::act_in_test("release", "farm-lease-a", "session:ses_1");
         crate::lease::act_in_test("release", "farm-lease-b", "alice");
     }

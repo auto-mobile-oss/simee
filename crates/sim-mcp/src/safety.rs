@@ -1682,18 +1682,17 @@ impl Guard {
         // A recording is named by its id too, and judged by the device it records, which its manifest
         // says. One that can't be read can't be checked, so the call is refused.
         if matches!(
-                method,
-                "record_status"
-                    | "record_stop"
-                    | "record_mark"
-                    | "recording"
-                    | "recording_events"
-                    | "recording_frame"
-                    | "recording_attach"
-                    | "recording_export"
-                    | "recording_delete"
-            )
-            && let Some(id) = params.get("id").and_then(Value::as_str)
+            method,
+            "record_status"
+                | "record_stop"
+                | "record_mark"
+                | "recording"
+                | "recording_events"
+                | "recording_frame"
+                | "recording_attach"
+                | "recording_export"
+                | "recording_delete"
+        ) && let Some(id) = params.get("id").and_then(Value::as_str)
         {
             let manifest = self.inner.call("recording", &json!({"id": id}))?;
             let device = manifest["device"]["id"].as_str().unwrap_or("");
