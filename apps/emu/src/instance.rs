@@ -684,6 +684,9 @@ impl Instance {
             if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let logcat = self.logcat.clone();
 
+        if cfg!(target_os = "macos") && plan.may_sleep() {
+            self.clock.allow_sleep();
+        }
         Ok(emu_vmm::MachineConfig {
             cpus: plan.cpus,
             api_level: self.avd.api_level(),
@@ -1731,8 +1734,7 @@ impl BootPlan {
                 }
             }
         }
-        let may_sleep = self.bootconfig.get(emu_avd::vsock_resume::ALLOW_SUSPEND) == Some("1");
-        if may_sleep && self.unmodified.is_none() {
+        if self.may_sleep() && self.unmodified.is_none() {
             // After the balloon's archive: the kernel keeps the last file of a name.
             match std::fs::read(&self.ramdisk).map_err(|e| e.to_string()).and_then(|r| emu_avd::vsock_resume::archive(&r)) {
                 Ok(archive) => initrd.extend(archive),
@@ -1743,6 +1745,11 @@ impl BootPlan {
             initrd.extend_from_slice(&self.bootconfig.encode());
         }
         Ok(initrd)
+    }
+
+    /// Whether Android may put the guest to sleep: the image keeps a wake lock otherwise.
+    fn may_sleep(&self) -> bool {
+        self.bootconfig.get(emu_avd::vsock_resume::ALLOW_SUSPEND) == Some("1")
     }
 
     /// The virtio devices and host services the board gives the guest.

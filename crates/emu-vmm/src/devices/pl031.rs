@@ -61,7 +61,10 @@ fn host_secs() -> i64 {
 impl Pl031 {
     /// The board's RTC: its time follows `clock`'s and its alarm raises `irq`.
     pub fn new(clock: Arc<GuestClock>, irq: Arc<dyn IrqLine>) -> Arc<Pl031> {
-        Arc::new_cyclic(|this| Pl031 { irq: Some(irq), this: this.clone(), ..Pl031::with_clock(clock) })
+        let rtc = Arc::new_cyclic(|this| Pl031 { irq: Some(irq), this: this.clone(), ..Pl031::with_clock(clock.clone()) });
+        let this = Arc::downgrade(&rtc);
+        clock.set_alarm(Box::new(move || this.upgrade()?.next_alarm_ns()));
+        rtc
     }
 
     /// An RTC whose time follows `clock`'s.
@@ -103,6 +106,13 @@ impl Pl031 {
             Ok(_) => s.watched = true,
             Err(e) => eprintln!("emu: no thread for the clock's alarm: {e}"),
         }
+    }
+
+    /// How far the alarm is, if one that raises the interrupt is still to come.
+    fn next_alarm_ns(&self) -> Option<u64> {
+        let s = self.lock();
+        let secs = s.mr.wrapping_sub((self.now() + s.offset) as u32);
+        (s.armed && s.imsc != 0).then(|| if secs < 1 << 31 { u64::from(secs) * 1_000_000_000 } else { 0 })
     }
 
     /// Raises an alarm whose time has come. Whether one is still to come.

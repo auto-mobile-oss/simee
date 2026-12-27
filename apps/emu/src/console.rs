@@ -266,7 +266,8 @@ fn avd_snapshot(words: &[&str]) -> String {
 /// ([`emu_proto::guest_time::Status`]); a step first says how many sub-steps it took and how many
 /// timer deadlines it crossed. Where no hypervisor clock drives the guest (this build has none,
 /// or software mode), a change is a `KO` that says nothing was applied and what the model says.
-fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
+fn clock(info: &ConsoleInfo, words: &[&str]) -> String {
+    let clock = &info.clock;
     use emu_proto::guest_time::{Rate, parse_duration};
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("status", "guest time, host time and how far they differ"),
@@ -294,14 +295,52 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
         },
         ["step"] => "KO: missing <duration> argument: clock step <duration>, as 1h, 90s, 250ms or 1h30m".into(),
         ["step", duration] => match parse_duration(duration) {
-            Ok(ns) => match clock.step(ns) {
-                Ok(r) => format!("step substeps={} deadlines={}\r\n{}\r\nOK", r.substeps, r.deadlines, r.status.to_line()),
+            Ok(ns) => match step(info, ns) {
+                Ok((r, naps)) => {
+                    let naps = naps.map(|n| format!(" naps={n}")).unwrap_or_default();
+                    format!("step substeps={} deadlines={}{naps}\r\n{}\r\nOK", r.substeps, r.deadlines, r.status.to_line())
+                }
                 Err(e) => format!("KO: {e}"),
             },
             Err(why) => format!("KO: {why}"),
         },
         _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
     }
+}
+
+/// `clock step`: a long one passes while the guest sleeps, if it may, so its uptime stays where it is, as on a phone left alone
+/// (#5037); with the times it slept then. A guest that was awake is put to sleep and woken for it. What it doesn't sleep through, and
+/// a short step, passes with the guest awake.
+fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Option<u64>), emu_vmm::clock::ClockError> {
+    const LONG_NS: u64 = 5 * 60 * 1_000_000_000;
+    use emu_vmm::devices::goldfish_battery::Status;
+    /// Linux's `KEY_SLEEP` and `KEY_WAKEUP`, which Android takes as one direction each, unlike the power key.
+    const SLEEP: u16 = 142;
+    const WAKEUP: u16 = 143;
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+    let clock = &info.clock;
+    if ns < LONG_NS || !clock.may_sleep() || clock.is_frozen() {
+        return Ok((clock.step(ns)?, None));
+    }
+    let was_awake = !clock.is_asleep();
+    let key = |code| {
+        if was_awake && let Some(inputs) = info.inputs.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            inputs.keyboard.tap_key(code);
+        }
+    };
+    // Off the charger: on it, Android starts its nightly work (it compiles every app) and stays awake for that.
+    let power = info.battery.state();
+    info.battery.update(|b| (b.ac_online, b.status) = (false, Status::Discharging));
+    key(SLEEP);
+    let slept = clock.step_asleep(ns, PATIENCE);
+    info.battery.update(|b| (b.ac_online, b.status) = (power.ac_online, power.status));
+    key(WAKEUP);
+    let slept = slept?;
+    let report = match slept.left_ns {
+        0 => emu_vmm::clock::StepReport { substeps: slept.naps, deadlines: 0, status: clock.status() },
+        left => clock.step(left)?,
+    };
+    Ok((report, Some(slept.naps)))
 }
 
 /// simee extension (#186): `profile start [<rate Hz>] [<seconds>]` samples every vCPU from the
@@ -1426,7 +1465,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "proxy" if matches!(words, [_, "clear", ..]) => proxy(info, None),
         "proxy" if matches!(words, [_, "set", _, ..]) => proxy(info, Some(words[2])),
         "redir" => redir(info, &words[1..]),
-        "clock" => clock(&info.clock, &words[1..]),
+        "clock" => clock(info, &words[1..]),
         "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
         // simee, #2524: the words and the answer are `sim_core::ble_console`'s.

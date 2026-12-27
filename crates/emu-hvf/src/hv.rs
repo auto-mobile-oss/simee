@@ -286,12 +286,31 @@ impl Vm {
         if !(32..1020).contains(&intid) {
             return Err(Error::Invalid("SPI INTID must be in 32..1020"));
         }
-        let g = gic_created()?;
-        let mut v = 0;
-        // SAFETY: plain FFI call on the process-wide GIC; out-pointer references a live local.
-        check("hv_gic_get_distributor_reg", unsafe { (g.get_distributor_reg)(ffi::GICD_IROUTER32 + ((intid - 32) * 8) as u16, &mut v) })?;
-        Ok(v)
+        distributor(ffi::GICD_IROUTER32 + ((intid - 32) * 8) as u16)
     }
+
+    /// Whether any of the SPIs `spis` is pending and enabled in the distributor. Callable from any thread.
+    pub fn spi_waits(spis: std::ops::Range<u32>) -> Result<bool> {
+        if spis.start < 32 || spis.end > 1020 {
+            return Err(Error::Invalid("SPI INTIDs must be in 32..1020"));
+        }
+        for word in spis.start / 32..spis.end.div_ceil(32) {
+            let at = |reg: u16| distributor(reg + (word * 4) as u16);
+            if at(ffi::GICD_ISPENDR0)? & at(ffi::GICD_ISENABLER0)? != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The distributor's register `reg`.
+fn distributor(reg: u16) -> Result<u64> {
+    let g = gic_created()?;
+    let mut v = 0;
+    // SAFETY: plain FFI call on the process-wide GIC; out-pointer references a live local.
+    check("hv_gic_get_distributor_reg", unsafe { (g.get_distributor_reg)(reg, &mut v) })?;
+    Ok(v)
 }
 
 impl Drop for Vm {
