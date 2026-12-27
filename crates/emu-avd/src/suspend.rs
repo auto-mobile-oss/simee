@@ -292,7 +292,7 @@ mod tests {
         assert!(fixed(&module(0)).expect_err("none").contains("once"));
         assert!(fixed(&module(2)).expect_err("two").contains("once"));
         assert!(fixed(&signed(module(1), 5000)).expect_err("signature").contains("cut short"));
-        assert!(fixed(&signed(module(1), 170)).expect_err("signature").contains("longer"));
+        assert!(fixed(&signed(module(1), 126)).expect_err("signature").contains("longer"));
         let mut other = module(1);
         other[18] = 40;
         assert!(fixed(&other).expect_err("arm").contains("arm64 or x86-64"));
