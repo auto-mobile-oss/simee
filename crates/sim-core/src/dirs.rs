@@ -79,7 +79,7 @@ fn short_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Row {
     /// `state`, `cache`, `downloads` or `run`; or, only while its variable is set, a part of one
-    /// that is somewhere else ([`NARROWER`]).
+    /// that is somewhere else (`NARROWER`).
     pub name: &'static str,
     /// `None`: there is none (no home directory, or no downloads are kept).
     pub path: Option<String>,
