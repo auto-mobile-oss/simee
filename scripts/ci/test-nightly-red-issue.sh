@@ -52,7 +52,7 @@ run() { # extra env...: runs the script, output in $out, gh calls in $work/log
   : >"$work/log"
   out=$(env PATH="$bin:$PATH" FAKE_LOG="$work/log" FAKE_JOBS="$work/jobs.json" FAKE_RUNS="$work/runs.json" \
     FAKE_COMPARE="$work/compare.json" FAKE_ISSUES="$work/issues-none.json" GH_TOKEN=x \
-    GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=42 GITHUB_SHA=dddddddd44444444 "$@" bash "$here/nightly-red-issue.sh" 2>&1)
+    GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=42 GITHUB_SHA=dddddddd44444444 "$@" bash "${from:-$here}/nightly-red-issue.sh" 2>&1)
 }
 
 run NIGHTLY_ISSUE_DRY_RUN=1
@@ -81,6 +81,13 @@ check "no failed step: says so" "$(is grep -qF 'no step failed' <<<"$out")"
 echo '{"jobs":[{"name":"other","conclusion":"failure","steps":[{"number":2,"name":"X","conclusion":"failure"}]}]}' >"$work/jobs.json"
 run NIGHTLY_ISSUE_DRY_RUN=1
 check "the nightly job missing: unknown, not another job's step" "$(is grep -qF 'First failing: unknown' <<<"$out")"
+# The job checks out these files only: with one missing it failed and filed nothing (2026-12-27).
+mkdir -p "$work/sparse"
+awk '/^  nightly-red:/ { on = 1; next } on && /^  [a-z]/ { exit } on' "$here/../../.github/workflows/ci.yml" |
+  grep -oE '^ +(sparse-checkout: )?scripts/ci/[a-z-]+\.sh$' | grep -oE '[a-z-]+\.sh$' |
+  while read -r f; do cp "$here/$f" "$work/sparse/"; done
+from="$work/sparse" run NIGHTLY_ISSUE_DRY_RUN=1
+check "runs with only the files its job checks out" "$(is grep -qF 'First failing: unknown' <<<"$out")"
 run GH_TOKEN= NIGHTLY_ISSUE_DRY_RUN=1
 check "missing token fails" "$(is grep -q 'GH_TOKEN is not set' <<<"$out")"
 

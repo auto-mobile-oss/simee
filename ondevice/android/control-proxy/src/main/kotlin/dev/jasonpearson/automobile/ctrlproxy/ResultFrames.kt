@@ -18,6 +18,7 @@ import dev.jasonpearson.automobile.protocol.SavedPrototypeInfo
 import dev.jasonpearson.automobile.protocol.WebSocketResponse
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 internal fun insertTextResultFrame(
   outcome: InsertTextFrameResult,
@@ -163,6 +164,23 @@ internal fun prototypeMediaRefusalFrame(requestId: String?, code: String, error:
       success = false,
       error = error,
       mediaCode = code,
+    ),
+  )
+
+internal fun prototypeMediaFrame(
+  requestId: String?,
+  items: List<JsonObject>? = null,
+  data: String? = null,
+  size: Long? = null,
+): String =
+  resultFrameJson.encodeToString<WebSocketResponse>(
+    PrototypeResult(
+      timestamp = System.currentTimeMillis(),
+      requestId = requestId,
+      success = true,
+      mediaItems = items,
+      mediaData = data,
+      mediaSize = size,
     ),
   )
 
