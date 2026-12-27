@@ -50,6 +50,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The performance store: files on the host, keyed by device id (#664). A `device` given as a
     // name lists the simulators through the service to find its id (#4544); a UDID or none doesn't.
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -98,10 +99,12 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "pools",
     "pool_run",
     "pool_set",
+    "pool_drain",
     "pool_delete",
     "session_open",
     "session_close",
     "session_heartbeat",
+    "device_incidents",
     "sessions",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",
@@ -121,7 +124,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
 /// names a device (`scene_set` resolves its `device` and `devices`): either way is right, as long as
 /// a connection is on the call's set.
 pub(crate) const WHEN_SIMULATORS_RUN: &[&str] =
-    &["devices_usage", "scene_set", "farm_status", "screenshot_compare", "screen_compare", "gym_check"];
+    &["devices_usage", "scene_set", "farm_status", "ready", "screenshot_compare", "screen_compare", "gym_check"];
 
 /// The iOS methods in `METHODS`' order: the order `ios.rs`'s tests meet them in.
 fn ios_methods() -> Vec<&'static str> {

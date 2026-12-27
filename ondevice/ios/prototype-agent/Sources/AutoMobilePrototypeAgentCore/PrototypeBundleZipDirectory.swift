@@ -14,7 +14,11 @@ struct PrototypeBundleZipEntry {
 
 /// Bounds are checked before every record read. No unaligned loads or host endian assumptions.
 struct PrototypeBundleZipDirectory {
-    let bytes: [UInt8]
+    /// Indexed from zero; an entry's bytes are a slice of it.
+    let bytes: Data
+
+    init(_ data: Data) { bytes = data.startIndex == 0 ? data : Data(data) }
+
     func u16(_ position: Int) -> Int { Int(bytes[position]) | Int(bytes[position + 1]) << 8 }
     func u32(_ position: Int) -> Int { u16(position) | u16(position + 2) << 16 }
 
@@ -24,9 +28,16 @@ struct PrototypeBundleZipDirectory {
         try bundleRequire(directory + u32(end + 12) == end, .headerMismatch)
         var entries: [PrototypeBundleZipEntry] = []
         var names = Set<String>()
+        var media = 0
         var position = directory
         for _ in 0 ..< u16(end + 10) {
             let (entry, next) = try central(position, end)
+            if PrototypeBundle.isMedia(entry.name) { media += 1 }
+            let plain = entries.count + 1 - media
+            try bundleRequire(
+                media <= PrototypeBundle.maxMediaEntries && plain <= PrototypeBundle.maxPlainEntries,
+                .tooManyEntries
+            )
             try bundleRequire(names.insert(entry.name.lowercased()).inserted, .duplicateEntry, entry.name)
             entries.append(entry)
             position = next
@@ -37,7 +48,7 @@ struct PrototypeBundleZipDirectory {
             try bundleRequire(!path.hasSuffix(".agsl"), .customShadersUnsupported, path)
             try bundleRequire(
                 path.range(
-                    of: #"^(bundle\.json|spec\.json|assets/[0-9a-f]{64}\.(png|jpg|webp)|fonts/[0-9a-f]{64}\.(ttf|otf))$"#,
+                    of: Self.namePattern,
                     options: .regularExpression
                 ) != nil,
                 .entryNotAllowed,
@@ -53,6 +64,9 @@ struct PrototypeBundleZipDirectory {
         try bundleRequire(previousEnd == directory, .headerMismatch)
         return entries
     }
+
+    private static let namePattern = #"^(bundle\.json|spec\.json|assets/[0-9a-f]{64}\.(png|jpg|webp)|"# +
+        #"fonts/[0-9a-f]{64}\.(ttf|otf)|media/[0-9a-f]{64}\.(mp4|webm|m4a|mp3|ogg|vtt))$"#
 
     private func endOfDirectory() throws -> Int {
         var positions: [Int] = []
@@ -79,7 +93,7 @@ struct PrototypeBundleZipDirectory {
         return end
     }
 
-    private func safeName(_ raw: ArraySlice<UInt8>) throws -> String {
+    private func safeName(_ raw: Data) throws -> String {
         let name = String(decoding: raw, as: UTF8.self)
         try bundleRequire(
             !raw.contains(where: { $0 == 0 || $0 > 127 }) && !name.contains("\\"),
@@ -113,7 +127,9 @@ struct PrototypeBundleZipDirectory {
         let type = (u32(position + 38) >> 16) & 0xF000
         try bundleRequire((type == 0 || type == 0x8000) && u32(position + 38) & 0x10 == 0, .linkEntry, name)
         try bundleRequire(entry.flags & 0x41 == 0, .encryptedEntry, name)
-        try bundleRequire(entry.method == 0 || entry.method == 8, .methodUnsupported, name)
+        // Media is stored, so an importer never inflates a large file.
+        let deflated = entry.method == 8 && !PrototypeBundle.isMedia(name)
+        try bundleRequire(entry.method == 0 || deflated, .methodUnsupported, name)
         try bundleRequire(u16(position + 34) == 0, .multiDisk, name)
         try bundleRequire(
             entry.compressed != 0xFFFF_FFFF && entry.expanded != 0xFFFF_FFFF &&

@@ -215,7 +215,9 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   that file when it re-pins. The app's build fails when the file isn't exactly what the app packages,
   when an artifact declares no license, or when a license isn't in `protoviewer/license-config/licenses/`:
   read a new license first, then add its full text there and its pattern to `bazel/android/notices.py`'s
-  `SPDX`. The format is AboutLibraries', whose Gradle plugin made the list before (#4732).
+  `SPDX`. A POM doesn't say what a native library was built from, or that a project's own files name
+  another license: `WITHIN` in the same file lists those for an artifact and the version they were read
+  at, and the build fails when the version moves, until they are read again. The format is AboutLibraries', whose Gradle plugin made the list before (#4732).
 - **BUILD files.** Each module's `BUILD.bazel` calls one macro of `bazel/android/defs.bzl`:
   `android_jvm_module` (the `kotlin("jvm")` modules), `android_lib_module` or `android_app_module`.
   An APK's `versionName` is simee's
@@ -224,7 +226,7 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   since they read files beside it by relative path. One runner on the JUnit Platform runs them all
   (`bazel/android/testing/ModuleTestRunner.kt`), Android modules under Robolectric on the SDKs
   their tests ask for; `--test_filter` is a regular expression over `package.Class#method`. `simee
-  host-test` runs the same targets ([host-test.md](host-test.md) "Bazel, and Robolectric"). Nine modules' tests run in CI (`scripts/ondevice-build.sh`); the others' `:tests` are
+  host-test` runs the same targets ([host-test.md](host-test.md) "Bazel, and Robolectric"). Ten modules' tests run in CI (`scripts/ondevice-build.sh`); the others' `:tests` are
   `manual`. The runner's own test, `//bazel/android/testing:runner_test`, runs with them. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
   test a short temporary directory (a Unix socket path must fit in 104 bytes) and, for Robolectric,
   rewrites its `test_config.properties` to absolute paths. Plain unit tests run against a mockable
@@ -262,9 +264,9 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
   friend paths into two modules, as control-proxy's tests do.
 - **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
-  prototype renderer, the saved-prototype store, the template app or ProtoViewer packages a module or an
-  HTTP library it must not, however deep: ProtoViewer must stay free of CtrlProxy's accessibility and input
-  code, for one. Each module's `dependency_boundary` lists what it may have (`bazel/android/boundary.bzl`).
+  prototype renderer, the saved-prototype store, the template app, ProtoViewer or CtrlProxy packages a
+  module or a library it must not, however deep: ProtoViewer must stay free of CtrlProxy's accessibility and
+  input code, and CtrlProxy of MapLibre (#4098), for two. Each module's `dependency_boundary` lists what it may have (`bazel/android/boundary.bzl`).
 - **Switches for the tests.** `--test_arg=--jvm_flag=-Dname=value` sets a system property in the test's JVM
   and `--test_env=NAME=value` an environment variable. A test that writes to the checkout also needs
   `--strategy=TestRunner=local` (outside Bazel's sandbox) and an absolute path.

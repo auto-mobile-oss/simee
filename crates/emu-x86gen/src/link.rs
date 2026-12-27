@@ -10,6 +10,7 @@ use emu_x86math::{PAGE, align_padding, page_tag};
 use crate::emit::{Address, Alu, Asm, Bytes, NE, Opcode, Rm};
 use crate::flags::{given, needed};
 use crate::flow::Cold;
+use crate::moved::What;
 use crate::regs::{RCX, SCRATCH, SCRATCH2};
 use crate::{Beyond, Exit, ExitKind, Gen, Tally, area};
 
@@ -23,6 +24,8 @@ pub(crate) enum Go {
     Call,
     /// Where a call came back. The page may be another by now, even at the same address.
     Returned,
+    /// To the block for the same place without groups.
+    Alone,
 }
 
 impl Gen<'_> {
@@ -32,7 +35,7 @@ impl Gen<'_> {
         // The displacement's four bytes are zeros for now.
         let (opcode, len) = match how {
             Go::If(c) => (0x800f | u64::from(c) << 8, 2),
-            Go::Jump | Go::Returned => (0xe9, 1),
+            Go::Jump | Go::Returned | Go::Alone => (0xe9, 1),
             Go::Call => (0xe8, 1),
         };
         // A link is to a block of this one's mode. The one behind a returned call has looked.
@@ -42,7 +45,11 @@ impl Gen<'_> {
             return;
         }
         let same = how != Go::Returned && page_tag(target) == page_tag(self.key.pc);
-        let kind = if same { ExitKind::SamePage } else { ExitKind::OtherPage };
+        let kind = match how {
+            Go::Alone => ExitKind::Alone,
+            _ if same => ExitKind::SamePage,
+            _ => ExitKind::OtherPage,
+        };
         pad(&mut self.asm, len);
         self.asm.low(opcode, len as usize + 4);
         let number = self.exits.len() as u16;
@@ -116,6 +123,7 @@ impl Gen<'_> {
             self.asm.lea(RCX, Address { base: Some(SCRATCH2), index: None, disp: away }, 8);
         } else {
             self.asm.constant(RCX, next.wrapping_neg());
+            self.asm.moves(8, What::Opposite);
             self.asm.lea(RCX, Address { base: Some(RCX), index: Some((SCRATCH2, 0)), disp: 0 }, 8);
         }
         self.asm.bytes(&[0xe3, 0]);
@@ -170,12 +178,20 @@ impl Gen<'_> {
         self.tally(Tally::Outer, 1);
         self.asm.mov(SCRATCH2, RCX);
         self.asm.load(RCX, Rm::area(table + area::page_offset(self.key.pc)), 4);
+        self.asm.moves(4, What::PageSlot);
+        let start = self.asm.here();
         self.asm.lea(RCX, Address { base: Some(RCX), index: None, disp: number.wrapping_neg() as i32 }, 4);
+        // Opcode and ModRM come before it.
+        match self.asm.here() - start - 2 {
+            0 => {}
+            1 => self.asm.moves(1, What::ShortNumber),
+            _ => self.asm.moves(4, What::Number),
+        }
         self.asm.bytes(&[0xe3, 0]);
         let same = self.asm.here() - 1;
         self.asm.mov(RCX, SCRATCH2);
         self.tally(Tally::OuterWrong, 1);
-        self.asm.constant(SCRATCH2, self.key.pc);
+        self.asm.own_address(SCRATCH2, self.key.pc);
         self.indirect();
         self.asm.land_short(same);
         self.asm.mov(RCX, SCRATCH2);

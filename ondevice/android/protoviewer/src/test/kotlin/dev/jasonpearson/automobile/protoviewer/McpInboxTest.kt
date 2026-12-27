@@ -1,5 +1,6 @@
 package dev.jasonpearson.automobile.protoviewer
 
+import dev.jasonpearson.automobile.protocol.PrototypeBundleLimits
 import java.io.File
 import java.nio.file.Files
 import kotlinx.serialization.json.Json
@@ -102,7 +103,8 @@ class McpInboxTest {
 
   @Test
   fun anOversizedBareSpecIsRejectedAndStillDeleted() {
-    val pushed = bundle("mcp-5", ByteArray(2 * 1024 * 1024) { '{'.code.toByte() })
+    val pushed =
+      bundle("mcp-5", ByteArray(PrototypeBundleLimits.MAX_SPEC_BYTES + 1) { '{'.code.toByte() })
 
     inbox.handle(McpCommand.Import("mcp-5", null))
 

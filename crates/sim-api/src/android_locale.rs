@@ -65,9 +65,29 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
     // `watch` follows it to the server that replaces it, and before anything waits for the new
     // locales, so that server isn't stopped in turn. A server that already ended itself, or can't
     // be asked, is as good: the read that finds it gone starts one.
-    apply_invalidating(&adb, api, &req, &HostClock, &|| {
+    let sh = OnDevice { adb: &adb, android };
+    apply_invalidating(&sh, api, &req, &HostClock, &|| {
         let _ = adb.ui_stop_for_restart();
     })
+}
+
+/// The device: its adb, and simee's guest agent where this host can supply it.
+struct OnDevice<'a> {
+    adb: &'a sim_android::apps::Adb,
+    android: &'a Android,
+}
+
+impl Shell for OnDevice<'_> {
+    fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+        self.adb.run(argv)
+    }
+    fn root_prefix(&self) -> Result<Vec<String>, String> {
+        Shell::root_prefix(self.adb)
+    }
+    fn agent(&self, request: &Value) -> Result<Value, String> {
+        sim_android::settings_agent::available(self.android)?;
+        self.adb.agent_request(&|| sim_android::settings_agent::local_dex(self.android), request, self.adb.deadlines.query)
+    }
 }
 
 /// [`apply`], with `invalidate` called once as soon as the framework restart has been issued and
@@ -91,6 +111,9 @@ fn apply_invalidating(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &
         }
         fn root_prefix(&self) -> Result<Vec<String>, String> {
             self.sh.root_prefix()
+        }
+        fn agent(&self, request: &Value) -> Result<Value, String> {
+            self.sh.agent(request)
         }
     }
     apply(&Watching { sh, invalidate, done: std::cell::Cell::new(false) }, api, req, clock)
@@ -219,6 +242,9 @@ fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) ->
                 }
                 Change::Set(other) => return Err(format!("rtl isn't {other:?}")),
             };
+            if let Some(want) = wanted {
+                apply_direction(sh, want == Some(true), &mut ran, &mut out, clock)?;
+            }
             let now = locale::parse_rtl(&read(sh, &cmd::rtl_get())?);
             if let Some(want) = wanted
                 && now != want
@@ -316,43 +342,86 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
         // happens while the framework restarts, so it is inside it, not subtracted from it.
         let started = clock.now();
         restart(sh, ran)?;
-        // A deadline on the clock, not a count of reads: each read is an adb round trip, which a
-        // loaded host or a restarting framework can make slow.
-        let deadline = clock.now() + RESTART_TIMEOUT;
-        loop {
-            clock.sleep(RESTART_POLL);
-            config = locale::parse_config(&read(sh, &cmd::get_config())?);
-            if locale::config_has(config.as_ref(), want) {
-                break;
-            }
-            if clock.now() >= deadline {
-                let now = config.map_or_else(|| "nothing (the framework isn't back)".to_owned(), |c| c.locales.join(","));
-                return Err(format!(
-                    "the framework restarted but its locales read {now} after {}s, not {}",
-                    RESTART_TIMEOUT.as_secs(),
-                    want.join(",")
-                ));
-            }
-        }
-        // The configuration is back seconds before the framework can start anything (#4866).
-        let ms = clock.now().saturating_duration_since(started).as_millis();
-        let ready_by = clock.now() + LAUNCH_TIMEOUT;
-        while !can_launch(sh)? {
-            if clock.now() >= ready_by {
-                out["warning"] = json!(NOT_READY);
-                break;
-            }
-            clock.sleep(RESTART_POLL);
-        }
-        out["restarted"] = json!(true);
-        out["restart_ms"] = json!(ms);
-        out["note"] = json!(format!("{}; {}", locale::android_note(req.setting), locale::restart_note(ms)));
+        config = Some(wait_restarted(sh, req.setting, started, out, clock, &|c| locale::config_has(c, want), &|now| {
+            let now = now.map_or_else(|| "nothing (the framework isn't back)".to_owned(), |c| c.locales.join(","));
+            format!("its locales read {now} after {}s, not {}", RESTART_TIMEOUT.as_secs(), want.join(","))
+        })?);
     }
     let config = config.ok_or("`am get-config` printed no configuration")?;
     Ok(match req.setting {
         Setting::Locale => config.locales.first().map_or(Value::Null, |t| json!(t)),
         _ => json!(config.locales),
     })
+}
+
+/// Waits, after the framework restart issued at `started`, until `ok` says the configuration in
+/// force is the wanted one, then until apps open again; `out` says what it cost. `wrong` says what a configuration that never
+/// became the wanted one reads.
+fn wait_restarted(
+    sh: &impl Shell,
+    setting: Setting,
+    started: Instant,
+    out: &mut Value,
+    clock: &dyn Clock,
+    ok: &dyn Fn(Option<&locale::Config>) -> bool,
+    wrong: &dyn Fn(Option<&locale::Config>) -> String,
+) -> Result<locale::Config, String> {
+    // A deadline on the clock, not a count of reads: each read is an adb round trip, which a
+    // loaded host or a restarting framework can make slow.
+    let deadline = clock.now() + RESTART_TIMEOUT;
+    let config = loop {
+        clock.sleep(RESTART_POLL);
+        match locale::parse_config(&read(sh, &cmd::get_config())?) {
+            Some(config) if ok(Some(&config)) => break config,
+            now if clock.now() >= deadline => return Err(format!("the framework restarted but {}", wrong(now.as_ref()))),
+            _ => {}
+        }
+    };
+    // The configuration is back seconds before the framework can start anything (#4866).
+    let ms = clock.now().saturating_duration_since(started).as_millis();
+    let ready_by = clock.now() + LAUNCH_TIMEOUT;
+    while !can_launch(sh)? {
+        if clock.now() >= ready_by {
+            out["warning"] = json!(NOT_READY);
+            break;
+        }
+        clock.sleep(RESTART_POLL);
+    }
+    out["restarted"] = json!(true);
+    out["restart_ms"] = json!(ms);
+    out["note"] = json!(format!("{}; {}", locale::android_note(setting), locale::restart_note(ms)));
+    Ok(config)
+}
+
+/// Brings the layout direction in force in line with `debug.force_rtl`, which on its own moves
+/// nothing (#164): Android works the direction out only when its configuration gets locales.
+/// simee's guest agent hands it its own again, as Developer options does; without the agent the
+/// framework is restarted, which reads the setting as it starts. Where neither can be done, the
+/// result warns that the setting isn't in force.
+fn apply_direction(sh: &impl Shell, force: bool, ran: &mut Vec<String>, out: &mut Value, clock: &dyn Clock) -> Result<(), String> {
+    let config = || read(sh, &cmd::get_config()).map(|c| locale::parse_config(&c));
+    let right = |c: Option<&locale::Config>| c.is_some_and(|c| c.rtl == (force || c.locales.first().is_some_and(|t| locale::is_rtl(t))));
+    let no_agent = match sh.agent(&cmd::direction_request()) {
+        Ok(_) if right(config()?.as_ref()) => return Ok(()),
+        Ok(reply) => format!("the direction in force didn't follow (the agent answered {reply})"),
+        Err(e) => e,
+    };
+    if right(config()?.as_ref()) {
+        return Ok(());
+    }
+    // The provider's longest delay before it writes the setting, or the restart loses it (#4183).
+    wait_written(sh, &Written { root: Root::None, stamp: None, at: clock.now() }, clock)?;
+    let started = clock.now();
+    if let Err(e) = restart(sh, ran) {
+        // Nothing else to try: the framework reads the stored setting when it next starts.
+        out["warning"] = json!(format!("stored, but not in force until the device restarts: {no_agent}; {e}"));
+        return Ok(());
+    }
+    wait_restarted(sh, Setting::Rtl, started, out, clock, &right, &|now| {
+        let now = now.map_or("nothing (the framework isn't back)", |c| if c.rtl { "right to left" } else { "left to right" });
+        format!("its layout direction reads {now} after {}s", RESTART_TIMEOUT.as_secs())
+    })
+    .map(drop)
 }
 
 /// Whether the framework resolves and starts activities again after its restart: the user is
@@ -437,6 +506,10 @@ mod tests {
         starting: Cell<u32>,
         root: bool,
         refuse_restart: bool,
+        /// Whether simee's guest agent answers, and whether right-to-left is forced in the configuration in
+        /// force: `debug.force_rtl` gets there through the agent or a restart, never by itself (#164).
+        agent: bool,
+        forced: Cell<bool>,
         /// The settings provider's file: the `system_locales` it holds, how many times it was
         /// written, and how many reads of its write time a change waits in memory before it is
         /// written (0: at once). A restart drops what wasn't written, as on a device (#4183).
@@ -457,6 +530,8 @@ mod tests {
                 starting: Cell::new(0),
                 root: false,
                 refuse_restart: false,
+                agent: true,
+                forced: Cell::new(false),
                 disk: RefCell::default(),
                 writes: Cell::new(0),
                 lazy: 0,
@@ -489,7 +564,11 @@ mod tests {
             self.writes.set(self.writes.get() + 1);
             self.pending.set(None);
         }
+        fn configured(&self) {
+            self.forced.set(self.get("prop:debug.force_rtl").as_deref() == Some("1"));
+        }
         fn restarted(&self) {
+            self.configured();
             // The provider starts again from its file: a change not written yet is gone.
             self.pending.set(None);
             let disk = self.disk.borrow().clone();
@@ -551,7 +630,7 @@ mod tests {
                         self.down.set(self.down.get() - 1);
                         return Ok(("cmd: Can't find service: activity\n".into(), Some(20)));
                     }
-                    let dir = if self.running.borrow().starts_with("ar") { "ldrtl" } else { "ldltr" };
+                    let dir = if self.forced.get() || self.running.borrow().starts_with("ar") { "ldrtl" } else { "ldltr" };
                     format!("config: mcc310-mnc260-{}-{dir}-sw411dp-w411dp-h842dp-normal-long-port-finger-v34\n", self.running.borrow())
                 }
                 // The user unlocks, then the launcher answers, one read each after the configuration.
@@ -604,6 +683,14 @@ mod tests {
                 _ => return Ok((format!("fake guest: {line}\n"), Some(1))),
             };
             Ok((out, Some(0)))
+        }
+        fn agent(&self, request: &Value) -> Result<Value, String> {
+            if !self.agent {
+                return Err("no d8".into());
+            }
+            assert_eq!(request["op"], "direction");
+            self.configured();
+            Ok(json!({"ok": true, "rtl": self.forced.get()}))
         }
     }
 
@@ -1073,13 +1160,64 @@ mod tests {
         let on = go(&g, 34, json!({"setting": "rtl", "value": true})).expect("on");
         assert_eq!(on["value"], true);
         assert_eq!(on["commands"], json!(["settings put global debug.force_rtl 1", "setprop debug.force_rtl 1"]));
-        assert!(on["note"].as_str().expect("note").contains("next start"));
+        assert!(on["note"].as_str().expect("note").contains("in force now"));
+        assert_eq!((g.forced.get(), &on["restarted"]), (true, &json!(false)), "the configuration has it, and nothing restarted");
         assert_eq!(go(&g, 34, json!({"setting": "rtl"})).expect("read")["value"], true);
         let reset = go(&g, 34, json!({"setting": "rtl", "reset": true})).expect("reset");
         assert_eq!((reset["value"].clone(), g.get("prop:debug.force_rtl")), (Value::Null, Some("0".into())));
+        assert!(!g.forced.get());
         assert!(
             parse(&json!({"setting": "rtl", "value": true, "bundle_id": "com.example.app"})).expect_err("app").contains("whole device")
         );
+    }
+
+    #[test]
+    fn rtl_without_the_agent_restarts_the_framework_and_says_when_it_can_not() {
+        let set = json!({"setting": "rtl", "value": true});
+        let g = Guest { agent: false, root: true, refuse_restart: true, ..Guest::default() };
+        let on = go(&g, 36, set.clone()).expect("on");
+        assert_eq!((g.forced.get(), &on["value"], &on["restarted"]), (true, &json!(true), &json!(true)));
+        assert!(on["commands"].as_array().expect("ran").contains(&json!("su 0 setprop ctl.restart zygote")), "{on}");
+        // In force already: no second restart.
+        assert_eq!(go(&g, 36, set.clone()).expect("again")["restarted"], false);
+        let off = go(&g, 36, json!({"setting": "rtl", "reset": true})).expect("off");
+        assert_eq!((g.forced.get(), &off["restarted"]), (false, &json!(true)));
+        // A Play Store image without the agent: stored, and the answer says it isn't in force.
+        let g = Guest { agent: false, refuse_restart: true, ..Guest::default() };
+        let on = go(&g, 36, set).expect("stored");
+        assert_eq!((g.forced.get(), &on["value"], &on["restarted"]), (false, &json!(true), &json!(false)));
+        let warning = on["warning"].as_str().expect("warning");
+        assert!(warning.contains("not in force") && warning.contains("no d8"), "{warning}");
+    }
+
+    #[test]
+    fn rtl_waits_for_the_setting_to_be_written_before_it_restarts_the_framework() {
+        /// When the setting was put and when the framework was restarted, on the test's clock.
+        struct Timed<'a>(Guest, &'a Fake, Cell<Option<Instant>>, Cell<Option<Instant>>);
+        impl Shell for Timed<'_> {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                match argv.join(" ").as_str() {
+                    "settings put global debug.force_rtl 1" => self.2.set(Some(self.1.now())),
+                    "am restart" => self.3.set(Some(self.1.now())),
+                    _ => {}
+                }
+                self.0.run(argv)
+            }
+        }
+        let clock = Fake::default();
+        let sh = Timed(Guest::default(), &clock, Cell::new(None), Cell::new(None));
+        let req = parse(&json!({"setting": "rtl", "value": true})).expect("req");
+        assert_eq!(apply(&sh, Some(36), &req, &clock).expect("on")["restarted"], true);
+        let (put, restarted) = (sh.2.get().expect("put"), sh.3.get().expect("restarted"));
+        assert!(restarted - put >= cmd::SETTINGS_WRITE_MAX, "a restart {:?} after the change can lose it", restarted - put);
+    }
+
+    #[test]
+    fn rtl_reset_leaves_an_arabic_device_right_to_left_without_a_restart() {
+        let g = Guest { agent: false, ..Guest::default() };
+        *g.running.borrow_mut() = "ar-rEG".into();
+        let off = go(&g, 36, json!({"setting": "rtl", "reset": true})).expect("off");
+        assert_eq!((&off["restarted"], &off["warning"]), (&json!(false), &Value::Null));
     }
 
     #[test]
@@ -1115,6 +1253,8 @@ case "$*" in
 esac"#,
         );
         write_script(&guest.join("setprop"), r#"echo "$2" > "$(cd "$(dirname "$0")/.." && pwd)/prop""#);
+        // The configuration follows the property, as after the agent's call: no restart is tried.
+        write_script(&guest.join("am"), r#"[ "$*" = "get-config" ] && echo "config: en-rUS-ldrtl-sw360dp-v34""#);
         let adb = Adb {
             adb: root.join("adb"),
             serial: "emulator-5554".into(),

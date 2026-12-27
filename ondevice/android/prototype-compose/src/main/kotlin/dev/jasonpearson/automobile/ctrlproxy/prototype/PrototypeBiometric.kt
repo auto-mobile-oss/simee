@@ -60,8 +60,16 @@ class PrototypeBiometricModule(private val source: PrototypeBiometricSource) :
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
   private val mutableEvents = MutableSharedFlow<PlatformEvent>()
   override val events = mutableEvents.asSharedFlow()
+  override val supportsSimulation = true
 
   override fun availability() = PlatformAvailability.Ready
+
+  /** A finger that didn't match; the outcome of the whole prompt is queued for its call. */
+  override suspend fun simulate(event: PlatformEvent): Boolean {
+    if (event.name != "biometric.attemptFailed") return false
+    require(event.data.isEmpty()) { "invalid_args: biometric.attemptFailed carries no data" }
+    return true
+  }
 
   override suspend fun call(call: PlatformCall): PlatformCallResult {
     if (call.call != "biometric.authenticate") return failure(PlatformErrorCode.UNSUPPORTED)

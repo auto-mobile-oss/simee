@@ -31,6 +31,11 @@ pub(crate) trait Shell {
     fn root_prefix(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+
+    /// Asks simee's guest agent, where the caller has one: its reply, or why there is none.
+    fn agent(&self, _request: &serde_json::Value) -> Result<serde_json::Value, String> {
+        Err("no guest agent here".into())
+    }
 }
 
 impl Shell for Adb {

@@ -9,27 +9,46 @@
 //!   out through [`Methods`] (`boot_many` with `admission: "refuse"`, `park`, `unpark`,
 //!   `shutdown`). It takes `now` as an argument and never sleeps, so tests drive it with an
 //!   explicit clock and a fake table.
+//! - A pool with `requirements` creates a device (`create`, tagged [`CREATED_BY`]) when no
+//!   candidate is free, records its baseline after the first boot, and deletes it when the member
+//!   goes. The book says which devices those are ([`Record::created`]); a candidate is a device
+//!   someone made, and the pool only boots it and shuts it down.
+//! - A session's lease is what makes a member `assigned`: a pass sees it whether or not the broker
+//!   called [`assign`], and one whose lease ended without a [`release`] is treated as left dirty.
+//!   [`settle`] then runs the disposition ladder's steps: `erase` for `baseline`, `delete` for
+//!   `destroy`.
 //! - A hold or a backoff verdict, or a farm already at its ceiling, boots nothing. A boot the
-//!   host refuses as a whole counts against no member; a device that fails to boot is retried
-//!   on later passes and quarantined after `quarantine_after` failures in a row. A quarantined
-//!   member keeps its slot against `max` and is left alone.
+//!   host refuses as a whole is tried device by device, so a farm cap with room for some boots
+//!   those, and counts against no member. A device that fails to boot or that stops by itself is
+//!   booted again on a later pass, and quarantined after `quarantine_after` failures with neither a
+//!   clean session nor [`FAILURE_WINDOW_S`] of uptime between them. A quarantined member keeps its
+//!   slot against `max` and is left alone.
 //! - `pool_run` takes the pool's pass lock (`try_lock`): a second caller answers busy. A device
 //!   leased by another owner is never booted, parked or shut down by the runner.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 use sim_api_core::Methods;
+use sim_core::broker::disposition::{Ladder, Outcome, Rung, Step};
 use sim_core::broker::pool::{Action, Liveness, Member, MemberState, Platform, Verdict, plan};
-use sim_core::broker::pool_state::{Book, PoolConfig, valid_name};
+use sim_core::broker::pool_state::{Book, PoolConfig, Record, release_step, valid_name};
+use sim_core::broker::requirement::{self, Requirement};
 use sim_core::hostfs::Unlocking;
 
 use crate::methods::Session;
 use crate::params::str_param;
 
-pub(crate) const METHODS: &[&str] = &["pools", "pool_run", "pool_set", "pool_delete"];
+pub(crate) const METHODS: &[&str] = &["pools", "pool_run", "pool_set", "pool_drain", "pool_delete"];
+
+/// `create`'s `created_by` for a device a pool makes: `reclaim {created_by: "pool"}` finds them.
+const CREATED_BY: &str = "pool";
+/// An idle member up this long has its failures forgotten: AutoMobile's restart window.
+const FAILURE_WINDOW_S: u64 = sim_core::broker::restart_budget::DEFAULT_WINDOW_MS / 1000;
+/// The lease a pool holds while it erases or deletes a member.
+const LEASE_S: u64 = 900;
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -88,6 +107,8 @@ pub(crate) struct Pass {
     pub held_by: Option<String>,
     /// What the policy asked for.
     pub actions: Vec<Action>,
+    /// Devices made for the pool this pass.
+    pub created: Vec<String>,
     pub booted: Vec<String>,
     /// Devices whose boot failed this pass, with the reason.
     pub failed: Vec<Value>,
@@ -98,7 +119,7 @@ pub(crate) struct Pass {
     pub errors: Vec<String>,
 }
 
-/// Brings the book in line with what `devices` lists.
+/// Brings the book in line with what `devices` lists and who holds each member's lease.
 fn refresh(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, pass: &mut Pass) {
     let listing = match t.call("devices", &json!({"platform": platform_name(config.platform), "brief": true})) {
         Ok(v) => v,
@@ -107,25 +128,175 @@ fn refresh(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, 
             return;
         }
     };
-    let listed = |id: &str| listing.as_array().into_iter().flatten().find(|d| d["udid"] == id).and_then(|d| d["state"].as_str());
-    for r in &mut book.members {
-        let m = &mut r.member;
-        if matches!(m.state, MemberState::Creating | MemberState::Quarantined | MemberState::Destroying) {
-            continue;
+    let ids: Vec<String> = book.members.iter().map(|r| r.member.id.clone()).collect();
+    for id in ids {
+        let listed = listing.as_array().into_iter().flatten().find(|d| d["udid"] == id.as_str()).and_then(|d| d["state"].as_str());
+        refresh_member(t, config, book, &id, listed, now, pass);
+    }
+}
+
+fn refresh_member(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, id: &str, listed: Option<&str>, now: u64, pass: &mut Pass) {
+    let Some(r) = book.get_mut(id) else { return };
+    match (r.member.state, listed) {
+        (MemberState::Quarantined, _) => return,
+        // Deleted outside the pool, or by a delete that answered with an error.
+        (MemberState::Destroying, None) => return drop_record(book, id, pass),
+        (MemberState::Creating, None) if r.created => return drop_record(book, id, pass),
+        (MemberState::Destroying, Some(_)) => {
+            if let Err(e) = drop_member(t, &config.pool.name, book, id) {
+                pass.errors.push(e);
+            } else {
+                pass.removed.push(id.to_owned());
+            }
+            return;
         }
-        match listed(&m.id) {
-            Some("Booted") => {
-                m.lost = false;
-                m.liveness = Liveness::Assignable;
-                if m.state == MemberState::Warming {
-                    m.state = MemberState::Idle;
-                    m.idle_since_s = now;
+        (MemberState::Creating, _) => {}
+        (state, Some("Booted")) => {
+            r.member.lost = false;
+            r.member.liveness = Liveness::Assignable;
+            if state == MemberState::Warming {
+                r.member.state = MemberState::Idle;
+                r.member.idle_since_s = now;
+            } else if state == MemberState::Idle && now.saturating_sub(r.member.idle_since_s) >= FAILURE_WINDOW_S {
+                r.failures = 0;
+            }
+        }
+        (_, Some("Booting")) => r.member.lost = false,
+        // It stopped by itself: booted again, and counted, so one that keeps stopping is left alone.
+        (MemberState::Idle | MemberState::Warming, Some(_)) => {
+            r.member.state = MemberState::Creating;
+            r.member.parked = false;
+            if book.failed(id, config.quarantine_after) {
+                pass.quarantined.push(id.to_owned());
+                return;
+            }
+        }
+        _ => r.member.lost = true,
+    }
+    let Some((state, lost)) = book.get_mut(id).map(|r| (r.member.state, r.member.lost)) else { return };
+    let held = match holder(t, id) {
+        Ok(h) => h.filter(|h| *h != owner_name(&config.pool.name)),
+        // A device the host no longer has: nobody holds it.
+        Err(_) if lost => None,
+        Err(_) => return,
+    };
+    match (state, held) {
+        (MemberState::Creating | MemberState::Warming | MemberState::Idle, Some(h)) if h.starts_with(SESSION) => {
+            book.assign(id);
+        }
+        (MemberState::Assigned | MemberState::Resetting, None) if lost => book.idle(id, now),
+        (MemberState::Assigned | MemberState::Resetting, None) => {
+            // The session ended without a word: what it left is unknown.
+            let pool = &config.pool.name;
+            let done = claimed(t, pool, id, |t, owner| settle(t, config, book, id, Outcome::Dirty, owner, now));
+            if let Err(e) = done {
+                pass.errors.push(e);
+            }
+            if book.get_mut(id).is_some_and(|r| r.member.state == MemberState::Quarantined) {
+                pass.quarantined.push(id.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn drop_record(book: &mut Book, id: &str, pass: &mut Pass) {
+    book.remove(id);
+    pass.removed.push(id.to_owned());
+}
+
+/// Runs `f` under the pool's own lease on `id`, so no session takes the device halfway through an
+/// erase or a delete.
+fn claimed<R>(t: &mut dyn Methods, pool: &str, id: &str, f: impl FnOnce(&mut dyn Methods, &str) -> Result<R, String>) -> Result<R, String> {
+    let owner = owner_name(pool);
+    let lease = |action: &str| json!({"device": id, "action": action, "owner": owner, "ttl_s": LEASE_S, "persist": true});
+    t.call("device_lease", &lease("acquire")).map_err(|e| format!("lease {id}: {e}"))?;
+    let done = f(t, &owner);
+    // A deleted device has no lease left to release.
+    let _ = t.call("device_lease", &lease("release"));
+    done
+}
+
+/// Stops and deletes a device the pool created.
+fn destroy(t: &mut dyn Methods, id: &str, owner: &str) -> Result<(), String> {
+    let p = json!({"device": id, "owner": owner});
+    // It may be off already; a stop that matters fails the delete too.
+    let _ = t.call("shutdown", &p);
+    t.call("delete", &p).map(drop).map_err(|e| format!("delete {id}: {e}"))
+}
+
+/// Lets a member go: one the pool created is deleted, a candidate shut down. A created device that
+/// couldn't be deleted stays in the book as `destroying`, and each pass tries again.
+fn drop_member(t: &mut dyn Methods, pool: &str, book: &mut Book, id: &str) -> Result<(), String> {
+    let Some((created, state)) = book.get_mut(id).map(|r| (r.created, r.member.state)) else { return Ok(()) };
+    if created {
+        if let Err(e) = claimed(t, pool, id, |t, owner| destroy(t, id, owner)) {
+            if let Some(r) = book.get_mut(id) {
+                r.member.state = MemberState::Destroying;
+            }
+            return Err(e);
+        }
+    } else if state != MemberState::Creating {
+        t.call("shutdown", &json!({"device": id, "owner": owner_name(pool)})).map_err(|e| format!("shutdown {id}: {e}"))?;
+    }
+    book.remove(id);
+    Ok(())
+}
+
+/// Runs what is left of the disposition ladder on a member a session gave back with `outcome`, as
+/// `owner`, who holds its lease: ready again, erased and to be booted, deleted, or quarantined.
+/// The error is what went wrong on the way; the book has where it ended.
+fn settle(
+    t: &mut dyn Methods,
+    config: &PoolConfig,
+    book: &mut Book,
+    id: &str,
+    outcome: Outcome,
+    owner: &str,
+    now: u64,
+) -> Result<(), String> {
+    let (mut ladder, mut errors) = (None::<Ladder>, Vec::new());
+    while let Some(r) = book.get_mut(id) {
+        match release_step(config, r, outcome, ladder, now) {
+            Step::Run(rung) => {
+                let done = if rung == Rung::Destroy {
+                    destroy(t, id, owner)
+                } else {
+                    let p = json!({"device": id, "owner": owner});
+                    let _ = t.call("shutdown", &p);
+                    t.call("erase", &p).map(drop).map_err(|e| format!("erase {id}: {e}"))
+                };
+                match done {
+                    Ok(()) if rung == Rung::Destroy => book.remove(id),
+                    Ok(()) => {
+                        r.member.state = MemberState::Creating;
+                        r.member.parked = false;
+                        r.baseline = false;
+                        break;
+                    }
+                    Err(e) => {
+                        errors.push(e);
+                        ladder = Some(ladder.unwrap_or_default().record(rung, Outcome::Failed));
+                    }
                 }
             }
-            Some("Booting") => m.lost = false,
-            _ => m.lost = true,
+            Step::Quarantine(_) => {
+                r.member.state = MemberState::Quarantined;
+                break;
+            }
+            Step::Done { .. } | Step::Defer(_) => {
+                if outcome == Outcome::Clean {
+                    r.failures = 0;
+                }
+                book.idle(id, now);
+                if outcome == Outcome::Failed {
+                    book.failed(id, config.quarantine_after);
+                }
+                break;
+            }
         }
     }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
 /// Boots every member still `Creating` in one `boot_many`; a device that fails counts toward its
@@ -144,35 +315,53 @@ fn boot_creating(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now:
     if ids.is_empty() {
         return;
     }
-    let params =
-        json!({"devices": ids, "admission": "refuse", "platform": platform_name(config.platform), "owner": owner_name(&config.pool.name)});
-    let result = match t.call("boot_many", &params) {
-        Ok(v) => v,
-        Err(e) => {
-            // The host or the farm refused the whole call: nobody's fault, try again next pass.
-            pass.errors.push(format!("boot_many: {e}"));
-            return;
-        }
+    let mut boot = |ids: &[String]| {
+        let owner = owner_name(&config.pool.name);
+        t.call("boot_many", &json!({"devices": ids, "admission": "refuse", "platform": platform_name(config.platform), "owner": owner}))
     };
-    for id in ids {
+    let mut answers = Vec::new();
+    match boot(&ids) {
+        Ok(v) => answers.push((ids, v)),
+        // The host or the farm refused the whole call: nobody's fault. Those it has room for boot
+        // one by one, the rest on a later pass.
+        Err(e) => {
+            pass.errors.push(format!("boot_many: {e}"));
+            if ids.len() > 1 {
+                for id in ids {
+                    let Ok(v) = boot(std::slice::from_ref(&id)) else { break };
+                    answers.push((vec![id], v));
+                }
+            }
+        }
+    }
+    for (id, result) in answers.iter().flat_map(|(ids, v)| ids.iter().map(move |id| (id, v))) {
         let entry = result["devices"].as_array().into_iter().flatten().find(|d| d["device"] == id.as_str());
         match entry.and_then(|d| d["error"].as_str()) {
             None if entry.is_some() => {
-                if let Some(r) = book.get_mut(&id) {
-                    r.failures = 0;
-                    r.member.state = MemberState::Idle;
-                    r.member.idle_since_s = now;
+                book.idle(id, now);
+                if let Some(r) = book.get_mut(id) {
                     r.member.lost = false;
                 }
-                pass.booted.push(id);
+                pass.booted.push(id.clone());
             }
             None => pass.errors.push(format!("boot_many: no answer for {id}")),
             Some(e) => {
                 pass.failed.push(json!({"device": id, "error": e}));
-                if book.boot_failed(&id, config.quarantine_after) {
-                    pass.quarantined.push(id);
+                if book.failed(id, config.quarantine_after) {
+                    pass.quarantined.push(id.clone());
                 }
             }
+        }
+    }
+}
+
+/// Records the state of each device the pool created once it is up, before any session has it:
+/// what a session's close resets it to.
+fn capture_baselines(t: &mut dyn Methods, pool: &str, book: &mut Book, pass: &mut Pass) {
+    for r in book.members.iter_mut().filter(|r| r.created && !r.baseline && r.member.state == MemberState::Idle && !r.member.lost) {
+        match t.call("reset", &json!({"device": r.member.id, "action": "capture", "owner": owner_name(pool)})) {
+            Ok(_) => r.baseline = true,
+            Err(e) => pass.errors.push(format!("recording the baseline of {}: {e}", r.member.id)),
         }
     }
 }
@@ -213,21 +402,19 @@ pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book
                 }
                 Err(e) => pass.errors.push(format!("unpark {id}: {e}")),
             },
-            Action::Shutdown { id, .. } | Action::Retire { id, .. } => match t.call("shutdown", &json!({"device": id, "owner": owner})) {
-                Ok(_) => {
-                    book.remove(id);
-                    pass.removed.push(id.clone());
-                }
-                Err(e) => {
-                    // A device the host no longer has needs no shutdown; any other failure is retried.
-                    let gone = matches!(action, Action::Retire { reason: sim_core::broker::pool::RetireReason::Stale, .. });
-                    if gone {
-                        book.remove(id);
-                        pass.removed.push(id.clone());
+            Action::Shutdown { id, .. } | Action::Retire { id, .. } => {
+                // A device the host no longer has needs no shutdown; any other failure is retried.
+                let gone = matches!(action, Action::Retire { reason: sim_core::broker::pool::RetireReason::Stale, .. });
+                match drop_member(t, &config.pool.name, book, id) {
+                    Ok(()) => pass.removed.push(id.clone()),
+                    Err(e) => {
+                        if gone {
+                            drop_record(book, id, &mut pass);
+                        }
+                        pass.errors.push(e);
                     }
-                    pass.errors.push(format!("shutdown {id}: {e}"));
                 }
-            },
+            }
             Action::Replace { id } => {
                 book.remove(id);
                 pass.removed.push(id.clone());
@@ -242,38 +429,68 @@ pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book
     }
     pass.actions = actions;
     // Members still `Creating` (new, or a boot that failed before) are booted only while the host admits.
-    if host.verdict == Verdict::Admit {
+    if host.verdict == Verdict::Admit && !config.pool.draining {
         boot_creating(t, config, book, now, &mut pass);
     }
+    capture_baselines(t, &config.pool.name, book, &mut pass);
     pass
+}
+
+/// Who holds `id`'s lease.
+fn holder(t: &mut dyn Methods, id: &str) -> Result<Option<String>, String> {
+    let v = t.call("device_lease", &json!({"device": id, "action": "status"}))?;
+    Ok((v["held"] == true).then(|| v["holder"]["owner"].as_str().unwrap_or("another holder").to_owned()))
 }
 
 /// The holder of `id`'s lease when it isn't this pool's. A lease that can't be read counts as held
 /// by someone: the runner never boots or claims a device it can't show is free.
 fn leased_by_other(t: &mut dyn Methods, pool: &str, id: &str) -> Option<String> {
-    match t.call("device_lease", &json!({"device": id, "action": "status"})) {
-        Ok(v) if v["held"] == true => {
-            let owner = v["holder"]["owner"].as_str().unwrap_or("another holder");
-            (owner != owner_name(pool)).then(|| owner.to_owned())
-        }
-        Ok(_) => None,
+    match holder(t, id) {
+        Ok(h) => h.filter(|h| *h != owner_name(pool)),
         Err(e) => Some(format!("lease unreadable: {e}")),
     }
 }
+
+/// What a broker session's lease owner starts with.
+const SESSION: &str = "session:";
 
 /// The owner the pool's calls carry.
 fn owner_name(pool: &str) -> String {
     format!("pool:{pool}")
 }
 
-/// Adds the next candidate no one leases as a member to boot, while the ceiling has room. A
-/// candidate leased by another owner is skipped, so the pool holds rather than boots it.
+/// Creates a device that meets `req` for the pool; its id.
+fn create(t: &mut dyn Methods, pool: &str, req: &Requirement) -> Result<String, String> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    fn rows<T: serde::de::DeserializeOwned>(t: &mut dyn Methods, method: &str, req: &Requirement) -> Result<Vec<T>, String> {
+        let v = t.call(method, &json!({"platform": req.platform})).map_err(|e| format!("{method}: {e}"))?;
+        serde_json::from_value(v).map_err(|e| format!("{method}: {e}"))
+    }
+    let (runtimes, types) = (rows(t, "runtimes", req)?, rows(t, "device_types", req)?);
+    let plan = requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi()).map_err(|r| r.message)?;
+    let name = format!("pool-{pool}-{:x}-{:x}-{}", unix_now(), std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let mut p = json!({"name": name, "platform": req.platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
+    let (hardware, runtime) = match req.platform {
+        sim_core::platform::Platform::Ios => ("device_type", "runtime"),
+        sim_core::platform::Platform::Android => ("device", "system_image"),
+    };
+    if let Some(h) = plan.hardware {
+        p[hardware] = json!(h);
+    }
+    p[runtime] = json!(plan.runtime);
+    let made = t.call("create", &p).map_err(|e| format!("create: {e}"))?;
+    made["udid"].as_str().map(str::to_owned).ok_or_else(|| format!("create returned no device: {made}"))
+}
+
+/// Adds the next candidate no one leases as a member to boot, else a device created to the pool's
+/// `requirements`, while the ceiling has room. A candidate leased by another owner is skipped, so
+/// the pool holds rather than boots it.
 fn add_next(t: &mut dyn Methods, book: &mut Book, config: &PoolConfig, room: &mut usize, pass: &mut Pass) {
     if *room == 0 {
         return;
     }
     let free: Vec<String> = book.free_candidates(config).into_iter().map(str::to_owned).collect();
-    if free.is_empty() {
+    if free.is_empty() && config.requirements.is_none() {
         pass.errors.push(format!("pool `{}` has no candidate left to boot", config.pool.name));
         return;
     }
@@ -286,6 +503,18 @@ fn add_next(t: &mut dyn Methods, book: &mut Book, config: &PoolConfig, room: &mu
             }
             Some(holder) => pass.errors.push(format!("{c} is leased by {holder}: not booted")),
         }
+    }
+    match config.requirements.as_ref().map(|req| create(t, &config.pool.name, req)) {
+        Some(Ok(id)) => {
+            book.add(&id, config.platform);
+            if let Some(r) = book.get_mut(&id) {
+                r.created = true;
+            }
+            *room = room.saturating_sub(1);
+            pass.created.push(id);
+        }
+        Some(Err(e)) => pass.errors.push(e),
+        None => {}
     }
 }
 
@@ -334,6 +563,14 @@ fn load_book(state: &Path, name: &str) -> Result<Book, String> {
     }
 }
 
+/// How many members of each pool are idle (warm, leased to the pool, waiting for a session), from
+/// the books alone. A pool whose book can't be read is left out.
+pub(crate) fn warm(state: &Path) -> Vec<(String, usize)> {
+    let idle = |b: Book| b.members.iter().filter(|r| r.member.state == MemberState::Idle && !r.member.lost).count();
+    let pools = names(state, None).unwrap_or_default();
+    pools.into_iter().filter_map(|n| load_book(state, &n).ok().map(|b| (n, idle(b)))).collect()
+}
+
 /// Writes `text` to `path` through a temp file beside it and a rename, so a reader sees the old
 /// file or the new one, never half of it.
 fn write_atomic(path: &Path, text: &[u8]) -> Result<(), String> {
@@ -372,9 +609,10 @@ fn names(state: &Path, only: Option<&str>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn member_json(m: &Member, failures: u32) -> Value {
-    let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
-    v["failures"] = json!(failures);
+fn member_json(r: &Record) -> Value {
+    let mut v = serde_json::to_value(&r.member).unwrap_or(Value::Null);
+    v["failures"] = json!(r.failures);
+    v["created"] = json!(r.created);
     v
 }
 
@@ -382,8 +620,9 @@ fn member_json(m: &Member, failures: u32) -> Value {
 pub(crate) fn pools(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u64) -> Result<Value, String> {
     let mut out = Vec::new();
     for name in names(state, only)? {
-        let entry = load_config(state, &name).and_then(|config| {
+        let entry = load_config(state, &name).and_then(|mut config| {
             let book = load_book(state, &name)?;
+            config.pool.draining = book.draining;
             let host = host(t, config.platform);
             let next = plan(&config.pool, &book.snapshot(), host.verdict, 0, now);
             Ok(json!({
@@ -391,7 +630,8 @@ pub(crate) fn pools(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: 
                 "idle_ttl_s": config.pool.idle_ttl_s, "max_uses": config.pool.max_uses, "park": config.pool.park,
                 "quarantine_after": config.quarantine_after, "candidates": config.candidates,
                 "verdict": host.verdict, "held_by": host.held_by,
-                "members": book.members.iter().map(|r| member_json(&r.member, r.failures)).collect::<Vec<_>>(),
+                "requirements": config.requirements, "reset": config.reset.name(), "draining": book.draining,
+                "members": book.members.iter().map(member_json).collect::<Vec<_>>(),
                 "next": next,
             }))
         });
@@ -410,10 +650,11 @@ pub(crate) fn pools(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: 
 pub(crate) fn run(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u64) -> Result<Value, String> {
     let mut out = Vec::new();
     for name in names(state, only)? {
-        let pass = load_config(state, &name).and_then(|config| {
+        let pass = load_config(state, &name).and_then(|mut config| {
             // One pass per pool at a time, across processes: held until `_held` drops.
             let _held = lock_pool(state, &name)?;
             let mut book = load_book(state, &name)?;
+            config.pool.draining = book.draining;
             let pass = run_pass(t, &config, &mut book, 0, now);
             save_book(state, &name, &book)?;
             Ok(pass)
@@ -428,20 +669,59 @@ pub(crate) fn run(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u6
 }
 
 /// `pool_set`: checks the pool's settings and writes `<state dir>/broker/pools/<name>.json`,
-/// replacing the pool's file; its members stay as the book has them.
+/// replacing the pool's file; its members stay as the book has them, and a drained pool runs again.
+/// Refused when `requirements` changes while the pool has devices created to the old ones.
 pub(crate) fn set(state: &Path, name: &str, settings: &Value) -> Result<Value, String> {
     let (config, text) = PoolConfig::render(name, settings)?;
     let path = pools_dir(state).join(format!("{name}.json"));
     // Not while a `pool_run` or `pool_delete` works on the pool.
     let _held = lock_pool(state, name)?;
     let created = !path.exists();
+    let mut book = load_book(state, name).unwrap_or_default();
+    if book.members.iter().any(|r| r.created) && load_config(state, name).is_ok_and(|old| old.requirements != config.requirements) {
+        return Err(format!("pool `{name}` has devices created to its old requirements: `pool_drain` it first"));
+    }
     write_atomic(&path, text.as_bytes())?;
+    if book.draining {
+        book.draining = false;
+        save_book(state, name, &book)?;
+    }
     Ok(json!({"name": name, "created": created, "path": path.display().to_string(), "pool": config.to_json()}))
 }
 
-/// `pool_delete`: shuts down the pool's idle members and removes its config and book. Refused
-/// without `confirm: true`, and while any member is assigned (nothing is shut down then). The
-/// pass lock is held throughout, so a `pool_run` can't boot into the pool being deleted; the lock
+/// `pool_drain`: lets every member no session holds go and keeps the pool from booting until
+/// `pool_set` sets it again. A member in use goes on the first pass after its session ends.
+pub(crate) fn drain(t: &mut dyn Methods, state: &Path, name: &str, confirm: bool, now: u64) -> Result<Value, String> {
+    if !valid_name(name) {
+        return Err(format!("`{name}` isn't a pool name"));
+    }
+    if !confirm {
+        return Err(format!(
+            "missing parameter `confirm`: pool_drain shuts down pool `{name}`'s members and deletes those it created: pass confirm: true"
+        ));
+    }
+    let mut config = load_config(state, name)?;
+    let _held = lock_pool(state, name)?;
+    let mut book = load_book(state, name)?;
+    (config.pool.draining, book.draining) = (true, true);
+    save_book(state, name, &book)?;
+    let pass = run_pass(t, &config, &mut book, 0, now);
+    save_book(state, name, &book)?;
+    let left = |of: fn(MemberState) -> bool| -> Vec<&str> {
+        book.members.iter().filter(|r| of(r.member.state)).map(|r| r.member.id.as_str()).collect()
+    };
+    Ok(json!({
+        "name": name, "draining": true, "drained": pass.removed,
+        "assigned": left(|s| s == MemberState::Assigned),
+        "quarantined": left(|s| s == MemberState::Quarantined),
+        "cleanup_pending": left(|s| !matches!(s, MemberState::Assigned | MemberState::Quarantined)),
+        "errors": pass.errors,
+    }))
+}
+
+/// `pool_delete`: shuts down the pool's idle members, deletes the devices it created and removes
+/// its config and book. Refused without `confirm: true`, and while any member is assigned (nothing
+/// is shut down then). The pass lock is held throughout, so a `pool_run` can't boot into the pool being deleted; the lock
 /// file stays. A shutdown that fails stops the delete with the files kept, to try again.
 pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: bool) -> Result<Value, String> {
     if !valid_name(name) {
@@ -466,28 +746,23 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
     // A lost member's device is gone from the host, so its lease can't be read and nobody holds it.
     for r in book.members.iter().filter(|r| !r.member.lost) {
         if let Some(holder) = leased_by_other(t, name, &r.member.id) {
-            return Err(format!("{} is leased by {holder}: nothing shut down, pool `{name}` kept", r.member.id));
+            let said = format!("{} is leased by {holder}: nothing shut down, pool `{name}` kept", r.member.id);
+            return Err(sim_core::error_detail::coded("device_owned_by_other", said));
         }
     }
-    let owner = owner_name(name);
-    let drain: Vec<String> = book
+    let drain: Vec<(String, bool)> = book
         .members
         .iter()
-        .filter(|r| matches!(r.member.state, MemberState::Idle | MemberState::Warming) && !r.member.lost)
-        .map(|r| r.member.id.clone())
+        .filter(|r| (r.created || matches!(r.member.state, MemberState::Idle | MemberState::Warming)) && !r.member.lost)
+        .map(|r| (r.member.id.clone(), r.created))
         .collect();
-    let mut shut_down = Vec::new();
-    for id in drain {
-        match t.call("shutdown", &json!({"device": id, "owner": owner})) {
-            Ok(_) => {
-                book.remove(&id);
-                shut_down.push(id);
-            }
-            Err(e) => {
-                save_book(state, name, &book)?;
-                return Err(format!("shutdown {id}: {e} (pool `{name}` kept)"));
-            }
+    let (mut shut_down, mut deleted) = (Vec::new(), Vec::new());
+    for (id, created) in drain {
+        if let Err(e) = drop_member(t, name, &mut book, &id) {
+            save_book(state, name, &book)?;
+            return Err(format!("{e} (pool `{name}` kept)"));
         }
+        if created { deleted.push(id) } else { shut_down.push(id) }
     }
     let mut removed = Vec::new();
     for path in [config_path, book_path(state, name)] {
@@ -497,7 +772,89 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
             Err(e) => return Err(format!("can't remove {}: {e}", path.display())),
         }
     }
-    Ok(json!({"name": name, "shut_down": shut_down, "removed": removed}))
+    Ok(json!({"name": name, "shut_down": shut_down, "deleted": deleted, "removed": removed}))
+}
+
+/// The idle members of the pools on `platform`, the longest idle first: a session takes a match
+/// among these before any other device, under every host verdict.
+pub(crate) fn idle_members(state: &Path, platform: Platform) -> Vec<String> {
+    let mut idle: Vec<Member> = names(state, None)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| load_book(state, name).ok())
+        .filter(|book| !book.draining)
+        .flat_map(|book| book.members)
+        .map(|r| r.member)
+        .filter(|m| m.platform == platform && m.state == MemberState::Idle && !m.lost)
+        .collect();
+    idle.sort_by(|a, b| a.idle_since_s.cmp(&b.idle_since_s).then_with(|| a.id.cmp(&b.id)));
+    idle.into_iter().map(|m| m.id).collect()
+}
+
+/// The members on `platform` that no session may have: quarantined ones, and those being deleted.
+pub(crate) fn out_of_service(state: &Path, platform: Platform) -> Vec<String> {
+    names(state, None)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| load_book(state, name).ok())
+        .flat_map(|book| book.members)
+        .map(|r| r.member)
+        .filter(|m| m.platform == platform && matches!(m.state, MemberState::Quarantined | MemberState::Destroying))
+        .map(|m| m.id)
+        .collect()
+}
+
+/// The pool `device` is a member of, its lock held: waits up to `wait` for a pass in progress.
+fn pool_of(state: &Path, device: &str, wait: Duration) -> Result<Option<(String, Unlocking, Book)>, String> {
+    let holds = |name: &String| load_book(state, name).is_ok_and(|b| b.members.iter().any(|r| r.member.id == device));
+    let Some(name) = names(state, None)?.into_iter().find(holds) else { return Ok(None) };
+    let until = Instant::now() + wait;
+    loop {
+        match lock_pool(state, &name) {
+            Ok(held) => {
+                let book = load_book(state, &name)?;
+                return Ok(Some((name, held, book)));
+            }
+            Err(e) if Instant::now() >= until => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// A session took `device` and holds its lease as `owner`: a pool member is marked `assigned`, its
+/// use counted, and unparked. Whether a pool has it. A busy pool is an error the session can pass
+/// over: the next pass sees the lease and marks the member itself.
+pub(crate) fn assign(t: &mut dyn Methods, state: &Path, device: &str, owner: &str) -> Result<bool, String> {
+    let Some((name, _held, mut book)) = pool_of(state, device, Duration::from_secs(1))? else { return Ok(false) };
+    if !book.assign(device) {
+        return Ok(false);
+    }
+    let parked = book.get_mut(device).is_some_and(|r| std::mem::take(&mut r.member.parked));
+    save_book(state, &name, &book)?;
+    if parked {
+        t.call("unpark", &json!({"device": device, "owner": owner})).map_err(|e| format!("unpark {device}: {e}"))?;
+    }
+    Ok(true)
+}
+
+/// A session is done with `device`, whose lease it still holds as `owner`: the pool puts the member
+/// back in line, erases, deletes or quarantines it. `outcome` is how the session's own `reset`
+/// ended: `Clean`, `Dirty` when it failed or left something, `Failed` when the device itself didn't
+/// work. Whether a pool has it. Call it before the lease is released, so nobody takes the device
+/// halfway through.
+pub(crate) fn release(t: &mut dyn Methods, state: &Path, device: &str, owner: &str, outcome: Outcome, now: u64) -> Result<bool, String> {
+    // A clean device can wait for the next pass; one that isn't must not look idle until then.
+    let wait = Duration::from_secs(if outcome == Outcome::Clean { 1 } else { 60 });
+    let Some((name, _held, mut book)) = pool_of(state, device, wait)? else { return Ok(false) };
+    // An `assign` a busy pool missed.
+    book.assign(device);
+    let Some(r) = book.get_mut(device).filter(|r| r.member.state == MemberState::Assigned) else { return Ok(false) };
+    r.member.state = MemberState::Resetting;
+    let config = load_config(state, &name)?;
+    save_book(state, &name, &book)?;
+    let done = settle(t, &config, &mut book, device, outcome, owner, now);
+    save_book(state, &name, &book)?;
+    done.map(|()| true)
 }
 
 fn unix_now() -> u64 {
@@ -512,8 +869,8 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "pool_run" => run(s, &state, name, unix_now()),
         "pool_set" => {
             let name = name.ok_or("missing parameter `name`")?;
-            if p.get("platform").is_none_or(Value::is_null) {
-                return Err("missing parameter `platform`: `android` or `ios`".to_owned());
+            if ["platform", "requirements"].iter().all(|k| p.get(k).is_none_or(Value::is_null)) {
+                return Err("bad_request: a pool needs its `platform` (`android` or `ios`), or `requirements` that name it".to_owned());
             }
             let mut settings = p.clone();
             if let Some(fields) = settings.as_object_mut() {
@@ -524,6 +881,10 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 }
             }
             set(&state, name, &settings)
+        }
+        "pool_drain" => {
+            let name = name.ok_or("missing parameter `name`")?;
+            drain(s, &state, name, p["confirm"] == true, unix_now())
         }
         "pool_delete" => {
             let name = name.ok_or("missing parameter `name`")?;
@@ -554,6 +915,12 @@ mod tests {
         leases: BTreeMap<String, String>,
         /// Devices whose lease status errors, as for one the host no longer has.
         lease_errors: BTreeSet<String>,
+        /// Devices `create` made: a shutdown leaves them listed, a delete doesn't.
+        made: BTreeSet<String>,
+        /// Methods that fail.
+        failing: BTreeSet<&'static str>,
+        /// The most devices one `boot_many` is admitted for.
+        admits: usize,
         verdict: &'static str,
         ceiling: Option<u64>,
         calls: Vec<(String, Value)>,
@@ -566,6 +933,9 @@ mod tests {
                 broken: BTreeSet::new(),
                 leases: BTreeMap::new(),
                 lease_errors: BTreeSet::new(),
+                made: BTreeSet::new(),
+                failing: BTreeSet::new(),
+                admits: usize::MAX,
                 verdict: "admit",
                 ceiling: None,
                 calls: Vec::new(),
@@ -580,11 +950,17 @@ mod tests {
     impl Methods for Fake {
         fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
             self.calls.push((method.to_owned(), params.clone()));
+            if self.failing.contains(method) {
+                return Err("it failed".to_owned());
+            }
             match method {
                 "devices" => Ok(Value::Array(self.devices.iter().map(|(id, st)| json!({"udid": id, "state": st})).collect())),
-                "farm_status" => Ok(json!({"ceiling": self.ceiling, "running": self.devices.len(),
+                "farm_status" => Ok(json!({"ceiling": self.ceiling, "running": self.devices.values().filter(|s| **s == "Booted").count(),
                     "headroom": [{"platform": "android", "verdict": self.verdict}, {"platform": "ios", "verdict": self.verdict}]})),
                 "boot_many" => {
+                    if params["devices"].as_array().is_some_and(|d| d.len() > self.admits) {
+                        return Err("held: over the cap".to_owned());
+                    }
                     let mut out = Vec::new();
                     for d in params["devices"].as_array().expect("devices") {
                         let id = d.as_str().expect("id").to_owned();
@@ -598,14 +974,44 @@ mod tests {
                     Ok(json!({"devices": out}))
                 }
                 "shutdown" => {
+                    let id = params["device"].as_str().expect("device");
+                    if self.made.contains(id) {
+                        self.devices.insert(id.to_owned(), "Shutdown");
+                    } else {
+                        self.devices.remove(id);
+                    }
+                    Ok(Value::Null)
+                }
+                "delete" => {
                     self.devices.remove(params["device"].as_str().expect("device"));
                     Ok(Value::Null)
                 }
+                "erase" | "reset" => Ok(json!({})),
+                "runtimes" => Ok(json!([{"identifier": "system-images;android-36;google_apis;arm64-v8a", "name": "Android 36",
+                    "version": "36", "build": "1", "available": true, "platform": "android"}])),
+                "device_types" => Ok(json!([{"identifier": "phone", "name": "Phone", "model": "", "product_family": "Android",
+                    "screen_width": 1.0, "screen_height": 1.0, "screen_scale": 1.0, "platform": "android", "form_factor": "phone"}])),
+                "create" => {
+                    let id = format!("new{}", self.made.len() + 1);
+                    self.made.insert(id.clone());
+                    self.devices.insert(id.clone(), "Shutdown");
+                    Ok(json!({"udid": id, "state": "Shutdown"}))
+                }
                 "device_lease" => {
-                    if self.lease_errors.contains(params["device"].as_str().expect("device")) {
+                    let id = params["device"].as_str().expect("device").to_owned();
+                    if self.lease_errors.contains(&id) {
                         return Err("no such device".to_owned());
                     }
-                    let holder = self.leases.get(params["device"].as_str().expect("device"));
+                    let owner = params["owner"].as_str().unwrap_or("");
+                    match params["action"].as_str() {
+                        Some("acquire") if self.leases.get(&id).is_some_and(|h| h != owner) => {
+                            return Err("device_owned_by_other".to_owned());
+                        }
+                        Some("acquire") => drop(self.leases.insert(id.clone(), owner.to_owned())),
+                        Some("release") => drop(self.leases.remove(&id)),
+                        _ => {}
+                    }
+                    let holder = self.leases.get(&id);
                     Ok(json!({"held": holder.is_some(), "holder": holder.map(|o| json!({"owner": o}))}))
                 }
                 "park" | "unpark" => Ok(json!({})),
@@ -755,6 +1161,238 @@ mod tests {
         t.leases.clear();
         run_pass(&mut t, &c, &mut book, 0, 101);
         assert_eq!(t.called("shutdown").len(), 1);
+    }
+
+    /// A pool that creates its devices, warmed to one, idle since `now` 0.
+    fn made(settings: &str) -> (Fake, PoolConfig, Book) {
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        let c = config(&format!(r#"{{"requirements":{{"platform":"android","form_factor":"phone"}},"warm_min":1{settings}}}"#));
+        let pass = run_pass(&mut t, &c, &mut book, 0, 0);
+        assert_eq!((pass.created.as_slice(), pass.booted.as_slice()), (&["new1".to_owned()][..], &["new1".to_owned()][..]), "{pass:?}");
+        (t, c, book)
+    }
+
+    #[test]
+    fn a_pool_creates_devices_to_its_requirements_when_no_candidate_is_free() {
+        let (t, c, book) = made("");
+        let p = t.called("create")[0];
+        assert_eq!((p["created_by"].as_str(), p["form_factor"].as_str()), (Some("pool"), Some("phone")));
+        assert!(p["name"].as_str().is_some_and(|n| n.starts_with("pool-p-")), "{p}");
+        assert!(p["system_image"].as_str().is_some_and(|i| i.contains("android-36")), "{p}");
+        // Its first state is recorded once, before a session has it.
+        assert_eq!(t.called("reset"), [&json!({"device": "new1", "action": "capture", "owner": "pool:p"})]);
+        assert!(book.members[0].created && book.members[0].baseline);
+        let (mut t, mut book) = (t, book);
+        run_pass(&mut t, &c, &mut book, 0, 5);
+        assert_eq!((t.called("create").len(), t.called("reset").len()), (1, 1));
+
+        // Candidates first.
+        let c = config(r#"{"requirements":{"platform":"android"},"warm_min":2,"candidates":["a"]}"#);
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        let pass = run_pass(&mut t, &c, &mut book, 0, 0);
+        assert_eq!(pass.booted, ["a", "new1"]);
+        assert_eq!(t.called("reset").len(), 1, "a candidate's state is nobody's baseline");
+        // A create that fails is said, and tried again on the next pass.
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        t.failing.insert("create");
+        let pass = run_pass(&mut t, &c, &mut book, 0, 0);
+        assert!(pass.booted == ["a"] && pass.errors.iter().any(|e| e.starts_with("create:")), "{pass:?}");
+    }
+
+    #[test]
+    fn a_reaped_or_worn_member_is_deleted_if_the_pool_made_it() {
+        let (mut t, _, mut book) = made("");
+        let c = config(r#"{"requirements":{"platform":"android"},"idle_ttl_s":100}"#);
+        run_pass(&mut t, &c, &mut book, 0, 50);
+        assert_eq!(book.members.len(), 1);
+        t.failing.insert("delete");
+        let pass = run_pass(&mut t, &c, &mut book, 0, 100);
+        assert!(pass.removed.is_empty() && pass.errors.iter().any(|e| e.contains("delete new1")), "{pass:?}");
+        assert_eq!(states(&book), [("new1".into(), MemberState::Destroying)]);
+        // The next pass finishes it, and leaves no lease.
+        t.failing.clear();
+        let pass = run_pass(&mut t, &c, &mut book, 0, 101);
+        assert_eq!(pass.removed, ["new1"]);
+        assert!(book.members.is_empty() && t.devices.is_empty() && t.leases.is_empty());
+
+        let (mut t, c, mut book) = made(r#","max_uses":2"#);
+        book.get_mut("new1").expect("member").member.uses = 2;
+        let pass = run_pass(&mut t, &c, &mut book, 0, 1);
+        assert_eq!((pass.removed, pass.booted), (vec!["new1".to_owned()], vec!["new2".to_owned()]), "worn out and replaced");
+        assert!(!t.devices.contains_key("new1"));
+    }
+
+    #[test]
+    fn a_member_that_keeps_stopping_is_quarantined() {
+        let c = config(r#"{"platform":"android","warm_min":1,"max":1,"candidates":["a"],"quarantine_after":3}"#);
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        run_pass(&mut t, &c, &mut book, 0, 0);
+        for now in [10, 20] {
+            t.devices.insert("a".into(), "Shutdown");
+            let pass = run_pass(&mut t, &c, &mut book, 0, now);
+            assert_eq!(pass.booted, ["a"], "booted again");
+        }
+        // Up for the window: the count starts over.
+        run_pass(&mut t, &c, &mut book, 0, 20 + FAILURE_WINDOW_S);
+        assert_eq!(book.members[0].failures, 0);
+        for (now, quarantined) in [(2000, false), (2001, false), (2002, true)] {
+            t.devices.insert("a".into(), "Shutdown");
+            let pass = run_pass(&mut t, &c, &mut book, 0, now);
+            assert_eq!(!pass.quarantined.is_empty(), quarantined, "{now}: {pass:?}");
+        }
+        assert_eq!(states(&book), [("a".into(), MemberState::Quarantined)]);
+    }
+
+    #[test]
+    fn boots_over_a_cap_are_tried_one_by_one() {
+        let c = config(THREE);
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        t.admits = 1;
+        let pass = run_pass(&mut t, &c, &mut book, 0, 0);
+        assert_eq!(pass.booted, ["a", "b"], "each fits on its own");
+        assert!(book.members.iter().all(|r| r.failures == 0), "{:?}", book.members);
+    }
+
+    #[test]
+    fn a_pass_sees_a_session_take_and_leave_a_member() {
+        let (mut t, c, mut book) = made(r#","max":1"#);
+        t.leases.insert("new1".into(), "session:s1".into());
+        let pass = run_pass(&mut t, &c, &mut book, 0, 10_000);
+        assert!(pass.actions.is_empty(), "in use: {pass:?}");
+        assert_eq!((book.members[0].member.state, book.members[0].member.uses), (MemberState::Assigned, 1));
+        // The lease ended and nobody said how: erased under the pool's lease and booted again.
+        t.leases.clear();
+        let pass = run_pass(&mut t, &c, &mut book, 0, 10_010);
+        assert_eq!(t.called("erase"), [&json!({"device": "new1", "owner": "pool:p"})]);
+        assert_eq!(pass.booted, ["new1"]);
+        assert_eq!(t.called("reset").len(), 2, "a new baseline after the erase");
+        assert!(t.leases.is_empty());
+
+        // A candidate is only put back in line, and one that vanished in use is replaced.
+        let c = config(THREE);
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        run_pass(&mut t, &c, &mut book, 0, 0);
+        t.leases.extend([("a".into(), "session:s1".into()), ("b".into(), "session:s2".into())]);
+        run_pass(&mut t, &c, &mut book, 0, 1);
+        t.leases.clear();
+        t.devices.remove("b");
+        let pass = run_pass(&mut t, &c, &mut book, 0, 2);
+        assert!(pass.actions.contains(&Action::Replace { id: "b".into() }), "{pass:?}");
+        assert!(t.called("erase").is_empty() && book.get_mut("a").expect("a").member.state == MemberState::Idle);
+    }
+
+    /// The pool `p` on disk with one created member, up and idle.
+    fn stored(tag: &str, settings: Value) -> (sim_core::scratch::Scratch, Fake) {
+        let (dir, mut t) = (scratch(tag), Fake::new());
+        let mut p = json!({"requirements": {"platform": "android"}, "warm_min": 1});
+        p.as_object_mut().expect("object").extend(settings.as_object().expect("object").clone());
+        set(&dir, "p", &p).expect("set");
+        run(&mut t, &dir, Some("p"), 0).expect("run");
+        (dir, t)
+    }
+
+    fn state_of(dir: &Path, id: &str) -> Option<MemberState> {
+        load_book(dir, "p").expect("book").get_mut(id).map(|r| r.member.state)
+    }
+
+    #[test]
+    fn a_session_takes_an_idle_member_and_gives_it_back_clean() {
+        let (dir, mut t) = stored("assign", json!({}));
+        assert_eq!(idle_members(&dir, Platform::Android), ["new1"]);
+        assert!(idle_members(&dir, Platform::Ios).is_empty());
+        assert!(!assign(&mut t, &dir, "other", "session:s").expect("assign"), "no pool's");
+        // Parked under backoff: the session gets it running.
+        let mut book = load_book(&dir, "p").expect("book");
+        book.members[0].member.parked = true;
+        save_book(&dir, "p", &book).expect("save");
+        assert!(assign(&mut t, &dir, "new1", "session:s").expect("assign"));
+        assert_eq!(t.called("unpark"), [&json!({"device": "new1", "owner": "session:s"})]);
+        assert_eq!(state_of(&dir, "new1"), Some(MemberState::Assigned));
+        assert!(idle_members(&dir, Platform::Android).is_empty());
+        assert!(!assign(&mut t, &dir, "new1", "session:x").expect("assign"), "taken");
+        assert!(release(&mut t, &dir, "new1", "session:s", Outcome::Clean, 50).expect("release"));
+        let m = load_book(&dir, "p").expect("book").members.remove(0).member;
+        assert_eq!((m.state, m.uses, m.idle_since_s, m.parked), (MemberState::Idle, 1, 50, false));
+        assert!(t.called("erase").is_empty() && t.called("delete").is_empty());
+        assert!(!release(&mut t, &dir, "other", "session:s", Outcome::Dirty, 50).expect("release"));
+    }
+
+    #[test]
+    fn a_dirty_member_is_erased_then_quarantined_when_it_cant_be() {
+        let (dir, mut t) = stored("dirty", json!({}));
+        assert!(assign(&mut t, &dir, "new1", "session:s").expect("assign"));
+        assert!(release(&mut t, &dir, "new1", "session:s", Outcome::Dirty, 50).expect("release"));
+        assert_eq!(t.called("erase"), [&json!({"device": "new1", "owner": "session:s"})]);
+        assert_eq!(state_of(&dir, "new1"), Some(MemberState::Creating), "booted by the next pass");
+        assert_eq!(run(&mut t, &dir, Some("p"), 51).expect("run")["passes"][0]["booted"], json!(["new1"]));
+
+        t.failing.insert("erase");
+        assert!(assign(&mut t, &dir, "new1", "session:s").expect("assign"));
+        let err = release(&mut t, &dir, "new1", "session:s", Outcome::Dirty, 60).expect_err("says what failed");
+        assert!(err.contains("erase new1"), "{err}");
+        assert_eq!(t.called("erase").len(), 3, "twice, never a third time");
+        assert_eq!(state_of(&dir, "new1"), Some(MemberState::Quarantined));
+        // The pool makes another in its place.
+        assert_eq!(run(&mut t, &dir, Some("p"), 61).expect("run")["passes"][0]["created"], json!(["new2"]));
+    }
+
+    #[test]
+    fn reset_destroy_makes_a_new_device_for_every_session() {
+        let (dir, mut t) = stored("destroy", json!({"reset": "destroy"}));
+        assert!(assign(&mut t, &dir, "new1", "session:s").expect("assign"));
+        assert!(release(&mut t, &dir, "new1", "session:s", Outcome::Clean, 50).expect("release"));
+        assert_eq!((state_of(&dir, "new1"), t.devices.contains_key("new1")), (None, false));
+        assert_eq!(run(&mut t, &dir, Some("p"), 51).expect("run")["passes"][0]["booted"], json!(["new2"]));
+    }
+
+    #[test]
+    fn a_candidate_that_fails_its_sessions_is_quarantined_and_never_erased() {
+        let dir = scratch("cand-fail");
+        set(&dir, "p", &json!({"platform": "android", "warm_min": 1, "candidates": ["a"], "reset": "destroy", "quarantine_after": 2}))
+            .expect("set");
+        let mut t = Fake::new();
+        run(&mut t, &dir, Some("p"), 0).expect("run");
+        for want in [MemberState::Idle, MemberState::Quarantined] {
+            assert!(release(&mut t, &dir, "a", "session:s", Outcome::Failed, 5).expect("release"));
+            assert_eq!(state_of(&dir, "a"), Some(want));
+        }
+        assert!(t.called("erase").is_empty() && t.called("delete").is_empty() && t.called("shutdown").is_empty());
+    }
+
+    #[test]
+    fn pool_drain_empties_the_pool_and_pool_set_starts_it_again() {
+        let (dir, mut t) = stored("drain", json!({"warm_min": 2}));
+        assert!(drain(&mut t, &dir, "p", false, 5).expect_err("unconfirmed").contains("confirm"));
+        t.leases.insert("new2".into(), "session:s".into());
+        let out = drain(&mut t, &dir, "p", true, 5).expect("drain");
+        assert_eq!((&out["drained"], &out["assigned"], &out["cleanup_pending"]), (&json!(["new1"]), &json!(["new2"]), &json!([])), "{out}");
+        assert_eq!(pools(&mut t, &dir, Some("p"), 6).expect("pools")["pools"][0]["draining"], true);
+        assert!(run(&mut t, &dir, Some("p"), 6).expect("run")["passes"][0]["booted"].as_array().is_some_and(Vec::is_empty));
+        // Its session ends: gone on the next pass.
+        assert!(release(&mut t, &dir, "new2", "session:s", Outcome::Clean, 7).expect("release"));
+        t.leases.clear();
+        assert_eq!(run(&mut t, &dir, Some("p"), 8).expect("run")["passes"][0]["removed"], json!(["new2"]));
+        assert!(t.devices.is_empty());
+        set(&dir, "p", &json!({"requirements": {"platform": "android"}, "warm_min": 1})).expect("set");
+        assert_eq!(run(&mut t, &dir, Some("p"), 9).expect("run")["passes"][0]["booted"], json!(["new3"]));
+        // A delete that fails is said to be pending.
+        t.failing.insert("delete");
+        let out = drain(&mut t, &dir, "p", true, 10).expect("drain");
+        assert_eq!((&out["drained"], &out["cleanup_pending"]), (&json!([]), &json!(["new3"])), "{out}");
+    }
+
+    #[test]
+    fn new_requirements_wait_for_a_drain_and_a_delete_takes_the_created_devices() {
+        let (dir, mut t) = stored("reqs", json!({}));
+        let tablet = json!({"requirements": {"platform": "android", "form_factor": "tablet"}});
+        assert!(set(&dir, "p", &tablet).expect_err("old devices").contains("pool_drain"));
+        let mut book = load_book(&dir, "p").expect("book");
+        book.members[0].member.state = MemberState::Quarantined;
+        save_book(&dir, "p", &book).expect("save");
+        let out = delete(&mut t, &dir, "p", true).expect("deleted");
+        assert_eq!((&out["deleted"], &out["shut_down"]), (&json!(["new1"]), &json!([])));
+        assert!(t.devices.is_empty(), "a quarantined device the pool made goes with it");
+        set(&dir, "p", &tablet).expect("a new pool");
     }
 
     #[test]

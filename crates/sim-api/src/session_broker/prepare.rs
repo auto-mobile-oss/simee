@@ -1,20 +1,23 @@
 //! From a device a session leased to one it can use (#2465): created if nothing matched, booted,
-//! answering, its baseline recorded when the broker made it, the requirement's apps on it. Every
+//! answering, its baseline recorded when the broker made it (or the requirement's `state` restored
+//! on one it didn't), the requirement's apps on it. Every
 //! step gets what is left of one [`Deadline`], and an open that passes it is refused, never
 //! finished late. A device that can't be made ready is given back as it was found.
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
-use sim_core::broker::receipt::AcquisitionPhases;
+use sim_core::broker::disposition::Outcome;
+use sim_core::broker::receipt::{AcquisitionPhases, Baseline};
 use sim_core::broker::requirement::{self, Requirement};
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
-use super::{Listed, lease, refuse};
+use super::{Listed, lease, refuse, state};
 
 /// `create`'s `created_by` for a device a session made: `reclaim {created_by: "broker"}` finds them.
 pub(super) const CREATED_BY: &str = "broker";
@@ -36,16 +39,16 @@ impl Deadline<'_> {
         (self.clock)()
     }
 
-    fn left_ms(&self) -> u64 {
+    pub fn left_ms(&self) -> u64 {
         self.at_ms.saturating_sub(self.now())
     }
 
     /// The whole seconds left, at least 1, for a step that takes a timeout.
-    fn left_s(&self, step: &str) -> Result<u64, Fail> {
+    pub fn left_s(&self, step: &str) -> Result<u64, Fail> {
         self.check(step).map(|()| self.left_ms().div_ceil(1000).max(1))
     }
 
-    fn check(&self, step: &str) -> Result<(), Fail> {
+    pub fn check(&self, step: &str) -> Result<(), Fail> {
         if self.left_ms() == 0 { Err(Fail::Late(step.to_owned())) } else { Ok(()) }
     }
 
@@ -66,6 +69,8 @@ pub(super) enum Fail {
     MissingApp(String),
     /// An app file that didn't install.
     Install(String),
+    /// The requirement's state couldn't be restored.
+    State(String),
 }
 
 /// A device under the session's lease, and what an undo needs to know about it.
@@ -77,12 +82,16 @@ pub(super) struct Target<'a> {
     pub booted: bool,
     /// The broker made it for this session.
     pub created: bool,
+    /// The state directory whose pools may have it; `None` for a hosted device.
+    pub pools: Option<&'a Path>,
 }
 
 /// What making a device ready did.
 #[derive(Debug, Default)]
 pub(super) struct Ready {
     pub phases: AcquisitionPhases,
+    /// What the device is put at first; a device made for the session is at it already.
+    pub baseline: Option<Baseline>,
     /// The apps on the device that weren't before: removed when the session ends.
     pub installed: Vec<String>,
 }
@@ -98,9 +107,9 @@ pub(super) fn check_apps(req: &Requirement) -> Result<(), String> {
     for app in &req.apps {
         let why = if app.trim().is_empty() {
             "is empty: give a bundle or package id, or the absolute path of an app to install"
-        } else if is_file(app) && !std::path::Path::new(app).is_absolute() {
+        } else if is_file(app) && !Path::new(app).is_absolute() {
             "is a relative path: give the app's absolute path"
-        } else if is_file(app) && !std::path::Path::new(app).exists() {
+        } else if is_file(app) && !Path::new(app).exists() {
             "doesn't exist"
         } else {
             continue;
@@ -148,8 +157,8 @@ fn apps(t: &mut dyn Methods, id: &str) -> Result<Vec<String>, String> {
     Ok(v.as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect())
 }
 
-/// Boots the device if it is off, waits until it answers, records a new device's baseline and
-/// puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
+/// Boots the device if it is off, waits until it answers, records a new device's baseline or puts
+/// another at the requirement's, and puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
 pub(super) fn prepare(
     t: &mut dyn Methods,
     target: &Target<'_>,
@@ -178,7 +187,7 @@ pub(super) fn prepare(
     // A list of apps needs the package manager (installd on iOS): a device that is on and still
     // coming up doesn't answer it.
     let started = deadline.now();
-    let before = loop {
+    let mut before = loop {
         match apps(t, id) {
             Ok(list) => break list,
             Err(e) => {
@@ -196,6 +205,12 @@ pub(super) fn prepare(
         t.call("reset", &json!({"device": id, "action": "capture", "owner": owner}))
             .map_err(|e| Fail::Device(format!("recording its baseline: {e}")))?;
         deadline.check("recording the device's baseline")?;
+    } else if let Some(baseline) = &ready.baseline {
+        let started = deadline.now();
+        state::restore(t, id, owner, baseline, deadline)?;
+        ready.phases.restore_ms = Some(deadline.now().saturating_sub(started));
+        // The restore may have brought apps back: they aren't the session's.
+        before = apps(t, id).map_err(|e| Fail::Device(format!("apps: {e}")))?;
     }
     if wanted.is_empty() {
         return deadline.check("the last step");
@@ -242,8 +257,9 @@ pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, instal
 }
 
 /// Undoes [`prepare`] on a device the session won't use: a created one is deleted, one it booted
-/// is shut down, one that ran keeps running without the apps. The lease goes last. What couldn't be undone.
-pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String]) -> Vec<String> {
+/// is shut down, one that ran keeps running without the apps, and a pool's goes back to its pool, which
+/// counts it when the device is at `fault`. The lease goes last. What couldn't be undone.
+pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String], fault: bool) -> Vec<String> {
     let mut left = Vec::new();
     let p = json!({"device": target.id, "owner": target.owner});
     if !target.created {
@@ -259,6 +275,15 @@ pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[S
         && let Err(e) = t.call("delete", &p)
     {
         left.push(format!("the device made for it is still there: delete {}: {e}", target.id));
+    }
+    if let Some(state) = target.pools.filter(|_| !target.created) {
+        let outcome = match (fault, left.is_empty()) {
+            (true, _) => Outcome::Failed,
+            (false, true) => Outcome::Clean,
+            (false, false) => Outcome::Dirty,
+        };
+        let now_s = super::unix_now_ms() / 1000;
+        left.extend(crate::pool_runner::release(t, state, target.id, target.owner, outcome, now_s).err());
     }
     let _ = lease(t, target.id, "release", target.owner, 1);
     left

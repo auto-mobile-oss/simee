@@ -39,6 +39,7 @@ pub mod install;
 pub mod keystore;
 pub mod listing;
 pub mod logcat;
+pub mod loss;
 pub mod malloc_debug;
 pub mod mem;
 pub mod mem_wedge;
@@ -130,6 +131,8 @@ pub struct Android {
     /// The deadlines of the adb this hands out ([`Device::adb`], [`Device::adb_stock`]); production
     /// keeps the defaults, a test shortens the waits it would otherwise sit through.
     pub adb_deadlines: apps::Deadlines,
+    /// Where lost devices' incidents are kept, in place of `incidents` in simee's state directory.
+    pub incident_dir: Option<PathBuf>,
 }
 
 impl Default for Android {
@@ -208,10 +211,12 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
 /// Waits for an emulator this process started and booted, on a thread of its own, so it is reaped
 /// the moment it exits (#1462). Unreaped, it stays a zombie of a long-lived caller (the desktop,
 /// `simee serve`), which signal 0 still finds: a shutdown waited out its whole 15 s for a process
-/// that had exited at once, then said it was still running.
-fn reap_when_done(mut child: std::process::Child) {
+/// that had exited at once, then said it was still running. An exit simee didn't ask for is
+/// reported as a loss (#2469).
+fn reap_when_done(mut child: std::process::Child, watch: loss::Watch) {
     let spawned = std::thread::Builder::new().name("simee-emu-reaper".into()).spawn(move || {
-        let _ = child.wait();
+        let status = child.wait().ok();
+        watch.exited(child.id(), status);
     });
     // No thread: the child is dropped unreaped, as before.
     drop(spawned);
@@ -436,6 +441,7 @@ impl Android {
             settings_agent_dex: None,
             settle_every: None,
             adb_deadlines: apps::Deadlines::default(),
+            incident_dir: None,
         }
     }
 
@@ -449,6 +455,7 @@ impl Android {
             settings_agent_dex: None,
             settle_every: None,
             adb_deadlines: apps::Deadlines::default(),
+            incident_dir: None,
         }
     }
 
@@ -577,6 +584,17 @@ impl Android {
         let mut info = self.describe(name, &[]).info;
         info.state = DeviceState::Booted;
         Some(info)
+    }
+
+    /// The vCPUs AVD `name` asked for: the `-cores` its running emulator was started with, else its
+    /// config's `hw.cpu.ncore`. `None` when no AVD has that name or its config can't be read.
+    pub fn vcpus(&self, name: &str) -> Option<u32> {
+        if !self.env.has_avd(name) {
+            return None;
+        }
+        let line = self.running_of(name).and_then(|r| self.instance_command_line(&r));
+        let started = line.and_then(|(argv, _)| sim_core::relaunch::flag_value(&argv, "cores")?.parse().ok());
+        started.or_else(|| self.describe(name, &[]).avd.map(|a| a.cpus()))
     }
 
     /// Whether an AVD is named exactly `name` (its UDID), without loading or listing any: one
@@ -1178,7 +1196,7 @@ pub fn emu_binary() -> PathBuf {
         static NOTED: std::sync::Once = std::sync::Once::new();
         NOTED.call_once(|| {
             if let Some(note) = stale_note(&chosen, &Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")) {
-                eprintln!("{note}");
+                sim_core::serve_log::warn("sim_android", &note);
             }
         });
     }
@@ -1413,9 +1431,12 @@ fn emulator_launch_path(bin: &Path) -> PathBuf {
         Err(e) => {
             static NOTED: std::sync::Once = std::sync::Once::new();
             NOTED.call_once(|| {
-                eprintln!(
-                    "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
-                    bin.display()
+                sim_core::serve_log::warn(
+                    "sim_android",
+                    &format!(
+                        "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                        bin.display()
+                    ),
                 )
             });
             bin.to_path_buf()
@@ -1425,9 +1446,12 @@ fn emulator_launch_path(bin: &Path) -> PathBuf {
     stage_emulator_copy(bin).unwrap_or_else(|e| {
         static NOTED: std::sync::Once = std::sync::Once::new();
         NOTED.call_once(|| {
-            eprintln!(
-                "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
-                bin.display()
+            sim_core::serve_log::warn(
+                "sim_android",
+                &format!(
+                    "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                    bin.display()
+                ),
             )
         });
         bin.to_path_buf()
@@ -1837,6 +1861,17 @@ impl Device {
         Ok((w, h))
     }
 
+    /// How often a gesture moves the finger: once a frame of the AVD's display (`hw.lcd.vsync`), and at 60 Hz or below, or on a device
+    /// with no AVD, as on a 60 Hz one. A drag is drawn no more often than the finger moves.
+    pub fn touch_step(&self) -> Duration {
+        touch_step(self.avd.as_ref().map_or(60, Avd::vsync_hz))
+    }
+
+    /// The display's refresh rate, the AVD's (`hw.lcd.vsync`); `None` for a device with no AVD.
+    pub fn refresh_hz(&self) -> Option<f64> {
+        self.avd.as_ref().map(|a| f64::from(a.vsync_hz()))
+    }
+
     /// The size the guest lays out for, which [`play`](Self::play) and [`touch`](Self::touch)
     /// points are in, turned as the guest rotated its display (a phone in landscape: 2400x1080,
     /// as screenshots, `adb screencap` and uiautomator's bounds are then): the LCD, except on a
@@ -1995,7 +2030,7 @@ impl Device {
         // config.ini, so they come back on every boot.
         if let Some(avd) = &self.avd {
             for warning in saved_cameras_warnings(&avd.dir) {
-                eprintln!("{warning}");
+                sim_core::serve_log::warn("sim_android", &warning);
             }
             for (facing, source) in saved_cameras(&avd.dir) {
                 cmd.arg(format!("-camera-{facing}")).arg(camera_arg(&avd.dir, &facing, &source));
@@ -2039,11 +2074,13 @@ impl Device {
         let deadline = crate::clock::now(crate::clock::Scope::Wait) + timeout;
         let log_dir = emu_avd::state_dir(&avd.dir);
         let log_path = log_dir.join("emu.log");
+        let watch = android.watch(&self.info.udid, log_dir.clone());
         let mut child = None;
         let mut tail = None;
         if self.running.is_none() {
             launching()?;
             emu_avd::private::private_dir(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
+            watch.left_behind();
             let log = emu_avd::private::private_file(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
             // Truncated just now: this launch's output starts at offset 0.
             tail = Some(LogTail::new(&log_path));
@@ -2105,7 +2142,8 @@ impl Device {
                     match probe(&r, asked, ADB_PROBE_LIMIT, logged_boot) {
                         Probe::Booted => {
                             if let Some(c) = child.take() {
-                                reap_when_done(c);
+                                watch.booted(c.id());
+                                reap_when_done(c, watch.clone());
                             }
                             // Booted: one look for an "isn't responding" dialog (#2403), which a starved
                             // first boot can leave over the screen, taking every input.
@@ -2179,9 +2217,11 @@ impl Device {
     /// Asks the emulator to quit (console `kill`) and waits for it to go.
     pub fn shutdown(&self) -> Result<(), String> {
         let r = self.running()?;
+        let stopping = || self.state_dir().iter().for_each(|dir| loss::stopping(dir));
         // Windows has no SIGINT to send another process: the stock emulator gets the console's
         // `kill` too (the session authenticates with the user's console token).
         if r.simee || cfg!(windows) {
+            stopping();
             // `kill` closes the session after its reply, so the reply may be cut short.
             let _ = console::send(r.console_port, &["kill".into()]);
         } else {
@@ -2194,6 +2234,7 @@ impl Device {
                     self.info.name, r.pid
                 ));
             }
+            stopping();
             Command::new("kill").args(["-INT", &r.pid.to_string()]).status().map_err(|e| format!("kill: {e}"))?;
         }
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -2310,11 +2351,12 @@ impl Device {
     pub fn play(&self, samples: &[Sample]) -> Result<(), String> {
         let avd = self.touch_screen()?;
         let view = self.folded_view()?;
+        let samples = sim_core::gesture::finer(samples, self.touch_step());
         self.with_display(avd, |display| {
             // Against deadlines from the first sample, so send costs and oversleeps don't stretch it.
             let start = Instant::now();
             pace_samples(
-                samples,
+                &samples,
                 || start.elapsed(),
                 sleep,
                 |s| {
@@ -2343,10 +2385,11 @@ impl Device {
             return Err(format!("{} fingers in one frame; the display socket takes 2 to {MAX_TOUCHES}", f.points.len()));
         }
         let view = self.folded_view()?;
+        let frames = sim_core::multitouch::finer(frames, self.touch_step());
         self.with_display(avd, |display| {
             let start = Instant::now();
             sim_core::multitouch::pace_frames(
-                frames,
+                &frames,
                 || start.elapsed(),
                 sleep,
                 |f| {
@@ -2378,14 +2421,14 @@ impl Device {
         if from.0.max(to.0) >= w || from.1.max(to.1) >= h {
             return Err(format!("the touchpad is {w}x{h}"));
         }
-        const STEPS: u32 = 10;
-        let lerp = |a: u32, b: u32, i: u32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(i) / f64::from(STEPS)).round() as u32;
+        let steps = u32::try_from(duration.as_nanos().div_ceil(self.touch_step().as_nanos())).unwrap_or(u32::MAX).max(10);
+        let lerp = |a: u32, b: u32, i: u32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(i) / f64::from(steps)).round() as u32;
         let mut lines = vec![format!("touchpad {} {} down", from.0, from.1)];
-        lines.extend((1..=STEPS).map(|i| format!("touchpad {} {} move", lerp(from.0, to.0, i), lerp(from.1, to.1, i))));
+        lines.extend((1..=steps).map(|i| format!("touchpad {} {} move", lerp(from.0, to.0, i), lerp(from.1, to.1, i))));
         lines.push(format!("touchpad {} {} up", to.0, to.1));
         // One console session for the whole swipe, its steps on deadlines.
         let mut session = console::Session::open(self.running_simee("the touchpad console command")?.console_port)?;
-        let mut delays = vec![duration / STEPS; lines.len()];
+        let mut delays = vec![duration / steps; lines.len()];
         delays[0] = Duration::ZERO;
         let start = Instant::now();
         pace(&delays, || start.elapsed(), sleep, |i| session.command(&lines[i]).map(drop))
@@ -2408,6 +2451,7 @@ impl Device {
         if samples.is_empty() {
             return Ok(());
         }
+        let samples = sim_core::stylus::finer(samples, duration, self.touch_step());
         let lines: Vec<String> = samples.iter().map(sim_core::stylus::PenSample::console).collect();
         let mut session = self.pen_session()?;
         let steps = u32::try_from(lines.len()).unwrap_or(u32::MAX);
@@ -3626,10 +3670,22 @@ impl FrameCounter {
 
 /// These run against `testing`'s fake emulator (a Unix socket per device, `/bin/sh` scripts for
 /// adb), which Windows can't host until it has a transport.
+/// The whole milliseconds a frame lasts at `hz`, rounded down so that no frame goes without a move, and 17 ms up to 60 Hz.
+fn touch_step(hz: u32) -> Duration {
+    Duration::from_millis(if hz > 60 { u64::from(1000 / hz) } else { 17 })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     /// #3261: a holder past the old 30 s staleness mark keeps its lock, and its release leaves the
     /// next holder's alone.
+    #[test]
+    fn a_swipe_moves_once_a_frame_of_a_fast_display() {
+        let ms = |hz| touch_step(hz).as_millis();
+        assert_eq!((ms(30), ms(60)), (17, 17), "as before");
+        assert_eq!((ms(90), ms(120), ms(240)), (11, 8, 4));
+    }
+
     #[test]
     fn state_lock_is_held_for_as_long_as_its_holder_lives() {
         let dir = std::env::temp_dir().join(format!("sa-statelock-{}", std::process::id()));
@@ -5848,6 +5904,35 @@ esac
             sleep(Duration::from_millis(25));
         };
         assert!(gone, "pid {pid} exited but was never reaped");
+    }
+
+    /// #2469: an emulator that exits on its own after its boot is an incident with its exit code and
+    /// log, once.
+    #[test]
+    fn a_booted_emulator_that_exits_by_itself_is_an_incident() {
+        let mut f = fixture("lost");
+        f.android.incident_dir = Some(f.root.join("incidents"));
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        fake_adb(&f);
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        let script = "echo 'emu: boot completed in 0.1s'; sleep 0.3; echo 'emu: host is out of memory'; exit 3";
+        d.boot_with(&f.android, Duration::from_secs(30), sh(script)).expect("boots");
+        let store = f.android.incidents().expect("a directory");
+        let start = Instant::now();
+        let all = loop {
+            let all = store.list(Some("phone"), None).expect("list");
+            if !all.is_empty() || start.elapsed() > Duration::from_secs(10) {
+                break all;
+            }
+            sleep(Duration::from_millis(25));
+        };
+        let [lost] = all.as_slice() else { panic!("one incident: {all:?}") };
+        assert_eq!(lost.detection, sim_core::broker::incident::Detection::WatchedProcessExit);
+        assert_eq!(lost.process_exit.as_ref().and_then(|e| e.code), Some(3));
+        assert!(lost.output_tail.as_deref().is_some_and(|t| t.ends_with("emu: host is out of memory")), "{lost:?}");
+        f.android.sweep_lost([&d]);
+        assert_eq!(store.list(Some("phone"), None).expect("list").len(), 1, "a listing finds nothing left to report");
     }
 
     /// #1553: the launcher makes `<avd>/simee` before emu does (for `emu.log`): the user's alone,

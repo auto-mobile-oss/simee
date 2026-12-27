@@ -1,0 +1,446 @@
+[
+ {
+  "$": {
+   "bounds": {
+    "bottom": 874,
+    "left": 0,
+    "right": 402,
+    "top": 0
+   },
+   "class": "UIWindow",
+   "resource-id": "Maps.Application",
+   "view-id": "Maps.Application"
+  },
+  "node": [
+   {
+    "$": {
+     "bounds": {
+      "bottom": 874,
+      "left": 0,
+      "right": 402,
+      "top": 0
+     },
+     "class": "UIView",
+     "text": "Map",
+     "view-id": "s2-1a0d6342c3554988"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 874,
+        "left": 0,
+        "right": 402,
+        "top": 0
+       },
+       "class": "UIView",
+       "text": "Map",
+       "view-id": "s2-ad0b464f5ce3e49b"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 874,
+        "left": 0,
+        "right": 402,
+        "top": 0
+       },
+       "class": "UIView",
+       "resource-id": "AnnotationContainer",
+       "view-id": "AnnotationContainer"
+      }
+     }
+    ]
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 874,
+      "left": 0,
+      "right": 402,
+      "top": 0
+     },
+     "class": "UIView",
+     "resource-id": "ChromeOverlayController",
+     "view-id": "ChromeOverlayController"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 478,
+        "left": 16,
+        "right": 386,
+        "top": 78
+       },
+       "class": "UIView",
+       "resource-id": "IOSChromeViewController<0x108268000>.IOSFloatingControlsViewController<0x108289200>",
+       "view-id": "IOSChromeViewController<0x108268000>.IOSFloatingControlsViewController<0x108289200>"
+      },
+      "node": [
+       {
+        "$": {
+         "bounds": {
+          "bottom": 430,
+          "left": 338,
+          "right": 386,
+          "top": 382
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "SettingsButton.Explore",
+         "role": "button",
+         "text": "Map Modes",
+         "view-id": "SettingsButton.Explore"
+        }
+       },
+       {
+        "$": {
+         "bounds": {
+          "bottom": 478,
+          "left": 338,
+          "right": 386,
+          "top": 430
+         },
+         "class": "UIButton",
+         "clickable": "true",
+         "resource-id": "UserLocationButton",
+         "role": "button",
+         "text": "Tracking",
+         "view-id": "UserLocationButton"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 874,
+      "left": 0,
+      "right": 402,
+      "top": 0
+     },
+     "class": "UIView",
+     "resource-id": "IOSChromeViewController<0x108268000>.ControlContainerViewController<0x10ad7dc00>",
+     "view-id": "IOSChromeViewController<0x108268000>.ControlContainerViewController<0x10ad7dc00>"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 488,
+        "left": 0,
+        "right": 402,
+        "top": 62
+       },
+       "class": "UIView",
+       "resource-id": "ControlContainerViewController.OverlayView",
+       "view-id": "ControlContainerViewController.OverlayView"
+      }
+     }
+    ]
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 840,
+      "left": 0,
+      "right": 338,
+      "top": 62
+     },
+     "class": "UIView",
+     "resource-id": "ChromeViewController.Viewport",
+     "view-id": "ChromeViewController.Viewport"
+    }
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 719,
+      "left": 0,
+      "right": 402,
+      "top": 72
+     },
+     "class": "UIScrollView",
+     "scrollable": "true",
+     "view-id": "s2-4ec2af96dfe8653b"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 457,
+        "left": 0,
+        "right": 402,
+        "top": 72
+       },
+       "class": "UIImageView",
+       "clickable": "true",
+       "resource-id": "12hrNotificationWarmingHeader",
+       "role": "image",
+       "view-id": "12hrNotificationWarmingHeader"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 601,
+        "left": 24,
+        "right": 378,
+        "top": 478
+       },
+       "class": "UILabel",
+       "role": "text",
+       "text": "Get Notified when Friends Share Their ETAs",
+       "view-id": "s2-3c62fa1c44edefff"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 663,
+        "left": 24,
+        "right": 378,
+        "top": 620
+       },
+       "class": "UILabel",
+       "role": "text",
+       "text": "Notifications include shared ETAs and updates about your photos and reports.",
+       "view-id": "s2-898764b0e83c20c6"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 719,
+        "left": 369,
+        "right": 399,
+        "top": 110
+       },
+       "class": "UIView",
+       "text": "Vertical scroll bar, 1 page",
+       "view-id": "s2-edd1e9ee444fedac-1"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 716,
+        "left": 0,
+        "right": 402,
+        "top": 686
+       },
+       "class": "UIView",
+       "text": "Horizontal scroll bar, 1 page",
+       "view-id": "s2-a79830a9c63cf5c5-1"
+      }
+     }
+    ]
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 786,
+      "left": 24,
+      "right": 378,
+      "top": 735
+     },
+     "class": "UIButton",
+     "clickable": "true",
+     "role": "button",
+     "text": "Enable Notifications",
+     "view-id": "s2-0e7ac8f94e6a041c"
+    }
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 827,
+      "left": 24,
+      "right": 378,
+      "top": 792
+     },
+     "class": "UIButton",
+     "clickable": "true",
+     "role": "button",
+     "text": "Not Now",
+     "view-id": "s2-d8abc26fe32dd171"
+    }
+   }
+  ]
+ },
+ {
+  "$": {
+   "bounds": {
+    "bottom": 634,
+    "left": 41,
+    "right": 361,
+    "top": 268
+   },
+   "class": "UIAlertController",
+   "clickable": "true",
+   "text": "Allow “Maps” to use your location?",
+   "view-id": "s2-f1a6d80e8a16ab36"
+  },
+  "node": [
+   {
+    "$": {
+     "bounds": {
+      "bottom": 442,
+      "left": 41,
+      "right": 361,
+      "top": 268
+     },
+     "class": "UIScrollView",
+     "scrollable": "true",
+     "view-id": "s2-4be39f6c9fa5ea42"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 332,
+        "left": 71,
+        "right": 331,
+        "top": 290
+       },
+       "class": "UILabel",
+       "role": "text",
+       "text": "Allow “Maps” to use your location?",
+       "view-id": "s2-799a72057a8aa7b6"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 437,
+        "left": 71,
+        "right": 331,
+        "top": 339
+       },
+       "class": "UILabel",
+       "role": "text",
+       "text": "Your location is used to show your position on the map, get directions, estimate travel times, improve search results, and display relevant ads where available in Maps.",
+       "view-id": "s2-bfeb8b34a1f783d5"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 442,
+        "left": 328,
+        "right": 358,
+        "top": 268
+       },
+       "class": "UIView",
+       "text": "Vertical scroll bar, 2 pages",
+       "view-id": "s2-3b9b6552ae2ad908"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 439,
+        "left": 41,
+        "right": 361,
+        "top": 409
+       },
+       "class": "UIView",
+       "text": "Horizontal scroll bar, 1 page",
+       "view-id": "s2-a79830a9c63cf5c5-2"
+      }
+     }
+    ]
+   },
+   {
+    "$": {
+     "bounds": {
+      "bottom": 634,
+      "left": 41,
+      "right": 361,
+      "top": 442
+     },
+     "class": "UIScrollView",
+     "scrollable": "true",
+     "view-id": "s2-07a824c815edc25b"
+    },
+    "node": [
+     {
+      "$": {
+       "bounds": {
+        "bottom": 506,
+        "left": 57,
+        "right": 345,
+        "top": 458
+       },
+       "class": "UIButton",
+       "clickable": "true",
+       "role": "button",
+       "text": "Allow Once",
+       "view-id": "s2-f3143d7b770d732e"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 562,
+        "left": 57,
+        "right": 345,
+        "top": 514
+       },
+       "class": "UIButton",
+       "clickable": "true",
+       "role": "button",
+       "text": "Allow While Using App",
+       "view-id": "s2-4819f751664bad33"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 618,
+        "left": 57,
+        "right": 345,
+        "top": 570
+       },
+       "class": "UIButton",
+       "clickable": "true",
+       "role": "button",
+       "text": "Don’t Allow",
+       "view-id": "s2-72322ec179d67f04"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 634,
+        "left": 328,
+        "right": 358,
+        "top": 442
+       },
+       "class": "UIView",
+       "text": "Vertical scroll bar, 1 page",
+       "view-id": "s2-edd1e9ee444fedac-2"
+      }
+     },
+     {
+      "$": {
+       "bounds": {
+        "bottom": 631,
+        "left": 41,
+        "right": 361,
+        "top": 601
+       },
+       "class": "UIView",
+       "text": "Horizontal scroll bar, 1 page",
+       "view-id": "s2-a79830a9c63cf5c5-3"
+      }
+     }
+    ]
+   }
+  ]
+ }
+]

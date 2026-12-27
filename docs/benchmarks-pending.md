@@ -105,15 +105,10 @@ conflict. Don't put tables, headings or text that depends on order here.
   0.58 s cold, 0.45 s to 0.12 s warm. On a Mac the Xcode walks `storage` used to make and no longer
   makes, and the simctl calls now run beside the Android scan, are not in this run.
 
-- simee's own x86-64 CPU, the default on x86_64 Linux without KVM (#4841), against emu's guest in the patched QEMU
-  (`EMU_X86_BOARD=qemu`) and the SDK emulator's `-accel off`: first and second boot, idle host CPU, memory per device, frames
-  while scrolling Settings and swiping the launcher, file transfers, installs and `dex2oat`; and what it is slower
-  at: `adb shell` with `echo`, `getprop`, `pm`, `am` and `dumpsys`, the stock path of `observe`, the first run of an app, random
-  memory loads, setting memory, page faults and `mprotect`, and Java maps, sorting and first runs. One quiet x86_64 Linux host
-  without KVM (or `-accel off`), API 36 `default`, 4 vCPUs, the arms in turns, median of 3 or more, then
-  `python3 -I scripts/bench/summarize.py check` on each result. Only runs on GitHub's hosted runners exist (2026-12-25 and 26,
-  3 rounds, no quiet gate), most of them with a change to the translator that isn't merged, so the README,
-  docs/comparison.md and docs/android.md name these rows without a number.
+- simee's own x86-64 CPU, the default on x86_64 Linux without KVM (#4841), against the SDK emulator's `-accel off`: first and second boot, idle host CPU
+  and memory per device, API 36 `default`, 4 vCPUs, the arms in turns. Against emu's guest in the patched QEMU there are numbers from
+  [shared hosted machines](benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841) only, for a build without copied blocks (#5526). Owed
+  too: both on a quiet x86_64 Linux host, without which the README and docs/comparison.md name no number.
 - Software mode's guest clock on the time stamp counter against the HPET (#1654): scroll frame time and jank, app start and idle host CPU, both arms interleaved, median of 3 on one quiet x86_64 Linux host without KVM. Three rounds on each of two GitHub-hosted runners (2026-12-24, no quiet gate, so not for the tables) had less scroll jank and a faster app start on both, and idle CPU lower on one and level on the other.
 - Software mode with the patched QEMU (`scripts/qemu-build.sh`, #1654): boot to `sys.boot_completed`, idle host
   CPU and launcher swipes with the PCID soft TLB banks, against the stock build of the same release, on an
@@ -481,3 +476,5 @@ conflict. Don't put tables, headings or text that depends on order here.
   been made on a device; the script's dry run and its tests on stubs are all there is.
 - PNG screenshots in strips (#5151): `cargo run --release -p simee-png --example strips -- <screen.png>`, then `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh` against `main` before it, on a quiet Mac. Only a smoke run on a loaded M3 Max exists (2026-12-25, 1-minute load 23 to 25), medians of 15 on 4 threads against the `png` crate: iPhone home screen 12.07 to 4.63 ms, Android 12.53 to 3.89 ms, iPad 14.65 to 5.41 ms; with 8 devices at once 12.26 to 9.69, 12.36 to 9.37 and 16.04 to 12.29 ms.
 - `slim-wallpaper` against `slim` (#2736): footprint, processes, settle and boot CPU of both and of PosterBoard left alone, iOS 27.2 and 26.5, on a quiet Mac. Only a smoke run exists (2026-12-26, M3 Max, 1-minute load 31 to 118), medians of 3 interleaved rounds on one slim iPhone 17 Pro with iOS 27.2: 671 MB in 81 processes, 26.6 s, 75 CPU-s off; 898 MB in 98, 53.7 s, 214 CPU-s on; 706 MB in 83 with the poster extensions stopped 30 s after settling.
+
+- The SDK emulator on the Mac's GPU (#5426): boot, peak memory, idle host CPU, frame pacing and the screenshot command on an API 36 `google_apis` AVD, emu against the SDK emulator with `-gpu host` and against its default (software graphics), same Mac and night, 3 or more rounds under the quiet-host protocol. The SDK emulator's published Mac rows most likely ran on software graphics ([which rows](benchmarks.md#which-graphics-the-sdk-emulator-used)).

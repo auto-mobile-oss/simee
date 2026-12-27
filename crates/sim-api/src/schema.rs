@@ -73,6 +73,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // integrity (#2514).
         "preset" if method == "integrity" => Str,
         "signals" if method == "integrity" => Obj,
+        // pool_set (#2466): how far a member goes after a session.
+        "reset" if method == "pool_set" => Str,
         "reset" if method == "integrity" => Bool,
         "fields" if method == "set_ui_state" => Objects,
         // An app's screens (#4035).
@@ -147,7 +149,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "if_changed" if method == "install" => Bool,
         "if_changed" => Str,
         "params" if method.starts_with("db_") => Obj,
-        "snapshot" | "stop_app" => Bool,
+        "snapshot" | "stop_app" | "core_data" => Bool,
         // mem_* (and launch's stack logging for them)
         "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
@@ -169,6 +171,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "data" | "outcome" if method == "prototype" => Obj,
         "assets" if method == "prototype" => Objects,
         "pin" if method == "prototype" => Bool,
+        // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
+        "mock_backends" => Obj,
+        "backend_id" | "room" if method == "prototype" => Str,
+        "definition" | "frame" if method == "prototype" => Doc,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -240,7 +246,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
-        "android" | "ios" if method == "farm_ceiling" => Int,
+        "android" | "ios" | "android_vcpus" | "android_boots" | "ios_boots" if method == "farm_ceiling" => Int,
         "by_form_factor" if method == "farm_ceiling" => Doc,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
@@ -337,7 +343,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "clip" | "out" | "quality" | "benchmarks" if method == "demo_render" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
-        // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
+        // pool_set, pool_drain, pool_delete (#2466): the settings, and the confirmations.
+        "requirements" if method == "pool_set" => Obj,
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,
@@ -346,7 +353,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "requirements" if method == "session_open" => Obj,
         "one_shot" if method == "session_open" => Bool,
         "idle_s" if method == "session_open" => Int,
-        // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?}, served by `simee mcp --http`.
+        // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?, inline_token?}, served by `simee mcp --http`.
         "mcp" if method == "session_open" => Obj,
         // session_open's hosted device (#4122): the provider's name in providers.json.
         "provider" if method == "session_open" => Str,
@@ -463,6 +470,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "none" if method == "screen_lock" => Bool,
         // keystore (#2517): the KeyStore alias to delete.
         "alias" if method == "keystore" => Str,
+        // keychain_items (#2518): which items, by their attributes.
+        "class" | "account" | "server" | "group" if method == "keychain_items" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,
@@ -696,7 +705,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // storage, reclaim and storage_mark (#1495)
         "kinds" => Strings,
         "unused_days" => Int,
-        "orphaned" | "broken" => Bool,
+        "orphaned" | "broken" | "errors" => Bool,
         // reclaim's trim (#2751)
         "trim" if method == "reclaim" => Bool,
         // reclaim's dedupe (#2750)
@@ -1157,7 +1166,7 @@ fn scene_output() -> Value {
         "properties": {
             "path": {"type": "string", "description": "the video file: .mp4 for h264 and hevc_main10, .mov for the ProRes codecs"},
             "frames_dir": {"type": "string", "description": "a directory for a PNG sequence (frame-000001.png, ...)"},
-            "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
+            "fps": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 1280},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 800},
             "renderer": {"type": "string", "enum": ["auto", "gpu", "software"], "default": "auto"},
@@ -1378,7 +1387,8 @@ mod tests {
         assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
-        assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
+        assert_eq!(schema("help"), json!({"type": "object", "properties": {"errors": {"type": "boolean"}}}));
+        assert_eq!(schema("identity"), json!({"type": "object", "properties": {}}));
     }
 
     #[test]
@@ -1425,6 +1435,7 @@ mod tests {
             ("boot_many", json!(["ignore", "refuse", "wait"])),
             ("create", json!(["ignore", "refuse"])),
             ("clone", json!(["ignore", "refuse"])),
+            ("session_open", json!(["wait", "refuse"])),
         ] {
             let s = schema(method);
             assert_eq!((&s["properties"]["admission"]["enum"], s["properties"]["admission"].get("default")), (&modes, None), "{method}");
@@ -1868,7 +1879,7 @@ mod tests {
         let err = check_known("logs", &json!({"zzzzzz": 1})).expect_err("far");
         assert!(err.contains("no parameter `zzzzzz`; it takes ") && !err.contains("did you mean"), "{err}");
         // A method with none says so.
-        let err = check_known("help", &json!({"method": "x"})).expect_err("help takes none");
+        let err = check_known("identity", &json!({"method": "x"})).expect_err("identity takes none");
         assert!(err.contains("`method`") && err.contains("takes no parameters"), "{err}");
     }
 

@@ -8,6 +8,10 @@
     {
       "file": "AndroidManifest.xml",
       "path": "manifest/application/provider[@android:name='androidx.startup.InitializationProvider']@android:authorities"
+    },
+    {
+      "file": "AndroidManifest.xml",
+      "path": "manifest/application/provider[@android:name='dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareFileProvider']@android:authorities"
     }
   ]
 }

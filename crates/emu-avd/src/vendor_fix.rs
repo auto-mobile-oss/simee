@@ -40,8 +40,37 @@ pub fn for_avd(avd: &crate::Avd) -> Option<Result<Patch, String>> {
 /// [`for_avd`] computed from `system_img`, the image the boot actually reads (a
 /// `-writable-system` boot's copy, #3593).
 pub fn for_image(avd: &crate::Avd, system_img: &Path) -> Option<Result<Patch, String>> {
-    vendor_fix::for_api(avd.api_level()).next()?;
-    Some(patch(system_img, vendor_fix::for_api(avd.api_level())))
+    let mut fixes = wanted(avd.api_level(), avd.sensor_mask()).peekable();
+    fixes.peek()?;
+    Some(patch(system_img, fixes))
+}
+
+/// The fixes for a device of API level `api` with the sensors in `sensors`: the wrist tilt sensor's only where it has one.
+fn wanted(api: Option<u32>, sensors: u32) -> impl Iterator<Item = &'static VendorFix> {
+    let tilts = sim_core::goldfish::sensor_handle("wrist-tilt").is_some_and(|h| sensors & (1 << h) != 0);
+    vendor_fix::for_api(api).chain(vendor_fix::WRIST_TILT.iter().filter(move |f| tilts && Some(f.api) == api))
+}
+
+/// `EMU_GUEST_WAITS=stock` leaves the guest's waits for the host as shipped.
+pub const WAITS_ENV: &str = "EMU_GUEST_WAITS";
+
+/// Whether a boot changes the guest's waits for the host ([`sleeping_waits`]), `var` being [`WAITS_ENV`]'s value.
+pub fn waits_wanted(var: Option<&str>) -> Result<bool, String> {
+    match var {
+        None | Some("" | "sleep") => Ok(true),
+        Some("stock") => Ok(false),
+        Some(other) => Err(format!("{WAITS_ENV} is `sleep` (the default) or `stock`, not `{other}`")),
+    }
+}
+
+/// The writes that make the guest's graphics driver sleep while it waits for the host (`vendor_fix::SLEEPING_WAITS`), over
+/// `system_img`. Empty when the image has no build they are for, and the image isn't read when none is for its API level.
+pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, String> {
+    let mut fixes = vendor_fix::SLEEPING_WAITS.iter().filter(|f| avd.is_x86_64() && Some(f.api) == avd.api_level()).peekable();
+    if fixes.peek().is_none() {
+        return Ok(Patch::default());
+    }
+    patch(system_img, fixes)
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
@@ -70,9 +99,12 @@ pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFi
             Err(e) => return Err(format!("{}: {e}", fix.path)),
         };
         let Some(edits) = vendor_fix::edits(fix, &contents) else { continue };
-        for (at, bytes) in edits {
+        // All at once: each call looks at every file of the partition.
+        let ranges: Vec<(u64, u64)> = edits.iter().map(|(at, bytes)| (*at, bytes.len() as u64)).collect();
+        let places = fs.byte_runs_of(fix.path, &ranges).map_err(|e| format!("{}: {e}", fix.path))?;
+        for ((_, bytes), runs) in edits.iter().zip(places) {
             let mut from = 0usize;
-            for (off, n) in fs.byte_runs(fix.path, at, bytes.len() as u64).map_err(|e| format!("{}: {e}", fix.path))? {
+            for (off, n) in runs {
                 let n = n as usize;
                 out.writes.push((base + off, bytes[from..from + n].to_vec()));
                 from += n;
@@ -132,6 +164,18 @@ mod tests {
     }
 
     #[test]
+    fn only_a_device_with_the_wrist_tilt_sensor_gets_its_fixes() {
+        let tilt = 1 << sim_core::goldfish::sensor_handle("wrist-tilt").expect("a handle");
+        let count = |api, sensors| wanted(Some(api), sensors).filter(|f| vendor_fix::WRIST_TILT.contains(f)).count();
+        for api in [34, 35, 36] {
+            assert_eq!((count(api, tilt), count(api, !tilt)), (2, 0), "API {api}: one build per ABI");
+        }
+        assert_eq!((count(33, tilt), count(37, tilt)), (0, 0));
+        assert_eq!(wanted(Some(36), !tilt).count(), 0, "an API 36 phone's image isn't read");
+        assert_eq!(wanted(None, tilt).count(), 0);
+    }
+
+    #[test]
     fn a_matching_build_is_rewritten_in_place_and_reads_back_fixed() {
         let dir = scratch("match");
         let data: Vec<u8> = (0..3 * 4096 + 77).map(|i| (i * 7 % 251) as u8).collect();
@@ -183,6 +227,12 @@ mod tests {
         let (sys, _) = crate::testing::system_img(&sys_dir, false);
         assert!(patch(&sys, [real]).expect_err("no vendor").contains("no vendor partition"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_guests_waits_sleep_unless_asked_not_to() {
+        assert_eq!([None, Some(""), Some("sleep"), Some("stock")].map(waits_wanted), [Ok(true), Ok(true), Ok(true), Ok(false)]);
+        assert!(waits_wanted(Some("no")).expect_err("a typo").contains("EMU_GUEST_WAITS"));
     }
 
     #[test]

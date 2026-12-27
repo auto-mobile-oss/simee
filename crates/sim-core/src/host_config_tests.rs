@@ -45,7 +45,7 @@ fn parses_every_table() {
     let c = parse(FULL).unwrap();
     assert_eq!(c.namespace.as_deref(), Some("fleet"));
     assert_eq!(c.emu_ports, Some(6000..=6511));
-    assert_eq!(c.ceilings, Ceilings { total: Some(8), android: Some(4), ios: Some(4) });
+    assert_eq!(c.ceilings, Ceilings { total: Some(8), android: Some(4), ios: Some(4), ..Ceilings::default() });
     assert_eq!(c.goldens, ["ios-18", "android-36"]);
     assert!(c.mcp.read_only && c.mcp.toolsets.as_deref() == Some(&["devices".to_owned(), "apps".to_owned()][..]));
     assert_eq!(c.log_level.as_deref(), Some("debug"));
@@ -83,8 +83,9 @@ fn errors_name_the_key() {
 fn flags_and_environment_win_over_the_file() {
     let c = parse(FULL).unwrap();
     let all: Vec<_> = c.env(|_| false).into_iter().map(|(k, _)| k).collect();
-    assert_eq!(all, ["SIMEE_NAMESPACE", "SIMEE_SOCKET", "SIMEE_STATE_DIR", "SIMEE_EMU_PORTS"]);
-    let left: Vec<_> = c.env(|k| k == "SIMEE_SOCKET" || k == "SIMEE_EMU_PORTS").into_iter().map(|(k, _)| k).collect();
+    assert_eq!(all, ["SIMEE_NAMESPACE", "SIMEE_SOCKET", "SIMEE_STATE_DIR", "SIMEE_EMU_PORTS", "SIMEE_MCP_TOOLSETS", "SIMEE_LOG_LEVEL"]);
+    let set = ["SIMEE_SOCKET", "SIMEE_EMU_PORTS", "SIMEE_MCP_TOOLSETS", "SIMEE_LOG_LEVEL"];
+    let left: Vec<_> = c.env(|k| set.contains(&k)).into_iter().map(|(k, _)| k).collect();
     assert_eq!(left, ["SIMEE_NAMESPACE", "SIMEE_STATE_DIR"]);
 }
 
@@ -126,4 +127,66 @@ fn pool_changes_diff_declared_against_present() {
 fn ports_accept_one_port_and_reject_junk() {
     assert_eq!(parse_ports("5554").unwrap(), 5554..=5554);
     assert!(parse_ports("a-b").is_err() && parse_ports("0-5").is_err());
+}
+
+#[test]
+fn a_cap_the_file_stopped_naming_is_cleared_and_a_hand_made_one_is_not() {
+    let was = Applied { ceilings: vec!["ceiling".into(), "ios".into()], ..Applied::default() };
+    let c = parse("[ceilings]\ntotal = 3").unwrap();
+    assert_eq!(c.ceiling_changes(&was), Some(json!({"ceiling": 3, "ios": 0})));
+    assert_eq!(c.ceiling_changes(&Applied::default()), Some(json!({"ceiling": 3})));
+    assert_eq!(parse("").unwrap().ceiling_changes(&Applied::default()), None);
+}
+
+#[test]
+fn settings_a_running_server_cannot_take_are_named() {
+    let c = parse(FULL).unwrap();
+    assert!(c.restart_changes(&c).is_empty());
+    // Pools, ceilings and goldens apply live: none of them is named.
+    assert_eq!(
+        c.restart_changes(&HostConfig::default()),
+        ["namespace", "state_dir", "socket", "ports.emu", "mcp.toolsets", "mcp.read_only", "mcp.http", "logging.level", "logging.file"]
+    );
+}
+
+#[test]
+fn a_pool_as_its_file_stores_it_is_unchanged() {
+    let c = parse(FULL).unwrap();
+    let stored = |p: &Pool| {
+        let (config, _) = crate::broker::pool_state::PoolConfig::render(&p.name, &pool_settings(p)).unwrap();
+        (p.name.clone(), config.to_json())
+    };
+    let present: Vec<_> = c.pools.iter().map(stored).collect();
+    assert_eq!(pool_changes(&c.pools, &present), PoolChanges::default());
+}
+
+#[test]
+fn a_pool_with_requirements_and_the_vcpu_and_boot_caps_reach_the_calls() {
+    let text = r#"
+[ceilings]
+android_vcpus = 16
+android_boots = 2
+ios_boots = 1
+
+[[pools]]
+name = "made"
+max = 2
+reset = "baseline"
+[pools.requirements]
+platform = "android"
+form_factor = "phone"
+"#;
+    let c = parse(text).unwrap();
+    assert_eq!(c.farm_ceiling_args(), Some(json!({"android_vcpus": 16, "android_boots": 2, "ios_boots": 1})));
+    let set = &c.pool_set_calls()[0];
+    assert_eq!((&set["platform"], &set["reset"]), (&json!("android"), &json!("baseline")));
+    assert_eq!(set["requirements"], json!({"platform": "android", "form_factor": "phone"}));
+    // As stored, it is the same pool; one whose requirements the file dropped is set again.
+    let (stored, _) = crate::broker::pool_state::PoolConfig::render("made", &pool_settings(&c.pools[0])).unwrap();
+    let present = [("made".to_owned(), stored.to_json())];
+    assert_eq!(pool_changes(&c.pools, &present), PoolChanges::default());
+    let plain = parse("[[pools]]\nname = \"made\"\nplatform = \"android\"\nmax = 2").unwrap();
+    assert_eq!(pool_changes(&plain.pools, &present).set.len(), 1);
+    let bad = parse(&text.replace("\"phone\"", "\"toaster\"")).unwrap_err();
+    assert!(bad.contains("pools[0]"), "{bad}");
 }

@@ -14,7 +14,7 @@ that repeats the README or a doc. Paragraphs stop at the text
 column (680 pt); tables and figures use half again that width where the browser has it.
 
 - `/`: the landing page. A hero (the headline, the README's first paragraph, the install line,
-  a link to the quick start and the source, and the desktop window's screenshot), four headline
+  a link to the quick start and the source, and the desktop window's screenshot), three headline
   measurements read from the README's Performance table at build time (`STATS` in `src/home.rs`;
   a test fails when a row they name changes), six cards on what simee does with a link each, then
   the README's Performance table and Quick start (without its support table) and further

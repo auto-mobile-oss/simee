@@ -709,7 +709,10 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
    `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
    `scripts/publish.sh` with a crates.io token from trusted publishing, then the `v0.2.0` tag and
-   GitHub release with the archives and the CHANGELOG section as notes.
+   GitHub release with the archives and the CHANGELOG section as notes. A container image is built and tested but not
+   pushed ([release-packages.md](release-packages.md#container-image)). Linux x86_64's `emu` is compiled
+   with a profile of an API 36 boot that the job makes (`scripts/release/pgo.sh`,
+   [why](design/x86-translator.md#a-release-with-a-profile)); a warning on the run says when it ships without one.
 
 Every step can be rerun: `scripts/publish.sh` skips crates whose version is already on crates.io,
 and an existing release gets its assets replaced. Dry runs: `scripts/publish.sh --dry-run`
@@ -1107,13 +1110,17 @@ SIMEE_X86_FULL=1 cargo test --release -p simee-emu-x86soft --test coherence -- -
 
 The same variable has `litmus.rs`, `mmstress.rs`, `reclaim.rs`, `smp.rs` and `unmap.rs` beside it run all of their rounds. `reclaim.rs` is the one to run
 after a change to a TLB: whether a store is ever lost while a kernel moves, cleans and reclaims memory.
+`copies.rs` asks the coherence tests' question of blocks that were copied to another address, for a device's store, an eviction and host memory that goes away.
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
 
 `x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
 that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
 tests that its first lines name. `x86cache` there is a unit test of `crates/emu-x86cache`.
 And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from
-seeds that no night before had; `SIMEE_X86_INVALIDATE_SEED=N SIMEE_X86_INVALIDATE_SEEDS=1` runs the seed N that a failure names. After a
+seeds that no night before had; `SIMEE_X86_INVALIDATE_SEED=N SIMEE_X86_INVALIDATE_SEEDS=1` runs the seed N that a failure names.
+`pressure.rs` is a guest with too little memory: code pages are dropped and read again by a disk, and their frames become other code and
+page tables, all at once. Addresses also move between files, and code is rewritten where it is, in some guests with memory to spare
+(`SIMEE_X86_FULL=1` for all of it, `SIMEE_X86_PRESSURE_SEED` and `_SEEDS` for some). After a
 change to the block cache, the TLBs or `smc.rs`, run `scripts/x86-coherence-mistakes.sh --check`:
 in a second, on any host, it says which patches don't apply any more. When the code under a patch has moved, make the same mistake there
 anew in the same change; for a new kind of store or flush, add one. A red night opens an issue, as for the others on main (`main-red.yml`).
@@ -1824,7 +1831,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   verdict with no such check ends the wait at once: mek never made the call. The fallback sits in the job, not in `ci-ok`: the job already has the runner and steps that build the
   APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
   verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
-- `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and `wasm`: `ci.yml`'s `mek-route` job
+- `linux`, `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and `wasm`: `ci.yml`'s `mek-route` job
   (`scripts/ci/mek-route.sh`) waits for mek's checks for all of those `MEK_JOBS` names, on one runner. A job starts on
   GitHub's runners only when mek gave it no answer:
 
@@ -1846,10 +1853,11 @@ The jobs, for the `MEK_JOBS` switch:
 
 - `linux-lint`: `lint` and `rustdoc` with profile `ci`, and `lint` with the codec features. `rustdoc` checks private
   items' docs too, as `scripts/check.sh` does.
-- `linux` (a shadow: **don't name it in `MEK_JOBS`**, mek has only part of its tests): `test`, only the tests Bazel
-  doesn't run on grotz ([bazel.md](bazel.md)): about 4,780 of 15,334 when a change reaches every crate (2026-12-26).
-  Grotz has the other 10,550, the library tests of the crates in `mek/pull-request.js`'s `onGrotz` and `simee`'s binary
-  tests; `ci.yml` runs and gates all of them. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+- `linux`: `test`, every test of the workspace on one machine. mek's machines have no `/dev/kvm`, Chromium, Node,
+  `sqlite3` or Android SDK, and a test that needs one skips itself and passes. The 44 that ran on GitHub's or Namespace's runners and
+  not on mek's (of 15,554, measured 2026-12-26) run in `ci.yml`'s `linux-host`, with `simee-emu-kvm`'s guests and the job's script
+  tests, on a GitHub runner beside mek (`scripts/ci/linux-host-tests.sh`; a test that skips itself there fails it). `ci-ok` wants
+  `linux-host` green whenever mek answered `linux`. When a test starts to need a program mek doesn't have, add its module there.
 - `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.

@@ -741,7 +741,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         spec.display.clone(),
         spec.width,
         spec.height,
-        Duration::from_millis(16),
+        crate::display::frame_interval(spec.display.vsync_hz()),
         Duration::from_millis(50),
     );
     let fences = fence_handler();

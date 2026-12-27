@@ -55,17 +55,18 @@ mod android_motion;
 mod android_net;
 mod android_notify;
 mod android_park;
-mod android_prototype;
 mod android_resources;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
+mod android_stand_ins;
 mod android_state;
 mod android_system;
 mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;
 mod android_wake_unlock;
+mod apk_check;
 mod app_bundle;
 mod app_info;
 mod app_list;
@@ -90,6 +91,7 @@ mod camera_host;
 mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 pub(crate) use sim_api_core::bounded;
+mod call_log;
 mod call_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
@@ -104,8 +106,12 @@ mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
+#[cfg(all(test, unix))]
+mod error_codes_tests;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
+pub use pool_timer::run_pools;
+mod device_incidents;
 mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -117,6 +123,7 @@ mod device_reset;
 mod device_snapshot;
 mod failure;
 mod farm;
+mod farm_metrics;
 mod finish;
 mod focus_navigate;
 mod forward;
@@ -147,7 +154,10 @@ mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod pool_timer;
+mod prototype;
 mod prototype_export;
+mod ready;
 mod record_calls;
 mod record_touches;
 mod sdk_request;
@@ -183,6 +193,7 @@ mod methods;
 pub mod metrics;
 mod mic_source;
 mod perf_query;
+mod perf_watch;
 #[cfg(test)]
 mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
@@ -328,6 +339,12 @@ pub use failure::RECORDING_HINT;
 /// audit log.
 pub fn state_dir() -> Option<PathBuf> {
     sim_core::state_dir::state_dir()
+}
+
+/// Where a call whose `params` carry the owner of an open session with an artifact directory leaves
+/// the output `name`: `outputs/<name>` in it (#4283).
+pub fn session_output(params: &serde_json::Value, name: &str) -> Option<PathBuf> {
+    session_broker::saved::output(params, name)
 }
 
 /// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
@@ -480,6 +497,7 @@ impl<S> std::ops::Deref for TestStore<S> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
+pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;
@@ -698,9 +716,10 @@ fn reply(
                 return None;
             }
         };
-    // A static answer is written as its stored bytes (the same line `respond` would make).
-    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned && methods::deprecation(&req.method).is_none())
-    {
+    // A static answer is written as its stored bytes (the same line `respond` would make), unless
+    // calls are counted or all logged.
+    let canned = canned && !metrics::enabled() && !call_log::every_call() && methods::deprecation(&req.method).is_none();
+    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned) {
         out.extend_from_slice(b"{\"id\":");
         serde_json::to_writer(&mut *out, &req.id).ok();
         out.extend_from_slice(b",\"ok\":true,\"result\":");
@@ -947,6 +966,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     perf::start_sampler();
     record::startup_scan();
     watch_sessions();
+    run_pools();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -960,6 +980,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     perf::start_sampler();
     let listener = bind(path)?;
     watch_sessions();
+    run_pools();
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
     loop {
@@ -1019,7 +1040,7 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
 #[cfg(unix)]
 fn shut_down(drain: Duration, make: MakeSession) {
     if !shutdown::drain(drain) {
-        sim_api_core::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
+        sim_core::serve_log::warn("sim_api", &format!("simee: calls still running after {} s: stopping anyway", drain.as_secs()));
     }
     stop_streams();
     awake::restore_on_exit(move || make());
@@ -1109,6 +1130,8 @@ pub(crate) fn holds_across_calls() -> bool {
     }
     long_lived()
 }
+
+pub use call_log::heartbeat as log_heartbeat;
 
 /// Releases broker sessions when their time is up, from now on: whichever process opened them, for
 /// as long as this one runs (#5119). [`serve`] and [`serve_in_background`] call it; an MCP server

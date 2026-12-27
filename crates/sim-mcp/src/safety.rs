@@ -57,6 +57,7 @@ pub const CONFIRM: &[&str] = &[
     "perf_record_delete",
     "mem_artifact_delete",
     "recording_delete",
+    "pool_drain",
     "pool_delete",
     "perf_retention",
     "tooling_install",
@@ -80,6 +81,7 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
     "tooling_cleanup",
     "reclaim",
     "create",
+    "pool_drain",
     "pool_delete",
 ];
 
@@ -96,13 +98,15 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// that stops, hibernates or revokes), `kind: storage_fill` filling `/data` (the device's apps
 /// lose their free space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or
 /// `package_disable`, `package_hide` and `hibernate` (the app is taken out of use), and
-/// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt).
+/// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt) and
+/// `keychain_items` with `action: delete` (an iOS app's saved passwords and tokens).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "create",
     "install",
     "fault",
     "manufacturer_profile",
     "keystore",
+    "keychain_items",
     "prefs_batch",
     "console",
     "network_flows",
@@ -134,6 +138,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "shutdown" => "for a device this client didn't boot",
         "prefs_batch" => "when an op deletes a key",
         "keystore" => "with `action: reset` (the app's keys are deleted; data encrypted with them can't be read again)",
+        "keychain_items" => "with `action: delete` (the app's saved passwords, tokens and keys are gone)",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
         "recording_events" => {
@@ -156,7 +161,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "reclaim" => {
             "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected, or with `trim: true` removes regenerable data (logs, caches, wallpapers) from shut-down iOS simulators and keeps them, or with `dedupe: true` replaces their files identical to another's with clones and keeps them; the default plan only reads)"
         }
-        "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
+        "farm_ceiling" => "when a client limited to some devices sets a limit (it holds every device of this user on the host)",
         "fault" => {
             "for `kind: kill` (the app's processes are killed; also a `kind: kill_profile` whose recipe stops, hibernates or revokes), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
         }
@@ -1033,6 +1038,13 @@ fn what_it_does(
             let keys = args.get("alias").and_then(Value::as_str).map_or_else(|| "every key".to_owned(), |a| format!("the key `{a}`"));
             format!("delete {keys} in the keystore of `{}` on {on}: data encrypted with it can't be read again", app())
         }
+        "keychain_items" => {
+            let named: Vec<String> =
+                sim_core::keychain::Selector::FIELDS.iter().filter_map(|k| Some(format!("{k} `{}`", args.get(*k)?.as_str()?))).collect();
+            let which =
+                if named.is_empty() { "every keychain item".to_owned() } else { format!("the keychain items with {}", named.join(", ")) };
+            format!("delete {which} of `{}` on {on}", app())
+        }
         "shutdown" => format!("shut down {on}, which this client didn't boot"),
         "unlink" => match args.get("link").and_then(Value::as_str) {
             Some(id) => {
@@ -1062,9 +1074,8 @@ fn what_it_does(
             text("path")
         ),
         "farm_ceiling" => format!(
-            "set the farm's device ceiling to {} (0 clears it): it limits every boot of this user's simee processes on the host, not \
-             only this client's devices",
-            text("ceiling")
+            "set the farm's limits ({args}; 0 clears one): they hold every boot of this user's simee processes on the host, not only \
+             this client's devices"
         ),
         "tooling_policy" => {
             let mut changes: Vec<String> = ["download", "apply", "delete"]
@@ -1311,7 +1322,7 @@ fn console_refusal(args: &Value) -> Option<String> {
 enum Destructive {
     /// What the commands of a `console` call do between them.
     Console(sim_core::console::Effects),
-    /// A batch of preferences with a delete in it, or a `keystore` reset.
+    /// A batch of preferences with a delete in it, a `keystore` reset or a `keychain_items` delete.
     Deletes,
     /// A `network_flows` that reveals secrets (`reveal: true`), or a `network_har` that writes
     /// them (`bodies` or `reveal`).
@@ -1333,8 +1344,7 @@ enum Destructive {
 /// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
 /// holds every boot of this user's simee processes, so it asks first. Reading it doesn't.
 fn ceiling_for_some(policy: &ClientPolicy, tool: &str, args: &Value) -> Option<Destructive> {
-    let sets = args.get("ceiling").is_some_and(|v| !v.is_null());
-    (tool == "farm_ceiling" && sets && policy.devices.is_some()).then_some(Destructive::Ceiling)
+    (tool == "farm_ceiling" && sim_api::sets_farm_limits(args) && policy.devices.is_some()).then_some(Destructive::Ceiling)
 }
 
 /// The commands a `console` call sends.
@@ -1360,6 +1370,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
         "keystore" => (args.get("action").and_then(Value::as_str) == Some("reset")).then_some(Destructive::Deletes),
+        "keychain_items" => (args.get("action").and_then(Value::as_str) == Some("delete")).then_some(Destructive::Deletes),
         "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
         "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
         "tooling_images" => sim_api::images_change(args).then_some(Destructive::Cleans),
@@ -1718,11 +1729,16 @@ impl Backend for Guard {
     }
 }
 
+/// `message` without the error code it starts with.
+fn after_code(message: &str) -> &str {
+    sim_core::error_detail::prefix(message).map_or(message, |(_, text)| text)
+}
+
 /// How a call that ran is filed in the audit log.
 pub fn outcome(ran: &Result<Value, String>) -> (&'static str, Option<String>, Option<String>) {
     match ran {
         Ok(value) => (audit::status::OK, None, value["admission"]["verdict"].as_str().map(str::to_owned)),
-        Err(message) if message.starts_with(REFUSED) || message.starts_with("admission ") => {
+        Err(message) if message.starts_with(REFUSED) || after_code(message).starts_with("admission ") => {
             (audit::status::REFUSED, Some(message.clone()), None)
         }
         Err(message) => (audit::status::ERROR, Some(message.clone()), None),

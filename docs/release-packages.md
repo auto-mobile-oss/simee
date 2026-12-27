@@ -41,6 +41,21 @@ A `workflow_dispatch` run of release.yml (a dry run on any branch) builds all of
 as the `dist-<target>` (CLI) and `desktop-<target>` artifacts; a release also attaches it to the
 GitHub release. That dry run is the real test of these jobs: none of them runs on a pull request.
 
+## Container image
+
+`image` (`oci-image.yml`) builds [packaging/oci](../packaging/oci/Dockerfile) from `build`'s Linux x86_64 archive on every
+run that isn't skipped, dry runs included, boots an API 36 device in it on the runner's KVM, and keeps it for 7 days
+as the run's `oci-image` artifact (`docker load -i simee-image.tar.gz`). A failure doesn't stop the release.
+
+`image-push` pushes that same image as `ghcr.io/auto-mobile-oss/simee:<version>`, and is off: it runs only when the
+repository variable `PUBLISH_OCI_IMAGE` is `true`, which nobody has set, so no image is published. To turn it on, the
+owner sets the variable (`gh variable set PUBLISH_OCI_IMAGE --body true`), makes the package public after the first push,
+and changes [install.md](install.md#linux-a-container-image), which says there is none. The image has no Google
+package in it; [install.md](install.md#linux-a-container-image) says why.
+
+The base image is pinned by digest in the Dockerfile. To move it to today's `ubuntu:24.04`, take the digest that
+`docker buildx imagetools inspect ubuntu:24.04` prints.
+
 ## Signing
 
 Every signing step runs only when its secrets exist (repository secrets, read by the `build`

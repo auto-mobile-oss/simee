@@ -35,6 +35,10 @@ internal class PrototypePlatformDispatcher(
     val args: JsonObject? = null,
   ) {
     var clipboardBytes: Int = 0
+    /** The host chose the result, by queuing it or by setting what the module answers (#4049). */
+    var simulated: Boolean = false
+    /** The prototype or its host ended the call; no follow-up runs. A user's cancel is a result. */
+    var ended: Boolean = false
     lateinit var job: Job
   }
 
@@ -79,7 +83,14 @@ internal class PrototypePlatformDispatcher(
     if (!module.simulate(event)) return false
     // The realtime module delivers a simulated frame through its own sink, routes and all, in
     // order with real frames (#14269); its state here is always empty and must not be published.
-    if (module !is PrototypeRealtimeModule) deliverEvent(module, event, simulated = true)
+    if (module is PrototypeRealtimeModule) return true
+    if (module !is PrototypeSimulatedModule) {
+      deliverEvent(module, event, simulated = true)
+      return true
+    }
+    val data = module.delivered(event)
+    if (data != null) deliverEvent(module, PlatformEvent(event.name, data), simulated = true)
+    else publish(module.name, module.state.value)
     return true
   }
 
@@ -129,6 +140,7 @@ internal class PrototypePlatformDispatcher(
         if (closed) false
         else {
           val scripted = outcomes.consume(action.call)
+          call.simulated = scripted != null
           call.job =
             scope.launch(start = CoroutineStart.LAZY) {
               if (scripted != null) exclusively { settle(call, scripted) }
@@ -163,16 +175,16 @@ internal class PrototypePlatformDispatcher(
   }
 
   private suspend fun runCall(call: Pending, action: PrototypePlatformAction, args: JsonObject) {
+    call.simulated = (registry.module(action.call) as? PrototypeSimulatedModule)?.simulating == true
     val result =
       try {
-        // A permission dialog waits for the user. Teardown/caller cancellation still releases it;
-        // an elapsed wall-clock deadline must not report an error while the OS can still grant.
-        if (action.call == "permissions.request") invokeModule(registry, call, action, args)
+        val deadline = deadlineMs(action)
+        if (deadline == null) invokeModule(registry, call, action, args)
         else
-          withTimeoutOrNull((action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()) {
-            invokeModule(registry, call, action, args)
-          } ?: failure(PlatformErrorCode.TIMEOUT, "Platform call timed out")
+          withTimeoutOrNull(deadline) { invokeModule(registry, call, action, args) }
+            ?: failure(PlatformErrorCode.TIMEOUT, "Platform call timed out")
       } catch (cancelled: CancellationException) {
+        call.ended = true
         withContext(NonCancellable) {
           exclusively {
             settle(call, failure(PlatformErrorCode.CANCELLED, "Platform call cancelled"))
@@ -209,6 +221,7 @@ internal class PrototypePlatformDispatcher(
         pending.values.toList().also { pending.clear() }
       }
     calls.forEach {
+      it.ended = true
       it.job.cancel()
       limiter.release()
     }
@@ -227,6 +240,7 @@ internal class PrototypePlatformDispatcher(
       }
     subscriptions.forEach { it.cancel() }
     calls.forEach {
+      it.ended = true
       it.job.cancel()
       limiter.release()
     }
@@ -244,6 +258,19 @@ internal class PrototypePlatformDispatcher(
   companion object {
     val MAX_IN_FLIGHT = PrototypePlatformCalls.maxInFlight
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
+
+    /**
+     * How long a call may take, or null to wait. A permission dialog waits for the user even with a
+     * `timeoutMs`: an elapsed deadline must not report an error while the OS can still grant. The
+     * share sheet waits too, unless the action sets `timeoutMs`: the default is far shorter than
+     * choosing where to share. Teardown still ends both.
+     */
+    fun deadlineMs(action: PrototypePlatformAction): Long? =
+      when (action.call) {
+        "permissions.request" -> null
+        "share.open" -> action.timeoutMs?.toLong()
+        else -> (action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()
+      }
 
     fun failure(code: PlatformErrorCode, message: String) =
       PlatformCallResult.Failure(PlatformError(code, message.take(512)))

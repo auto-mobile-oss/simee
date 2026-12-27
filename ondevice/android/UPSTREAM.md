@@ -9,6 +9,7 @@ These modules were imported from AutoMobile (`auto-mobile-oss/auto-mobile`) at c
 | `protocol` | the wire protocol shared by CtrlProxy, the SDK and the host |
 | `prototype-compose`, `prototype-saved` | the prototype renderer and the saved-prototype store CtrlProxy links |
 | `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527) |
+| `prototype-map-maplibre` | not imported: simee's own (#4098), the optional `map` node renderer on MapLibre Native; ProtoViewer links it, CtrlProxy never does |
 | `auto-mobile-sdk` | the in-app SDK CtrlProxy links for navigation events |
 | `junit-runner`, `test-plan-validation` | the JUnit runner CtrlProxy's tests use, and the plan validator under it |
 
@@ -50,6 +51,10 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
 - ProtoViewer comes without its agent (owner decision, #2527:
   the Koog-based ProtoViewer agent is not ported). `OpenSourceLicensesTest` reads `../LICENSE`
   (`ondevice/android/LICENSE`) where upstream reads the repository root's.
+- ProtoViewer asks for its terms of use before the first share, and a release build pins its web view (#4065),
+  adapted from AutoMobile's open pull requests auto-mobile#19518 and #19515. Changed here: the terms are bundled
+  (`res/raw/terms_of_use.txt`, the pull request's text) and shown in the app, because their page isn't published, and a
+  tapped link on a pinned page opens in the browser.
 - Trimming the SDK to its in-app features is #2478.
 - #5363: a Compose `testTag` is asked for (`refreshWithExtraData`) on a node that offers one, so an app
   without `testTagsAsResourceId` has its tags (`TestTagReader`). The calls take at most 1 s of a snapshot.
@@ -57,3 +62,5 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   Compose test tags outside resource ids, and a container with a title (#4466).
 - #4059: a secure storage key is read a second time before it is deleted as unrecoverable, and the spec
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
+- #4056: `PrototypeSpecModels.generated.kt` (and the iOS agent's `.swift`) is written by simee's
+  `cargo xtask prototype-models`, a port of upstream's TypeScript generator.

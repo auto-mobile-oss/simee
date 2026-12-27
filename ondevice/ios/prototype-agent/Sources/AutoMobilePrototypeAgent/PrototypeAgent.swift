@@ -222,6 +222,7 @@ final class PrototypeAgent: NSObject {
         agent.server = server
         agent.installRequestDriver()
         PrototypeURLDelivery.inbox.attach(model)
+        agent.dropEarlierMedia()
         server.start()
     }
 
@@ -236,6 +237,8 @@ final class PrototypeAgent: NSObject {
 
     let model: PrototypeModel
     private var outbox: PrototypeEventOutbox<[String: Any]>
+    /// The channels a prototype opens through the host; linked to the server once it runs.
+    private let hostChannels = PrototypeHostChannelTransport()
 
     init(
         mode: PrototypeLifecycleMode = .session,
@@ -249,7 +252,11 @@ final class PrototypeAgent: NSObject {
             mode: mode,
             runtime: runtime,
             storage: PrototypeStorageCoordinator.fileBacked(secure: registry.secureStorage),
-            registry: registry.withTestHooks(environment: environment)
+            registry: registry.withTestHooks(environment: environment),
+            realtime: .init(host: hostChannels, device: PrototypeDeviceChannelTransport(
+                dial: PrototypePinnedHttpClient().dial, clock: SystemPrototypeClock(),
+                transportSecurity: PrototypeTransportSecurity.ofTheApp
+            ))
         )
         outbox = PrototypeEventOutbox(mode: mode)
         super.init()
@@ -283,6 +290,10 @@ final class PrototypeAgent: NSObject {
     private var appliedAccessibility = PrototypeHostAccessibility.hidden
 
     private let testHooksEnabled: Bool
+    /// Video, audio and captions (#4053), in files; images stay in the model.
+    private let media = PrototypeMediaUploadReceiver(directory: PrototypeMediaUploadReceiver.appDirectory)
+    /// The last media request: the next one waits for it, so they run in the order they came.
+    private var mediaWork: Task<Void, Never>?
     /// Authenticated host connections, as last reported by the server on the main queue.
     private var connectedClients = 0
     /// Hide-for-screenshot hold (#9305); the prototype window stays hidden while it is active.
@@ -317,7 +328,8 @@ final class PrototypeAgent: NSObject {
             configuration: configuration,
             capabilities: model.mode.advertising(PrototypeTestHooks.capabilities(
                 enabled: testHooksEnabled,
-                registryCapabilities: model.platformRegistry.capabilities + PrototypeURLDelivery.capabilities
+                registryCapabilities: model.platformRegistry.capabilities + PrototypeURLDelivery.capabilities +
+                    model.realtimeCapabilities
             ))
         ) { [weak self] message, reply in
             self?.handle(message, reply: reply)
@@ -341,6 +353,7 @@ final class PrototypeAgent: NSObject {
         observeKeyboard()
         observeAssistiveEscape()
         observeStorageFlush()
+        dropEarlierMedia()
         server.start()
         self.server = server
         installRequestDriver()
@@ -360,10 +373,22 @@ final class PrototypeAgent: NSObject {
             return true
         }
         driver.onHostCancel = { [weak self] frame in
-            self?.server?.cancelHostRequest(frame, requestId: frame["requestId"] as? String ?? "")
+            self?.server?.sendToOwner(frame, requestId: frame["requestId"] as? String ?? "")
         }
         driver.onHostSettled = { [weak self] requestId in self?.server?.hostRequestFinished(requestId) }
-        server?.onHostRequestsLost = { [weak driver] ids in driver?.hostRequestsLost(ids) }
+        server?.onHostRequestsLost = { [weak driver, weak hostChannels] ids in
+            driver?.hostRequestsLost(ids)
+            hostChannels?.hostLost(ids)
+        }
+        hostChannels.link = .init(
+            open: { [weak self] frame, id in
+                guard let self, connectedClients > 0, let server else { return false }
+                server.sendToHost(frame, requestId: id)
+                return true
+            },
+            send: { [weak self] frame, id in self?.server?.sendToOwner(frame, requestId: id) },
+            forget: { [weak self] id in self?.server?.hostRequestFinished(id) }
+        )
         driver.onComplete = { [weak model] requestId, response in
             model?.completeRequest(requestId, response)
         }
@@ -619,6 +644,8 @@ final class PrototypeAgent: NSObject {
             model.requestDriver?.receiveHostResponse(message)
             return
         }
+        // Nor is a frame of a channel the host relays.
+        if hostChannels.receive(message) { return }
         if let rejection = PrototypeTestHooks.rejection(requestType: type, enabled: testHooksEnabled) {
             return result(false, rejection)
         }
@@ -771,6 +798,8 @@ final class PrototypeAgent: NSObject {
         switch type {
         case "put_prototype_asset":
             putAsset(message, result: result)
+        case _ where PrototypeMediaUploadRequest.types.contains(type):
+            putMedia(type, message: message, result: result)
         case "remove_prototype_asset":
             if let id = message["id"] as? String { model.removeAsset(id) }
             result(true)
@@ -819,6 +848,29 @@ final class PrototypeAgent: NSObject {
         result(true)
     }
 
+    private func putMedia(_ type: String, message: [String: Any], result: ProtocolResult) {
+        guard let request = PrototypeMediaUploadRequest(type: type, message: message) else {
+            return result(false, "\(type) has a missing or malformed field")
+        }
+        afterMediaWork { [media] in
+            let refused = await media.answer(request)
+            result(refused == nil, refused?.message, extra: refused.map { ["mediaCode": $0.code.rawValue] } ?? [:])
+        }
+    }
+
+    /// The files an earlier run of the app left belong to no host.
+    private func dropEarlierMedia() {
+        afterMediaWork { [media] in await media.clear() }
+    }
+
+    private func afterMediaWork(_ work: @escaping @MainActor () async -> Void) {
+        let earlier = mediaWork
+        mediaWork = Task {
+            await earlier?.value
+            await work()
+        }
+    }
+
     private func reportStatus(includeLocation: Bool, result: ProtocolResult) {
         for pending in outbox.drainForInspect() {
             server?.broadcast(pending)
@@ -848,6 +900,10 @@ final class PrototypeAgent: NSObject {
         connectedClients = count
         if count < 1 {
             model.hostDisconnected()
+            let endsWithHost = model.mode.endsWithHost
+            afterMediaWork { [media] in
+                if endsWithHost { await media.clear() } else { await media.abortAll() }
+            }
             // Calls still waiting on the host (a persistent prototype outlives it) cannot be answered.
             model.requestDriver?.hostDisconnected()
         }

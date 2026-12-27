@@ -15,6 +15,7 @@ mod desktop_cli;
 mod doctor;
 mod fast_args;
 mod generic_cli;
+mod host_cli;
 mod host_test_cli;
 mod license_cli;
 mod log_cli;
@@ -26,6 +27,7 @@ mod observe_cli;
 mod perf_cli;
 mod prefs_cli;
 mod record_cli;
+mod service_cli;
 mod storage_cli;
 mod stream_cli;
 mod text_out;
@@ -65,6 +67,11 @@ struct Cli {
     /// docs/cli.md "Auto-start".
     #[arg(long)]
     autostart: bool,
+    /// The log directory of the server auto-start starts: its `serve.log` goes there, not in
+    /// `serve` in the state directory (also `SIMEE_LOG_DIR`). For `serve` and `mcp`, their own
+    /// `--log-dir`.
+    #[arg(long, value_name = "DIR")]
+    log_dir: Option<std::path::PathBuf>,
     /// Say on stderr where each command runs and, when not on the server, why (also
     /// `SIMEE_VERBOSE=1`). `SIMEE_REQUIRE_SERVER=1` makes a command that could have gone to a
     /// server fail instead of running here.
@@ -1170,6 +1177,17 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Whether an app's APKs will install and run, before installing them: native libraries' ABIs, 16 KB
+    /// pages, missing or mismatched splits, the minimum Android version and the signature. Prints the
+    /// findings as JSON; exits non-zero when one of them will stop the app.
+    ApkCheck {
+        /// The .apk, or a directory of splits; more paths are more splits of the same app.
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Compare with this device's ABIs, API level, page size and installed copy too.
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Uninstall an app.
     Uninstall {
         device: String,
@@ -1365,12 +1383,19 @@ enum Cmd {
     /// Make or replace a device pool: writes its file after checking the settings.
     PoolSet {
         name: String,
-        /// `android` or `ios`.
+        /// `android` or `ios`; default the requirements' own.
         #[arg(long)]
-        platform: String,
+        platform: Option<String>,
         /// The devices the pool may boot and hold, in the order it takes them.
         #[arg(long = "candidate")]
         candidates: Vec<String>,
+        /// What the devices the pool creates are, as JSON: `{"platform":"ios","form_factor":"phone"}`.
+        /// Without it the pool creates none.
+        #[arg(long)]
+        requirements: Option<String>,
+        /// How far a created member is reset after a session: `journal`, `clean_apps`, `baseline` or `destroy`.
+        #[arg(long)]
+        reset: Option<String>,
         /// Members to keep booted or booting.
         #[arg(long)]
         warm_min: Option<u32>,
@@ -1386,11 +1411,19 @@ enum Cmd {
         /// Park idle members when the host is under pressure (default true).
         #[arg(long)]
         park: Option<bool>,
-        /// Failed boots in a row before a member is left alone.
+        /// Failures in a row before a member is left alone.
         #[arg(long)]
         quarantine_after: Option<u64>,
     },
-    /// Delete a device pool: shuts down its idle members and removes its files; refused while any member is assigned.
+    /// Empty a device pool and keep it empty until `pool-set` sets it again: devices it created are deleted, candidates shut
+    /// down; a member in use goes once its session ends.
+    PoolDrain {
+        name: String,
+        /// Confirm the drain.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Delete a device pool: shuts down its idle members, deletes the devices it created and removes its files; refused while any member is assigned.
     PoolDelete {
         name: String,
         /// Confirm the delete.
@@ -1404,12 +1437,22 @@ enum Cmd {
         /// Release the session after this many seconds without a command instead: 120-3600.
         #[arg(long)]
         idle_s: Option<u64>,
-        /// How long the device may take to be ready: 1-3600.
+        /// How long the device may take to be ready, a wait for it included: 1-3600.
         #[arg(long)]
         timeout_s: Option<u64>,
+        /// With no device free or the host held: `wait` in the farm's queue, or `refuse` (the default).
+        #[arg(long, value_parser = ["wait", "refuse"])]
+        admission: Option<String>,
     },
     /// Reset a broker session's device and release its lease.
     SessionClose { session: String },
+    /// The emulators simee booted that went away without being stopped, newest first, as JSON.
+    DeviceIncidents {
+        /// Only this device's.
+        device: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
     /// The broker's open sessions (or all of them), as JSON.
     Sessions {
         #[arg(long)]
@@ -1498,6 +1541,17 @@ enum Cmd {
         #[arg(long)]
         bundle_id: Option<String>,
         /// Which path reads them: `native` (not built yet), `stock` (adb) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: what the device's apps used that it only stands in for or lacks (Google Play services,
+    /// a system service, a camera), as JSON: one entry per app and feature since the device booted.
+    StandIns {
+        device: String,
+        /// Only this app's (every app's when left out).
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Which path reads the log: `native` (simee's guest agent), `stock` (adb) or `auto`.
         #[arg(long)]
         backend: Option<String>,
     },
@@ -2585,8 +2639,8 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Android: show, patch, dismiss, inspect or await events of a prototype spec through CtrlProxy;
-    /// prints the result
+    /// Show, patch, dismiss, inspect or await events of a prototype spec: on Android through CtrlProxy, on
+    /// an iOS simulator in the app `prototype-launch` started; prints the result
     Prototype {
         device: String,
         /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved or clear_storage.
@@ -2706,11 +2760,24 @@ enum Cmd {
     Serve {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
+        /// A host config (docs/farm.md "A host service"): its settings, under the flags here and the environment, its pools and ceilings applied now and at each SIGHUP.
+        #[arg(long, value_name = "PATH")]
+        config: Option<std::path::PathBuf>,
         #[command(flatten)]
         log: log_cli::LogArgs,
         /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
         metrics: Option<String>,
+    },
+    /// Check or apply a host config: one file with this host's pools, ceilings and server settings (docs/farm.md "A host service").
+    Config {
+        #[command(subcommand)]
+        action: host_cli::ConfigAction,
+    },
+    /// Run simee as a host service: write, start or remove its launchd daemon or systemd unit (docs/farm.md "A host service").
+    Service {
+        #[command(subcommand)]
+        action: service_cli::ServiceAction,
     },
     /// Call an API method on a running server, e.g. `simee call processes '{"device":"booted"}'`; with `--in-process` (or `SIMEE_IN_PROCESS=1`) it runs here and needs no server.
     Call {
@@ -2730,6 +2797,9 @@ enum Cmd {
         /// `install` writes a client's MCP config; `config` prints it (docs/mcp-clients.md).
         #[command(subcommand)]
         action: Option<mcp_install::McpAction>,
+        /// A host config (docs/farm.md "A host service"): its settings, under the flags here and the environment, its pools and ceilings applied now and at each SIGHUP.
+        #[arg(long, value_name = "PATH")]
+        config: Option<std::path::PathBuf>,
         /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377; HOST:FIRST-LAST binds the first free port). Every request needs a bearer
         /// token (see `--token-file`); a non-loopback ADDR also needs TLS (`--tls-cert` and
         /// `--tls-key`, or `--tls-self-signed`) or `--insecure-remote`.
@@ -3130,7 +3200,7 @@ impl McpTools {
             .and_then(|t| t.with_tools(&add, &add_from, &remove, &remove_from))
             .map_err(anyhow::Error::msg)?;
         for note in toolsets.notes() {
-            eprintln!("{note}");
+            sim_core::serve_log::warn("simee::mcp", &note);
         }
         Ok(toolsets)
     }
@@ -3247,11 +3317,19 @@ fn main() -> Result<()> {
         if is_broken_pipe_panic(message) {
             std::process::exit(BROKEN_PIPE_EXIT);
         }
-        default_hook(info);
+        // A server's own log, when stderr is JSON lines or the log is a file (#4242).
+        if !sim_core::serve_log::log_panic(info) {
+            default_hook(info);
+        }
     }));
     real_main().inspect_err(|e| {
         if is_broken_pipe(e) {
             std::process::exit(BROKEN_PIPE_EXIT);
+        }
+        // Returned, it would be printed as text (#4242).
+        if sim_core::serve_log::is_json() {
+            sim_core::serve_log::error("simee", &format!("simee: {e:#}"));
+            std::process::exit(1);
         }
     })
 }
@@ -3268,7 +3346,7 @@ fn real_main() -> Result<()> {
     }
     let allow_shared = namespace::allow_shared(&argv, std::env::var_os(sim_core::namespace::ALLOW_SHARED_ENV));
     // The hot commands in their plain form skip building clap's whole tree (#3017).
-    let cli = match fast_args::parse(&args, std::env::var_os("SIMEE_LEASE_OWNER")) {
+    let mut cli = match fast_args::parse(&args, std::env::var_os("SIMEE_LEASE_OWNER")) {
         Some(cli) => cli,
         None => Cli::parse_from(args),
     };
@@ -3276,11 +3354,26 @@ fn real_main() -> Result<()> {
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
     }
+    let host = match &cli.command {
+        Cmd::Serve { config: Some(path), .. } | Cmd::Mcp { action: None, config: Some(path), .. } => {
+            Some((path.clone(), host_cli::enter(path)?))
+        }
+        _ => None,
+    };
+    // `mcp`'s own settings from the file, under its flags.
+    if let (Cmd::Mcp { http, safety, .. }, Some((_, config))) = (&mut cli.command, &host) {
+        *http = http.take().or_else(|| config.mcp.http.clone());
+        if config.mcp.read_only {
+            safety.set_read_only();
+        }
+    }
+    let log_file = host.as_ref().and_then(|(_, c)| c.log_file.as_deref());
+    let keep_applied = |name| host.as_ref().map_or(Ok(()), |(path, config)| host_cli::keep_applied(name, path, config));
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket, log, metrics } => {
-            log.install("serve")?;
+        Cmd::Serve { socket, log, metrics, .. } => {
+            log.install("serve", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             namespace::guard(&path, namespace.as_deref(), allow_shared, true)?;
@@ -3289,6 +3382,7 @@ fn real_main() -> Result<()> {
                 std::fs::create_dir_all(dir).with_context(|| format!("creating {} for the socket", dir.display()))?;
             }
             sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
+            keep_applied("serve")?;
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
             let code = sim_api::serve(&path)?;
             std::process::exit(code);
@@ -3301,6 +3395,8 @@ fn real_main() -> Result<()> {
             with_std_streams(|out, _| audit.run(out))?;
             return Ok(());
         }
+        Cmd::Config { action } => return with_std_streams(|out, _| host_cli::run(action, out)),
+        Cmd::Service { action } => return with_std_streams(|out, err| service_cli::run(action, out, err)),
         Cmd::Ui(a) => {
             let ctx = desktop_cli::Ctx::current()?;
             let mut host = desktop_cli::System { ask: &mut ask_a_person };
@@ -3311,7 +3407,7 @@ fn real_main() -> Result<()> {
             return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
         Cmd::Mcp { http: None, safety, tools, log, metrics, .. } => {
-            log.install("mcp")?;
+            log.install("mcp", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             safety.install()?;
             let toolsets = tools.toolsets()?;
@@ -3319,6 +3415,8 @@ fn real_main() -> Result<()> {
             // A long-running process: it keeps parked devices stopped, as `simee serve` does.
             sim_api::sweep_parked();
             sim_api::watch_sessions();
+            keep_applied("mcp")?;
+            sim_api::run_pools();
             // Methods run in this process, on the server's own threads: nothing but protocol
             // messages may reach stdout.
             let served = sim_mcp::serve_stdio_with(std::sync::Arc::new(sim_mcp::ApiBackend::new()), toolsets);
@@ -3327,7 +3425,7 @@ fn real_main() -> Result<()> {
             return Ok(());
         }
         Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, log, metrics, .. } => {
-            log.install("mcp")?;
+            log.install("mcp", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             safety.install()?;
             let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
@@ -3336,6 +3434,8 @@ fn real_main() -> Result<()> {
             mcp_shutdown_on_signal()?;
             sim_api::sweep_parked();
             sim_api::watch_sessions();
+            keep_applied("mcp")?;
+            sim_api::run_pools();
             let backend = std::sync::Arc::new(sim_mcp::ApiBackend::new());
             let served = sim_mcp::http::serve_with(backend, config, |running| mcp_daemon_start(daemon, running));
             sim_mcp::daemon::remove_registered();
@@ -3349,7 +3449,7 @@ fn real_main() -> Result<()> {
             let params = one_shot(method, params);
             // `--in-process` runs the method here, with no server (#4204); `--socket` names the one to ask.
             let result = if in_process {
-                sim_api::call_method(&mut sim_api::Session::default(), method, &params)
+                call_here(method, &params)
             } else {
                 let socket = socket.clone().unwrap_or_else(sim_api::default_socket);
                 namespace::guard(&socket, namespace.as_deref(), allow_shared, false)?;
@@ -3370,7 +3470,7 @@ fn real_main() -> Result<()> {
     transport.verbose = cli.verbose || flag("SIMEE_VERBOSE");
     transport.require = flag("SIMEE_REQUIRE_SERVER");
     if sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV)) {
-        transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose }));
+        transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose, log_dir: cli.log_dir.clone() }));
     }
     transport.set = set;
     transport.owner = cli.owner.clone();
@@ -3453,9 +3553,12 @@ fn mcp_shutdown_on_signal() -> Result<()> {
 /// a private daemon. Removes the PID file, if any, before it exits.
 fn mcp_drain(sig: i32) -> ! {
     if !sim_mcp::Drain::shared().finish(sim_mcp::drain::DRAIN) {
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), "simee: calls still running after {} s: stopping anyway", sim_mcp::drain::DRAIN.as_secs());
+        let after = sim_mcp::drain::DRAIN.as_secs();
+        sim_core::serve_log::warn("simee::mcp", &format!("simee: calls still running after {after} s: stopping anyway"));
     }
+    // A pool pass or an apply of the host config, which aren't tool calls.
+    #[cfg(unix)]
+    sim_api::shutdown::drain(sim_mcp::drain::DRAIN);
     sim_api::stop_streams();
     sim_api::restore_devices();
     sim_mcp::daemon::remove_registered();
@@ -3708,6 +3811,17 @@ impl Transport {
             eprintln!("simee: input was still being sent after {} ms", FLUSH_TIMEOUT.as_millis());
         }
     }
+}
+
+/// `simee call` with no server: the method in this process, then the wait [`Transport::flush`] has,
+/// with the session (and its HID client) still open. Without it a loaded host could exit before the
+/// last message left: a lost lift kept the finger down until the next touch.
+fn call_here(method: &str, params: &Value) -> Result<Value, String> {
+    sim_api::track_input();
+    let mut session = sim_api::Session::default();
+    let result = sim_api::call_method(&mut session, method, params);
+    sim_api::flush_input(FLUSH_TIMEOUT);
+    result
 }
 
 /// A deprecated method's notice, on stderr so the output a script parses stays the same.
@@ -4770,6 +4884,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = install_params(&device, &absolute(&path), (if_changed, reset_data), backend.as_deref(), &android);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
+        Cmd::ApkCheck { paths, device } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("apk_check", apk_check_params(&paths, device.as_deref()))?)?)?
+        }
         Cmd::Uninstall { device, bundle_id, keep_data, signing_sha256 } => {
             let mut p = json!({"device": device, "bundle_id": bundle_id});
             if keep_data {
@@ -4935,9 +5052,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
-        Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
-            let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
-                "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
+        Cmd::PoolSet { name, platform, candidates, requirements, reset, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
+            let requirements: Option<serde_json::Value> =
+                requirements.as_deref().map(serde_json::from_str).transpose().context("--requirements isn't JSON")?;
+            let mut params = json!({"name": name, "platform": platform, "requirements": requirements, "reset": reset,
+                "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s, "max_uses": max_uses, "park": park, "quarantine_after": quarantine_after});
             if !candidates.is_empty() {
                 params["candidates"] = json!(candidates);
             }
@@ -4945,24 +5064,34 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             params.as_object_mut().into_iter().for_each(|o| o.retain(|_, v| !v.is_null()));
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_set", params)?)?)?
         }
+        Cmd::PoolDrain { name, confirm } => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_drain", json!({"name": name, "confirm": confirm}))?)?)?
+        }
         Cmd::PoolDelete { name, confirm } => {
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_delete", json!({"name": name, "confirm": confirm}))?)?)?
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, idle_s, timeout_s } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
                 "{}",
                 serde_json::to_string_pretty(&call(
                     "session_open",
-                    one_shot("session_open", json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s}))
+                    one_shot(
+                        "session_open",
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission})
+                    )
                 )?)?
             )?
         }
         Cmd::SessionClose { session } => {
             writeln!(out, "{}", serde_json::to_string_pretty(&call("session_close", json!({"session": session}))?)?)?
+        }
+        Cmd::DeviceIncidents { device, limit } => {
+            let params = json!({"device": device, "limit": limit});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("device_incidents", params)?)?)?
         }
         Cmd::Sessions { all } => writeln!(out, "{}", serde_json::to_string_pretty(&call("sessions", json!({"all": all}))?)?)?,
         Cmd::SdkCapabilities { device, bundle_id, process, backend } => {
@@ -5159,6 +5288,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Alarms { device, bundle_id, backend } => {
             let params = work_params(&device, bundle_id.as_deref(), None, false, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("alarms", params)?)?)?;
+        }
+        Cmd::StandIns { device, bundle_id, backend } => {
+            let params = work_params(&device, bundle_id.as_deref(), None, false, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("stand_ins", params)?)?)?;
         }
         Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend, json } => {
             let params =
@@ -5697,8 +5830,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 r => writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?,
             }
         }
-        Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) | Cmd::Ui(_) => {
-            anyhow::bail!("`serve`, `call`, `mcp`, `mcp-audit` and `ui` don't run through a transport")
+        Cmd::Serve { .. }
+        | Cmd::TranscodeWorker
+        | Cmd::Call { .. }
+        | Cmd::Mcp { .. }
+        | Cmd::McpAudit(_)
+        | Cmd::Ui(_)
+        | Cmd::Config { .. }
+        | Cmd::Service { .. } => {
+            anyhow::bail!("`serve`, `config`, `service`, `call`, `mcp`, `mcp-audit` and `ui` don't run through a transport")
         }
         Cmd::Exec { device, env, root, program, args } => {
             let env: serde_json::Map<String, Value> =
@@ -7019,6 +7159,18 @@ fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], for
     params
 }
 
+/// `apk_check`'s parameters: the first path, the rest as its splits.
+fn apk_check_params(paths: &[String], device: Option<&str>) -> Value {
+    let mut p = json!({"path": paths.first().map(|p| absolute(p))});
+    if paths.len() > 1 {
+        p["paths"] = json!(paths[1..].iter().map(|p| absolute(p)).collect::<Vec<_>>());
+    }
+    if let Some(d) = device {
+        p["device"] = json!(d);
+    }
+    p
+}
+
 /// `install`'s parameters when the answer is printed as JSON (#4387): `backend` only when given.
 fn install_params(
     device: &str,
@@ -7078,7 +7230,7 @@ fn job_params(params: &mut Value, workers: bool, run_worker: Option<String>, nam
     }
 }
 
-/// `jobs`' and `alarms`' parameters: the app, the job to run, whether to force it, and the backend.
+/// `jobs`', `alarms`' and `stand_ins`' parameters: the app, the job to run, whether to force it, and the backend.
 fn work_params(device: &str, bundle_id: Option<&str>, run: Option<i64>, force: bool, backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
     if let Some(b) = bundle_id {
@@ -7894,6 +8046,21 @@ mod tests {
         );
     }
 
+    /// #5474: the first path is the app's, the rest are its splits, and a device only when named.
+    #[test]
+    fn apk_check_sends_the_files_and_a_device_when_named() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::ApkCheck { paths, device }) => apk_check_params(&paths, device.as_deref()),
+            _ => panic!("{args:?} didn't parse"),
+        };
+        // On Windows `/a.apk` is on the current drive.
+        let (a, b) = (absolute("/a.apk"), absolute("/b.apk"));
+        assert_eq!(params(&["apk-check", "/a.apk"]), json!({"path": a}));
+        assert_eq!(params(&["apk-check", "/a.apk", "/b.apk", "--device", "Pixel"]), json!({"path": a, "paths": [b], "device": "Pixel"}));
+        assert!(parse(&["apk-check"]).is_err(), "a file is needed");
+    }
+
     /// #2445: `simee connectivity` sends only the toggles given.
     #[test]
     fn connectivity_sends_the_toggles_given() {
@@ -7936,6 +8103,7 @@ mod tests {
         assert!(parse(&["jobs", "Pixel", "--run", "7", "--run-worker", "a"]).is_err());
         assert!(matches!(parse(&["alarms", "Pixel", "--bundle-id", "com.example.app"]), Ok(Cmd::Alarms { .. })));
         assert!(parse(&["jobs", "Pixel", "--run", "seven"]).is_err());
+        assert!(matches!(parse(&["stand-ins", "Pixel", "--bundle-id", "com.example.app"]), Ok(Cmd::StandIns { .. })));
     }
 
     /// #2484: `simee display-profile` and `simee rotate --lock` send only what was given.
@@ -9049,6 +9217,7 @@ mod tests {
         let mut transport = Transport::local();
         let stdio = Cmd::Mcp {
             action: None,
+            config: None,
             http: None,
             token_file: None,
             no_auth: false,

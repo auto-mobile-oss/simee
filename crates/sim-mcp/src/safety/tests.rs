@@ -65,11 +65,11 @@ fn which_tools_name_which_devices() {
     // links by id or by a device and whose members `linked_members` finds, the performance
     // store's and the tooling's, which are the host's and not a device's, and `recording_delete`,
     // which names a recording by its id (the guard reads the device from its manifest), and
-    // `pool_delete`, which names a pool whose members are the runner's to shut down.
+    // `pool_drain` and `pool_delete`, which name a pool whose members are the runner's to shut down.
     for tool in CONFIRM.iter().filter(|t| {
         **t != "unlink"
             && **t != "recording_delete"
-            && **t != "pool_delete"
+            && !t.starts_with("pool_")
             && !t.starts_with("perf_")
             && !t.starts_with("mem_artifact")
             && !t.starts_with("tooling_")
@@ -191,7 +191,7 @@ fn a_call_is_filed_by_how_it_ended() {
     assert_eq!(outcome(&Ok(json!({"admission": {"verdict": "hold"}}))), (audit::status::OK, None, Some("hold".to_owned())));
     assert_eq!(outcome(&Ok(json!(null))), (audit::status::OK, None, None));
     assert_eq!(outcome(&Err(format!("{REFUSED}nope"))).0, audit::status::REFUSED);
-    assert_eq!(outcome(&Err("admission backoff: memory".into())).0, audit::status::REFUSED);
+    assert_eq!(outcome(&Err("host_backoff: admission backoff: memory".into())).0, audit::status::REFUSED);
     assert_eq!(outcome(&Err("device is gone".into())).0, audit::status::ERROR);
 }
 
@@ -238,6 +238,13 @@ fn a_confirmation_names_the_app_given_as_package() {
     assert_eq!(one, "delete the key `session` in the keystore of `com.example` on `ci-2`: data encrypted with it can't be read again");
     let all = what_it_does("keystore", &json!({"action": "reset", "bundle_id": "com.example", "all": true}), &target, None, &[]);
     assert!(all.starts_with("delete every key in the keystore of `com.example`"), "{all}");
+    let delete = json!({"action": "delete", "bundle_id": "com.example", "class": "generic_password", "account": "ana"});
+    assert_eq!(destructive_args("keychain_items", &delete), Some(Destructive::Deletes));
+    assert_eq!(destructive_args("keychain_items", &json!({"bundle_id": "com.example"})), None);
+    let some = what_it_does("keychain_items", &delete, &target, None, &[]);
+    assert_eq!(some, "delete the keychain items with class `generic_password`, account `ana` of `com.example` on `ci-2`");
+    let all = what_it_does("keychain_items", &json!({"action": "delete", "bundle_id": "com.example", "all": true}), &target, None, &[]);
+    assert_eq!(all, "delete every keychain item of `com.example` on `ci-2`");
     assert_eq!(what_it_does("uninstall", &json!({}), &target, None, &[]), "uninstall `?` from `ci-2`, with its data");
 }
 
@@ -319,6 +326,7 @@ fn the_farm_shows_a_restricted_client_only_its_devices() {
     assert_eq!(st["running"], 2);
     assert!(tools::read_only("farm_status") && !tools::read_only("farm_ceiling"));
     assert!(tools::read_only_call("farm_ceiling", &json!({})) && !tools::read_only_call("farm_ceiling", &json!({"ceiling": 4})));
+    assert!(!tools::read_only_call("farm_ceiling", &json!({"android_vcpus": 8})), "any limit is a write");
 }
 
 /// `reset` with no `action` and `appearance` with no value only read, so a read-only client may
@@ -373,8 +381,9 @@ fn a_device_limited_client_confirms_setting_the_farm_ceiling() {
     let limited = Arc::new(Safety::new(policy, None));
     let set = limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1}));
     let Verdict::Confirm(c, _) = set else { panic!("a limited client's farm_ceiling must be confirmed") };
-    assert!(c.message.contains("ceiling to 1") && c.message.contains("every boot"), "{}", c.message);
+    assert!(c.message.contains("\"ceiling\":1") && c.message.contains("every boot"), "{}", c.message);
     assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1, "confirm": true})), Verdict::Confirm(..)));
+    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"android": 1})), Verdict::Confirm(..)), "a cap too");
     assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({})), Verdict::Go(..)), "a read");
     assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": null})), Verdict::Go(..)), "a read");
     let open = Safety::default();

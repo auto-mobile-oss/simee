@@ -176,7 +176,10 @@ fn replace_dir(src: &Path, dest: &Path, aside_dir: &Path) -> Result<()> {
         return Err(io(dest)(e));
     }
     if let Err(e) = std::fs::remove_dir_all(&aside) {
-        eprintln!("warning: could not remove the replaced {} ({e}); delete it by hand", aside.display());
+        sim_core::serve_log::warn(
+            "emu_sdk",
+            &format!("warning: could not remove the replaced {} ({e}); delete it by hand", aside.display()),
+        );
     }
     Ok(())
 }
@@ -311,7 +314,7 @@ impl Sdk {
             progress(msg);
         }
         if !self.quiet {
-            eprintln!("{msg}");
+            sim_core::serve_log::info("emu_sdk", msg);
         }
     }
 
@@ -597,7 +600,10 @@ impl Sdk {
             // window (prune may take it early), not the install.
             let meta = renderer::PreviousMeta { revision: old.to_string(), replaced_at: stage::unix_secs(now) };
             if let Err(e) = renderer::write_previous(&self.root, &meta) {
-                eprintln!("warning: renderer r{} is installed, but r{old} was not recorded as its rollback copy ({e})", d.revision);
+                sim_core::serve_log::warn(
+                    "emu_sdk",
+                    &format!("warning: renderer r{} is installed, but r{old} was not recorded as its rollback copy ({e})", d.revision),
+                );
             }
         }
         self.record(&stage::HistoryEntry {
@@ -643,7 +649,10 @@ impl Sdk {
         if let Some(old) = from {
             let meta = renderer::PreviousMeta { revision: old.to_string(), replaced_at: stage::unix_secs(now) };
             if let Err(e) = renderer::write_previous(&self.root, &meta) {
-                eprintln!("warning: renderer r{to} is current, but r{old} was not recorded as its rollback copy ({e})");
+                sim_core::serve_log::warn(
+                    "emu_sdk",
+                    &format!("warning: renderer r{to} is current, but r{old} was not recorded as its rollback copy ({e})"),
+                );
             }
         }
         self.record(&stage::HistoryEntry {

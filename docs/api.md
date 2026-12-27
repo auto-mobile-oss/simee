@@ -138,7 +138,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   `HOME`, `TMPDIR`, and the `adb` that `PATH` finds, which the Android backend falls back to). `PATH`
   itself is not part of it (a pyenv shim or an extra directory changed it without changing any
   result), nor are the client's own switches (`SIMEE_SOCKET`, `SIMEE_IN_PROCESS`,
-  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE`.
+  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE` and `SIMEE_LOG_*`.
 - **Call trace** (#2738, opt-in). With `SIMEE_CALL_TRACE=<file>` set where calls run (`simee serve`,
   or the CLI in process), each call appends one JSON line: `method`, `device`, `ms` (the call's time),
   `ok`, for `wait_idle` its `waited_ms` and `frames`, and for a two-backend method the path that ran
@@ -167,7 +167,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   in the server, instead of once per command (about 107 ms each). Starting is serialized by a
   lock, `<state dir>/serve/autostart.lock`, held only while starting and waiting, so commands
   started together start one server. The server's PID and socket are recorded in
-  `<state dir>/serve/autostart.pid` and its stderr goes to `<state dir>/serve/serve.log`; the
+  `<state dir>/serve/autostart.pid` and its stderr goes to `<state dir>/serve/serve.log` (`--log-dir` or `SIMEE_LOG_DIR` moves it); the
   directory is kept 0700 and the files are made 0600. A record is trusted only while its PID's
   command line (`ps -o args=`) is still `simee serve --socket <path>`: a PID gone or reused by
   another program is stale and replaced at once. A recorded server that is still that program
@@ -203,8 +203,11 @@ signal exits at once. From the signal on, `call_cancelled` is true for every cal
 A recording's stop that is running (a stock recording's lease stop on its own thread: the pull and the
 remux can take 135 s or more) is waited for, up to 600 s, and the exit logs which recordings it is
 finishing, and again if the wait runs out (to stderr: in `simee mcp` stdout is the protocol). The host
-service units (`simee host`) give the server 660 s (`ExitTimeOut`, `TimeoutStopSec`) before the manager
+service units (`simee service install`, [farm.md](farm.md#a-host-service)) give the server 660 s (`ExitTimeOut`, `TimeoutStopSec`) before the manager
 kills it, above the 10 s and the 600 s together.
+
+SIGHUP ends a server started without `--config`. With it, the server reads the host config again and applies
+its pools and ceilings ([farm.md](farm.md#a-host-service)).
 
 A shutdown leaves alone the devices the server didn't start, but it can stop or delete ones it
 did:
@@ -298,6 +301,7 @@ screenshot says to use native. Other methods refuse the key.
 | `terminate` | n/a | n/a | CoreSimulator's `terminateApplicationWithID:` | `simctl terminate` |
 | `create` (iOS) | n/a | n/a | CoreSimulator's `createDeviceWithType:runtime:name:` | `simctl create`; simee picks the type and runtime on both |
 | `clone` (iOS) | n/a | n/a | CoreSimulator's `cloneDevice:name:` | `simctl clone`; simee relocates the copy on both |
+| `boot` (iOS) | n/a | n/a | CoreSimulator's `bootWithOptions:error:` | `simctl boot`, `env` as its `SIMCTL_CHILD_` variables and a profile's jobs as `--disabledJob`; simee waits for either boot the same way |
 | `shutdown` | n/a | n/a | CoreSimulator's `shutdownWithError:`; `force` | `simctl shutdown`; no `force` |
 | `erase` | n/a | n/a | CoreSimulator's `eraseContentsAndSettingsWithError:` | `simctl erase` |
 | `delete` | n/a | n/a | CoreSimulator's `deleteDevice:` | `simctl delete` |
@@ -312,6 +316,7 @@ screenshot says to use native. Other methods refuse the key.
 | `crash_app` | `kill` in the same `adb shell` as a `pidof` check that the pid is still the app's (`su 0` where the shell user may not), DropBox's report by pid, over simee's own adb client | the same over `adb` | kill(2) right after a check of the pid's launchd label, the host's `.ips` by bundle and pid | `simctl spawn` `launchctl kill`, the same `.ips` |
 | `apps` (`type`, `search`) | simee's guest agent (API 30+): the package service's packages and launcher activities, and each name from its APK's resources in the device's language | one `adb shell` of `pm list packages`, `cmd package query-activities` and `dumpsys package packages`; no shell command prints a name, so `label` is null | CoreSimulator's app records and each bundle's `Info.plist` | `xcrun simctl listapps` and the same `Info.plist` |
 | `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host, or a system app's bundle in the runtime root | `xcrun simctl get_app_container` (a booted device) |
+| `stand_ins` | the log read by simee's guest agent, as `logs` (API 30+) | `adb logcat -d` | n/a | n/a |
 | `jobs`, `alarms` | missing (the app_process server's JobScheduler and AlarmManager reads) | `adb shell dumpsys jobscheduler`, `dumpsys alarm`, `cmd jobscheduler run` | n/a | n/a |
 | `media_session` | `dumpsys media_session` and `cmd media_session dispatch` over simee's own adb client (no `adb` binary; devices simee's emu runs) | the same through `adb shell` | n/a | n/a |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
@@ -339,6 +344,11 @@ store_password, key_password?}, modules?, local_testing?}` signs an `.aab`'s APK
 passwords from files only you can read, never its command line) and names the feature modules to install. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
 build and the other usual `pm` failures say what to pass; a stalled install says it timed out after 300 s. The native path needs
 simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why.
+
+An install the package manager refuses ends with what `apk_check` (#5474) finds of its .apk files, one `apk_check: <sentence>
+(<code>, <file>)` line each: libraries for no ABI the device runs, a missing or mismatched split, a `minSdkVersion` above the
+device's, no signature or another signer's. Only a refusal runs the check, so a good install costs nothing more, and a check that
+can't run leaves the error as it was. `apk_check {path, paths?, device?}` runs it before an install, with no device needed.
 
 Two guards, on `install` and `uninstall` (#4780). `signing_sha256` is the complete set of certificates the installed app must be
 signed with, as `app_info` lists them; any other set, or one that can't be read, is refused and the app is left as it is
@@ -432,10 +442,18 @@ retry belongs on the same device (false: another device, or a replacement). `dev
 `device` parameter, when it had one. An MCP tool error is `isError: true` with
 `structuredContent: {error, error_detail}`.
 
-The code is the error text's own prefix when it starts with one from the table
-(`device_owned_by_other: ...`), else the code of the phrase the backends use
-(`crates/sim-core/src/error_detail.rs`, `classify`), else `failed` in class `internal`. A backend
-that can name its failure better starts its text with the code. The table:
+The code is the one the source wrote at the start of the error text (`device_owned_by_other: ...`,
+`app_install_failed: ...`), or the one a caller's own words went before (`native failed:
+app_install_failed: ...`). Text no source tagged is matched by the phrases the backends use
+(`crates/sim-core/src/error_detail.rs`, `classify`), and what nothing matches is `failed` in class
+`internal`. Code that knows its failure starts it with `error_detail::coded`. On both platforms a
+lease or admission refusal (past the farm's ceiling is `device_cap`), a lost device, a dead control
+connection and a failed app install or launch are tagged where they happen. When the emulator a call
+began with has exited, or a simulator an earlier call found booted no longer is, the error starts
+`device_lost: <device> exited during <method>:`.
+
+`help {"errors": true}` answers this table as `[{code, class, retryable, same_device, meaning}]`;
+`help` without it lists the methods. The table:
 
 | Code | Class | Retryable | Same device | Meaning |
 | --- | --- | --- | --- | --- |
@@ -453,8 +471,10 @@ that can name its failure better starts its text with the code. The table:
 | `session_ended` | ownership | no | no | the broker session was released: open another |
 | `session_cap` | capacity | yes | yes | the session ceiling is reached |
 | `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
+| `not_ready` | device | yes | no | `session_open`'s device wasn't ready before the deadline, or never answered; it was given back |
 | `host_hold` | capacity | yes | no | the host is loaded and holds new devices |
 | `host_backoff` | capacity | yes | no | the host asks for a backoff before new devices |
+| `state_unavailable` | host | no | yes | no matching device can be put at the state a session's requirement names |
 | `device_lost` | device | yes | no | the device exited, hung or dropped off adb |
 | `control_connection_lost` | device | yes | yes | the device is up but its control connection (CtrlProxy, console) closed or broke; reconnect |
 | `device_not_booted` | device | yes | yes | the device isn't booted |
@@ -462,16 +482,12 @@ that can name its failure better starts its text with the code. The table:
 | `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
 | `host_resource` | host | yes | yes | the host is out of disk, memory or ports, or has no hypervisor |
 | `app_not_installed` | app | no | yes | the app isn't installed on the device |
+| `app_unavailable` | app | no | yes | an app `session_open` asks for isn't on the device and couldn't be installed |
 | `app_install_failed` | app | no | yes | installing the app failed |
 | `app_launch_failed` | app | yes | yes | launching the app failed |
 | `app_crashed` | app | no | yes | the app under test crashed |
 | `timeout` | timeout | yes | yes | the call's wait ran out |
 | `failed` | internal | no | yes | an error no rule names |
-
-Not done yet: backends still produce their failures as text, so the codes of a device lost
-mid-call, a dead control connection (`control_connection_lost`) and an app's install or launch
-failure come from phrases, not from typed errors carried through `Result`; `help` doesn't list the
-table, and no test walks `METHODS` yet.
 
 ## Gestures on an element (`selector`, `direction`, `look_for`)
 
@@ -496,7 +512,7 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 - Only the main display is searched, as the gesture goes there. When just another display has a match, the error names it.
 - `type` takes a text field that matches before anything else, one whose hint has the text included: a caption may say the same.
 - A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
-- `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
+- `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?, merged?}`; `merged` has the keys of other matches a `unique` selector counted as this one (iOS rows listed twice, [observe.md](observe.md)).
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
   `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
 - `type {mode: "ime"}` on Android commits the text through CtrlProxy's input method, as a soft keyboard does: an
@@ -1064,6 +1080,21 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `stand_ins` (#5473), Android only, lists what the device's apps used that it only stands in for or lacks, once per app and feature
+  since the device booted: `{app, feature, instead, evidence, at}`, where `instead` is what the device does instead and `evidence` the
+  log line that shows it. It reads the device's `main` and `system` log by `logs`' two paths and knows three kinds of line. The Play
+  services library inside an app logs that the image has no Google Play services, or no Play Store. `SystemServiceRegistry` logs a
+  system service the device doesn't run, for which `getSystemService` answers null (the system's own processes log the same at every boot;
+  those are left out). `CameraService` logs each app that opens a camera, which on an emulator has no lens behind it. The app is the
+  one the line names, else the one `ActivityManager` started with that pid, else the running process with it; a line none of them names is
+  left out. `crash_reports` repeats each one its app had used by the time of the crash, as a `Stand-in:` line under the report's first
+  line; when the log can't be read the reports come without them, and `stand_ins` says why.
+  What it can't tell on Android: a use whose line the log has already dropped (its buffers hold the newest lines only), a sensor
+  that never changes, a key kept without secure hardware, a radio with no network behind it, and a feature an app finds missing without a
+  log line (`hasSystemFeature`, or a Play services check that its own code makes).
+  On iOS there is none: a simulator's frameworks answer that a feature is missing inside the app's own process (AVFoundation lists no
+  camera, for one), CoreSimulator has no I/O port that reports it ([research/audio-camera.md](research/audio-camera.md) lists the ports), and
+  simee knows of no line in the device's log that names the app and what it asked for. The call is refused with that reason.
 - `failures_watch` (#2469) is `crash_reports` as a feed, a long poll that keeps nothing on the host. Its cursor is the time
   of the newest DropBox entry the caller has seen and how many entries of each tag were seen at that time (`tag:n`), so
   failures in one second, even of one tag, are each delivered once, whichever order they arrive in. A call without a cursor answers `{cursor, failures: []}` (where the feed stands; the past is in
@@ -1075,8 +1106,23 @@ says what an agent needs to choose and call it. The rest is here.
   late, are each delivered once. `report` is the file's text and `path` the file, `kind` is `crash`, or `watchdog` for an app the
   system killed for missing a deadline (`0x8badf00d`), `tag` is the report's `bug_type`, and `summary` names the exception, how the process
   ended and what it said (`EXC_CRASH (SIGABRT): Abort trap: 6`). macOS files a report some seconds after the crash (20 s measured for
-  Settings on iOS 27.2). No hang is reported there: `hang_watch` finds those. The perf and logs feeds (`logs {stream}` already is
-  one for logs) and the `device_incident` record of an emulator's loss stay open on #2469.
+  Settings on iOS 27.2). No hang is reported there: `hang_watch` finds those. Beside it, `logs_watch` is the log and `perf_watch` the
+  performance samples as feeds of the same kind.
+- `perf_watch` (#2469) is the performance store as a feed: what `perf_series` reads back, as it is recorded. A call without a
+  cursor answers `{cursor, samples: []}`; with one, the samples after it, oldest first, waiting up to `wait_ms` (at most
+  60000, one look every 0.5 s). A sample is `{t, values}`, the metrics recorded at that time. The cursor holds how far each
+  metric was read, because another process's sampler writes its samples out up to 10 s late: they are answered then, with
+  their own older `t`, and one time's metrics can come in two answers. The first call starts sampling the device once a
+  second, which ends 90 s after the last call; while another process samples it, that one's samples are the feed.
+- `device_incidents` (#2469) lists the emulators simee booted that went away without `shutdown`: a crash, a kill, `adb emu
+  kill`, a guest that powered off. A boot that finishes leaves `<avd>/simee/run.json`, a `shutdown` removes it, and one
+  found without its process is a loss. The process that booted the emulator reports it with the exit code or signal
+  (`watched_process_exit`); when that process has gone, as the CLI has, the next `devices`, `device_incidents` or `boot` of
+  the AVD does, without them (`discovery_miss`), so `observed_at_ms` is when it was noticed. `output_tail` is the last 64
+  lines (8 KiB) of `emu.log`, secrets masked. `last_frame` is a copy of the AVD's thumbnail (`thumbnail`, which the desktop
+  refreshes for the devices in view) when one was kept during that run. The newest 50 are kept in `incidents/` in the state
+  directory, private to the user. Not followed: an emulator simee didn't boot, or one that exits before its boot is done
+  (`boot` says why). An iOS simulator has none.
 - `hang_watch` (#184) watches an app for hangs on both platforms. Android (owner decision 2026-12-08: no root, no tracing): `start`
   reads logcat's `ActivityManager` tag every 2 s for `ANR in <package>` (with its `PID:` and `Reason:` lines; ANRs already in
   the buffer when the watch starts are not events), so it sees the system's own ANR, about 5 s for an input event (times the guest's `ro.hw_timeout_multiplier`, 10 where emu emulates the CPU). Then it looks for the main thread's stack for up to 20 s: first in the newest `/data/anr` file (the shell
@@ -1133,10 +1179,10 @@ says what an agent needs to choose and call it. The rest is here.
   gesture; AutoMobile's `boomerang` sends two.
 - `scroll` (#1243): planned in `sim_core::scroll`. A stroke moves 2 pixels per millisecond (60 to 400 ms), rests 150 ms where it
   lifts so the velocity at the lift is zero, and the next one touches down 40 ms later; at most 32 strokes a call (a longer scroll is
-  refused, not cut short). A stroke stays 8% in from each side of the screen and within a quarter of the side of (x, y);
-  one that would leave that span lifts and comes down again on the span's far side of the axis it ran out of, on the content
-  the first stroke touched, not a navigation or tab bar. No stroke but a whole scroll's one is shorter than 40 pixels (past
-  every platform's touch slop): a shorter leftover joins the stroke before it. A delta under a pixel plans nothing. Stream
+  refused, not cut short). A stroke stays 8% in from each side of the screen. A scroll longer than
+  the way from (x, y) to there is several equal strokes, each down at (x, y) again, so in the same view however short it is (#5533).
+  Only a point with less than an eighth of the side ahead of it is moved back, to have that much or what the scroll needs; give a
+  point away from the end the finger moves toward, as that start can be outside a very short view at the screen's edge. A delta under a pixel plans nothing. Stream
   `wheel` events behind a scroll still waiting add to it. Android drags through its touch path: its display-socket wheel is the rotary encoder, which
   goes to the focused view and only vertically. Each stroke loses the platform's touch slop
   (about 10 points) before the content moves. Stream input's `wheel` and the desktop's wheel and trackpad call it.
@@ -1145,7 +1191,7 @@ says what an agent needs to choose and call it. The rest is here.
   16 ms apart, 8 still changes, ended), each event an `IOHIDEvent` scroll turned into Simulator.app's message by SimulatorKit's
   `IndigoHIDMessageForScrollEventFromHIDEventRef`. The content moves about one point per point of delta, less about 13 points of
   slop; ending while still moving would fling, so it rests first. An iPhone takes the same message (mouse or pointer service) and
-  scrolls nothing, so it drags; so does an iPad while `pointer` holds a button (`down`, on any simee process: the pointer mark says so, #2192; a `click` or a drag elsewhere only makes it wait), with `panel` or another `display`, or on a runtime
+  scrolls nothing, so it drags; so does an iPad while `pointer` holds a button (`down`, on any simee process: the pointer mark says so, #2192; a `click` or a drag elsewhere only makes it wait), with another `display`, or on a runtime
   without the builder or IOKit's scroll events (checked before the pointer moves, so such a device never homes the pointer for a
   scroll). A failure after the scroll began still sends its end, so the scroll view isn't left tracking. The pointer's place is
   shared between simee processes as `pointer`'s is (below): a scroll from the desktop between two of a server's homes the next one
@@ -1241,11 +1287,11 @@ says what an agent needs to choose and call it. The rest is here.
 - `tooling_cleanup`, the fuller account the table row used to carry: Clean up the SDK in two steps (#864, part of [#834](https://github.com/auto-mobile-oss/simee/issues/834); iOS: `platform: ios`, below). The default is a **dry run**: it returns the plan and deletes nothing. `candidates` (least destructive first): `partial_download`s and unapplied `staged` packages older than `older_than_days` (default 14), `previous` rollback copies past their 7 days, empty `orphan_avd_dir`s, `golden`s whose image isn't installed, `renderer` revisions retention lets go of (`emu_sdk::renderer::expired`: never the current one or its rollback copy), and `system_image`s no AVD or golden in any scanned home references; each with `path`, `bytes`, `reason`. `kept` lists the rest and why (in use, `in_use` unknown, referenced by an AVD or golden, pinned, named by the lock file, the current renderer); the SDK's `emulator` and `platform-tools` are never offered. `compact: true` adds a compaction per idle image: the zero runs (at least 64 KiB) of its `*.img` files are punched out, the contents stay byte-identical, and `compactable_bytes` estimates what comes back (the dry run reads every image once). `include_devices: true` adds the user's AVDs (size, `last_used_unix`) and orphan directories with files in them, as `device: true` candidates. `plan_token` is a hash of the options and of each candidate's step, kind, id and path (not sizes or ages). **Running it** takes `dry_run: false` and that token: the call runs the candidates of that reviewed plan, which the dry run saved under `<state dir>/tooling/plans/` (the last 16, a day), never one that appeared since (`new_since_plan` lists them) and never more than was reviewed; a reviewed candidate a fresh plan no longer offers and that still exists (a partial download that resumed, a stage replaced, a golden whose image came back) is `skipped` as changed since the plan. What an earlier call of the same run already did (an `auto` class runs without asking, then the call repeats with `confirm: true`) is `already_done`, not a changed plan. A token that isn't saved any more and no fresh plan hashes to, or different options, run nothing and return the new plan with `status: replanned`; without a token it is an error. A run executes every candidate but the devices, or those in `only` (ids or paths from the plan; a name not in the plan is an error). Devices are never run by default: `devices` names the AVDs to delete, by name or by path (each is its own confirmation; a name two AVD homes share is an error, name the path), `all_devices` deletes every device the plan lists and also needs `confirm_all_devices: true`. Each candidate is checked again right before it is touched: an image or device whose `in_use` isn't `false` is `busy` or `unknown_use`, an image an AVD references now is `skipped`, a pin or lock entry `refused`, a stage, rollback copy, system image, renderer or compaction whose package lock is held by a stage, apply or rollback `busy`; its path must be a plain (non-symlink) entry inside the directory its kind lives in. Then the policy: `delete` class for deletions (`ask` needs `confirm: true`, which the CLI prompt or `--yes` and the MCP confirmation supply; `auto` only for what nothing references or uses and the lock doesn't name, never for a device), `apply` class for a compaction. Result: `results` per candidate with `status` (`deleted`, `compacted`, `needs_confirmation`, `refused`, `busy`, `unknown_use`, `skipped`, `gone`, `already_done`, `failed`, `canceled`), `done`, `freed_bytes`. An AVD is deleted the way `delete` does it (refused while a device runs it). The MCP server asks before any call with `dry_run: false`; a plan is a read-only call. **iOS** (`platform: ios`, macOS only): the same plan and run over Apple's inventory (`tooling_inventory {platform: ios}`): `sim_cache` candidates, one per device that isn't running (a booted or unknown one is kept), empty `Library/Caches` and `tmp` in each of the device's app, plugin and app-group containers (the directories stay; documents, preferences and everything else do too; symlinks are never followed), status `cleared`; and `sim_runtime` candidates, a runtime disk image (`path` is its image id) that no device in any listed set runs, no installed Xcode's SDK is paired with (`simctl runtime match list`) and that `simctl` calls deletable, removed with `simctl runtime delete`. Anything the inventory can't settle (a device set that couldn't be listed, a pairing that couldn't be read, no Xcode installed) is kept with the reason. Before each candidate the inventory is read again (a device that booted is `busy`, a runtime a device now uses `skipped`), then the policy's `delete` class. `older_than_days` keeps what was used more recently; the Android-only options are refused. The token binds the platform.
 - `admission_check`, the fuller account the table row used to carry: Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict (on an idle sampler the check takes one sample, or two 250 ms apart where Linux counts throttle events, and judges that with the kernel's own load average; `host_basis` says so) (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the same as `admission`. See [Admission](#admission)
 - `farm_status`, the fuller account the table row used to carry: The farm on this host, shared by every simee process of this user (#207): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as `devices_usage` labels them, with `cpu_pct` and `footprint_bytes`), `queue` (the boots waiting with admission wait, in order: `position`, `pid`, `method`, `subject`, `devices`, `state` `waiting` or `booting`, `waited_s`, `booting_s`), `headroom` (per platform: how many more phones the host admits now, booting one at a time, ceiling included, and the verdict and reasons for one more), `dir` and `recordings` (what `recordings/` takes: `bytes`, `kept_bytes`, `quota`, and the `backlog` waiting for the transcode with its `ceiling`; null when unreadable). See [Admission](#admission)
-- `farm_ceiling`, the fuller account the table row used to carry: Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process of this user (0 clears it; none by default, and then admission is unchanged). Every admission applies it: a boot past it is held with a `ceiling:` reason (wait waits, refuse fails, ignore reports). `android`, `ios` and `by_form_factor` (`{"tablet": 1}`) are caps beside it (#4244), each judged on its own with a `cap <scope>:` reason; 0 clears one, a key left out stays. Returns `ceiling`, `android`, `ios`, `by_form_factor`
+- `farm_ceiling`, the fuller account the table row used to carry: Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process of this user (0 clears it; none by default, and then admission is unchanged). Every admission applies it: a boot past it is held with a `ceiling:` reason (wait waits, refuse fails, ignore reports). `android`, `ios`, `android_vcpus` (the vCPUs the running Android devices asked for, together) `android_boots` and `ios_boots` (boots of that platform in progress at once) and `by_form_factor` (`{"tablet": 1}`) are caps beside it (#4244), each judged on its own with a `cap <scope>:` reason; 0 clears one, a key left out stays. Returns `ceiling`, `android`, `ios`, `android_vcpus`, `android_boots`, `ios_boots`, `by_form_factor`
 - `profile`, the fuller account the table row used to carry: Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image); Android returns once the guest has written the package state, about 10 s after the change (`persist` is `deadline` or `blind` when that wasn't verified). Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool, Google Partner Setup (saves CPU after a boot, not settle time). iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd)
 - `rename`, the fuller account the table row used to carry: Rename a device, running or not (iOS: `simctl rename`; Android: the AVD's display name, its id staying). The name is trimmed, at most 100 characters, with no control, format or invisible character (a zero-width space, a bidi override), not `booted` or a UDID's shape or any device's id (either platform), and unique among the platform's devices ignoring case. Returns `{device, name, previous}` (`note` when an Android device was running)
 - `frames`, the fuller account the table row used to carry: The always-on frame monitor (#665), host-side: nothing runs in the device. fps (frames presented in the last second), and over the last window_s (at most 10): frames, interval_p50_ms, interval_p95_ms and interval_p99_ms (frame intervals within animations), long (frames over 1.5 vsync intervals while the screen kept changing: an interval of at most 1 s between two of at most 50 ms; a still screen's lone frames, a blinking caret, are idle), idle_s, idle (no animation in the last second: nothing presented, or only slow ticks) and jank (none; some: 1 or more long frames; bad: 5 or more, the framerate HUD's colors), with vsync_hz, total, since_s and source. Android: every frame the guest posts, stamped on the host by emu and read over its console (`frames stats [window_s]`; simee's emu only). iOS: the framebuffer's frame callback, monitored in this process from the first call for the device (which waits 1 s for frames to count) while it stays booted, until two minutes pass with nothing reading it; on iOS 26.5 the callback ticks 10 times a second on a still screen, so a still screen there reads about 10 fps but idle, with no long frames. Android's console clamps a window over 10 s to 10 s (`window_s` in the answer says what it covered). iOS vsync is taken as 60 Hz
-- `frame_stats`, the fuller account the table row used to carry: An app's own frame report (#665 Tier B), read only when asked. Android: at most every 5 s per app (calls within that share the last read; age_ms says how old it is): `dumpsys gfxinfo` for the foreground app or bundle_id: total_frames, janky_frames, janky_pct, p50/p90/p95/p99_ms, missed_vsync, high_input_latency, slow_ui_thread, slow_bitmap_uploads, slow_draw_commands, deadline_missed, since the app's stats were last reset (percentiles and janky_pct are null when no frame was drawn since; `reset: true` zeroes the stats after the read, bypassing the 5 s share). iOS (#676): Core Animation `Commit` signposts from one in-device `log stream --signpost`, for `bundle_id` or `pid` (no foreground default); the same fields except `high_input_latency`, `slow_bitmap_uploads`, `slow_draw_commands` and `deadline_missed`, which are absent and named with their reasons in `unavailable`, plus `hitch_ms`, `worst_ms`, `idle_gaps`, `covered_s` and `streaming_s`; `window_s` (10 s by default) and `refresh_hz` (60 by default); no `reset`. docs/research/ios-app-frames.md
+- `frame_stats`, the fuller account the table row used to carry: An app's own frame report (#665 Tier B), read only when asked. Android: at most every 5 s per app (calls within that share the last read; age_ms says how old it is): `dumpsys gfxinfo` for the foreground app or bundle_id: total_frames, janky_frames, janky_pct, p50/p90/p95/p99_ms, missed_vsync, high_input_latency, slow_ui_thread, slow_bitmap_uploads, slow_draw_commands, deadline_missed, since the app's stats were last reset (percentiles and janky_pct are null when no frame was drawn since; `reset: true` zeroes the stats after the read, bypassing the 5 s share). Both platforms: `fps_moving`, how many frames a second the app drew while something moved, over `moving_s` seconds: gaps of 250 ms or more are an idle app, counted in `idle_gaps` and left out. Android's is from `framestats`, the last 120 frames at most of the window that drew the most (null when it lists none). `refresh_hz` is the display's rate to compare it with, null on an Android device with no AVD. iOS (#676): Core Animation `Commit` signposts from one in-device `log stream --signpost`, for `bundle_id` or `pid` (no foreground default); the same fields except `high_input_latency`, `slow_bitmap_uploads`, `slow_draw_commands` and `deadline_missed`, which are absent and named with their reasons in `unavailable`, plus `hitch_ms`, `worst_ms`, `covered_s` and `streaming_s`; `window_s` (10 s by default) and `refresh_hz` (60 by default); no `reset`. docs/research/ios-app-frames.md
 - `record_start`, the fuller account the table row used to carry: Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000), transcode?(`size`|`fast`|`off`)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus; on iOS the manifest's `audio.offset_ms` is how late the simulator plays a sound, 55 ms as measured, and nothing is shifted by it), beside any audio_capture_start: iOS through a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each buffer stamped with the host time the sound card plays it. Living in the device's recorder owner process (the one that started the first take: `simee serve`, the desktop, the CLI, `simee mcp`; other processes' calls go to it); ended with record_stop, its lease or its owner's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only)
 - `recording_frame`, the fuller account the table row used to carry: The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`; MCP offers no `path` and returns an image block), with `t_ns` of the frame actually shown: the last one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is `unsupported` and says what to install. The last 8 decoded frames are kept in this process
 - `perf_series`, the fuller account the table row used to carry: A device's recorded metrics over `[from, to]` (Unix ms; default the last `last_s`, 900, seconds to now) at `step_s` seconds a point (default: about 600 points), from the tier that step picks, and the records that overlap the window. With `app` (a bundle id or package), each metric is that app's series (`cpu.pct`, `mem.footprint`, `energy.w`; the sampler's, see "Performance store"). See "Performance store"
@@ -3413,7 +3459,7 @@ flip with a 400 ms pitch step after it lands at 1.0 s in the window and in a tak
 ```
 
 - `output` is required: `path` (an H.264 `.mp4`, fragmented, one fragment per keyframe run, a
-  keyframe at least every 2 s) and/or `frames_dir` (`frame-000001.png`, ...), `fps` (1 to 60,
+  keyframe at least every 2 s) and/or `frames_dir` (`frame-000001.png`, ...), `fps` (1 to 120,
   default 30), `width` and `height` (as `scene_render`'s, rounded down to even for 4:2:0), and
   `renderer` (`auto` and `software` render in software; `gpu` is refused until the window's
   process renders: the answer's `renderer` is the one that ran). The MP4 is encoded by VideoToolbox

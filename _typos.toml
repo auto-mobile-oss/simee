@@ -6,6 +6,7 @@ extend-exclude = [
   "Cargo.lock",
   # ProtoViewer's third-party notices: other projects' words.
   "ondevice/android/protoviewer/notices.json",
+  "ondevice/android/protoviewer/license-config/licenses/LicenseRef-*.json",
   "*.png",
   # Captured from real devices and SDK repositories: process names and XML as the tools print them.
   "crates/sim-debug/fixtures/",
@@ -52,6 +53,9 @@ extend-exclude = [
   # name misspelled keys on purpose): both projects must run the same bytes.
   "crates/sim-prototype/contract/",
   "crates/sim-prototype/testdata/prototype-spec/",
+  # The doc comments the prototype model generator writes into the imported Android and iOS sources
+  # below, in upstream's spelling (#4056).
+  "xtask/src/prototype_models/selection.rs",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
   # AutoMobile's Android sources and what they read, imported as they are (#2454): the wire and

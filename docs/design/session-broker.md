@@ -77,7 +77,7 @@ requirement ──session_open──▶ session ──holds──▶ lease ─�
 
 ### Device key and incarnation
 
-Every table that names a device (leases, sessions, journal, members, incidents) stores its
+Every table that names a device (leases, sessions, journal, members) stores its
 key, typed `{platform, home, id}`:
 
 - Android: `home` is the AVD home directory, canonicalized (absolute, symlinks resolved, and on
@@ -327,8 +327,9 @@ AutoMobile has (`sim_core::broker::liveness`).
 ### Pool
 
 A named set of devices kept for one requirement: `{name, requirement, warm_min, max, idle_ttl_s,
-reset, max_uses, park}`. Members are devices the broker created (tagged `created_by:
-"broker:<pool>"`); simee never adopts, resets or deletes a device it did not create for a pool.
+reset, max_uses, park}`. Members are devices the pool created (tagged `created_by: "pool"`, a tag
+having no room for the pool's name; the pool's book says which are its own) or `candidates` it was
+given, devices that existed already; simee never resets or deletes a device it did not create for a pool.
 Each member has a state: `creating`, `warming` (booting and settling), `idle` (leased to
 `pool:<name>`, parked where the platform allows), `assigned` (leased to a session), `resetting`,
 `quarantined`, `destroying`. A pool lives until `pool_delete`; its members until they are reaped,
@@ -533,6 +534,7 @@ retried forever.
 
 Refusals carry a code, `retryable` and, when retryable, `retry_after_ms`: `invalid_requirement`,
 `unsupported_hardware`, `missing_runtime`, `runtime_incompatible`, `invalid_request_id` (not
+retryable); `state_unavailable` (no matching device has the named baseline, or it couldn't be restored; not
 retryable); `session_cap`, `device_cap`, `host_hold`, `host_backoff`, `catalog_unavailable`,
 `broker_maintenance`, `broker_busy` (retryable).
 
@@ -541,7 +543,7 @@ As built (#3434): the first cut of `session_open`, `session_close` and `sessions
 directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
 boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
 lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
-sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, `admission: wait`, the session and
+sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, the session and
 device caps, and a lease token (the lease's owner is `session:<id>`).
 
 As built (#2465): `session_open` returns a device that is ready, or refuses. One deadline
@@ -563,6 +565,36 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
   record, so the session's end removes it even where the device has no baseline.
 - **Close**: `clean` is the receipt's `outcome == clean`. A `reset` that ran and answered `clean:
   false` is `pending`, with what it left in `reset_left`.
+
+As built (#5455): `admission: wait` and `state`.
+
+- **`admission: wait`** (the default stays `refuse`, which MCP and existing clients rely on, unlike the
+  table above) puts a ticket in the farm's queue ([farm.md](../farm.md) "Queued boots and the ceiling") and
+  looks again every 2 s, sessions due for release released first, until a device is free or `timeout_s`, the
+  open's one deadline, passes. The refusal then has the code it waited on (`device_cap`, `host_hold`,
+  `host_backoff`) and its `retry_after_ms`. No lease is held meanwhile. The ticket names the devices waited
+  for, and a later open leaves them alone, so opens are served in arrival order without one that waits for a
+  held device stopping the host's boots. A device that was tried and couldn't be made ready isn't tried
+  again. An open that doesn't wait doesn't queue: it can take a freed device before a waiting one looks, as a
+  `boot` with `refuse` can start before a queued one.
+- **`state`** names a `device_snapshot` of a matching device, restored after the boot and before `apps`, or on
+  iOS a golden: the session gets a clone (`created: true`), whose `reset` baseline is the golden's state, and a
+  later session on the same golden gets that clone back through `reset`. A restore that isn't clean, or that
+  leaves an app of the baseline missing, fails the open (`state_unavailable`) and gives the device back. The
+  receipt's acquisition has `baseline` {name, kind, golden?} and `restore_ms`. Android has no recorded
+  goldens: name a snapshot. Goldens themselves are never handed to a session.
+
+As built (#4283): `session_open {artifacts: {dir, capture}}` is one folder for what a session produces.
+
+- A call with the session's `owner` and no `path` leaves its file there: `screenshots/`, `recordings/`,
+  `crashes/`, `logs/`, and `outputs/` for an MCP result too big to send inline. The replies keep their shape.
+- `capture` polls nothing: the open notes the cursors of `failures_watch` and `logs_watch` in the session's
+  record, and the end reads from there before the reset, in whatever process it runs. What the device dropped
+  by then is missed, so a long session's Android log is what logcat still holds. iOS's log is read by time,
+  since its feed ends when nobody reads it for 5 minutes. A `session_close` on iOS waits up to 25 s for a
+  first crash report, which macOS files seconds late; a session that ends by itself doesn't wait.
+- `manifest.json` lists the files, the `incidents` (crashes, ANRs, a lost device) and `warnings`: what was
+  asked for and couldn't be had.
 
 As built (#4122): `session_open {provider}` leases a hosted Android device instead of matching a
 local one. Providers are off unless `<state dir>/broker/providers.json` names them, because a hosted
@@ -595,10 +627,22 @@ and log captures defaulting their `path` into `dir`; oversized replies spilling 
 
 | Method | Effect | Parameters | Result |
 | --- | --- | --- | --- |
-| `pool_set` | Set | name, platform, candidates?, warm_min?(0), max?, idle_ttl_s?(1800), max_uses?(20), park?(true), quarantine_after?(3) (built, #3572: `requirements` and `reset` are not yet) | the pool's file |
+| `pool_set` | Set | name, platform?, candidates?, requirements?, warm_min?(0), max?, idle_ttl_s?(1800), reset?(clean_apps), max_uses?(20), park?(true), quarantine_after?(3) | the pool's file |
 | `pools` | Read | name? | each pool, its members and their states, and what the policy plans next |
-| `pool_drain` (task) | Destroy | name, confirm? | each idle member destroyed or `cleanup_pending`; assigned members finish their sessions first |
-| `pool_delete` | Destroy | name, confirm (built, #3572: required) | drains, then forgets the pool |
+| `pool_run` (task) | Act | name? | one pass: what the policy asked for and what was done |
+| `pool_drain` (task) | Destroy | name, confirm | each idle member destroyed or `cleanup_pending`; an assigned member goes on the first pass after its session ends; nothing boots until `pool_set` |
+| `pool_delete` | Destroy | name, confirm | drains, then forgets the pool; refused while a member is assigned |
+
+A member fails when its boot does, when it stops by itself, or when a session finds it doesn't work;
+`quarantine_after` failures with neither a clean session nor 15 minutes up in between quarantine it.
+`session_open` takes a matching idle member before any other device and never a quarantined one. It marks the
+member with `pool_runner::assign` once it has the lease and gives it back with
+`pool_runner::release` before the lease ends, saying how its own `reset` (the ladder's `clean_apps`)
+went. From there [the ladder](#reset-2464) goes on for a device the pool created: `baseline` is `erase`
+and a boot on the next pass, `destroy` is `delete`. A pass reads the leases too, so a session that never
+told the pool is still seen; one that ended that way counts as dirty. A device is let go under the
+pool's own lease. `scripts/pool-check.sh` runs all of it on real devices, four per platform. Not yet:
+`pool` in `session_open`'s parameters, and default pools per requirement digest.
 
 ### Plans (#2467, #2468)
 
@@ -615,9 +659,12 @@ A step is a method call made through the dispatcher with the run's lease, so eve
 
 ### Feeds and incidents (#2469)
 
-`watch {feed: perf | failures | logs}` serves them with observe's cursor long-poll; a lost device
-leaves a `device_incident` row in the broker store (exit reason, `emu.log` tail, last frame path),
-read by `device_incidents {device?}`. Nothing here differs from #2469's own notes.
+Each feed is a method of its own with observe's cursor long-poll: `perf_watch`, `failures_watch`,
+`logs_watch` (built). A lost device leaves a `device_incident` (exit reason, `emu.log` tail, last
+frame path), read by `device_incidents {device?, limit?}` (built for emulators simee booted). It is
+written where the loss is seen, by whichever process that is, so it is kept in
+`<state dir>/incidents/`, not in the broker store. A session that ends with `device_lost` names
+itself on its device's incident, or opens one (`device_incidents::session_lost`).
 
 ### The backend rule (#2428)
 
@@ -895,8 +942,8 @@ One SQLite database, `<state dir>/broker/broker.db` (owner-only mode, busy timeo
 the holder and device locks. `$SIMEE_STATE_DIR` moves it, as it moves everything else; without a
 state directory the broker methods say so and leases can't be taken. Tables: `schema`,
 `config`, `holders`, `maintainer`, `leases`, `sessions` (requests and receipts), `journal`,
-`host_stack`, `pools`, `members`, `plan_runs`, `plan_steps`, `incidents`. Plan artifacts are
-files under `broker/plans/`; the perf store gets each run's step timings as a series (#2468).
+`host_stack`, `pools`, `members`, `plan_runs`, `plan_steps`. Plan artifacts are
+files under `broker/plans/`, device incidents under `incidents/` beside `broker/` (#2469); the perf store gets each run's step timings as a series (#2468).
 
 Why SQLite and not JSON lines under the state directory (simee's other state):
 
@@ -1054,7 +1101,7 @@ it to bring it in line with this design (the issues still need these edits).
 | 7 | #2466 pools | `sim_core::broker::pool`, `pool_*` methods, warm-up and shedding by verdict | Warm-up uses `admission: refuse` and yields to waiting sessions; `backoff` sheds idle members |
 | 8 | #2465 sessions | `sim_core::broker::admission` and its decision order, `session_*`, `sessions`, `session_requirement_check`, `broker_config` (strict, per-kind retention), `broker_stats`, receipts, `from_automobile_v1`, the config converter, restart recovery tests | Storage is SQLite (decided here); `request_id` replay and `reissue: true` on `session_open` rotate the lease secret when the session is ready (`session_status` never does), and `request_id` of at least 122 random bits (AutoMobile's v4 UUIDs accepted); refusal codes; retention 30 days by default, per kind; no adoption of `ambroker-*` devices or receipts |
 | 9 | #2468 plan runs | `plan_*` methods over the dispatcher, run rows, artifacts, perf series | Runs are not resumed after a crash (`interrupted`) |
-| 10 | #2469 feeds and incidents | `watch` feeds, `device_incident(s)` rows in the broker store; strict mode on by default once AutoMobile's broker is removed | Incidents live in the broker store |
+| 10 | #2469 feeds and incidents | `perf_watch`, `failures_watch` and `logs_watch`, `device_incidents` (all built); strict mode on by default once AutoMobile's broker is removed | Incidents are files in the state directory, written by the process that sees the loss |
 | 11 | #2494 desktop ownership | Holder badge, take over, pools and sessions view | Reads `device_leases`, `sessions`, `pools`; the implicit input lease itself lands in #2461 |
 
 #2463 and #2464 can proceed in parallel once #2462 lands. #2466 needs #2464 (members reset
