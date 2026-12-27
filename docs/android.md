@@ -3528,6 +3528,18 @@ loads the driver 0.6 s or more before surfaceflinger starts. Not done: blocking 
 Measured in the issue (GitHub runner, KVM, 37.2 `default`, 4 CPUs, 4096 MB, arms taking turns, medians
 of 6): boot completed 18.0 s (17.7 to 18.1) before, 13.2 s (12.9 to 13.4) with the driver loaded early.
 
+### The touchscreen's driver in first-stage init, x86 (#5643)
+
+`dlkm_loader` also loads `virtio_input.ko`, and on API 37 Android's input service starts at about the same
+time. A touchscreen that the kernel adds after the service has started is sometimes never picked up: `getevent`
+shows its events, `dumpsys input` doesn't list it, and taps and swipes from the host do nothing until the next
+boot. Why Android misses it is not known; it logs nothing about it. From the service's start to the
+touchscreen, in 24 warm boots each on GitHub runners: -4150 to -2970 ms on API 36 `default`, -1697 to +286 ms on
+37.2 `default`, where 2 boots were late and one of them had no touchscreen.
+
+So emu loads `virtio_input.ko` in first-stage init too (`emu_avd::balloon_driver::input`), in the same archive
+and on the same boards as the GPU's driver. The stock emulator and arm64 images weren't checked for this.
+
 ### Vulkan memory on API 34 and older (#5317)
 
 These guests map host-visible Vulkan memory through a block of the goldfish address space
