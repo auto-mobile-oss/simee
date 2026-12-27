@@ -36,7 +36,7 @@ fn head_of(c: &mut TcpStream) -> String {
 }
 
 fn net(names: &[(&str, SocketAddr)]) -> Net {
-    let mut net = Net::new();
+    let mut net = Net::new(Mocks::default());
     net.known = names.iter().map(|(n, a)| ((*n).to_owned(), *a)).collect();
     net
 }
@@ -144,7 +144,9 @@ fn what_goes_wrong_has_its_code() {
         ("http://192.168.1.9:8765/", "blocked_destination"),
         ("ws://api.test/", "invalid_url"),
     ] {
-        let problem = get(&net, json!({"url": url, "timeoutMs": 400})).unwrap_err();
+        // Windows asks a closed port again for about two seconds before it calls it refused.
+        let limit = if code == "connection_refused" { 10_000 } else { 400 };
+        let problem = get(&net, json!({"url": url, "timeoutMs": limit})).unwrap_err();
         assert_eq!(problem.code, code, "{url}: {}", problem.message);
     }
     let problem = get(&net, json!({"url": "http://loop.test/", "headers": {"Cookie": "a"}})).unwrap_err();
