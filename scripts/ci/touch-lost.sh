@@ -40,6 +40,7 @@ boot() { # ROUND ARM
   early=$(grep -c 'init *: Loaded* *.*virtio_input.ko\|init *: Loading module /lib/modules/virtio_input.ko' "$l-logcat.txt")
   crash=$(grep -c 'FATAL EXCEPTION\|Fatal signal' "$l-logcat.txt")
   echo "RESULT $r $arm touchscreen=$has frames=$frames first_stage=$early boot_s=$BOOT_S crashes=$crash"
+  with_timeout "$BENCH_ADB" -s "$serial" exec-out screencap -p >"$l.png"
   gzip -f "$l-logcat.txt"
   android_stop "$BOOT_PID" "$port"
 }
