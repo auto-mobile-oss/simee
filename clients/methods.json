@@ -7835,7 +7835,7 @@
     },
     {
       "deprecated": null,
-      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only (#4139)",
+      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only",
       "input_schema": {
         "properties": {
           "activity": {
