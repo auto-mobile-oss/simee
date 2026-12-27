@@ -5,7 +5,7 @@
 //! process killed anywhere loses nothing, and the same call again finishes the move
 //! ([`Env::relocate`] says how it tells what is left to do).
 //!
-//! What a copy leaves out ([`left_out`]): lock files, sockets and frame rings, which belong to a
+//! What a copy leaves out: lock files, sockets and frame rings, which belong to a
 //! running emulator. What it changes: values in the AVD's own `.ini` files that name the old
 //! directory. The stock emulator's overlays name their base image by file name alone, so they move
 //! as they are.
@@ -368,7 +368,7 @@ fn copy(from: &Path, known_as: &Path, to: &Path, home: &Path, step: Step, stoppe
     Ok(largest.1)
 }
 
-/// The hidden neighbour of `<dir>/<name>.avd` with `suffix`.
+/// The hidden neighbor of `<dir>/<name>.avd` with `suffix`.
 fn beside(dir: &Path, name: &str, suffix: &str) -> PathBuf {
     dir.with_file_name(format!(".{name}.avd.{suffix}"))
 }
