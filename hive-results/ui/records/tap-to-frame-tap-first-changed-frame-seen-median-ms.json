@@ -1,0 +1,190 @@
+{
+ "benchmark": "x86-use-ui",
+ "args": "ui",
+ "note": "qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The disk of the second boots: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28",
+ "host_start": {
+  "date": "2026-12-26T22:49:44Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 2.51,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "host_end": {
+  "date": "2026-12-27T01:18:31Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 1.38,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "record": {
+  "bench": "x86-use-ui",
+  "bench_version": "x86-use.py@33a81b4d0b99",
+  "rounds": 5,
+  "args": "ui",
+  "date": "2026-12-26T22:49:44Z",
+  "commit": "0ae725607",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.51,
+  "load1_end": 1.38,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "passed before each of 10 boots, 5 after a wait",
+  "load": null,
+  "github_run": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "noisy: tap to frame: tap -> first changed frame seen, median ms (soft) IQR/p50 0.18 over its budget 0.15"
+  ],
+  "noisy": [
+   "tap to frame: tap -> first changed frame seen, median ms (soft) IQR/p50 0.18 over its budget 0.15"
+  ]
+ },
+ "arms": [
+  "qemu",
+  "soft"
+ ],
+ "medians": {
+  "qemu": {
+   "tap to frame: tap -> first changed frame seen, median ms": 109.14025
+  },
+  "soft": {
+   "tap to frame: tap -> first changed frame seen, median ms": 71.817532
+  }
+ },
+ "spread": {
+  "qemu": {
+   "tap to frame: tap -> first changed frame seen, median ms": {
+    "n": 5,
+    "p50": 109.14025,
+    "p95": 117.097049,
+    "iqr": 0.9368070000000017,
+    "stddev": 5.428843834422789,
+    "rel_iqr": 0.008583515247582827,
+    "budget": 0.15,
+    "noisy": false
+   }
+  },
+  "soft": {
+   "tap to frame: tap -> first changed frame seen, median ms": {
+    "n": 5,
+    "p50": 71.817532,
+    "p95": 82.5992588,
+    "iqr": 13.146589000000006,
+    "stddev": 7.099601856338529,
+    "rel_iqr": 0.1830554271901185,
+    "budget": 0.15,
+    "noisy": true
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 108.599322,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 118.987279,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 109.14025,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "qemu",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 104.14885699999999,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "qemu",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 109.536129,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 68.99300099999999,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 71.817532,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 82.714176,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 82.13959,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft",
+   "metric": "tap to frame: tap -> first changed frame seen, median ms",
+   "value": 68.280961,
+   "load1": null
+  }
+ ]
+}

@@ -1,0 +1,1494 @@
+--- 2026-12-26T22:39:01Z ui
+[22:39:01] ui on 6.1.189, 4 CPUs, 15 GB, 31G free; tree 0ae72560775c7e8c8ac20ab599144f1bec65ec17
+[22:39:01] provision-ui
+SDK: /workspaces/x86-hive/sdk
+have platform-tools
+have system-images;android-36;default;x86_64
+have QEMU 11.1 (/workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64)
+have renderer (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64: simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have renderer r37.3.10 (/workspaces/x86-hive/sdk/simee/renderer/37.3.10/lib64)
+have renderer fork simee-2026.12.27 (/workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64, over simee r37.3.10)
+emu will use /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (simee's gfxstream release simee-2026.12.27 (preferred; rest of lib64 from simee r37.3.10))
+SDK: /workspaces/x86-hive/sdk
+have build-tools;36.0.0
+SDK: /workspaces/x86-hive/sdk
+have platforms;android-36
+created bench at /workspaces/x86-hive/avd/bench.avd
+[22:39:01] measuring: {"arms": "qemu soft", "rounds": "5", "windows": "", "loads": "", "gate": "yes", "prepare": "soft", "check": "3"}
+[22:39:01] the host has 16227 MB, and had 16227 before it was asked for more
+[22:42:54] prepare: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:44:10] 0 soft | from a completed boot until it uses less than a core, s = 60.2
+[22:45:29] 0 soft | to stop, s = 7.52e-05
+[22:45:29] 0 soft | all vCPUs' counters at the end of epare: blocks, thousands = 9411
+[22:45:29] 0 soft | all vCPUs' counters at the end of epare: lookups, thousands = 6.877e+04
+[22:45:29] 0 soft | all vCPUs' counters at the end of epare: entries, thousands = 1.45e+05
+[22:47:38] warm-qemu: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:47:38] warm-up, not counted: qemu: 125.7 s
+[22:47:48] 0 qemu | to stop, s = 10.47
+[22:47:51] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 3.29, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:49:44] warm-soft: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:49:44] warm-up, not counted: soft: 82.0 s
+[22:49:44] 0 soft | to stop, s = 0.1773
+[22:49:44] 0 soft | all vCPUs' counters at the end of -soft: blocks, thousands = 4199
+[22:49:44] 0 soft | all vCPUs' counters at the end of -soft: lookups, thousands = 2.05e+04
+[22:49:44] 0 soft | all vCPUs' counters at the end of -soft: entries, thousands = 3.735e+04
+[22:49:47] waiting for a quiet host (1 of 900 s): load: the 1-minute load is 2.39, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[22:52:05] ui-qemu-1: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[22:53:36] 1 qemu | from a completed boot until it uses less than a core, s = 75.61
+[22:53:42] 1 qemu | API: tap, ms = 9.024
+[22:53:43] 1 qemu | API: screenshot to a file, ms = 10.99
+[22:53:43] 1 qemu | API: tap, then a screenshot, ms = 19.25
+[22:53:53] 1 qemu | API: the first observe, which starts its reader, s = 9.91
+[22:56:03] 1 qemu | API: observe, ms = 8195
+[22:57:33] 1 qemu | API: observe after a tap, ms = 8068
+[22:58:03] 1 qemu | API: observe with the stock tool, ms = 7578
+[22:58:45] 1 qemu | API: launch Settings, ms = 6936
+[22:59:14] 1 qemu | tap to frame: api round trip (identity), median ms = 0.3575
+[22:59:14] 1 qemu | tap to frame: touch down reply (API receive + input sent), median ms = 0.6748
+[22:59:14] 1 qemu | tap to frame: input sent -> first changed frame seen, median ms = 107.9
+[22:59:14] 1 qemu | tap to frame: input sent -> first changed frame seen, p90 ms = 505
+[22:59:14] 1 qemu | tap to frame: tap -> first changed frame seen, median ms = 108.6
+[22:59:14] 1 qemu | tap to frame: tap -> first changed frame seen, p90 ms = 505.8
+[22:59:14] 1 qemu | tap to frame: taps without a frame = 0
+[23:00:09] 1 qemu | Settings, the boot's first start, ms = 4190
+[23:00:09] 1 qemu | Settings, cold start, ms = 4322
+[23:00:32] 1 qemu | Settings, start from the background, ms = 813
+[23:00:32] 1 qemu | Settings, start from the background, `am start -W` by adb, ms = 1306
+[23:02:11] 1 qemu | the playground app (Compose), the boot's first start, ms = 1.637e+04
+[23:02:11] 1 qemu | the playground app (Compose), cold start, ms = 1.443e+04
+[23:02:30] 1 qemu | the playground app (Compose), start from the background, ms = 576.5
+[23:02:30] 1 qemu | the playground app (Compose), start from the background, `am start -W` by adb, ms = 1136
+[23:03:02] 1 qemu | launcher swipes, first run: frames a second = 14.62
+[23:03:02] 1 qemu | launcher swipes, first run: frame time p50, ms = 61
+[23:03:02] 1 qemu | launcher swipes, first run: frame time p90, ms = 113
+[23:03:02] 1 qemu | launcher swipes, first run: frame time p99, ms = 250
+[23:03:02] 1 qemu | launcher swipes, first run: janky frames, % = 65.79
+[23:03:02] 1 qemu | launcher swipes, first run: host CPU, cores = 2.029
+[23:03:32] 1 qemu | launcher swipes, second run: frames a second = 14.92
+[23:03:32] 1 qemu | launcher swipes, second run: frame time p50, ms = 61
+[23:03:32] 1 qemu | launcher swipes, second run: frame time p90, ms = 113
+[23:03:32] 1 qemu | launcher swipes, second run: frame time p99, ms = 150
+[23:03:32] 1 qemu | launcher swipes, second run: janky frames, % = 68.04
+[23:03:32] 1 qemu | launcher swipes, second run: host CPU, cores = 1.939
+[23:04:13] 1 qemu | scrolling Settings, first run: frames a second = 21.88
+[23:04:13] 1 qemu | scrolling Settings, first run: frame time p50, ms = 57
+[23:04:13] 1 qemu | scrolling Settings, first run: frame time p90, ms = 81
+[23:04:13] 1 qemu | scrolling Settings, first run: frame time p99, ms = 117
+[23:04:13] 1 qemu | scrolling Settings, first run: janky frames, % = 71
+[23:04:13] 1 qemu | scrolling Settings, first run: host CPU, cores = 2.168
+[23:04:43] 1 qemu | scrolling Settings, second run: frames a second = 22.5
+[23:04:43] 1 qemu | scrolling Settings, second run: frame time p50, ms = 53
+[23:04:43] 1 qemu | scrolling Settings, second run: frame time p90, ms = 77
+[23:04:43] 1 qemu | scrolling Settings, second run: frame time p99, ms = 101
+[23:04:43] 1 qemu | scrolling Settings, second run: janky frames, % = 67.86
+[23:04:43] 1 qemu | scrolling Settings, second run: host CPU, cores = 2.13
+[23:05:26] 1 qemu | android-jank.sh on the launcher: frame time p50, ms = 57
+[23:05:26] 1 qemu | android-jank.sh on the launcher: frame time p90, ms = 101
+[23:05:26] 1 qemu | android-jank.sh on the launcher: frames in 20 swipes = 235
+[23:05:26] 1 qemu | android-jank.sh on the launcher: janky frames, % = 70.21
+[23:05:26] 1 qemu | the guest's clock against the host's, % = 99.97
+[23:05:26] 1 qemu | the host's own other guests took, s of CPU = 0.23
+[23:05:37] 1 qemu | to stop, s = 10.66
+[23:07:08] ui-soft-1: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[23:08:08] 1 soft | from a completed boot until it uses less than a core, s = 45.37
+[23:08:15] 1 soft | API: tap, ms = 9.027
+[23:08:15] 1 soft | API: screenshot to a file, ms = 9.283
+[23:08:15] 1 soft | API: tap, then a screenshot, ms = 22.21
+[23:08:24] 1 soft | API: the first observe, which starts its reader, s = 8.321
+[23:10:25] 1 soft | API: observe, ms = 7556
+[23:11:48] 1 soft | API: observe after a tap, ms = 7623
+[23:12:16] 1 soft | API: observe with the stock tool, ms = 7007
+[23:12:57] 1 soft | API: launch Settings, ms = 6721
+[23:13:22] 1 soft | tap to frame: api round trip (identity), median ms = 0.3478
+[23:13:22] 1 soft | tap to frame: touch down reply (API receive + input sent), median ms = 0.703
+[23:13:22] 1 soft | tap to frame: input sent -> first changed frame seen, median ms = 68.35
+[23:13:22] 1 soft | tap to frame: input sent -> first changed frame seen, p90 ms = 81.99
+[23:13:22] 1 soft | tap to frame: tap -> first changed frame seen, median ms = 68.99
+[23:13:22] 1 soft | tap to frame: tap -> first changed frame seen, p90 ms = 82.66
+[23:13:22] 1 soft | tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms = 4.992
+[23:13:22] 1 soft | tap to frame: guest kernel event -> SurfaceFlinger present, median ms = 58
+[23:13:22] 1 soft | tap to frame: host: tap -> kernel + present -> seen, median ms = 20.12
+[23:13:22] 1 soft | tap to frame: taps without a frame = 0
+[23:14:12] 1 soft | Settings, the boot's first start, ms = 3863
+[23:14:12] 1 soft | Settings, cold start, ms = 3004
+[23:14:34] 1 soft | Settings, start from the background, ms = 528
+[23:14:34] 1 soft | Settings, start from the background, `am start -W` by adb, ms = 1088
+[23:15:49] 1 soft | the playground app (Compose), the boot's first start, ms = 1.177e+04
+[23:15:49] 1 soft | the playground app (Compose), cold start, ms = 9467
+[23:16:06] 1 soft | the playground app (Compose), start from the background, ms = 384.5
+[23:16:06] 1 soft | the playground app (Compose), start from the background, `am start -W` by adb, ms = 905
+[23:16:39] 1 soft | launcher swipes, first run: frames a second = 21.19
+[23:16:39] 1 soft | launcher swipes, first run: frame time p50, ms = 29
+[23:16:39] 1 soft | launcher swipes, first run: frame time p90, ms = 69
+[23:16:39] 1 soft | launcher swipes, first run: frame time p99, ms = 150
+[23:16:39] 1 soft | launcher swipes, first run: janky frames, % = 30.67
+[23:16:39] 1 soft | launcher swipes, first run: host CPU, cores = 1.706
+[23:17:09] 1 soft | launcher swipes, second run: frames a second = 22.04
+[23:17:09] 1 soft | launcher swipes, second run: frame time p50, ms = 30
+[23:17:09] 1 soft | launcher swipes, second run: frame time p90, ms = 65
+[23:17:09] 1 soft | launcher swipes, second run: frame time p99, ms = 125
+[23:17:09] 1 soft | launcher swipes, second run: janky frames, % = 27.75
+[23:17:09] 1 soft | launcher swipes, second run: host CPU, cores = 1.657
+[23:17:49] 1 soft | scrolling Settings, first run: frames a second = 35.38
+[23:17:49] 1 soft | scrolling Settings, first run: frame time p50, ms = 26
+[23:17:49] 1 soft | scrolling Settings, first run: frame time p90, ms = 38
+[23:17:49] 1 soft | scrolling Settings, first run: frame time p99, ms = 57
+[23:17:49] 1 soft | scrolling Settings, first run: janky frames, % = 9.57
+[23:17:49] 1 soft | scrolling Settings, first run: host CPU, cores = 1.973
+[23:18:19] 1 soft | scrolling Settings, second run: frames a second = 35.46
+[23:18:19] 1 soft | scrolling Settings, second run: frame time p50, ms = 27
+[23:18:19] 1 soft | scrolling Settings, second run: frame time p90, ms = 40
+[23:18:19] 1 soft | scrolling Settings, second run: frame time p99, ms = 61
+[23:18:19] 1 soft | scrolling Settings, second run: janky frames, % = 10.63
+[23:18:19] 1 soft | scrolling Settings, second run: host CPU, cores = 1.982
+[23:19:03] 1 soft | android-jank.sh on the launcher: frame time p50, ms = 36
+[23:19:03] 1 soft | android-jank.sh on the launcher: frame time p90, ms = 85
+[23:19:03] 1 soft | android-jank.sh on the launcher: frames in 20 swipes = 281
+[23:19:03] 1 soft | android-jank.sh on the launcher: janky frames, % = 45.2
+[23:19:03] 1 soft | the guest's clock against the host's, % = 100
+[23:19:03] 1 soft | the host's own other guests took, s of CPU = 0.21
+[23:19:04] 1 soft | to stop, s = 0.3777
+[23:19:04] 1 soft | all vCPUs' counters at the end of oft-1: blocks, thousands = 2.879e+04
+[23:19:04] 1 soft | all vCPUs' counters at the end of oft-1: lookups, thousands = 1.704e+05
+[23:19:04] 1 soft | all vCPUs' counters at the end of oft-1: entries, thousands = 3.111e+05
+
+=== TABLE
+## ui, 1 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| launcher swipes, second run: frames a second | 14.92 (14.92) | 22.04 (22.04) | 1.48 | not all rounds yet |
+| launcher swipes, second run: frame time p50, ms | 61 (61) | 30 (30) | 0.49 | not all rounds yet |
+| launcher swipes, second run: frame time p90, ms | 113 (113) | 65 (65) | 0.58 | not all rounds yet |
+| launcher swipes, second run: janky frames, % | 68.04 (68.04) | 27.75 (27.75) | 0.41 | not all rounds yet |
+| launcher swipes, second run: host CPU, cores | 1.939 (1.939) | 1.657 (1.657) | 0.85 | not all rounds yet |
+| scrolling Settings, second run: frames a second | 22.5 (22.5) | 35.46 (35.46) | 1.58 | not all rounds yet |
+| scrolling Settings, second run: frame time p50, ms | 53 (53) | 27 (27) | 0.51 | not all rounds yet |
+| scrolling Settings, second run: janky frames, % | 67.86 (67.86) | 10.63 (10.63) | 0.16 | not all rounds yet |
+| Settings, cold start, ms | 4322 (4322) | 3004 (3004) | 0.70 | not all rounds yet |
+| the playground app (Compose), cold start, ms | 1.443e+04 (1.443e+04) | 9467 (9467) | 0.66 | not all rounds yet |
+| the playground app (Compose), start from the background, ms | 576.5 (576.5) | 384.5 (384.5) | 0.67 | not all rounds yet |
+| tap to frame: tap -> first changed frame seen, median ms | 108.6 (108.6) | 68.99 (68.99) | 0.64 | not all rounds yet |
+| API: tap, then a screenshot, ms | 19.25 (19.25) | 22.21 (22.21) | 1.15 | not all rounds yet |
+| API: observe, ms | 8195 (8195) | 7556 (7556) | 0.92 | not all rounds yet |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 75.61 (75.61) | 45.37 (45.37) | 0.60 |  |
+| API: tap, ms | 9.024 (9.024) | 9.027 (9.027) | 1.00 |  |
+| API: screenshot to a file, ms | 10.99 (10.99) | 9.283 (9.283) | 0.84 |  |
+| API: the first observe, which starts its reader, s | 9.91 (9.91) | 8.321 (8.321) | 0.84 |  |
+| API: observe after a tap, ms | 8068 (8068) | 7623 (7623) | 0.94 |  |
+| API: observe with the stock tool, ms | 7578 (7578) | 7007 (7007) | 0.92 |  |
+| API: launch Settings, ms | 6936 (6936) | 6721 (6721) | 0.97 |  |
+| tap to frame: api round trip (identity), median ms | 0.3575 (0.3575) | 0.3478 (0.3478) | 0.97 |  |
+| tap to frame: touch down reply (API receive + input sent), median ms | 0.6748 (0.6748) | 0.703 (0.703) | 1.04 |  |
+| tap to frame: input sent -> first changed frame seen, median ms | 107.9 (107.9) | 68.35 (68.35) | 0.63 |  |
+| tap to frame: input sent -> first changed frame seen, p90 ms | 505 (505) | 81.99 (81.99) | 0.16 |  |
+| tap to frame: tap -> first changed frame seen, p90 ms | 505.8 (505.8) | 82.66 (82.66) | 0.16 |  |
+| tap to frame: taps without a frame | 0 (0) | 0 (0) |  |  |
+| Settings, the boot's first start, ms | 4190 (4190) | 3863 (3863) | 0.92 |  |
+| Settings, start from the background, ms | 813 (813) | 528 (528) | 0.65 |  |
+| Settings, start from the background, `am start -W` by adb, ms | 1306 (1306) | 1088 (1088) | 0.83 |  |
+| the playground app (Compose), the boot's first start, ms | 1.637e+04 (1.637e+04) | 1.177e+04 (1.177e+04) | 0.72 |  |
+| the playground app (Compose), start from the background, `am start -W` by adb, ms | 1136 (1136) | 905 (905) | 0.80 |  |
+| launcher swipes, first run: frames a second | 14.62 (14.62) | 21.19 (21.19) | 1.45 |  |
+| launcher swipes, first run: frame time p50, ms | 61 (61) | 29 (29) | 0.48 |  |
+| launcher swipes, first run: frame time p90, ms | 113 (113) | 69 (69) | 0.61 |  |
+| launcher swipes, first run: frame time p99, ms | 250 (250) | 150 (150) | 0.60 |  |
+| launcher swipes, first run: janky frames, % | 65.79 (65.79) | 30.67 (30.67) | 0.47 |  |
+| launcher swipes, first run: host CPU, cores | 2.029 (2.029) | 1.706 (1.706) | 0.84 |  |
+| launcher swipes, second run: frame time p99, ms | 150 (150) | 125 (125) | 0.83 |  |
+| scrolling Settings, first run: frames a second | 21.88 (21.88) | 35.38 (35.38) | 1.62 |  |
+| scrolling Settings, first run: frame time p50, ms | 57 (57) | 26 (26) | 0.46 |  |
+| scrolling Settings, first run: frame time p90, ms | 81 (81) | 38 (38) | 0.47 |  |
+| scrolling Settings, first run: frame time p99, ms | 117 (117) | 57 (57) | 0.49 |  |
+| scrolling Settings, first run: janky frames, % | 71 (71) | 9.57 (9.57) | 0.13 |  |
+| scrolling Settings, first run: host CPU, cores | 2.168 (2.168) | 1.973 (1.973) | 0.91 |  |
+| scrolling Settings, second run: frame time p90, ms | 77 (77) | 40 (40) | 0.52 |  |
+| scrolling Settings, second run: frame time p99, ms | 101 (101) | 61 (61) | 0.60 |  |
+| scrolling Settings, second run: host CPU, cores | 2.13 (2.13) | 1.982 (1.982) | 0.93 |  |
+| android-jank.sh on the launcher: frame time p50, ms | 57 (57) | 36 (36) | 0.63 |  |
+| android-jank.sh on the launcher: frame time p90, ms | 101 (101) | 85 (85) | 0.84 |  |
+| android-jank.sh on the launcher: frames in 20 swipes | 235 (235) | 281 (281) | 1.20 |  |
+| android-jank.sh on the launcher: janky frames, % | 70.21 (70.21) | 45.2 (45.2) | 0.64 |  |
+| the guest's clock against the host's, % | 99.97 (99.97) | 100 (100) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.23 (0.23) | 0.21 (0.21) | 0.91 |  |
+| to stop, s | 10.66 (10.66) | 0.3777 (0.3777) | 0.04 |  |
+| tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms | none | 4.992 (4.992) |  |  |
+| tap to frame: guest kernel event -> SurfaceFlinger present, median ms | none | 58 (58) |  |  |
+| tap to frame: host: tap -> kernel + present -> seen, median ms | none | 20.12 (20.12) |  |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 2.879e+04 (2.879e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 1.704e+05 (1.704e+05) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 3.111e+05 (3.111e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held
+
+**Guest: clock source**
+
+- qemu: tsc
+- soft: tsc
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10
+- soft: 10
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019384 kB
+- soft: 4 MemTotal:        2019568 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu
+
+**observe came from**
+
+- qemu: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"}
+- soft: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"}
+
+**launch came from**
+
+- qemu: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'}
+- soft: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'}
+
+**Settings: cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD COLD
+- soft: COLD COLD COLD COLD COLD COLD
+
+**the playground app (Compose): cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD
+- soft: COLD COLD COLD COLD COLD
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th; emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war; emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad; emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 2 boots, all behind the quiet gate, 1 of them after a wait; most steal in one: 0.01 % of the CPU time (ui-soft-1). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable launcher-swipes-second-run-frames-a-second.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable launcher-swipes-second-run-frame-time-p50-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable launcher-swipes-second-run-frame-time-p90-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable launcher-swipes-second-run-janky-frames.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable launcher-swipes-second-run-host-cpu-cores.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable scrolling-settings-second-run-frames-a-second.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable scrolling-settings-second-run-frame-time-p50-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable scrolling-settings-second-run-janky-frames.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable settings-cold-start-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable the-playground-app-compose-cold-start-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable the-playground-app-compose-start-from-the-background-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable tap-to-frame-tap-first-changed-frame-seen-median-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable api-tap-then-a-screenshot-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable api-observe-ms.json: the quiet gate did not run (only 1 of 5 rounds are there); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[23:19:08] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.29, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[23:20:49] ui-soft-2: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[23:21:49] 2 soft | from a completed boot until it uses less than a core, s = 45.39
+[23:21:56] 2 soft | API: tap, ms = 8.923
+[23:21:56] 2 soft | API: screenshot to a file, ms = 12.53
+[23:21:57] 2 soft | API: tap, then a screenshot, ms = 22.58
+[23:22:05] 2 soft | API: the first observe, which starts its reader, s = 8.541
+[23:24:08] 2 soft | API: observe, ms = 7634
+[23:25:34] 2 soft | API: observe after a tap, ms = 7813
+[23:26:04] 2 soft | API: observe with the stock tool, ms = 7477
+[23:26:51] 2 soft | API: launch Settings, ms = 7960
+[23:27:17] 2 soft | tap to frame: api round trip (identity), median ms = 0.3484
+[23:27:17] 2 soft | tap to frame: touch down reply (API receive + input sent), median ms = 0.7023
+[23:27:17] 2 soft | tap to frame: input sent -> first changed frame seen, median ms = 71.13
+[23:27:17] 2 soft | tap to frame: input sent -> first changed frame seen, p90 ms = 83.08
+[23:27:17] 2 soft | tap to frame: tap -> first changed frame seen, median ms = 71.82
+[23:27:17] 2 soft | tap to frame: tap -> first changed frame seen, p90 ms = 83.83
+[23:27:17] 2 soft | tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms = 5.339
+[23:27:17] 2 soft | tap to frame: guest kernel event -> SurfaceFlinger present, median ms = 62.53
+[23:27:17] 2 soft | tap to frame: host: tap -> kernel + present -> seen, median ms = 18.63
+[23:27:17] 2 soft | tap to frame: taps without a frame = 0
+[23:28:10] 2 soft | Settings, the boot's first start, ms = 5057
+[23:28:10] 2 soft | Settings, cold start, ms = 3310
+[23:28:33] 2 soft | Settings, start from the background, ms = 525
+[23:28:33] 2 soft | Settings, start from the background, `am start -W` by adb, ms = 1188
+[23:29:52] 2 soft | the playground app (Compose), the boot's first start, ms = 1.247e+04
+[23:29:52] 2 soft | the playground app (Compose), cold start, ms = 1.025e+04
+[23:30:12] 2 soft | the playground app (Compose), start from the background, ms = 455.5
+[23:30:12] 2 soft | the playground app (Compose), start from the background, `am start -W` by adb, ms = 1149
+[23:30:44] 2 soft | launcher swipes, first run: frames a second = 20.27
+[23:30:44] 2 soft | launcher swipes, first run: frame time p50, ms = 32
+[23:30:44] 2 soft | launcher swipes, first run: frame time p90, ms = 81
+[23:30:44] 2 soft | launcher swipes, first run: frame time p99, ms = 150
+[23:30:44] 2 soft | launcher swipes, first run: janky frames, % = 33.4
+[23:30:44] 2 soft | launcher swipes, first run: host CPU, cores = 1.773
+[23:31:14] 2 soft | launcher swipes, second run: frames a second = 20.38
+[23:31:14] 2 soft | launcher swipes, second run: frame time p50, ms = 34
+[23:31:14] 2 soft | launcher swipes, second run: frame time p90, ms = 77
+[23:31:14] 2 soft | launcher swipes, second run: frame time p99, ms = 117
+[23:31:14] 2 soft | launcher swipes, second run: janky frames, % = 37.92
+[23:31:14] 2 soft | launcher swipes, second run: host CPU, cores = 1.706
+[23:31:56] 2 soft | scrolling Settings, first run: frames a second = 33
+[23:31:56] 2 soft | scrolling Settings, first run: frame time p50, ms = 30
+[23:31:56] 2 soft | scrolling Settings, first run: frame time p90, ms = 48
+[23:31:56] 2 soft | scrolling Settings, first run: frame time p99, ms = 69
+[23:31:56] 2 soft | scrolling Settings, first run: janky frames, % = 15.97
+[23:31:56] 2 soft | scrolling Settings, first run: host CPU, cores = 2.027
+[23:32:26] 2 soft | scrolling Settings, second run: frames a second = 35.23
+[23:32:26] 2 soft | scrolling Settings, second run: frame time p50, ms = 28
+[23:32:26] 2 soft | scrolling Settings, second run: frame time p90, ms = 44
+[23:32:26] 2 soft | scrolling Settings, second run: frame time p99, ms = 65
+[23:32:26] 2 soft | scrolling Settings, second run: janky frames, % = 11.35
+[23:32:26] 2 soft | scrolling Settings, second run: host CPU, cores = 2.005
+[23:33:10] 2 soft | android-jank.sh on the launcher: frame time p50, ms = 38
+[23:33:10] 2 soft | android-jank.sh on the launcher: frame time p90, ms = 85
+[23:33:10] 2 soft | android-jank.sh on the launcher: frames in 20 swipes = 281
+[23:33:10] 2 soft | android-jank.sh on the launcher: janky frames, % = 50.53
+[23:33:11] 2 soft | the guest's clock against the host's, % = 99.99
+[23:33:11] 2 soft | the host's own other guests took, s of CPU = 0.2
+[23:33:11] 2 soft | to stop, s = 0.2739
+[23:33:11] 2 soft | all vCPUs' counters at the end of oft-2: blocks, thousands = 2.889e+04
+[23:33:11] 2 soft | all vCPUs' counters at the end of oft-2: lookups, thousands = 1.76e+05
+[23:33:11] 2 soft | all vCPUs' counters at the end of oft-2: entries, thousands = 3.174e+05
+[23:35:21] ui-qemu-2: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[23:36:47] 2 qemu | from a completed boot until it uses less than a core, s = 70.62
+[23:36:54] 2 qemu | API: tap, ms = 9.054
+[23:36:54] 2 qemu | API: screenshot to a file, ms = 10.86
+[23:36:54] 2 qemu | API: tap, then a screenshot, ms = 20.94
+[23:37:04] 2 qemu | API: the first observe, which starts its reader, s = 9.739
+[23:39:11] 2 qemu | API: observe, ms = 8006
+[23:40:42] 2 qemu | API: observe after a tap, ms = 8266
+[23:41:12] 2 qemu | API: observe with the stock tool, ms = 7220
+[23:42:04] 2 qemu | API: launch Settings, ms = 8661
+[23:42:35] 2 qemu | tap to frame: api round trip (identity), median ms = 0.3479
+[23:42:35] 2 qemu | tap to frame: touch down reply (API receive + input sent), median ms = 0.7355
+[23:42:35] 2 qemu | tap to frame: input sent -> first changed frame seen, median ms = 118.2
+[23:42:35] 2 qemu | tap to frame: input sent -> first changed frame seen, p90 ms = 528.9
+[23:42:35] 2 qemu | tap to frame: tap -> first changed frame seen, median ms = 119
+[23:42:35] 2 qemu | tap to frame: tap -> first changed frame seen, p90 ms = 529.6
+[23:42:35] 2 qemu | tap to frame: taps without a frame = 0
+[23:43:36] 2 qemu | Settings, the boot's first start, ms = 5042
+[23:43:36] 2 qemu | Settings, cold start, ms = 5125
+[23:44:00] 2 qemu | Settings, start from the background, ms = 940
+[23:44:00] 2 qemu | Settings, start from the background, `am start -W` by adb, ms = 1509
+[23:45:42] 2 qemu | the playground app (Compose), the boot's first start, ms = 1.695e+04
+[23:45:42] 2 qemu | the playground app (Compose), cold start, ms = 1.502e+04
+[23:46:00] 2 qemu | the playground app (Compose), start from the background, ms = 499.5
+[23:46:00] 2 qemu | the playground app (Compose), start from the background, `am start -W` by adb, ms = 1025
+[23:46:33] 2 qemu | launcher swipes, first run: frames a second = 13.38
+[23:46:33] 2 qemu | launcher swipes, first run: frame time p50, ms = 69
+[23:46:33] 2 qemu | launcher swipes, first run: frame time p90, ms = 125
+[23:46:33] 2 qemu | launcher swipes, first run: frame time p99, ms = 200
+[23:46:33] 2 qemu | launcher swipes, first run: janky frames, % = 74.14
+[23:46:33] 2 qemu | launcher swipes, first run: host CPU, cores = 2.109
+[23:47:02] 2 qemu | launcher swipes, second run: frames a second = 15.96
+[23:47:02] 2 qemu | launcher swipes, second run: frame time p50, ms = 53
+[23:47:02] 2 qemu | launcher swipes, second run: frame time p90, ms = 105
+[23:47:02] 2 qemu | launcher swipes, second run: frame time p99, ms = 150
+[23:47:02] 2 qemu | launcher swipes, second run: janky frames, % = 62.17
+[23:47:02] 2 qemu | launcher swipes, second run: host CPU, cores = 1.902
+[23:47:42] 2 qemu | scrolling Settings, first run: frames a second = 22.27
+[23:47:42] 2 qemu | scrolling Settings, first run: frame time p50, ms = 53
+[23:47:42] 2 qemu | scrolling Settings, first run: frame time p90, ms = 77
+[23:47:42] 2 qemu | scrolling Settings, first run: frame time p99, ms = 109
+[23:47:42] 2 qemu | scrolling Settings, first run: janky frames, % = 69.08
+[23:47:42] 2 qemu | scrolling Settings, first run: host CPU, cores = 2.16
+[23:48:12] 2 qemu | scrolling Settings, second run: frames a second = 24.54
+[23:48:12] 2 qemu | scrolling Settings, second run: frame time p50, ms = 48
+[23:48:12] 2 qemu | scrolling Settings, second run: frame time p90, ms = 69
+[23:48:12] 2 qemu | scrolling Settings, second run: frame time p99, ms = 101
+[23:48:12] 2 qemu | scrolling Settings, second run: janky frames, % = 59.72
+[23:48:12] 2 qemu | scrolling Settings, second run: host CPU, cores = 2.139
+[23:48:56] 2 qemu | android-jank.sh on the launcher: frame time p50, ms = 61
+[23:48:56] 2 qemu | android-jank.sh on the launcher: frame time p90, ms = 113
+[23:48:56] 2 qemu | android-jank.sh on the launcher: frames in 20 swipes = 256
+[23:48:56] 2 qemu | android-jank.sh on the launcher: janky frames, % = 67.97
+[23:48:56] 2 qemu | the guest's clock against the host's, % = 99.98
+[23:48:56] 2 qemu | the host's own other guests took, s of CPU = 0.21
+[23:49:07] 2 qemu | to stop, s = 10.68
+
+=== TABLE
+## ui, 2 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| launcher swipes, second run: frames a second | 15.44 (14.92, 15.96) | 21.21 (22.04, 20.38) | 1.37 | not all rounds yet |
+| launcher swipes, second run: frame time p50, ms | 57 (61, 53) | 32 (30, 34) | 0.56 | not all rounds yet |
+| launcher swipes, second run: frame time p90, ms | 109 (113, 105) | 71 (65, 77) | 0.65 | not all rounds yet |
+| launcher swipes, second run: janky frames, % | 65.11 (68.04, 62.17) | 32.84 (27.75, 37.92) | 0.50 | not all rounds yet |
+| launcher swipes, second run: host CPU, cores | 1.92 (1.939, 1.902) | 1.682 (1.657, 1.706) | 0.88 | not all rounds yet |
+| scrolling Settings, second run: frames a second | 23.52 (22.5, 24.54) | 35.35 (35.46, 35.23) | 1.50 | not all rounds yet |
+| scrolling Settings, second run: frame time p50, ms | 50.5 (53, 48) | 27.5 (27, 28) | 0.54 | not all rounds yet |
+| scrolling Settings, second run: janky frames, % | 63.79 (67.86, 59.72) | 10.99 (10.63, 11.35) | 0.17 | not all rounds yet |
+| Settings, cold start, ms | 4724 (4322, 5125) | 3157 (3004, 3310) | 0.67 | not all rounds yet |
+| the playground app (Compose), cold start, ms | 1.473e+04 (1.443e+04, 1.502e+04) | 9860 (9467, 1.025e+04) | 0.67 | not all rounds yet |
+| the playground app (Compose), start from the background, ms | 538 (576.5, 499.5) | 420 (384.5, 455.5) | 0.78 | not all rounds yet |
+| tap to frame: tap -> first changed frame seen, median ms | 113.8 (108.6, 119) | 70.41 (68.99, 71.82) | 0.62 | not all rounds yet |
+| API: tap, then a screenshot, ms | 20.1 (19.25, 20.94) | 22.4 (22.21, 22.58) | 1.11 | not all rounds yet |
+| API: observe, ms | 8100 (8195, 8006) | 7595 (7556, 7634) | 0.94 | not all rounds yet |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 73.11 (75.61, 70.62) | 45.38 (45.37, 45.39) | 0.62 |  |
+| API: tap, ms | 9.039 (9.024, 9.054) | 8.975 (9.027, 8.923) | 0.99 |  |
+| API: screenshot to a file, ms | 10.93 (10.99, 10.86) | 10.91 (9.283, 12.53) | 1.00 |  |
+| API: the first observe, which starts its reader, s | 9.825 (9.91, 9.739) | 8.431 (8.321, 8.541) | 0.86 |  |
+| API: observe after a tap, ms | 8167 (8068, 8266) | 7718 (7623, 7813) | 0.95 |  |
+| API: observe with the stock tool, ms | 7399 (7578, 7220) | 7242 (7007, 7477) | 0.98 |  |
+| API: launch Settings, ms | 7798 (6936, 8661) | 7340 (6721, 7960) | 0.94 |  |
+| tap to frame: api round trip (identity), median ms | 0.3527 (0.3575, 0.3479) | 0.3481 (0.3478, 0.3484) | 0.99 |  |
+| tap to frame: touch down reply (API receive + input sent), median ms | 0.7052 (0.6748, 0.7355) | 0.7027 (0.703, 0.7023) | 1.00 |  |
+| tap to frame: input sent -> first changed frame seen, median ms | 113.1 (107.9, 118.2) | 69.74 (68.35, 71.13) | 0.62 |  |
+| tap to frame: input sent -> first changed frame seen, p90 ms | 517 (505, 528.9) | 82.53 (81.99, 83.08) | 0.16 |  |
+| tap to frame: tap -> first changed frame seen, p90 ms | 517.7 (505.8, 529.6) | 83.25 (82.66, 83.83) | 0.16 |  |
+| tap to frame: taps without a frame | 0 (0, 0) | 0 (0, 0) |  |  |
+| Settings, the boot's first start, ms | 4616 (4190, 5042) | 4460 (3863, 5057) | 0.97 |  |
+| Settings, start from the background, ms | 876.5 (813, 940) | 526.5 (528, 525) | 0.60 |  |
+| Settings, start from the background, `am start -W` by adb, ms | 1407 (1306, 1509) | 1138 (1088, 1188) | 0.81 |  |
+| the playground app (Compose), the boot's first start, ms | 1.666e+04 (1.637e+04, 1.695e+04) | 1.212e+04 (1.177e+04, 1.247e+04) | 0.73 |  |
+| the playground app (Compose), start from the background, `am start -W` by adb, ms | 1081 (1136, 1025) | 1027 (905, 1149) | 0.95 |  |
+| launcher swipes, first run: frames a second | 14 (14.62, 13.38) | 20.73 (21.19, 20.27) | 1.48 |  |
+| launcher swipes, first run: frame time p50, ms | 65 (61, 69) | 30.5 (29, 32) | 0.47 |  |
+| launcher swipes, first run: frame time p90, ms | 119 (113, 125) | 75 (69, 81) | 0.63 |  |
+| launcher swipes, first run: frame time p99, ms | 225 (250, 200) | 150 (150, 150) | 0.67 |  |
+| launcher swipes, first run: janky frames, % | 69.97 (65.79, 74.14) | 32.03 (30.67, 33.4) | 0.46 |  |
+| launcher swipes, first run: host CPU, cores | 2.069 (2.029, 2.109) | 1.739 (1.706, 1.773) | 0.84 |  |
+| launcher swipes, second run: frame time p99, ms | 150 (150, 150) | 121 (125, 117) | 0.81 |  |
+| scrolling Settings, first run: frames a second | 22.08 (21.88, 22.27) | 34.19 (35.38, 33) | 1.55 |  |
+| scrolling Settings, first run: frame time p50, ms | 55 (57, 53) | 28 (26, 30) | 0.51 |  |
+| scrolling Settings, first run: frame time p90, ms | 79 (81, 77) | 43 (38, 48) | 0.54 |  |
+| scrolling Settings, first run: frame time p99, ms | 113 (117, 109) | 63 (57, 69) | 0.56 |  |
+| scrolling Settings, first run: janky frames, % | 70.04 (71, 69.08) | 12.77 (9.57, 15.97) | 0.18 |  |
+| scrolling Settings, first run: host CPU, cores | 2.164 (2.168, 2.16) | 2 (1.973, 2.027) | 0.92 |  |
+| scrolling Settings, second run: frame time p90, ms | 73 (77, 69) | 42 (40, 44) | 0.58 |  |
+| scrolling Settings, second run: frame time p99, ms | 101 (101, 101) | 63 (61, 65) | 0.62 |  |
+| scrolling Settings, second run: host CPU, cores | 2.134 (2.13, 2.139) | 1.993 (1.982, 2.005) | 0.93 |  |
+| android-jank.sh on the launcher: frame time p50, ms | 59 (57, 61) | 37 (36, 38) | 0.63 |  |
+| android-jank.sh on the launcher: frame time p90, ms | 107 (101, 113) | 85 (85, 85) | 0.79 |  |
+| android-jank.sh on the launcher: frames in 20 swipes | 245.5 (235, 256) | 281 (281, 281) | 1.14 |  |
+| android-jank.sh on the launcher: janky frames, % | 69.09 (70.21, 67.97) | 47.87 (45.2, 50.53) | 0.69 |  |
+| the guest's clock against the host's, % | 99.98 (99.97, 99.98) | 100 (100, 99.99) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.22 (0.23, 0.21) | 0.205 (0.21, 0.2) | 0.93 |  |
+| to stop, s | 10.67 (10.66, 10.68) | 0.3258 (0.3777, 0.2739) | 0.03 |  |
+| tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms | none | 5.165 (4.992, 5.339) |  |  |
+| tap to frame: guest kernel event -> SurfaceFlinger present, median ms | none | 60.27 (58, 62.53) |  |  |
+| tap to frame: host: tap -> kernel + present -> seen, median ms | none | 19.37 (20.12, 18.63) |  |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 2.879e+04 (2.879e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 1.704e+05 (1.704e+05) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 3.111e+05 (3.111e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: blocks, thousands | none | 2.889e+04 (2.889e+04) |  |  |
+| all vCPUs' counters at the end of oft-2: lookups, thousands | none | 1.76e+05 (1.76e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: entries, thousands | none | 3.174e+05 (3.174e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x2)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x2)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x2)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x2)
+
+**Guest: clock source**
+
+- qemu: tsc (x2)
+- soft: tsc (x2)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x2)
+- soft: 10 (x2)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x2)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x2)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019384 kB; 4 MemTotal:        2019380 kB
+- soft: 4 MemTotal:        2019568 kB; 4 MemTotal:        2019572 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x2)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x2)
+
+**observe came from**
+
+- qemu: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"} (x2)
+- soft: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"} (x2)
+
+**launch came from**
+
+- qemu: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'} (x2)
+- soft: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'} (x2)
+
+**Settings: cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD COLD (x2)
+- soft: COLD COLD COLD COLD COLD COLD (x2)
+
+**the playground app (Compose): cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD (x2)
+- soft: COLD COLD COLD COLD COLD (x2)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x2); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x2); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x2); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x2)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 4 boots, all behind the quiet gate, 2 of them after a wait; most steal in one: 0.01 % of the CPU time (ui-soft-1). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable launcher-swipes-second-run-frames-a-second.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable launcher-swipes-second-run-frame-time-p50-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable launcher-swipes-second-run-frame-time-p90-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable launcher-swipes-second-run-janky-frames.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable launcher-swipes-second-run-host-cpu-cores.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable scrolling-settings-second-run-frames-a-second.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable scrolling-settings-second-run-frame-time-p50-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable scrolling-settings-second-run-janky-frames.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable settings-cold-start-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable the-playground-app-compose-cold-start-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable the-playground-app-compose-start-from-the-background-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable tap-to-frame-tap-first-changed-frame-seen-median-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable api-tap-then-a-screenshot-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+NOT publishable api-observe-ms.json: the quiet gate did not run (only 2 of 5 rounds are there); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+=== END
+[23:51:21] ui-qemu-3: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[23:52:57] 3 qemu | from a completed boot until it uses less than a core, s = 80.73
+[23:53:03] 3 qemu | API: tap, ms = 9.153
+[23:53:04] 3 qemu | API: screenshot to a file, ms = 12.05
+[23:53:04] 3 qemu | API: tap, then a screenshot, ms = 19.37
+[23:53:14] 3 qemu | API: the first observe, which starts its reader, s = 10
+[23:55:31] 3 qemu | API: observe, ms = 8606
+[23:57:00] 3 qemu | API: observe after a tap, ms = 8031
+[23:57:30] 3 qemu | API: observe with the stock tool, ms = 7611
+[23:58:16] 3 qemu | API: launch Settings, ms = 7586
+[23:58:46] 3 qemu | tap to frame: api round trip (identity), median ms = 0.3328
+[23:58:46] 3 qemu | tap to frame: touch down reply (API receive + input sent), median ms = 0.6618
+[23:58:46] 3 qemu | tap to frame: input sent -> first changed frame seen, median ms = 108.5
+[23:58:46] 3 qemu | tap to frame: input sent -> first changed frame seen, p90 ms = 514.5
+[23:58:46] 3 qemu | tap to frame: tap -> first changed frame seen, median ms = 109.1
+[23:58:46] 3 qemu | tap to frame: tap -> first changed frame seen, p90 ms = 515.3
+[23:58:46] 3 qemu | tap to frame: taps without a frame = 0
+[23:59:41] 3 qemu | Settings, the boot's first start, ms = 4047
+[23:59:41] 3 qemu | Settings, cold start, ms = 4211
+[00:00:05] 3 qemu | Settings, start from the background, ms = 900
+[00:00:05] 3 qemu | Settings, start from the background, `am start -W` by adb, ms = 1414
+[00:01:47] 3 qemu | the playground app (Compose), the boot's first start, ms = 1.683e+04
+[00:01:47] 3 qemu | the playground app (Compose), cold start, ms = 1.544e+04
+[00:02:06] 3 qemu | the playground app (Compose), start from the background, ms = 504.5
+[00:02:06] 3 qemu | the playground app (Compose), start from the background, `am start -W` by adb, ms = 1095
+[00:02:39] 3 qemu | launcher swipes, first run: frames a second = 13.54
+[00:02:39] 3 qemu | launcher swipes, first run: frame time p50, ms = 69
+[00:02:39] 3 qemu | launcher swipes, first run: frame time p90, ms = 117
+[00:02:39] 3 qemu | launcher swipes, first run: frame time p99, ms = 200
+[00:02:39] 3 qemu | launcher swipes, first run: janky frames, % = 73.3
+[00:02:39] 3 qemu | launcher swipes, first run: host CPU, cores = 2.112
+[00:03:09] 3 qemu | launcher swipes, second run: frames a second = 13.12
+[00:03:09] 3 qemu | launcher swipes, second run: frame time p50, ms = 73
+[00:03:09] 3 qemu | launcher swipes, second run: frame time p90, ms = 121
+[00:03:09] 3 qemu | launcher swipes, second run: frame time p99, ms = 200
+[00:03:09] 3 qemu | launcher swipes, second run: janky frames, % = 75.66
+[00:03:09] 3 qemu | launcher swipes, second run: host CPU, cores = 2.011
+[00:03:49] 3 qemu | scrolling Settings, first run: frames a second = 22.31
+[00:03:49] 3 qemu | scrolling Settings, first run: frame time p50, ms = 57
+[00:03:49] 3 qemu | scrolling Settings, first run: frame time p90, ms = 81
+[00:03:49] 3 qemu | scrolling Settings, first run: frame time p99, ms = 125
+[00:03:49] 3 qemu | scrolling Settings, first run: janky frames, % = 72.93
+[00:03:49] 3 qemu | scrolling Settings, first run: host CPU, cores = 2.28
+[00:04:19] 3 qemu | scrolling Settings, second run: frames a second = 21.77
+[00:04:19] 3 qemu | scrolling Settings, second run: frame time p50, ms = 57
+[00:04:19] 3 qemu | scrolling Settings, second run: frame time p90, ms = 81
+[00:04:19] 3 qemu | scrolling Settings, second run: frame time p99, ms = 125
+[00:04:19] 3 qemu | scrolling Settings, second run: janky frames, % = 72.97
+[00:04:19] 3 qemu | scrolling Settings, second run: host CPU, cores = 2.182
+[00:05:03] 3 qemu | android-jank.sh on the launcher: frame time p50, ms = 65
+[00:05:03] 3 qemu | android-jank.sh on the launcher: frame time p90, ms = 129
+[00:05:03] 3 qemu | android-jank.sh on the launcher: frames in 20 swipes = 255
+[00:05:03] 3 qemu | android-jank.sh on the launcher: janky frames, % = 72.55
+[00:05:04] 3 qemu | the guest's clock against the host's, % = 99.95
+[00:05:04] 3 qemu | the host's own other guests took, s of CPU = 0.26
+[00:05:14] 3 qemu | to stop, s = 10.61
+[00:05:17] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.08, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[00:06:55] ui-soft-3: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[00:08:01] 3 soft | from a completed boot until it uses less than a core, s = 50.41
+[00:08:07] 3 soft | API: tap, ms = 9.151
+[00:08:08] 3 soft | API: screenshot to a file, ms = 7.963
+[00:08:08] 3 soft | API: tap, then a screenshot, ms = 21.46
+[00:08:17] 3 soft | API: the first observe, which starts its reader, s = 9.007
+[00:10:26] 3 soft | API: observe, ms = 8044
+[00:11:56] 3 soft | API: observe after a tap, ms = 8182
+[00:12:24] 3 soft | API: observe with the stock tool, ms = 7250
+[00:13:10] 3 soft | API: launch Settings, ms = 7115
+[00:13:37] 3 soft | tap to frame: api round trip (identity), median ms = 0.3581
+[00:13:37] 3 soft | tap to frame: touch down reply (API receive + input sent), median ms = 0.7354
+[00:13:37] 3 soft | tap to frame: input sent -> first changed frame seen, median ms = 82
+[00:13:37] 3 soft | tap to frame: input sent -> first changed frame seen, p90 ms = 87.47
+[00:13:37] 3 soft | tap to frame: tap -> first changed frame seen, median ms = 82.71
+[00:13:37] 3 soft | tap to frame: tap -> first changed frame seen, p90 ms = 88.19
+[00:13:37] 3 soft | tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms = 5.645
+[00:13:37] 3 soft | tap to frame: guest kernel event -> SurfaceFlinger present, median ms = 61.82
+[00:13:37] 3 soft | tap to frame: host: tap -> kernel + present -> seen, median ms = 20.92
+[00:13:37] 3 soft | tap to frame: taps without a frame = 0
+[00:14:29] 3 soft | Settings, the boot's first start, ms = 4164
+[00:14:29] 3 soft | Settings, cold start, ms = 3455
+[00:14:53] 3 soft | Settings, start from the background, ms = 578
+[00:14:53] 3 soft | Settings, start from the background, `am start -W` by adb, ms = 1233
+[00:16:13] 3 soft | the playground app (Compose), the boot's first start, ms = 1.274e+04
+[00:16:13] 3 soft | the playground app (Compose), cold start, ms = 1.041e+04
+[00:16:31] 3 soft | the playground app (Compose), start from the background, ms = 409
+[00:16:31] 3 soft | the playground app (Compose), start from the background, `am start -W` by adb, ms = 979.3
+[00:17:04] 3 soft | launcher swipes, first run: frames a second = 20.62
+[00:17:04] 3 soft | launcher swipes, first run: frame time p50, ms = 32
+[00:17:04] 3 soft | launcher swipes, first run: frame time p90, ms = 73
+[00:17:04] 3 soft | launcher swipes, first run: frame time p99, ms = 150
+[00:17:04] 3 soft | launcher swipes, first run: janky frames, % = 33.02
+[00:17:04] 3 soft | launcher swipes, first run: host CPU, cores = 1.823
+[00:17:34] 3 soft | launcher swipes, second run: frames a second = 20.96
+[00:17:34] 3 soft | launcher swipes, second run: frame time p50, ms = 31
+[00:17:34] 3 soft | launcher swipes, second run: frame time p90, ms = 69
+[00:17:34] 3 soft | launcher swipes, second run: frame time p99, ms = 125
+[00:17:34] 3 soft | launcher swipes, second run: janky frames, % = 33.39
+[00:17:34] 3 soft | launcher swipes, second run: host CPU, cores = 1.69
+[00:18:15] 3 soft | scrolling Settings, first run: frames a second = 33
+[00:18:15] 3 soft | scrolling Settings, first run: frame time p50, ms = 29
+[00:18:15] 3 soft | scrolling Settings, first run: frame time p90, ms = 48
+[00:18:15] 3 soft | scrolling Settings, first run: frame time p99, ms = 73
+[00:18:15] 3 soft | scrolling Settings, first run: janky frames, % = 17.13
+[00:18:15] 3 soft | scrolling Settings, first run: host CPU, cores = 2.045
+[00:18:45] 3 soft | scrolling Settings, second run: frames a second = 34.5
+[00:18:45] 3 soft | scrolling Settings, second run: frame time p50, ms = 29
+[00:18:45] 3 soft | scrolling Settings, second run: frame time p90, ms = 44
+[00:18:45] 3 soft | scrolling Settings, second run: frame time p99, ms = 65
+[00:18:45] 3 soft | scrolling Settings, second run: janky frames, % = 15.72
+[00:18:45] 3 soft | scrolling Settings, second run: host CPU, cores = 2.023
+[00:19:31] 3 soft | android-jank.sh on the launcher: frame time p50, ms = 46
+[00:19:31] 3 soft | android-jank.sh on the launcher: frame time p90, ms = 97
+[00:19:31] 3 soft | android-jank.sh on the launcher: frames in 20 swipes = 254
+[00:19:31] 3 soft | android-jank.sh on the launcher: janky frames, % = 57.09
+[00:19:31] 3 soft | the guest's clock against the host's, % = 100
+[00:19:31] 3 soft | the host's own other guests took, s of CPU = 0.18
+[00:19:31] 3 soft | to stop, s = 0.3259
+[00:19:31] 3 soft | all vCPUs' counters at the end of oft-3: blocks, thousands = 2.89e+04
+[00:19:31] 3 soft | all vCPUs' counters at the end of oft-3: lookups, thousands = 1.71e+05
+[00:19:31] 3 soft | all vCPUs' counters at the end of oft-3: entries, thousands = 3.153e+05
+
+=== TABLE
+## ui, 3 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| launcher swipes, second run: frames a second | 14.92 (14.92, 15.96, 13.12) | 20.96 (22.04, 20.38, 20.96) | 1.40 | not all rounds yet |
+| launcher swipes, second run: frame time p50, ms | 61 (61, 53, 73) | 31 (30, 34, 31) | 0.51 | not all rounds yet |
+| launcher swipes, second run: frame time p90, ms | 113 (113, 105, 121) | 69 (65, 77, 69) | 0.61 | not all rounds yet |
+| launcher swipes, second run: janky frames, % | 68.04 (68.04, 62.17, 75.66) | 33.39 (27.75, 37.92, 33.39) | 0.49 | not all rounds yet |
+| launcher swipes, second run: host CPU, cores | 1.939 (1.939, 1.902, 2.011) | 1.69 (1.657, 1.706, 1.69) | 0.87 | not all rounds yet |
+| scrolling Settings, second run: frames a second | 22.5 (22.5, 24.54, 21.77) | 35.23 (35.46, 35.23, 34.5) | 1.57 | not all rounds yet |
+| scrolling Settings, second run: frame time p50, ms | 53 (53, 48, 57) | 28 (27, 28, 29) | 0.53 | not all rounds yet |
+| scrolling Settings, second run: janky frames, % | 67.86 (67.86, 59.72, 72.97) | 11.35 (10.63, 11.35, 15.72) | 0.17 | not all rounds yet |
+| Settings, cold start, ms | 4322 (4322, 5125, 4211) | 3310 (3004, 3310, 3455) | 0.77 | not all rounds yet |
+| the playground app (Compose), cold start, ms | 1.502e+04 (1.443e+04, 1.502e+04, 1.544e+04) | 1.025e+04 (9467, 1.025e+04, 1.041e+04) | 0.68 | not all rounds yet |
+| the playground app (Compose), start from the background, ms | 504.5 (576.5, 499.5, 504.5) | 409 (384.5, 455.5, 409) | 0.81 | not all rounds yet |
+| tap to frame: tap -> first changed frame seen, median ms | 109.1 (108.6, 119, 109.1) | 71.82 (68.99, 71.82, 82.71) | 0.66 | not all rounds yet |
+| API: tap, then a screenshot, ms | 19.37 (19.25, 20.94, 19.37) | 22.21 (22.21, 22.58, 21.46) | 1.15 | not all rounds yet |
+| API: observe, ms | 8195 (8195, 8006, 8606) | 7634 (7556, 7634, 8044) | 0.93 | not all rounds yet |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 75.61 (75.61, 70.62, 80.73) | 45.39 (45.37, 45.39, 50.41) | 0.60 |  |
+| API: tap, ms | 9.054 (9.024, 9.054, 9.153) | 9.027 (9.027, 8.923, 9.151) | 1.00 |  |
+| API: screenshot to a file, ms | 10.99 (10.99, 10.86, 12.05) | 9.283 (9.283, 12.53, 7.963) | 0.84 |  |
+| API: the first observe, which starts its reader, s | 9.91 (9.91, 9.739, 10) | 8.541 (8.321, 8.541, 9.007) | 0.86 |  |
+| API: observe after a tap, ms | 8068 (8068, 8266, 8031) | 7813 (7623, 7813, 8182) | 0.97 |  |
+| API: observe with the stock tool, ms | 7578 (7578, 7220, 7611) | 7250 (7007, 7477, 7250) | 0.96 |  |
+| API: launch Settings, ms | 7586 (6936, 8661, 7586) | 7115 (6721, 7960, 7115) | 0.94 |  |
+| tap to frame: api round trip (identity), median ms | 0.3479 (0.3575, 0.3479, 0.3328) | 0.3484 (0.3478, 0.3484, 0.3581) | 1.00 |  |
+| tap to frame: touch down reply (API receive + input sent), median ms | 0.6748 (0.6748, 0.7355, 0.6618) | 0.703 (0.703, 0.7023, 0.7354) | 1.04 |  |
+| tap to frame: input sent -> first changed frame seen, median ms | 108.5 (107.9, 118.2, 108.5) | 71.13 (68.35, 71.13, 82) | 0.66 |  |
+| tap to frame: input sent -> first changed frame seen, p90 ms | 514.5 (505, 528.9, 514.5) | 83.08 (81.99, 83.08, 87.47) | 0.16 |  |
+| tap to frame: tap -> first changed frame seen, p90 ms | 515.3 (505.8, 529.6, 515.3) | 83.83 (82.66, 83.83, 88.19) | 0.16 |  |
+| tap to frame: taps without a frame | 0 (0, 0, 0) | 0 (0, 0, 0) |  |  |
+| Settings, the boot's first start, ms | 4190 (4190, 5042, 4047) | 4164 (3863, 5057, 4164) | 0.99 |  |
+| Settings, start from the background, ms | 900 (813, 940, 900) | 528 (528, 525, 578) | 0.59 |  |
+| Settings, start from the background, `am start -W` by adb, ms | 1414 (1306, 1509, 1414) | 1188 (1088, 1188, 1233) | 0.84 |  |
+| the playground app (Compose), the boot's first start, ms | 1.683e+04 (1.637e+04, 1.695e+04, 1.683e+04) | 1.247e+04 (1.177e+04, 1.247e+04, 1.274e+04) | 0.74 |  |
+| the playground app (Compose), start from the background, `am start -W` by adb, ms | 1095 (1136, 1025, 1095) | 979.3 (905, 1149, 979.3) | 0.89 |  |
+| launcher swipes, first run: frames a second | 13.54 (14.62, 13.38, 13.54) | 20.62 (21.19, 20.27, 20.62) | 1.52 |  |
+| launcher swipes, first run: frame time p50, ms | 69 (61, 69, 69) | 32 (29, 32, 32) | 0.46 |  |
+| launcher swipes, first run: frame time p90, ms | 117 (113, 125, 117) | 73 (69, 81, 73) | 0.62 |  |
+| launcher swipes, first run: frame time p99, ms | 200 (250, 200, 200) | 150 (150, 150, 150) | 0.75 |  |
+| launcher swipes, first run: janky frames, % | 73.3 (65.79, 74.14, 73.3) | 33.02 (30.67, 33.4, 33.02) | 0.45 |  |
+| launcher swipes, first run: host CPU, cores | 2.109 (2.029, 2.109, 2.112) | 1.773 (1.706, 1.773, 1.823) | 0.84 |  |
+| launcher swipes, second run: frame time p99, ms | 150 (150, 150, 200) | 125 (125, 117, 125) | 0.83 |  |
+| scrolling Settings, first run: frames a second | 22.27 (21.88, 22.27, 22.31) | 33 (35.38, 33, 33) | 1.48 |  |
+| scrolling Settings, first run: frame time p50, ms | 57 (57, 53, 57) | 29 (26, 30, 29) | 0.51 |  |
+| scrolling Settings, first run: frame time p90, ms | 81 (81, 77, 81) | 48 (38, 48, 48) | 0.59 |  |
+| scrolling Settings, first run: frame time p99, ms | 117 (117, 109, 125) | 69 (57, 69, 73) | 0.59 |  |
+| scrolling Settings, first run: janky frames, % | 71 (71, 69.08, 72.93) | 15.97 (9.57, 15.97, 17.13) | 0.22 |  |
+| scrolling Settings, first run: host CPU, cores | 2.168 (2.168, 2.16, 2.28) | 2.027 (1.973, 2.027, 2.045) | 0.93 |  |
+| scrolling Settings, second run: frame time p90, ms | 77 (77, 69, 81) | 44 (40, 44, 44) | 0.57 |  |
+| scrolling Settings, second run: frame time p99, ms | 101 (101, 101, 125) | 65 (61, 65, 65) | 0.64 |  |
+| scrolling Settings, second run: host CPU, cores | 2.139 (2.13, 2.139, 2.182) | 2.005 (1.982, 2.005, 2.023) | 0.94 |  |
+| android-jank.sh on the launcher: frame time p50, ms | 61 (57, 61, 65) | 38 (36, 38, 46) | 0.62 |  |
+| android-jank.sh on the launcher: frame time p90, ms | 113 (101, 113, 129) | 85 (85, 85, 97) | 0.75 |  |
+| android-jank.sh on the launcher: frames in 20 swipes | 255 (235, 256, 255) | 281 (281, 281, 254) | 1.10 |  |
+| android-jank.sh on the launcher: janky frames, % | 70.21 (70.21, 67.97, 72.55) | 50.53 (45.2, 50.53, 57.09) | 0.72 |  |
+| the guest's clock against the host's, % | 99.97 (99.97, 99.98, 99.95) | 100 (100, 99.99, 100) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.23 (0.23, 0.21, 0.26) | 0.2 (0.21, 0.2, 0.18) | 0.87 |  |
+| to stop, s | 10.66 (10.66, 10.68, 10.61) | 0.3259 (0.3777, 0.2739, 0.3259) | 0.03 |  |
+| tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms | none | 5.339 (4.992, 5.339, 5.645) |  |  |
+| tap to frame: guest kernel event -> SurfaceFlinger present, median ms | none | 61.82 (58, 62.53, 61.82) |  |  |
+| tap to frame: host: tap -> kernel + present -> seen, median ms | none | 20.12 (20.12, 18.63, 20.92) |  |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 2.879e+04 (2.879e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 1.704e+05 (1.704e+05) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 3.111e+05 (3.111e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: blocks, thousands | none | 2.889e+04 (2.889e+04) |  |  |
+| all vCPUs' counters at the end of oft-2: lookups, thousands | none | 1.76e+05 (1.76e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: entries, thousands | none | 3.174e+05 (3.174e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: blocks, thousands | none | 2.89e+04 (2.89e+04) |  |  |
+| all vCPUs' counters at the end of oft-3: lookups, thousands | none | 1.71e+05 (1.71e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: entries, thousands | none | 3.153e+05 (3.153e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x3)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x3)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x3)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x3)
+
+**Guest: clock source**
+
+- qemu: tsc (x3)
+- soft: tsc (x3)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x3)
+- soft: 10 (x3)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x3)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x3)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019384 kB; 4 MemTotal:        2019380 kB (x2)
+- soft: 4 MemTotal:        2019568 kB (x2); 4 MemTotal:        2019572 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x3)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x3)
+
+**observe came from**
+
+- qemu: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"} (x3)
+- soft: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"} (x3)
+
+**launch came from**
+
+- qemu: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'} (x3)
+- soft: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'} (x3)
+
+**Settings: cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD COLD (x3)
+- soft: COLD COLD COLD COLD COLD COLD (x3)
+
+**the playground app (Compose): cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD (x3)
+- soft: COLD COLD COLD COLD COLD (x3)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x3); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x3); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x3); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x3)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x3)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 6 boots, all behind the quiet gate, 3 of them after a wait; most steal in one: 0.01 % of the CPU time (ui-soft-1). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable launcher-swipes-second-run-frames-a-second.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable launcher-swipes-second-run-frame-time-p50-ms.json: the quiet gate did not run (only 3 of 5 rounds are there); noisy: launcher swipes, second run: frame time p50, ms (qemu) IQR/p50 0.16 over its budget 0.10
+NOT publishable launcher-swipes-second-run-frame-time-p90-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable launcher-swipes-second-run-janky-frames.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable launcher-swipes-second-run-host-cpu-cores.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable scrolling-settings-second-run-frames-a-second.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable scrolling-settings-second-run-frame-time-p50-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable scrolling-settings-second-run-janky-frames.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable settings-cold-start-ms.json: the quiet gate did not run (only 3 of 5 rounds are there); noisy: Settings, cold start, ms (qemu) IQR/p50 0.11 over its budget 0.10
+NOT publishable the-playground-app-compose-cold-start-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable the-playground-app-compose-start-from-the-background-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable tap-to-frame-tap-first-changed-frame-seen-median-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable api-tap-then-a-screenshot-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+NOT publishable api-observe-ms.json: the quiet gate did not run (only 3 of 5 rounds are there)
+=== END
+[00:21:07] ui-soft-4: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[00:22:18] 4 soft | from a completed boot until it uses less than a core, s = 55.41
+[00:22:25] 4 soft | API: tap, ms = 9.13
+[00:22:25] 4 soft | API: screenshot to a file, ms = 8.901
+[00:22:26] 4 soft | API: tap, then a screenshot, ms = 20.76
+[00:22:35] 4 soft | API: the first observe, which starts its reader, s = 9.277
+[00:24:40] 4 soft | API: observe, ms = 7877
+[00:26:07] 4 soft | API: observe after a tap, ms = 7866
+[00:26:36] 4 soft | API: observe with the stock tool, ms = 7366
+[00:27:23] 4 soft | API: launch Settings, ms = 7591
+[00:27:50] 4 soft | tap to frame: api round trip (identity), median ms = 0.3621
+[00:27:50] 4 soft | tap to frame: touch down reply (API receive + input sent), median ms = 0.7008
+[00:27:50] 4 soft | tap to frame: input sent -> first changed frame seen, median ms = 81.5
+[00:27:50] 4 soft | tap to frame: input sent -> first changed frame seen, p90 ms = 95.99
+[00:27:50] 4 soft | tap to frame: tap -> first changed frame seen, median ms = 82.14
+[00:27:50] 4 soft | tap to frame: tap -> first changed frame seen, p90 ms = 96.79
+[00:27:50] 4 soft | tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms = 5.37
+[00:27:50] 4 soft | tap to frame: guest kernel event -> SurfaceFlinger present, median ms = 62.1
+[00:27:50] 4 soft | tap to frame: host: tap -> kernel + present -> seen, median ms = 19.87
+[00:27:50] 4 soft | tap to frame: taps without a frame = 0
+[00:28:43] 4 soft | Settings, the boot's first start, ms = 4165
+[00:28:43] 4 soft | Settings, cold start, ms = 3315
+[00:29:06] 4 soft | Settings, start from the background, ms = 470
+[00:29:06] 4 soft | Settings, start from the background, `am start -W` by adb, ms = 1235
+[00:30:26] 4 soft | the playground app (Compose), the boot's first start, ms = 1.26e+04
+[00:30:26] 4 soft | the playground app (Compose), cold start, ms = 1.035e+04
+[00:30:45] 4 soft | the playground app (Compose), start from the background, ms = 365.5
+[00:30:45] 4 soft | the playground app (Compose), start from the background, `am start -W` by adb, ms = 980.2
+[00:31:17] 4 soft | launcher swipes, first run: frames a second = 19.19
+[00:31:17] 4 soft | launcher swipes, first run: frame time p50, ms = 34
+[00:31:17] 4 soft | launcher swipes, first run: frame time p90, ms = 85
+[00:31:17] 4 soft | launcher swipes, first run: frame time p99, ms = 150
+[00:31:17] 4 soft | launcher swipes, first run: janky frames, % = 36.87
+[00:31:17] 4 soft | launcher swipes, first run: host CPU, cores = 1.776
+[00:31:47] 4 soft | launcher swipes, second run: frames a second = 21.46
+[00:31:47] 4 soft | launcher swipes, second run: frame time p50, ms = 32
+[00:31:47] 4 soft | launcher swipes, second run: frame time p90, ms = 69
+[00:31:47] 4 soft | launcher swipes, second run: frame time p99, ms = 117
+[00:31:47] 4 soft | launcher swipes, second run: janky frames, % = 33.33
+[00:31:47] 4 soft | launcher swipes, second run: host CPU, cores = 1.7
+[00:32:28] 4 soft | scrolling Settings, first run: frames a second = 33.42
+[00:32:28] 4 soft | scrolling Settings, first run: frame time p50, ms = 29
+[00:32:28] 4 soft | scrolling Settings, first run: frame time p90, ms = 46
+[00:32:28] 4 soft | scrolling Settings, first run: frame time p99, ms = 69
+[00:32:28] 4 soft | scrolling Settings, first run: janky frames, % = 17.61
+[00:32:28] 4 soft | scrolling Settings, first run: host CPU, cores = 2.042
+[00:32:58] 4 soft | scrolling Settings, second run: frames a second = 35.5
+[00:32:58] 4 soft | scrolling Settings, second run: frame time p50, ms = 27
+[00:32:58] 4 soft | scrolling Settings, second run: frame time p90, ms = 42
+[00:32:58] 4 soft | scrolling Settings, second run: frame time p99, ms = 61
+[00:32:58] 4 soft | scrolling Settings, second run: janky frames, % = 11.16
+[00:32:58] 4 soft | scrolling Settings, second run: host CPU, cores = 1.983
+[00:33:43] 4 soft | android-jank.sh on the launcher: frame time p50, ms = 44
+[00:33:43] 4 soft | android-jank.sh on the launcher: frame time p90, ms = 93
+[00:33:43] 4 soft | android-jank.sh on the launcher: frames in 20 swipes = 263
+[00:33:43] 4 soft | android-jank.sh on the launcher: janky frames, % = 52.47
+[00:33:44] 4 soft | the guest's clock against the host's, % = 99.99
+[00:33:44] 4 soft | the host's own other guests took, s of CPU = 0.22
+[00:33:44] 4 soft | to stop, s = 0.3226
+[00:33:44] 4 soft | all vCPUs' counters at the end of oft-4: blocks, thousands = 2.886e+04
+[00:33:44] 4 soft | all vCPUs' counters at the end of oft-4: lookups, thousands = 1.702e+05
+[00:33:44] 4 soft | all vCPUs' counters at the end of oft-4: entries, thousands = 3.155e+05
+[00:33:47] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.26, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[00:36:08] ui-qemu-4: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[00:37:44] 4 qemu | from a completed boot until it uses less than a core, s = 80.62
+[00:37:51] 4 qemu | API: tap, ms = 9.115
+[00:37:52] 4 qemu | API: screenshot to a file, ms = 12.19
+[00:37:52] 4 qemu | API: tap, then a screenshot, ms = 20.38
+[00:38:02] 4 qemu | API: the first observe, which starts its reader, s = 10.27
+[00:40:12] 4 qemu | API: observe, ms = 8046
+[00:41:40] 4 qemu | API: observe after a tap, ms = 8002
+[00:42:11] 4 qemu | API: observe with the stock tool, ms = 7762
+[00:42:57] 4 qemu | API: launch Settings, ms = 7954
+[00:43:24] 4 qemu | tap to frame: api round trip (identity), median ms = 0.337
+[00:43:24] 4 qemu | tap to frame: touch down reply (API receive + input sent), median ms = 0.6933
+[00:43:24] 4 qemu | tap to frame: input sent -> first changed frame seen, median ms = 103.5
+[00:43:24] 4 qemu | tap to frame: input sent -> first changed frame seen, p90 ms = 117.9
+[00:43:24] 4 qemu | tap to frame: tap -> first changed frame seen, median ms = 104.1
+[00:43:24] 4 qemu | tap to frame: tap -> first changed frame seen, p90 ms = 118.7
+[00:43:24] 4 qemu | tap to frame: taps without a frame = 0
+[00:44:19] 4 qemu | Settings, the boot's first start, ms = 4369
+[00:44:19] 4 qemu | Settings, cold start, ms = 4300
+[00:44:41] 4 qemu | Settings, start from the background, ms = 762
+[00:44:41] 4 qemu | Settings, start from the background, `am start -W` by adb, ms = 1243
+[00:46:18] 4 qemu | the playground app (Compose), the boot's first start, ms = 1.526e+04
+[00:46:18] 4 qemu | the playground app (Compose), cold start, ms = 1.46e+04
+[00:46:35] 4 qemu | the playground app (Compose), start from the background, ms = 408
+[00:46:35] 4 qemu | the playground app (Compose), start from the background, `am start -W` by adb, ms = 892.2
+[00:47:08] 4 qemu | launcher swipes, first run: frames a second = 14.5
+[00:47:08] 4 qemu | launcher swipes, first run: frame time p50, ms = 61
+[00:47:08] 4 qemu | launcher swipes, first run: frame time p90, ms = 117
+[00:47:08] 4 qemu | launcher swipes, first run: frame time p99, ms = 200
+[00:47:08] 4 qemu | launcher swipes, first run: janky frames, % = 68.7
+[00:47:08] 4 qemu | launcher swipes, first run: host CPU, cores = 2.005
+[00:47:37] 4 qemu | launcher swipes, second run: frames a second = 16.15
+[00:47:37] 4 qemu | launcher swipes, second run: frame time p50, ms = 53
+[00:47:37] 4 qemu | launcher swipes, second run: frame time p90, ms = 105
+[00:47:37] 4 qemu | launcher swipes, second run: frame time p99, ms = 150
+[00:47:37] 4 qemu | launcher swipes, second run: janky frames, % = 60.95
+[00:47:37] 4 qemu | launcher swipes, second run: host CPU, cores = 1.886
+[00:48:18] 4 qemu | scrolling Settings, first run: frames a second = 23.62
+[00:48:18] 4 qemu | scrolling Settings, first run: frame time p50, ms = 53
+[00:48:18] 4 qemu | scrolling Settings, first run: frame time p90, ms = 73
+[00:48:18] 4 qemu | scrolling Settings, first run: frame time p99, ms = 101
+[00:48:18] 4 qemu | scrolling Settings, first run: janky frames, % = 66.29
+[00:48:18] 4 qemu | scrolling Settings, first run: host CPU, cores = 2.17
+[00:48:48] 4 qemu | scrolling Settings, second run: frames a second = 23.15
+[00:48:48] 4 qemu | scrolling Settings, second run: frame time p50, ms = 53
+[00:48:48] 4 qemu | scrolling Settings, second run: frame time p90, ms = 73
+[00:48:48] 4 qemu | scrolling Settings, second run: frame time p99, ms = 93
+[00:48:48] 4 qemu | scrolling Settings, second run: janky frames, % = 65.61
+[00:48:48] 4 qemu | scrolling Settings, second run: host CPU, cores = 2.127
+[00:49:31] 4 qemu | android-jank.sh on the launcher: frame time p50, ms = 61
+[00:49:31] 4 qemu | android-jank.sh on the launcher: frame time p90, ms = 113
+[00:49:31] 4 qemu | android-jank.sh on the launcher: frames in 20 swipes = 225
+[00:49:31] 4 qemu | android-jank.sh on the launcher: janky frames, % = 68.89
+[00:49:31] 4 qemu | the guest's clock against the host's, % = 99.96
+[00:49:31] 4 qemu | the host's own other guests took, s of CPU = 0.31
+[00:49:42] 4 qemu | to stop, s = 10.66
+
+=== TABLE
+## ui, 4 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| launcher swipes, second run: frames a second | 15.44 (14.92, 15.96, 13.12, 16.15) | 21.21 (22.04, 20.38, 20.96, 21.46) | 1.37 | not all rounds yet |
+| launcher swipes, second run: frame time p50, ms | 57 (61, 53, 73, 53) | 31.5 (30, 34, 31, 32) | 0.55 | not all rounds yet |
+| launcher swipes, second run: frame time p90, ms | 109 (113, 105, 121, 105) | 69 (65, 77, 69, 69) | 0.63 | not all rounds yet |
+| launcher swipes, second run: janky frames, % | 65.11 (68.04, 62.17, 75.66, 60.95) | 33.36 (27.75, 37.92, 33.39, 33.33) | 0.51 | not all rounds yet |
+| launcher swipes, second run: host CPU, cores | 1.92 (1.939, 1.902, 2.011, 1.886) | 1.695 (1.657, 1.706, 1.69, 1.7) | 0.88 | not all rounds yet |
+| scrolling Settings, second run: frames a second | 22.83 (22.5, 24.54, 21.77, 23.15) | 35.35 (35.46, 35.23, 34.5, 35.5) | 1.55 | not all rounds yet |
+| scrolling Settings, second run: frame time p50, ms | 53 (53, 48, 57, 53) | 27.5 (27, 28, 29, 27) | 0.52 | not all rounds yet |
+| scrolling Settings, second run: janky frames, % | 66.73 (67.86, 59.72, 72.97, 65.61) | 11.25 (10.63, 11.35, 15.72, 11.16) | 0.17 | not all rounds yet |
+| Settings, cold start, ms | 4311 (4322, 5125, 4211, 4300) | 3312 (3004, 3310, 3455, 3315) | 0.77 | not all rounds yet |
+| the playground app (Compose), cold start, ms | 1.481e+04 (1.443e+04, 1.502e+04, 1.544e+04, 1.46e+04) | 1.03e+04 (9467, 1.025e+04, 1.041e+04, 1.035e+04) | 0.70 | not all rounds yet |
+| the playground app (Compose), start from the background, ms | 502 (576.5, 499.5, 504.5, 408) | 396.8 (384.5, 455.5, 409, 365.5) | 0.79 | not all rounds yet |
+| tap to frame: tap -> first changed frame seen, median ms | 108.9 (108.6, 119, 109.1, 104.1) | 76.98 (68.99, 71.82, 82.71, 82.14) | 0.71 | not all rounds yet |
+| API: tap, then a screenshot, ms | 19.88 (19.25, 20.94, 19.37, 20.38) | 21.84 (22.21, 22.58, 21.46, 20.76) | 1.10 | not all rounds yet |
+| API: observe, ms | 8120 (8195, 8006, 8606, 8046) | 7756 (7556, 7634, 8044, 7877) | 0.96 | not all rounds yet |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 78.11 (75.61, 70.62, 80.73, 80.62) | 47.9 (45.37, 45.39, 50.41, 55.41) | 0.61 |  |
+| API: tap, ms | 9.085 (9.024, 9.054, 9.153, 9.115) | 9.079 (9.027, 8.923, 9.151, 9.13) | 1.00 |  |
+| API: screenshot to a file, ms | 11.52 (10.99, 10.86, 12.05, 12.19) | 9.092 (9.283, 12.53, 7.963, 8.901) | 0.79 |  |
+| API: the first observe, which starts its reader, s | 9.957 (9.91, 9.739, 10, 10.27) | 8.774 (8.321, 8.541, 9.007, 9.277) | 0.88 |  |
+| API: observe after a tap, ms | 8050 (8068, 8266, 8031, 8002) | 7839 (7623, 7813, 8182, 7866) | 0.97 |  |
+| API: observe with the stock tool, ms | 7594 (7578, 7220, 7611, 7762) | 7308 (7007, 7477, 7250, 7366) | 0.96 |  |
+| API: launch Settings, ms | 7770 (6936, 8661, 7586, 7954) | 7353 (6721, 7960, 7115, 7591) | 0.95 |  |
+| tap to frame: api round trip (identity), median ms | 0.3425 (0.3575, 0.3479, 0.3328, 0.337) | 0.3533 (0.3478, 0.3484, 0.3581, 0.3621) | 1.03 |  |
+| tap to frame: touch down reply (API receive + input sent), median ms | 0.6841 (0.6748, 0.7355, 0.6618, 0.6933) | 0.7027 (0.703, 0.7023, 0.7354, 0.7008) | 1.03 |  |
+| tap to frame: input sent -> first changed frame seen, median ms | 108.2 (107.9, 118.2, 108.5, 103.5) | 76.32 (68.35, 71.13, 82, 81.5) | 0.71 |  |
+| tap to frame: input sent -> first changed frame seen, p90 ms | 509.8 (505, 528.9, 514.5, 117.9) | 85.27 (81.99, 83.08, 87.47, 95.99) | 0.17 |  |
+| tap to frame: tap -> first changed frame seen, p90 ms | 510.5 (505.8, 529.6, 515.3, 118.7) | 86.01 (82.66, 83.83, 88.19, 96.79) | 0.17 |  |
+| tap to frame: taps without a frame | 0 (0, 0, 0, 0) | 0 (0, 0, 0, 0) |  |  |
+| Settings, the boot's first start, ms | 4280 (4190, 5042, 4047, 4369) | 4164 (3863, 5057, 4164, 4165) | 0.97 |  |
+| Settings, start from the background, ms | 856.5 (813, 940, 900, 762) | 526.5 (528, 525, 578, 470) | 0.61 |  |
+| Settings, start from the background, `am start -W` by adb, ms | 1360 (1306, 1509, 1414, 1243) | 1211 (1088, 1188, 1233, 1235) | 0.89 |  |
+| the playground app (Compose), the boot's first start, ms | 1.66e+04 (1.637e+04, 1.695e+04, 1.683e+04, 1.526e+04) | 1.254e+04 (1.177e+04, 1.247e+04, 1.274e+04, 1.26e+04) | 0.76 |  |
+| the playground app (Compose), start from the background, `am start -W` by adb, ms | 1060 (1136, 1025, 1095, 892.2) | 979.7 (905, 1149, 979.3, 980.2) | 0.92 |  |
+| launcher swipes, first run: frames a second | 14.02 (14.62, 13.38, 13.54, 14.5) | 20.44 (21.19, 20.27, 20.62, 19.19) | 1.46 |  |
+| launcher swipes, first run: frame time p50, ms | 65 (61, 69, 69, 61) | 32 (29, 32, 32, 34) | 0.49 |  |
+| launcher swipes, first run: frame time p90, ms | 117 (113, 125, 117, 117) | 77 (69, 81, 73, 85) | 0.66 |  |
+| launcher swipes, first run: frame time p99, ms | 200 (250, 200, 200, 200) | 150 (150, 150, 150, 150) | 0.75 |  |
+| launcher swipes, first run: janky frames, % | 71 (65.79, 74.14, 73.3, 68.7) | 33.21 (30.67, 33.4, 33.02, 36.87) | 0.47 |  |
+| launcher swipes, first run: host CPU, cores | 2.069 (2.029, 2.109, 2.112, 2.005) | 1.774 (1.706, 1.773, 1.823, 1.776) | 0.86 |  |
+| launcher swipes, second run: frame time p99, ms | 150 (150, 150, 200, 150) | 121 (125, 117, 125, 117) | 0.81 |  |
+| scrolling Settings, first run: frames a second | 22.29 (21.88, 22.27, 22.31, 23.62) | 33.21 (35.38, 33, 33, 33.42) | 1.49 |  |
+| scrolling Settings, first run: frame time p50, ms | 55 (57, 53, 57, 53) | 29 (26, 30, 29, 29) | 0.53 |  |
+| scrolling Settings, first run: frame time p90, ms | 79 (81, 77, 81, 73) | 47 (38, 48, 48, 46) | 0.59 |  |
+| scrolling Settings, first run: frame time p99, ms | 113 (117, 109, 125, 101) | 69 (57, 69, 73, 69) | 0.61 |  |
+| scrolling Settings, first run: janky frames, % | 70.04 (71, 69.08, 72.93, 66.29) | 16.55 (9.57, 15.97, 17.13, 17.61) | 0.24 |  |
+| scrolling Settings, first run: host CPU, cores | 2.169 (2.168, 2.16, 2.28, 2.17) | 2.035 (1.973, 2.027, 2.045, 2.042) | 0.94 |  |
+| scrolling Settings, second run: frame time p90, ms | 75 (77, 69, 81, 73) | 43 (40, 44, 44, 42) | 0.57 |  |
+| scrolling Settings, second run: frame time p99, ms | 101 (101, 101, 125, 93) | 63 (61, 65, 65, 61) | 0.62 |  |
+| scrolling Settings, second run: host CPU, cores | 2.134 (2.13, 2.139, 2.182, 2.127) | 1.994 (1.982, 2.005, 2.023, 1.983) | 0.93 |  |
+| android-jank.sh on the launcher: frame time p50, ms | 61 (57, 61, 65, 61) | 41 (36, 38, 46, 44) | 0.67 |  |
+| android-jank.sh on the launcher: frame time p90, ms | 113 (101, 113, 129, 113) | 89 (85, 85, 97, 93) | 0.79 |  |
+| android-jank.sh on the launcher: frames in 20 swipes | 245 (235, 256, 255, 225) | 272 (281, 281, 254, 263) | 1.11 |  |
+| android-jank.sh on the launcher: janky frames, % | 69.55 (70.21, 67.97, 72.55, 68.89) | 51.5 (45.2, 50.53, 57.09, 52.47) | 0.74 |  |
+| the guest's clock against the host's, % | 99.97 (99.97, 99.98, 99.95, 99.96) | 100 (100, 99.99, 100, 99.99) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.245 (0.23, 0.21, 0.26, 0.31) | 0.205 (0.21, 0.2, 0.18, 0.22) | 0.84 |  |
+| to stop, s | 10.66 (10.66, 10.68, 10.61, 10.66) | 0.3242 (0.3777, 0.2739, 0.3259, 0.3226) | 0.03 |  |
+| tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms | none | 5.355 (4.992, 5.339, 5.645, 5.37) |  |  |
+| tap to frame: guest kernel event -> SurfaceFlinger present, median ms | none | 61.96 (58, 62.53, 61.82, 62.1) |  |  |
+| tap to frame: host: tap -> kernel + present -> seen, median ms | none | 20 (20.12, 18.63, 20.92, 19.87) |  |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 2.879e+04 (2.879e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 1.704e+05 (1.704e+05) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 3.111e+05 (3.111e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: blocks, thousands | none | 2.889e+04 (2.889e+04) |  |  |
+| all vCPUs' counters at the end of oft-2: lookups, thousands | none | 1.76e+05 (1.76e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: entries, thousands | none | 3.174e+05 (3.174e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: blocks, thousands | none | 2.89e+04 (2.89e+04) |  |  |
+| all vCPUs' counters at the end of oft-3: lookups, thousands | none | 1.71e+05 (1.71e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: entries, thousands | none | 3.153e+05 (3.153e+05) |  |  |
+| all vCPUs' counters at the end of oft-4: blocks, thousands | none | 2.886e+04 (2.886e+04) |  |  |
+| all vCPUs' counters at the end of oft-4: lookups, thousands | none | 1.702e+05 (1.702e+05) |  |  |
+| all vCPUs' counters at the end of oft-4: entries, thousands | none | 3.155e+05 (3.155e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x4)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x4)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x4)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x4)
+
+**Guest: clock source**
+
+- qemu: tsc (x4)
+- soft: tsc (x4)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x4)
+- soft: 10 (x4)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x4)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x4)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019384 kB; 4 MemTotal:        2019380 kB (x3)
+- soft: 4 MemTotal:        2019568 kB (x2); 4 MemTotal:        2019572 kB; 4 MemTotal:        2019580 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x4)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x4)
+
+**observe came from**
+
+- qemu: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"} (x4)
+- soft: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"} (x4)
+
+**launch came from**
+
+- qemu: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'} (x4)
+- soft: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'} (x4)
+
+**Settings: cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD COLD (x4)
+- soft: COLD COLD COLD COLD COLD COLD (x4)
+
+**the playground app (Compose): cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD (x4)
+- soft: COLD COLD COLD COLD COLD (x4)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x4); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x4); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x4); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x4)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x4)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 8 boots, all behind the quiet gate, 4 of them after a wait; most steal in one: 0.01 % of the CPU time (ui-qemu-4). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+NOT publishable launcher-swipes-second-run-frames-a-second.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable launcher-swipes-second-run-frame-time-p50-ms.json: the quiet gate did not run (only 4 of 5 rounds are there); noisy: launcher swipes, second run: frame time p50, ms (qemu) IQR/p50 0.19 over its budget 0.10
+NOT publishable launcher-swipes-second-run-frame-time-p90-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable launcher-swipes-second-run-janky-frames.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable launcher-swipes-second-run-host-cpu-cores.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable scrolling-settings-second-run-frames-a-second.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable scrolling-settings-second-run-frame-time-p50-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable scrolling-settings-second-run-janky-frames.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable settings-cold-start-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable the-playground-app-compose-cold-start-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable the-playground-app-compose-start-from-the-background-ms.json: the quiet gate did not run (only 4 of 5 rounds are there); noisy: the playground app (Compose), start from the background, ms (soft) IQR/p50 0.10 over its budget 0.10
+NOT publishable tap-to-frame-tap-first-changed-frame-seen-median-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable api-tap-then-a-screenshot-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+NOT publishable api-observe-ms.json: the quiet gate did not run (only 4 of 5 rounds are there)
+=== END
+[00:51:45] ui-qemu-5: CPU: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off) | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[00:53:16] 5 qemu | from a completed boot until it uses less than a core, s = 75.55
+[00:53:22] 5 qemu | API: tap, ms = 9.096
+[00:53:23] 5 qemu | API: screenshot to a file, ms = 12.45
+[00:53:23] 5 qemu | API: tap, then a screenshot, ms = 19.94
+[00:53:33] 5 qemu | API: the first observe, which starts its reader, s = 10.02
+[00:55:36] 5 qemu | API: observe, ms = 7609
+[00:57:02] 5 qemu | API: observe after a tap, ms = 7724
+[00:57:32] 5 qemu | API: observe with the stock tool, ms = 7477
+[00:58:14] 5 qemu | API: launch Settings, ms = 6788
+[00:58:42] 5 qemu | tap to frame: api round trip (identity), median ms = 0.3341
+[00:58:42] 5 qemu | tap to frame: touch down reply (API receive + input sent), median ms = 0.6964
+[00:58:42] 5 qemu | tap to frame: input sent -> first changed frame seen, median ms = 108.9
+[00:58:42] 5 qemu | tap to frame: input sent -> first changed frame seen, p90 ms = 496.7
+[00:58:42] 5 qemu | tap to frame: tap -> first changed frame seen, median ms = 109.5
+[00:58:42] 5 qemu | tap to frame: tap -> first changed frame seen, p90 ms = 497.5
+[00:58:42] 5 qemu | tap to frame: taps without a frame = 0
+[00:59:36] 5 qemu | Settings, the boot's first start, ms = 4363
+[00:59:36] 5 qemu | Settings, cold start, ms = 4209
+[00:59:59] 5 qemu | Settings, start from the background, ms = 813
+[00:59:59] 5 qemu | Settings, start from the background, `am start -W` by adb, ms = 1302
+[01:01:40] 5 qemu | the playground app (Compose), the boot's first start, ms = 1.542e+04
+[01:01:40] 5 qemu | the playground app (Compose), cold start, ms = 1.563e+04
+[01:01:58] 5 qemu | the playground app (Compose), start from the background, ms = 542.5
+[01:01:58] 5 qemu | the playground app (Compose), start from the background, `am start -W` by adb, ms = 1049
+[01:02:31] 5 qemu | launcher swipes, first run: frames a second = 15.62
+[01:02:31] 5 qemu | launcher swipes, first run: frame time p50, ms = 57
+[01:02:31] 5 qemu | launcher swipes, first run: frame time p90, ms = 101
+[01:02:31] 5 qemu | launcher swipes, first run: frame time p99, ms = 150
+[01:02:31] 5 qemu | launcher swipes, first run: janky frames, % = 61.58
+[01:02:31] 5 qemu | launcher swipes, first run: host CPU, cores = 1.968
+[01:03:01] 5 qemu | launcher swipes, second run: frames a second = 15.81
+[01:03:01] 5 qemu | launcher swipes, second run: frame time p50, ms = 53
+[01:03:01] 5 qemu | launcher swipes, second run: frame time p90, ms = 101
+[01:03:01] 5 qemu | launcher swipes, second run: frame time p99, ms = 150
+[01:03:01] 5 qemu | launcher swipes, second run: janky frames, % = 61.07
+[01:03:01] 5 qemu | launcher swipes, second run: host CPU, cores = 1.881
+[01:03:41] 5 qemu | scrolling Settings, first run: frames a second = 24.62
+[01:03:41] 5 qemu | scrolling Settings, first run: frame time p50, ms = 53
+[01:03:41] 5 qemu | scrolling Settings, first run: frame time p90, ms = 73
+[01:03:41] 5 qemu | scrolling Settings, first run: frame time p99, ms = 101
+[01:03:41] 5 qemu | scrolling Settings, first run: janky frames, % = 63.75
+[01:03:41] 5 qemu | scrolling Settings, first run: host CPU, cores = 2.186
+[01:04:11] 5 qemu | scrolling Settings, second run: frames a second = 23.46
+[01:04:11] 5 qemu | scrolling Settings, second run: frame time p50, ms = 48
+[01:04:11] 5 qemu | scrolling Settings, second run: frame time p90, ms = 77
+[01:04:11] 5 qemu | scrolling Settings, second run: frame time p99, ms = 101
+[01:04:11] 5 qemu | scrolling Settings, second run: janky frames, % = 62.46
+[01:04:11] 5 qemu | scrolling Settings, second run: host CPU, cores = 2.146
+[01:04:55] 5 qemu | android-jank.sh on the launcher: frame time p50, ms = 61
+[01:04:55] 5 qemu | android-jank.sh on the launcher: frame time p90, ms = 113
+[01:04:55] 5 qemu | android-jank.sh on the launcher: frames in 20 swipes = 249
+[01:04:55] 5 qemu | android-jank.sh on the launcher: janky frames, % = 69.08
+[01:04:55] 5 qemu | the guest's clock against the host's, % = 99.96
+[01:04:55] 5 qemu | the host's own other guests took, s of CPU = 0.19
+[01:05:06] 5 qemu | to stop, s = 10.62
+[01:05:08] waiting for a quiet host (0 of 900 s): load: the 1-minute load is 2.00, not below 2.00 (0.5 x 4 CPUs; BENCH_QUIET_LOAD_FACTOR or BENCH_QUIET_MAX_LOAD)
+[01:06:36] ui-soft-5: CPU: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board | open of /dev/kvm: No such file or directory | KVM files the processes hold: 0
+[01:07:36] 5 soft | from a completed boot until it uses less than a core, s = 45.35
+[01:07:43] 5 soft | API: tap, ms = 8.834
+[01:07:43] 5 soft | API: screenshot to a file, ms = 9.931
+[01:07:44] 5 soft | API: tap, then a screenshot, ms = 23.04
+[01:07:53] 5 soft | API: the first observe, which starts its reader, s = 9.414
+[01:09:52] 5 soft | API: observe, ms = 7427
+[01:11:12] 5 soft | API: observe after a tap, ms = 7340
+[01:11:39] 5 soft | API: observe with the stock tool, ms = 6695
+[01:12:21] 5 soft | API: launch Settings, ms = 6718
+[01:12:46] 5 soft | tap to frame: api round trip (identity), median ms = 0.3009
+[01:12:46] 5 soft | tap to frame: touch down reply (API receive + input sent), median ms = 0.679
+[01:12:46] 5 soft | tap to frame: input sent -> first changed frame seen, median ms = 67.62
+[01:12:46] 5 soft | tap to frame: input sent -> first changed frame seen, p90 ms = 88.6
+[01:12:46] 5 soft | tap to frame: tap -> first changed frame seen, median ms = 68.28
+[01:12:46] 5 soft | tap to frame: tap -> first changed frame seen, p90 ms = 89.28
+[01:12:46] 5 soft | tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms = 5.23
+[01:12:46] 5 soft | tap to frame: guest kernel event -> SurfaceFlinger present, median ms = 53.95
+[01:12:46] 5 soft | tap to frame: host: tap -> kernel + present -> seen, median ms = 18.68
+[01:12:46] 5 soft | tap to frame: taps without a frame = 0
+[01:13:37] 5 soft | Settings, the boot's first start, ms = 4124
+[01:13:37] 5 soft | Settings, cold start, ms = 2985
+[01:13:59] 5 soft | Settings, start from the background, ms = 503
+[01:13:59] 5 soft | Settings, start from the background, `am start -W` by adb, ms = 1016
+[01:15:15] 5 soft | the playground app (Compose), the boot's first start, ms = 1.216e+04
+[01:15:15] 5 soft | the playground app (Compose), cold start, ms = 9855
+[01:15:33] 5 soft | the playground app (Compose), start from the background, ms = 355
+[01:15:33] 5 soft | the playground app (Compose), start from the background, `am start -W` by adb, ms = 948
+[01:16:06] 5 soft | launcher swipes, first run: frames a second = 21.42
+[01:16:06] 5 soft | launcher swipes, first run: frame time p50, ms = 28
+[01:16:06] 5 soft | launcher swipes, first run: frame time p90, ms = 65
+[01:16:06] 5 soft | launcher swipes, first run: frame time p99, ms = 150
+[01:16:06] 5 soft | launcher swipes, first run: janky frames, % = 26.03
+[01:16:06] 5 soft | launcher swipes, first run: host CPU, cores = 1.674
+[01:16:36] 5 soft | launcher swipes, second run: frames a second = 23.27
+[01:16:36] 5 soft | launcher swipes, second run: frame time p50, ms = 25
+[01:16:36] 5 soft | launcher swipes, second run: frame time p90, ms = 61
+[01:16:36] 5 soft | launcher swipes, second run: frame time p99, ms = 105
+[01:16:36] 5 soft | launcher swipes, second run: janky frames, % = 24.3
+[01:16:36] 5 soft | launcher swipes, second run: host CPU, cores = 1.587
+[01:17:16] 5 soft | scrolling Settings, first run: frames a second = 34.54
+[01:17:16] 5 soft | scrolling Settings, first run: frame time p50, ms = 26
+[01:17:16] 5 soft | scrolling Settings, first run: frame time p90, ms = 40
+[01:17:16] 5 soft | scrolling Settings, first run: frame time p99, ms = 61
+[01:17:16] 5 soft | scrolling Settings, first run: janky frames, % = 11.69
+[01:17:16] 5 soft | scrolling Settings, first run: host CPU, cores = 1.993
+[01:17:46] 5 soft | scrolling Settings, second run: frames a second = 35.19
+[01:17:46] 5 soft | scrolling Settings, second run: frame time p50, ms = 25
+[01:17:46] 5 soft | scrolling Settings, second run: frame time p90, ms = 40
+[01:17:46] 5 soft | scrolling Settings, second run: frame time p99, ms = 69
+[01:17:46] 5 soft | scrolling Settings, second run: janky frames, % = 11.15
+[01:17:46] 5 soft | scrolling Settings, second run: host CPU, cores = 1.92
+[01:18:30] 5 soft | android-jank.sh on the launcher: frame time p50, ms = 34
+[01:18:30] 5 soft | android-jank.sh on the launcher: frame time p90, ms = 81
+[01:18:30] 5 soft | android-jank.sh on the launcher: frames in 20 swipes = 306
+[01:18:30] 5 soft | android-jank.sh on the launcher: janky frames, % = 42.48
+[01:18:30] 5 soft | the guest's clock against the host's, % = 100
+[01:18:30] 5 soft | the host's own other guests took, s of CPU = 0.18
+[01:18:31] 5 soft | to stop, s = 0.273
+[01:18:31] 5 soft | all vCPUs' counters at the end of oft-5: blocks, thousands = 2.873e+04
+[01:18:31] 5 soft | all vCPUs' counters at the end of oft-5: lookups, thousands = 1.632e+05
+[01:18:31] 5 soft | all vCPUs' counters at the end of oft-5: entries, thousands = 3.06e+05
+
+=== TABLE
+## ui, 5 of 5 rounds, on Intel(R) Xeon(R) Processor @ 2.20GHz, 4 CPUs
+
+Median, and in parentheses each round. `qemu` is patched QEMU without KVM, `soft` simee's own CPU as a user without KVM gets it, `soft-NAME` simee's own CPU of the branch NAME. The rows that count come first; what better and worse mean was fixed before the first run (the top of .github/x86-use.py).
+
+| | qemu | soft | soft / qemu |  |
+|---|---|---|---|---|
+| launcher swipes, second run: frames a second | 15.81 (14.92, 15.96, 13.12, 16.15, 15.81) | 21.46 (22.04, 20.38, 20.96, 21.46, 23.27) | 1.36 | **better** |
+| launcher swipes, second run: frame time p50, ms | 53 (61, 53, 73, 53, 53) | 31 (30, 34, 31, 32, 25) | 0.58 | too noisy |
+| launcher swipes, second run: frame time p90, ms | 105 (113, 105, 121, 105, 101) | 69 (65, 77, 69, 69, 61) | 0.66 | **better** |
+| launcher swipes, second run: janky frames, % | 62.17 (68.04, 62.17, 75.66, 60.95, 61.07) | 33.33 (27.75, 37.92, 33.39, 33.33, 24.3) | 0.54 | **better** |
+| launcher swipes, second run: host CPU, cores | 1.902 (1.939, 1.902, 2.011, 1.886, 1.881) | 1.69 (1.657, 1.706, 1.69, 1.7, 1.587) | 0.89 | **better** |
+| scrolling Settings, second run: frames a second | 23.15 (22.5, 24.54, 21.77, 23.15, 23.46) | 35.23 (35.46, 35.23, 34.5, 35.5, 35.19) | 1.52 | **better** |
+| scrolling Settings, second run: frame time p50, ms | 53 (53, 48, 57, 53, 48) | 27 (27, 28, 29, 27, 25) | 0.51 | **better** |
+| scrolling Settings, second run: janky frames, % | 65.61 (67.86, 59.72, 72.97, 65.61, 62.46) | 11.16 (10.63, 11.35, 15.72, 11.16, 11.15) | 0.17 | **better** |
+| Settings, cold start, ms | 4300 (4322, 5125, 4211, 4300, 4209) | 3310 (3004, 3310, 3455, 3315, 2985) | 0.77 | **better** |
+| the playground app (Compose), cold start, ms | 1.502e+04 (1.443e+04, 1.502e+04, 1.544e+04, 1.46e+04, 1.563e+04) | 1.025e+04 (9467, 1.025e+04, 1.041e+04, 1.035e+04, 9855) | 0.68 | **better** |
+| the playground app (Compose), start from the background, ms | 504.5 (576.5, 499.5, 504.5, 408, 542.5) | 384.5 (384.5, 455.5, 409, 365.5, 355) | 0.76 | too noisy |
+| tap to frame: tap -> first changed frame seen, median ms | 109.1 (108.6, 119, 109.1, 104.1, 109.5) | 71.82 (68.99, 71.82, 82.71, 82.14, 68.28) | 0.66 | too noisy |
+| API: tap, then a screenshot, ms | 19.94 (19.25, 20.94, 19.37, 20.38, 19.94) | 22.21 (22.21, 22.58, 21.46, 20.76, 23.04) | 1.11 | level or not shown |
+| API: observe, ms | 8046 (8195, 8006, 8606, 8046, 7609) | 7634 (7556, 7634, 8044, 7877, 7427) | 0.95 | level or not shown |
+| *Only to explain:* | | | | |
+| from a completed boot until it uses less than a core, s | 75.61 (75.61, 70.62, 80.73, 80.62, 75.55) | 45.39 (45.37, 45.39, 50.41, 55.41, 45.35) | 0.60 |  |
+| API: tap, ms | 9.096 (9.024, 9.054, 9.153, 9.115, 9.096) | 9.027 (9.027, 8.923, 9.151, 9.13, 8.834) | 0.99 |  |
+| API: screenshot to a file, ms | 12.05 (10.99, 10.86, 12.05, 12.19, 12.45) | 9.283 (9.283, 12.53, 7.963, 8.901, 9.931) | 0.77 |  |
+| API: the first observe, which starts its reader, s | 10 (9.91, 9.739, 10, 10.27, 10.02) | 9.007 (8.321, 8.541, 9.007, 9.277, 9.414) | 0.90 |  |
+| API: observe after a tap, ms | 8031 (8068, 8266, 8031, 8002, 7724) | 7813 (7623, 7813, 8182, 7866, 7340) | 0.97 |  |
+| API: observe with the stock tool, ms | 7578 (7578, 7220, 7611, 7762, 7477) | 7250 (7007, 7477, 7250, 7366, 6695) | 0.96 |  |
+| API: launch Settings, ms | 7586 (6936, 8661, 7586, 7954, 6788) | 7115 (6721, 7960, 7115, 7591, 6718) | 0.94 |  |
+| tap to frame: api round trip (identity), median ms | 0.337 (0.3575, 0.3479, 0.3328, 0.337, 0.3341) | 0.3484 (0.3478, 0.3484, 0.3581, 0.3621, 0.3009) | 1.03 |  |
+| tap to frame: touch down reply (API receive + input sent), median ms | 0.6933 (0.6748, 0.7355, 0.6618, 0.6933, 0.6964) | 0.7023 (0.703, 0.7023, 0.7354, 0.7008, 0.679) | 1.01 |  |
+| tap to frame: input sent -> first changed frame seen, median ms | 108.5 (107.9, 118.2, 108.5, 103.5, 108.9) | 71.13 (68.35, 71.13, 82, 81.5, 67.62) | 0.66 |  |
+| tap to frame: input sent -> first changed frame seen, p90 ms | 505 (505, 528.9, 514.5, 117.9, 496.7) | 87.47 (81.99, 83.08, 87.47, 95.99, 88.6) | 0.17 |  |
+| tap to frame: tap -> first changed frame seen, p90 ms | 505.8 (505.8, 529.6, 515.3, 118.7, 497.5) | 88.19 (82.66, 83.83, 88.19, 96.79, 89.28) | 0.17 |  |
+| tap to frame: taps without a frame | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) |  |  |
+| Settings, the boot's first start, ms | 4363 (4190, 5042, 4047, 4369, 4363) | 4164 (3863, 5057, 4164, 4165, 4124) | 0.95 |  |
+| Settings, start from the background, ms | 813 (813, 940, 900, 762, 813) | 525 (528, 525, 578, 470, 503) | 0.65 |  |
+| Settings, start from the background, `am start -W` by adb, ms | 1306 (1306, 1509, 1414, 1243, 1302) | 1188 (1088, 1188, 1233, 1235, 1016) | 0.91 |  |
+| the playground app (Compose), the boot's first start, ms | 1.637e+04 (1.637e+04, 1.695e+04, 1.683e+04, 1.526e+04, 1.542e+04) | 1.247e+04 (1.177e+04, 1.247e+04, 1.274e+04, 1.26e+04, 1.216e+04) | 0.76 |  |
+| the playground app (Compose), start from the background, `am start -W` by adb, ms | 1049 (1136, 1025, 1095, 892.2, 1049) | 979.3 (905, 1149, 979.3, 980.2, 948) | 0.93 |  |
+| launcher swipes, first run: frames a second | 14.5 (14.62, 13.38, 13.54, 14.5, 15.62) | 20.62 (21.19, 20.27, 20.62, 19.19, 21.42) | 1.42 |  |
+| launcher swipes, first run: frame time p50, ms | 61 (61, 69, 69, 61, 57) | 32 (29, 32, 32, 34, 28) | 0.52 |  |
+| launcher swipes, first run: frame time p90, ms | 117 (113, 125, 117, 117, 101) | 73 (69, 81, 73, 85, 65) | 0.62 |  |
+| launcher swipes, first run: frame time p99, ms | 200 (250, 200, 200, 200, 150) | 150 (150, 150, 150, 150, 150) | 0.75 |  |
+| launcher swipes, first run: janky frames, % | 68.7 (65.79, 74.14, 73.3, 68.7, 61.58) | 33.02 (30.67, 33.4, 33.02, 36.87, 26.03) | 0.48 |  |
+| launcher swipes, first run: host CPU, cores | 2.029 (2.029, 2.109, 2.112, 2.005, 1.968) | 1.773 (1.706, 1.773, 1.823, 1.776, 1.674) | 0.87 |  |
+| launcher swipes, second run: frame time p99, ms | 150 (150, 150, 200, 150, 150) | 117 (125, 117, 125, 117, 105) | 0.78 |  |
+| scrolling Settings, first run: frames a second | 22.31 (21.88, 22.27, 22.31, 23.62, 24.62) | 33.42 (35.38, 33, 33, 33.42, 34.54) | 1.50 |  |
+| scrolling Settings, first run: frame time p50, ms | 53 (57, 53, 57, 53, 53) | 29 (26, 30, 29, 29, 26) | 0.55 |  |
+| scrolling Settings, first run: frame time p90, ms | 77 (81, 77, 81, 73, 73) | 46 (38, 48, 48, 46, 40) | 0.60 |  |
+| scrolling Settings, first run: frame time p99, ms | 109 (117, 109, 125, 101, 101) | 69 (57, 69, 73, 69, 61) | 0.63 |  |
+| scrolling Settings, first run: janky frames, % | 69.08 (71, 69.08, 72.93, 66.29, 63.75) | 15.97 (9.57, 15.97, 17.13, 17.61, 11.69) | 0.23 |  |
+| scrolling Settings, first run: host CPU, cores | 2.17 (2.168, 2.16, 2.28, 2.17, 2.186) | 2.027 (1.973, 2.027, 2.045, 2.042, 1.993) | 0.93 |  |
+| scrolling Settings, second run: frame time p90, ms | 77 (77, 69, 81, 73, 77) | 42 (40, 44, 44, 42, 40) | 0.55 |  |
+| scrolling Settings, second run: frame time p99, ms | 101 (101, 101, 125, 93, 101) | 65 (61, 65, 65, 61, 69) | 0.64 |  |
+| scrolling Settings, second run: host CPU, cores | 2.139 (2.13, 2.139, 2.182, 2.127, 2.146) | 1.983 (1.982, 2.005, 2.023, 1.983, 1.92) | 0.93 |  |
+| android-jank.sh on the launcher: frame time p50, ms | 61 (57, 61, 65, 61, 61) | 38 (36, 38, 46, 44, 34) | 0.62 |  |
+| android-jank.sh on the launcher: frame time p90, ms | 113 (101, 113, 129, 113, 113) | 85 (85, 85, 97, 93, 81) | 0.75 |  |
+| android-jank.sh on the launcher: frames in 20 swipes | 249 (235, 256, 255, 225, 249) | 281 (281, 281, 254, 263, 306) | 1.13 |  |
+| android-jank.sh on the launcher: janky frames, % | 69.08 (70.21, 67.97, 72.55, 68.89, 69.08) | 50.53 (45.2, 50.53, 57.09, 52.47, 42.48) | 0.73 |  |
+| the guest's clock against the host's, % | 99.96 (99.97, 99.98, 99.95, 99.96, 99.96) | 100 (100, 99.99, 100, 99.99, 100) | 1.00 |  |
+| the host's own other guests took, s of CPU | 0.23 (0.23, 0.21, 0.26, 0.31, 0.19) | 0.2 (0.21, 0.2, 0.18, 0.22, 0.18) | 0.87 |  |
+| to stop, s | 10.66 (10.66, 10.68, 10.61, 10.66, 10.62) | 0.3226 (0.3777, 0.2739, 0.3259, 0.3226, 0.273) | 0.03 |  |
+| tap to frame: tap -> guest kernel event (getevent line, upper bound), median ms | none | 5.339 (4.992, 5.339, 5.645, 5.37, 5.23) |  |  |
+| tap to frame: guest kernel event -> SurfaceFlinger present, median ms | none | 61.82 (58, 62.53, 61.82, 62.1, 53.95) |  |  |
+| tap to frame: host: tap -> kernel + present -> seen, median ms | none | 19.87 (20.12, 18.63, 20.92, 19.87, 18.68) |  |  |
+| all vCPUs' counters at the end of oft-1: blocks, thousands | none | 2.879e+04 (2.879e+04) |  |  |
+| all vCPUs' counters at the end of oft-1: lookups, thousands | none | 1.704e+05 (1.704e+05) |  |  |
+| all vCPUs' counters at the end of oft-1: entries, thousands | none | 3.111e+05 (3.111e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: blocks, thousands | none | 2.889e+04 (2.889e+04) |  |  |
+| all vCPUs' counters at the end of oft-2: lookups, thousands | none | 1.76e+05 (1.76e+05) |  |  |
+| all vCPUs' counters at the end of oft-2: entries, thousands | none | 3.174e+05 (3.174e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: blocks, thousands | none | 2.89e+04 (2.89e+04) |  |  |
+| all vCPUs' counters at the end of oft-3: lookups, thousands | none | 1.71e+05 (1.71e+05) |  |  |
+| all vCPUs' counters at the end of oft-3: entries, thousands | none | 3.153e+05 (3.153e+05) |  |  |
+| all vCPUs' counters at the end of oft-4: blocks, thousands | none | 2.886e+04 (2.886e+04) |  |  |
+| all vCPUs' counters at the end of oft-4: lookups, thousands | none | 1.702e+05 (1.702e+05) |  |  |
+| all vCPUs' counters at the end of oft-4: entries, thousands | none | 3.155e+05 (3.155e+05) |  |  |
+| all vCPUs' counters at the end of oft-5: blocks, thousands | none | 2.873e+04 (2.873e+04) |  |  |
+| all vCPUs' counters at the end of oft-5: lookups, thousands | none | 1.632e+05 (1.632e+05) |  |  |
+| all vCPUs' counters at the end of oft-5: entries, thousands | none | 3.06e+05 (3.06e+05) |  |  |
+
+
+**Host: renderer**
+
+- qemu: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x5)
+- soft: emu: gfxstream renderer from /workspaces/x86-hive/sdk/simee/renderer-fork/simee-2026.12.27/lib64 (x5)
+
+**The guest's CPU, as emu says**
+
+- qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held (x5)
+- soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held (x5)
+
+**Guest: clock source**
+
+- qemu: tsc (x5)
+- soft: tsc (x5)
+
+**Guest: ro.hw_timeout_multiplier**
+
+- qemu: 10 (x5)
+- soft: 10 (x5)
+
+**Guest: CPU flags**
+
+- qemu: fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush acpi mmx fxsr sse sse2 ss ht syscall nx mmxext pdpe1gb rdtscp lm 3dnowext 3dnow nopl cpuid pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a 3dnowprefetch vmmcall fsgsbase bmi1 avx2 smep bmi2 mpx rdseed adx smap clflushopt clwb sha_ni xsaveopt xgetbv1 xsaveerptr wbnoinvd arat npt vgif umip pku ospke vaes rdpid (x5)
+- soft: fpu de pse tsc msr pae cx8 apic sep pge cmov pat clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni ssse3 cx16 pcid sse4_1 sse4_2 x2apic popcnt tsc_deadline_timer rdrand hypervisor lahf_lm ibrs ibpb ibrs_enhanced fsgsbase smep erms invpcid rdseed smap arat fsrm arch_capabilities (x5)
+
+**Guest: CPUs, memory**
+
+- qemu: 4 MemTotal:        2019384 kB; 4 MemTotal:        2019380 kB (x3); 4 MemTotal:        2019376 kB
+- soft: 4 MemTotal:        2019568 kB (x3); 4 MemTotal:        2019572 kB; 4 MemTotal:        2019580 kB
+
+**Guest: renderer**
+
+- qemu: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x5)
+- soft: SkiaVK Backend (Ganesh); Vulkan 1.3.0 (llvmpipe (LLVM 22.1.8, 256 bits) (0x00000000)); debug.renderengine.backend=skiavkthreaded; ro.hardware.egl=angle; ro.hardware.vulkan=ranchu (x5)
+
+**observe came from**
+
+- qemu: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"} (x5)
+- soft: {'source': 'uiautomator', 'backend_used': 'stock', 'fallback_reason': "native failed: not_built: the UI server's dex can't be built: the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME"} (x5)
+
+**launch came from**
+
+- qemu: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'} (x5)
+- soft: {'backend_used': 'stock', 'fallback_reason': 'native failed: the settings agent is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME'} (x5)
+
+**Settings: cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD COLD (x5)
+- soft: COLD COLD COLD COLD COLD COLD (x5)
+
+**the playground app (Compose): cold starts' LaunchState**
+
+- qemu: COLD COLD COLD COLD COLD (x5)
+- soft: COLD COLD COLD COLD COLD (x5)
+
+**emu's trouble**
+
+- qemu: emu: /workspaces/x86-hive/sdk/simee/qemu/simee-#.12.24.1/bin/qemu-system-x86_64 -nodefaults -no-user-config -display none -M pc,memory-backend=mem -accel tcg,th (x5); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-as.sock","type":"unix"},"x-no-posted-writes":true}: war (x5); emu: qemu: qemu-system-x86_64: -device {"driver":"vfio-user-pci","socket":{"path":"/tmp/simee-#/goldfish-pipe.sock","type":"unix"},"x-no-posted-writes":true,"ad (x5); emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x5)
+- soft: emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command) (x5)
+
+**The disk of the second boots**
+
+- all: made by one first boot of `soft` (emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held), with the apps installed and started once; every arm's second boot starts from a copy of it
+
+**The builds**
+
+- all: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28
+
+**The host**: 10 boots, all behind the quiet gate, 5 of them after a wait; most steal in one: 0.01 % of the CPU time (ui-qemu-4). Each boot is in boots.tsv.
+
+**Thrown away for steal**, over 1.0 % in a boot (cells, not boots): qemu 0, soft 0
+
+
+**What didn't work**
+
+- nothing
+=== END
+
+=== CHECK
+publishable     launcher-swipes-second-run-frames-a-second.json
+NOT publishable launcher-swipes-second-run-frame-time-p50-ms.json: noisy: launcher swipes, second run: frame time p50, ms (qemu) IQR/p50 0.15 over its budget 0.10
+publishable     launcher-swipes-second-run-frame-time-p90-ms.json
+publishable     launcher-swipes-second-run-janky-frames.json
+publishable     launcher-swipes-second-run-host-cpu-cores.json
+publishable     scrolling-settings-second-run-frames-a-second.json
+publishable     scrolling-settings-second-run-frame-time-p50-ms.json
+publishable     scrolling-settings-second-run-janky-frames.json
+publishable     settings-cold-start-ms.json
+publishable     the-playground-app-compose-cold-start-ms.json
+NOT publishable the-playground-app-compose-start-from-the-background-ms.json: noisy: the playground app (Compose), start from the background, ms (soft) IQR/p50 0.11 over its budget 0.10
+NOT publishable tap-to-frame-tap-first-changed-frame-seen-median-ms.json: noisy: tap to frame: tap -> first changed frame seen, median ms (soft) IQR/p50 0.18 over its budget 0.15
+publishable     api-tap-then-a-screenshot-ms.json
+publishable     api-observe-ms.json
+=== END
+[01:18:33] the results: /workspaces/x86-hive/out-steal/ui (thrown/, table.md, check.txt, boots.tsv, records/)
+HIVE DONE 0

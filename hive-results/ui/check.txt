@@ -1,0 +1,14 @@
+publishable     /workspaces/x86-hive/out-steal/ui/records/launcher-swipes-second-run-frames-a-second.json
+NOT publishable /workspaces/x86-hive/out-steal/ui/records/launcher-swipes-second-run-frame-time-p50-ms.json: noisy: launcher swipes, second run: frame time p50, ms (qemu) IQR/p50 0.15 over its budget 0.10
+publishable     /workspaces/x86-hive/out-steal/ui/records/launcher-swipes-second-run-frame-time-p90-ms.json
+publishable     /workspaces/x86-hive/out-steal/ui/records/launcher-swipes-second-run-janky-frames.json
+publishable     /workspaces/x86-hive/out-steal/ui/records/launcher-swipes-second-run-host-cpu-cores.json
+publishable     /workspaces/x86-hive/out-steal/ui/records/scrolling-settings-second-run-frames-a-second.json
+publishable     /workspaces/x86-hive/out-steal/ui/records/scrolling-settings-second-run-frame-time-p50-ms.json
+publishable     /workspaces/x86-hive/out-steal/ui/records/scrolling-settings-second-run-janky-frames.json
+publishable     /workspaces/x86-hive/out-steal/ui/records/settings-cold-start-ms.json
+publishable     /workspaces/x86-hive/out-steal/ui/records/the-playground-app-compose-cold-start-ms.json
+NOT publishable /workspaces/x86-hive/out-steal/ui/records/the-playground-app-compose-start-from-the-background-ms.json: noisy: the playground app (Compose), start from the background, ms (soft) IQR/p50 0.11 over its budget 0.10
+NOT publishable /workspaces/x86-hive/out-steal/ui/records/tap-to-frame-tap-first-changed-frame-seen-median-ms.json: noisy: tap to frame: tap -> first changed frame seen, median ms (soft) IQR/p50 0.18 over its budget 0.15
+publishable     /workspaces/x86-hive/out-steal/ui/records/api-tap-then-a-screenshot-ms.json
+publishable     /workspaces/x86-hive/out-steal/ui/records/api-observe-ms.json
