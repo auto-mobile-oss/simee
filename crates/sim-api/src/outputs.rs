@@ -655,7 +655,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{device: string, platform: string, source: string, reset: boolean, age_ms: number, package: string, total_frames: number, janky_frames: number, \
             janky_pct: number|null, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
             high_input_latency: number, slow_ui_thread: number, slow_bitmap_uploads: number, slow_draw_commands: number, \
-            deadline_missed: number}",
+            deadline_missed: number, fps_moving: number|null, moving_s: number, idle_gaps: number, refresh_hz: number|null}",
     ),
     (
         "stream_start",
@@ -749,6 +749,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "install",
         "null|object",
+    ),
+    (
+        "apk_check",
+        r#"{verdict: "will_fail"|"may_fail"|"nothing_found",
+            findings: [{code: string, severity: "will_fail"|"may_fail", file: string, message: string, libraries?: [string]}],
+            not_checked: [{check: "abis"|"page_size"|"splits"|"api_level"|"signature", file?: string, reason: string}],
+            files: [string], package: string|null, version_code: number|null,
+            device: null|{api: number|null, abis: [string], page_size: number|null, installed: boolean|null}}"#,
     ),
     ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
     ("launch", "{pid: number|null, activity?: string, backend_used?: string, fallback_reason?: string}"),
@@ -1291,7 +1299,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null, readable: boolean|null, empty: boolean|null}]"),
     (
         "db_tables",
-        "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number}]}]",
+        "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number, \
+         attribute?: string, attribute_type?: string|null, relationship?: string}], entities?: [string]}]",
     ),
     (
         "db_query",
@@ -1304,6 +1313,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             through: "sqlite_locking", note: string}"#,
     ),
     ("crash_reports", "[string]"),
+    (
+        "stand_ins",
+        r#"{stand_ins: [{app: string, feature: string, instead: string, evidence: string, at: string}],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean}"),
     (
         "failures_watch",

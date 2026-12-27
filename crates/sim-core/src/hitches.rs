@@ -16,7 +16,7 @@
 //!
 //! A frame here is the interval between two consecutive commits. Commits happen only when
 //! something changed, so an interval of [`IDLE_GAP_NS`] or more is an idle app, not a hitch: it is
-//! counted in [`Hitches::idle_gaps`] and left out of the frames. The rules are AutoMobile's and
+//! counted in [`Moving::idle_gaps`] and left out of the frames. The rules are AutoMobile's and
 //! Android's `gfxinfo`'s: janky is an interval over 1.5 vsync periods, missed vsyncs are
 //! `round(interval / period) - 1` of those, and the UI thread is slow when an `UpdateSequence`
 //! lasts longer than one period. What the log can't say stays out of [`Hitches::stats`] and is
@@ -28,7 +28,7 @@ use std::collections::{HashMap, VecDeque};
 
 use serde_json::Value;
 
-use crate::frames::{AppFrameStats, DEFAULT_VSYNC_HZ};
+use crate::frames::{AppFrameStats, DEFAULT_VSYNC_HZ, Moving};
 use crate::logline::parse_unified_wall;
 use crate::signpost::Timebase;
 
@@ -44,7 +44,7 @@ pub const PREDICATE: &str = "subsystem == \"com.apple.coreanimation\" OR subsyst
 pub const LOG_ARGS: &[&str] = &["stream", "--signpost", "--style", "ndjson", "--predicate", PREDICATE];
 
 /// An interval at least this long is the app idling between commits, not a frame.
-pub const IDLE_GAP_NS: u64 = 250_000_000;
+pub use crate::frames::IDLE_GAP_NS;
 
 /// A frame is janky when its interval exceeds this many vsync periods.
 pub const JANK_FACTOR: f64 = 1.5;
@@ -235,8 +235,8 @@ pub struct Hitches {
     pub hitch_ms: f64,
     /// The longest frame interval, ms.
     pub worst_ms: f64,
-    /// Gaps of [`IDLE_GAP_NS`] or more between commits: the app was idle, not hitching.
-    pub idle_gaps: u64,
+    /// How often it committed while something moved; gaps of [`IDLE_GAP_NS`] or more are an idle app, not hitches.
+    pub moving: Moving,
 }
 
 /// `commits` (ns, ascending) and the `UpdateSequence` durations (ns) of one app as [`Hitches`];
@@ -245,16 +245,13 @@ pub fn hitches(package: &str, commits: &[u64], sequence_ns: &[u64], refresh_hz: 
     let hz = if refresh_hz > 0.0 { refresh_hz } else { DEFAULT_VSYNC_HZ };
     let period = 1e9 / hz;
     let mut frames: Vec<f64> = Vec::new();
-    let mut idle_gaps = 0;
     for w in commits.windows(2) {
         let gap = w[1].saturating_sub(w[0]);
-        if gap >= IDLE_GAP_NS {
-            idle_gaps += 1;
-        } else {
+        if gap < IDLE_GAP_NS {
             frames.push(gap as f64);
         }
     }
-    if commits.len() < 2 || (frames.is_empty() && idle_gaps == 0) {
+    if commits.len() < 2 {
         return None;
     }
     let janky: Vec<f64> = frames.iter().copied().filter(|&f| f > period * JANK_FACTOR).collect();
@@ -287,7 +284,7 @@ pub fn hitches(package: &str, commits: &[u64], sequence_ns: &[u64], refresh_hz: 
         covered_s: span.min(window_s),
         hitch_ms: hitch_ns / 1e6,
         worst_ms: sorted.last().map_or(0.0, |w| w / 1e6),
-        idle_gaps,
+        moving: Moving::of(commits),
     })
 }
 
@@ -332,7 +329,7 @@ mod tests {
         // Four stalls of 83 ms (5 frames, 4 missed) among 16.7 ms frames; one idle gap, 1.2 s.
         assert_eq!(h.stats.janky_frames, 4);
         assert_eq!(h.stats.missed_vsync, 16);
-        assert_eq!(h.idle_gaps, 1);
+        assert_eq!(h.moving.idle_gaps, 1);
         assert!((h.worst_ms - 83.3).abs() < 0.5, "{}", h.worst_ms);
         assert!((h.stats.p50_ms.expect("p50") - 16.7).abs() < 0.5);
         assert!(h.stats.p99_ms.expect("p99") > 80.0);
@@ -362,10 +359,10 @@ mod tests {
     fn idle_gaps_are_not_frames_and_one_commit_is_nothing() {
         assert_eq!(hitches("a", &[5 * MS], &[], 60.0, 10.0), None);
         let h = hitches("a", &[0, 16 * MS, 2_000 * MS, 2_016 * MS], &[], 60.0, 10.0).expect("frames");
-        assert_eq!((h.stats.total_frames, h.stats.janky_frames, h.idle_gaps), (2, 0, 1));
+        assert_eq!((h.stats.total_frames, h.stats.janky_frames, h.moving.idle_gaps), (2, 0, 1));
         // Only idle gaps: still a report (the app is there, it just isn't drawing).
         let h = hitches("a", &[0, 2_000 * MS], &[], 60.0, 10.0).expect("frames");
-        assert_eq!((h.stats.total_frames, h.idle_gaps, h.stats.p50_ms), (0, 1, None));
+        assert_eq!((h.stats.total_frames, h.moving.idle_gaps, h.stats.p50_ms), (0, 1, None));
     }
 
     #[test]
@@ -413,7 +410,7 @@ mod tests {
         assert_eq!(first.phase, Phase::Event);
         let h = tap.hitches(67045, "dev.simee.research.stall", NOW, 1e9, 60.0).expect("frames");
         // 61 commits: 60 frames, two of them the logged stalls (83.3 and 81.8 ms, 4 missed each).
-        assert_eq!((h.stats.total_frames, h.stats.janky_frames, h.stats.missed_vsync, h.idle_gaps), (60, 2, 8, 0));
+        assert_eq!((h.stats.total_frames, h.stats.janky_frames, h.stats.missed_vsync, h.moving.idle_gaps), (60, 2, 8, 0));
         assert!((h.worst_ms - 83.3).abs() < 0.5, "{}", h.worst_ms);
         assert!((h.stats.p50_ms.expect("p50") - 16.7).abs() < 0.5);
         assert!((h.covered_s - 1.133).abs() < 0.01, "{}", h.covered_s);

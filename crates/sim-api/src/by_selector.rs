@@ -386,6 +386,10 @@ pub(crate) fn describe(found: &Resolved<'_>, (x, y): (i64, i64)) -> Value {
             v[k] = json!(t);
         }
     }
+    // Two matches to AutoMobile, which refuses the same `unique` selector (#4580).
+    if !found.merged.is_empty() {
+        v["merged"] = found.merged.iter().map(|n| json!(n.key)).collect();
+    }
     v
 }
 

@@ -20,6 +20,7 @@ pub mod events;
 mod export_common;
 mod fields;
 mod gates;
+pub mod host;
 mod http_url;
 pub mod json;
 mod links;
