@@ -181,7 +181,7 @@ measure() {
     echo "$BENCH_ROUND $ARM renderer: $lib"
   } >>"$evidence/facts.txt"
   grep -q "$want" <<<"$lib" || problem "no $want loaded: $lib"
-  grep -E 'Gfxstream feature (Async|VulkanBatched)|sleeps while it waits|bench: short sleeps|halted vCPUs' "$log" | sort -u >>"$evidence/facts.txt"
+  grep -E 'Gfxstream feature (Async|VulkanBatched)|sleeps while it waits|bench: . libraries|halted vCPUs' "$log" | sort -u >>"$evidence/facts.txt"
   grep -m1 'guest CPU on' "$log" >>"$evidence/facts.txt"
   sha256sum "$(awk '/libvulkan_lvp/ { print $6; exit }' "/proc/$BOOT_PID/maps")" >>"$evidence/facts.txt"
   sleep "$settle"
@@ -232,9 +232,8 @@ for ARM in "${order[@]}"; do
     bench_log "$ARM: first boot ${BOOT_S}s (not measured)"
     echo "0 $ARM first boot $BOOT_S" >>"$evidence/facts.txt"
     # A trial of nothing: stop before the long part.
-    grep -q 'sleeps while it waits' "$evidence/0-$ARM-emu.log" || bench_die "the $ARM arm does not sleep"
-    if [ "$ARM" = now ]; then grep -q 'bench: short sleeps' "$evidence/0-$ARM-emu.log" || bench_die "the $ARM arm is changed"
-    else grep -q 'bench: short sleeps' "$evidence/0-$ARM-emu.log" && bench_die "the $ARM arm has the short sleeps"; fi
+    if [ "$ARM" = sleep ]; then grep -q 'bench: 2 libraries changed' "$evidence/0-$ARM-emu.log" || bench_die "the sleep arm does not change both libraries"
+    else grep -q 'sleeps while it waits' "$evidence/0-$ARM-emu.log" && bench_die "the $ARM arm is changed"; fi
     sleep 60
     kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died after its first boot"
   else problem "the first boot failed"; fi

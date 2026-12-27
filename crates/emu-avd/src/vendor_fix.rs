@@ -70,18 +70,10 @@ pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, Stri
     if fixes.peek().is_none() {
         return Ok(Patch::default());
     }
-    // Bench only: the sleeps as they were before #5582, 1 us and then 2.
-    if std::env::var_os("EMU_GUEST_SLEEP_SHORT").is_some() {
-        let short: Vec<VendorFix> = fixes
-            .map(|f| {
-                let edits: Vec<_> = f.edits.iter().copied().filter(|e| e.before != [1, 0, 0, 0]).collect();
-                eprintln!("emu: bench: short sleeps, {} of {} edits in {}", edits.len(), f.edits.len(), f.path);
-                VendorFix { edits: edits.leak(), ..*f }
-            })
-            .collect();
-        return patch(system_img, &short);
-    }
-    patch(system_img, fixes)
+    // Bench only: which libraries were changed.
+    let out = patch(system_img, fixes)?;
+    eprintln!("emu: bench: {} libraries changed: {}", out.fixed.len(), out.fixed.join("; "));
+    Ok(out)
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
