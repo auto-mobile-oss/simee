@@ -137,7 +137,8 @@ with KVM, emu makes the driver of API 36's `default` and `google_apis` images sl
 of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`. Those sleeps are shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
-To turn off both, set `EMU_GUEST_WAITS=stock`.
+To turn off both, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, all CPU falls by 13% in a Settings scroll and by 14% in launcher swipes, and
+boots take as long as before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
