@@ -889,6 +889,11 @@ simee call farm_status                     # the ceiling, devices running, the q
   one's storm already on the host. Inside its turn `boot_many` still boots K at once (above): the
   queue orders callers, it doesn't change K. `admission_timeout_s` counts the time spent behind
   others too. `ignore` and `refuse` don't queue.
+- **Sessions in the queue.** `session_open {admission: "wait"}` (#5455) takes a ticket too. One that needs
+  the host's room to boot a device waits as a boot does, and the boots behind it wait for it. One whose
+  matching devices are all held waits for those devices only: `devices` names them, later sessions leave
+  them alone, and no boot waits for it. A free booted device costs the host nothing, so a session gets one
+  without waiting for the boots ahead, only for the sessions ahead that wait for the same device.
 - **A stuck head.** Only the head's process ending frees its place; there is no age limit. A
   caller that is alive but stuck (a stopped CLI, a wedged boot) holds the queue for as long as its
   call lasts, and the boots behind it time out after `admission_timeout_s`. `farm_status` shows the
@@ -902,15 +907,27 @@ simee call farm_status                     # the ceiling, devices running, the q
   at the room left. `wait` waits for room, `refuse` fails, `ignore` reports it.
 - **Caps beside the ceiling** (#4244). `farm_ceiling` also takes `android`, `ios` and
   `by_form_factor` (`{"tablet": 1}`): at most that many Android devices, iOS devices and devices of
-  each form factor (across platforms) running. All optional; 0 clears one and a key left out stays.
+  each form factor (across platforms) running. `android_vcpus` is a budget of vCPUs, not devices:
+  the cores the running AVDs asked for, together (the `-cores` an emulator was started with, else
+  its AVD's `hw.cpu.ncore`; a boot counts its own `cores`; 4 where nothing says, as `admission_check`
+  and `headroom` count). All optional; 0 clears one and a key left out stays.
   Each judges on its own against the same running devices, so an Android cap holds an Android
   boot and says nothing about an iOS one; a call over several caps is held with every reason
-  (`cap android: …`, `cap form_factor:tablet: …`) and `admissible` loses what each is over. With
-  none set, nothing changes. Not yet: an Android vCPU budget (#4244).
+  (`cap android: …`, `cap form_factor:tablet: …`) and `admissible` is how many of its devices, in
+  the order given, stay within every cap. With none set, nothing changes.
   ```sh
-  simee call farm_ceiling '{"ceiling": 8, "android": 4, "ios": 6, "by_form_factor": {"tablet": 1}}'
+  simee call farm_ceiling '{"ceiling": 8, "android": 4, "ios": 6, "android_vcpus": 16, "by_form_factor": {"tablet": 1}}'
   ```
-- **`farm_status`**: `ceiling`, `limits` (the host ceiling and each cap: `scope`, `used`, `limit`, `remaining`), `running` and `devices` (each with its CPU and footprint), `queue`
+- **Boots at once** (#4244). `farm_ceiling`'s `android_boots` and `ios_boots` cap the boots of a
+  platform in progress at once, whichever callers they come from; devices already running don't
+  count. None by default, and then only the queue and `boot_many`'s K apply. While a cap is set,
+  every `boot` and `boot_many` of that platform counts while it boots, in every admission mode:
+  with no place free `wait` waits, `refuse` fails and `ignore` reports it and boots anyway
+  (`cap ios_boots: …`). A `boot_many` boots no more at once than the places free when it (or its
+  next chunk) starts. Waiting boots of a capped platform start beside one that is already booting,
+  up to the cap, still in the queue's order. A boot started before the cap was set, or outside
+  simee, isn't counted, nor is the one `golden_ensure` does to prepare a golden.
+- **`farm_status`**: `ceiling`, `limits` (the host ceiling and each cap: `scope`, `used`, `limit`, `remaining`), `running` and `devices` (each with its CPU, footprint and, on Android, `vcpus`), `queue`
   in order (position, pid, method, devices, `waiting` or `booting`, `waited_s`, `booting_s`) and
   `headroom`: per platform, how many more phones the host admits now booting one at a time,
   ceiling included, and the verdict and reasons for one more; and `recordings`: what the host's
@@ -934,6 +951,65 @@ simee call farm_status                     # the ceiling, devices running, the q
   allows is a device measurement still to run; until then the numbers above (K) are the measured
   ones.
 
+## A host service
+
+One file sets a host up, with no environment (#4280):
+
+```toml
+# /etc/simee/host.toml
+state_dir = "/var/lib/simee"        # and socket, namespace, [ports] emu = "6000-6511"
+goldens = ["android-36"]            # `ready` is false while one is missing
+
+[ceilings]                          # farm_ceiling
+total = 8
+
+[[pools]]                           # pool_set; `max` is required
+name = "ci"
+platform = "android"
+candidates = ["ci-1", "ci-2"]
+warm_min = 2
+max = 2
+
+[mcp]                               # simee mcp only; also toolsets, read_only
+http = "127.0.0.1:8377"
+
+[logging]
+level = "info"                      # and file, written beside stderr
+```
+
+```bash
+simee config check                  # says what is wrong with /etc/simee/host.toml, or with the file named
+sudo simee service install --systemd --user simee --command mcp     # macOS: --launchd
+simee config apply                  # after an edit; or systemctl reload simee-mcp
+simee ready                         # {"ready": true, "reasons": [], "capacity": {...}}
+```
+
+- **`--config PATH`** on `simee serve` and `simee mcp` reads the file. A flag or an environment
+  variable wins over it. The pools and ceilings are applied before the server answers, and again at
+  each SIGHUP (not on Windows, which has none).
+- **`simee config apply`** does the same from the command line. Run it as the service's user: it writes to the
+  state directory. Applying again changes nothing. A pool or cap that an earlier apply made and the file no
+  longer names is removed; one made by hand stays, under `kept`. A pool with a device leased or in
+  a session is not deleted: it is named under `failed`, and a running server tries again every 30 s. `restart` names the
+  changed settings that wait for the next start: `namespace`, `state_dir`, `socket`, `ports`, `mcp` and `logging`.
+- **Goldens** are not built by an apply: build them with `golden_ensure` (iOS) or by creating an AVD of the
+  image (Android). The file names an iOS golden by its simulator's name or UDID, an Android one by its image
+  (`android-36`, `system-images;android-36;default;x86_64`) or its own name.
+- **Pools stay warm by themselves**: `simee serve` and `simee mcp` run `pool_run` every 30 s while a pool
+  exists. Several servers can run at once; each pool's lock lets one work on it.
+- **`simee service install`** writes `/Library/LaunchDaemons/dev.simee.<command>.plist` or
+  `/etc/systemd/system/simee-<command>.service` and starts it; `uninstall` stops and removes it. Both need root,
+  and simee never calls sudo. `--dry-run` prints the unit, and `--root DIR` writes it into an image. The
+  service runs as `--user`, by default whoever ran sudo, never root unless named. It starts at boot
+  and again 5 s after it dies. The emulators it started run on without it, and leases and sessions are on disk.
+- **`ready`** (`simee ready`, and `GET /readyz` of `simee mcp --http`: [mcp.md](mcp.md#over-http)) is true while
+  every platform the pools use can run devices, the goldens are there, each pool has `warm_min`
+  members booted, and a session would find room under the ceiling or a running device nobody holds.
+  `capacity` counts neither the per-form-factor caps nor the host's load: `admission_check` does.
+
+Set `mcp.http` in the file for `--command mcp`: without it `simee mcp` speaks on stdin, which a service
+doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--http` beside them.
+
 ## Metrics (`--metrics`)
 
 `simee serve --metrics [ADDR]` and `simee mcp --metrics [ADDR]` (with or without `--http`) serve
@@ -946,14 +1022,27 @@ the error code, never a device or app id; a method name the table doesn't have i
 | `simee_up` | gauge | none | served |
 | `simee_calls_total` | counter | `method`, `code` (`ok`, or the `error_detail` code, #4279) | served |
 | `simee_call_seconds` | histogram | `method` | served |
-| `simee_devices` | gauge | `platform`, `state` | not yet |
-| `simee_boot_seconds` | histogram | `platform`, `kind` (cold, warm, clone, unpark) | not yet |
-| `simee_leases_active`, `simee_sessions`, `simee_pool_warm` | gauge | `state`, `pool` | not yet |
-| `simee_ceiling`, `simee_admission_refusals_total` | gauge, counter | `platform`, `code` | not yet |
-| `simee_host_cpu_busy`, `simee_host_mem_free_bytes` | gauge | none | not yet |
+| `simee_devices` | gauge | `platform`, `state` (`booted`, `parked`, `shutdown`; a device still booting is `booted`) | served |
+| `simee_boot_seconds` | histogram | `platform`, `kind` (`cold`, `warm`, `clone`, `unpark`) | served |
+| `simee_leases_active` | gauge | none | served |
+| `simee_sessions` | gauge | `state` (`open`, `closed`, `failed`: the sessions on record) | served |
+| `simee_pool_warm` | gauge | `pool` (members warm and unassigned) | served |
+| `simee_ceiling` | gauge | `platform` (`all`, the host-wide ceiling, `android` or `ios`, its cap); absent while unset | served |
+| `simee_admission_refusals_total` | counter | `code` (the `error_detail` codes of class `capacity`) | served |
+| `simee_host_cpu_busy` | gauge | none; 0 to 1 over the time since the last scrape (macOS, Linux) | served |
+| `simee_host_mem_free_bytes` | gauge | none (macOS: the kernel's free percentage of the total) | served |
 
 Calls are counted from the moment the endpoint starts, in the process that runs them: a `simee call`
 that forwards to `simee serve` counts in the server.
+
+Gauges are read as a scrape comes, from simee's state files, the AVD home, the iOS device set a call
+without `set` uses, the process table and the host's counters: a scrape starts no process and asks no
+device. What can't be read is left out.
+
+A boot counts once it worked, without its wait for admission: `clone` in a `boot_many` with
+`clone_from`, `cold` for a device's first boot (or one with `wipe_data`), else `warm`. `unpark` is the
+time to resume a parked device, by `unpark` or by a call that needed it. A device `boot_many` gave up
+on while it waited for admission is in that call's result, not in `simee_admission_refusals_total`.
 
 ## Mapping AutoMobile's daemon settings
 
@@ -1017,8 +1106,8 @@ resolved values. The guard: with a namespace or `SIMEE_STATE_DIR` set, a command
 | `AUTOMOBILE_MANAGED_ADB_SERVER` (envDevices.ts:173; AdbServerLifecycle.ts:19-25) | When 1/true the daemon runs `adb kill-server` at shutdown | none: simee never starts or stops an adb server (it only tells the user to run `adb start-server`, emu-container/src/launch.rs:111) | gap | unfiled |
 | `AUTOMOBILE_EMULATOR_EXCLUDED_CONSOLE_PORTS` (envDevices.ts:192; EmulatorPortReservations.ts) | Console ports AutoMobile must not use | `SIMEE_EMU_PORTS=<first>-<last>`: boots take the lowest free even port inside the range, a full range is refused, explicit `emu -port N` wins (docs/farm.md "Console-port range"). Positive range instead of an exclusion list | covered | - |
 | `AUTOMOBILE_EMULATOR_NETSIM_ISOLATION` (envMedia.ts:161) | Gives each launched emulator a private netsimd so BLE peripherals are invisible to other sessions | `emu -bt-netsim GROUP`, `SIMEE_BT_NETSIM=GROUP` or a `bt-netsim` link: devices in one group see each other, separate groups do not. `SIMEE_NETSIMD` names the binary. Opt in per group, not a per-emulator private daemon | partial | unfiled |
-| `AUTOMOBILE_LOG_DIR`; default `<data dir>/logs` (envMedia.ts:50, tempDir.ts:78-92) | Daemon and client log directory | `--log-dir DIR` on `simee serve` and `simee mcp`, or `SIMEE_LOG_DIR`: the directory of the log file (`simee-serve.log`, `simee-mcp.log`) and of an auto-started server's `serve.log` (set `SIMEE_LOG_DIR` on the command that auto-starts it). Default `<state dir>/serve`. The MCP audit log is still `SIMEE_MCP_AUDIT_DIR` (or `--audit-log PATH`, `--no-audit-log`), else the state directory | partial: the auto-start log follows `SIMEE_LOG_DIR` only, not a `--log-dir` of the client command | #4242 |
-| `AUTOMOBILE_LOG_FORMAT`, `AUTOMOBILE_LOG_SINK`, `AUTOMOBILE_LOG_LEVEL` (envMedia.ts:273, 281, 289) | Log serialization (text/json), destination (file/stderr/both), threshold | `--log-format text\|json`, `--log-sink stderr\|file\|both`, `--log-level` (a level or `RUST_LOG`-style directives such as `warn,sim_mcp=debug`) on `simee serve` and `simee mcp`, or `SIMEE_LOG_FORMAT`, `SIMEE_LOG_SINK`, `SIMEE_LOG_LEVEL`. A JSON line has `time`, `level`, `target`, `message`, and `device`, `method`, `session` or `lease` where the caller gives them (none do yet). Text, stderr and `info` are the default, and are today's output. Client chatter stays `--verbose` / `SIMEE_VERBOSE=1` | partial: the servers' own messages are routed through it; per-call device, method, session and lease fields and the rest of the in-process messages are not | #4242 |
+| `AUTOMOBILE_LOG_DIR`; default `<data dir>/logs` (envMedia.ts:50, tempDir.ts:78-92) | Daemon and client log directory | `--log-dir DIR` on `simee serve` and `simee mcp`, or `SIMEE_LOG_DIR`: the directory of the log file (`simee-serve.log`, `simee-mcp.log`) and of an auto-started server's `serve.log` (for that one, `simee --log-dir DIR --autostart <command>`, or `SIMEE_LOG_DIR` on the command). Default `<state dir>/serve`. The MCP audit log is still `SIMEE_MCP_AUDIT_DIR` (or `--audit-log PATH`, `--no-audit-log`), else the state directory | covered | #4242 |
+| `AUTOMOBILE_LOG_FORMAT`, `AUTOMOBILE_LOG_SINK`, `AUTOMOBILE_LOG_LEVEL` (envMedia.ts:273, 281, 289) | Log serialization (text/json), destination (file/stderr/both), threshold | `--log-format text\|json`, `--log-sink stderr\|file\|both`, `--log-level` (a level or `RUST_LOG`-style directives such as `warn,sim_mcp=debug`) on `simee serve` and `simee mcp`, or `SIMEE_LOG_FORMAT`, `SIMEE_LOG_SINK`, `SIMEE_LOG_LEVEL`. A JSON line has `time`, `level`, `target`, `message`, and an API call's line adds `method`, `device`, `session` or `lease` (from the call's `owner`), `code` and `elapsed_ms`: a failed call is a warning, its start and success are at `debug`. With any of these set, a heartbeat line every 30 s has `in_flight` and `oldest_ms` ([mcp.md](mcp.md)). Text, stderr and `info` are the default. Client chatter stays `--verbose` / `SIMEE_VERBOSE=1` | covered | #4242 |
 | `AUTOMOBILE_DAEMON_LAUNCH_LOG_PATH` (envMedia.ts:399, constants.ts:236) | Launch-capture log inherited from the manager and published in the PID record | none: no manager child process. Auto-start's `serve.log` is the nearest thing and is `serve.log` in the log directory (#4242) | gap | #4242 |
 | `AUTOMOBILE_DAEMON_LAUNCH_CWD`, `AUTOMOBILE_DAEMON_LAUNCH_NONCE`, `AUTOMOBILE_DAEMON_LAUNCH_CHECKOUT_VERSION`, `AUTOMOBILE_DAEMON_LIVE_ACCEPTANCE_STARTUP_SECRET` (envDaemon.ts:211, 449, 456, 264; all manager-injected, internal) | Manager to child hand-off: working directory for relative paths, per-launch nonce that readiness must match, checkout version, startup secret | none: simee has no manager-spawned daemon. Auto-start launches `simee serve --socket <path>` itself with working directory `/` and the caller's environment, and accepts it only if the `identity` handshake (same build, executable, environment) matches | covered | - |
 | `AUTOMOBILE_DB_PATH`, `AUTOMOBILE_DB_DIR`; default `~/.auto-mobile/auto-mobile.db` (envDaemon.ts:97, 104, database.ts:156-185) | The daemon's SQLite database (sessions, claims, receipts, navigation graph) | none yet: simee has no SQLite store today (state is files and JSON under `SIMEE_STATE_DIR`; perf store under `SIMEE_PERF_DIR` or `<state dir>/perf`). Designed: `<state dir>/broker/broker.db` | gap | #2461 |
@@ -1034,7 +1123,7 @@ resolved values. The guard: with a namespace or `SIMEE_STATE_DIR` set, a command
 | `AUTOMOBILE_DEVICE_RECOVERY_ON_LOSS`, `_MAX_ATTEMPTS`, `_WINDOW_MS` (envDaemon.ts:398, 405, 413) | Restart a session's device when it is lost, within a rolling budget | the policy `{on_loss, max_attempts}` (strict 1 to 10, default 2) and each AVD's restart budget over a rolling window (15 minutes by default) are built as pure logic in `sim_core::broker` (`restart_budget.rs`, #3571, part of #2466), and `sessions` reports a lost device as a failed session. Not yet: a session or pool setting that turns recovery on, and no env var; a call on a lost device is still a failed call | partial | #2466 |
 | `AUTOMOBILE_DAEMON_STREAM_AUTH`; on by default, `0` disables (envDaemon.ts:493, SessionScopedStreamAuthenticator.ts:25-37) | Video, WebRTC and observation stream sockets require a session UUID owning the device (viewers may watch) | none: no separate stream sockets. `device_lease` refuses other owners' mutating calls, reads are never refused, and `observe` attaches a read-only connection (`device_observer_read_only`). MCP HTTP access control is the bearer token (and OAuth) | partial | #2461 |
 | Plan lock scope: `--plan-execution-lock-scope session\|global`, default `session` (parseArgs.ts:365, 410, 611-619; ServerConfig.ts:12, 43; harness passes `session`) | Whether `executePlan` runs serialize per session or across the whole daemon | `plan_run` over the dispatcher with per-device locks (design "The lease gate"; plan runs are per session, no global scope). `plan_run` is in `METHODS` (#3339, docs/plans.md), with `plan_status` and `plan_cancel`; a run locks its one device until it ends (`owner` goes with each call), so runs serialize per device, not per daemon. No lock-scope setting | partial | #2468 |
-| `AUTOMOBILE_ANDROID_MAX_BOOTED`, `AUTOMOBILE_IOS_SIM_MAX_BOOTED`, `AUTOMOBILE_BOOT_CAPACITY_GATE`, `AUTOMOBILE_IOS_SIM_CAPACITY_GATE`, `AUTOMOBILE_ANDROID_BOOT_BUDGET_VCPUS`, `AUTOMOBILE_IOS_SIM_BOOT_CONCURRENCY` (envDevices.ts:67, 87, 229, 253, 74, 80) | Caps on concurrently booted devices, the boot admission gate and boot concurrency | `farm_ceiling {ceiling}` (one cap for the host, shared by every simee process of the user, in the state directory), admission `--admission ignore\|refuse\|wait` with `--admission-timeout`, `boot_many -j K`, the host verdict from `sim-host` (docs/farm.md "Queued boots and the ceiling", docs/api.md Admission). `android`, `ios` and `by_form_factor` caps beside it (#4244); no vCPU budget or concurrency cap yet; set by method, not environment | partial | unfiled |
+| `AUTOMOBILE_ANDROID_MAX_BOOTED`, `AUTOMOBILE_IOS_SIM_MAX_BOOTED`, `AUTOMOBILE_BOOT_CAPACITY_GATE`, `AUTOMOBILE_IOS_SIM_CAPACITY_GATE`, `AUTOMOBILE_ANDROID_BOOT_BUDGET_VCPUS`, `AUTOMOBILE_IOS_SIM_BOOT_CONCURRENCY` (envDevices.ts:67, 87, 229, 253, 74, 80) | Caps on concurrently booted devices, the boot admission gate and boot concurrency | `farm_ceiling {ceiling}` (one cap for the host, shared by every simee process of the user, in the state directory), admission `--admission ignore\|refuse\|wait` with `--admission-timeout`, `boot_many -j K`, the host verdict from `sim-host` (docs/farm.md "Queued boots and the ceiling", docs/api.md Admission). `android`, `ios`, `android_vcpus` and `by_form_factor` caps beside it (#4244). `_BOOT_BUDGET_VCPUS=configured` sizes AutoMobile's own derived limit by the AVD's cores; `android_vcpus` is a number the operator sets. `android_boots` and `ios_boots` cap the boots in progress at once across every caller, where AutoMobile has the iOS one only and derives its default (simee has none until one is set). AutoMobile makes every boot past its limit wait in line; simee's caps hold only a boot with `admission` `wait` or `refuse`, and the default `ignore` boots past any of them. Set by method; from a file or the environment at server start is #4280 | partial | #4280 |
 | `AUTOMOBILE_CTRL_PROXY_LEASE_IDLE_MS` (envDevices.ts:118; foreignDeviceOwnership.ts) | Idle time after which a daemon drops its CtrlProxy forwarding lease | none: simee has no CtrlProxy forward leases (its on-device helpers are per device and owned by the serving process) | gap | #2461 |
 | `AUTOMOBILE_WEBRTC_STREAM_SOCKET_PATH` (envMedia.ts:414, daemonFiles.ts:132-137) | Path override of the WebRTC stream control socket (default `<aux dir>/webrtc-stream.sock`) | none: WHIP publishing and the display stream are API methods over the one socket or MCP; see docs/streaming.md | covered | - |
 | `AUTOMOBILE_TOOL_OUTPUTS_DIR` / `--tool-outputs-dir` (envMedia.ts:326) | Directory for large CLI tool-output artifacts | none: simee writes screenshots and recordings to the path the call names (`path`, `out`) or under the state directory; no global output directory | gap | unfiled |

@@ -17,6 +17,12 @@
 //! and runs the query only when the app committed since; the query's rows, not the token, decide
 //! whether it is announced, so a commit to another table says nothing.
 //!
+//! A device's failures and performance (`simee://devices/{device}/failures`, `…/perf`) and an app's
+//! SDK events are followed by the cursor of their own feed (`failures_watch`, `perf_watch`,
+//! `sdk_events`), never waiting, so nothing between two polls is missed. The first two keep their
+//! cursor through a poll that fails: what happened while the device couldn't be read is announced
+//! when it can.
+//!
 //! A watcher runs only while something is subscribed (a connection with no subscriptions has no
 //! thread and makes no reads), sleeps until its next read is due, and stops when dropped.
 
@@ -44,7 +50,8 @@ pub struct Pace {
     pub logs: Duration,
     /// The device list, and so `list_changed`.
     pub state: Duration,
-    /// Everything else: a device's info, apps, processes, and preferences whose feed can't be had.
+    /// Everything else: a device's info, apps, processes, failures (a poll of Android's reads the
+    /// guest several times), and preferences whose feed can't be had.
     /// (Preferences with a feed are polled at the `logs` pace: a poll reads no device.)
     pub slow: Duration,
 }
@@ -83,7 +90,13 @@ impl Pace {
         match resources::parse(uri) {
             Some(Target::Screen(_) | Target::Screenshot(_)) => self.screen,
             Some(
-                Target::Logs(_) | Target::Network(_) | Target::NetworkPart(..) | Target::NetworkStats(_) | Target::Db(_) | Target::Tree(_),
+                Target::Logs(_)
+                | Target::Network(_)
+                | Target::NetworkPart(..)
+                | Target::NetworkStats(_)
+                | Target::Db(_)
+                | Target::Tree(_)
+                | Target::Perf(_),
             ) => self.logs,
             Some(Target::Devices) => self.state,
             _ => self.slow,
@@ -134,9 +147,9 @@ struct Item {
     /// A preferences resource's `prefs_watch` cursor; `None` until its feed starts, and again
     /// once it ends or can't be polled (each read then re-reads the store and tries again).
     feed: Option<String>,
-    /// An SDK events resource's `sdk_events` cursor; `None` until its first read, and again while
-    /// the log can't be read.
-    sdk_cursor: Option<String>,
+    /// The cursor of a resource followed through a [`resources::CursorFeed`]; `None` until its first
+    /// read, and again while an SDK log can't be read.
+    feed_cursor: Option<String>,
     /// The feed told of a change since the store was last read, so that read is no baseline: the
     /// next re-read announces, with a reset, whatever it finds.
     fed: bool,
@@ -282,7 +295,7 @@ impl Schedule {
                 seen: None,
                 cursor: None,
                 feed: None,
-                sdk_cursor: None,
+                feed_cursor: None,
                 fed: false,
                 held: None,
                 token: None,
@@ -310,10 +323,10 @@ impl Schedule {
                 hold_feed(holds, item);
                 reset = was_reset;
                 changed
-            } else if let Some(Target::SdkEvents { device, bundle_id }) = &target {
-                // Follow the log by cursor, so events past the first page still announce.
-                let polled = resources::sdk_events_poll(backend, device, bundle_id, item.sdk_cursor.as_deref());
-                item.sdk_cursor = polled.as_ref().and_then(|p| p.cursor.clone());
+            } else if let Some(feed) = target.as_ref().and_then(resources::cursor_feed) {
+                // By cursor, so what comes past the first page still announces.
+                let polled = resources::cursor_poll(backend, feed, item.feed_cursor.as_deref());
+                item.feed_cursor = polled.as_ref().and_then(|p| p.cursor.clone());
                 reset = polled.as_ref().is_some_and(|p| p.reset);
                 polled.is_some_and(|p| p.changed)
             } else if let Some((device, part)) = target.as_ref().and_then(resources::feed) {
@@ -344,7 +357,8 @@ impl Schedule {
                     emit("notifications/resources/updated", params);
                 }
             }
-            let period = if item.feed.is_some() || item.sdk_cursor.is_some() { pace.logs } else { item.period };
+            let followed = item.feed.is_some() || (item.feed_cursor.is_some() && matches!(target, Some(Target::SdkEvents { .. })));
+            let period = if followed { pace.logs } else { item.period };
             item.due = clock() + period;
         }
     }
@@ -769,6 +783,35 @@ mod tests {
         assert!(polls[0].get("cursor").is_none());
         assert_eq!(polls[1]["cursor"], "g~com.example.app=1000");
         assert_eq!(polls[3]["cursor"], "g~com.example.app=1003");
+        assert!(polls.iter().all(|p| p["wait_ms"] == 0 && p[sim_api::PASSIVE] == true), "{polls:?}");
+    }
+
+    #[test]
+    fn failures_and_samples_are_followed_by_cursor_through_a_device_that_was_away() {
+        const FAILURES: &str = "simee://devices/phone/failures";
+        const PERF: &str = "simee://devices/phone/perf";
+        let page = |list: &str, cursor: &str, n: usize| Ok(json!({"cursor": cursor, list: vec![json!({}); n]}));
+        let fake = Fake::with_devices();
+        for (method, list) in [("failures_watch", "failures"), ("perf_watch", "samples")] {
+            fake.answer(method, page(list, "c0", 0));
+            fake.answer_with_param(method, "cursor", page(list, "c0", 0));
+        }
+        let mut run = Stepped::new(Pace::uniform(Duration::from_secs(1)), spec(&[FAILURES, PERF], false));
+        run.run(&fake, 5000, |t| match t {
+            // The device restarts: its failures can't be read, and the cursor is kept.
+            500 => fake.answer_with_param("failures_watch", "cursor", Err("phone isn't running".into())),
+            1500 => fake.answer_with_param("perf_watch", "cursor", page("samples", "c1", 1)),
+            2500 => {
+                fake.answer_with_param("perf_watch", "cursor", page("samples", "c1", 0));
+                fake.answer_with_param("failures_watch", "cursor", page("failures", "c1", 1));
+            }
+            3500 => fake.answer_with_param("failures_watch", "cursor", page("failures", "c1", 0)),
+            _ => {}
+        });
+        assert_eq!((run.updates(FAILURES), run.updates(PERF)), (vec![3000], vec![2000]));
+        let polls = fake.called("failures_watch");
+        let cursors: Vec<&Value> = polls.iter().map(|p| &p["cursor"]).collect();
+        assert_eq!(cursors[..5], [&Value::Null, &json!("c0"), &json!("c0"), &json!("c0"), &json!("c1")]);
         assert!(polls.iter().all(|p| p["wait_ms"] == 0 && p[sim_api::PASSIVE] == true), "{polls:?}");
     }
 

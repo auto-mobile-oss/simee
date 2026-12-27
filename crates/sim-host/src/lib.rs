@@ -28,6 +28,7 @@ pub mod usage;
 pub mod verdict;
 
 pub use hogs::Hog;
+pub use parse::busy;
 pub use ring::{Average, Point, Ring, ThermalTime, Trend};
 pub use verdict::{Decision, Finding, MemReading, PowerReading, Reading, Thresholds, Verdict, decide};
 
@@ -303,6 +304,8 @@ mod platform {
         sysctl(name)?.get(..N)?.try_into().ok()
     }
 
+    pub use sim_coresim::host::cpu_ticks;
+
     pub fn load() -> Option<Load> {
         parse::loadavg_struct(&sysctl("vm.loadavg")?)
     }
@@ -383,6 +386,10 @@ mod platform {
         parse::loadavg(&std::fs::read_to_string("/proc/loadavg").ok()?)
     }
 
+    pub fn cpu_ticks() -> Option<[u32; 4]> {
+        parse::stat_ticks(&std::fs::read_to_string("/proc/stat").ok()?)
+    }
+
     pub fn memory() -> Option<Memory> {
         let m = parse::meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
         let psi = read_psi(Path::new("/proc/pressure")).ok();
@@ -414,6 +421,19 @@ mod platform {
     pub fn machine() -> Machine {
         Machine { cpu: None, chip: None, model: None, translated: None, macos: None, macos_build: None, hv_support: None }
     }
+}
+
+/// The host's CPU ticks across every CPU since boot (user, system, idle, nice): 32-bit counters
+/// that wrap, for [`busy`]. `None` where the host has none.
+pub fn cpu_ticks() -> Option<[u32; 4]> {
+    platform::cpu_ticks()
+}
+
+/// Memory free for new work, in bytes: Linux's `MemAvailable`; on macOS the kernel's own free
+/// percentage (`kern.memorystatus_level`) of the total.
+pub fn mem_free_bytes() -> Option<u64> {
+    let m = platform::memory()?;
+    m.available_bytes.or_else(|| Some((m.free_percent? / 100.0 * m.total_bytes as f64) as u64))
 }
 
 /// Takes one snapshot: a handful of sysctls or procfs reads, no process spawned.
@@ -1148,7 +1168,8 @@ mod tests {
     #[test]
     fn an_admission_check_on_a_cold_sampler_judges_a_fresh_sample_and_says_so() {
         use admission::{Item, Limits, admit, seed};
-        let item = Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default };
+        let item =
+            Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default, vcpus: None };
         for (serious, want) in [(false, Verdict::Admit), (true, Verdict::Hold)] {
             let (clock, src) = (FakeClock::default(), Counting { serious, ..Counting::default() });
             let s = Sampler { shared: Shared::new(LINGER, src.clone(), clock), interval: SECOND, handle: None };
@@ -1173,7 +1194,8 @@ mod tests {
 
     fn admit_one(s: &Sampler) -> admission::Admission {
         use admission::{Item, Limits, admit, seed};
-        let item = Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default };
+        let item =
+            Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default, vcpus: None };
         admit(&admission::HostState::from_report(&s.report(Thresholds::default())), &[item], 1, seed, &Limits::default())
     }
 

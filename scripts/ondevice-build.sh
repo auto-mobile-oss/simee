@@ -91,7 +91,7 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
 # The modules whose unit tests --test runs.
-ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-saved prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
+ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-map-maplibre prototype-saved prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
 
 # A release signing value: the environment's $1, else the one in the user's gradle.properties, where
 # Android projects keep it.

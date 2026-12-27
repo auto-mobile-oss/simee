@@ -70,7 +70,10 @@ class CanonicalLibrarySharer(
         source.read(id)?.let { PrototypeBundleAsset(info.mimeType, it) }
       }
     val spec = prototype.saved.specJson.toByteArray(Charsets.UTF_8)
-    val exported = PrototypeBundleExport.export(PrototypeBundleExportInput(spec, ::asset, ::asset))
+    val exported =
+      PrototypeBundleExport.export(
+        PrototypeBundleExportInput(spec, ::asset, ::asset, prototype.saved.media::get),
+      )
     if (exported !is PrototypeBundleExportResult.Success)
       return LibraryResult.Failure(LibraryError.Corrupt)
     return storageResult {

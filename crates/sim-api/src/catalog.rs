@@ -142,6 +142,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
         // deletes every record), so it is a deletion like `perf_record_delete`.
         "perf_series"
+        | "perf_watch"
         | "perf_metrics"
         | "perf_records"
         | "perf_record"
@@ -153,6 +154,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_retention" | "perf_record_delete" | "mem_artifact_delete" => Destroy,
         // The farm (#207): its status reads; the ceiling, given one, is set for every process.
         "farm_status" => Read,
+        "ready" => Read,
         "farm_ceiling" => Set,
         // The lease table (#2461): taking, renewing, releasing and forcing change who may act; a
         // status reads (`call_effect`).
@@ -217,11 +219,13 @@ pub fn effect(method: &str) -> Option<Effect> {
         "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "form_factors" | "devices"
         | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
         | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
-        | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "info" | "defaults_read"
-        | "network_state" | "network_flows" | "network_stats" | "network_env" | "audio_state" | "settle" | "admission_check"
-        | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "stand_ins" | "info"
+        | "defaults_read" | "network_state" | "network_flows" | "network_stats" | "network_env" | "audio_state" | "settle"
+        | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
+        // Reads APKs on the host, and a device's properties and installed signer when one is named (#5474).
+        "apk_check" => Read,
         // Listens to the device's audio tap until it hears what it waits for (#2951).
         "audio_wait" => Read,
         // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
@@ -252,7 +256,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "pool_set" => Set,
         "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434), a heartbeat keeps it held (#5119).
-        "sessions" => Read,
+        "sessions" | "device_incidents" => Read,
         "session_open" | "session_close" | "session_heartbeat" => Act,
         // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
         "sdk_request" => Danger,
@@ -432,13 +436,12 @@ pub fn effect(method: &str) -> Option<Effect> {
 /// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
 /// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file
 /// ([`crate::reveals_secrets`]), so each is `Danger`; a read-only client can't make it and any
-/// other confirms it. Lowered: a `farm_ceiling` with no `ceiling` only reads.
+/// other confirms it. Lowered: a `farm_ceiling` with no limit given only reads.
 pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if crate::inspect::reveals_secrets(method, params) {
         return Some(Effect::Danger);
     }
-    // With no ceiling given, `farm_ceiling` only reads it.
-    if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+    if method == "farm_ceiling" && !crate::farm::sets_limits(params) {
         return Some(Effect::Read);
     }
     if method == "screenshot_compare" && !crate::compare::baseline::records(params) {
@@ -780,11 +783,11 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling"
-        | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
-        | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install"
-        | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
-        | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
+        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "farm_status" | "ready"
+        | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play"
+        | "scene_record" | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage"
+        | "tooling_install" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
+        | "tooling_xcode" | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "device_snapshot" | "info"
         | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
@@ -814,6 +817,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "session_close"
         | "session_heartbeat"
         | "sessions"
+        | "device_incidents"
         | "system_alert_policy" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
@@ -824,7 +828,7 @@ pub fn group(method: &str) -> Option<Group> {
         "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
-        "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
+        "open_url" | "install" | "apk_check" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
         // AutoMobile's prototype agent inserted at launch (#2528).
@@ -891,7 +895,7 @@ pub fn group(method: &str) -> Option<Group> {
         "add_files" => Files,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports"
-        | "failures_watch" | "console" => Debug,
+        | "failures_watch" | "stand_ins" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
         | "defaults_write" | "reset_keychain" | "keychain_items" | "keystore" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.

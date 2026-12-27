@@ -103,7 +103,7 @@ mod xcui {
 
 /// The name the runner gives an alert element, and a sheet.
 const ALERT: &str = "UIAlertController";
-const SHEET: &str = "UIActionSheet";
+pub(crate) const SHEET: &str = "UIActionSheet";
 
 fn children(n: &Value) -> &[Value] {
     n.get("children").and_then(Value::as_array).map_or(&[], Vec::as_slice)
@@ -139,12 +139,16 @@ fn class_of(n: &Value) -> Option<&str> {
 
 /// What the runner calls the node when it is an alert or a sheet.
 fn modal_class(n: &Value) -> Option<&'static str> {
-    let own = native_str(n, "class");
-    let named = |c: &str| native_str(n, "base_class") == Some(c) || own == Some(c);
+    modal_class_of(automation_type(n), native_str(n, "class"), native_str(n, "base_class"))
+}
+
+/// [`modal_class`] from the element type, the class and the UIKit base class.
+pub(crate) fn modal_class_of(kind: Option<i64>, own: Option<&str>, base: Option<&str>) -> Option<&'static str> {
+    let named = |c: &str| base == Some(c) || own == Some(c);
     // The sheet type first: an action sheet's view is an alert controller's too (`_UIAlertControllerView`).
-    if is_sheet_type(automation_type(n)) {
+    if is_sheet_type(kind) {
         Some(SHEET)
-    } else if is_alert_view(automation_type(n), own) || named("UIAlertController") || named("UIAlertView") {
+    } else if is_alert_view(kind, own) || named("UIAlertController") || named("UIAlertView") {
         Some(ALERT)
     } else if named("UIActionSheet") {
         Some(SHEET)
@@ -299,8 +303,9 @@ fn failed_app(errors: &[Value]) -> Option<&str> {
     errors.iter().find_map(|e| e.get("app").and_then(Value::as_str).filter(|a| !is_shell(a) && !springboard_hosted(a)))
 }
 
-/// The app whose screen it is, and the trees to read for it, in the order the runner's hierarchy has them.
-fn trees<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<Root<'a>>)> {
+/// The app whose screen it is and its windows without the keyboard, in the order the runner's
+/// hierarchy has them.
+pub(crate) fn front_windows<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<&'a Value>)> {
     let readable = |w: &Value| root_of(w).is_some() && matches!(kind_of(w), "app" | "alert");
     let flag = |w: &Value, name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
     let candidates: Vec<&Value> = windows.iter().filter(|w| readable(w) && app_of(w).is_some_and(|a| !is_shell(a))).collect();
@@ -342,6 +347,12 @@ fn trees<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<R
     // The host's windows first, then its services', each app's alert windows after its others: the app's
     // own order (the runner takes the alerts out of the tree and appends them last).
     main.sort_by_key(|w| (app_of(w) != Some(bundle.as_str()), kind_of(w) == "alert"));
+    Some((bundle, main))
+}
+
+/// The app whose screen it is, and the trees to read for it, in the order the runner's hierarchy has them.
+fn trees<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<Root<'a>>)> {
+    let (bundle, main) = front_windows(windows, errors)?;
     let mut roots: Vec<Root<'_>> = main.iter().filter_map(|w| root_of(w)).map(|node| Root { node, prune: true }).collect();
     let mut modals: Vec<&Value> = Vec::new();
     for root in &roots {

@@ -385,6 +385,7 @@ impl<'a> Bus<'a> {
         let Some(code) = self.code else { return };
         self.counters.watched_writes += 1;
         self.counters.invalidated += removed.gone().len() as u64;
+        self.counters.after_retired += u64::from(removed.has_told() && removed.gone().is_empty());
         self.outside(|b| code.settle(removed, Some(b.cpu)));
     }
 

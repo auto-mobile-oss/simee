@@ -2,7 +2,7 @@
 //! `simee serve` and `simee mcp` on SIGINT and SIGTERM (#388): the real binary as a subprocess,
 //! with its own SDK, AVD home and `$HOME`, so no device is reached. It shuts down in order,
 //! removes its socket and exits with 128 + the signal. (`sim-api`'s `shutdown` tests cover the
-//! in-flight calls, the streams and a second signal.)
+//! in-flight calls, the streams and a second signal.) SIGHUP reads `--config`'s file again (#4280).
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -132,4 +132,41 @@ fn mcp_on_sigterm_exits_143_with_its_stdin_still_open() {
     let status = simee.exit();
     assert_eq!(status.code(), Some(143), "{status}");
     drop(stdin);
+}
+
+#[test]
+fn a_config_sets_the_server_up_and_sighup_applies_it_again() {
+    let dir = Dir::new("hup");
+    let (config, state, socket) = (dir.0.join("host.toml"), dir.0.join("state"), dir.0.join("api.sock"));
+    let write = |rest: &str| {
+        let text = format!("state_dir = \"{}\"\nsocket = \"{}\"\n{rest}", state.display(), socket.display());
+        std::fs::write(&config, text).expect("config");
+    };
+    write("goldens = [\"nope\"]\n[ceilings]\ntotal = 3\n[[pools]]\nname = \"ci\"\nplatform = \"android\"\nwarm_min = 1\nmax = 1\n");
+    // No socket, state directory or anything else from the environment: the file alone.
+    let mut command = Simee::command(&dir.0, &["serve", "--config", config.to_str().expect("path")]);
+    for var in ["SIMEE_STATE_DIR", "SIMEE_NAMESPACE", "SIMEE_EMU_PORTS", "SIMEE_LOG_LEVEL", "SIMEE_MCP_TOOLSETS"] {
+        command.env_remove(var);
+    }
+    let simee = Simee(command.spawn().expect("simee runs"));
+    wait_for_server(&socket);
+    let call = |method: &str| sim_api::call(&socket, method, serde_json::json!({})).expect(method);
+    assert_eq!(call("farm_ceiling")["ceiling"], 3);
+    let pool = state.join("broker/pools/ci.json");
+    assert!(pool.exists(), "the pool is declared before the server answers");
+    let ready = call("ready");
+    let reasons = ready["reasons"].to_string();
+    assert_eq!(ready["ready"], false);
+    assert!(reasons.contains("golden `nope`") && reasons.contains("pool `ci`: 0 of 1 members warm"), "{ready}");
+
+    write("[ceilings]\ntotal = 5\n");
+    simee.signal("-HUP");
+    // The pool goes too: at once, or at the next try when a pool pass held it.
+    let until = Instant::now() + DEADLINE;
+    while call("farm_ceiling")["ceiling"] != 5 || pool.exists() {
+        assert!(Instant::now() < until, "SIGHUP didn't apply the file");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    simee.signal("-TERM");
+    assert_eq!(simee.exit().code(), Some(143));
 }
