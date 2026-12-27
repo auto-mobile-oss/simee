@@ -1323,8 +1323,8 @@ the speed, and removing all of it 2.7 times (#4827). If piece 14 isn't ahead of 
 
 ### Where it stands
 
-Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, medians of 3 rounds. These runners are never quiet, so none of this is a row in
-[benchmarks.md](../benchmarks.md), and most of the runs had blocks that are copied, a change merged on 2026-12-26 (#5526).
+Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, medians of 3 rounds. None of these is a row in
+[benchmarks.md](../benchmarks.md), which has a later run on 6 runners, and most of the runs had blocks that are copied, a change merged on 2026-12-26 (#5526).
 
 - **Boots.** API 36 on an EPYC 7763, first and second boot to `sys.boot_completed`: 113 and 57.7 s, against QEMU's 158 and 83.4 s
   ([run 51850924050](https://github.com/auto-mobile-oss/simee/actions/runs/51850924050)).
@@ -1347,7 +1347,8 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
   ([the table](../android.md#images-tried-on-simees-own-cpu)). On a slow host the car and audio services of Automotive API 34 and 35 can miss time
   limits that `emu` can't change; KVM with its vCPUs slowed misses them too ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)).
 
-So #4841's "faster on every row" and "no crash" are not reached. The numbers need more runners before they are published ([what is owed](../benchmarks-pending.md)).
+So #4841's "faster on every row" and "no crash" are not reached. The numbers of 6 runners are in
+[benchmarks.md](../benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841); six rows are slower.
 
 ### A release with a profile
 
