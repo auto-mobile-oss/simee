@@ -34,6 +34,10 @@ impl CodeMemory {
         match self.never {}
     }
 
+    pub fn read(&self, _at: u32, _into: &mut [u8]) {
+        match self.never {}
+    }
+
     pub fn patch(&self, _p: Patch) {
         match self.never {}
     }
@@ -129,6 +133,10 @@ impl Area {
     }
 
     pub fn misses(&self) -> u64 {
+        match self.never {}
+    }
+
+    pub fn unmade(&self) -> u64 {
         match self.never {}
     }
 

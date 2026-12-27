@@ -130,7 +130,7 @@ pub fn is_stub(version_name: &str) -> bool {
 }
 
 /// `len` bytes at `start`.
-fn range<R: Read + Seek>(file: &mut R, start: u64, len: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn range<R: Read + Seek>(file: &mut R, start: u64, len: u64) -> Result<Vec<u8>, String> {
     file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
     let mut out = vec![0; usize::try_from(len).map_err(|e| e.to_string())?];
     file.read_exact(&mut out).map_err(|e| e.to_string())?;
