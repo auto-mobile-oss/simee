@@ -501,6 +501,25 @@ fn a_devices_policy_applies_without_the_parameter_and_a_call_overrides_it() {
     crate::system_alert_policy::call(udid, &json!({"mode": "off"})).expect("clear");
 }
 
+/// #5480: a `leave` entry is said in the result, and nothing is pressed.
+#[test]
+fn a_leave_entry_leaves_the_prompt_and_the_gesture_runs() {
+    let udid = "act-around-leave-device";
+    crate::system_alert_policy::call(udid, &json!({"mode": "allow", "match": [{"text_contains": "location", "leave": true}]}))
+        .expect("set");
+    let st = state();
+    st.lock().expect("state").alert_up = true;
+    let mut s = session(&st);
+    let r = run(&mut s, Target { platform: Platform::Android, udid }, "tap", &json!({"x": 1}), &gesture(&st, nothing)).expect("tap");
+    assert_eq!(gestures(&st), ["send 1"], "no press");
+    let before = &r["system_alerts"]["before"];
+    assert_eq!(
+        (&before["left"], &before["answered"], &before["warnings"], &before["reads"]),
+        (&json!(true), &json!([]), &json!([]), &json!(1))
+    );
+    crate::system_alert_policy::call(udid, &json!({"mode": "off"})).expect("clear");
+}
+
 // ---- Which calls are wrapped ---------------------------------------------------------------------
 
 #[test]

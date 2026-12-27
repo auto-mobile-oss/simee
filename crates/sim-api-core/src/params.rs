@@ -901,6 +901,16 @@ pub fn image_result<'a>(
     Ok(result)
 }
 
+/// A screenshot's answer with `captured_ns`, when simee had its pixels (`sim_hostclock::mono_ns()`),
+/// unless it says so already (#5507).
+pub fn captured_at(ns: u64, result: Result<Value, String>) -> Result<Value, String> {
+    let mut result = result?;
+    if let Some(fields) = result.as_object_mut() {
+        fields.entry("captured_ns").or_insert_with(|| ns.into());
+    }
+    Ok(result)
+}
+
 /// Checks that a screenshot can go to `path` before another process (the emulator, the Desktop
 /// Head Unit) writes it there: its directory exists and the path isn't a directory. A failure names
 /// the path and why, as a write here would (#801).

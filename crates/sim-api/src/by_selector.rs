@@ -72,6 +72,11 @@ pub(crate) fn wanted(method: &str, p: &Value) -> bool {
             || method == "drag_and_drop" && (end_is_selector(p.get("from")) || end_is_selector(p.get("to"))))
 }
 
+/// Whether everything the call aims at is an element: a drag may go from one to a point.
+pub(crate) fn only_elements(method: &str, p: &Value) -> bool {
+    wanted(method, p) && (method != "drag_and_drop" || end_is_selector(p.get("from")) && end_is_selector(p.get("to")))
+}
+
 /// A gesture in pixels has them all: one with neither says both ways to aim it.
 pub(crate) fn check_points(method: &str, p: &Value) -> Result<(), String> {
     let (points, element): (&[&str], _) = match method {
