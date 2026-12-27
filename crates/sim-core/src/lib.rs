@@ -127,6 +127,7 @@ pub mod devtools_store;
 pub mod dex_classes;
 pub mod dex_critical;
 pub mod diff;
+pub mod dirs;
 pub mod display_inventory;
 pub mod display_profile;
 pub mod dns;

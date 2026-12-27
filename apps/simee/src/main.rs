@@ -89,6 +89,19 @@ struct Cli {
     /// Not with a namespace, which has a state directory of its own.
     #[arg(long, global = true, value_name = "DIR")]
     state_dir: Option<std::path::PathBuf>,
+    /// Where simee keeps what it can make again: built helpers, unpacked kernels, renderer checks
+    /// (also `SIMEE_CACHE_DIR`). A server and its clients need the same one.
+    #[arg(long, global = true, value_name = "DIR")]
+    cache_dir: Option<std::path::PathBuf>,
+    /// Keep downloaded archives here and look here before downloading: SDK packages and iOS
+    /// runtimes (also `SIMEE_DOWNLOAD_DIR`). Without it simee keeps none.
+    #[arg(long, global = true, value_name = "DIR")]
+    download_dir: Option<std::path::PathBuf>,
+    /// Where simee keeps locks, network segments and sockets with short paths (also
+    /// `SIMEE_RUN_DIR`). Every simee on this host should share one: with different ones, two
+    /// emulators don't see each other's locks.
+    #[arg(long, global = true, value_name = "DIR")]
+    run_dir: Option<std::path::PathBuf>,
     /// Isolate this job's simee under one name (also `SIMEE_NAMESPACE`): a private socket, state
     /// directory, iOS device set and console-port block, each still overridden by its own
     /// variable. See docs/farm.md "Namespaces".
@@ -3459,9 +3472,15 @@ fn real_main() -> Result<()> {
         Some(cli) => cli,
         None => Cli::parse_from(args),
     };
-    if let Some(dir) = &cli.state_dir {
-        namespace::enter_state_dir(dir, namespace.as_deref())?;
-    }
+    namespace::enter_dirs(
+        &[
+            ("--state-dir", "SIMEE_STATE_DIR", cli.state_dir.as_deref()),
+            ("--cache-dir", sim_core::dirs::CACHE_ENV, cli.cache_dir.as_deref()),
+            ("--download-dir", sim_core::dirs::DOWNLOAD_ENV, cli.download_dir.as_deref()),
+            ("--run-dir", sim_core::dirs::RUN_ENV, cli.run_dir.as_deref()),
+        ],
+        namespace.as_deref(),
+    )?;
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
