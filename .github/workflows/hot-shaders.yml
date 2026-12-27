@@ -161,3 +161,4 @@ jobs:
           if-no-files-found: ignore
 # second try: the first had the wrong hashes
 # third: one scan of the vendor partition for each library, not one for each edit
+# again: main boots API 34 phones by default now (#5419)
