@@ -713,6 +713,16 @@ jobs:
           if (Test-Path $prefix) { throw "$prefix was created" }
           exit 0
 
+  # The container image for Android devices on Linux KVM hosts (#4245), from the Linux x86_64 archive `build`
+  # made, with an API 36 device booted in it on the runner's KVM. A failure here holds up no other job but
+  # `image-push`.
+  image:
+    needs: [version, build]
+    if: needs.version.outputs.mode != 'skip'
+    uses: ./.github/workflows/oci-image.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   # crates.io trusted publishing (OIDC): each crate's trusted publisher on crates.io is
   # repository auto-mobile-oss/simee, workflow release.yml, environment crates-io.
   publish:
@@ -809,6 +819,31 @@ jobs:
           # Creates the tag at this commit when it does not exist yet (release from main).
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "simee $tag" "${notes[@]}" "${prerelease[@]}"
+
+  # Pushes the image `image` tested as ghcr.io/<owner>/<repo>:<version>, after the release exists. Off: it
+  # runs only when the repository variable PUBLISH_OCI_IMAGE is `true`, and no image is published until the
+  # owner sets it (docs/release-packages.md "Container image").
+  image-push:
+    needs: [version, image, github-release]
+    if: ${{ !cancelled() && vars.PUBLISH_OCI_IMAGE == 'true' && needs.version.outputs.mode == 'release' && needs.image.result == 'success' && needs.github-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: oci-image
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          name="ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION"
+          docker load -i simee-image.tar.gz
+          docker tag "simee:$VERSION" "$name"
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          docker push "$name"
+          echo "pushed $name" >> "$GITHUB_STEP_SUMMARY"
 
   # The user's install path on fresh windows-latest runners (#2252): the release's MSI, then its
   # zip through the Scoop bucket's manifest, each installed, launched, smoke-tested and uninstalled
