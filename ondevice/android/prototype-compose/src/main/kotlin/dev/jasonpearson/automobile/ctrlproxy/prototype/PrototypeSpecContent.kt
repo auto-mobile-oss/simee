@@ -1018,6 +1018,7 @@ private fun RenderPrototypeNodeContent(
       RenderPrototypeLazyList(node, modifier, interact) { RenderPrototypeNode(it, interact) }
     "chart" -> RenderPrototypeChart(node, modifier)
     "webView" -> RenderPrototypeWebView(node, modifier, interact)
+    "map" -> RenderPrototypeMap(node, modifier, interact)
     "timePicker" ->
       PrototypeCheckedControl(node, parentModifier) {
         RenderPrototypeTimePicker(node, modifier, controlInteract)
