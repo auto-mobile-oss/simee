@@ -118,8 +118,8 @@ changes nothing.
 
 ## ProtoViewer
 
-ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has two rules a
-developer tool wouldn't need (#4065). Both are Android only so far: iOS waits for its app (#4052).
+ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a
+developer tool wouldn't need (#4065). They are Android only so far: iOS waits for its app (#4052).
 
 - **Terms before the first share.** The first Share shows a dialog that links to the terms of use; Accept
   and share records the accepted version (`TERMS_VERSION`) and shares, and later shares don't ask. Cancel
@@ -134,6 +134,9 @@ developer tool wouldn't need (#4065). Both are Android only so far: iOS waits fo
   its URL can carry what was typed. Frames stay empty: subresources are served only as images, styles, fonts and
   media, because WebView doesn't say which request is a frame's. A debug build follows links inside
   `allowedOrigins`, as the spec says.
+- **A delete that leaves nothing of the prototype.** Delete, Hide and Block also clear web storage, cookies and
+  the pictures downloaded from the network, for all prototypes: none of them is kept per prototype. The
+  [privacy policy](protoviewer/privacy.md) promises this, so change both together.
 
 Bazel builds ProtoViewer debuggable. For a build with the release rule, set `debuggable = False` in
 `ondevice/android/protoviewer/BUILD.bazel`.

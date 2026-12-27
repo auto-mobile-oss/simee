@@ -1,7 +1,6 @@
 package dev.jasonpearson.automobile.protoviewer
 
 import android.app.Application
-import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
@@ -111,7 +110,8 @@ class ProtoViewerApplication : Application() {
         blocklist = blocklist,
         terms = SharedPreferencesTermsAcceptance(app.getSharedPreferences("terms", MODE_PRIVATE)),
         webDataWiper = AndroidPrototypeWebDataWiper(app),
-        imageContext = app,
+        remoteImages =
+          FilePrototypeRemoteImageStore(app.cacheDir.resolve("prototype-remote-images")),
       )
       .also { services ->
         services.shareImporter =
@@ -130,11 +130,11 @@ class ProtoViewerApplication : Application() {
       // Own the MCP folders before any adb shell can create them (#15174).
       services.flushScope.launch(services.io) { services.mcpInbox?.ensureDirectories() }
       // Finish deletes that failed after their metadata was removed (#16653).
-      services.flushScope.launch(services.io) { services.repository.sweepOrphans() }
+      services.flushScope.launch { services.sweepOrphans() }
       // Drop results and pushed bundles whose host request is long over (#13621).
       services.flushScope.launch(services.io) { services.mcpInbox?.sweepOrphans() }
       // Free quota still held by content hidden before Hide and Block deleted it (#16631).
-      services.flushScope.launch(services.io) { services.repository.purgeBlocked() }
+      services.flushScope.launch { services.purgeBlocked() }
     }
   }
 }
@@ -176,7 +176,7 @@ class ProtoViewerServices(
   val terms: TermsAcceptance = MemoryTermsAcceptance(),
   val exportUris: ExportUris = FileProviderExportUris,
   private val webDataWiper: PrototypeWebDataWiper = PrototypeWebDataWiper {},
-  imageContext: Context? = null,
+  private val remoteImages: FilePrototypeRemoteImageStore? = null,
 ) {
   internal var shareImporter: ShareLibraryImporter? = null
   /** Every reader sees the library with hidden and blocked received content removed. */
@@ -184,10 +184,10 @@ class ProtoViewerServices(
   private val deviceClient by lazy(allowedClient)
   private val imageLoader by lazy {
     val transport = deviceClient as? PrototypeRemoteImageTransport
-    if (imageContext != null && transport != null)
+    if (remoteImages != null && transport != null)
       CachedPrototypeRemoteImageLoader(
         transport,
-        FilePrototypeRemoteImageStore(imageContext.cacheDir.resolve("prototype-remote-images")),
+        remoteImages,
         BitmapPrototypeImageDecoder(),
       )
     else null
@@ -218,9 +218,41 @@ class ProtoViewerServices(
     repository.resetStorage(id)
   }
 
-  internal suspend fun delete(id: String): LibraryResult<Unit> = mutateStorage {
-    repository.delete(id)
+  internal suspend fun delete(id: String): LibraryResult<Unit> =
+    withContext(NonCancellable) {
+      val result = withContext(io) { repository.delete(id) }
+      if (result is LibraryResult.Success) wipeSharedData() else result
+    }
+
+  /** Deletes what Hide and Block hid, with what a delete clears for every prototype. */
+  internal suspend fun purgeBlocked() =
+    withContext(NonCancellable) {
+      val purged = withContext(io) { repository.purgeBlocked() }
+      if (purged is LibraryResult.Success && purged.value.isNotEmpty()) wipeSharedData()
+    }
+
+  /** Finishes deletes that failed halfway, with what a delete clears for every prototype. */
+  internal suspend fun sweepOrphans() =
+    withContext(NonCancellable) {
+      val swept = withContext(io) { repository.sweepOrphans() }
+      if (swept is LibraryResult.Success && swept.value > 0) wipeSharedData()
+    }
+
+  /** Web data and downloaded pictures aren't kept per prototype, so a delete clears them all. */
+  private suspend fun wipeSharedData(): LibraryResult<Unit> {
+    val images = withContext(io) { clearRemoteImages() }
+    val web = wipeWebData()
+    return if (images is LibraryResult.Failure) images else web
   }
+
+  private fun clearRemoteImages(): LibraryResult<Unit> =
+    try {
+      remoteImages?.clear()
+      LibraryResult.Success(Unit)
+    } catch (error: IOException) {
+      Log.w("ProtoViewer", "Cannot clear downloaded images: ${error.javaClass.simpleName}")
+      LibraryResult.Failure(LibraryError.Storage)
+    }
 
   private suspend fun mutateStorage(mutate: () -> LibraryResult<Unit>): LibraryResult<Unit> =
     withContext(NonCancellable) {
