@@ -77,7 +77,7 @@ const DEFS: &[(&str, &str)] = &[
         "admission",
         r#"{verdict: "admit"|"hold"|"backoff", reasons: [string], predicted: {subject?: string, devices?: number, admissible?: number,
             costs?: [object], boot_cpu_pct?: number, idle_cpu_pct?: number, boot_memory_bytes?: number, idle_memory_bytes?: number,
-            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null}, host_basis?: string}"#,
+            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null, cpu_idle_pct?: object|null}, host_basis?: string}"#,
     ),
     (
         "scene_fields",
@@ -257,7 +257,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "host",
-        r#"{snapshot: object, averages: [object], load_trend: string, thermal_state: string|null, thresholds: object,
+        r#"{snapshot: object, averages: [object], load_trend: string, load1: {now: number, judged: number}|null, cpu_idle_pct: {now: number, judged: number}|null, thermal_state: string|null, thresholds: object,
             verdict: {verdict: "admit"|"hold"|"backoff", reason: string, reasons: [string], load_limit: number|null}, reasons: [string],
             hogs: [{process: string, pid: number, cpu_pct?: number, respawns_per_min: number, since: number, hint?: string}],
             hogs_unavailable?: string, hogs_note?: string, history_note?: string}"#,

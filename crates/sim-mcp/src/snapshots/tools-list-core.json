@@ -356,6 +356,12 @@
                     },
                     "type": "array"
                   },
+                  "cpu_idle_pct": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
                   "devices": {
                     "type": "number"
                   },
