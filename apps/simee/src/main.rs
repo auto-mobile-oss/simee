@@ -2866,6 +2866,10 @@ enum Cmd {
         /// `--tls-key`, or `--tls-self-signed`) or `--insecure-remote`.
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = sim_mcp::http::DEFAULT_ADDR)]
         http: Option<String>,
+        /// Serve one open broker session on stdin and stdout (`simee session-open` prints its id): a call that names no `device` or `owner` gets the
+        /// session's, another device or owner is refused, fleet tools aren't served, and the session is heartbeated while the server runs.
+        #[arg(long, value_name = "ID", conflicts_with = "http")]
+        session: Option<String>,
         /// Bearer tokens, one per line, in a file of your own that only you can read, in a
         /// directory others can't write; created with a random token if missing (default:
         /// `mcp-token` in simee's state directory, reused on later runs). Rotate a token by
@@ -3488,8 +3492,9 @@ fn real_main() -> Result<()> {
         _ => None,
     };
     // `mcp`'s own settings from the file, under its flags.
-    if let (Cmd::Mcp { http, safety, .. }, Some((_, config))) = (&mut cli.command, &host) {
-        *http = http.take().or_else(|| config.mcp.http.clone());
+    if let (Cmd::Mcp { http, session, safety, .. }, Some((_, config))) = (&mut cli.command, &host) {
+        // A bound server is a stdio one, whatever address the file has for the others.
+        *http = http.take().or_else(|| config.mcp.http.clone().filter(|_| session.is_none()));
         if config.mcp.read_only {
             safety.set_read_only();
         }
@@ -3534,7 +3539,7 @@ fn real_main() -> Result<()> {
             let host = mcp_install::Host::current()?;
             return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
-        Cmd::Mcp { http: None, safety, tools, log, metrics, .. } => {
+        Cmd::Mcp { http: None, session, safety, tools, log, metrics, .. } => {
             log.install("mcp", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             safety.install()?;
@@ -3547,7 +3552,11 @@ fn real_main() -> Result<()> {
             sim_api::run_pools();
             // Methods run in this process, on the server's own threads: nothing but protocol
             // messages may reach stdout.
-            let served = sim_mcp::serve_stdio_with(std::sync::Arc::new(sim_mcp::ApiBackend::new()), toolsets);
+            let backend = std::sync::Arc::new(sim_mcp::ApiBackend::new());
+            let served = match session {
+                Some(session) => sim_mcp::serve_stdio_session(backend, toolsets, session),
+                None => sim_mcp::serve_stdio_with(backend, toolsets),
+            };
             sim_api::stop_streams();
             served?;
             return Ok(());
@@ -9385,6 +9394,7 @@ mod tests {
             action: None,
             config: None,
             http: None,
+            session: None,
             token_file: None,
             no_auth: false,
             insecure_remote: false,
@@ -9398,6 +9408,13 @@ mod tests {
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn mcp_binds_a_stdio_server_to_a_session() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["mcp", "--session", "s-1"]), Ok(Cmd::Mcp { http: None, session: Some(s), .. }) if s == "s-1"));
+        assert!(parse(&["mcp", "--http", "--session", "s-1"]).is_err(), "over HTTP a token does it");
     }
 
     #[test]

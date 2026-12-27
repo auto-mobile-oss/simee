@@ -347,6 +347,7 @@ pub mod ui_events;
 #[cfg(not(target_family = "wasm"))]
 pub mod uikit_updates;
 pub mod vad;
+pub mod vdex;
 pub mod vendor_fix;
 pub mod vision;
 #[cfg(not(target_family = "wasm"))]
