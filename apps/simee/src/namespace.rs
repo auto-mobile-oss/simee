@@ -93,11 +93,12 @@ pub fn rerun(name: &str, derived: &ns::Derived) -> Result<std::convert::Infallib
     rerun_with(vars, "in the namespace")
 }
 
-/// The directory flags (`--state-dir`, `--cache-dir`, `--download-dir`, `--run-dir`), each with its
-/// variable: runs this command again with the variables set, made absolute, unless they already are.
+/// The directory flags (`--state-dir`, `--cache-dir`, `--avd-dir` and the others), each with its
+/// variable: runs this command again with the variables set, made absolute, unless they already are,
+/// and with the platform's own that they stand for ([`sim_core::dirs::platform_vars`]).
 /// `--state-dir` is refused in a namespace, whose own state directory and socket it would split.
 pub fn enter_dirs(flags: &[(&str, &'static str, Option<&Path>)], namespace: Option<&str>) -> Result<()> {
-    let mut vars = Vec::new();
+    let mut vars: Vec<(&'static str, OsString)> = Vec::new();
     for (flag, key, dir) in flags {
         let Some(dir) = dir else { continue };
         if let Some(name) = namespace.filter(|_| *flag == "--state-dir") {
@@ -108,6 +109,9 @@ pub fn enter_dirs(flags: &[(&str, &'static str, Option<&Path>)], namespace: Opti
             vars.push((*key, dir.into_os_string()));
         }
     }
+    let given = |k: &str| vars.iter().find(|(key, _)| *key == k).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(k));
+    let platform = sim_core::dirs::platform_vars(&given);
+    vars.extend(platform);
     if vars.is_empty() {
         return Ok(());
     }

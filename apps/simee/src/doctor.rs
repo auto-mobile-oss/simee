@@ -174,6 +174,20 @@ pub fn text(r: &Value) -> String {
     for d in r["directories"].as_array().into_iter().flatten().filter(|d| d["set_by"] != json!("default")) {
         out.push_str(&format!("{:<13}{} ({})\n", format!("{}:", s(&d["name"])), s(&d["path"]), s(&d["set_by"])));
     }
+    // simee's own names for the platform's: what another shell needs to see the same devices.
+    let of = |key: &str| {
+        r["directories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|d| d["set_by"] == json!(key))
+            .map(|d| sim_core::shell::quote(&s(&d["path"])))
+    };
+    let avd = of("SIMEE_AVD_DIR").map(|p| format!(" ANDROID_AVD_HOME={p}")).unwrap_or_default();
+    let sdk = of("SIMEE_ANDROID_SDK_DIR").map(|p| format!(" ANDROID_HOME={p} ANDROID_SDK_ROOT={p}")).unwrap_or_default();
+    if !avd.is_empty() || !sdk.is_empty() {
+        out.push_str(&format!("other tools: export{avd}{sdk}\n"));
+    }
     out.push_str("features:\n");
     for f in r["features"].as_array().into_iter().flatten() {
         let on = if f["on"] == json!(true) { "on " } else { "off" };

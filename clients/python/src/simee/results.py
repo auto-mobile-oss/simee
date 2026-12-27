@@ -5485,6 +5485,7 @@ class _PrototypeResult(TypedDict):
 
 class PrototypeResult(_PrototypeResult, total=False):
     advanced_ms: float
+    bytes: float
     cleared: float
     connected: bool
     deleted: bool
@@ -5495,12 +5496,19 @@ class PrototypeResult(_PrototypeResult, total=False):
     event: Optional[PrototypeResultEvent]
     fired: Optional[float]
     id: str
+    into: str
+    item: str
+    items: List[Dict[str, Any]]
+    media_sent: str
+    path: str
     pin: Optional[Dict[str, Any]]
     pin_error: str
     prototypes: Union[List[PrototypeResultPrototypesItem], Dict[str, Any]]
     queued: str
+    removed: List[str]
     revision: float
     saved: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]]
+    sha256: str
     simulated: bool
     supported_commands: Optional[List[str]]
     timed_out: bool

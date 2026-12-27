@@ -979,7 +979,7 @@ One file sets a host up, with no environment (#4280):
 
 ```toml
 # /etc/simee/host.toml
-state_dir = "/var/lib/simee"        # and cache_dir, download_dir, run_dir, socket, namespace, [ports] emu = "6000-6511"
+state_dir = "/var/lib/simee"        # and cache_dir, download_dir, run_dir, avd_dir, android_sdk_dir, ios_device_set, xcode_dir, socket, namespace, [ports] emu = "6000-6511"
 goldens = ["android-36"]            # `ready` is false while one is missing
 
 [ceilings]                          # farm_ceiling

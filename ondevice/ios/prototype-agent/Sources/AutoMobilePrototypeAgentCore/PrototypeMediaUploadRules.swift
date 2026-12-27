@@ -38,6 +38,8 @@ struct PrototypeMediaRefused: Error, Equatable {
 struct PrototypeMediaUploadLimits {
     var assetBytes = 67_108_864
     var captionBytes = 262_144
+    /// An image that becomes a device media item; other images don't come in chunks.
+    var imageBytes = 33_554_432
     var count = 16
     var totalBytes = 134_217_728
     var chunkBytes = 1_048_576
@@ -46,13 +48,17 @@ struct PrototypeMediaUploadLimits {
     /// The longest base64 text that can still decode to one chunk; a longer one is refused undecoded.
     var encodedChunkLength: Int { (chunkBytes + 2) / 3 * 4 }
 
-    func bytes(_ mimeType: String) -> Int { mimeType == PrototypeMediaSignature.captions ? captionBytes : assetBytes }
+    func bytes(_ mimeType: String) -> Int {
+        if PrototypeMediaSignature.imageTypes.contains(mimeType) { return imageBytes }
+        return mimeType == PrototypeMediaSignature.captions ? captionBytes : assetBytes
+    }
 }
 
 /// What a file's first bytes say it is.
 enum PrototypeMediaSignature {
     static let captions = "text/vtt"
     static let mimeTypes: Set<String> = ["video/mp4", "video/webm", "audio/mp4", "audio/mpeg", "audio/ogg", captions]
+    static let imageTypes: Set<String> = ["image/png", "image/jpeg", "image/webp"]
     /// The bytes that decide every type; a shorter file is judged on all it has.
     static let headBytes = 16
 
@@ -60,6 +66,9 @@ enum PrototypeMediaSignature {
     static func matches(_ mimeType: String, _ head: [UInt8]) -> Bool {
         switch mimeType {
         case "video/mp4", "audio/mp4": return head.dropFirst(4).starts(with: "ftyp".utf8)
+        case "image/png": return head.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        case "image/jpeg": return head.starts(with: [0xFF, 0xD8, 0xFF])
+        case "image/webp": return head.starts(with: "RIFF".utf8) && head.dropFirst(8).starts(with: "WEBP".utf8)
         case "video/webm": return head.starts(with: [0x1A, 0x45, 0xDF, 0xA3])
         case "audio/mpeg":
             return head.starts(with: "ID3".utf8) || (head.count >= 2 && head[0] == 0xFF && head[1] & 0xE0 == 0xE0)
@@ -121,7 +130,10 @@ struct PrototypeMediaUploadCheck {
     private var utf8: PrototypeUTF8Check?
 
     /// The begin rules that need no store.
-    init(id: String, mimeType: String, size: Int, sha256: String, limits: PrototypeMediaUploadLimits) throws {
+    init(
+        id: String, mimeType: String, size: Int, sha256: String, item: Bool = false,
+        limits: PrototypeMediaUploadLimits
+    ) throws {
         if PrototypeMediaItems.isMediaId(id) {
             throw PrototypeMediaRefused(
                 .invalidId, "Media asset ids cannot start with \(PrototypeMediaItems.idPrefix)."
@@ -130,7 +142,9 @@ struct PrototypeMediaUploadCheck {
         guard !id.isEmpty, id.utf16.count <= limits.idLength else {
             throw PrototypeMediaRefused(.invalidId, "Media asset id must be 1 to \(limits.idLength) characters.")
         }
-        guard PrototypeMediaSignature.mimeTypes.contains(mimeType) else {
+        guard PrototypeMediaSignature.mimeTypes.contains(mimeType)
+            || (item && PrototypeMediaSignature.imageTypes.contains(mimeType))
+        else {
             throw PrototypeMediaRefused(.unsupportedMimeType, "Unsupported media MIME type.")
         }
         guard size > 0 else { throw PrototypeMediaRefused(.empty, "Media asset has no data.") }

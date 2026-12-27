@@ -392,3 +392,13 @@ fn the_encoder_report_names_the_encoder_or_the_way_to_get_one() {
     let win = encoder_report(HostOs::Windows, false);
     assert!(win["reason"].as_str().is_some_and(|r| r.contains("#250")), "{win}");
 }
+
+/// #5612: naming another AVD directory moves no device, and `doctor` says where they still are.
+#[test]
+fn avds_left_in_the_usual_place_are_named() {
+    let android = Android { avd_home: "/new".into(), avds_left: Some(("/h/.android/avd".into(), 2)), ..healthy_android() };
+    let all = findings(&Facts { android, ..mac() });
+    let row = find(&all, "avds_elsewhere");
+    assert_eq!(row.status, Level::Info);
+    assert!(row.finding.starts_with("2 AVDs in /h/.android/avd aren't used") && row.finding.contains("/new"), "{}", row.finding);
+}
