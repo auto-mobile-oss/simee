@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 use serde::Serialize;
 
+use crate::cpu_load::{IDLE_WINDOW_S, Steady};
 use crate::{Level, ThermalState};
 
 /// What one sample contributes to the history.
@@ -14,6 +15,8 @@ pub struct Point {
     /// Seconds since the sampler started.
     pub t: f64,
     pub load1: Option<f64>,
+    /// The host's cumulative CPU ticks ([`crate::cpu_ticks`]).
+    pub cpu_ticks: Option<[u32; 4]>,
     pub free_percent: Option<f64>,
     pub level: Level,
     pub thermal: Option<ThermalState>,
@@ -32,6 +35,8 @@ pub const WINDOWS_S: [u32; 3] = [60, 300, 900];
 pub struct Ring {
     cap: usize,
     points: VecDeque<Point>,
+    load: Option<Steady>,
+    idle: Option<Steady>,
 }
 
 /// Samples spent in each thermal state over a window (one sample is about one second).
@@ -82,7 +87,7 @@ impl Default for Ring {
 
 impl Ring {
     pub fn new(cap: usize) -> Ring {
-        Ring { cap: cap.max(1), points: VecDeque::new() }
+        Ring { cap: cap.max(1), points: VecDeque::new(), load: None, idle: None }
     }
 
     pub fn push(&mut self, p: Point) {
@@ -90,6 +95,26 @@ impl Ring {
             self.points.pop_front();
         }
         self.points.push_back(p);
+        self.load = p.load1.map(|l| Steady::load(self.load, l));
+        self.idle = self.idle_pct(IDLE_WINDOW_S).map(|i| Steady::idle(self.idle, i));
+    }
+
+    /// The newest 1-minute load, and the value the verdict judges it by.
+    pub fn load(&self) -> Option<Steady> {
+        self.load
+    }
+
+    /// The CPUs' idle percent over the last [`IDLE_WINDOW_S`], and the value the verdict judges it
+    /// by. `None` until two samples have counted ticks.
+    pub fn idle(&self) -> Option<Steady> {
+        self.idle
+    }
+
+    /// Percent of all CPU time spent idle over the last `window_s`.
+    fn idle_pct(&self, window_s: u32) -> Option<f64> {
+        let last = self.points.back()?;
+        let first = self.points.iter().rev().take_while(|p| p.t > last.t - f64::from(window_s)).filter_map(|p| p.cpu_ticks).last()?;
+        crate::busy(first, last.cpu_ticks?).map(|b| (1.0 - b) * 100.0)
     }
 
     pub fn len(&self) -> usize {
@@ -189,6 +214,7 @@ mod tests {
         Point {
             t,
             load1: Some(load1),
+            cpu_ticks: None,
             free_percent: Some(50.0),
             level: Level::Normal,
             thermal: Some(ThermalState::Nominal),
@@ -263,6 +289,24 @@ mod tests {
             r.push(Point { throttle_total: Some(total), ..pt(i as f64, 1.0) });
         }
         assert_eq!(r.throttle_events(60), Some(7));
+    }
+
+    #[test]
+    fn idle_time_is_the_last_minutes_ticks() {
+        let mut r = Ring::default();
+        assert_eq!(r.idle(), None);
+        // Two minutes with the CPUs idle, then one with them 70% busy; 100 ticks a second.
+        let (mut busy, mut idle) = (0, 0);
+        for i in 0..=180 {
+            r.push(Point { cpu_ticks: Some([busy, 0, idle, 0]), ..pt(f64::from(i), 1.0) });
+            assert_eq!(r.idle().is_some(), i > 0, "one sample has no interval");
+            let used = if i < 120 { 0 } else { 70 };
+            (busy, idle) = (busy + used, idle + 100 - used);
+        }
+        let now = r.idle().expect("idle").now;
+        assert!((now - 30.0).abs() < 1e-9, "{now}");
+        r.push(pt(181.0, 1.0));
+        assert_eq!(r.idle(), None, "a sample whose ticks couldn't be read");
     }
 
     #[test]

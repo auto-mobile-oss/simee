@@ -43,6 +43,8 @@ transcribe = ["sim-api/transcribe"]
 
 [dependencies]
 anyhow.workspace = true
+# `simee observe --screenshot`: the picture in the answer, and `tests/parity_backend.rs`'s.
+base64.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -66,8 +68,6 @@ sim-winpipe.workspace = true
 [dev-dependencies]
 # Turns on simee-rtc's https test (`tests/https.rs`) in a run of the workspace's tests.
 sim-rtc = { workspace = true, features = ["testing"] }
-# `tests/parity_backend.rs`: a screenshot's inline PNG.
-base64.workspace = true
 emu-avd.workspace = true
 png.workspace = true
 serde.workspace = true

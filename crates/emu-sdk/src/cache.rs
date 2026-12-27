@@ -11,9 +11,10 @@ use std::time::SystemTime;
 /// The environment variable that names the cache directory.
 pub const ENV: &str = "SIMEE_SDK_CACHE";
 
-/// The cache directory the environment names, if any.
+/// The cache directory the environment names, if any: [`ENV`], else `sdk` in the kept downloads
+/// (`SIMEE_DOWNLOAD_DIR`, #5611).
 pub fn from_env() -> Option<PathBuf> {
-    std::env::var_os(ENV).filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os(ENV).filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| sim_core::dirs::download_dir("sdk"))
 }
 
 /// Where the archive with `sha1` lives in `cache`.

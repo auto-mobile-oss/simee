@@ -934,9 +934,10 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
 | `a_stalled_stream_is_seen_as_frozen_while_the_device_animates_and_a_reconnect_recovers` | The publisher drops its access units (a stalled network) while the device keeps animating: the frame counter stands still for 1.5 s and is reported frozen; with the stall over, a new WHEP session (what a player does on a freeze) decodes again and keeps advancing |
 | `mcp_view::the_view_decodes_the_device_with_webcodecs_and_shows_a_change` | No MediaMTX: `device_view` over `simee-mcp`'s HTTP transport gives a ticket, the view's own page (`app.html`, in a fake MCP Apps host) decodes `/stream.avcc` with WebCodecs, the canvas is the device's size and color, a color change reaches it within 5 s, and 30 more frames arrive while it animates with no screenshot polled; `latency.json` has the page's first-frame and change times |
 | `mcp_view::a_refused_stream_falls_back_to_polling_screenshots` | A forged ticket is refused (403) and the view goes back to polling `screenshot` |
+| `prototype_page` (its own file, Chromium only, no encoder) | A page `prototype_export {format: web}` writes, opened from disk: the script draws the spec's text and image in the frame, a spec full of markup stays text, rotate and the screen list work, and the page asks for nothing but itself |
 
 Each test prints `SKIP` without its pieces (no encoder or DTLS backend in the build, MediaMTX or
-Chromium; the `mcp_view` tests need only the encoder and Chromium), unless CI says they must be there: `SIMEE_REQUIRE_CHROME` fails an `mcp_view` test that would skip,
+Chromium; the `mcp_view` tests need only the encoder and Chromium, `prototype_page` only Chromium), unless CI says they must be there: `SIMEE_REQUIRE_CHROME` fails an `mcp_view` test that would skip,
 `SIMEE_REQUIRE_MEDIAMTX` one of the others. The `mediamtx` job and `lint-test` set both; `linux`, which has no
 MediaMTX, sets the first on a pull request (not on the Fly runners, whose image has no Chromium), so there the `mcp_view` tests can't
 pass by skipping (#4588). A test starts its own MediaMTX and Chromium (about 1 s) and runs one at a
