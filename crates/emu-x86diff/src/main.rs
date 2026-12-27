@@ -108,7 +108,7 @@ mod real {
     use simee_emu_x86diff::generate::Generator;
     use simee_emu_x86diff::interpreter::Interpreter;
     use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
-    use simee_emu_x86diff::leeway::{amd_cut, intel_cut, leeway, on_amd};
+    use simee_emu_x86diff::leeway::{amd_cut, amd_itself, intel_cut, leeway, on_amd, pointers_cut};
     use simee_emu_x86diff::outcome::End;
 
     fn kvm() -> Result<Kvm, String> {
@@ -126,6 +126,7 @@ mod real {
         let real = || kvm().map(|k| Box::new(k) as Box<dyn Engine>);
         let interpreter = move || Ok(Box::new(Interpreter::new(bits).on_amd(is_amd())) as Box<dyn Engine>);
         let report = match with {
+            "kvm" if is_amd() => campaign::run(&Plan { cut: pointers_cut, ..plan.clone() }, &real, &real, &amd_itself)?,
             "kvm" => campaign::run(plan, &real, &real, &campaign::all)?,
             "interpreter" if is_amd() => campaign::run(&Plan { cut: amd_cut, ..plan.clone() }, &real, &interpreter, &on_amd)?,
             "interpreter" => campaign::run(&Plan { cut: intel_cut, ..plan.clone() }, &real, &interpreter, &leeway)?,

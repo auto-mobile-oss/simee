@@ -58,6 +58,13 @@ class FilePrototypeRemoteImageStore(
     }
   }
 
+  /** Deletes every stored image. */
+  @Synchronized
+  fun clear() {
+    val left = directory.listFiles().orEmpty().filterNot { it.delete() }
+    if (left.isNotEmpty()) throw IOException("Image cache not cleared")
+  }
+
   override fun setChangeListener(listener: PrototypeAssetChangeListener?) = Unit
 
   private fun entry(url: String): File {

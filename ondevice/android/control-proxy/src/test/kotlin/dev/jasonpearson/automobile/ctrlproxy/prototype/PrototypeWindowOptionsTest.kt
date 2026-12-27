@@ -30,7 +30,7 @@ class PrototypeWindowOptionsTest {
       clock = { timer.now },
       lifecycle = PrototypeLifecycle(timer, TTL, clientCount = { clients }),
       requestScope = cleanupScope,
-      clearAssets = { assetClears++ },
+      retireAssets = { PrototypeAssetRelease { assetClears++ } },
       appLayerPermitted = { appLayerPermitted },
       packageName = "test.ctrlproxy",
     )
