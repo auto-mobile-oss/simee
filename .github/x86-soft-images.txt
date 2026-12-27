@@ -1,4 +1,7 @@
-# XR on KVM: 8 AVDs, two boots each, and 2 with run 51965608823's emu (267e89010), which has the renderer release before this one.
+# XR on KVM, main of 2026-12-27: 8 AVDs, two boots each, and 2 with run 51965608823's emu (267e89010), which has the renderer release before.
+# Fixed on 2026-12-27, before the run. A boot is bad if its logcat has `dequeueBuffer failed, error = -110` followed by an abort of the same
+# process. One bad boot of the 16 makes an issue, with the count and its 95% interval; none makes no issue, and says at most 17% of boots (the
+# 95% limit). The 4 boots with the old emu are too few to compare: they can only show that the fault is older than the new release.
 kvm 34:google-xr 34:google-xr 34:google-xr 34:google-xr
 kvm 34:google-xr 34:google-xr 34:google-xr 34:google-xr
 kvm 34:google-xr 34:google-xr build=51965608823
