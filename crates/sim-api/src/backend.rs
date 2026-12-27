@@ -218,12 +218,14 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `notifications` and `notification_post` (#2471) on Android: the same guest agent and `adb`
     // paths, `dumpsys notification --noredact` read the same way and `cmd notification post`.
     // iOS's `notifications` reads Notification Center by `observe`, and `notification` acts on
-    // either by `observe`, `act` and simee's input.
+    // either by `observe`, `act` and simee's input. iOS's `notification_post` is a push, by `push`'s
+    // two paths. On Android a channel and buttons are native only: `cmd` has no option for them.
     ("notifications", Platform::Android, Support::Since(30), Support::All),
     ("notifications", Platform::Ios, Support::All, Support::Missing),
     ("notification", Platform::Android, Support::All, Support::All),
     ("notification", Platform::Ios, Support::All, Support::Missing),
     ("notification_post", Platform::Android, Support::Since(30), Support::All),
+    ("notification_post", Platform::Ios, Support::All, Support::All),
     // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
     // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
     // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl

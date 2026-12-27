@@ -510,6 +510,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("location_route", NEEDS_SIMCTL_OVERRIDE),
     ("privacy", NEEDS_SIMCTL_OVERRIDE),
     ("push", NEEDS_SIMCTL_OVERRIDE),
+    ("notification_post", NEEDS_SIMCTL_OVERRIDE),
     ("status_bar", NEEDS_SIMCTL_OVERRIDE),
     ("clear_status_bar", NEEDS_SIMCTL_OVERRIDE),
     ("content_size", NEEDS_SIMCTL_OVERRIDE),
