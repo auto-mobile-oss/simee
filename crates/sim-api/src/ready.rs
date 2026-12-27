@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use sim_core::broker::pool::{MemberState, Platform};
+use sim_core::broker::pool::MemberState;
 use sim_core::broker::pool_state::{Book, PoolConfig};
 use sim_core::host_config::{APPLIED, Applied};
 use sim_core::host_ready::{Facts, Pool};
@@ -124,6 +124,8 @@ pub(crate) fn call(s: &mut Session) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    use sim_core::broker::pool::Platform;
+
     use super::*;
 
     #[test]
