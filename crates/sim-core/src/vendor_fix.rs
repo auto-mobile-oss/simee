@@ -335,12 +335,22 @@ pub const FENCE_WAIT_WEAR34_X86: VendorFix = VendorFix {
 const LOOKS_SHIPPED: [u8; 4] = 50_000_001u32.to_le_bytes();
 const LOOKS_SOON: [u8; 4] = 20_001u32.to_le_bytes();
 
-/// The same change at each place.
-const fn looks<const N: usize>(at: [u64; N]) -> [Edit; N] {
-    let mut out = [Edit { at: 0, before: &LOOKS_SHIPPED, after: &LOOKS_SOON }; N];
+/// The microseconds of the first of those sleeps, as shipped and with [`SLEEPING_WAITS`]. The driver doubles the length after
+/// it, and then not again for 50,000,000 looks, so every later sleep of a wait is twice this.
+const SLEEP_SHIPPED: [u8; 4] = 1u32.to_le_bytes();
+const SLEEP_LONGER: [u8; 4] = 50u32.to_le_bytes();
+
+/// The limit's change at each of `looks`, then the length's at each of `sleeps`: 14 in every build so far.
+const fn waits<const L: usize, const S: usize>(looks: [u64; L], sleeps: [u64; S]) -> [Edit; 14] {
+    assert!(L + S == 14);
+    let mut out = [Edit { at: 0, before: &LOOKS_SHIPPED, after: &LOOKS_SOON }; 14];
     let mut i = 0;
-    while i < N {
-        out[i].at = at[i];
+    while i < 14 {
+        out[i] = if i < L {
+            Edit { at: looks[i], before: &LOOKS_SHIPPED, after: &LOOKS_SOON }
+        } else {
+            Edit { at: sleeps[i - L], before: &SLEEP_SHIPPED, after: &SLEEP_LONGER }
+        };
         i += 1;
     }
     out
@@ -351,6 +361,9 @@ const fn looks<const N: usize>(at: [u64; N]) -> [Edit; N] {
 /// sleep, so they spin for the whole wait: 47% of the guest's CPU in a scroll on API 36 (#5470). With these they sleep after
 /// 20,000 looks. Each place is the immediate of a `cmp r64, 50000001`.
 ///
+/// The sleeps are longer too: 50 us and then 100, not 1 and then 2, which cost more in timers than they saved (#5582). Those
+/// places are the immediates of `mov qword [r64+0x150], 1`, each right after the count of looks is set to 0.
+///
 /// Only builds that were measured are here. API 34's Play Store image has the library of `google_apis`.
 ///
 /// Not in [`FIXES`]: nothing is broken without them, and they were only measured on KVM, so a boot asks for them by itself
@@ -360,14 +373,20 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 36,
         path: "/lib64/hw/vulkan.ranchu.so",
         sha256: "85b07a0e50ca242965619808690af90e4a85e1459df879bf72d2de2441a4d797",
-        edits: &looks([0x12_c1b2, 0x12_c32c, 0x12_c740, 0x12_ca72, 0x12_cb43, 0x12_cc72, 0x12_cdc6, 0x12_cf82, 0x12_d0d6]),
+        edits: &waits(
+            [0x12_c1b2, 0x12_c32c, 0x12_c740, 0x12_ca72, 0x12_cb43, 0x12_cc72, 0x12_cdc6, 0x12_cf82, 0x12_d0d6],
+            [0x12_c080, 0x12_c830, 0x12_c9de, 0x12_ce82, 0x12_d18a],
+        ),
         what: "Vulkan sleeps while it waits for the host (#5470)",
     },
     VendorFix {
         api: 36,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "559a4a51929f46733fbed0ce12b43fc0e79cbffefe20be410dbf15955682fbe9",
-        edits: &looks([0xfbd2, 0xfd4c, 0x1_0160, 0x1_0492, 0x1_0563, 0x1_0692, 0x1_07e6, 0x1_09a2, 0x1_0af6]),
+        edits: &waits(
+            [0xfbd2, 0xfd4c, 0x1_0160, 0x1_0492, 0x1_0563, 0x1_0692, 0x1_07e6, 0x1_09a2, 0x1_0af6],
+            [0xfaa0, 0x1_0250, 0x1_03fe, 0x1_08a2, 0x1_0baa],
+        ),
         what: "GLES sleeps while it waits for the host (#5470)",
     },
     // API 35 `default`
@@ -375,14 +394,20 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 35,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "94d4b3334edf8791b2d06f61b7cb414d8ebd366bd44b670a2c2e9e4ecff4f01a",
-        edits: &looks([0x1d_640c, 0x1d_6682, 0x1d_6cc4, 0x1d_70b3, 0x1d_7394, 0x1d_7713, 0x1d_79a4, 0x1d_7c38]),
+        edits: &waits(
+            [0x1d_640c, 0x1d_6682, 0x1d_6cc4, 0x1d_70b3, 0x1d_7394, 0x1d_7713, 0x1d_79a4, 0x1d_7c38],
+            [0x1d_60f4, 0x1d_6dc5, 0x1d_6ffe, 0x1d_7132, 0x1d_742d, 0x1d_7a35],
+        ),
         what: "GLES sleeps while it waits for the host (#5470)",
     },
     VendorFix {
         api: 35,
         path: "/lib64/hw/vulkan.ranchu.so",
         sha256: "10c0fd900ae942d34fe212a34d2bc8783ddf1f8b97e07a65aa592f0c9d703740",
-        edits: &looks([0x16_d6fc, 0x16_d972, 0x16_dfb4, 0x16_e3a3, 0x16_e684, 0x16_ea03, 0x16_ec94, 0x16_ef28]),
+        edits: &waits(
+            [0x16_d6fc, 0x16_d972, 0x16_dfb4, 0x16_e3a3, 0x16_e684, 0x16_ea03, 0x16_ec94, 0x16_ef28],
+            [0x16_d3e4, 0x16_e0b5, 0x16_e2ee, 0x16_e422, 0x16_e71d, 0x16_ed25],
+        ),
         what: "Vulkan sleeps while it waits for the host (#5470)",
     },
     // API 35 `google_apis`
@@ -390,14 +415,20 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 35,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "ee178a93fe529131c208c27c1df13fe4628b7342c249b11e71ca7dce015954a4",
-        edits: &looks([0x1d_5f1c, 0x1d_6192, 0x1d_67d4, 0x1d_6bc3, 0x1d_6ea4, 0x1d_7223, 0x1d_74b4, 0x1d_7748]),
+        edits: &waits(
+            [0x1d_5f1c, 0x1d_6192, 0x1d_67d4, 0x1d_6bc3, 0x1d_6ea4, 0x1d_7223, 0x1d_74b4, 0x1d_7748],
+            [0x1d_5c04, 0x1d_68d5, 0x1d_6b0e, 0x1d_6c42, 0x1d_6f3d, 0x1d_7545],
+        ),
         what: "GLES sleeps while it waits for the host (#5470)",
     },
     VendorFix {
         api: 35,
         path: "/lib64/hw/vulkan.ranchu.so",
         sha256: "9e0092b738f1b0ef43d6a3860a72dc89fb11f5c5671148a2528ab84cbdf7de71",
-        edits: &looks([0x16_d2ec, 0x16_d562, 0x16_dba4, 0x16_df93, 0x16_e274, 0x16_e5f3, 0x16_e884, 0x16_eb18]),
+        edits: &waits(
+            [0x16_d2ec, 0x16_d562, 0x16_dba4, 0x16_df93, 0x16_e274, 0x16_e5f3, 0x16_e884, 0x16_eb18],
+            [0x16_cfd4, 0x16_dca5, 0x16_dede, 0x16_e012, 0x16_e30d, 0x16_e915],
+        ),
         what: "Vulkan sleeps while it waits for the host (#5470)",
     },
     // API 34 `default`: the only library with the limit there
@@ -405,7 +436,10 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 34,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "fe838c41232531f25f2c316eba6791654c8beb5fc9b95d274dd0c80b2a712257",
-        edits: &looks([0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d]),
+        edits: &waits(
+            [0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d],
+            [0x1_2154, 0x1_2e4c, 0x1_3039, 0x1_31f2, 0x1_34f5, 0x1_3afd],
+        ),
         what: "the graphics transport sleeps while it waits for the host (#5470)",
     },
     // API 34 `google_apis` and `google_apis_playstore`
@@ -413,7 +447,10 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 34,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "4c43944afb4fb9b2975c243f37969fb9ad1e9ec14da563564ca1486c3499ac00",
-        edits: &looks([0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d]),
+        edits: &waits(
+            [0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d],
+            [0x1_2154, 0x1_2e4c, 0x1_3039, 0x1_31f2, 0x1_34f5, 0x1_3afd],
+        ),
         what: "the graphics transport sleeps while it waits for the host (#5470)",
     },
 ];
@@ -793,12 +830,17 @@ mod tests {
     }
 
     #[test]
-    fn the_sleeping_waits_change_only_the_limit_and_are_no_ones_fix() {
+    fn the_sleeping_waits_change_only_the_limit_and_the_sleep_and_are_no_ones_fix() {
         assert_eq!((LOOKS_SHIPPED, LOOKS_SOON), ([0x81, 0xf0, 0xfa, 0x02], [0x21, 0x4e, 0, 0]));
+        assert_eq!((SLEEP_SHIPPED, SLEEP_LONGER), ([1, 0, 0, 0], [50, 0, 0, 0]));
         for fix in SLEEPING_WAITS {
-            assert_eq!(fix.edits.len(), if fix.api == 36 { 9 } else { 8 }, "{} of {}", fix.path, fix.api);
-            assert!(fix.edits.windows(2).all(|w| w[0].at + 4 <= w[1].at), "in order, none over another");
-            assert!(fix.edits.iter().all(|e| e.before == LOOKS_SHIPPED && e.after == LOOKS_SOON));
+            let (looks, sleeps) = fix.edits.split_at(if fix.api == 36 { 9 } else { 8 });
+            assert_eq!(sleeps.len(), if fix.api == 36 { 5 } else { 6 }, "{} of {}", fix.path, fix.api);
+            assert!(looks.iter().all(|e| e.before == LOOKS_SHIPPED && e.after == LOOKS_SOON));
+            assert!(sleeps.iter().all(|e| e.before == SLEEP_SHIPPED && e.after == SLEEP_LONGER));
+            let mut at: Vec<u64> = fix.edits.iter().map(|e| e.at).collect();
+            at.sort_unstable();
+            assert!(at.windows(2).all(|w| w[0] + 4 <= w[1]), "none over another");
             assert!(!FIXES.contains(fix), "a boot asks for these by themselves");
         }
     }

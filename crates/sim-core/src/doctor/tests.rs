@@ -101,7 +101,11 @@ fn every_warning_and_failure_has_a_fix() {
 fn a_healthy_mac_has_nothing_to_fix() {
     let all = findings(&mac());
     assert!(all.iter().all(|f| matches!(f.status, Level::Ok | Level::Info)), "{all:#?}");
-    assert_eq!(counts(&all)["fail"], 0);
+    assert_eq!((&summary(&all)["fail"], &summary(&all)["ready"]), (&json!(0), &json!(true)));
+    let mut warned = mac();
+    warned.disk[0].free_bytes = Some(5 * GIB);
+    let warned = summary(&findings(&warned));
+    assert_eq!((&warned["warn"], &warned["ready"]), (&json!(1), &json!(true)), "a warning isn't a failure");
     assert_eq!(find(&all, "sdk").finding, "Android SDK at /sdk (chosen by ANDROID_HOME)");
 }
 
@@ -172,6 +176,7 @@ fn images_are_judged_against_the_hosts_abi() {
     let mut none = linux(kvm(true, true), "x86_64", "x86_64");
     none.android.images.clear();
     assert_eq!(find(&findings(&none), "images").status, Level::Fail);
+    assert_eq!(summary(&findings(&none))["ready"], false);
 }
 
 #[test]

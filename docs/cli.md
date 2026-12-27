@@ -13,7 +13,12 @@ simee devices                                # the same command: `devices` is th
 simee form-factors
 simee doctor                                 # this host's setup: features on or off and why, each finding with a fix (--json)
 simee doctor --fix [--yes]                   # run the fixes that need no sudo or Apple ID (Android installs), after one confirmation, then check again
+simee doctor --check [--json]                # for a script: exit 0 ready, 1 not ready (a finding is `fail`), 2 or more the check couldn't run
 ```
+
+Without `--check`, `doctor` exits 0 whatever it finds; a warning never changes the status. `--json` has the same
+verdict as `summary.ready`. With `--check`, 2 is any error before there was a verdict (no server where one is
+required, a refused socket, a bad flag), and a crash is 101.
 
 `doctor` is the API method of the same name (so MCP and the desktop run it too); the CLI renders
 it. It reads this host, nothing else, and changes nothing. On a Mac it checks the chip, macOS, Xcode
@@ -442,5 +447,6 @@ Claude Code, Cursor, VS Code and others: see [MCP clients](mcp-clients.md).
 Destructive tools ask a person first, boots go through the host's admission check, and every call is
 logged. `--read-only`, `--allow-device PATTERN`, `--created-devices-only`, `--policy FILE`,
 `--admission ignore` and `--audit-log PATH` (or `--no-audit-log`) set what a client may do;
+`--session ID` serves one open broker session: its device and owner are every call's default, and any other is refused.
 `simee mcp-audit` reads the log back (`--tool`, `--client`, `--status`, `--limit`, `--json`). See
 [MCP safety](mcp-safety.md).

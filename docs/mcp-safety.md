@@ -197,7 +197,7 @@ state directory, or `Config::scope_dir`) holds a bearer token that:
 
 - reaches **that session's device only**: the policy's guard refuses every other device and
   hides it from `devices`; a call that names no `device` goes to the session's, with the session's `owner`,
-  so it keeps the session;
+  so it keeps the session; one that names another `owner` is refused;
 - serves **no fleet or lifecycle tool**: `create`, `delete`, `clone`, `import`, `rename`, `erase`,
   `boot_many`, `reclaim`, `device_lease`, and every `tooling_*`, `farm_*`, `pool*`, `session*`,
   `golden_*`, `camera_*`, `link*` and `storage*` tool, which neither `tools/list` shows nor
@@ -208,7 +208,11 @@ state directory, or `Config::scope_dir`) holds a bearer token that:
 - **ends** at `session_close` (revoked before the device is reset, so a failed reset can't leave it
   alive), when the session ends (the server heartbeats it, so that is 2 minutes after the token's last tool
   call), or when the server stops. It then gets `401`, the MCP sessions it
-  opened end, and the file is removed.
+  opened end, and the file is removed. For 10 minutes after the session's end that `401` says so: its
+  JSON-RPC error has `data.error_detail` with `code: "session_ended"`, and `WWW-Authenticate` an
+  `error_description` that says why (closed, `idle_timeout`, `owner_lapsed`, `device_lost`), so a client can
+  open another session instead of suspecting its configuration. The server keeps the token's SHA-256 for
+  that, not the token. Later, and for a token that never was, the answer is the plain one.
 
 The result names the file and never the token, so the token stays out of tool results and the
 audit log, and it is compared in constant time with every live token.
@@ -226,7 +230,14 @@ itself has it in its context, so let the runner make the call.
 with no authentication (a token there would protect nothing) and by any front but `simee mcp --http`.
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 
-Not yet: over the unix-socket API and stdio, and no CLI flag for the toolsets' default.
+Not yet: over the unix-socket API, and no CLI flag for the toolsets' default.
+
+Over stdio there is no token: `simee mcp --session <id>` binds the whole server to one open session, with
+the same rules (the session's device and owner by default, any other refused, no fleet tool, the policy
+narrowed and never widened, a client's own entry included). It refuses to start when the session isn't open
+or the policy doesn't allow its device. It heartbeats the session while it runs, and the session still ends
+2 minutes after its last call; from then on every call fails with `session_ended`. It doesn't close the
+session: whoever opened it does. `simee session-open --idle-s` opens one with a longer window.
 
 ### Who a client is
 

@@ -87,6 +87,19 @@ STUB
 printf '{"check_runs":[%s]}' "$(run "$own" $mek completed '"success"' 2026-12-20T12:10:00Z)" >"$work/live.json.2"
 rm -f "$work/live.json.seen"
 patient "in progress, then green: waits and passes" 0 "mek / ondevice-android: success" "[$(run "$own" $mek in_progress null 2026-12-20T12:00:00Z)]" 30 20
+# mek's ondevice-android builds and tests what scripts/ondevice-build.sh --test does (a stub bazel prints its targets).
+root=$here/../..
+mkdir -p "$work/bin"
+printf '#!/usr/bin/env bash\ncase " $* " in *" test "*) printf "%%s\\n" "$@" | grep "^//" >"%s/targets" ;; esac\n' "$work" >"$work/bin/bazel"
+chmod +x "$work/bin/bazel"
+PATH="$work/bin:$PATH" bash "$root/scripts/ondevice-build.sh" --test --out "$work/out" android >/dev/null 2>&1
+theirs=$(sort "$work/targets" 2>/dev/null)
+ours=$(sed -n '/^  bazel({/,/^  }),/s/^ *"\(\/\/[^"]*\)",$/\1/p' "$root/mek/pull-request.js" | sort)
+if [[ -n $ours && $ours == "$theirs" ]]; then echo "ok   mek's ondevice-android has ondevice-build.sh's targets"; else
+  echo "FAIL mek/pull-request.js's bazel targets differ from ondevice-build.sh's:"
+  diff <(echo "$theirs") <(echo "$ours")
+  fails=$((fails + 1))
+fi
 [ "$fails" = 0 ] || {
   echo "$fails failed"
   exit 1

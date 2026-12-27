@@ -203,10 +203,10 @@ pub fn findings(facts: &Facts) -> Vec<Finding> {
     out
 }
 
-/// A count of findings by level.
-pub fn counts(findings: &[Finding]) -> Value {
+/// A count of findings by level, and whether the host is `ready`: no finding is a `fail`.
+pub fn summary(findings: &[Finding]) -> Value {
     let n = |l: Level| findings.iter().filter(|f| f.status == l).count();
-    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail)})
+    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail), "ready": n(Level::Fail) == 0})
 }
 
 /// The support matrix's verdict on each feature, with the fix for each that is off.

@@ -223,7 +223,8 @@ crate:
   recommends `max_size: 1024` and `format: "jpeg"` for reading the screen, a small fraction of the
   PNG's bytes; the block's `mimeType` follows the format, and a resized image's structure adds
   `image_width` and `image_height` beside the screen's `width` and `height` (coordinates stay in
-  the screen's units; docs/api.md "screenshot"). It doesn't take the API's `path`: writing a
+  the screen's units; docs/api.md "screenshot"). The structure also has `captured_ns` and a `uri` that reads the
+  image again ([Large results and host files](#large-results-and-host-files)). It doesn't take the API's `path`: writing a
   file anywhere on the host isn't something a read-only tool may do, so the schema leaves it out
   and a call that passes it gets a tool error. Other results are JSON as text and as
   `structuredContent` (the text a summary line with `SIMEE_MCP_SHORT_TEXT=1`, for a big result).
@@ -350,7 +351,7 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (40,200 bytes, about 10,000 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (41,000 bytes, about 10,000 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -378,7 +379,9 @@ fails on either rule:
   and by 900 for `set_tool_enabled` (#4773): with it an agent starts on `core` and turns on a toolset when it needs one,
   where the choice was a restart or every tool on every turn;
   and by 300 for `backend` on the core tools that work on iOS through `simctl` too, #2451, after what `auto` means moved
-  from each tool's schema to the server's instructions);
+  from each tool's schema to the server's instructions;
+  and by 800 for `cpu_idle_pct` in the admission prediction, #5479, which passed it by 34 bytes; the rest is room for
+  the next small additions);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -565,7 +568,12 @@ ones); one that isn't running is an internal error that says so.
 A result over 64 KiB of JSON is kept as a file (#4774). The answer then has a line of text saying so,
 a `resource_link` to `simee://outputs/{id}`, and a `structuredContent` that still matches the tool's
 output schema, with its lists emptied and its long texts cut. `SIMEE_MCP_INLINE_MAX_BYTES` sets the
-size; `0` sends every result inline. An answer with a picture is always sent whole.
+size; `0` sends every result inline. An answer that is a picture is always sent whole.
+
+A picture is kept as a file too (#5507): beside its image block, `structuredContent` of `screenshot`,
+`recording_frame`, `thumbnail`, `wait_idle` and `scene_render`, and `screenshot` in that of `observe` and
+`watch` with `screenshot: true`, has `uri` (a `simee://outputs/{id}` that reads as the image),
+`mime_type` and `bytes`. A client that passes on only the structure still has the picture.
 
 A result that names a file on simee's host carries a link to that file too: an exported recording, a
 crash report, a HAR, a performance record, a pulled file. A client on another machine reads it over
@@ -576,7 +584,7 @@ the connection it already has.
   never cut inside a character; anything that isn't text is base64 in `blob`.
 - An output can be read for an hour, by the client that made the call (its bearer token over HTTP),
   while the device policy still allows that call. After that, or once the file is gone, the read says
-  it expired. The newest 256 are kept.
+  it expired. The newest 256 are kept, at most 64 of them pictures kept this way.
 - Clients of the 2025-03-26 revision, which has no `resource_link`, are sent every result inline.
 - In a broker session opened with `artifacts`, a kept result goes to `outputs/` in the session's directory
   instead, and stays there.
@@ -1046,6 +1054,8 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 
 ### Security
 
+- A client that spawns `simee mcp` for an agent that has one broker session starts it with `--session <id>`: calls need no
+  `device` or `owner`, and another's is refused ([mcp-safety.md](mcp-safety.md) "A token for one session's device").
 - The server heartbeats the broker sessions a client opens (`session_heartbeat` every 2 s) until `session_close` or the
   client's connection ends; then the device is released about 10 s later. A session is also released 2 minutes after
   the last call that carries its `owner`, so pass `owner` with each call ([session-broker.md](design/session-broker.md)

@@ -205,6 +205,7 @@ mod observe;
 mod observe_handoff;
 #[cfg(target_os = "macos")]
 mod observe_ios;
+mod observe_shot;
 mod outputs;
 pub(crate) use sim_api_core::params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
@@ -501,7 +502,7 @@ pub fn default_device_set() -> Result<Option<String>, String> {
 pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
-pub use outputs::output_schema;
+pub use outputs::{output_def, output_schema, output_schema_with_refs};
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
 pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};

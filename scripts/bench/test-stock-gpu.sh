@@ -71,6 +71,7 @@ sdk="$work/sdk"
 mkdir -p "$sdk/platform-tools" "$sdk/emulator" "$sdk/img" "$work/avd" "$work/out"
 : >"$sdk/img/system.img"
 # The fake emulators note their arguments, say their renderer and wait; adb's `emu kill` ends them.
+# A device is booted once its emulator's log is written, as a real one is: a run reads the log then.
 cat >"$work/emu" <<FAKE
 #!/usr/bin/env bash
 case \$1 in
@@ -87,6 +88,7 @@ if [ "\$tool" = emu ]; then
   cat "$work/emu.log"
 elif [ "\${mode:-}" = host ] && [ ! -f "$work/gpu-broken" ]; then cat "$work/gpu.log"
 else cat "$work/soft.log"; fi
+: >"$work/booted-\$port"
 exec sleep 60
 FAKE
 cp "$work/emu" "$sdk/emulator/emulator"
@@ -95,8 +97,8 @@ cat >"$sdk/platform-tools/adb" <<FAKE
 port=\${2#emulator-}
 case "\$*" in
   *get-state*) echo device ;;
-  *boot_completed*) [ -f "$work/never-boots" ] || echo 1 ;;
-  *"emu kill"*) [ -f "$work/pid-\$port" ] && kill "\$(cat "$work/pid-\$port")" && rm -f "$work/pid-\$port" ;;
+  *boot_completed*) [ -f "$work/booted-\$port" ] && [ ! -f "$work/never-boots" ] && echo 1 ;;
+  *"emu kill"*) [ -f "$work/pid-\$port" ] && kill "\$(cat "$work/pid-\$port")" && rm -f "$work/pid-\$port" "$work/booted-\$port" ;;
   *resolve-activity*) echo com.launcher/.Home ;;
   *"wm size"*) echo "Physical size: 1080x2400" ;;
   *gfxinfo*) printf 'Total frames rendered: 100\nJanky frames: 5 (5.00%%)\n50th percentile: 5ms\n90th percentile: 6ms\n99th percentile: 7ms\n' ;;

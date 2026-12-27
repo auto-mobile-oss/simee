@@ -237,10 +237,14 @@ impl Sdk {
             let tag = d.path.split(';').nth(2).unwrap_or_default();
             urls.insert(0, crate::sys_img_url(tag));
         }
-        urls.iter()
-            .filter_map(|u| self.manifest(u).ok().map(|m| (m, u)))
-            .find_map(|(m, u)| m.license_of(d).map(|l| Terms::of(l, u)))
-            .unwrap_or_else(Terms::android_sdk)
+        let on = |u: &String| self.manifest(u).ok()?.license_of(d).map(|l| Terms::of(l, u));
+        if let Some(terms) = urls.iter().find_map(on) {
+            return terms;
+        }
+        // A tag without a site of its own (`android-automotive-playstore`): the image is on another's.
+        let sites = || crate::parse_site_list(&self.fetch_cached(&crate::sites_url()).ok()?, &crate::repository_base()).ok();
+        let elsewhere = d.path.starts_with("system-images;").then(sites).flatten().unwrap_or_default();
+        elsewhere.iter().find_map(on).unwrap_or_else(Terms::android_sdk)
     }
 }
 
