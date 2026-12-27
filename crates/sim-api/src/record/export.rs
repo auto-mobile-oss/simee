@@ -106,6 +106,7 @@ impl Recorders {
     /// `recording_export`.
     pub(super) fn export(&self, p: &Value) -> Result<Value, String> {
         let format = need_str(p, "format")?;
+        let id = need_id(p)?;
         let path = str_param(p, "path").ok_or("`path` must be given: only a session opened with `artifacts` has a folder for the file")?;
         let write = FORMATS
             .iter()
@@ -119,7 +120,6 @@ impl Recorders {
         let replace = opt_bool(p, "replace")?.unwrap_or(true);
         crate::inspect::refuse_existing(Path::new(path), replace)?;
         let range = range(p)?;
-        let id = need_id(p)?;
         let (device, manifest) = self.read(id)?;
         if manifest.state.is_live() {
             return Err(format!("recording {id} is still being recorded ({:?}): stop it before exporting it", manifest.state));
