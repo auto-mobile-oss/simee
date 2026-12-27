@@ -11,6 +11,7 @@
 //!   `ctrlProxyIncompleteReason` AutoMobile gives (`incomplete`).
 //! - [`view_frame`] is [`automobile`] over a receiver's [`Frame`], which a feed's stream diffs with
 //!   [`Frame::diff`] so a view's diffs are consistent from frame to frame.
+//! - An iOS frame's view is [`super::ios_automobile`]'s; [`view_of`] and [`view_frame`] take either.
 //! - [`supplement`] is AutoMobile's fallback for a frame with an unread window: the nodes a
 //!   `uiautomator dump` has that the reader didn't, merged under that window, marked
 //!   coordinate-only.
@@ -28,7 +29,7 @@ pub const AUTOMOBILE: &str = "automobile";
 
 /// The key of a root the rules made (several nodes left at the top below API 30 go under one bare
 /// node, which has none of its own).
-const BARE_ROOT: &str = "am:root";
+pub(super) const BARE_ROOT: &str = "am:root";
 
 /// The most dropped subtrees a view records in `covered`; the rest are counted in `covered_omitted`.
 pub const MAX_COVERED: usize = 64;
@@ -161,7 +162,12 @@ fn on_display_of(observe: &Value, frame: &ObserveFrame, display: i64) -> Result<
 /// AutoMobile's tree of every display (#4552) is the one of the display [`target_display`] picks,
 /// with every other display's in [`OTHER_DISPLAYS`]: its rules (the occlusion scope, the primary
 /// window, the budget) are one display's, so each display is a whole frame of its own.
+///
+/// An iOS frame has one display and one view, AutoMobile's iOS hierarchy ([`super::ios_automobile`]).
 pub fn view_of(observe: &Value, key: ViewKey, api: Option<u32>) -> Result<Value, String> {
+    if key.automobile && observe.get("platform").and_then(Value::as_str) == Some("ios") {
+        return super::ios_automobile::view(observe);
+    }
     let frame = typed_android(observe)?;
     match (key.display.resolve(&frame), key.automobile) {
         (None, false) => Ok(observe.clone()),
@@ -188,12 +194,12 @@ pub const NULL_ROOT: &str = "null_root";
 /// The key of the node [`supplement`] puts the dump's nodes under, and the prefix of theirs.
 const MERGED: &str = "uia:";
 
-fn json_of<T: serde::Serialize>(value: &T) -> Result<Value, String> {
+pub(super) fn json_of<T: serde::Serialize>(value: &T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| format!("couldn't write the frame: {e}"))
 }
 
 /// `windows`, ids by pre-order, as JSON with each window's hash taken over what is written.
-fn written(windows: &[Window]) -> Result<Vec<Value>, String> {
+pub(super) fn written(windows: &[Window]) -> Result<Vec<Value>, String> {
     windows
         .iter()
         .map(|w| {
@@ -208,7 +214,7 @@ fn written(windows: &[Window]) -> Result<Vec<Value>, String> {
 }
 
 /// Whether `node` is in `windows` (a node key is unique within its window).
-fn holds(windows: &[Window], window: i64, node: &str) -> bool {
+pub(super) fn holds(windows: &[Window], window: i64, node: &str) -> bool {
     windows.iter().any(|w| w.id == window && w.root.as_ref().is_some_and(|r| r.walk().iter().any(|n| n.key == node)))
 }
 
@@ -529,7 +535,7 @@ pub fn supplement(frame: &Value, stock: &Value, foreground: Option<&str>) -> Res
 }
 
 /// Numbers `node` and its subtree's `id` (path) and `order` (pre-order) from the root.
-fn renumber(root: &mut Node) {
+pub(super) fn renumber(root: &mut Node) {
     fn go(n: &mut Node, path: String, order: &mut u32) {
         n.id = path.clone();
         n.order = *order;
