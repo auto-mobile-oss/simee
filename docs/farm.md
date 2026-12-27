@@ -889,6 +889,11 @@ simee call farm_status                     # the ceiling, devices running, the q
   one's storm already on the host. Inside its turn `boot_many` still boots K at once (above): the
   queue orders callers, it doesn't change K. `admission_timeout_s` counts the time spent behind
   others too. `ignore` and `refuse` don't queue.
+- **Sessions in the queue.** `session_open {admission: "wait"}` (#5455) takes a ticket too. One that needs
+  the host's room to boot a device waits as a boot does, and the boots behind it wait for it. One whose
+  matching devices are all held waits for those devices only: `devices` names them, later sessions leave
+  them alone, and no boot waits for it. A free booted device costs the host nothing, so a session gets one
+  without waiting for the boots ahead, only for the sessions ahead that wait for the same device.
 - **A stuck head.** Only the head's process ending frees its place; there is no age limit. A
   caller that is alive but stuck (a stopped CLI, a wedged boot) holds the queue for as long as its
   call lasts, and the boots behind it time out after `admission_timeout_s`. `farm_status` shows the

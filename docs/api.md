@@ -465,6 +465,9 @@ that can name its failure better starts its text with the code. The table:
 | `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
 | `host_hold` | capacity | yes | no | the host is loaded and holds new devices |
 | `host_backoff` | capacity | yes | no | the host asks for a backoff before new devices |
+| `not_ready` | device | yes | no | a session's device wasn't ready within the open's timeout_s |
+| `app_unavailable` | app | no | yes | an app a session's requirement names isn't there or didn't install |
+| `state_unavailable` | host | no | yes | no matching device can be put at the state a session's requirement names |
 | `device_lost` | device | yes | no | the device exited, hung or dropped off adb |
 | `control_connection_lost` | device | yes | yes | the device is up but its control connection (CtrlProxy, console) closed or broke; reconnect |
 | `device_not_booted` | device | yes | yes | the device isn't booted |

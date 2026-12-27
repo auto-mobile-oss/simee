@@ -127,6 +127,8 @@ pub enum Code {
     AppUnavailable,
     /// The device wasn't ready before the open's one deadline.
     NotReady,
+    /// No matching device can be put at the state the requirement names, or restoring it failed.
+    StateUnavailable,
 }
 
 impl Code {
@@ -142,6 +144,7 @@ impl Code {
             Code::HostBackoff => "host_backoff",
             Code::AppUnavailable => "app_unavailable",
             Code::NotReady => "not_ready",
+            Code::StateUnavailable => "state_unavailable",
         }
     }
 

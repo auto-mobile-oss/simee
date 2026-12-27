@@ -1,5 +1,6 @@
 //! From a device a session leased to one it can use (#2465): created if nothing matched, booted,
-//! answering, its baseline recorded when the broker made it, the requirement's apps on it. Every
+//! answering, its baseline recorded when the broker made it (or the requirement's `state` restored
+//! on one it didn't), the requirement's apps on it. Every
 //! step gets what is left of one [`Deadline`], and an open that passes it is refused, never
 //! finished late. A device that can't be made ready is given back as it was found.
 
@@ -8,13 +9,13 @@ use std::time::Duration;
 use serde_json::json;
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
-use sim_core::broker::receipt::AcquisitionPhases;
+use sim_core::broker::receipt::{AcquisitionPhases, Baseline};
 use sim_core::broker::requirement::{self, Requirement};
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
-use super::{Listed, lease, refuse};
+use super::{Listed, lease, refuse, state};
 
 /// `create`'s `created_by` for a device a session made: `reclaim {created_by: "broker"}` finds them.
 pub(super) const CREATED_BY: &str = "broker";
@@ -36,16 +37,16 @@ impl Deadline<'_> {
         (self.clock)()
     }
 
-    fn left_ms(&self) -> u64 {
+    pub fn left_ms(&self) -> u64 {
         self.at_ms.saturating_sub(self.now())
     }
 
     /// The whole seconds left, at least 1, for a step that takes a timeout.
-    fn left_s(&self, step: &str) -> Result<u64, Fail> {
+    pub fn left_s(&self, step: &str) -> Result<u64, Fail> {
         self.check(step).map(|()| self.left_ms().div_ceil(1000).max(1))
     }
 
-    fn check(&self, step: &str) -> Result<(), Fail> {
+    pub fn check(&self, step: &str) -> Result<(), Fail> {
         if self.left_ms() == 0 { Err(Fail::Late(step.to_owned())) } else { Ok(()) }
     }
 
@@ -66,6 +67,8 @@ pub(super) enum Fail {
     MissingApp(String),
     /// An app file that didn't install.
     Install(String),
+    /// The requirement's state couldn't be restored.
+    State(String),
 }
 
 /// A device under the session's lease, and what an undo needs to know about it.
@@ -83,6 +86,8 @@ pub(super) struct Target<'a> {
 #[derive(Debug, Default)]
 pub(super) struct Ready {
     pub phases: AcquisitionPhases,
+    /// What the device is put at first; a device made for the session is at it already.
+    pub baseline: Option<Baseline>,
     /// The apps on the device that weren't before: removed when the session ends.
     pub installed: Vec<String>,
 }
@@ -148,8 +153,8 @@ fn apps(t: &mut dyn Methods, id: &str) -> Result<Vec<String>, String> {
     Ok(v.as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect())
 }
 
-/// Boots the device if it is off, waits until it answers, records a new device's baseline and
-/// puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
+/// Boots the device if it is off, waits until it answers, records a new device's baseline or puts
+/// another at the requirement's, and puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
 pub(super) fn prepare(
     t: &mut dyn Methods,
     target: &Target<'_>,
@@ -178,7 +183,7 @@ pub(super) fn prepare(
     // A list of apps needs the package manager (installd on iOS): a device that is on and still
     // coming up doesn't answer it.
     let started = deadline.now();
-    let before = loop {
+    let mut before = loop {
         match apps(t, id) {
             Ok(list) => break list,
             Err(e) => {
@@ -196,6 +201,12 @@ pub(super) fn prepare(
         t.call("reset", &json!({"device": id, "action": "capture", "owner": owner}))
             .map_err(|e| Fail::Device(format!("recording its baseline: {e}")))?;
         deadline.check("recording the device's baseline")?;
+    } else if let Some(baseline) = &ready.baseline {
+        let started = deadline.now();
+        state::restore(t, id, owner, baseline, deadline)?;
+        ready.phases.restore_ms = Some(deadline.now().saturating_sub(started));
+        // The restore may have brought apps back: they aren't the session's.
+        before = apps(t, id).map_err(|e| Fail::Device(format!("apps: {e}")))?;
     }
     if wanted.is_empty() {
         return deadline.check("the last step");

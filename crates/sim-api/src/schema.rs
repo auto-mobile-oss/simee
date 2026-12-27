@@ -1431,6 +1431,7 @@ mod tests {
             ("boot_many", json!(["ignore", "refuse", "wait"])),
             ("create", json!(["ignore", "refuse"])),
             ("clone", json!(["ignore", "refuse"])),
+            ("session_open", json!(["wait", "refuse"])),
         ] {
             let s = schema(method);
             assert_eq!((&s["properties"]["admission"]["enum"], s["properties"]["admission"].get("default")), (&modes, None), "{method}");
