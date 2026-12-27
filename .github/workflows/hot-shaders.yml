@@ -18,13 +18,13 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   # Runs of bench-hot-shaders.yml in auto-mobile-oss/mesa, as NAME=RUN.
-  # One build of emu (#5470): the waits as the image ships them, and as emu now boots by default
-  BUILDS: stock=mesa:lavapipe-26.2.8-12 sleep=mesa:lavapipe-26.2.8-12
-  ARM_ENV: stock=EMU_GUEST_WAITS=stock
+  # One build of emu: the guest's sleeps as they are now (1 us, then 2), 50 us then 100, and each twice the last up to 1 ms
+  BUILDS: now=mesa:lavapipe-26.2.8-12 f50=mesa:lavapipe-26.2.8-12 grow=mesa:lavapipe-26.2.8-12
+  ARM_ENV: f50=EMU_GUEST_SLEEP=50 grow=EMU_GUEST_SLEEP=grow
   # Runs of simee-release.yml in auto-mobile-oss/gfxstream, for the builds that do not use the pinned one.
   RENDERERS: ""
-  MODE: "--guest-profile"
-  ROUNDS: "1"
+  MODE: ""
+  ROUNDS: "4"
 
 jobs:
   driver:
@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [0, 1, 2, 3]
+        replica: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
