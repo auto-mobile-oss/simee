@@ -25,6 +25,7 @@ mod http_url;
 pub mod json;
 mod links;
 mod media;
+pub mod media_upload;
 pub mod mock;
 mod motion;
 mod notify;

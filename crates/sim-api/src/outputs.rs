@@ -439,6 +439,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
+    (
+        "ready",
+        "{ready: boolean, reasons: [string],
+            capacity: {ios: {free: number|null, max: number|null}, android: {free: number|null, max: number|null}}}",
+    ),
     ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, by_form_factor: {name: number}}"),
     (
         "device_lease",
@@ -1575,7 +1580,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
-            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string]}"#,
+            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string],
+            mcp?: {url: string, token_file?: string, token?: string}}"#,
     ),
     (
         "session_close",

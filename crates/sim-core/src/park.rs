@@ -464,6 +464,7 @@ const NEVER: &[&str] = &[
     "doctor",
     "devtools",
     "farm_status",
+    "ready",
     "farm_ceiling",
     "storage",
     "reclaim",
