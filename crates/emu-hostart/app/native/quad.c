@@ -87,9 +87,10 @@ static char *quad_text(quad q, struct spec s) {
     quad all = (quad)lead << 112 | fraction;
     if (precision >= 0 && precision < 28) {
       int drop = 4 * (28 - precision);
-      quad rest = all & (((quad)1 << drop) - 1), half = (quad)1 << (drop - 1);
+      // The BSDs' rule, which Android has: up if the next digit is over 8, or is 8 and the one after it is odd.
+      int next = (int)(all >> (drop - 4)) & 15, after = drop > 4 ? (int)(all >> (drop - 8)) & 15 : 0;
       all >>= drop;
-      if (rest > half || (rest == half && (all & 1))) all++;
+      if (next > 8 || (next == 8 && (after & 1))) all++;
       all <<= drop;
     }
     p += sprintf(p, "%d", (int)(all >> 112));

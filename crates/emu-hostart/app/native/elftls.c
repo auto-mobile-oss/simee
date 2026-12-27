@@ -17,7 +17,7 @@ static void variables_make(uint64_t *tp) {
 }
 static void variables_free(uint64_t *tp) { for (int i = 0; i < module_n; i++) free((void *)tp[i - SLOTS]); }
 static int variables_of(struct library *l, char *why) {
-  for (int i = 0; i < l->ph_n; i++) {
+  for (int i = 0; i < l->phn; i++) {
     const struct phdr *p = &l->ph[i];
     if (p->type != 7 || !p->memsz) continue;
     if (module_n == SLOTS - 1) NO("more than %d libraries have thread-local variables", SLOTS - 1);
@@ -30,11 +30,11 @@ static int variables_of(struct library *l, char *why) {
   }
   return 1;
 }
-static void *variable(struct library *l, const char *name, int64_t addend) {
+static void *variable(struct library *l, const struct sym *y, const char *name, int64_t addend) {
   struct library *of = l;
-  const struct sym *y = 0;
-  if (name && defined(root, name, &of, &y)) addend += (int64_t)y->value - (int64_t)(l == of ? y->value : 0);
-  if (!of->tls_slot) return 0;
+  if (y && y->info >> 4) defined(name, &of, &y);
+  if (!of->tls_slot || (y && (!y->shndx || (y->info & 15) != 6))) return 0;
+  if (y) addend += (int64_t)y->value;
   struct variable *v = malloc(sizeof *v);
   *v = (struct variable){of->tls_slot, addend};
   return v;

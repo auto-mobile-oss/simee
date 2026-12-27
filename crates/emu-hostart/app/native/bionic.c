@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <limits.h>
 #include <locale.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -593,6 +595,14 @@ VARIADIC(g_syscall) {
   uint64_t *x = r->x;
   switch (x[0]) {
     case 98: r->result = futex((void *)x[1], (int)x[2], (uint32_t)x[3], (void *)x[4], (uint32_t)x[6]); break;
+    case 135: { // rt_sigprocmask, but only as the C++ unwinder uses it: an impossible `how` asks whether an address can be read
+      uint64_t b;
+      mach_vm_size_t n = 0;
+      if ((int)x[1] != -1 || x[3]) unsupported("rt_sigprocmask", "how", (long)(int)x[1]);
+      errno = mach_vm_read_overwrite(mach_task_self(), x[2], 8, (mach_vm_address_t)&b, &n) == KERN_SUCCESS ? EINVAL : EFAULT;
+      r->result = -1;
+      break;
+    }
     case 178: r->result = g_gettid(); break;
     case 278: arc4random_buf((void *)x[1], x[2]); r->result = (int64_t)x[2]; break;
     default: unsupported("syscall", "the number", (long)x[0]);

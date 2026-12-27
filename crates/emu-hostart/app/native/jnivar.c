@@ -87,7 +87,7 @@ static void variable_call(struct code *c, int slot) {
 static int32_t attach(void **vm, void **out, void *how, int slot) {
   void *real = 0;
   int32_t r = ((int32_t(*)(void *, void **, void *))(*(void ***)vm[1])[slot])(vm[1], &real, how);
-  *out = r == 0 ? guest((env)real) : 0;
+  *out = r == 0 ? guest((env)real, vm[2]) : 0;
   return r;
 }
 static int32_t vm_attach(void **vm, void **out, void *how) { return attach(vm, out, how, 4); }
@@ -113,7 +113,7 @@ static void variable_table(struct code *c) {
 }
 
 // --- A native with arguments on the stack. Apple puts each at its own size and alignment, Android each in eight bytes.
-static void *stacked(struct code *c, const char *signature, int critical, void *function) {
+static void *stacked(struct code *c, struct library *l, const char *signature, int critical, void *function) {
   char kinds[260];
   if (strlen(signature) > 2000) die("a library", "a native whose signature is longer than 2000 characters,", signature);
   char all[2048];
@@ -139,8 +139,9 @@ static void *stacked(struct code *c, const char *signature, int critical, void *
   word(c, 0xd10003ffu | (uint32_t)((n * 8 + 15) & ~15) << 10);  // sub sp, sp, #room
   for (int i = 0; i < n; i++) { word(c, moves[i].load); word(c, 0xf90003efu | (uint32_t)i << 10); } // str x15, [sp, #i * 8]
   address(c, 16, function);
-  address(c, 17, critical ? function : (void *)enter);
-  word(c, 0xd63f0220u);                                         // blr x17
+  address(c, 17, l);
+  address(c, 15, critical ? function : (void *)enter);
+  word(c, 0xd63f01e0u);                                         // blr x15
   word(c, 0x910003bfu);                                         // mov sp, x29
   word(c, 0xa8c17bfdu);                                         // ldp x29, x30, [sp], #16
   word(c, 0xd65f03c0u);                                         // ret
@@ -150,10 +151,10 @@ static void *stacked(struct code *c, const char *signature, int critical, void *
 // --- Natives found by their names, Java_package_Class_method: Android looks at the first call, this at loading.
 static void bind_exports(struct guest_env *g, struct library *l) {
   env e = g->real;
-  const struct sym *syms = (void *)(l->base + l->d[SYMTAB]);
-  for (uint32_t i = 1, n = symbol_count(l); i < n; i++) {
-    const char *name = syms[i].name < l->d[STRSZ] ? (char *)l->base + l->d[STRTAB] + syms[i].name : "";
-    if (!syms[i].shndx || strncmp(name, "Java_", 5)) continue;
+  const struct sym *syms = l->syms;
+  for (uint32_t i = 1; i < l->count; i++) {
+    const char *name = syms[i].name < l->d[STRSZ] ? l->strings + syms[i].name : "";
+    if (!syms[i].shndx || syms[i].value % 4 || runs(l->ph, l->phn, syms[i].value, 4) < 0 || strncmp(name, "Java_", 5)) continue;
     int64_t a[2] = {(int64_t)l->loader, (int64_t)JNI(e, 167, object, const char *)(e, name)};
     // Class, name, signature, and the number of the ArtMethod, as text.
     object found = ask(e, "exported", "(Ljava/lang/ClassLoader;Ljava/lang/String;)[Ljava/lang/Object;", a);
@@ -164,13 +165,13 @@ static void bind_exports(struct guest_env *g, struct library *l) {
     const char *text[3];
     for (int k = 0; k < 3; k++) text[k] = GET_CHARS(e)(e, at[k + 1], 0);
     const uint32_t *art_method = (void *)strtoull(text[2], 0, 10);
-    int critical = (art_method[1] & 0x00200000) && (art_method[1] & 0x100);
-    struct code own = executable(PAGE), *c = &own;
+    int critical = (art_method[1] & 0x00100000) && (art_method[1] & 0x100);
+    struct code own = executable(PAGE), *c = &own; // one page each: a full version would share them
     uint32_t *first = c->at;
     method m = {text[0], text[1], l->base + syms[i].value};
     void *function = m.function;
-    if (!in_registers(text[1], critical ? 0 : 2)) m.function = stacked(c, text[1], critical, function);
-    else if (!critical) { m.function = first; address(c, 16, function); address(c, 17, (void *)enter); word(c, 0xd61f0220u); }
+    if (!in_registers(text[1], critical ? 0 : 2)) m.function = stacked(c, l, text[1], critical, function);
+    else if (!critical) { m.function = first; address(c, 16, function); address(c, 17, l); address(c, 15, (void *)enter); word(c, 0xd61f01e0u); }
     mprotect(first, PAGE, PROT_READ | PROT_EXEC);
     sys_icache_invalidate(first, PAGE);
     if (!answer(e, at[0], &m, 1)) SAY("%s: %s was not taken", l->name, name);

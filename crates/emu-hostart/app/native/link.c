@@ -1,8 +1,6 @@
 // PROOF for simee#5573, not for merging. The libraries a library needs, whose symbol is whose, and Android's dl
 // functions. The system's own libraries are bionic.c, whatever their names.
 #if defined(__APPLE__) && defined(__aarch64__)
-static struct library *libraries;
-static pthread_mutex_t loading = PTHREAD_RECURSIVE_MUTEX_INITIALIZER; // as Android's: held while constructors run
 static uint64_t loads;
 static struct library platform = {.name = "the system"}; // what dlopen answers for one of these
 static int of_platform(const char *name) {
@@ -12,39 +10,23 @@ static int of_platform(const char *name) {
   return 0;
 }
 
-// A symbol a library defines, by its GNU hash table.
-static const struct sym *own_symbol(struct library *l, const char *name) {
-  const struct sym *syms = (void *)(l->base + l->d[SYMTAB]);
-  const char *names = (char *)l->base + l->d[STRTAB];
-  if (!l->hash) return 0;
-  const uint32_t *t = (void *)(l->base + l->hash), buckets = t[0], first = t[1], bloom = t[2];
-  const uint32_t *bucket = t + 4 + bloom * 2, *chain = bucket + buckets, *end = (void *)(l->base + l->mapped);
-  uint32_t h = 5381;
-  for (const uint8_t *p = (void *)name; *p; p++) h = h * 33 + *p;
-  uint64_t filter = ((uint64_t *)(t + 4))[h / 64 % bloom];
-  if (!(filter >> (h % 64) & 1) || !(filter >> ((h >> t[3]) % 64) & 1)) return 0;
-  for (uint32_t i = bucket[h % buckets]; i >= first && chain + (i - first) < end; i++) {
-    uint32_t c = chain[i - first];
-    if ((c | 1) == (h | 1) && syms[i].shndx && syms[i].name < l->d[STRSZ] && !strcmp(names + syms[i].name, name)) return &syms[i];
-    if (c & 1) break;
+// The symbols a library gives to others, by name: found[hash] is a symbol, next[symbol] another with that hash.
+static uint32_t name_hash(const char *name) { uint32_t h = 5381; for (const uint8_t *p = (void *)name; *p; p++) h = h * 33 + *p; return h; }
+static void index_names(struct library *l) {
+  l->index = calloc(2ull * l->count, 4);
+  uint32_t *next = l->index + l->count;
+  for (uint32_t i = 1; i < l->count; i++) {
+    const struct sym *y = &l->syms[i];
+    int hidden = (y->other & 3) == 1 || (y->other & 3) == 2;
+    if (!y->shndx || y->shndx >= 0xff00 || !(y->info >> 4) || hidden || y->name >= l->d[STRSZ] || y->value > l->mapped) continue;
+    uint32_t h = name_hash(l->strings + y->name) % l->count;
+    next[i] = l->index[h];
+    l->index[h] = i;
   }
+}
+static const struct sym *own_symbol(struct library *l, const char *name, uint32_t hash) {
+  for (uint32_t i = l->index[hash % l->count]; i; i = l->index[l->count + i]) if (!strcmp(l->strings + l->syms[i].name, name)) return &l->syms[i];
   return 0;
-}
-static int hash_fits(struct library *l) {
-  if (!l->hash) return 1;
-  if (l->hash % 8 || l->hash > l->mapped || l->mapped - l->hash < 16) return 0;
-  const uint32_t *t = (void *)(l->base + l->hash);
-  return t[0] && t[2] && t[3] < 32 && 16 + 8ull * t[2] + 4ull * t[0] <= l->mapped - l->hash;
-}
-static uint32_t symbol_count(struct library *l) {
-  if (!l->hash) return 0;
-  const uint32_t *t = (void *)(l->base + l->hash), *bucket = t + 4 + t[2] * 2, *chain = bucket + t[0], *end = (void *)(l->base + l->mapped);
-  uint32_t last = 0;
-  for (uint32_t i = 0; i < t[0]; i++) if (bucket[i] > last) last = bucket[i];
-  if (last < t[1]) return t[1];
-  while (chain + (last - t[1]) < end && !(chain[last - t[1]] & 1)) last++;
-  uint64_t room = (l->mapped - l->d[SYMTAB]) / sizeof(struct sym);
-  return last + 1 < room ? last + 1 : (uint32_t)room;
 }
 // A library and all it needs, nearest first.
 #define GROUP 256
@@ -58,11 +40,10 @@ static int group(struct library *l, struct library **out) {
   }
   return n;
 }
-static uint64_t defined(struct library *from, const char *name, struct library **where, const struct sym **symbol) {
-  struct library *all[GROUP];
-  int n = group(from, all);
+static uint64_t defined_by(struct library **all, int n, const char *name, struct library **where, const struct sym **symbol) {
+  uint32_t h = name_hash(name);
   for (int i = 0; i < n; i++) {
-    const struct sym *y = own_symbol(all[i], name);
+    const struct sym *y = own_symbol(all[i], name, h);
     if (!y) continue;
     if (where) *where = all[i];
     if (symbol) *symbol = y;
@@ -70,61 +51,121 @@ static uint64_t defined(struct library *from, const char *name, struct library *
   }
   return 0;
 }
+static struct library *scope[GROUP]; // what is being loaded, with `loading` held
+static int scope_n;
+static uint64_t defined(const char *name, struct library **where, const struct sym **symbol) { return defined_by(scope, scope_n, name, where, symbol); }
+static uint64_t defined_below(struct library *l, const char *name) {
+  struct library *all[GROUP];
+  return defined_by(all, group(l, all), name, 0, 0);
+}
 
 static struct library *mapped(const char *given, char *why) {
-  char path[PATH_MAX];
-  if (!realpath(given, path)) NO("%s: can't open it", given);
+  char path[PATH_MAX], was[256];
+  if (!realpath(given, path)) NO("%.200s: can't open it", given);
   for (struct library *l = libraries; l; l = l->next) if (!strcmp(l->path, path)) return l;
-  struct library *l = load_elf(path, why);
-  if (!l) { char was[256]; snprintf(was, sizeof was, "%s", why); snprintf(why, 256, "%.100s: %.140s", path, was); return 0; }
-  if (!hash_fits(l)) NO("%s: its table of names is out of bounds", l->name);
-  if (!variables_of(l, why)) return 0;
+  struct library *l = map_elf(path, why);
+  if (!l) return 0;
   l->next = libraries;
   libraries = l;
   loads++;
+  index_names(l);
+  if (!variables_of(l, why)) return 0;
   for (int i = 0; i < l->needed; i++) {
     if (of_platform(l->need[i])) continue;
     // Beside the one that needs it; one with that name elsewhere is the same library, as on Android.
     for (struct library *x = libraries; x; x = x->next) if (!strcmp(x->name, l->need[i])) l->needs[i] = x;
     if (l->needs[i]) continue;
-    char beside[1024];
-    snprintf(beside, sizeof beside, "%.*s%s", (int)(strrchr(path, '/') ? strrchr(path, '/') + 1 - path : 0), path, l->need[i]);
-    if (access(beside, F_OK)) NO("library \"%s\" not found: needed by %s", l->need[i], path);
-    if (!(l->needs[i] = mapped(beside, why))) return 0;
+    char beside[PATH_MAX + 256];
+    snprintf(beside, sizeof beside, "%.*s%.250s", (int)(strrchr(path, '/') + 1 - path), path, l->need[i]);
+    if (access(beside, F_OK)) NO("library \"%.100s\" not found: needed by %.100s", l->need[i], l->name);
+    if (!(l->needs[i] = mapped(beside, why))) { snprintf(was, sizeof was, "%s", why); snprintf(why, 256, "%.80s: %.160s", l->need[i], was); return 0; }
   }
   return l;
 }
-static int relocated(struct library *l, char *why) {
-  if (l->state) return 1;
-  l->state = 1;
-  for (int i = 0; i < l->needed; i++) if (l->needs[i] && !relocated(l->needs[i], why)) return 0;
-  return relocate_elf(l, why);
+static int linked(struct library *l, char *why) {
+  if (l->linked) return 1;
+  l->linked = 1;
+  for (int i = 0; i < l->needed; i++) if (l->needs[i] && !linked(l->needs[i], why)) return 0;
+  return relocate(l, why);
 }
 static void constructed(struct library *l) {
-  if (l->state == 2) return;
-  l->state = 2;
+  static char *none[1];
+  if (l->constructed) return;
+  l->constructed = 1;
   for (int i = 0; i < l->needed; i++) if (l->needs[i]) constructed(l->needs[i]);
-  for (int i = 0; i < l->init_n; i++) if ((uint64_t)l->init[i] + 1 > 1) l->init[i](0, 0, 0);
+  for (int i = 0; i < l->init_n; i++) if ((uint64_t)l->init[i] + 1 > 1) l->init[i](0, none, none);
+}
+// A library with all it needs, ready but for its constructors. With `loading` held.
+static struct library *load_elf(const char *path, char *why) {
+  struct library *before = libraries, *l = mapped(path, why);
+  if (l && !l->linked) {
+    scope_n = group(l, scope);
+    if (!linked(l, why)) l = 0;
+    scope_n = 0;
+  }
+  if (!l) while (libraries != before) { // part of a group is no use to anyone
+    struct library *half = libraries;
+    libraries = half->next;
+    if (half->tls_slot) module_n--;
+    unload(half);
+  }
+  else for (struct library *x = libraries; x != before; x = x->next) {
+    SAY("%s: %d libraries needed, %d relocations, %d imports answered, %d missing, %d reads of the thread pointer moved", x->name, x->needed, x->relocations, x->bound, x->missing_n, x->reads);
+    for (int i = 0; i < x->missing_n; i++) SAY("%s: missing %s", x->name, x->missing[i]);
+  }
+  return l;
 }
 static struct library *load_group(const char *path, char *why) {
   pthread_mutex_lock(&loading);
-  struct library *before = libraries, *outer = root, *l = mapped(path, why);
-  if (l) {
-    root = l;
-    if (!relocated(l, why)) l = 0;
-    root = outer;
-  }
+  struct library *l = load_elf(path, why);
   if (l) constructed(l);
-  else libraries = before; // half a group is no use to anyone
   pthread_mutex_unlock(&loading);
   return l;
+}
+
+// For Java: as ART does, a library starts once, for one class loader. `loading` is not held while its JNI_OnLoad runs,
+// which may wait for another thread that loads another library; a thread that asks for this one waits for its end, but
+// the one that runs it goes on.
+enum { NOT_STARTED, STARTING, STARTED, FAILED };
+static pthread_mutex_t starting = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t started = PTHREAD_COND_INITIALIZER;
+static void bind_exports(struct guest_env *, struct library *); // jnivar.c
+static void load_for(env e, const char *path, object loader, char *why) {
+  struct library *l = load_group(path, why), *all[GROUP];
+  if (!l) return;
+  object own = JNI(e, 21, object, object)(e, loader);
+  pthread_mutex_lock(&starting);
+  int first = l->started == NOT_STARTED;
+  if (first) { l->started = STARTING; l->starter = pthread_self(); l->loader = own; }
+  else if (!JNI(e, 24, uint8_t, object, object)(e, l->loader, loader)) snprintf(why, 256, "another class loader already loaded it");
+  else {
+    while (l->started == STARTING && !pthread_equal(l->starter, pthread_self())) pthread_cond_wait(&started, &starting);
+    if (l->started == FAILED) snprintf(why, 256, "its JNI_OnLoad failed before");
+  }
+  pthread_mutex_unlock(&starting);
+  if (!first) { if (own) JNI(e, 22, void, object)(e, own); return; }
+
+  struct guest_env *g = guest(e, l);
+  g->starting = 1;
+  bind_exports(g, l);
+  int32_t (*on_load)(void *, void *) = 0;
+  for (int i = 0, n = group(l, all); i < n && !on_load; i++) on_load = all[i]->on_load; // ART asks dlsym, which looks below too
+  int32_t version = on_load ? on_load(l->vm, 0) : 0x10006;
+  g->starting = 0;
+  int failed = EXCEPTION_CHECK(e)(e) || version < 0x10001;
+  if (failed) snprintf(why, 256, "JNI_OnLoad failed: it answered %d or threw", version);
+  else SAY("%s: loaded, JNI version 0x%x", l->name, (unsigned)version);
+  pthread_mutex_lock(&starting);
+  l->started = failed ? FAILED : STARTED;
+  pthread_cond_broadcast(&started);
+  pthread_mutex_unlock(&starting);
 }
 
 static int g_dl_iterate_phdr(int (*each)(struct g_phdr_info *, size_t, void *), void *data) {
   int r = 0;
   pthread_mutex_lock(&loading);
   for (struct library *l = libraries; l && !r; l = l->next) {
-    struct g_phdr_info i = {(uint64_t)l->base, l->path, l->ph, (uint16_t)l->ph_n, loads, 0, l->tls_slot ? (size_t)(l->tls_slot / 8 + SLOTS + 1) : 0, 0};
+    struct g_phdr_info i = {(uint64_t)l->base, l->path, l->ph, (uint16_t)l->phn, loads, 0, l->tls_slot ? (size_t)(l->tls_slot / 8 + SLOTS + 1) : 0, 0};
     r = each(&i, sizeof i, data);
   }
   pthread_mutex_unlock(&loading);
@@ -138,11 +179,11 @@ static int g_dladdr(const void *address, Dl_info *info) {
   struct library *l = containing(address);
   if (!l) return dladdr(address, info); // the same structure on both
   *info = (Dl_info){l->path, l->base, 0, 0};
-  const struct sym *syms = (void *)(l->base + l->d[SYMTAB]);
+  const struct sym *syms = l->syms;
   uint64_t at = (uint64_t)address - (uint64_t)l->base;
-  for (uint32_t i = 1, n = symbol_count(l); i < n; i++) {
+  for (uint32_t i = 1; i < l->count; i++) {
     if (!syms[i].shndx || (syms[i].info & 15) == 6 || at < syms[i].value || at >= syms[i].value + syms[i].size || syms[i].name >= l->d[STRSZ]) continue;
-    info->dli_sname = (char *)l->base + l->d[STRTAB] + syms[i].name;
+    info->dli_sname = l->strings + syms[i].name;
     info->dli_saddr = l->base + syms[i].value;
     break;
   }
@@ -175,8 +216,8 @@ static void *g_dlsym(struct library *l, const char *name) {
   if (l == (void *)-1l) unsupported("dlsym", "RTLD_NEXT", -1);
   if (!l || l == &platform) {
     r = bionic(name);
-    for (struct library *x = libraries; !l && !r && x; x = x->next) r = (void *)defined(x, name, 0, 0);
-  } else if (!(r = (void *)defined(l, name, 0, 0))) r = bionic(name);
+    for (struct library *x = libraries; !l && !r && x; x = x->next) r = (void *)defined_below(x, name);
+  } else if (!(r = (void *)defined_below(l, name))) r = bionic(name);
   if (!r) snprintf(dl_said, sizeof dl_said, "undefined symbol: %s", name);
   return r;
 }
