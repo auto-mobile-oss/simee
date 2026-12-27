@@ -1130,6 +1130,9 @@ impl Shared {
         if let Some(scope) = self.scopes.check(authorization) {
             return Ok((scope.token().to_owned(), Some(scope)));
         }
+        if let Some(why) = self.scopes.why_ended(authorization) {
+            return Err(oauth::Refusal::Ended(why));
+        }
         let by_token = self.tokens.as_ref().and_then(|t| t.check(authorization));
         match (by_token, &self.oauth) {
             (Some(token), _) => Ok((token, None)),
@@ -1786,15 +1789,21 @@ impl Exchange<'_> {
                     self.slot.release_peer();
                 }
                 Err(refusal) => {
-                    let challenge = match &self.shared.oauth {
-                        Some(oauth) => refusal.challenge(oauth.metadata_url()),
-                        None => "Bearer realm=\"simee\"".to_owned(),
-                    };
+                    let challenge = refusal.challenge(self.shared.oauth.as_ref().map(oauth::Validator::metadata_url));
+                    let headers = [("WWW-Authenticate", challenge)];
+                    if let oauth::Refusal::Ended(why) = &refusal {
+                        // The client can tell its session's end from a wrong token (#5465).
+                        let detail = sim_core::error_detail::classify(why).to_json(None);
+                        let error = json!({"code": INVALID_REQUEST, "message": why, "data": {"error_detail": detail}});
+                        let body = json!({"jsonrpc": "2.0", "id": null, "error": error}).to_string();
+                        let _ = write_response(self.stream(), refusal.status(), &headers, body.as_bytes(), true);
+                        return false;
+                    }
                     let message = match &self.shared.oauth {
                         Some(_) => refusal.message(),
                         None => "a valid bearer token is required".to_owned(),
                     };
-                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &[("WWW-Authenticate", challenge)]);
+                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &headers);
                 }
             }
         }
