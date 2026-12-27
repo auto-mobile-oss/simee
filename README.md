@@ -98,7 +98,8 @@ It is new. Three crashes of apps in guests are unexplained
 large area of memory, is slower than in QEMU: [the limits](docs/android.md#limits-of-simees-own-cpu).
 `EMU_X86_BOARD=qemu` goes back to QEMU for one release.
 
-It has no published numbers yet ([what is owed](docs/benchmarks-pending.md)). These are QEMU's, with emu's
+Its numbers against QEMU are [from shared hosted machines](docs/benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841) only; a quiet host's are
+[owed](docs/benchmarks-pending.md). These are QEMU's, with emu's
 devices: the API 36 x86_64 image on a 4-vCPU Xeon VM with 8 GiB, 2026-11-26
 ([benchmarks](docs/benchmarks.md#android-software-mode-linux-without-kvm)).
 
