@@ -33,5 +33,9 @@ serde_json.workspace = true
 rustix.workspace = true
 tungstenite.workspace = true
 
+[dev-dependencies]
+# The web page a prototype exports to (`tests/prototype_page.rs`).
+sim-prototype.workspace = true
+
 [lints]
 workspace = true

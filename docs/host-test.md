@@ -21,6 +21,8 @@ system image: API 36 arm64-v8a on a Mac, and on Linux API 35 x86_64 in the SDK (
 non-zero unless every test ran and passed. The method is `host_test` (`simee call host_test '{...}'`,
 and an MCP tool in the `host` toolset, a task there), Android only, and names no device.
 
+To start an app's screen on the same runtime instead of its tests, see [host-app.md](host-app.md) (experimental).
+
 ## Two backends
 
 `backend: auto|native|stock` ([docs/api.md](api.md#backends)):

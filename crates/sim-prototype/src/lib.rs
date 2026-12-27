@@ -6,6 +6,7 @@
 
 pub mod a11y;
 pub mod asset;
+mod ble;
 pub mod budget;
 pub mod bundle;
 pub mod capability;
@@ -56,6 +57,7 @@ mod template;
 mod timers;
 pub mod validate;
 pub mod web_export;
+pub mod web_page;
 mod widgets;
 
 pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};
