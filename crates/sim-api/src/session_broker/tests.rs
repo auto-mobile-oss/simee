@@ -557,6 +557,10 @@ fn session_recovery_fails_a_lapsed_session_whose_device_is_gone_without_a_reset(
     assert_eq!(all["sessions"][0]["receipt"]["release"]["outcome"], "destroyed");
     assert_eq!(all["sessions"][0]["receipt"]["release"]["fallback_reason"], "device_lost");
     assert!(after.called("reset").is_empty());
+    let incidents = sim_core::broker::incident_store::IncidentDir::new(dir.join("incidents")).list(None, None).expect("incidents");
+    let incidents = json!(incidents);
+    assert_eq!((incidents.as_array().map(Vec::len), &incidents[0]["device"]), (Some(1), &json!("a")), "{incidents}");
+    assert_eq!(incidents[0]["session"]["session"], all["sessions"][0]["session"]);
 }
 
 #[test]

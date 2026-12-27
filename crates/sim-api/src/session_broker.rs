@@ -157,6 +157,30 @@ fn yes() -> bool {
     true
 }
 
+/// When the session's open was over.
+fn opened_ms(r: &Record) -> u64 {
+    r.receipt.acquisition.as_ref().map_or(0, |a| a.completed_at_ms.unwrap_or(a.started_at_ms))
+}
+
+/// Puts the session on the incident its device's loss left (#2469). One that can't be written is only logged.
+fn note_lost(store: &Store, r: &Record, now_ms: u64) {
+    use sim_core::broker::incident::{SessionSnapshot, SessionState};
+    use sim_core::broker::incident_store::{DIR, IncidentDir};
+    use sim_core::broker::liveness::{GRACE_MS, OWNER_LEASE_MS};
+    let (seen, opened) = (store.seen(r), opened_ms(r));
+    let snapshot = SessionSnapshot {
+        session: r.session.clone(),
+        state: SessionState::Released,
+        last_heartbeat_ms: seen.heartbeat_ms,
+        has_received_heartbeat: seen.heartbeat_ms > opened,
+        heartbeat_timeout_ms: OWNER_LEASE_MS + GRACE_MS,
+    };
+    let dir = IncidentDir::new(store.state.join(DIR));
+    if let Err(e) = crate::device_incidents::session_lost(&dir, &r.device, snapshot, opened, now_ms) {
+        sim_core::serve_log::warn("sim_api", &format!("simee: the incident of session {} can't be written: {e}", r.session));
+    }
+}
+
 /// How many sessions the store in `state` has on record in each state.
 pub(crate) fn counts(state: &Path) -> Result<[(&'static str, usize); 3], String> {
     let records = Store::new(state).read()?;
@@ -179,7 +203,7 @@ impl Store {
     /// What was last seen of an open session: with no files (it is older than they are), its open.
     fn seen(&self, r: &Record) -> Seen {
         self.live.seen(&r.session).unwrap_or_else(|| {
-            let opened = r.receipt.acquisition.as_ref().map_or(0, |a| a.completed_at_ms.unwrap_or(a.started_at_ms));
+            let opened = opened_ms(r);
             Seen { call_ms: opened, heartbeat_ms: opened }
         })
     }
@@ -1240,6 +1264,7 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
         Some(r.clone())
     })?;
     if let Some(r) = record {
+        note_lost(store, &r, now_ms);
         store.live.remove(&r.session);
         let _ = lease(t, &r.device, "release", &r.owner, 1);
         if let Some(c) = &r.artifacts {
