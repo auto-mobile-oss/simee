@@ -248,6 +248,44 @@ type AlarmsResultAlarmsItem struct {
 	WindowMs         *float64 `json:"window_ms,omitzero"`
 }
 
+// ApkCheckResult is part of a result.
+type ApkCheckResult struct {
+	Device     *ApkCheckResultDevice          `json:"device"`
+	Files      []string                       `json:"files"`
+	Findings   []ApkCheckResultFindingsItem   `json:"findings"`
+	NotChecked []ApkCheckResultNotCheckedItem `json:"not_checked"`
+	Package    *string                        `json:"package"`
+	// One of "will_fail", "may_fail", "nothing_found".
+	Verdict     string   `json:"verdict"`
+	VersionCode *float64 `json:"version_code"`
+}
+
+// ApkCheckResultDevice is part of a result.
+type ApkCheckResultDevice struct {
+	Abis      []string `json:"abis"`
+	Api       *float64 `json:"api"`
+	Installed *bool    `json:"installed"`
+	PageSize  *float64 `json:"page_size"`
+}
+
+// ApkCheckResultFindingsItem is part of a result.
+type ApkCheckResultFindingsItem struct {
+	Code      string   `json:"code"`
+	File      string   `json:"file"`
+	Libraries []string `json:"libraries,omitzero"`
+	Message   string   `json:"message"`
+	// One of "will_fail", "may_fail".
+	Severity string `json:"severity"`
+}
+
+// ApkCheckResultNotCheckedItem is part of a result.
+type ApkCheckResultNotCheckedItem struct {
+	// One of "abis", "page_size", "splits", "api_level", "signature".
+	Check  string  `json:"check"`
+	File   *string `json:"file,omitzero"`
+	Reason string  `json:"reason"`
+}
+
 // AppCompatResult is part of a result.
 type AppCompatResult struct {
 	BundleId *string                      `json:"bundle_id"`
@@ -6582,6 +6620,23 @@ type SmsResult struct {
 	MessagesNote      *string `json:"messages_note,omitzero"`
 	MessagesStarted   bool    `json:"messages_started"`
 	MessagesUnchecked *string `json:"messages_unchecked,omitzero"`
+}
+
+// StandInsResult is part of a result.
+type StandInsResult struct {
+	// One of "native", "stock".
+	BackendUsed    string                       `json:"backend_used"`
+	FallbackReason *string                      `json:"fallback_reason,omitzero"`
+	StandIns       []StandInsResultStandInsItem `json:"stand_ins"`
+}
+
+// StandInsResultStandInsItem is part of a result.
+type StandInsResultStandInsItem struct {
+	App      string `json:"app"`
+	At       string `json:"at"`
+	Evidence string `json:"evidence"`
+	Feature  string `json:"feature"`
+	Instead  string `json:"instead"`
 }
 
 // StartupTimeResult is part of a result.
