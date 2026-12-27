@@ -98,6 +98,8 @@ pub mod core_data;
 pub mod coresim_leftovers;
 pub mod crop;
 pub mod ctrlproxy;
+#[cfg(not(target_family = "wasm"))]
+pub mod curl_retry;
 pub mod db_stamp;
 pub mod debug;
 pub mod defaults_value;
