@@ -31,9 +31,10 @@ pub struct ObserveArgs {
     /// `stock` is answered `unsupported` (no stock tool reads this).
     #[arg(long, value_parser = ["auto", "native", "stock"])]
     pub backend: Option<String>,
-    /// Android: `raw` (the default) is the frame as the reader read it; `automobile` is AutoMobile's
-    /// tree of one display: pruned, occlusion-marked, windows bottom first, node keys kept
-    /// (docs/observe.md "AutoMobile's view").
+    /// `raw` (the default) is the frame as the reader read it; `automobile` is AutoMobile's tree:
+    /// pruned, windows bottom first, node keys kept; of one display and occlusion-marked on Android,
+    /// of the app in front with AutoMobile's attributes in `$` on iOS (docs/observe.md "AutoMobile's
+    /// view").
     #[arg(long, value_parser = ["raw", "automobile"])]
     pub view: Option<String>,
     /// Android: the display to read, an id from `displays`, `active` (AutoMobile's target display)
@@ -104,7 +105,7 @@ pub struct WatchArgs {
     /// notification.
     #[arg(long = "kind", requires = "events")]
     pub kinds: Vec<String>,
-    /// Android: as `observe --view`: the frame and its diffs as AutoMobile's tree of one display.
+    /// As `observe --view`: the frame and its diffs as AutoMobile's tree (Android: of one display).
     #[arg(long, value_parser = ["raw", "automobile"])]
     pub view: Option<String>,
     /// Android: as `observe --display`: the feed of one display's windows (`all` is refused with

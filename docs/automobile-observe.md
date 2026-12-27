@@ -140,6 +140,10 @@ already have simee methods on iOS (`prefs_*`, `db_*`, `clipboard_*`, `location`,
 
 ## Field mapping
 
+On iOS `view: automobile` does this conversion (#5457): each node of its frame has AutoMobile's attributes in `$`
+and, when there are any, `extras`, so AutoMobile's node is `{$, extras, node}` with `node` the converted `children`
+([observe.md](observe.md#automobiles-view-ios)). On Android the view prunes as AutoMobile does and the table below maps the fields.
+
 A converter from an observe frame to AutoMobile's `ViewHierarchyResult` fills one AutoMobile node per
 observe node, children under `node`. AutoMobile's node type is `ViewHierarchyNode`
 (`src/models/ViewHierarchyResult.ts:313`); iOS nodes keep their attributes under `$`
@@ -172,7 +176,8 @@ Two differences from the runner on iOS follow. simee rounds each edge to the nea
 gives the point edge within half a pixel; the runner truncates to whole points, so its edges can be up
 to one point lower. And AutoMobile's TypeScript type already treats bounds as plain numbers (the comment
 at `ViewHierarchyResult.ts:319-323`), so fractional points need no change on that side. A converter that
-must match the runner exactly can truncate each converted edge.
+must match the runner exactly can truncate each converted edge, as `view: automobile` does in `$` (the node's own
+`bounds` stay pixels).
 
 To tap a node from an observe frame, use its pixels directly: simee's `tap` takes the same pixels.
 
@@ -184,8 +189,8 @@ To tap a node from an observe frame, use its pixels directly: simee's `tap` take
 | `value` | not set by CtrlProxy | `value` for a text field, kept as read (whitespace too); `""` for an empty one, including one whose value is its placeholder (iOS 27.2 reads an empty field's placeholder out as its value; an unreadable one is null); a secure field's is one `•` per grapheme, null when empty. **A field whose typed text equals its placeholder also reads `""`**: the helper's data (`value`, `placeholder`, `traits`) is the same for it as for an empty field, so the read can't tell them apart and takes the empty one (no capture has such a field; a simulator may show a trait that differs). AutoMobile's observe keeps the raw value (`ElementLocator+Snapshot.swift:558-575`); its text edits read the field as empty when value equals placeholder (`GesturePerformer+DestructiveKeyPolicy.swift:73-75`, `GesturePerformer+TextInput.swift:27-28`), the same ambiguity |
 | `content-desc` | `native.desc` | not set (the runner never sets it) |
 | `resource-id` | `native.resource-id` (or `identifier`) | `identifier` |
-| `class` | `native.class`, left out when it is `android.view.View`, `android.widget.FrameLayout`, `android.widget.ScrollView` or `android.widget.TextView` (`ViewHierarchyExtractor.kt:282-288`, 1647-1652) | a UIKit class name derived from the element type (`UIButton`, `UILabel`, `UITextField`; `ElementLocator+Optimization.swift:30-62`); simee's role is the input, see below |
-| `role` | left out (CtrlProxy's extractor doesn't set it) | AutoMobile's role names, not simee's: `textfield` for `text_field`, `listitem` for `list_item`, `text`, `button`, `image`, `link`, `switch`, `checkbox`, `radio`, `slider`, `list`, `tab` (`ElementLocator+Optimization.swift:69-89`); `heading` when `heading` is true |
+| `class` | `native.class`, left out when it is `android.view.View`, `android.widget.FrameLayout`, `android.widget.ScrollView` or `android.widget.TextView` (`ViewHierarchyExtractor.kt:282-288`, 1647-1652) | a UIKit class name derived from the element type (`UIButton`, `UILabel`, `UITextField`; `ElementLocator+Optimization.swift:30-62`); the element type is `native.automation_type`, and any type AutoMobile has no name for is `UIView` |
+| `role` | left out (CtrlProxy's extractor doesn't set it) | AutoMobile's role names, not simee's: `textfield` for `text_field`, `listitem` for `list_item`, `text`, `button`, `image`, `link`, `switch`, `checkbox`, `radio`, `slider`, `list`, `tab` (`ElementLocator+Optimization.swift:69-89`); `heading` when `heading` is true (AutoMobile knows the header trait only of an app with its SDK, `extras["sdk.accessibilityTraits"]`; without it such a label is `text`) |
 | `hint-text` | `hint` | `hint` (the placeholder, also kept in `native.placeholder`) |
 | `bounds` | see above, pixels | see above, points; left out when the box has no area |
 | `clickable` | `"true"` when `native.flags` holds `clickable` | `"true"` for an enabled control (the runner's list is `isActuallyClickableType`, `ElementLocator+Optimization.swift:114`) |
@@ -193,7 +198,7 @@ To tap a node from an observe frame, use its pixels directly: simee's `tap` take
 | `focusable` | `"true"` when true | left out |
 | `focused` | `"true"` when true | `"true"` when true |
 | `accessibility-focused` | `"true"` when `native.flags` holds `accessibility_focused` | left out |
-| `scrollable` | `"true"` when `native.flags` holds `scrollable` | `"true"` for `scroll_view`, `list` and `web` |
+| `scrollable` | `"true"` when `native.flags` holds `scrollable` | `"true"` for `scroll_view`, `list`, `web` and a text view |
 | `password` | `"true"` when `native.flags` holds `password` | `"true"` when `native.flags` holds `password` (set for a secure text field, `native.automation_type` 50, and for a web `<input type=password>`, automation type 0 with the private trait bit `1 << 24` in `native.traits`) |
 | `checkable` | `"true"` when `native.flags` holds `checkable` | `"true"` for `switch`, `checkbox` and `radio` |
 | `checked` | `"true"` or `"false"` when checkable | `"true"` when `checked` is true |
@@ -205,12 +210,25 @@ To tap a node from an observe frame, use its pixels directly: simee's `tap` take
 | `unique-id`, `visible-to-user` | `native.unique_id`; `true` when `native.flags` holds `visible_to_user` | left out |
 | `collection-row-index`, `collection-column-index` | `native.collection_item.row`, `.column` | left out |
 | `actions` | `actions` without the `custom:` ones (CtrlProxy keeps only the standard actions, `ViewHierarchyExtractor.kt:1685-1691`) | `["set_text", "clear_text"]` for an enabled text field, else left out |
-| `view-id` | `native.resource-id`, else a stable id derived from the node's `key` | the same |
+| `semantic-links` | not mapped | a link's own label, `[{text, occurrence: 0}]` (`ElementLocator+Snapshot.swift`) |
+| `view-id` | `native.resource-id`, else a stable id derived from the node's `key` | `identifier`, else AutoMobile's id of the node's content, `s2-<hash>` (`StableNodeIdentity.ts`): the same id AutoMobile gives while the tree under the node is the same |
 | `node` | `children`, converted the same way | `children`, under `$`'s sibling `node` |
 
 The booleans are strings, and false is mostly "left out", not `"false"`: both runners write only
 `"true"` except for Android's `enabled` and `checked` (`ViewHierarchyExtractor.kt:1743-1752`;
 `ElementLocator+Snapshot.swift:520-547`). Code that compares with `"false"` would see a different tree.
+
+What AutoMobile's iOS tree can have and `view: automobile` leaves out, as AutoMobile does when it is absent:
+
+- `content-desc`, `test-tag`, `enabled`, `focusable`, `accessibility-focused`, `long-clickable`, `state-description`
+  and `error-message`: its runner never sets them on iOS.
+- `space` (a visionOS ornament): the helper doesn't say which window is one.
+- `extras` from an app's AutoMobile SDK (`sdk.*`: colors, fonts, traits, nodes only the SDK sees): simee reads no
+  app's view hierarchy. The one extra it gives is `automobile:iosWindowLayer`.
+- The windows of the other apps on an iPad screen, which AutoMobile adds with `automobile:iosWindowPackage`: the view
+  is of the app in front. `view: raw` has them all.
+- `fallbackToSpringboard`, `systemInsets` and `insets`: the first is the runner's own diagnosis, the others are the
+  display's `safe_area` in pixels.
 
 ### Window fields
 
@@ -244,15 +262,16 @@ by `scale` on iOS).
 
 - Keys: simee's `key` is the node's identity across reads (`docs/observe.md` "Keys"). AutoMobile derives
   `view-id` from the resource id or a path hash. The converter can keep both: `view-id` as AutoMobile
-  computes it, `key` in `extras` for diff matching.
+  computes it, `key` in `extras` for diff matching. A node of the iOS view has both: `$`'s `view-id` and its own `key`.
 - Hashes: AutoMobile's iOS hasher is seeded per process and skips bounds; simee's window hash is fixed
   and covers bounds, so AutoMobile should compare simee's hashes, not recompute its own.
 - Filtering: CtrlProxy drops off-screen nodes and collapses some wrappers before sending; simee sends
   the tree as read, unless the call asks `view: automobile` on Android (#4462), which applies the same
   extractor rules, occlusion (with `occlusionState`, `occludedBy` and `occludedByViewId` as `native.occlusion_state`,
-  `native.occluded_by` and `native.occluded_by_key`) and window order, keeping simee's keys. On iOS, and without a view,
-  AutoMobile's existing filters (`filterHierarchyNode` in `IosHierarchyConverter.ts`,
-  the Android optimizer) apply after conversion.
+  `native.occluded_by` and `native.occluded_by_key`) and window order, keeping simee's keys, or on iOS (#5457), which
+  applies the runner's and the converter's (`filterHierarchyNode` in `IosHierarchyConverter.ts`). Without a view,
+  AutoMobile's existing filters apply after conversion.
+- Depth: AutoMobile's runner reads 30 levels of an iOS tree and says `max_depth` past them; simee's view has every level the helper read.
 - Android `input-type` is a name in CtrlProxy (`NodeFieldNames.kt:40-57`) and the number in simee's
   `native.input_type`.
 
@@ -266,8 +285,8 @@ before.** Each is ready to paste.
    `IOSCtrlProxyClient` and `AndroidCtrlProxyClient`. Pick it when simee manages the device; keep CtrlProxy
    for every other device.
 2. **Convert simee observe frames to `ViewHierarchyResult`.**
-   Implement the mapping in simee's `docs/automobile-observe.md` (points from pixels on iOS, string
-   booleans, AutoMobile's role and class names). Test it against simee's fixtures in
+   On iOS, read `view: automobile`, whose nodes have the attributes in `$`. On Android, implement the mapping in
+   simee's `docs/automobile-observe.md` (string booleans, `resource-id`, class names). Test it against simee's fixtures in
    `crates/sim-core/testdata/observe/`, copied into AutoMobile's tests.
 3. **Use `observe` instead of `request_hierarchy` on simee devices.**
    The adapter's hierarchy read calls simee's `observe`. `request_hierarchy_if_stale` becomes a read of
