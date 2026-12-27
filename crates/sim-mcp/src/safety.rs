@@ -209,6 +209,7 @@ const LIFECYCLE: &[&str] = &[
     "clone",
     "create",
     "import",
+    "relocate",
     "erase",
     "reclaim",
     "tooling_cleanup",
