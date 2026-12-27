@@ -142,7 +142,9 @@ final class PrototypeAuthModule: PrototypeStagedCallModule, PrototypeSimulatedMo
     /// Asks the user for an account, one sheet at a time, and signs that one in.
     private func choose(_ callId: String) async -> PlatformCallResult {
         guard let provider else { return .failure(.unavailable, "The spec has no auth block") }
-        guard chooser == nil else { return .failure(.tooManyInFlight, "A sign-in is already open") }
+        // The session cancels a sign-in for a new one with the same `into`: its chooser has its answer by now
+        // but still stands here, and must not refuse the one that takes its place.
+        guard chooser?.answer.isGiven ?? true else { return .failure(.tooManyInFlight, "A sign-in is already open") }
         let asked = PrototypeSignInChooser(accounts: provider.accounts)
         chooser = asked
         let chosen = await asked.answer.value()

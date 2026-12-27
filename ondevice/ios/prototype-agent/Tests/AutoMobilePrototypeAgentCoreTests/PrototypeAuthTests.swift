@@ -263,6 +263,18 @@ final class PrototypeAuthTests: XCTestCase {
         XCTAssertEqual(store.sessions.count, 1)
     }
 
+    /// The session cancels a call when another writes to the same `into`.
+    func testASignInIntoTheSamePlaceReplacesTheOpenChooser() async throws {
+        let store = Store()
+        let shown = try Shown(store, SteppedClock())
+        try await shown.start("auth.signIn", into: "/data/who")
+        try await shown.signIn("u2", into: "/data/who")
+        XCTAssertEqual(shown.outcomes(), ["cancelled", "success"])
+        XCTAssertEqual(shown.platform, signedIn("u2"))
+        XCTAssertNil(shown.auth.chooser)
+        XCTAssertEqual(store.sessions.count, 1)
+    }
+
     func testSigningOutRemovesTheSessionAndWhatTheSignInWrote() async throws {
         let store = Store()
         let shown = try Shown(store, SteppedClock())
