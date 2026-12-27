@@ -1,12 +1,15 @@
 //! The generated half of the official clients (#4126): `clients/methods.json`, the method table
-//! with each method's input schema (what a client in any language reads), and
-//! `clients/python/src/simee/_methods.py`, a typed wrapper per method built from it. Both come from
-//! `METHODS`, `input_schema` and `platforms`; `cargo xtask docs` rewrites them and a test fails
-//! when one is stale, so a new API method needs no client work.
+//! with each method's input and output schema, the shared types and the error codes
+//! (what a client in any language reads), and the Python client's typed wrapper per method
+//! (`_methods.py`) and result types (`results.py`). `cargo xtask docs` rewrites them and a test
+//! fails when one is stale, so a new API method needs no client work.
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use sim_api::{METHODS, deprecation, input_schema, platforms};
+use sim_api::{METHODS, deprecation, input_schema, output_schema_with_refs, platforms};
+use sim_core::error_detail;
+
+use crate::client_types::{Field, Record, Ty, Types};
 
 /// Words a Python parameter or method can't be named: the language's keywords, and the names the
 /// hand-written client already uses. A parameter gets a trailing `_` (the wire name stays in the
@@ -16,10 +19,11 @@ const PY_RESERVED: &[&str] = &[
     "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
     "while", "with", "yield", "self", "extra",
 ];
-const PY_CLIENT_NAMES: &[&str] = &["call", "call_binary", "close", "connect", "socket_path"];
+const PY_CLIENT_NAMES: &[&str] = &["call", "call_binary", "close", "connect", "follow", "session", "socket_path"];
 
-/// `clients/methods.json`: every method, in `METHODS`' order, as a client reads it.
-fn methods_json() -> String {
+/// `clients/methods.json`: every method, in `METHODS`' order, as a client reads it. A method with no
+/// line in `OUTPUTS` has a null `output_schema`.
+fn methods_json(types: &Types) -> String {
     let methods: Vec<Value> = METHODS
         .iter()
         .map(|(name, params, doc)| {
@@ -31,10 +35,13 @@ fn methods_json() -> String {
                 "platforms": labels,
                 "deprecated": deprecation(name),
                 "input_schema": input_schema(name).unwrap_or_else(|| json!({"type": "object"})),
+                "output_schema": output_schema_with_refs(name),
+                "toolsets": crate::docs_gen::toolsets_of(name),
             })
         })
         .collect();
-    let mut text = serde_json::to_string_pretty(&json!({"methods": methods})).expect("methods serialize");
+    let table = json!({"methods": methods, "defs": types.defs, "errors": error_detail::table_json()});
+    let mut text = serde_json::to_string_pretty(&table).expect("methods serialize");
     text.push('\n');
     text
 }
@@ -73,15 +80,84 @@ fn py_param(name: &str) -> String {
     }
 }
 
-/// `_methods.py`: the `Methods` mixin the client class inherits.
-fn python_methods() -> String {
+/// The annotation of a result type; `at` is what comes before a record's name (`results.`).
+fn py_result(ty: &Ty, at: &str) -> String {
+    match ty {
+        Ty::Any => "Any".into(),
+        Ty::Null => "None".into(),
+        Ty::Bool => "bool".into(),
+        Ty::Number => "float".into(),
+        Ty::Text => "str".into(),
+        Ty::Choice(names) => format!("Literal[{}]", names.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ")),
+        Ty::Object => "Dict[str, Any]".into(),
+        Ty::List(item) => format!("List[{}]", py_result(item, at)),
+        Ty::Map(value) => format!("Dict[str, {}]", py_result(value, at)),
+        Ty::Record(name) => format!("{at}{name}"),
+        Ty::Union(types) => {
+            let some: Vec<String> = types.iter().filter(|t| **t != Ty::Null).map(|t| py_result(t, at)).collect();
+            let one = if some.len() == 1 { some[0].clone() } else { format!("Union[{}]", some.join(", ")) };
+            if some.len() < types.len() { format!("Optional[{one}]") } else { one }
+        }
+    }
+}
+
+/// One record as a `TypedDict`. Keys that differ from the last class's go in a base class each: the ones
+/// every result has (Python 3.9 has no `NotRequired`), and optional ones that aren't Python names (`from`),
+/// which need the call form.
+fn py_record(record: &Record) -> String {
+    let name = &record.name;
+    let named = |f: &str| py_param(f) == f;
+    let class = |name: &str, bases: &[String], total: &str, fields: &[&Field]| {
+        if fields.iter().all(|f| named(&f.name)) {
+            let bases = if bases.is_empty() { "TypedDict".to_owned() } else { bases.join(", ") };
+            let mut keys: String = fields.iter().map(|f| format!("    {}: {}\n", f.name, py_result(&f.ty, ""))).collect();
+            if keys.is_empty() {
+                keys = "    pass\n".into();
+            }
+            return format!("\n\nclass {name}({bases}{total}):\n{keys}");
+        }
+        let keys: String = fields.iter().map(|f| format!("    \"{}\": {:?},\n", f.name, py_result(&f.ty, ""))).collect();
+        format!("\n\n{name} = TypedDict(\"{name}\", {{\n{keys}}}{total})\n")
+    };
+    let (required, optional): (Vec<&Field>, Vec<&Field>) = record.fields.iter().partition(|f| f.required);
+    if optional.is_empty() {
+        return class(name, &[], "", &required);
+    }
+    let (mut out, mut bases) = (String::new(), Vec::new());
+    let (plain, odd): (Vec<&Field>, Vec<&Field>) = optional.into_iter().partition(|f| named(&f.name));
+    for (base, total, fields) in [(format!("_{name}"), "", &required), (format!("_{name}Optional"), ", total=False", &odd)] {
+        if !fields.is_empty() {
+            out += &class(&base, &[], total, fields);
+            bases.push(base);
+        }
+    }
+    out + &class(name, &bases, ", total=False", &plain)
+}
+
+/// `results.py`: a `TypedDict` for each object a method answers with.
+fn python_results(types: &Types) -> String {
+    let mut out = String::from(
+        "\"\"\"What each API method answers, generated from the method table's output schemas.\n\n\
+         Do not edit: `cargo xtask docs` rewrites this file, and a test fails when it is stale. A result is a\n\
+         plain dict; these types name its keys for a type checker and an editor. A newer server may add keys.\n\"\"\"\n\
+         from __future__ import annotations\n\n\
+         from typing import Any, Dict, List, Literal, Optional, TypedDict, Union  # noqa: F401\n",
+    );
+    out.extend(types.records.values().map(py_record));
+    out
+}
+
+/// `_methods.py`: the `Methods` mixin the client class inherits, and the error codes.
+fn python_methods(types: &Types) -> String {
     let mut out = String::from(
         "\"\"\"Typed wrappers for every API method, generated from the method table.\n\n\
          Do not edit: `cargo xtask docs` rewrites this file from `sim-api`'s `METHODS` and input\n\
          schemas, and a test fails when it is stale. Every wrapper takes keyword arguments, leaves out\n\
          the ones that are `None` and passes `**extra` through, so a parameter newer than this file\n\
          still works.\n\"\"\"\n\
-         from typing import Any, Dict, List, Literal, Optional  # noqa: F401\n\n\n\
+         from __future__ import annotations\n\n\
+         from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union  # noqa: F401\n\n\
+         if TYPE_CHECKING:\n    from . import results as _r\n\n\n\
          class Methods:\n    \"\"\"One wrapper per API method; `call` is the transport.\"\"\"\n\n\
          \x20   def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:\n        raise NotImplementedError\n",
     );
@@ -113,7 +189,8 @@ fn python_methods() -> String {
         }
         let named = if args.is_empty() { "" } else { "*, " };
         args.push("**extra: Any".into());
-        let _ = write!(out, "\n    def {name}(self, {named}{}) -> Any:\n", args.join(", "));
+        let result = types.results.iter().find(|(m, _)| m == name).map_or_else(|| "Any".into(), |(_, ty)| py_result(ty, "_r."));
+        let _ = write!(out, "\n    def {name}(self, {named}{}) -> {result}:\n", args.join(", "));
         let note = deprecation(name).map(|d| format!(" Deprecated: {}.", py_doc(d))).unwrap_or_default();
         let labels: Vec<&str> = platforms(name).iter().map(|p| p.label()).collect();
         let _ = writeln!(out, "        \"\"\"{} Platforms: {}.{note}\"\"\"", py_doc(doc), labels.join(", "));
@@ -124,12 +201,23 @@ fn python_methods() -> String {
     let names: Vec<String> = METHODS.iter().map(|(n, ..)| format!("    \"{n}\",\n")).collect();
     let skipped: Vec<String> = unwrapped.iter().map(|n| format!("    \"{n}\",\n")).collect();
     let _ = write!(out, "\n\nMETHOD_NAMES = (\n{})\n\nUNWRAPPED = (\n{})\n", names.concat(), skipped.concat());
+    let codes = error_detail::CODES.iter().map(|c| {
+        let retryable = if c.retryable { "True" } else { "False" };
+        format!("    \"{}\": (\"{}\", {retryable}),\n", c.code, c.class.as_str())
+    });
+    let _ = write!(out, "\n# Each error code's class and whether the same call can succeed later (docs/api.md \"Typed errors\").\n");
+    let _ = write!(out, "ERROR_CODES: Dict[str, Tuple[str, bool]] = {{\n{}}}\n", codes.collect::<String>());
     out
 }
 
 /// Each generated file under the repository root and its text.
 fn files() -> Vec<(&'static str, String)> {
-    vec![("clients/methods.json", methods_json()), ("clients/python/src/simee/_methods.py", python_methods())]
+    let types = Types::read();
+    vec![
+        ("clients/methods.json", methods_json(&types)),
+        ("clients/python/src/simee/_methods.py", python_methods(&types)),
+        ("clients/python/src/simee/results.py", python_results(&types)),
+    ]
 }
 
 /// The files rewritten (`SIMEE_BLESS=1`, `cargo xtask docs`), or the names of the stale ones.
@@ -159,9 +247,10 @@ fn generated_clients_are_current() {
 
 #[test]
 fn every_method_is_in_the_table_and_a_wrapper_or_listed_as_unwrapped() {
-    let json: Value = serde_json::from_str(&methods_json()).expect("json");
+    let types = Types::read();
+    let json: Value = serde_json::from_str(&methods_json(&types)).expect("json");
     assert_eq!(json["methods"].as_array().map(Vec::len), Some(METHODS.len()));
-    let py = python_methods();
+    let py = python_methods(&types);
     for (name, ..) in METHODS {
         assert!(
             py.contains(&format!("def {name}(self")) || py.contains(&format!("    \"{name}\",\n)")),
@@ -178,4 +267,38 @@ fn parameters_named_like_python_words_keep_their_wire_name() {
     assert_eq!(py_doc("a \"\"\" b\\c"), "a \\\"\\\"\\\" b\\\\c");
     assert_eq!(py_type(&json!({"type": "string", "enum": ["a", "b"]})), "Literal[\"a\", \"b\"]");
     assert_eq!(py_type(&json!({"enum": [true, "x"]})), "Any");
+}
+
+#[test]
+fn the_table_carries_results_shared_types_and_error_codes_and_no_whole_file_value() {
+    let json: Value = serde_json::from_str(&methods_json(&Types::read())).expect("json");
+    let method = |name: &str| json["methods"].as_array().and_then(|m| m.iter().find(|m| m["name"] == name)).expect("a method");
+    assert_eq!(method("devices")["output_schema"]["items"]["properties"]["udid"]["type"], "string");
+    assert!(method("session_open")["toolsets"].as_array().is_some_and(|t| !t.is_empty()));
+    for (name, ..) in METHODS {
+        assert_eq!(method(name)["output_schema"].is_null(), sim_api::output_schema(name).is_none(), "{name}");
+    }
+    assert_eq!(json["defs"]["rate"]["type"], "object");
+    assert!(json["errors"].as_array().is_some_and(|e| e.iter().any(|e| e["code"] == "device_lost" && e["retryable"] == true)));
+    // A count or a hash of the whole table would make every two open changes to it conflict.
+    let keys: Vec<&String> = json.as_object().expect("an object").keys().collect();
+    assert_eq!(keys, ["defs", "errors", "methods"]);
+}
+
+#[test]
+fn a_record_keeps_required_optional_and_odd_keys_apart() {
+    let field = |name: &str, ty: Ty, required: bool| Field { name: name.into(), ty, required };
+    let both = Record {
+        name: "R".into(),
+        fields: vec![field("a", Ty::Text, true), field("b", Ty::List(Box::new(Ty::Record("S".into()))), false)],
+    };
+    assert_eq!(py_record(&both), "\n\nclass _R(TypedDict):\n    a: str\n\n\nclass R(_R, total=False):\n    b: List[S]\n");
+    let odd =
+        Record { name: "O".into(), fields: vec![field("1s", Ty::Union(vec![Ty::Number, Ty::Null]), true), field("vp-9", Ty::Bool, true)] };
+    assert_eq!(py_record(&odd), "\n\nO = TypedDict(\"O\", {\n    \"1s\": \"Optional[float]\",\n    \"vp-9\": \"bool\",\n})\n");
+    let mixed = Record { name: "M".into(), fields: vec![field("a", Ty::Text, true), field("from", Ty::Object, false)] };
+    let want = "\n\nclass _M(TypedDict):\n    a: str\n\n\n_MOptional = TypedDict(\"_MOptional\", {\n    \"from\": \"Dict[str, Any]\",\n}, total=False)\n\n\nclass M(_M, _MOptional, total=False):\n    pass\n";
+    assert_eq!(py_record(&mixed), want);
+    let choice = Ty::Union(vec![Ty::Choice(vec!["a".into()]), Ty::Record("S".into()), Ty::Null]);
+    assert_eq!(py_result(&choice, "_r."), "Optional[Union[Literal[\"a\"], _r.S]]");
 }

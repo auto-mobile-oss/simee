@@ -1750,9 +1750,27 @@ pub fn output_schema(method: &str) -> Option<Value> {
     METHODS.iter().any(|(m, ..)| *m == method).then(|| parse(spec).unwrap_or_else(|e| panic!("OUTPUTS[{method}]: {e}")))
 }
 
+/// [`output_schema`] with each shared type left as `{"$ref": "#/defs/<name>"}` ([`output_def`]), for
+/// a file that holds every method's (`clients/methods.json`).
+pub fn output_schema_with_refs(method: &str) -> Option<Value> {
+    let (_, spec) = OUTPUTS.iter().find(|(m, _)| *m == method)?;
+    Some(parse_with(spec, true).unwrap_or_else(|e| panic!("OUTPUTS[{method}]: {e}")))
+}
+
+/// The schema of the shared type an [`output_schema_with_refs`] names, its own shared types left as
+/// references too.
+pub fn output_def(name: &str) -> Option<Value> {
+    Some(parse_with(def(name).ok()?, true).unwrap_or_else(|e| panic!("DEFS[{name}]: {e}")))
+}
+
 /// Parses a type written in the grammar above into a schema.
 fn parse(spec: &str) -> Result<Value, String> {
-    let mut p = Parser { s: spec.as_bytes(), at: 0 };
+    parse_with(spec, false)
+}
+
+/// [`parse`], a shared type written as a reference to it when `refs`.
+fn parse_with(spec: &str, refs: bool) -> Result<Value, String> {
+    let mut p = Parser { s: spec.as_bytes(), at: 0, refs };
     let schema = p.union()?;
     p.space();
     if p.at != p.s.len() {
@@ -1768,6 +1786,7 @@ fn def(name: &str) -> Result<&'static str, String> {
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
+    refs: bool,
 }
 
 impl Parser<'_> {
@@ -1835,7 +1854,9 @@ impl Parser<'_> {
             }
             Some(b'@') => {
                 self.at += 1;
-                parse(def(&self.word())?)
+                let name = self.word();
+                let spec = def(&name)?;
+                if self.refs { Ok(json!({"$ref": format!("#/defs/{name}")})) } else { parse(spec) }
             }
             _ => match self.word().as_str() {
                 "any" => Ok(json!({})),
@@ -1873,7 +1894,7 @@ impl Parser<'_> {
                         self.expect(b'.')?;
                     }
                     self.expect(b'@')?;
-                    let mut inner = Parser { s: def(&self.word())?.as_bytes(), at: 0 };
+                    let mut inner = Parser { s: def(&self.word())?.as_bytes(), at: 0, refs: self.refs };
                     inner.fields(properties, required)?;
                 }
                 _ => {
@@ -1902,7 +1923,7 @@ fn join(alts: Vec<Value>) -> Value {
     if alts.len() == 1 {
         return alts.into_iter().next().unwrap_or_default();
     }
-    let plain = |v: &Value| v.as_object().is_some_and(|o| o.len() == 1 && o["type"].is_string());
+    let plain = |v: &Value| v["type"].is_string() && v.as_object().is_some_and(|o| o.len() == 1);
     let choices = |v: &Value| v["type"] == "string" && v["enum"].is_array() && v.as_object().is_some_and(|o| o.len() == 2);
     if alts.iter().all(choices) {
         let all: Vec<Value> = alts.iter().flat_map(|a| a["enum"].as_array().cloned().unwrap_or_default()).collect();
@@ -2051,5 +2072,30 @@ mod tests {
         assert_eq!(output_schema("devices").expect("devices")["items"]["properties"]["platform"]["enum"], json!(["ios", "android"]));
         assert_eq!(parse("{a: }").map(|_| ()).map_err(|e| !e.is_empty()), Err(true));
         assert!(parse("wat").is_err() && parse("@nope").is_err() && parse("[string").is_err());
+    }
+
+    #[test]
+    fn a_shared_type_can_stay_a_reference_and_every_reference_resolves() {
+        fn refs(v: &Value, seen: &mut std::collections::BTreeSet<String>) {
+            if let Some(name) = v["$ref"].as_str().and_then(|r| r.strip_prefix("#/defs/"))
+                && seen.insert(name.to_owned())
+            {
+                refs(&output_def(name).unwrap_or_else(|| panic!("no shared type `{name}`")), seen);
+            }
+            match v {
+                Value::Object(o) => o.values().for_each(|v| refs(v, seen)),
+                Value::Array(a) => a.iter().for_each(|v| refs(v, seen)),
+                _ => {}
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (method, _) in OUTPUTS {
+            refs(&output_schema_with_refs(method).expect(method), &mut seen);
+        }
+        assert!(seen.contains("device") && seen.contains("rate"), "{seen:?}");
+        // A nullable shared type is either of two schemas, not a reference with a `type` beside it.
+        let nullable = json!({"anyOf": [{"$ref": "#/defs/rate"}, {"type": "null"}]});
+        assert_eq!(parse_with("@rate|null", true), Ok(nullable));
+        assert_eq!(output_schema_with_refs("tap"), output_schema("tap"), "no shared type: the same schema");
     }
 }

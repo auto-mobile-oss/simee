@@ -960,7 +960,7 @@ pub(crate) mod tests {
         );
         assert_eq!((p.boot_cpu_pct, p.idle_cpu_pct), (780.0, 16.4));
         assert_eq!((p.boot_memory_bytes, p.idle_memory_bytes), ((2 * 3764 + 3500) * MB, (2 * 2800 + 2900) * MB));
-        assert_eq!(p.load, Some(LoadSpan { now: 2.0, after: 9.8, limit: 24.0 }));
+        assert_eq!(p.load, Some(LoadSpan { now: 2.0, after: 9.8, limit: 48.0 }));
         let avail = p.memory_available_bytes.expect("Linux");
         assert_eq!(avail.now - avail.after, p.boot_memory_bytes as f64);
         assert_eq!(a.verdict, Verdict::Admit);
@@ -1011,11 +1011,11 @@ pub(crate) mod tests {
     fn at_most_k_devices_boot_at_once_and_the_rest_cost_their_idle() {
         use FormFactor::Phone;
         use Platform::Android;
-        // 16 CPUs at load 2 (limit 24), 256 GiB: 20 phones at 2.5 booting cores each.
+        // 16 CPUs at load 2 (limit 48), 256 GiB: 20 phones at 2.5 booting cores each.
         let h = host(256, 80.0, false, 16, 2.0, None);
         let twenty = items(20, Android, Some(Phone));
         let all_at_once = judged(&h, &twenty);
-        assert_eq!((all_at_once.predicted.admissible, all_at_once.verdict), (8, Verdict::Hold), "N x boot: 2 + 8 x 2.5 = 22");
+        assert_eq!((all_at_once.predicted.admissible, all_at_once.verdict), (18, Verdict::Hold), "N x boot: 2 + 18 x 2.5 = 47");
         // At most 4 at a time: 4 x 2.5 booting + 16 x 0.059 idle = 10.94 over the load of 2.
         let four = admit(&h, &twenty, 4, seed, &Limits::default());
         assert_eq!((four.predicted.admissible, four.verdict), (20, Verdict::Admit), "{:?}", four.reasons);
