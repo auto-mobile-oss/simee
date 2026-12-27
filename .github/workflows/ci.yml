@@ -1674,7 +1674,9 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
-          sparse-checkout: scripts/ci/nightly-red-issue.sh
+          sparse-checkout: |
+            scripts/ci/nightly-red-issue.sh
+            scripts/ci/first-failing-step.sh
           sparse-checkout-cone-mode: false
       - run: bash scripts/ci/nightly-red-issue.sh
         env:

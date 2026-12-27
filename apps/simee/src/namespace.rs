@@ -93,17 +93,29 @@ pub fn rerun(name: &str, derived: &ns::Derived) -> Result<std::convert::Infallib
     rerun_with(vars, "in the namespace")
 }
 
-/// `--state-dir`: runs this command again with `SIMEE_STATE_DIR` set to `dir`, made absolute, unless
-/// it already is. Refused in a namespace, whose own state directory and socket it would split.
-pub fn enter_state_dir(dir: &Path, namespace: Option<&str>) -> Result<()> {
-    if let Some(name) = namespace {
-        anyhow::bail!("--state-dir and the namespace `{name}` (--namespace or SIMEE_NAMESPACE) both name a state directory: use one");
+/// The directory flags (`--state-dir`, `--cache-dir`, `--avd-dir` and the others), each with its
+/// variable: runs this command again with the variables set, made absolute, unless they already are,
+/// and with the platform's own that they stand for ([`sim_core::dirs::platform_vars`]).
+/// `--state-dir` is refused in a namespace, whose own state directory and socket it would split.
+pub fn enter_dirs(flags: &[(&str, &'static str, Option<&Path>)], namespace: Option<&str>) -> Result<()> {
+    let mut vars: Vec<(&'static str, OsString)> = Vec::new();
+    for (flag, key, dir) in flags {
+        let Some(dir) = dir else { continue };
+        if let Some(name) = namespace.filter(|_| *flag == "--state-dir") {
+            anyhow::bail!("--state-dir and the namespace `{name}` (--namespace or SIMEE_NAMESPACE) both name a state directory: use one");
+        }
+        let dir = std::path::absolute(dir).with_context(|| format!("{flag} {}", dir.display()))?;
+        if std::env::var_os(key).is_none_or(|v| v != *dir.as_os_str()) {
+            vars.push((*key, dir.into_os_string()));
+        }
     }
-    let dir = std::path::absolute(dir).with_context(|| format!("--state-dir {}", dir.display()))?;
-    if std::env::var_os("SIMEE_STATE_DIR").is_some_and(|v| v == *dir.as_os_str()) {
+    let given = |k: &str| vars.iter().find(|(key, _)| *key == k).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(k));
+    let platform = sim_core::dirs::platform_vars(&given);
+    vars.extend(platform);
+    if vars.is_empty() {
         return Ok(());
     }
-    match rerun_with(vec![("SIMEE_STATE_DIR", dir.into())], "with --state-dir")? {}
+    match rerun_with(vars, "with the given directories")? {}
 }
 
 /// Runs this command again with `vars` set; `why` ends the error's "re-running simee". Never

@@ -261,6 +261,7 @@ pub fn identity() -> &'static Value {
             "env": environment(),
             "app": APP.get().unwrap_or(&CLI_APP),
             "state_dir": crate::state_dir().map(|d| d.display().to_string()),
+            "directories": crate::doctor::directories(),
         })
     })
 }
@@ -333,6 +334,15 @@ impl Client {
     }
 }
 
+/// Whether two identities are one build, executable and environment. Not their `directories`: those
+/// that change what a call does are in `env` already, and the rest (a server's own log directory)
+/// may differ.
+fn same_process(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return false };
+    let compared = |(key, _): &(&String, &Value)| *key != "directories";
+    a.iter().filter(compared).eq(b.iter().filter(compared))
+}
+
 /// [`Client::handshake`]'s exchange, within `timeout` where the transport has deadlines.
 fn connect_and_identify(path: &Path, timeout: Duration, peer: bool) -> Result<Client, String> {
     let start = Instant::now();
@@ -353,7 +363,7 @@ fn connect_and_identify(path: &Path, timeout: Duration, peer: bool) -> Result<Cl
     let same = if peer {
         theirs["build"] == identity()["build"] && theirs["env"] == identity()["env"] && !theirs["exe"].is_null()
     } else {
-        theirs == *identity()
+        same_process(&theirs, identity())
     };
     if !same {
         return Err(format!("the server is another build or environment: {theirs}"));
@@ -608,6 +618,17 @@ mod handshake_tests {
         let mut client = Client::handshake(&path, HANDSHAKE_TIMEOUT).expect("same build");
         assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
         std::fs::remove_file(path).ok();
+    }
+
+    /// `--log-dir` gives an auto-started server a log directory its clients don't name.
+    #[test]
+    fn a_server_whose_logs_are_elsewhere_is_used() {
+        let ours = identity();
+        let mut theirs = ours.clone();
+        theirs["directories"].as_array_mut().expect("rows").push(json!({"name": "logs", "path": "/l", "set_by": "SIMEE_LOG_DIR"}));
+        assert!(same_process(&theirs, ours));
+        theirs["env"] = json!("another");
+        assert!(!same_process(&theirs, ours));
     }
 
     #[test]

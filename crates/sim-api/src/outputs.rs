@@ -67,6 +67,7 @@ const DEFS: &[(&str, &str)] = &[
             not_reproduced?: [string]"#,
     ),
     ("device", "{...@device_fields}"),
+    ("lease", "{owner: string, session?: string, expires_in_s: number, persist: boolean}"),
     (
         "device_fields",
         r#"udid: string, name: string, state: string, runtime_id: string, device_type_id: string, available: boolean,
@@ -77,7 +78,7 @@ const DEFS: &[(&str, &str)] = &[
         "admission",
         r#"{verdict: "admit"|"hold"|"backoff", reasons: [string], predicted: {subject?: string, devices?: number, admissible?: number,
             costs?: [object], boot_cpu_pct?: number, idle_cpu_pct?: number, boot_memory_bytes?: number, idle_memory_bytes?: number,
-            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null}, host_basis?: string}"#,
+            memory_used_pct?: object|null, memory_available_bytes?: object|null, load?: object|null, cpu_idle_pct?: object|null}, host_basis?: string}"#,
     ),
     (
         "scene_fields",
@@ -257,7 +258,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "host",
-        r#"{snapshot: object, averages: [object], load_trend: string, thermal_state: string|null, thresholds: object,
+        r#"{snapshot: object, averages: [object], load_trend: string, load1: {now: number, judged: number}|null, cpu_idle_pct: {now: number, judged: number}|null, thermal_state: string|null, thresholds: object,
             verdict: {verdict: "admit"|"hold"|"backoff", reason: string, reasons: [string], load_limit: number|null}, reasons: [string],
             hogs: [{process: string, pid: number, cpu_pct?: number, respawns_per_min: number, since: number, hint?: string}],
             hogs_unavailable?: string, hogs_note?: string, history_note?: string}"#,
@@ -277,7 +278,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "devices",
-        "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
+        "[{...@device_fields, lease?: @lease|null, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
             remote?: boolean, boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}]"),
@@ -440,7 +441,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{ceiling: number|null, limits: [{scope: string, used: number, limit: number, remaining: number}], running: number,
             devices: [object], queue: [{position: number, pid: number, method: string,
             subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
-            headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
+            headroom: [{platform: string, form_factor: string, admissible: number, booted: number|null, held: number|null,
+            reusable: number|null, verdict: "admit"|"hold"|"backoff",
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
@@ -979,7 +981,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "prototype",
         r#"{id?: string, revision?: number, uploaded?: [string], saved?: object|[object]|null, pin?: object|null, pin_error?: string, deleted?: boolean, cleared?: number,
-            advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, device?: object, device_revision?: number|null, dismissed?: [string],
+            advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, items?: [object], media_sent?: string, item?: string, path?: string, bytes?: number, sha256?: string,
+            into?: string, removed?: [string], device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
             connected?: boolean, supported_commands?: [string]|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",

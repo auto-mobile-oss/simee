@@ -279,7 +279,7 @@ impl Safety {
     }
 
     /// Another `Safety` with `narrow` applied to every client's rules, named ones included, and the
-    /// same audit log: a server bound to one session ([`crate::bind`]).
+    /// same audit log: a server bound to one session (`crate::bind`).
     pub fn narrowed(&self, narrow: impl Fn(&mut ClientPolicy)) -> Safety {
         let named = self.named.iter().map(|(name, rules)| {
             let mut policy = (**rules).clone();

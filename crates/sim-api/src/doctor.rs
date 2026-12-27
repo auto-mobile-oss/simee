@@ -184,6 +184,7 @@ fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>)
         sdk_warnings: choice.warnings,
         avd_home: env.avd_home.display().to_string(),
         avd_home_exists: env.avd_home.is_dir(),
+        avds_left: avds_left(&env.avd_home, &emu_avd::Env::usual_avd_home()),
         adb: adb.as_deref().map(adb_tool),
         adb_server: Some(TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], 5037)), Duration::from_millis(250)).is_ok()),
         renderer: root.as_deref().map(renderer).unwrap_or_default(),
@@ -283,9 +284,54 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         "encoder": core::encoder_report(os, sim_encode::available()),
         "features": support::evaluate(&host),
         "floors": support::FLOORS,
+        "directories": directories(),
         "findings": findings,
         "summary": core::summary(&findings),
     }))
+}
+
+/// Every directory of this process and what set it: simee's own, then where devices, the SDK and,
+/// on a Mac, simulators and Xcodes are (#5612). `identity` has them as they were at its start.
+pub(crate) fn directories() -> Vec<sim_core::dirs::Row> {
+    use sim_core::dirs::{Row, SDK_ENV, XCODE_ENV};
+    let mut rows = sim_core::dirs::report();
+    let path = |p: &Path| Some(p.display().to_string());
+    let avd = emu_avd::Env::from_env().avd_home;
+    rows.push(Row { name: "avd", path: path(&avd), set_by: emu_avd::Env::avd_home_set_by().unwrap_or("default") });
+    let sdk = emu_avd::SdkChoice::from_env();
+    let set_by = match sdk.source {
+        emu_avd::SdkSource::Default | emu_avd::SdkSource::None => "default",
+        emu_avd::SdkSource::Simee => SDK_ENV,
+        other => other.label(),
+    };
+    rows.push(Row { name: "android_sdk", path: sdk.root.as_deref().and_then(path), set_by });
+    if cfg!(target_os = "macos") {
+        let env = std::env::var_os(sim_core::device::DEVICE_SET_ENV).is_some_and(|v| !v.is_empty());
+        let set = crate::default_device_set().ok().flatten();
+        // The desktop's own option is `SIMEE_SET` (`use_device_set`).
+        let set_by = if set.is_none() {
+            "default"
+        } else if env {
+            sim_core::device::DEVICE_SET_ENV
+        } else {
+            "SIMEE_SET"
+        };
+        rows.push(Row { name: "ios_device_set", path: set, set_by });
+        let set_by = if sim_core::dirs::xcode_dir().is_some() { XCODE_ENV } else { "default" };
+        rows.push(Row { name: "xcode", path: Some(sim_apple_tooling::apple_setup::xcode_dir()), set_by });
+    }
+    rows
+}
+
+/// The directory AVDs are usually in and how many it has, when that isn't `home`, where simee
+/// looks: changing the option moves none, so they seem gone.
+fn avds_left(home: &Path, usual: &Path) -> Option<(String, usize)> {
+    if home == usual {
+        return None;
+    }
+    let ini = |e: &std::fs::DirEntry| e.path().extension().is_some_and(|x| x == "ini") && e.path().with_extension("avd").is_dir();
+    let n = std::fs::read_dir(usual).into_iter().flatten().flatten().filter(ini).count();
+    (n > 0).then(|| (usual.display().to_string(), n))
 }
 
 #[cfg(test)]
@@ -299,6 +345,17 @@ mod tests {
         assert!(!has_hypervisor_entitlement(&yes.replace("<true/>", "<false/>")));
         assert!(!has_hypervisor_entitlement("<plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>"));
         assert!(!has_hypervisor_entitlement(""));
+    }
+
+    #[test]
+    fn avds_in_the_usual_place_are_counted_when_simee_looks_elsewhere() {
+        let dir = sim_core::scratch::Scratch::new("simee-doctor-avds");
+        std::fs::create_dir_all(dir.join("a.avd")).expect("mkdir");
+        std::fs::write(dir.join("a.ini"), b"").expect("ini");
+        std::fs::write(dir.join("stray.ini"), b"").expect("ini");
+        assert_eq!(avds_left(&dir.join("other"), &dir), Some((dir.display().to_string(), 1)));
+        assert_eq!(avds_left(&dir, &dir), None);
+        assert_eq!(avds_left(&dir, &dir.join("none")), None);
     }
 
     #[test]

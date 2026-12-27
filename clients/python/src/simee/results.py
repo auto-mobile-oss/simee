@@ -224,6 +224,7 @@ class AdmissionPredicted(TypedDict, total=False):
     boot_cpu_pct: float
     boot_memory_bytes: float
     costs: List[Dict[str, Any]]
+    cpu_idle_pct: Optional[Dict[str, Any]]
     devices: float
     idle_cpu_pct: float
     idle_memory_bytes: float
@@ -1727,6 +1728,7 @@ class DevicesResultItem(_DevicesResultItem, total=False):
     boot_blocker: str
     displays: List[DevicesResultItemDisplaysItem]
     golden: DevicesResultItemGolden
+    lease: Optional[Lease]
     links: List[Dict[str, Any]]
     parked: bool
     parked_since: Optional[str]
@@ -2071,9 +2073,12 @@ class FarmStatusResult(TypedDict):
 
 class FarmStatusResultHeadroomItem(TypedDict):
     admissible: float
+    booted: Optional[float]
     form_factor: str
+    held: Optional[float]
     platform: str
     reasons: List[str]
+    reusable: Optional[float]
     verdict: Literal["admit", "hold", "backoff"]
 
 
@@ -2774,7 +2779,9 @@ class HostAppResultStoodInItem(_HostAppResultStoodInItem, _HostAppResultStoodInI
 
 class _HostResult(TypedDict):
     averages: List[Dict[str, Any]]
+    cpu_idle_pct: Optional[HostResultCpuIdlePct]
     hogs: List[HostResultHogsItem]
+    load1: Optional[HostResultLoad1]
     load_trend: str
     reasons: List[str]
     snapshot: Dict[str, Any]
@@ -2789,6 +2796,11 @@ class HostResult(_HostResult, total=False):
     hogs_unavailable: str
 
 
+class HostResultCpuIdlePct(TypedDict):
+    judged: float
+    now: float
+
+
 class _HostResultHogsItem(TypedDict):
     pid: float
     process: str
@@ -2799,6 +2811,11 @@ class _HostResultHogsItem(TypedDict):
 class HostResultHogsItem(_HostResultHogsItem, total=False):
     cpu_pct: float
     hint: str
+
+
+class HostResultLoad1(TypedDict):
+    judged: float
+    now: float
 
 
 class HostResultVerdict(TypedDict):
@@ -3315,6 +3332,16 @@ class LaunchResult(_LaunchResult, total=False):
     activity: str
     backend_used: str
     fallback_reason: str
+
+
+class _Lease(TypedDict):
+    expires_in_s: float
+    owner: str
+    persist: bool
+
+
+class Lease(_Lease, total=False):
+    session: str
 
 
 class _Link(TypedDict):
@@ -5445,6 +5472,7 @@ class _PrototypeResult(TypedDict):
 
 class PrototypeResult(_PrototypeResult, total=False):
     advanced_ms: float
+    bytes: float
     cleared: float
     connected: bool
     deleted: bool
@@ -5455,12 +5483,19 @@ class PrototypeResult(_PrototypeResult, total=False):
     event: Optional[PrototypeResultEvent]
     fired: Optional[float]
     id: str
+    into: str
+    item: str
+    items: List[Dict[str, Any]]
+    media_sent: str
+    path: str
     pin: Optional[Dict[str, Any]]
     pin_error: str
     prototypes: Union[List[PrototypeResultPrototypesItem], Dict[str, Any]]
     queued: str
+    removed: List[str]
     revision: float
     saved: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]]
+    sha256: str
     simulated: bool
     supported_commands: Optional[List[str]]
     timed_out: bool

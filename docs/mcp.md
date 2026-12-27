@@ -351,7 +351,7 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (40,200 bytes, about 10,000 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (41,000 bytes, about 10,000 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -379,7 +379,9 @@ fails on either rule:
   and by 900 for `set_tool_enabled` (#4773): with it an agent starts on `core` and turns on a toolset when it needs one,
   where the choice was a restart or every tool on every turn;
   and by 300 for `backend` on the core tools that work on iOS through `simctl` too, #2451, after what `auto` means moved
-  from each tool's schema to the server's instructions);
+  from each tool's schema to the server's instructions;
+  and by 800 for `cpu_idle_pct` in the admission prediction, #5479, which passed it by 34 bytes; the rest is room for
+  the next small additions);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -872,8 +874,9 @@ the server printed.
 flags that limit clients limit MCP's, not the socket's, and are refused without `--mcp-http`). With no `ADDR` it is the host config's
 `mcp.http`, else 127.0.0.1:8377. `session_open {mcp: {}}` on the socket then answers a session's own
 endpoint ([mcp-safety.md](mcp-safety.md) "A token for one session's device"), and `session_close` on either front ends it.
-A session that another process ends loses its token within 2 seconds. A SIGTERM waits for the calls of both.
-Under `--launcher-pid` an open MCP session keeps the server, as an open connection does.
+A session that another process ends loses its token within 2 seconds. A SIGTERM waits for the calls of both. `--pid-file`,
+`--launcher-pid` and `--orphan-idle` are `simee serve`'s own ([api.md](api.md) "Private server"): the file names the socket, the log
+names the MCP address, and an open MCP session keeps an orphaned server up as a connection does.
 
 ### Readiness
 

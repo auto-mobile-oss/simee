@@ -927,10 +927,13 @@ simee call farm_status                     # the ceiling, devices running, the q
   next chunk) starts. Waiting boots of a capped platform start beside one that is already booting,
   up to the cap, still in the queue's order. A boot started before the cap was set, or outside
   simee, isn't counted, nor is the one `golden_ensure` does to prepare a golden.
-- **`farm_status`**: `ceiling`, `limits` (the host ceiling and each cap: `scope`, `used`, `limit`, `remaining`), `running` and `devices` (each with its CPU, footprint and, on Android, `vcpus`), `queue`
+- **`farm_status`**: `ceiling`, `limits` (the host ceiling and each cap: `scope`, `used`, `limit`, `remaining`), `running` and `devices` (each with its CPU, footprint, `lease` (`{owner, session?, expires_in_s, persist}`, null for a free one; `devices` rows have it too) and, on Android, `vcpus`), `queue`
   in order (position, pid, method, devices, `waiting` or `booting`, `waited_s`, `booting_s`) and
   `headroom`: per platform, how many more phones the host admits now booting one at a time,
-  ceiling included, and the verdict and reasons for one more; and `recordings`: what the host's
+  ceiling included, the verdict and reasons for one more, and of the devices already running how
+  many are `booted`, `held` and `reusable` (free to a session: that many `session_open`s of the
+  platform and form factor each take one without a boot, picked as `session_open` picks; null when
+  the devices can't be listed; form factors other than phones appear when one is booted); and `recordings`: what the host's
   `recordings/` takes (`bytes`, `kept_bytes`, `quota`, and the `backlog` waiting for the
   transcode with its `ceiling`), with `rings`: the always-on rings of the answering process
   (`devices`, `budget_bytes`, `resident_bytes` and `reserved_bytes`).
@@ -957,7 +960,7 @@ One file sets a host up, with no environment (#4280):
 
 ```toml
 # /etc/simee/host.toml
-state_dir = "/var/lib/simee"        # and socket, namespace, [ports] emu = "6000-6511"
+state_dir = "/var/lib/simee"        # and cache_dir, download_dir, run_dir, avd_dir, android_sdk_dir, ios_device_set, xcode_dir, socket, namespace, [ports] emu = "6000-6511"
 goldens = ["android-36"]            # `ready` is false while one is missing
 
 [ceilings]                          # farm_ceiling
@@ -991,7 +994,7 @@ simee ready                         # {"ready": true, "reasons": [], "capacity":
   state directory. Applying again changes nothing. A pool or cap that an earlier apply made and the file no
   longer names is removed; one made by hand stays, under `kept`. A pool with a device leased or in
   a session is not deleted: it is named under `failed`, and a running server tries again after 2 s, then less often, down to every 30 s. `restart` names the
-  changed settings that wait for the next start: `namespace`, `state_dir`, `socket`, `ports`, `mcp` and `logging`.
+  changed settings that wait for the next start: `namespace`, the directories (`state_dir` and the others), `socket`, `ports`, `mcp` and `logging`.
 - **One service for the socket and MCP**: `simee service install ... -- --mcp-http` runs `simee serve` with an MCP
   listener at the file's `mcp.http` ([mcp.md](mcp.md#one-process-for-the-socket-and-mcp)).
 - **Goldens** are not built by an apply: build them with `golden_ensure` (iOS) or by creating an AVD of the

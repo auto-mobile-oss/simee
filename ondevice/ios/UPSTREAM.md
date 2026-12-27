@@ -123,3 +123,5 @@ contributors, so the imported tree stays Apache-2.0 under `ondevice/android/LICE
   are not part of this import; the runner does not depend on them.
 - The build is `scripts/ondevice-build.sh`, unsigned (`CODE_SIGNING_ALLOWED=NO`) like upstream's
   simulator builds, with the Xcode versions it is checked with pinned there (`XCODE_SUPPORTED`).
+- #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in the prototype agent where the app has a Keychain.
+  `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.

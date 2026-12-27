@@ -80,8 +80,8 @@ struct Cli {
     verbose: bool,
     /// The iOS device set to work in: a directory of simulators, as `simctl --set` takes (`create`
     /// makes it). Its devices boot with no Simulator.app window. Default: `$SIMEE_IOS_DEVICE_SET`,
-    /// else the default set; `--set ''` is the default set. For `serve` and `mcp`, set
-    /// `SIMEE_IOS_DEVICE_SET` instead.
+    /// else the default set; `--set ''` is the default set. For `serve` and `mcp`, use
+    /// `--ios-device-set` instead.
     #[arg(long, global = true, value_name = "DIR")]
     set: Option<String>,
     /// simee's state directory for this command, as `SIMEE_STATE_DIR` sets it (which this beats): the
@@ -89,6 +89,35 @@ struct Cli {
     /// Not with a namespace, which has a state directory of its own.
     #[arg(long, global = true, value_name = "DIR")]
     state_dir: Option<std::path::PathBuf>,
+    /// Where simee keeps what it can make again: built helpers, unpacked kernels, renderer checks
+    /// (also `SIMEE_CACHE_DIR`). A server and its clients need the same one.
+    #[arg(long, global = true, value_name = "DIR")]
+    cache_dir: Option<std::path::PathBuf>,
+    /// Keep downloaded archives here and look here before downloading: SDK packages and iOS
+    /// runtimes (also `SIMEE_DOWNLOAD_DIR`). Without it simee keeps none.
+    #[arg(long, global = true, value_name = "DIR")]
+    download_dir: Option<std::path::PathBuf>,
+    /// Where simee keeps locks, network segments and sockets with short paths (also
+    /// `SIMEE_RUN_DIR`). Every simee on this host should share one: with different ones, two
+    /// emulators don't see each other's locks.
+    #[arg(long, global = true, value_name = "DIR")]
+    run_dir: Option<std::path::PathBuf>,
+    /// Where Android virtual devices are (also `SIMEE_AVD_DIR`): simee, `emu` and every tool simee
+    /// runs use it, over `ANDROID_AVD_HOME`. Moves no device that exists.
+    #[arg(long, global = true, value_name = "DIR")]
+    avd_dir: Option<std::path::PathBuf>,
+    /// The Android SDK, with its system images and simee's renderer (also `SIMEE_ANDROID_SDK_DIR`),
+    /// over `ANDROID_HOME` and the saved location. One that isn't there yet is where installs go.
+    #[arg(long, global = true, value_name = "DIR")]
+    android_sdk_dir: Option<std::path::PathBuf>,
+    /// The iOS device set of a server and of commands that name no `--set` (also
+    /// `SIMEE_IOS_DEVICE_SET`): a directory of simulators.
+    #[arg(long, global = true, value_name = "DIR")]
+    ios_device_set: Option<std::path::PathBuf>,
+    /// Where simee installs an Xcode, and one more place it looks for them (also
+    /// `SIMEE_XCODE_DIR`). Default: `/Applications`.
+    #[arg(long, global = true, value_name = "DIR")]
+    xcode_dir: Option<std::path::PathBuf>,
     /// Isolate this job's simee under one name (also `SIMEE_NAMESPACE`): a private socket, state
     /// directory, iOS device set and console-port block, each still overridden by its own
     /// variable. See docs/farm.md "Namespaces".
@@ -2829,9 +2858,9 @@ enum Cmd {
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
         metrics: Option<String>,
         #[command(flatten)]
-        daemon: Box<ServeDaemon>,
-        #[command(flatten)]
         mcp: Box<ServeMcp>,
+        #[command(flatten)]
+        daemon: Box<ServeDaemon>,
     },
     /// Check or apply a host config: one file with this host's pools, ceilings and server settings (docs/farm.md "A host service").
     Config {
@@ -3204,7 +3233,7 @@ struct ServeDaemon {
     /// Removing the file makes the server drain and exit.
     #[arg(long, value_name = "PATH")]
     pid_file: Option<std::path::PathBuf>,
-    /// The process that launched this server: once it is gone and no connection has been open for
+    /// The process that launched this server: once it is gone and no connection or MCP session has been open for
     /// `--orphan-idle`, drain and exit as SIGTERM does (Unix only).
     #[arg(long, value_name = "PID")]
     launcher_pid: Option<u32>,
@@ -3227,13 +3256,13 @@ fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io:
 }
 
 /// [`daemon_start`] for `simee serve` on `socket`: it counts connections, those that came and went
-/// between two looks too, and the sessions of its `--mcp-http` listener.
+/// between two looks too, and the sessions of its MCP listener.
 fn serve_daemon_start(d: &ServeDaemon, socket: &std::path::Path, mcp: Option<&sim_mcp::http::Running>) -> std::io::Result<()> {
     // A Windows pipe's name is absolute as it is.
     let bound = if cfg!(unix) { std::path::absolute(socket)? } else { socket.to_owned() };
     let seen = std::cell::Cell::new(0);
-    let mcp_sessions = mcp.map(|running| running.session_counter());
-    let connections = move || {
+    let mcp_sessions = mcp.map(sim_mcp::http::Running::session_counter);
+    let clients = move || {
         let (open, made) = sim_api::connections();
         open + (made - seen.replace(made)) + mcp_sessions.as_ref().map_or(0, |count| count())
     };
@@ -3241,7 +3270,7 @@ fn serve_daemon_start(d: &ServeDaemon, socket: &std::path::Path, mcp: Option<&si
     daemon_start(
         flags,
         || sim_mcp::daemon::Record::of_socket(&bound),
-        Box::new(connections),
+        Box::new(clients),
         |reason| {
             sim_core::serve_log::info("simee", &format!("simee serve: {reason}: shutting down"));
             sim_mcp::daemon::remove_registered();
@@ -3534,12 +3563,24 @@ fn real_main() -> Result<()> {
         Some(cli) => cli,
         None => Cli::parse_from(args),
     };
-    if let Some(dir) = &cli.state_dir {
-        namespace::enter_state_dir(dir, namespace.as_deref())?;
-    }
+    namespace::enter_dirs(
+        &[
+            ("--state-dir", "SIMEE_STATE_DIR", cli.state_dir.as_deref()),
+            ("--cache-dir", sim_core::dirs::CACHE_ENV, cli.cache_dir.as_deref()),
+            ("--download-dir", sim_core::dirs::DOWNLOAD_ENV, cli.download_dir.as_deref()),
+            ("--run-dir", sim_core::dirs::RUN_ENV, cli.run_dir.as_deref()),
+            ("--avd-dir", sim_core::dirs::AVD_ENV, cli.avd_dir.as_deref()),
+            ("--android-sdk-dir", sim_core::dirs::SDK_ENV, cli.android_sdk_dir.as_deref()),
+            ("--ios-device-set", sim_core::device::DEVICE_SET_ENV, cli.ios_device_set.as_deref()),
+            ("--xcode-dir", sim_core::dirs::XCODE_ENV, cli.xcode_dir.as_deref()),
+        ],
+        namespace.as_deref(),
+    )?;
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
-        anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
+        anyhow::bail!(
+            "--set names the device set of one command; start a server on a set with --ios-device-set DIR or SIMEE_IOS_DEVICE_SET=<dir>"
+        );
     }
     let host = match &cli.command {
         Cmd::Serve { config: Some(path), .. } | Cmd::Mcp { action: None, config: Some(path), .. } => {
@@ -3566,7 +3607,7 @@ fn real_main() -> Result<()> {
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket, log, metrics, daemon, mcp, .. } => {
+        Cmd::Serve { socket, log, metrics, mcp, daemon, .. } => {
             log.install("serve", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
