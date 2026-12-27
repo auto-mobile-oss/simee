@@ -339,9 +339,11 @@ impl Manifest {
             .ok_or_else(|| Error::NoArchive(path.to_string(), host.to_string()))
     }
 
-    /// The license package `path` is under, with the text the repository shows for it.
-    pub fn license_of(&self, path: &str) -> Option<&License> {
-        let id = self.packages.iter().filter(|p| p.path == path).find_map(|p| p.license.as_deref())?;
+    /// The license `d` is under, with the text the repository shows for it. It is that version's own: one path's
+    /// dev version can be under the preview license while its stable one is under the SDK License.
+    pub fn license_of(&self, d: &Download) -> Option<&License> {
+        let same = |p: &&RemotePackage| p.path == d.path && p.revision == d.revision && p.channel == d.channel;
+        let id = self.packages.iter().filter(same).find_map(|p| p.license.as_deref())?;
         self.licenses.iter().find(|l| l.id == id)
     }
 

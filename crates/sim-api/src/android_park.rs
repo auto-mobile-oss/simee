@@ -502,7 +502,7 @@ pub(crate) fn parked_states(devices: &[Device]) -> std::collections::HashMap<Str
     Records::default_records().map(|r| parked_states_in(&r, devices)).unwrap_or_default()
 }
 
-fn parked_states_in(records: &Records, devices: &[Device]) -> std::collections::HashMap<String, (bool, Option<u64>)> {
+pub(crate) fn parked_states_in(records: &Records, devices: &[Device]) -> std::collections::HashMap<String, (bool, Option<u64>)> {
     let mut out = std::collections::HashMap::new();
     for d in devices {
         let Some(pid) = d.running.as_ref().filter(|r| r.simee).map(|r| r.pid) else { continue };

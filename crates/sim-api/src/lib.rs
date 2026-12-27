@@ -106,9 +106,12 @@ mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
+#[cfg(all(test, unix))]
+mod error_codes_tests;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 pub use pool_timer::run_pools;
+mod device_incidents;
 mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -120,6 +123,7 @@ mod device_reset;
 mod device_snapshot;
 mod failure;
 mod farm;
+mod farm_metrics;
 mod finish;
 mod focus_navigate;
 mod forward;
@@ -189,6 +193,7 @@ mod methods;
 pub mod metrics;
 mod mic_source;
 mod perf_query;
+mod perf_watch;
 #[cfg(test)]
 mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.

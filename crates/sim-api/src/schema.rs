@@ -702,7 +702,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // storage, reclaim and storage_mark (#1495)
         "kinds" => Strings,
         "unused_days" => Int,
-        "orphaned" | "broken" => Bool,
+        "orphaned" | "broken" | "errors" => Bool,
         // reclaim's trim (#2751)
         "trim" if method == "reclaim" => Bool,
         // reclaim's dedupe (#2750)
@@ -1384,7 +1384,8 @@ mod tests {
         assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
-        assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
+        assert_eq!(schema("help"), json!({"type": "object", "properties": {"errors": {"type": "boolean"}}}));
+        assert_eq!(schema("identity"), json!({"type": "object", "properties": {}}));
     }
 
     #[test]
@@ -1875,7 +1876,7 @@ mod tests {
         let err = check_known("logs", &json!({"zzzzzz": 1})).expect_err("far");
         assert!(err.contains("no parameter `zzzzzz`; it takes ") && !err.contains("did you mean"), "{err}");
         // A method with none says so.
-        let err = check_known("help", &json!({"method": "x"})).expect_err("help takes none");
+        let err = check_known("identity", &json!({"method": "x"})).expect_err("identity takes none");
         assert!(err.contains("`method`") && err.contains("takes no parameters"), "{err}");
     }
 
