@@ -30,7 +30,7 @@ use super::export_mp4::write_mp4;
 use super::export_webm::write_webm;
 use super::read::{inside, redact_flow_row};
 use super::{Recorders, need_id};
-use crate::params::{need_str, opt_bool};
+use crate::params::{need_str, opt_bool, str_param};
 use crate::stream::opt_int;
 
 /// What a format's writer is given.
@@ -106,7 +106,8 @@ impl Recorders {
     /// `recording_export`.
     pub(super) fn export(&self, p: &Value) -> Result<Value, String> {
         let format = need_str(p, "format")?;
-        let path = need_str(p, "path")?;
+        let id = need_id(p)?;
+        let path = str_param(p, "path").ok_or("`path` must be given: only a session opened with `artifacts` has a folder for the file")?;
         let write = FORMATS
             .iter()
             .find(|(n, _)| *n == format)
@@ -119,7 +120,6 @@ impl Recorders {
         let replace = opt_bool(p, "replace")?.unwrap_or(true);
         crate::inspect::refuse_existing(Path::new(path), replace)?;
         let range = range(p)?;
-        let id = need_id(p)?;
         let (device, manifest) = self.read(id)?;
         if manifest.state.is_live() {
             return Err(format!("recording {id} is still being recorded ({:?}): stop it before exporting it", manifest.state));

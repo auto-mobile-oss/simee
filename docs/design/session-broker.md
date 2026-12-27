@@ -583,6 +583,18 @@ As built (#5455): `admission: wait` and `state`.
   receipt's acquisition has `baseline` {name, kind, golden?} and `restore_ms`. Android has no recorded
   goldens: name a snapshot. Goldens themselves are never handed to a session.
 
+As built (#4283): `session_open {artifacts: {dir, capture}}` is one folder for what a session produces.
+
+- A call with the session's `owner` and no `path` leaves its file there: `screenshots/`, `recordings/`,
+  `crashes/`, `logs/`, and `outputs/` for an MCP result too big to send inline. The replies keep their shape.
+- `capture` polls nothing: the open notes the cursors of `failures_watch` and `logs_watch` in the session's
+  record, and the end reads from there before the reset, in whatever process it runs. What the device dropped
+  by then is missed, so a long session's Android log is what logcat still holds. iOS's log is read by time,
+  since its feed ends when nobody reads it for 5 minutes. A `session_close` on iOS waits up to 25 s for a
+  first crash report, which macOS files seconds late; a session that ends by itself doesn't wait.
+- `manifest.json` lists the files, the `incidents` (crashes, ANRs, a lost device) and `warnings`: what was
+  asked for and couldn't be had.
+
 As built (#4122): `session_open {provider}` leases a hosted Android device instead of matching a
 local one. Providers are off unless `<state dir>/broker/providers.json` names them, because a hosted
 device can cost money: `{"providers": {"lab": {"kind": "adb", "address": "host:5555"}, "farm":

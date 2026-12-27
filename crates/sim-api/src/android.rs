@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::Android;
-use sim_core::device::DeviceInfo;
 use sim_core::error_detail::app_failure;
 use sim_core::fold::StockPosture;
 use sim_core::form_factor::Posture;
@@ -48,10 +47,6 @@ impl Session {
 
     pub fn backend(&mut self) -> &Android {
         self.android.get_or_insert_with(crate::host_android)
-    }
-
-    pub fn devices(&mut self) -> Vec<DeviceInfo> {
-        self.backend().devices()
     }
 }
 
