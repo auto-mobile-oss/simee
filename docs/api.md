@@ -341,6 +341,11 @@ passwords from files only you can read, never its command line) and names the fe
 build and the other usual `pm` failures say what to pass; a stalled install says it timed out after 300 s. The native path needs
 simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why.
 
+An install the package manager refuses ends with what `apk_check` (#5474) finds of its .apk files, one `apk_check: <sentence>
+(<code>, <file>)` line each: libraries for no ABI the device runs, a missing or mismatched split, a `minSdkVersion` above the
+device's, no signature or another signer's. Only a refusal runs the check, so a good install costs nothing more, and a check that
+can't run leaves the error as it was. `apk_check {path, paths?, device?}` runs it before an install, with no device needed.
+
 Two guards, on `install` and `uninstall` (#4780). `signing_sha256` is the complete set of certificates the installed app must be
 signed with, as `app_info` lists them; any other set, or one that can't be read, is refused and the app is left as it is
 (`install` of an app that isn't there goes ahead; `uninstall` of one is refused). `install {allow_destructive_recovery: true}`

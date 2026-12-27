@@ -1696,6 +1696,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
     ),
     (
+        "apk_check",
+        "path, paths?, device?",
+        "Whether an app's APKs will install and run, and why not (#5474), before `install`. path and paths as `install` takes them: an .apk or a \
+         directory of splits, and more splits. The files are read on this host; with `device`, its ABIs, API level, page size and the installed copy's \
+         signer are read over the adb `install` uses (simee's own client, else the `adb` binary), so there is no `backend`. Checks: native \
+         libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); \
+         required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. \
+         Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, \
+         reason}]}: read `not_checked` before trusting `nothing_found`. An `install` the package manager refuses has the matching findings in its error",
+    ),
+    (
         "uninstall",
         "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: backend?(auto|native|stock), set?",
         "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have",
@@ -4431,6 +4442,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
+    "apk_check",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -4921,7 +4934,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let searched = set.clone().ok().flatten();
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).
-    let _aboard = sim_core::park::before(method).reaches().then(|| {
+    let _aboard = (sim_core::park::before(method).reaches() && !host_only(method, p)).then(|| {
         let query = str_param(p, "device").unwrap_or("booted");
         crate::park::BOARD.board_call(method, query, set.clone().ok().flatten())
     });
@@ -5090,11 +5103,17 @@ fn with_flag(result: Value, key: &str, null_too: bool) -> Value {
     }
 }
 
+/// Whether the call names no device and means none: `booted` doesn't stand for a missing `device` in an
+/// `apk_check` (#5474), so no device is woken or kept from being parked for it.
+fn host_only(method: &str, p: &Value) -> bool {
+    method == "apk_check" && p.get("device").is_none_or(Value::is_null)
+}
+
 /// What a parked device needs before `method` (#653, #2717, `sim_core::park::before`): continued
 /// first for a method that reaches it, left parked for a read the host answers, and a `passive`
 /// call that needs it refused. Costs one directory read when no device is parked.
 fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> Result<Prior, String> {
-    if sim_core::park::before(method) == sim_core::park::Before::Nothing || !crate::park::any_parked() {
+    if sim_core::park::before(method) == sim_core::park::Before::Nothing || host_only(method, p) || !crate::park::any_parked() {
         return Ok(Prior::Untouched);
     }
     match resolve(s, p) {
@@ -6519,6 +6538,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
+        // Files on the host; with a `device`, the Android backend's (#5474).
+        "apk_check" if host_only(method, p) => crate::apk_check::call(p, None),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
