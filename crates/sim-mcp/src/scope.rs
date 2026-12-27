@@ -15,8 +15,8 @@
 //! file, never the token, so it stays out of tool results and logs. A client that can't read this
 //! host's files asks for the value with `inline_token: true` (#5456): it is added to the reply here,
 //! above `sim-api`, so no session record, receipt or call trace ever holds it; a result kept as a
-//! file leaves it out ([`inline_token`]) and a finished task gives it to one `tasks/get`
-//! ([`forget_token`]). It is compared in constant time against every live scope. It dies when `session_close` runs (revoked before the device is reset),
+//! file leaves it out (`inline_token`) and a finished task gives it to one `tasks/get`
+//! (`forget_token`). It is compared in constant time against every live scope. It dies when `session_close` runs (revoked before the device is reset),
 //! when the session ends any other way, or when the server stops.
 //!
 //! The token's client can't heartbeat the session (it is served no session tools), so the server
