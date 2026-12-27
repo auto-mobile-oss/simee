@@ -1,4 +1,4 @@
-Found by: x86cache tests::a_copys_way_out_leads_to_the_block_without_groups_at_its_own_address
+Found by: x86cache tests::the_way_out_of_a_copy_leads_to_the_block_without_groups_at_its_own_address
 
 --- a/crates/emu-x86cache/src/books.rs
 +++ b/crates/emu-x86cache/src/books.rs

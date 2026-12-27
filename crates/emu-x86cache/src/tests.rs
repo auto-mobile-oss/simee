@@ -1172,7 +1172,7 @@ fn a_copy_is_the_block_as_it_was_published_at_the_other_address() {
 }
 
 #[test]
-fn a_copys_way_out_leads_to_the_block_without_groups_at_its_own_address() {
+fn the_way_out_of_a_copy_leads_to_the_block_without_groups_at_its_own_address() {
     let r = Rig::new(1 << 16);
     let (here, next) = (key(1, 0x40), key(1, 0x80));
     let without = |k: Key| Key { mode: CodeMode(MODE | CodeMode::ALONE), ..k };
