@@ -11,7 +11,7 @@ use sim_android::apps::Adb;
 use sim_core::android_install as rules;
 use sim_core::intent::User;
 
-use crate::params::opt_bool;
+use crate::params::{opt_bool, str_param, strings};
 
 /// The APKs in the directory `dir`, the base first.
 pub(crate) fn splits_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -21,6 +21,22 @@ pub(crate) fn splits_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
         return Err(format!("{} has no .apk in it: give a base APK and its splits", dir.display()));
     }
     Ok(names.into_iter().map(|n| dir.join(n)).collect())
+}
+
+/// The files an `install` or `apk_check` names: `path` (a directory of splits is every APK in it, the
+/// base first, #4780), then `paths`.
+pub(crate) fn files(p: &Value) -> Result<Vec<PathBuf>, String> {
+    if p.get("paths").is_some_and(|v| !v.is_null() && !v.is_array()) {
+        return Err("`paths` is a list of .apk paths".into());
+    }
+    let mut files: Vec<PathBuf> = str_param(p, "path").map(PathBuf::from).into_iter().collect();
+    if let [dir] = files.as_slice()
+        && dir.is_dir()
+    {
+        files = splits_in(dir)?;
+    }
+    files.extend(strings(p, "paths").into_iter().map(PathBuf::from));
+    Ok(files)
 }
 
 /// The package of the APK at `file`, or with `set` of the base APK in the APK set there.
@@ -38,7 +54,7 @@ pub(crate) fn package_of(file: Option<&PathBuf>, set: bool) -> Result<String, St
 }
 
 /// The certificates the installed `package` is signed with, as `app_info` lists them.
-fn installed_signers(adb: &Adb, package: &str) -> Result<Vec<String>, String> {
+pub(crate) fn installed_signers(adb: &Adb, package: &str) -> Result<Vec<String>, String> {
     let sources = adb.app_sources(package)?;
     if let Some(why) = sources.signing_error {
         return Err(format!("the installed `{package}`'s signing certificates can't be read ({why}), so it is left as it is"));

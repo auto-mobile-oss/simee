@@ -1,9 +1,11 @@
 //! `cargo xtask prototype-models [--check]`: the Kotlin and Swift prototype models that `ondevice/`
 //! commits, written from the prototype contract. The contract's validators own what a value may be;
-//! these are only the shapes the on-device code decodes into.
+//! these are only the shapes the on-device code decodes into. The lists of what each renderer
+//! advertises are written with them (`capabilities.rs`).
 //!
 //! A port of AutoMobile's `scripts/prototype/generate-prototype-spec-models.ts` (#4056).
 
+mod capabilities;
 mod contract;
 mod node_action;
 mod render;
@@ -21,7 +23,7 @@ use render::Context;
 use selection::{Language, MODELS, Selection, TYPE_REFS, TypedEntries};
 
 pub const USAGE: &str = "       cargo xtask prototype-models [--check]\n  \
-     prototype-models rewrite the Kotlin and Swift prototype models under ondevice/ from the contract; --check only says which is stale";
+     prototype-models rewrite the Kotlin and Swift prototype models and capability lists under ondevice/ from the contract; --check only says which is stale";
 
 /// The contract's real path: `ondevice/schemas/` has a link to it, which a Windows checkout may hold as a text file.
 const CONTRACT: &str = "crates/sim-prototype/contract/prototype-spec-contract.json";
@@ -50,12 +52,15 @@ impl Sources {
     fn files(&self) -> [(&'static str, &str); 2] {
         [(KOTLIN_OUTPUT, &self.kotlin), (SWIFT_OUTPUT, &self.swift)]
     }
+}
 
-    /// The files that `read` doesn't have or that say something else, line endings aside.
-    fn stale(&self, read: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, &str)> {
-        let current = |path: &str, text: &str| read(path).is_some_and(|t| t.replace('\r', "") == text);
-        self.files().into_iter().filter(|(path, text)| !current(path, text)).collect()
-    }
+/// The `files` that `read` doesn't have or that say something else, line endings aside.
+fn stale<'a>(
+    files: impl IntoIterator<Item = (&'static str, &'a str)>,
+    read: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, &'a str)> {
+    let current = |path: &str, text: &str| read(path).is_some_and(|t| t.replace('\r', "") == text);
+    files.into_iter().filter(|(path, text)| !current(path, text)).collect()
 }
 
 /// Renders the selected definitions, in selection order, into both languages.
@@ -106,9 +111,11 @@ fn report(stale: &[(&str, &str)]) -> String {
 
 /// Rewrites the stale files, or with `check` fails with one line for each.
 fn update(root: &Path, check: bool) -> Result<String, String> {
-    let contract = std::fs::read_to_string(root.join(CONTRACT)).map_err(|e| format!("{CONTRACT}: {e}"))?;
-    let sources = sources(&contract)?;
-    let stale = sources.stale(|path| std::fs::read_to_string(root.join(path)).ok());
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"));
+    let sources = sources(&read(CONTRACT)?)?;
+    let lists = capabilities::render(&read(capabilities::SOURCE)?)?;
+    let files = sources.files().into_iter().chain(lists.iter().map(|(path, text)| (*path, text.as_str())));
+    let stale = stale(files, |path| read(path).ok());
     if stale.is_empty() {
         return Ok("the prototype models are current".to_owned());
     }
