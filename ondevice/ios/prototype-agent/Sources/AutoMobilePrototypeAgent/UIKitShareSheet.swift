@@ -7,6 +7,8 @@
     final class UIKitShareSheet: PrototypeShareSheet {
         /// How long the outcome may trail the sheet's own closing.
         private static let outcomeGrace: Duration = .seconds(1)
+        /// How long the sheet has to come up.
+        private static let startTimeout: Duration = .seconds(5)
 
         private var controller: ActivityController?
         private var waiting: CheckedContinuation<PrototypeShareOutcome, Never>?
@@ -73,9 +75,17 @@
                         self.finish(controller, .cancelled)
                     }
                 }
-                presenter.present(controller, animated: true)
-                // UIKit refuses a presentation without saying so.
-                if presenter.presentedViewController !== controller { finish(controller, .unavailable) }
+                presenter.present(controller, animated: true) { [weak self, weak controller] in
+                    controller?.isUp = true
+                    // Too late: the call already has its answer.
+                    if let controller, self?.controller !== controller { controller.dismiss(animated: false) }
+                }
+                // UIKit refuses a presentation without saying so. `presentedViewController` can't tell:
+                // on iOS 27 it isn't the sheet yet when `present` returns.
+                Task { @MainActor in
+                    try? await Task.sleep(for: Self.startTimeout)
+                    if !controller.isUp { self.finish(controller, .unavailable) }
+                }
             }
         }
 
@@ -109,6 +119,8 @@
     /// Reports its own dismissal: UIKit does not always call the completion handler for one.
     private final class ActivityController: UIActivityViewController {
         var onDismissed: (() -> Void)?
+        /// UIKit has finished presenting it.
+        var isUp = false
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
