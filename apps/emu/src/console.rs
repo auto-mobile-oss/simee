@@ -334,6 +334,10 @@ fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Opti
     const SLEEP: u16 = 142;
     const POWER: u16 = 116;
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+    /// What passes with the guest awake before it is given another chance to sleep, and how often. After a boot, jobs hold
+    /// wake locks for nothing until Android ends them after 10 minutes.
+    const AWAKE_NS: u64 = 4 * 60 * 1_000_000_000;
+    const CHANCES: usize = 6;
     let clock = &info.clock;
     if ns < LONG_STEP_NS || !clock.may_sleep() || clock.is_frozen() {
         return Ok((clock.step(ns)?, None));
@@ -348,14 +352,33 @@ fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Opti
     let power = info.battery.state();
     info.battery.update(|b| (b.ac_online, b.status) = (false, Status::Discharging));
     key(SLEEP);
-    let slept = clock.step_asleep(ns, PATIENCE);
+    let (mut substeps, mut deadlines) = (0, 0);
+    let slept = (|| {
+        let mut pass = |ns| -> Result<(), emu_vmm::clock::ClockError> {
+            let awake = clock.step(ns)?;
+            (substeps, deadlines) = (substeps + awake.substeps, deadlines + awake.deadlines);
+            Ok(())
+        };
+        let mut slept = clock.step_asleep(ns, PATIENCE)?;
+        for _ in 0..CHANCES {
+            if slept.left_ns == 0 {
+                return Ok(slept);
+            }
+            let awake = slept.left_ns.min(AWAKE_NS);
+            pass(awake)?;
+            let on = clock.step_asleep(slept.left_ns - awake, PATIENCE / 3)?;
+            slept = emu_vmm::clock::Slept { naps: slept.naps + on.naps, left_ns: on.left_ns };
+        }
+        if slept.left_ns > 0 {
+            pass(slept.left_ns)?;
+        }
+        Ok(slept)
+    })();
     info.battery.update(|b| (b.ac_online, b.status) = (power.ac_online, power.status));
+    // Last: Android drops a key that is older than 10 s by its uptime.
     key(POWER);
     let slept = slept?;
-    let report = match slept.left_ns {
-        0 => emu_vmm::clock::StepReport { substeps: slept.naps, deadlines: 0, status: clock.status() },
-        left => clock.step(left)?,
-    };
+    let report = emu_vmm::clock::StepReport { substeps: substeps + slept.naps, deadlines, status: clock.status() };
     Ok((report, Some(slept)))
 }
 

@@ -507,10 +507,10 @@ impl GuestClock {
             return;
         }
         *locked(&self.sleep.roused) = Some(Instant::now());
-        if self.is_asleep() {
-            if let Some(b) = self.bound() {
-                b.backend.kick_all();
-            }
+        if self.is_asleep()
+            && let Some(b) = self.bound()
+        {
+            b.backend.kick_all();
         }
     }
 

@@ -289,12 +289,12 @@ impl Vm {
         distributor(ffi::GICD_IROUTER32 + ((intid - 32) * 8) as u16)
     }
 
-    /// Whether any of the SPIs `spis` is pending and enabled in the distributor. Callable from any thread.
+    /// Whether any of the SPIs `spis`, whole registers of 32, is pending and enabled in the distributor. Callable from any thread.
     pub fn spi_waits(spis: std::ops::Range<u32>) -> Result<bool> {
-        if spis.start < 32 || spis.end > 1020 {
-            return Err(Error::Invalid("SPI INTIDs must be in 32..1020"));
+        if spis.start < 32 || spis.end > 1020 || !spis.start.is_multiple_of(32) || !spis.end.is_multiple_of(32) {
+            return Err(Error::Invalid("SPI INTIDs must be in 32..1020, in whole registers of 32"));
         }
-        for word in spis.start / 32..spis.end.div_ceil(32) {
+        for word in spis.start / 32..spis.end / 32 {
             let at = |reg: u16| distributor(reg + (word * 4) as u16);
             if at(ffi::GICD_ISPENDR0)? & at(ffi::GICD_ISENABLER0)? != 0 {
                 return Ok(true);

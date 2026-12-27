@@ -498,7 +498,7 @@ impl VirtioPci {
     }
 
     /// The driver sets the device up or takes it down: a reset that was put off
-    /// ([`transport::Core::reset`]) happens now, and the vectors go with it.
+    /// ([`Core::reset`]) happens now, and the vectors go with it.
     fn forget(&self, s: &mut State) {
         if s.core.forget() {
             self.router.lock().forget_vectors();

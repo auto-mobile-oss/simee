@@ -78,7 +78,7 @@ pub trait VirtioDevice: Send {
     /// The driver reset the device while it ran, and may only be resuming. Linux resets every virtio device when the
     /// guest wakes, and a driver without `freeze` and `restore` then goes on as if nothing happened, with the queues
     /// and the state it had. A device with such a driver stops touching guest memory, keeps its state and answers true:
-    /// either [`VirtioDevice::go_on`] or [`VirtioDevice::reset`] follows ([`transport::Core::reset`]).
+    /// either [`VirtioDevice::go_on`] or [`VirtioDevice::reset`] follows (the transport decides which).
     fn keep(&mut self) -> bool {
         false
     }

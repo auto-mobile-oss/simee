@@ -2278,14 +2278,23 @@ it, and its uptime stands still meanwhile. An emulated device can do that too:
   work and stays awake), turns the screen off, waits for the guest to suspend, and moves the clock to its next alarm, again and again. The wall
   clock and `elapsedRealtime()` move, `uptimeMillis()` doesn't, and alarms fire. Then the charger and the screen come back, behind the lock
   screen if there is one. The answer says how often it slept: `step substeps=16 deadlines=0 naps=16`.
-- **Alarms can be late by up to a sixteenth of the step** (90 minutes of a day), so that a step has at most 16 naps: Android keeps itself
+- **Alarms can be late by up to a sixteenth of the step** (90 minutes of a day), so that a step has about 16 naps at most: Android keeps itself
   awake for about 5 s at each. To test something at a given time, step to that time.
-- **If the guest won't sleep** for 30 s, the rest of the step passes with it awake, in jumps, and the answer says so. An app holding a wake lock
-  does that (`dumpsys power` lists them). On API 33 `google_apis` it is Google's dialer, whose voicemail setup waits for a carrier
-  for minutes after each boot.
+- **If the guest won't sleep** for 30 s, because an app holds a wake lock, emu passes 4 minutes with it awake and tries again, up to 6 times.
+  After a boot that is common: Google's dialer waits for a carrier until Android ends its job after 10 minutes. If the guest still won't
+  sleep, the rest passes in jumps, and the answer says so; `dumpsys power` lists the wake locks.
+- **API 30 `google_apis` never sleeps**: its phone app asks for the signal strength every 20 s and holds a wake lock for the answer, in
+  airplane mode too. A long step there is as without the flag.
 
-Measured on 2026-12-26 (API 36 `google_apis`, M-series Mac): a day passed in 75 s, uptime went from 21 s to 96 s, and `system_server`,
-SurfaceFlinger and the open Settings app were the same processes after it.
+Measured on 2026-12-26 on an M-series Mac, two steps of a day each, the first 20 s after boot. `system_server`, SurfaceFlinger and the open
+Settings app were the same processes after them, and no app stopped responding except one on API 33:
+
+| Image | First day | Second day | Without `-allow-suspend` |
+|---|---|---|---|
+| API 36 `google_apis` | 72 s, 16 naps | 77 s | 35 s, `system_server` restarted |
+| API 36 `google_apis_playstore` | 126 s, 17 naps | 81 s | not run |
+| API 35 `google_apis` | 111 s, 16 naps | 86 s | 35 s, `system_server` restarted |
+| API 33 `google_apis` | 134 s, 17 naps | 91 s | 35 s, `system_server` restarted |
 
 How the guest sleeps: emu answers as PSCI 1.0 then, and Linux finds `SYSTEM_SUSPEND` (`hv/hvf.rs`), its `deep` sleep. Suspend-to-idle
 (`echo freeze > /sys/power/state`) isn't enough: this board has no idle driver, so Linux never stops its clocks and uptime runs on. The
@@ -2315,7 +2324,8 @@ Not yet verified on a device (#187's checks, which need a Mac):
 - nothing crashes or drifts after a resume.
 
 Android's network time (NITZ from the modem, NTP when automatic time is on) can still set the
-guest's wall clock back to the host's.
+guest's wall clock back to the host's, during a step through sleep too. For a wall clock that stays a day ahead, turn it off first:
+`adb shell settings put global auto_time 0`.
 
 ## Device locales (#4183)
 
