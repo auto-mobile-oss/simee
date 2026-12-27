@@ -578,6 +578,8 @@ the connection it already has.
   while the device policy still allows that call. After that, or once the file is gone, the read says
   it expired. The newest 256 are kept.
 - Clients of the 2025-03-26 revision, which has no `resource_link`, are sent every result inline.
+- In a broker session opened with `artifacts`, a kept result goes to `outputs/` in the session's directory
+  instead, and stays there.
 - Kept results are files only their owner can read, under `<state dir>/mcp-outputs/`, deleted after
   they expire or when the server ends. A file a tool wrote stays where it is.
 
