@@ -1,3 +1,3 @@
-# The one image left out of x86-soft-images/rest: two boots on simee's own CPU, once more if it fails, with the same emu (run 52090573921).
-# The owner accepted its license, microxr-sysimage-license, on 2026-12-27, for testing this image only.
-soft 36:ai-glasses
+# One image that x86-soft-images/rest couldn't get: it is on the dev channel only, and this emu says 404 where the script waited for "no stable
+# archive". Two boots on simee's own CPU, once more if it fails. The owner accepted its license, android-sdk-preview-license, on 2026-12-27.
+soft 36.1:android-automotive-ps16k

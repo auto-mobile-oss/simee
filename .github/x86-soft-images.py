@@ -255,7 +255,7 @@ def run():
                 cmd = [emu, "-provision", api, "-tag", tag, "-abi", "x86_64", "-channel", channel, "-create-avd", avd]
                 cmd += ["-no-golden", "-cores", cores, "-memory", mb]
                 got = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode("utf-8", "replace")
-                if (Path(os.environ["ANDROID_AVD_HOME"]) / f"{avd}.ini").exists() or "no stable archive" not in got and channel == "stable":
+                if (Path(os.environ["ANDROID_AVD_HOME"]) / f"{avd}.ini").exists():
                     break
             print(got[-1500:])
             subprocess.run([f"{os.environ['ANDROID_HOME']}/platform-tools/adb", "start-server"], capture_output=True)
