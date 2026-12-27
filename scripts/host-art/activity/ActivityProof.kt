@@ -49,10 +49,13 @@ import android.view.Display
 import android.view.DisplayInfo
 import android.view.Gravity
 import android.view.InputDevice
+import android.view.InsetsSource
+import android.view.InsetsState
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManagerGlobal
 import android.view.WindowRelayoutResult
@@ -86,6 +89,7 @@ object Natives {
 
   /** An APK is always as it was when opened: layoutlib 15's own answer locks a mutex that isn't there. */
   @JvmStatic external fun unchangedApks(apkAssets: Class<*>): Boolean
+  @JvmStatic external fun streamedAssets(apkAssets: Class<*>): Boolean
 
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
@@ -329,11 +333,12 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
   val windows = Windows(screen)
   val session: Map<String, Answer> =
     mapOf(
-      "addToDisplayAsUser" to { a -> windows.add(a[0], a[1] as WindowManager.LayoutParams); WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE or WindowManagerGlobal.ADD_FLAG_APP_VISIBLE },
+      "addToDisplayAsUser" to { a -> windows.add(a[0], a[1] as WindowManager.LayoutParams); bars(a[7] as InsetsState); WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE or WindowManagerGlobal.ADD_FLAG_APP_VISIBLE },
       "relayout" to { a ->
         val out = a.last() as WindowRelayoutResult
         out.frames.frame.set(windows.lay(a[0], a[1] as WindowManager.LayoutParams?, a[2] as Int, a[3] as Int))
         for (r in listOf(out.frames.displayFrame, out.frames.parentFrame)) r.set(screen)
+        bars(out.insetsState)
         out.mergedConfiguration.setConfiguration(config, config)
         0
       },
@@ -394,6 +399,24 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
   )
 }
 
+/** The heights of a phone's system bars, with three buttons: what the stock image has at this size. */
+const val TOP_BAR = 63
+const val NAVIGATION_BAR = 126
+
+/** Says where the system bars are. Nothing draws them: they are not the app's. */
+fun bars(state: InsetsState) {
+  state.setDisplayFrame(Rect(0, 0, WIDTH, HEIGHT))
+  val top = Rect(0, 0, WIDTH, TOP_BAR)
+  val bottom = Rect(0, HEIGHT - NAVIGATION_BAR, WIDTH, HEIGHT)
+  fun bar(n: Int, type: Int, at: Rect) = state.getOrCreateSource(InsetsSource.createId(null, n, type), type).setFrame(at).setVisible(true)
+  bar(0, WindowInsets.Type.statusBars(), top)
+  bar(0, WindowInsets.Type.navigationBars(), bottom)
+  for (type in listOf(WindowInsets.Type.mandatorySystemGestures(), WindowInsets.Type.tappableElement())) {
+    bar(0, type, top)
+    bar(1, type, bottom)
+  }
+}
+
 /** Where each window is: what the window manager's layout gives an app's own windows. */
 class Windows(private val screen: Rect) {
   private class Window(val attrs: WindowManager.LayoutParams) { val frame = Rect() }
@@ -413,7 +436,9 @@ class Windows(private val screen: Rect) {
     val a = it.attrs
     // A panel is placed in the window it is attached to; any other in the screen.
     val sub = a.type in WindowManager.LayoutParams.FIRST_SUB_WINDOW..WindowManager.LayoutParams.LAST_SUB_WINDOW
-    val within = if (sub) all[a.token]?.frame ?: screen else screen
+    val within = if (sub) all[a.token]?.frame ?: screen else Rect(screen)
+    if (!sub && a.fitInsetsTypes and WindowInsets.Type.statusBars() != 0) within.top += TOP_BAR
+    if (!sub && a.fitInsetsTypes and WindowInsets.Type.navigationBars() != 0) within.bottom -= NAVIGATION_BAR
     val width = if (a.width == WindowManager.LayoutParams.MATCH_PARENT) within.width() else w
     val height = if (a.height == WindowManager.LayoutParams.MATCH_PARENT) within.height() else h
     Gravity.apply(a.gravity, width, height, within, a.x, a.y, it.frame)
@@ -655,6 +680,10 @@ class OffScreen(private val w: Int, private val h: Int) {
   private val renderer = android.graphics.HardwareRenderer().apply {
     setSurface(reader.surface)
     isOpaque = false
+    // The light ThreadedRenderer sets from the theme's defaults: without it nothing casts a shadow.
+    val dp = DPI / 160f
+    setLightSourceGeometry(WIDTH / 2f, 0f, 500 * dp * (WIDTH / (450 * dp) + 2) / 3, 800 * dp)
+    setLightSourceAlpha(0.039f, 0.19f)
     setContentRoot(node)
   }
 
@@ -954,6 +983,7 @@ object ActivityProof {
     check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
     // API 36's is another method, and layoutlib 16 answers it.
     if (android.os.Build.VERSION.SDK_INT < 36) check(Natives.unchangedApks(android.content.res.ApkAssets::class.java)) { "ApkAssets.nativeIsUpToDate was not replaced" }
+    if (android.os.Build.VERSION.SDK_INT < 36) check(Natives.streamedAssets(android.content.res.AssetManager::class.java)) { "AssetManager's descriptors were not replaced" }
     SystemProperties.set("debug.choreographer.vsync", "false")
     val apart = System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()
     if (kotlin.math.abs(apart) > 1000) step("SystemClock was $apart ms off System.nanoTime(); one clock now: ${Natives.oneClock(SystemClock::class.java)}")

@@ -73,3 +73,20 @@ JNIEXPORT jboolean JNICALL Java_simee_host_Natives_unchangedApks(JNIEnv *env, jc
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   return r == JNI_OK;
 }
+
+static jobject no_fd(JNIEnv *env) {
+  (*env)->ThrowNew(env, (*env)->FindClass(env, "java/io/FileNotFoundException"), "no file descriptor for an asset on the host");
+  return 0;
+}
+static jobject no_non_asset_fd(JNIEnv *env, jclass c, jlong p, jint cookie, jstring n, jlongArray o) { return no_fd(env); }
+static jobject no_asset_fd(JNIEnv *env, jclass c, jlong p, jstring n, jlongArray o) { return no_fd(env); }
+
+// layoutlib 15's throw UnsupportedOperationException. The exception for a compressed asset makes a caller read
+// it as a stream instead: an app's own fonts load that way.
+JNIEXPORT jboolean JNICALL Java_simee_host_Natives_streamedAssets(JNIEnv *env, jclass c, jclass assets) {
+  JNINativeMethod m[] = {{"nativeOpenNonAssetFd", "(JILjava/lang/String;[J)Landroid/os/ParcelFileDescriptor;", (void *)no_non_asset_fd},
+                         {"nativeOpenAssetFd", "(JLjava/lang/String;[J)Landroid/os/ParcelFileDescriptor;", (void *)no_asset_fd}};
+  jint r = (*env)->RegisterNatives(env, assets, m, 2);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  return r == JNI_OK;
+}
