@@ -1361,7 +1361,7 @@ fn ios_answers_the_automobile_view_on_observe_and_watch() {
     let mut fake = Fake::default();
     let dev = device("ios-view");
     let view = json!({"view": "automobile"});
-    let mut ask = |fake: &mut Fake, method: &str, p: Value| call(fake, Platform::Ios, &dev, method, &p).unwrap_or_else(|e| panic!("{e}"));
+    let ask = |fake: &mut Fake, method: &str, p: Value| call(fake, Platform::Ios, &dev, method, &p).unwrap_or_else(|e| panic!("{e}"));
     *fake.screen.lock().expect("lock") = Some(before.clone());
     let raw = ask(&mut fake, "observe", json!({}));
     assert!(raw.get("view").is_none() && !raw.to_string().contains("\"$\""), "the frame as read");
