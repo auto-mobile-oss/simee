@@ -482,9 +482,10 @@ internal class CtrlProxyActionRouter(private val service: CtrlProxy) : CtrlProxy
     mimeType: String,
     size: Long,
     sha256: String,
+    item: Boolean,
   ) {
     service.launchRequestScope(requestId) {
-      service.prototypeMediaUploadController.begin(requestId, id, mimeType, size, sha256)
+      service.prototypeMediaUploadController.begin(requestId, id, mimeType, size, sha256, item)
     }
   }
 
@@ -508,6 +509,40 @@ internal class CtrlProxyActionRouter(private val service: CtrlProxy) : CtrlProxy
   override suspend fun abortPrototypeMedia(requestId: String?, id: String) {
     service.launchRequestScope(requestId) {
       service.prototypeMediaUploadController.abort(requestId, id)
+    }
+  }
+
+  override suspend fun putPrototypeMediaItem(
+    requestId: String?,
+    id: String,
+    upload: String,
+    name: String?,
+  ) {
+    service.launchRequestScope(requestId) {
+      service.prototypeMediaItemController.put(requestId, id, upload, name)
+    }
+  }
+
+  override suspend fun listPrototypeMedia(requestId: String?, id: String) {
+    service.launchRequestScope(requestId) {
+      service.prototypeMediaItemController.list(requestId, id)
+    }
+  }
+
+  override suspend fun readPrototypeMedia(
+    requestId: String?,
+    id: String,
+    item: String,
+    offset: Long,
+  ) {
+    service.launchRequestScope(requestId) {
+      service.prototypeMediaItemController.read(requestId, id, item, offset)
+    }
+  }
+
+  override suspend fun removePrototypeMedia(requestId: String?, id: String, items: List<String>) {
+    service.launchRequestScope(requestId) {
+      service.prototypeMediaItemController.remove(requestId, id, items)
     }
   }
 

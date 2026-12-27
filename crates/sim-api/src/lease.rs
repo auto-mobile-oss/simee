@@ -16,7 +16,7 @@
 //! costs one `stat`.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -165,6 +165,45 @@ pub(crate) fn holder(device: &str) -> Option<String> {
     with_table(|t| t.status(device, now_ms()).holder.map(|h| h.owner)).ok().flatten()
 }
 
+/// Every lease held now, from one read of the table: what a list of devices shows.
+pub(crate) struct Held {
+    /// `None`: the table can't be read.
+    by_device: Option<BTreeMap<String, Holder>>,
+    now: u64,
+}
+
+pub(crate) fn all_held() -> Held {
+    let now = now_ms();
+    Held { by_device: if vacant() { Some(BTreeMap::new()) } else { with_table(|t| t.holders(now)).ok() }, now }
+}
+
+impl Held {
+    /// The holder of the device a row of `platform` calls `id`.
+    fn holder(&self, platform: &Value, id: &str) -> Option<&Holder> {
+        let by_device = self.by_device.as_ref()?;
+        if platform == "ios" { by_device.get(&id.to_ascii_lowercase()) } else { by_device.get(id) }
+    }
+
+    /// Whether anyone holds it (with a table that can't be read, everything is held).
+    pub(crate) fn holds(&self, platform: &Value, id: &str) -> bool {
+        self.by_device.is_none() || self.holder(platform, id).is_some()
+    }
+
+    /// Puts `lease` on a device's row whose id is under `id`: its holder, or null. A table that can't
+    /// be read adds nothing.
+    pub(crate) fn put(&self, row: &mut Value, id: &str) {
+        let (true, Some(device)) = (self.by_device.is_some(), row[id].as_str()) else { return };
+        let lease = self.holder(&row["platform"], device).map(|h| {
+            let mut lease = holder_json(h, self.now);
+            if let Some(session) = h.owner.strip_prefix(crate::session_broker::OWNER) {
+                lease["session"] = json!(session);
+            }
+            lease
+        });
+        row["lease"] = json!(lease);
+    }
+}
+
 /// The owner whose lease on `device` goes on once this process has exited: [`holder`], but for a lease
 /// one of its own connections holds.
 #[cfg(unix)]
@@ -217,6 +256,12 @@ fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
     let bound = if p.get("persist").and_then(Value::as_bool).unwrap_or(false) { None } else { conn };
     let device = key_of(s, p)?;
     with_table(|table| table_action(table, action, &device, now_ms(), conn, bound, need_owner, ttl))?
+}
+
+/// `device_lease` for a minute on a device no backend knows.
+#[cfg(all(test, unix))]
+pub(crate) fn act_in_test(action: &str, device: &str, owner: &str) {
+    with_table(|t| table_action(t, action, device, now_ms(), None, None, || Ok(owner), || Ok(60_000))).expect("table").expect(action);
 }
 
 #[allow(clippy::too_many_arguments)]

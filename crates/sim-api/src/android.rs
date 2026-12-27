@@ -1381,7 +1381,7 @@ fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String
                 return image_result(shot.screen.0, shot.screen.1, shot.image, shape.format, shot.bytes, p);
             }
             let shot = d.screenshot_for(&shape)?;
-            shaped_screen_result(&shot.frame, shot.screen, &shot.shape, p)
+            crate::params::captured_at(sim_hostclock::mono_ns(), shaped_screen_result(&shot.frame, shot.screen, &shot.shape, p))
         }
     }
 }
@@ -1401,7 +1401,7 @@ fn screenshot_stock(adb: &sim_android::apps::Adb, p: &Value) -> Result<Value, St
     // `None`: the default display. Dispatch never passes a display id here (`-d <id>` is reached
     // only by tests); wiring `display` through would make a folded foldable's fallback match native.
     let (w, h, png) = adb.screencap_png(None)?;
-    shaped_png_result(w, h, png, p)
+    crate::params::captured_at(sim_hostclock::mono_ns(), shaped_png_result(w, h, png, p))
 }
 
 /// `key {android_keycode}`'s native check (#2437): every key has a scan code on emu's keyboard.
@@ -3497,6 +3497,8 @@ mod tests {
                         // `record/stock_tests.rs` runs the stock path on a fake adb and `record/tests.rs` the native one.
                         | "record_start"
                         | "record_stop"
+                        // The same with an APK: `host_app_tests.rs`.
+                        | "host_app"
                         // Names no device and runs the files it is given: `host_test_tests.rs` drives both paths on a fake runtime and a fake `gradlew`.
                         | "host_test"
                         // Names no device: `build_app_tests.rs` drives it on a fake `gradlew`, `xcrun` and `bazel`.

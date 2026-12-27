@@ -3,14 +3,18 @@
 // and ci.yml's `mek-route` job takes those for the jobs the MEK_JOBS variable names: scripts/ci/mek-route.sh maps
 // each ci.yml job to its reports, so change both together. Without an answer the job runs on GitHub's runners.
 //
-// It runs ci.yml's Linux Rust jobs and nothing else on mek's machines. What was cut (the rest of `checks`, `ondevice-android`, the Windows and KVM runs mek started on GitHub's
+// It runs ci.yml's Linux Rust jobs on mek's machines and, as a trial beside ci.yml's job, `ondevice-android`. What was cut (the rest of `checks`, the Windows and KVM runs mek started on GitHub's
 // runners) is in this file's history and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
 // verdict would pass without it.
 //
 // mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules need no
 // machine: they read the files from mek's git mirror of simee.
 
-const { rust, desktop, reach } = await plan({
+// Files outside the crates that no rule below would cover, and an uncovered path runs everything. The Rust and desktop
+// jobs keep running for them (tests read docs/api.md and clients/methods.json); `ondevice-android` reads none.
+const shared = [".github/**", "*.md", "clients/**", "docs/*.md", "scripts/**"];
+
+const { rust, desktop, ondevice, reach } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -33,14 +37,15 @@ const { rust, desktop, reach } = await plan({
         "crates/**",
         "rust-toolchain.toml",
         "xtask/**",
+        ...shared,
       ],
     },
     // The desktop workspace and the root crates it links: mac-cross-lint's desktop clippy.
     desktop: {
-      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml"],
+      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml", ...shared],
     },
     // scripts/ci/windows-scope.sh: the Windows test jobs run for a Windows-only file (sim-winpipe, emu-whpx, or a
-    // path naming windows outside docs, website and desktop). No job here reads it or `ondevice`; they stay because
+    // path naming windows outside docs, website and desktop). No job here reads it; it stays because
     // a path no rule covers runs everything.
     windows: {
       paths: ["crates/sim-winpipe/**", "crates/emu-whpx/**", "**/*windows*", "**/*Windows*"],
@@ -54,6 +59,8 @@ const { rust, desktop, reach } = await plan({
         "BUILD.bazel",
         "MODULE.bazel",
         "bazel/**",
+        "crates/sim-prototype/contract/**",
+        "crates/sim-prototype/testdata/prototype-spec/**",
         "ondevice/**",
         "scripts/ondevice-bazel-pin.py",
         "scripts/ondevice-build.sh",
@@ -139,4 +146,29 @@ await Promise.all([
     stale: "desktop/Cargo.lock",
   }),
   ...jobs,
+  // ondevice-android, a trial since 2026-12-27: nothing waits for its check until MEK_JOBS names the job, and ci.yml
+  // runs it too. The targets are the ones scripts/ondevice-build.sh --test builds (scripts/ci/test-mek-check.sh compares
+  // them). mek fetches with the network and builds offline on a warm slot, reading grotz through mek job's proxy.
+  bazel({
+    report: "ondevice-android", // the name scripts/ci/job-scope.sh maps the job to
+    when: ondevice,
+    command: "test",
+    configs: ["android", "ci"],
+    targets: [
+      "//ondevice/android:apks",
+      "//ondevice/android:dependency_boundaries",
+      "//bazel/android/testing:runner_test",
+      "//bazel/android/testing:host_art_dexer_test",
+      "//ondevice/android/protocol:tests",
+      "//ondevice/android/test-plan-validation:tests",
+      "//ondevice/android/junit-runner:tests",
+      "//ondevice/android/prototype-compose:tests",
+      "//ondevice/android/prototype-map-maplibre:tests",
+      "//ondevice/android/prototype-saved:tests",
+      "//ondevice/android/prototype-app-shell:tests",
+      "//ondevice/android/protoviewer:tests",
+      "//ondevice/android/auto-mobile-sdk:tests",
+      "//ondevice/android/control-proxy:tests",
+    ],
+  }),
 ]);

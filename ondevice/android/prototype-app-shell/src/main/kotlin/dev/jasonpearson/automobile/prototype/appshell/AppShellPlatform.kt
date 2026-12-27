@@ -7,6 +7,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPermissionsSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidShareSheet
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
@@ -21,9 +22,11 @@ import dev.jasonpearson.automobile.prototype.PrototypePlatform
  * closes its modules once the renderer detaches. Biometric prompts and permission requests need the
  * hosting activity.
  */
+@OptIn(InternalAutoMobilePrototypeApi::class)
 fun appShellPlatform(activity: ComponentActivity): PrototypePlatform =
   PrototypePlatform(
     listOf(
+      PrototypeAuthModule.keystoreBacked(activity),
       PrototypeLocationModule(AndroidLocationSource(activity)),
       PrototypeBiometricModule(AndroidBiometricSource(activity)),
       PrototypeNotificationsModule(AndroidNotificationSource(activity)),

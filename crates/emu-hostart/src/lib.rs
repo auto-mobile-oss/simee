@@ -12,7 +12,9 @@
 //! - [`launch`]: one child process, its timeout and its bounded output.
 //! - [`framework`]: an API 35 system image's boot jars and layoutlib's natives as a
 //!   [`sim_core::host_art::Framework`], for tests that touch `android.*`.
+//! - [`app`]: `host_app`'s program: the checked-in `HostApp.dex` and the native library it needs, built here on first use.
 //! - [`inputs`]: the input files checked: dex, or a jar or APK holding dex.
+//! - [`mapped`]: jars whose dex ART maps instead of copying, and the vdex that says not to check each byte at each start.
 //! - [`prepare`]: a Gradle module's tests made into those files, by the `test-dex.py` this crate carries.
 //! - [`run`]: a test run: input files checked, classes listed and sharded over processes,
 //!   shards run, results merged.
@@ -20,10 +22,12 @@
 //! Safe Rust throughout. The runner dex is a build product of `runner/SimeeRunner.java`
 //! (`runner/build.sh`), and a test fails while the two disagree.
 
+pub mod app;
 pub mod framework;
 pub mod inputs;
 pub mod launch;
 pub mod lock;
+pub mod mapped;
 pub mod prepare;
 pub mod run;
 pub mod runner;

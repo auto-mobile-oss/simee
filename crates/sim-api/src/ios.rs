@@ -2454,12 +2454,14 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         return image_result(width, height, (width, height), shape.format, text.into_bytes(), p);
     }
     if which == duo::Display::CarPlay || matches!(shape.format, Format::Raw | Format::Hash) || crate::params::frame_wanted(p) {
-        return screenshot_result(&capture(s, p)?, p);
+        let frame = capture(s, p)?;
+        return crate::params::captured_at(sim_hostclock::mono_ns(), screenshot_result(&frame, p));
     }
     let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
         let (_, turn) = screens.size_and_turn(device, d)?;
         Ok((screens.shot(d, shape, turn)?, turn))
     })?;
+    let at = sim_hostclock::mono_ns();
     let shot = match looked {
         (Lookup::Hit(shot), _) => shot,
         (Lookup::Miss(frame, ticket), shots) => {
@@ -2470,7 +2472,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
     };
     let screen = turn.turned(shot.surface);
-    image_result(screen.0, screen.1, (shot.width, shot.height), shape.format, shot.bytes.as_slice(), p)
+    crate::params::captured_at(at, image_result(screen.0, screen.1, (shot.width, shot.height), shape.format, shot.bytes.as_slice(), p))
 }
 
 /// Whether the kept screenshot `kept` goes when `new` is kept: one full-size PNG and one picture of
@@ -2672,8 +2674,9 @@ fn open_url(s: &mut Session, d: &Device, p: &Value, open: impl FnOnce(&Device, &
 /// the framebuffer's PNG is.
 fn screenshot_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let png = simctl_png(d)?;
+    let at = sim_hostclock::mono_ns();
     let (w, h) = sim_core::frame::png_size(&png).ok_or("simctl io screenshot wrote no PNG")?;
-    crate::params::shaped_png_result(w, h, png, p)
+    crate::params::captured_at(at, crate::params::shaped_png_result(w, h, png, p))
 }
 
 /// `xcrun simctl io <udid> screenshot --type=png` (in the device's own set) to a scratch file,

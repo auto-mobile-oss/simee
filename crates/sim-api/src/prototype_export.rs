@@ -159,6 +159,8 @@ mod tests {
 
     #[test]
     fn a_bad_call_says_what_is_wrong() {
+        // `/x` has no drive, so it isn't absolute on Windows. Nothing is written: the frame is refused first.
+        let absolute = std::env::temp_dir().join("home.html");
         for (p, want) in [
             (json!({"format": "compose"}), "missing `spec`"),
             (json!({"spec": spec(), "format": "flutter"}), "not `flutter`"),
@@ -166,7 +168,7 @@ mod tests {
             (json!({"spec": spec(), "format": "compose", "package": "A b"}), "invalid package"),
             (json!({"spec": spec(), "format": "compose", "path": "Home.kt"}), "must be absolute"),
             (json!({"spec": spec(), "format": "web"}), "needs `path`"),
-            (json!({"spec": spec(), "format": "web", "path": "/x/home.html", "frame": "pixel-1"}), "pixel-9"),
+            (json!({"spec": spec(), "format": "web", "path": absolute, "frame": "pixel-1"}), "pixel-9"),
             (json!({"spec": spec(), "format": "embed", "frame": "pixel-9"}), "format web only"),
             (json!({"spec": {"id": 3}, "format": "compose"}), "invalid spec at"),
         ] {

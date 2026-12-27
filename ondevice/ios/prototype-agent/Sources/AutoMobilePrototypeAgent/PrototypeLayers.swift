@@ -211,13 +211,13 @@
             // An open dialog makes the page behind it inert for accessibility, as it is for touches
             // (#10899). VoiceOver honours this collapse; the XCUITest snapshot needs the UIKit flags
             // `PrototypeLayersViewController.apply` sets on the page's hosting view.
-            let pageAccessibility = model.spec?.root.layerAccessibility(
-                state: model.state,
-                pages: model.pages,
-                stacks: model.stacks,
-                data: model.spec?.data
-            )
-                ?? .container
+            let pageAccessibility = model.signInChooser != nil ? PrototypeLayerAccessibility(inert: true)
+                : model.spec?.root.layerAccessibility(
+                    state: model.state,
+                    pages: model.pages,
+                    stacks: model.stacks,
+                    data: model.spec?.data
+                ) ?? .container
             ZStack {
                 if let spec = model.spec {
                     let chrome = PrototypeHostChrome(

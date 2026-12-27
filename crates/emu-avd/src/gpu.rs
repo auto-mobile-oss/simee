@@ -172,6 +172,8 @@ pub fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, system: System)
 pub enum NoGl {
     /// Its image can't draw everything on its own ANGLE: what is wrong there.
     Image(&'static str),
+    /// The same of a kind of image that no newer one fixes.
+    Kind(&'static str),
     /// Its own ANGLE would draw, and this setting takes it off that.
     Asked(&'static str),
 }
@@ -187,6 +189,12 @@ pub fn renderer_gap(has_renderer: bool, no_gl: Option<NoGl>, sdk_root: Option<&s
             return Some(format!(
                 "this image draws with the host's GL, which simee has none of on Linux (#2239), and {fault}. Android stops short of \
                  sys.boot_completed without graphics (#2270): use a newer image, API 35 or later (emu -provision 36); {BOOT_ANYWAY}"
+            ));
+        }
+        Some(NoGl::Kind(fault)) => {
+            return Some(format!(
+                "this image draws with the host's GL, which simee has none of on Linux (#2239), and {fault}. Android stops short of \
+                 sys.boot_completed without graphics (#2270), and no image of this kind draws here: use a Mac; {BOOT_ANYWAY}"
             ));
         }
         Some(NoGl::Asked(setting)) => {
@@ -269,6 +277,8 @@ mod tests {
             );
             assert!(!why.contains('\n'), "{why}");
         }
+        let why = renderer_gap(true, Some(NoGl::Kind("its own ANGLE is broken")), None).expect("refused");
+        assert!(why.contains("its own ANGLE is broken. ") && why.contains("use a Mac") && !why.contains("newer image"), "{why}");
         let why = renderer_gap(true, Some(NoGl::Asked("EMU_GUEST_EGL")), None).expect("refused");
         assert!(why.contains("remove EMU_GUEST_EGL") && !why.contains("newer image") && !why.contains('\n'), "{why}");
     }

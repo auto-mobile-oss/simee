@@ -278,6 +278,17 @@ impl Safety {
         }
     }
 
+    /// Another `Safety` with `narrow` applied to every client's rules, named ones included, and the
+    /// same audit log: a server bound to one session (`crate::bind`).
+    pub fn narrowed(&self, narrow: impl Fn(&mut ClientPolicy)) -> Safety {
+        let named = self.named.iter().map(|(name, rules)| {
+            let mut policy = (**rules).clone();
+            narrow(&mut policy);
+            (name.clone(), Arc::new(policy))
+        });
+        Safety { named: named.collect(), ..self.scoped(&narrow) }
+    }
+
     /// The rules a client with no policy of its own gets.
     pub fn default_policy(&self) -> Arc<ClientPolicy> {
         self.fallback.clone()
@@ -423,6 +434,14 @@ impl Safety {
         let policy = self.policy_for(client);
         if policy.read_only && !tools::read_only_call(tool, args) {
             return Verdict::Refuse(read_only_refusal(tool));
+        }
+        // One session's client acts as that session's owner and no other (its call that names none does).
+        if let Some(own) = &policy.owner
+            && let Some(owner) = args.get("owner").filter(|o| !o.is_null() && o.as_str() != Some(own))
+        {
+            return Verdict::Refuse(format!(
+                "{REFUSED}`{tool}` names the owner {owner}, which this client may not act as (it acts as `{own}`, its session's): leave `owner` out (docs/mcp-safety.md)"
+            ));
         }
         if tool == "console"
             && let Some(refusal) = console_refusal(args)

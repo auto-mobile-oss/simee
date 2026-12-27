@@ -453,9 +453,9 @@
             case "textField":
                 PrototypeTextFieldView(node: node, model: model)
             case "switch":
-                switchView
+                if platformInputs { PrototypePlatformSwitchView(node: node, model: model) } else { switchView }
             case "checkbox":
-                checkboxView
+                if platformInputs { PrototypePlatformCheckboxView(node: node, model: model) } else { checkboxView }
             case "pasteButton":
                 PasteButton(payloadType: String.self) { values in
                     if let into = node.into { model.paste(values.first ?? "", into: into) }
@@ -490,7 +490,11 @@
             case "card":
                 PrototypeCardView(node: node, model: model, style: style, cornerRadius: cardCornerRadius)
             case "radioGroup":
-                PrototypeRadioGroupView(node: node, model: model, style: style)
+                if platformInputs {
+                    PrototypePlatformRadioGroupView(node: node, model: model, style: style)
+                } else {
+                    PrototypeRadioGroupView(node: node, model: model, style: style)
+                }
             case "listItem":
                 PrototypeListItemView(node: node, model: model, style: style)
             case "iconButton":
@@ -503,7 +507,11 @@
                     label: node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext)
                 )
             case "segmentedButton":
-                PrototypeSegmentedButtonView(node: node, model: model)
+                if platformInputs {
+                    PrototypePlatformSegmentedView(node: node, model: model)
+                } else {
+                    PrototypeSegmentedButtonView(node: node, model: model)
+                }
             case "topAppBar":
                 PrototypeTopAppBarView(node: node, model: model, style: style, title: interpolated(node.title))
             case "divider":
@@ -543,7 +551,11 @@
             case "menu":
                 PrototypeMenuView(node: node, model: model)
             case "select":
-                PrototypeSelectView(node: node, model: model)
+                if platformInputs {
+                    PrototypePlatformSelectView(node: node, model: model)
+                } else {
+                    PrototypeSelectView(node: node, model: model)
+                }
             case "contextMenu":
                 PrototypeContextMenuView(node: node, model: model)
             case "snackbar":
@@ -809,22 +821,35 @@
             } else if let url = node.url {
                 PrototypeRemoteImageView(node: node, model: model, url: interpolated(url))
             } else if let id = palette.asset(node.asset), let image = model.assets[id] {
-                let resizable = Image(uiImage: image).resizable()
-                switch node.contentScale {
-                case "crop": resizable.aspectRatio(contentMode: .fill).clipped()
-                case "fill": resizable
-                default: resizable.aspectRatio(contentMode: .fit)
-                }
+                scaled(image)
+            } else if let file = palette.asset(node.asset).flatMap({ model.deviceMedia?.picture($0) }) {
+                PrototypeMediaPicture(file: file) { scaled($0) } placeholder: { imagePlaceholder }
             } else {
-                Rectangle().fill(palette.placeholderFill.map { Color($0) } ?? Color.gray.opacity(0.3))
-                    .overlay(
-                        Image(systemName: "photo")
-                            .foregroundColor(palette.placeholderGlyph.map { Color($0) } ?? .secondary)
-                    )
+                imagePlaceholder
             }
         }
 
+        @ViewBuilder
+        private func scaled(_ image: UIImage) -> some View {
+            let resizable = Image(uiImage: image).resizable()
+            switch node.contentScale {
+            case "crop": resizable.aspectRatio(contentMode: .fill).clipped()
+            case "fill": resizable
+            default: resizable.aspectRatio(contentMode: .fit)
+            }
+        }
+
+        private var imagePlaceholder: some View {
+            Rectangle().fill(palette.placeholderFill.map { Color($0) } ?? Color.gray.opacity(0.3))
+                .overlay(
+                    Image(systemName: "photo")
+                        .foregroundColor(palette.placeholderGlyph.map { Color($0) } ?? .secondary)
+                )
+        }
+
         // MARK: Controls
+
+        private var platformInputs: Bool { model.spec?.theme?.drawsPlatformInputs == true }
 
         private var isOn: Bool {
             model.state[node.stateKey ?? ""]?.boolValue ?? false
@@ -988,24 +1013,38 @@
         /// placeholder square (24 pt, as Android's nav icons).
         @ViewBuilder
         private func navVisual(_ item: NavItem) -> some View {
-            switch item.visual(dark: palette.dark, available: Set(model.assets.keys)) {
+            let bound = item.image?.value(dark: palette.dark)
+            let file = bound.flatMap { model.deviceMedia?.picture($0) }
+            switch item.visual(
+                dark: palette.dark, available: Set(model.assets.keys).union(file == nil ? [] : bound.map { [$0] } ?? [])
+            ) {
             case let .image(id):
                 if let image = model.assets[id] {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
-                        .frame(width: 24, height: 24)
-                        .accessibilityHidden(true)
+                    navImage(image)
+                } else if let file {
+                    PrototypeMediaPicture(file: file) { navImage($0) } placeholder: { navPlaceholder }
                 }
             case let .icon(name):
                 if let symbol = prototypeSymbol(name) {
                     PrototypeGlyph(symbol: symbol)
                 }
             case .placeholder:
-                Rectangle().fill(palette.placeholderFill.map { Color($0) } ?? Color.gray.opacity(0.3))
-                    .frame(width: 24, height: 24)
-                    .accessibilityHidden(true)
+                navPlaceholder
             case .absent:
                 EmptyView()
             }
+        }
+
+        private func navImage(_ image: UIImage) -> some View {
+            Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
+        }
+
+        private var navPlaceholder: some View {
+            Rectangle().fill(palette.placeholderFill.map { Color($0) } ?? Color.gray.opacity(0.3))
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
         }
 
         /// A nav item's colour: the palette's role pair when themed, else the system accent and secondary.

@@ -16,6 +16,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
 import dev.jasonpearson.automobile.ctrlproxy.prototype.FakePrototypeLocationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.LocationFix
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationGrant
@@ -319,6 +321,25 @@ class AutoMobilePrototypeMapTest {
     show(userSpec(), located(source))
     assertEquals(0, source.activeSubscriptions)
     compose.onNodeWithTag("rideMap/user").assertDoesNotExist()
+  }
+
+  @Test
+  fun `an imported prototype draws the user after a grant without opening again`() {
+    val source = FakePrototypeLocationSource().apply { grant = PrototypeLocationGrant.NONE }
+    val on = located(source)
+    assertEquals(null, refusal(userSpec(), AutoMobilePrototype.capabilities(on)))
+    show(userSpec(), on)
+    val lifecycle = host.owner.lifecycle as LifecycleRegistry
+    // The permission dialog pauses the Activity and doesn't stop it.
+    compose.runOnUiThread { lifecycle.currentState = Lifecycle.State.STARTED }
+    source.grant = PrototypeLocationGrant.PRECISE
+    compose.runOnUiThread { lifecycle.currentState = Lifecycle.State.RESUMED }
+    compose.waitForIdle()
+    CoroutineScope(Dispatchers.Unconfined).launch {
+      source.readings.emit(LocationFix(37.77, -122.42, 5.0, 1L))
+    }
+    compose.waitForIdle()
+    compose.onNodeWithTag("rideMap/user").assertIsDisplayed()
   }
 }
 

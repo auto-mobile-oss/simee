@@ -101,7 +101,11 @@ fn every_warning_and_failure_has_a_fix() {
 fn a_healthy_mac_has_nothing_to_fix() {
     let all = findings(&mac());
     assert!(all.iter().all(|f| matches!(f.status, Level::Ok | Level::Info)), "{all:#?}");
-    assert_eq!(counts(&all)["fail"], 0);
+    assert_eq!((&summary(&all)["fail"], &summary(&all)["ready"]), (&json!(0), &json!(true)));
+    let mut warned = mac();
+    warned.disk[0].free_bytes = Some(5 * GIB);
+    let warned = summary(&findings(&warned));
+    assert_eq!((&warned["warn"], &warned["ready"]), (&json!(1), &json!(true)), "a warning isn't a failure");
     assert_eq!(find(&all, "sdk").finding, "Android SDK at /sdk (chosen by ANDROID_HOME)");
 }
 
@@ -172,6 +176,7 @@ fn images_are_judged_against_the_hosts_abi() {
     let mut none = linux(kvm(true, true), "x86_64", "x86_64");
     none.android.images.clear();
     assert_eq!(find(&findings(&none), "images").status, Level::Fail);
+    assert_eq!(summary(&findings(&none))["ready"], false);
 }
 
 #[test]
@@ -386,4 +391,14 @@ fn the_encoder_report_names_the_encoder_or_the_way_to_get_one() {
     assert_eq!(encoder_report(HostOs::MacOs, true)["encoder"], "VideoToolbox");
     let win = encoder_report(HostOs::Windows, false);
     assert!(win["reason"].as_str().is_some_and(|r| r.contains("#250")), "{win}");
+}
+
+/// #5612: naming another AVD directory moves no device, and `doctor` says where they still are.
+#[test]
+fn avds_left_in_the_usual_place_are_named() {
+    let android = Android { avd_home: "/new".into(), avds_left: Some(("/h/.android/avd".into(), 2)), ..healthy_android() };
+    let all = findings(&Facts { android, ..mac() });
+    let row = find(&all, "avds_elsewhere");
+    assert_eq!(row.status, Level::Info);
+    assert!(row.finding.starts_with("2 AVDs in /h/.android/avd aren't used") && row.finding.contains("/new"), "{}", row.finding);
 }

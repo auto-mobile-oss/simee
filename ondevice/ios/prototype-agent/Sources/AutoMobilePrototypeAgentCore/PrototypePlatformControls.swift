@@ -1,0 +1,47 @@
+import Foundation
+
+extension PrototypeTheme {
+    /// Whether the simple inputs (switch, checkbox, radio group, segmented button, select) follow iOS
+    /// rather than the Material drawing. Only an authored `design: platform` asks for it: a spec
+    /// without a design keeps the look it had (#4074).
+    var drawsPlatformInputs: Bool { design == .platform }
+}
+
+/// What a system segmented control needs beyond UIKit's own state: which segment a point is in and
+/// where each one lies, so every option keeps an accessibility element with its own identifier.
+struct PrototypeSegments: Equatable, Sendable {
+    let count: Int
+    let size: CGSize
+    let rightToLeft: Bool
+
+    /// The option at `x`, nil outside the control.
+    func index(at x: Double) -> Int? {
+        guard count > 0, size.width > 0, x >= 0, x < size.width else { return nil }
+        let place = Swift.min(Int(x / (size.width / Double(count))), count - 1)
+        return rightToLeft ? count - 1 - place : place
+    }
+
+    /// The part of the control the option at `index` takes; segments share the width evenly.
+    func frame(_ index: Int) -> CGRect {
+        guard count > 0, (0 ..< count).contains(index) else { return .zero }
+        let width = size.width / Double(count)
+        let place = rightToLeft ? count - 1 - index : index
+        return CGRect(x: width * Double(place), y: 0, width: width, height: size.height)
+    }
+
+    /// UIKit reports only a changed segment, while a tap on the selected option runs the node's
+    /// `onTap` too. The option such a tap chose again: the one it landed on, when that was already
+    /// selected as the touch began. Nil when UIKit reports the tap itself.
+    func reselected(at x: Double, selectedAtTouchDown: Int?) -> Int? {
+        guard let landed = index(at: x), landed == selectedAtTouchDown else { return nil }
+        return landed
+    }
+}
+
+extension PrototypeNode {
+    /// The option the bound key holds, nil when it names none.
+    func selectedOption(state: [String: JSONValue]) -> Int? {
+        guard let value = stateKey.flatMap({ state[$0]?.stringValue }) else { return nil }
+        return options?.firstIndex { $0.value == value }
+    }
+}
