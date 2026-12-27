@@ -343,10 +343,10 @@ What to know before you rely on it ([all of it](android.md#limits-of-simees-own-
   the launcher and other apps down ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). Those limits can't be changed. QEMU
   doesn't run these images at all.
 - **Some things are slower than in the QEMU that ran the guest before**: code that another process has run before, in a program
-  that starts, random loads in a large area of memory, and some interpreters; on some hosts also starting programs from `adb shell`
+  that starts, random loads in a large area of memory, some interpreters, and starting programs from `adb shell`
   (`getprop`, `pm`, `dumpsys`). Boots, frames while scrolling, app starts, file transfers and installs are faster, and memory and idle
-  CPU lower. There are no published numbers yet
-  ([what is owed](benchmarks-pending.md)).
+  CPU lower. The numbers are [from shared hosted machines](benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841);
+  a quiet host's are [owed](benchmarks-pending.md).
 - **The console's `clock` changes and `profile start` don't work** without KVM.
 - The host's CPU needs SSE4.2, POPCNT and CMPXCHG16B. On one without, `emu` says so and uses QEMU.
 - `EMU_X86_BOARD=qemu` goes back to QEMU, for one release, as below.

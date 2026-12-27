@@ -10,7 +10,7 @@ import androidx.core.net.toUri
  * Published contact for objectionable-content reports and abuse (#16437). The same address is the
  * project's code-of-conduct enforcement contact and is listed in the store metadata.
  */
-internal const val REPORT_CONTACT_EMAIL = "automobile+coc@jasonpearson.dev"
+internal const val REPORT_CONTACT_EMAIL = "simee+coc@jasonpearson.dev"
 
 /**
  * Identifies reported content without sending it: the label, the spec SHA-256, how it arrived and

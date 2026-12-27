@@ -24,6 +24,7 @@ use sim_core::stylus::{PenPhase, PenSample};
 use super::mmio::F_RING_EVENT_IDX;
 use super::queue::{Chain, Queue};
 use super::{Activation, Interrupt, VirtioDevice, queue_bit};
+use crate::clock::GuestClock;
 
 /// The device's queues: events to the guest, status (LEDs) back.
 const EVENTQ: usize = 0;
@@ -534,12 +535,26 @@ pub fn touches_events(kind: Kind, points: &[(i32, i32)], phase: sim_core::gestur
 pub struct InputHandle {
     tx: Sender<Msg>,
     pub kind: Kind,
+    /// Input wakes a guest that sleeps ([`InputHandle::waking`]).
+    clock: Option<Arc<GuestClock>>,
 }
 
 impl InputHandle {
+    /// This handle, whose input wakes `clock`'s guest when that sleeps. The guest reads it once its driver is back.
+    pub fn waking(self, clock: &Arc<GuestClock>) -> InputHandle {
+        InputHandle { clock: Some(clock.clone()), ..self }
+    }
+
+    fn queue(&self, msg: Msg) {
+        let _ = self.tx.send(msg);
+        if let Some(clock) = &self.clock {
+            clock.rouse();
+        }
+    }
+
     /// Queues a batch (callers end batches with [`InputEvent::syn`]).
     pub fn send(&self, events: Vec<InputEvent>) {
-        let _ = self.tx.send(Msg::Events(events));
+        self.queue(Msg::Events(events));
     }
 
     /// Single-finger touch at device pixels; `down=false` lifts the finger. With the finger
@@ -547,7 +562,7 @@ impl InputHandle {
     /// move the guest hasn't started taking yet (downs, ups and keys are never dropped).
     pub fn touch(&self, x: i32, y: i32, down: bool) {
         let (x, y) = self.kind.axis(x, y);
-        let _ = self.tx.send(Msg::Touch { x, y, down });
+        self.queue(Msg::Touch { x, y, down });
     }
 
     /// Several fingers at once at device pixels (a pinch, a multi-finger swipe; #1176): finger
@@ -563,7 +578,7 @@ impl InputHandle {
     /// One stylus sample at device pixels (a touch screen; see `PenState`).
     pub fn pen(&self, sample: PenSample) {
         let (x, y) = self.kind.axis(sample.x, sample.y);
-        let _ = self.tx.send(Msg::Pen(PenSample { x, y, ..sample }));
+        self.queue(Msg::Pen(PenSample { x, y, ..sample }));
     }
 
     /// Press and release a key (Linux keycode).
@@ -595,7 +610,7 @@ pub struct Input {
 impl Input {
     pub fn new(kind: Kind, name: &str) -> (Input, InputHandle) {
         let (tx, rx) = channel();
-        let handle = InputHandle { tx: tx.clone(), kind };
+        let handle = InputHandle { tx: tx.clone(), kind, clock: None };
         (Input { kind, name: name.to_string(), select: (0, 0), tx, rx: Some(rx), worker: None }, handle)
     }
 
@@ -803,6 +818,13 @@ impl VirtioDevice for Input {
     }
     fn reset(&mut self) {
         self.stop_worker();
+    }
+    /// What comes from now on waits for the driver that comes back: in this queue nobody would read it, and it is what wakes a
+    /// sleeping guest.
+    fn taken_down(&mut self, queue: usize) {
+        if queue == EVENTQ {
+            self.stop_worker();
+        }
     }
 }
 
@@ -1413,6 +1435,34 @@ mod tests {
         h.pointer(5, 6, None);
         let Ok(Msg::Events(ev)) = rx.try_recv() else { panic!("no events") };
         assert_eq!(ev.len(), 3);
+    }
+
+    #[test]
+    fn events_for_a_suspended_driver_wait_until_it_is_back() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let (mut dev, keys) = Input::new(Kind::Keyboard, KEYBOARD_NAME);
+        let mut drv = Driver::new(8);
+        for i in 0..4 {
+            drv.push(&mem, &[(RAM_BASE + 0x20000 + i * 8, 8, true)]);
+        }
+        let up = |dev: &mut Input| {
+            let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+            dev.activate(Activation { mem: mem.clone(), irq, features: 0, queues: vec![Some(drv.cfg), None] }).expect("activated");
+        };
+        up(&mut dev);
+        dev.taken_down(STATUSQ);
+        assert!(dev.worker.is_some());
+        dev.taken_down(EVENTQ);
+        keys.tap_key(116);
+        assert_eq!(dev.take_queued().len(), 1, "nothing took it");
+        keys.tap_key(116);
+        dev.reset();
+        up(&mut dev);
+        let start = std::time::Instant::now();
+        while drv.used_idx(&mem) < 4 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(30), "the new driver got no events");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]
