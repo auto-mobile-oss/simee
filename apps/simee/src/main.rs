@@ -2690,14 +2690,14 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// A prototype spec as Compose or SwiftUI code, or as an embed envelope; prints it, or writes --output
+    /// A prototype spec as Compose or SwiftUI code, as an embed envelope, or as a web page; prints it, or writes --output
     PrototypeExport {
         /// The spec, as a file path or JSON text.
         spec: String,
-        /// compose, swiftui or embed.
+        /// compose, swiftui, embed or web (one HTML file to open in a browser).
         #[arg(long, default_value = "compose")]
         format: String,
-        /// The file to write; without it the code is printed.
+        /// The file to write, which web needs; without it the code is printed.
         #[arg(long, short)]
         output: Option<std::path::PathBuf>,
         /// compose: the Kotlin package.
@@ -2706,6 +2706,12 @@ enum Cmd {
         /// Replace a file that has other contents.
         #[arg(long)]
         overwrite: bool,
+        /// web: the device frame to draw in (default pixel-9).
+        #[arg(long)]
+        frame: Option<String>,
+        /// web: an image the spec names, as id=path (repeat for more).
+        #[arg(long = "asset", value_name = "ID=PATH")]
+        assets: Vec<String>,
     },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
@@ -5785,10 +5791,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "timeout_ms": timeout_ms, "bundle_id": bundle_id, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("ctrlproxy", params)?)?)?;
         }
-        Cmd::PrototypeExport { spec, format, output, package, overwrite } => {
+        Cmd::PrototypeExport { spec, format, output, package, overwrite, frame, assets } => {
             let path = output.map(std::path::absolute).transpose()?;
             let mut params = json!({"spec": spec, "format": format});
             put(&mut params, [("path", json!(path)), ("package", json!(package)), ("overwrite", json!(overwrite.then_some(true)))]);
+            put(&mut params, [("frame", json!(frame)), ("assets", asset_files(&assets)?)]);
             let r = call("prototype_export", params)?;
             for w in r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 writeln!(err, "simee: left out: {w}")?;
@@ -7063,6 +7070,16 @@ fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64
     params
 }
 
+/// `--asset id=path` flags as the API's `assets`, absent without any.
+fn asset_files(flags: &[String]) -> Result<Value> {
+    let mut files = Vec::new();
+    for a in flags {
+        let (id, path) = a.split_once('=').with_context(|| format!("--asset is id=path, not `{a}`"))?;
+        files.push(json!({"id": id, "path": std::path::absolute(path)?}));
+    }
+    Ok(if files.is_empty() { Value::Null } else { json!(files) })
+}
+
 /// `simee prototype`'s parameters for `simulate` and `save`.
 #[derive(Args, Clone, Debug, Default)]
 struct PrototypeMore {
@@ -7100,18 +7117,13 @@ impl PrototypeMore {
         let read = |name: &str, v: &Option<String>| -> Result<Value> {
             v.as_deref().map_or(Ok(Value::Null), |t| serde_json::from_str(t).with_context(|| format!("--{name} isn't JSON")))
         };
-        let mut files = Vec::new();
-        for a in &self.assets {
-            let (id, path) = a.split_once('=').with_context(|| format!("--asset is id=path, not `{a}`"))?;
-            files.push(json!({"id": id, "path": std::path::absolute(path)?}));
-        }
         Ok([
             ("advance_time_ms", json!(self.advance_time_ms)),
             ("event", json!(self.event)),
             ("data", read("data", &self.data)?),
             ("call", json!(self.call)),
             ("outcome", read("outcome", &self.outcome)?),
-            ("assets", if files.is_empty() { Value::Null } else { json!(files) }),
+            ("assets", asset_files(&self.assets)?),
             ("label", json!(self.label)),
             ("icon", json!(self.icon)),
             ("pin", json!(self.pin.then_some(true))),

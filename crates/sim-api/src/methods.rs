@@ -1455,13 +1455,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype_export",
-        "spec, format(compose|swiftui|embed), path?, package?, overwrite?",
+        "spec, format(compose|swiftui|embed|web), path?, package?, overwrite?, frame?, assets?",
         "A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose \
          (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web \
          package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with \
          no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents \
-         is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. Not yet: the web page itself and its \
-         live preview",
+         is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a \
+         browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it \
+         needs path, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB) and also returns frame, \
+         icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. Not yet: a live preview",
     ),
     (
         "demo_list",

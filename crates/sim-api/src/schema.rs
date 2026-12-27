@@ -169,12 +169,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "base_revision" | "after_sequence" | "advance_time_ms" => Int,
         "event" | "call" | "icon" if method == "prototype" => Str,
         "data" | "outcome" if method == "prototype" => Obj,
-        "assets" if method == "prototype" => Objects,
+        "assets" if method == "prototype" || method == "prototype_export" => Objects,
         "pin" if method == "prototype" => Bool,
         // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
         "mock_backends" => Obj,
         "backend_id" | "room" if method == "prototype" => Str,
         "definition" | "frame" if method == "prototype" => Doc,
+        // A device frame's id.
+        "frame" if method == "prototype_export" => Str,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
