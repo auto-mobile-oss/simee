@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 pub struct Build {
     /// The release's name: its directory once installed, and the archive's one top directory.
     pub release: &'static str,
+    /// The instruction set, as ART names the directory of what it knows about a jar (`oat/<isa>/`).
+    pub isa: &'static str,
     /// The files, relative to its root, that a run needs; [`Build::dirs`] hold the rest.
     pub files: &'static [&'static str],
     /// The directories a run reads whole.
@@ -53,6 +55,7 @@ pub struct Build {
 /// boot image, libcore's jars, ICU and time zone data. About 92 MB of the 1.5 GB tarball.
 pub static LINUX_X86_64: Build = Build {
     release: "art-15.0.0-beta2",
+    isa: "x86_64",
     files: &[
         "bin/dalvikvm64",
         "apex/art_boot_images/javalib/x86_64/boot.art",
@@ -112,6 +115,7 @@ pub static LINUX_X86_64: Build = Build {
 /// `lib/` also holds each library's `.so` name as a link.
 pub static MACOS_ARM64: Build = Build {
     release: "art-16.0.0_r4-1",
+    isa: "arm64",
     files: &["bin/dalvikvm64", "framework/core-all.jar"],
     dirs: &["lib", "root", "LICENSES"],
     installed: "about 54 MB",
@@ -137,6 +141,12 @@ pub fn build_for(os: &str, arch: &str) -> Result<&'static Build, String> {
 }
 
 impl Build {
+    /// The boot jars, relative to its root, that a process reads the dex of at each start: all of them
+    /// with no boot image, else none. A copy of each can stand in for it ([`Input::boot_dir`]).
+    pub fn jars_read_at_start(&self) -> &'static [&'static str] {
+        if self.boot_image.is_none() { self.boot_jars } else { &[] }
+    }
+
     /// The framework profile of an API level on this runtime, or why it can't stand in for it.
     pub fn api_profile(&self, api: u32) -> Result<&'static ApiProfile, String> {
         let runs = self.profile.api;
@@ -410,6 +420,8 @@ pub struct Input<'a> {
     /// The runtime's root (what its [`Build`]'s paths are relative to).
     pub runtime: &'a Path,
     pub build: &'static Build,
+    /// The directory with copies of [`Build::jars_read_at_start`] to use in their place, each under its file name.
+    pub boot_dir: Option<&'a Path>,
     /// `ANDROID_DATA`: a scratch directory the runtime writes its dalvik-cache and the like in.
     pub data_dir: &'a Path,
     /// The app's classpath: the runner's dex, then the tests' and the app's dex, jar or APK files.
@@ -431,13 +443,14 @@ pub struct Launch {
 /// The runner's main class.
 pub const RUNNER_CLASS: &str = "SimeeRunner";
 
-/// The boot classpath and its recorded locations, `:`-separated, for the runtime and an optional
-/// framework.
-pub fn boot_classpath(runtime: &Path, build: &Build, framework: Option<&Framework>) -> (String, String) {
+/// The boot classpath and its recorded locations, `:`-separated, for the runtime, the directory of
+/// its boot jars' copies ([`Input::boot_dir`]) and an optional framework.
+pub fn boot_classpath(runtime: &Path, build: &Build, boot_dir: Option<&Path>, framework: Option<&Framework>) -> (String, String) {
     let mut files = Vec::new();
     let mut locations = Vec::new();
     for jar in build.boot_jars {
-        let file = runtime.join(jar).to_string_lossy().into_owned();
+        let copy = boot_dir.filter(|_| build.jars_read_at_start().contains(jar)).zip(Path::new(jar).file_name());
+        let file = copy.map_or_else(|| runtime.join(jar), |(dir, name)| dir.join(name)).to_string_lossy().into_owned();
         locations.push(build.recorded_under.map_or_else(|| file.clone(), |under| format!("{under}{jar}")));
         files.push(file);
     }
@@ -463,7 +476,7 @@ const NO_JVM_CONSCRYPT: &str = "-Dorg.conscrypt.native.workdir=/dev/null";
 /// before the first test, and the JNI class lists and data paths go in as `-D` flags.
 pub fn launch(input: &Input<'_>) -> Launch {
     let (root, build) = (input.runtime, input.build);
-    let (bcp, locations) = boot_classpath(root, build, input.framework);
+    let (bcp, locations) = boot_classpath(root, build, input.boot_dir, input.framework);
     let mut args: Vec<OsString> = vec!["-XXlib:libart.so".into()];
     match build.boot_image {
         Some(image) => args.extend(["-Xnorelocate".into(), format!("-Ximage:{}", root.join(image).display()).into()]),
@@ -672,6 +685,7 @@ mod tests {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &MACOS_ARM64,
+            boot_dir: None,
             data_dir: Path::new("/data"),
             classpath: &[PathBuf::from("/x/t.jar")],
             framework: None,
@@ -690,10 +704,20 @@ mod tests {
     // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
     #[cfg(unix)]
     #[test]
+    fn copies_stand_in_for_the_boot_jars_a_start_reads_and_for_no_others() {
+        let bcp = |build| boot_classpath(Path::new("/rt"), build, Some(Path::new("/copies")), None);
+        let own = "/copies/core-all.jar".to_owned();
+        assert_eq!(bcp(&MACOS_ARM64), (own.clone(), own));
+        assert_eq!(bcp(&LINUX_X86_64), boot_classpath(Path::new("/rt"), &LINUX_X86_64, None, None), "its boot image names its jars");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_jvm_profile_boots_on_the_runtimes_own_libcore_with_the_recorded_locations() {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &LINUX_X86_64,
+            boot_dir: None,
             data_dir: Path::new("/data"),
             classpath: &[PathBuf::from("/x/runner.dex"), PathBuf::from("/x/tests.jar")],
             framework: None,
@@ -721,6 +745,7 @@ mod tests {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &LINUX_X86_64,
+            boot_dir: None,
             data_dir: Path::new("/data"),
             classpath: &[],
             framework: None,
@@ -741,6 +766,7 @@ mod tests {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &LINUX_X86_64,
+            boot_dir: None,
             data_dir: Path::new("/data"),
             classpath: &[PathBuf::from("/x/t.jar")],
             framework: Some(&f),
@@ -803,6 +829,7 @@ mod tests {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &MACOS_ARM64,
+            boot_dir: None,
             data_dir: Path::new("/data"),
             classpath: &[],
             framework: Some(&f),
