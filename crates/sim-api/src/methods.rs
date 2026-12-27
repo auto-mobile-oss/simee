@@ -9680,7 +9680,7 @@ pub(crate) mod tests {
         assert_eq!((android["verdict"].as_str(), android["admissible"].as_u64()), (Some("admit"), Some(10)), "{android}");
         assert_eq!(
             call(&mut a, "farm_ceiling", &json!({})).expect("read"),
-            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "android_boots": null, "ios_boots": null, "by_form_factor": {}})
+            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "android_boots": null, "ios_boots": null, "sleep_hold": "auto", "by_form_factor": {}})
         );
         // Set by one client, read and applied by the other.
         assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set")["ceiling"], 3);
