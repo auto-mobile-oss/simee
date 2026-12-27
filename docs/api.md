@@ -474,8 +474,6 @@ began with has exited, or a simulator an earlier call found booted no longer is,
 | `not_ready` | device | yes | no | `session_open`'s device wasn't ready before the deadline, or never answered; it was given back |
 | `host_hold` | capacity | yes | no | the host is loaded and holds new devices |
 | `host_backoff` | capacity | yes | no | the host asks for a backoff before new devices |
-| `not_ready` | device | yes | no | a session's device wasn't ready within the open's timeout_s |
-| `app_unavailable` | app | no | yes | an app a session's requirement names isn't there or didn't install |
 | `state_unavailable` | host | no | yes | no matching device can be put at the state a session's requirement names |
 | `device_lost` | device | yes | no | the device exited, hung or dropped off adb |
 | `control_connection_lost` | device | yes | yes | the device is up but its control connection (CtrlProxy, console) closed or broke; reconnect |
