@@ -378,7 +378,10 @@ object PrototypeDataResolver {
 
   /** Resolves only this node's text after its lazy row tokens have bound. */
   fun resolveNodeText(root: JsonObject, data: JsonObject?, shield: Boolean = false): JsonObject =
-    textFields(root, data, null, deferData = false, shield = shield)
+    PrototypeMediaItemBindings.resolve(
+      textFields(root, data, null, deferData = false, shield = shield),
+      data,
+    )
 
   private fun resolveRoot(
     root: JsonObject,
@@ -387,7 +390,7 @@ object PrototypeDataResolver {
     platform: JsonObject?,
     mode: ResolveMode,
   ): JsonObject {
-    val own =
+    val text =
       textFields(
         root,
         data,
@@ -395,6 +398,8 @@ object PrototypeDataResolver {
         deferData = mode.pass == Pass.DEFER_DATA_TEXT,
         shield = mode.shield,
       )
+    val own =
+      if (mode.pass == Pass.DEFER_DATA_TEXT) text else PrototypeMediaItemBindings.resolve(text, data)
     val resolved =
       JsonObject(
         own.mapValues { (key, value) ->
@@ -610,6 +615,7 @@ private object PrototypeBindingScan {
         conditionBound((it as? JsonObject)?.get("when"))
       }
     return (node["repeat"] as? JsonObject)?.get("items") is JsonObject ||
+      PrototypeMediaItemBindings.usedBy(node) ||
       textBound ||
       conditionBound(node["enabledWhen"]) ||
       conditionBound(node["visibleWhen"]) ||

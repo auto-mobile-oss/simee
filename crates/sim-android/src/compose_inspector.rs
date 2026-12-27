@@ -75,8 +75,7 @@ pub fn agent_name(abi: Abi) -> String {
 
 /// Where built agents are kept on the host.
 pub fn cache_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    home.join("Library/Caches/simee/compose-inspector")
+    sim_core::dirs::cache_subdir("compose-inspector")
 }
 
 /// The compiler and linker the agent is built with.

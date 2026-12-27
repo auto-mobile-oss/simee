@@ -1297,9 +1297,41 @@ twice in a row on one AVD, and each boot reached `sys.boot_completed`. That is t
 | Automotive, API 34 and 35 | yes | on a slow host (above) |
 | Android XR headset, API 34 (`google-xr`) | yes | none in 4 boots. On KVM, System UI crashed twice in 1 of 2 boots and Android restarted each time; not explained yet |
 
+The other x86_64 images of Google's lists from API 34 on, 2026-12-27, on the same kind of runners with 4 GB: 42 of these 45 booted, each
+twice in a row on one AVD, and `emu` refuses 3. First boots took 43 to 250 seconds (median 117), second boots 28 to 145 (median 48).
+
+| Image | Draws | Crashes |
+| --- | --- | --- |
+| API 35 extension 15 `google_apis`, `google_apis_playstore` | yes | none |
+| API 35 `google_apis_tablet`, `google_apis_playstore_tablet`; API 36 the same two | yes | `com.android.hotwordenrollment.okgoogle` in every boot: a class is missing from the image |
+| API 35 `google_apis_playstore_ps16k` | yes | Google Play services in both boots, in Android's runtime and with a missing field; like `google_apis_ps16k` above |
+| API 36 extension 19 `google_apis`, `google_apis_playstore`; API 36 `google_apis_playstore_ps16k` | yes | none |
+| API 36.1 `google_apis`, `google_apis_playstore`, `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes | none |
+| API 37.0 `google_apis`, `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes | none |
+| API 37.0 `google_apis_playstore` | yes | the launcher in 1 of 2 boots ("synchronization barrier token has not been posted"); not explained, not compared with KVM |
+| API 37.1 `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes (black at first, below) | none |
+| API 37.1 `android-desktop` | yes | Google Play services in 1 of 2 boots: a time limit of its own ran out |
+| API 37.2 `google_apis_playstore_ps16k` | yes | none |
+| API 38.0 beta 2 `google_apis_ps16k`, `google_apis_playstore_ps16k`; canary 20261209 `google_apis_ps16k` | yes (black at first, below) | none |
+| `aosp_atd`, API 35, 36, 37.0 and 37.2; `google_atd`, API 35, 37.0 and 37.2 | nothing: they are test images | none |
+| Google TV, API 36 (`google-tv-ps16k`) | yes | `com.google.android.apps.mediashell` in every boot: its library is made for 4 KB pages |
+| Wear OS, API 35 and 35 extension 15 (`android-wear`), API 36.1 and 37.0 (`android-wear-signed`) | yes | none, but on API 35 `screencap` aborts as it ends, after it wrote its picture |
+| Automotive, API 36.1 (`android-automotive-playstore`, `android-automotive-ps16k`) | yes | none |
+| Automotive, API 35 extension 15 (`android-automotive-playstore`) | yes, until the crash in 1 of 2 boots | the car service in both boots ("Not registered power policy ID"), and the audio service in one, as on a slow host (above) |
+| Android XR headset, API 34 (`android-xr-v3-playstore`, `android-xr-preview-playstore`) | yes | Bluetooth in the first boot of each, when its start took longer than its limit, and Settings in 1 of 2 boots of each |
+| Automotive, API 34 extension 9 (`android-automotive-playstore`), and API 34 `android-desktop` | refused | they draw with the host's GL, which simee has none of on Linux ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)) |
+| AI glasses, API 36 (`ai-glasses`) | refused | the same |
+
+In 1 of 2 boots of three images with 16 KB pages (API 37.1 `google_apis_ps16k`, API 38.0 beta 2 `google_apis_playstore_ps16k` and the
+canary), a screenshot taken as soon as Android called Settings displayed, 10 to 22 seconds after it was started, was black. One taken later in the same boot was
+not. The first boots of the two XR images had a black one too. None of these images was compared with KVM in this run.
+
 Android starts the two Wear OS services again after each crash, and nothing else went down with them. Runs:
-[most images](https://github.com/auto-mobile-oss/simee/actions/runs/51957724935), [the other phones](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818), and
-[Wear OS, TV, XR and the API 37.2 Play Store image beside KVM](https://github.com/auto-mobile-oss/simee/actions/runs/51991870223).
+[most images](https://github.com/auto-mobile-oss/simee/actions/runs/51957724935), [the other phones](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818),
+[Wear OS, TV, XR and the API 37.2 Play Store image beside KVM](https://github.com/auto-mobile-oss/simee/actions/runs/51991870223),
+[the second table](https://github.com/auto-mobile-oss/simee/actions/runs/52103262213), and of that
+[`android-automotive-ps16k`](https://github.com/auto-mobile-oss/simee/actions/runs/52114149810) and
+[`ai-glasses`](https://github.com/auto-mobile-oss/simee/actions/runs/52111338663).
 
 **Slower than QEMU with simee's patches**, on both hosts compared:
 
@@ -3495,6 +3527,21 @@ loads the driver 0.6 s or more before surfaceflinger starts. Not done: blocking 
 
 Measured in the issue (GitHub runner, KVM, 37.2 `default`, 4 CPUs, 4096 MB, arms taking turns, medians
 of 6): boot completed 18.0 s (17.7 to 18.1) before, 13.2 s (12.9 to 13.4) with the driver loaded early.
+
+### The touchscreen's driver in first-stage init, x86 (#5643)
+
+`dlkm_loader` also loads `virtio_input.ko`, and on API 37 Android's input service starts at about the same
+time. A touchscreen that the kernel adds after the service has started is sometimes never picked up: `getevent`
+shows its events, `dumpsys input` doesn't list it, and taps and swipes from the host do nothing until the next
+boot. Why Android misses it is not known; it logs nothing about it. From the service's start to the
+touchscreen, in 24 warm boots each on GitHub runners: -4150 to -2970 ms on API 36 `default`, -1697 to +286 ms on
+37.2 `default`, where 2 boots were late and one of them had no touchscreen.
+
+So emu loads `virtio_input.ko` in first-stage init too (`emu_avd::balloon_driver::input`), in the same archive
+and on the same boards as the GPU's driver. With and without it, 66 boots each per image, taking turns on 6
+GitHub runners: boots without a touchscreen went from 4 to 0 on 36.1 `google_apis`, 2 to 0 on 37.0 `default` and
+3 to 0 on 37.2 `default`, with no clear change in warm boot time. The stock emulator and arm64 images weren't
+checked for this.
 
 ### Vulkan memory on API 34 and older (#5317)
 

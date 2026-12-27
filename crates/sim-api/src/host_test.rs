@@ -269,7 +269,8 @@ impl Host {
                 self.install_into()?.install_host_art(&self.runtime, build).map_err(|e| e.to_string())?
             }
         };
-        Runtime::at(dir, build).map_err(|e| e.to_string())
+        let runtime = Runtime::at(dir, build).map_err(|e| e.to_string())?;
+        Ok(runtime.with_mapped_boot_jars(&self.sdk_root.join("simee/host-art/boot"), &crate::progress::call_canceled))
     }
 
     /// Where what is read out of system images is kept.
@@ -500,6 +501,10 @@ impl Ctx<'_> {
         if let Some(module) = make {
             crate::progress::call_progress(&format!("building and dexing {}'s unit tests", module.path));
             let made = self.make_dex(&module, &found.work.0)?;
+            // Made by this call in its own directory, so ART needn't check every byte of them at each start.
+            for jar in std::iter::once(&made.tests).chain(&made.classpath) {
+                emu_hostart::mapped::trust(jar).map_err(|e| e.to_string())?;
+            }
             emu_hostart::inputs::check(std::slice::from_ref(&made.tests)).map_err(|e| e.to_string())?;
             found.tests = vec![made.tests.clone()];
             found.classpath.splice(0..0, made.classpath.iter().cloned());

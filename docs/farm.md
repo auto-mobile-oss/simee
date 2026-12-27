@@ -960,7 +960,7 @@ One file sets a host up, with no environment (#4280):
 
 ```toml
 # /etc/simee/host.toml
-state_dir = "/var/lib/simee"        # and socket, namespace, [ports] emu = "6000-6511"
+state_dir = "/var/lib/simee"        # and cache_dir, download_dir, run_dir, avd_dir, android_sdk_dir, ios_device_set, xcode_dir, socket, namespace, [ports] emu = "6000-6511"
 goldens = ["android-36"]            # `ready` is false while one is missing
 
 [ceilings]                          # farm_ceiling
@@ -994,7 +994,7 @@ simee ready                         # {"ready": true, "reasons": [], "capacity":
   state directory. Applying again changes nothing. A pool or cap that an earlier apply made and the file no
   longer names is removed; one made by hand stays, under `kept`. A pool with a device leased or in
   a session is not deleted: it is named under `failed`, and a running server tries again after 2 s, then less often, down to every 30 s. `restart` names the
-  changed settings that wait for the next start: `namespace`, `state_dir`, `socket`, `ports`, `mcp` and `logging`.
+  changed settings that wait for the next start: `namespace`, the directories (`state_dir` and the others), `socket`, `ports`, `mcp` and `logging`.
 - **One service for the socket and MCP**: `simee service install ... -- --mcp-http` runs `simee serve` with an MCP
   listener at the file's `mcp.http` ([mcp.md](mcp.md#one-process-for-the-socket-and-mcp)).
 - **Goldens** are not built by an apply: build them with `golden_ensure` (iOS) or by creating an AVD of the
