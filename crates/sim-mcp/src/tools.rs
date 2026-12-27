@@ -32,6 +32,7 @@ pub const LONG_RUNNING: &[&str] = &[
     // Draws every frame of a clip in software and encodes them (#3605).
     "demo_render",
     // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
+    "host_app",
     "host_test",
     // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
     "build_app",

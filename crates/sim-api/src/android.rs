@@ -3496,6 +3496,8 @@ mod tests {
                         // `record/stock_tests.rs` runs the stock path on a fake adb and `record/tests.rs` the native one.
                         | "record_start"
                         | "record_stop"
+                        // The same with an APK: `host_app_tests.rs`.
+                        | "host_app"
                         // Names no device and runs the files it is given: `host_test_tests.rs` drives both paths on a fake runtime and a fake `gradlew`.
                         | "host_test"
                         // Names no device: `build_app_tests.rs` drives it on a fake `gradlew`, `xcrun` and `bazel`.

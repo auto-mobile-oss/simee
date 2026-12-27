@@ -330,6 +330,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
             Str
         }
         "timeout_s" if method == "build_app" => Int,
+        // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
+        "apk" | "activity" | "system_image" if method == "host_app" => Str,
+        "steps" if method == "host_app" => Strings,
+        "strict" | "install" if method == "host_app" => Bool,
+        "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
         "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
@@ -1538,6 +1543,11 @@ mod tests {
                 p["scheme"] = json!("App");
                 text(crate::build_app::options(&p))
             }
+            (Platform::Android, "host_app") => text(crate::host_app::options(&{
+                let mut p = p.clone();
+                p["apk"] = json!("/app.apk");
+                p
+            })),
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))

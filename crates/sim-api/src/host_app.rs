@@ -1,0 +1,262 @@
+//! `host_app` (#4487), experimental: an APK's activity started on host ART, a list of steps done in that one process,
+//! and what each showed. No device, no emulator, no KVM, and nothing left running: the process ends with the call, as
+//! `host_test`'s do.
+//!
+//! No system runs behind the app. `emu-hostart`'s program answers what it asks of one, and the answer of this method
+//! says where that answer was only a default (`stood_in`, `exact`: `sim_core::host_app`), so a caller can tell what a
+//! run proves. The runtime, layoutlib and the framework are the ones `host_test` installs and keeps.
+//!
+//! One backend so far. The stock path would do the same steps on a booted device.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use emu_hostart::app;
+use emu_hostart::runtime::Runtime;
+use serde_json::{Value, json};
+use sim_core::host_app::{self, Step, StoodIn};
+use sim_core::host_art::{Build, Framework};
+use sim_core::platform::Platform;
+
+use crate::host_test::{Host, OUTPUT_KEPT, OUTPUT_SHOWN, WorkDir, optional_path, tail_text};
+use crate::params::{opt_bool, str_param};
+
+pub(crate) const METHODS: &[&str] = &["host_app"];
+
+pub(crate) fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+/// The most a run may take, and what it may when the call doesn't say.
+const MAX_TIMEOUT_S: u64 = 3600;
+const DEFAULT_TIMEOUT_S: u64 = 120;
+
+/// What the call asked for, checked.
+struct Request {
+    apk: PathBuf,
+    activity: Option<String>,
+    /// As given, for the answer.
+    lines: Vec<String>,
+    steps: Vec<Step>,
+    strict: bool,
+    timeout: Duration,
+    install: bool,
+    system_image: Option<PathBuf>,
+}
+
+impl Request {
+    fn parse(p: &Value) -> Result<Request, String> {
+        let apk = optional_path(p, "apk")?.ok_or("`host_app` needs `apk`, the app's APK file on this host")?;
+        let activity = str_param(p, "activity").map(str::to_owned);
+        if activity.as_deref().is_some_and(|a| !a.contains('.') || a.contains(['/', ' '])) {
+            return Err("`activity` is a class name with its package, such as com.example.MainActivity".into());
+        }
+        let lines: Vec<String> = match p.get("steps") {
+            None | Some(Value::Null) => vec!["observe".into()],
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|s| s.as_str().map(str::to_owned).ok_or_else(|| format!("`steps` holds strings such as `tap Settings`, not {s}")))
+                .collect::<Result<_, _>>()?,
+            Some(v) => return Err(format!("`steps` is a list of strings such as `tap Settings`, not {v}")),
+        };
+        let timeout_s = match p.get("timeout_s").filter(|v| !v.is_null()) {
+            None => DEFAULT_TIMEOUT_S,
+            Some(v) => v
+                .as_u64()
+                .filter(|n| (1..=MAX_TIMEOUT_S).contains(n))
+                .ok_or_else(|| format!("`timeout_s` is whole seconds from 1 to {MAX_TIMEOUT_S}, not {v}"))?,
+        };
+        let steps = host_app::parse_steps(&lines)?;
+        for path in steps.iter().filter_map(|s| if let Step::Screenshot(Some(path)) = s { Some(path) } else { None }) {
+            crate::params::shot_path_ready(path)?;
+        }
+        Ok(Request {
+            apk,
+            activity,
+            steps,
+            lines,
+            strict: opt_bool(p, "strict")?.unwrap_or(false),
+            timeout: Duration::from_secs(timeout_s),
+            install: opt_bool(p, "install")?.unwrap_or(false),
+            system_image: optional_path(p, "system_image")?,
+        })
+    }
+}
+
+/// The deadline a call's defaults decide, in seconds: what `schema.rs` checks the advertised default against.
+#[cfg(test)]
+pub(crate) fn options(p: &Value) -> Result<u64, String> {
+    Request::parse(p).map(|r| r.timeout.as_secs())
+}
+
+pub(crate) fn call(p: &Value) -> Result<Value, String> {
+    run_with(&Host::real(), &app::find_compiler, p)
+}
+
+type Compiler<'a> = &'a dyn Fn() -> emu_hostart::Result<PathBuf>;
+
+fn run_with(host: &Host, compiler: Compiler<'_>, p: &Value) -> Result<Value, String> {
+    let req = Request::parse(p)?;
+    crate::backend::run(
+        "host_app",
+        Platform::Android,
+        p,
+        &mut (),
+        |_| None,
+        (|_: &mut ()| check(host, &req), |_: &mut (), found| act(host, compiler, &req, found)),
+        (
+            |_: &mut ()| {
+                Err::<(), String>("host_app has no stock path yet: do the steps on a booted device with launch, act and observe".into())
+            },
+            |_: &mut (), ()| Err("host_app has no stock path yet".into()),
+        ),
+    )
+}
+
+/// What the check found.
+struct Found {
+    build: &'static Build,
+    runtime: Option<PathBuf>,
+    image: PathBuf,
+    /// The APK's own native libraries, which won't load.
+    libraries: Vec<StoodIn>,
+}
+
+fn check(host: &Host, req: &Request) -> Result<Found, String> {
+    let build = host.support()?;
+    if !req.apk.is_file() {
+        return Err(format!("apk {} isn't a file", req.apk.display()));
+    }
+    let libraries: Vec<StoodIn> = app::libraries(&req.apk).map_err(|e| e.to_string())?.iter().map(|l| StoodIn::library(l)).collect();
+    let unknown: Vec<&str> = libraries.iter().filter(|l| l.harmless().is_none()).map(|l| l.name.as_str()).collect();
+    if req.strict && !unknown.is_empty() {
+        return Err(format!("strict: the APK has native libraries host ART doesn't load yet (issue 5573): {}", unknown.join(", ")));
+    }
+    let runtime = host.installed_runtime(build, req.install)?;
+    let image = host.image(build.profile, req.system_image.as_deref(), req.install)?;
+    Ok(Found { build, runtime, image, libraries })
+}
+
+fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Result<Value, String> {
+    let text = |e: emu_hostart::Error| e.to_string();
+    let canceled = &crate::progress::call_canceled;
+    let profile = found.build.profile;
+    let runtime = host.open_runtime(found.build, found.runtime)?;
+    let framework = host.open_framework(&found.image, profile)?;
+    let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
+    let native = app::native(&host.sdk_root.join("simee/host-art/host-app"), compiler, canceled).map_err(text)?;
+    launch(host, req, found.build, found.libraries, &Ready { runtime, framework, resources, native })
+}
+
+/// Everything a run needs, installed and built.
+struct Ready {
+    runtime: Runtime,
+    framework: Framework,
+    resources: PathBuf,
+    native: app::Native,
+}
+
+fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<StoodIn>, with: &Ready) -> Result<Value, String> {
+    let canceled = &crate::progress::call_canceled;
+    let work = WorkDir::new(&host.work_root)?;
+    // The runtime wants one path for the files it is given, with no links in it.
+    let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
+    crate::progress::call_progress("running the app on host ART");
+    let out = app::run(&app::Request {
+        runtime: &with.runtime,
+        framework: &with.framework,
+        resources: &with.resources,
+        native: &with.native,
+        work: &dir,
+        apk: &req.apk,
+        activity: req.activity.as_deref(),
+        steps: &req.steps,
+        strict: req.strict.then(host_app::reviewed).as_deref(),
+        timeout: req.timeout,
+        output_limit: OUTPUT_KEPT,
+        on_start: &|_| {},
+        canceled,
+    })
+    .map_err(|e| e.to_string())?;
+    if out.canceled {
+        return Err("canceled: host_app was canceled and its process was killed".into());
+    }
+    let report = host_app::parse(&out.results);
+    let status = report.status(&out.ending, req.steps.len());
+    let mut steps = Vec::new();
+    for (i, done) in report.steps.iter().enumerate().take(req.steps.len()) {
+        steps.push(step_json(&dir, i, req, done)?);
+    }
+    let stood_in = |s: &[StoodIn]| json!(s.iter().map(StoodIn::to_json).collect::<Vec<_>>());
+    let mut v = json!({
+        "status": status,
+        "ok": status == "done",
+        "steps": steps,
+        "exact": report.exact() && libraries.iter().all(|l| l.harmless().is_some()),
+        "screen": {"width": host_app::WIDTH, "height": host_app::HEIGHT, "dpi": host_app::DPI},
+        "runtime": {"release": build.release, "api": build.profile.api},
+        "pid": out.pid,
+        "duration_ms": out.elapsed.as_millis() as u64,
+        "timeout_s": req.timeout.as_secs(),
+        "output": tail_text(&out.output),
+        "output_truncated": out.truncated || out.output.len() > OUTPUT_SHOWN,
+    });
+    // What the start asked for: with the libraries, all of it is known before the first step.
+    let mut start = libraries;
+    if let Some(s) = &report.started {
+        v["package"] = json!(s.package);
+        v["activity"] = json!(s.activity);
+        v["start_ms"] = json!(s.ms);
+        start.extend(s.stood_in.iter().cloned());
+    }
+    start.extend(report.before_failing.iter().cloned());
+    v["stood_in"] = stood_in(&start);
+    if let Some(refused) = &report.refused {
+        v["refused"] = refused.to_json();
+    }
+    if let Some(error) = report.error(&out.ending, &req.lines) {
+        v["error"] = json!(error);
+    }
+    if let Some((_, stack)) = &report.failed {
+        v["stack"] = json!(stack);
+    }
+    Ok(v)
+}
+
+/// One step of the answer.
+fn step_json(work: &std::path::Path, i: usize, req: &Request, done: &host_app::StepResult) -> Result<Value, String> {
+    let mut v = json!({"step": req.lines[i], "ok": done.ok, "ms": done.ms, "texts": done.texts});
+    if let Some(top) = done.activities.last() {
+        v["activity"] = json!(top);
+    }
+    if done.home {
+        v["home"] = json!(true);
+    }
+    if let (Some(x), Some(y)) = (done.x, done.y) {
+        v["x"] = json!(x);
+        v["y"] = json!(y);
+    }
+    if let Some(error) = &done.error {
+        v["error"] = json!(error);
+    }
+    if let Some(xml) = &done.xml {
+        let tree = sim_core::a11y::uiautomator::parse(xml).map_err(|e| format!("{}: {e}", req.lines[i]))?;
+        v["elements"] = json!(sim_core::a11y::flatten(&tree));
+    }
+    if let (Step::Screenshot(path), true) = (&req.steps[i], done.ok) {
+        let file = app::screenshot(work, i);
+        let png = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let shot = crate::params::inline_bytes(|| {
+            crate::params::png_result(host_app::WIDTH, host_app::HEIGHT, png, &path.as_ref().map_or(json!({}), |p| json!({"path": p})))
+        })?;
+        v["screenshot"] = shot;
+    }
+    if !done.stood_in.is_empty() {
+        v["stood_in"] = json!(done.stood_in.iter().map(StoodIn::to_json).collect::<Vec<_>>());
+    }
+    Ok(v)
+}
+
+#[cfg(all(test, unix))]
+#[path = "host_app_tests.rs"]
+mod tests;
