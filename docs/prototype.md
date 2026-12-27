@@ -243,6 +243,30 @@ so `connection` is never `connecting`, and a link the host turns off with the ad
 `ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
 `prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
 
+## Asking for location
+
+- **What asks.** A call the prototype makes, never opening or importing one: `permissions.request` with the name
+  `location`, or `location.request`. A `location` block on its own doesn't ask, on Android as on iOS. Its updates
+  start with the grant, without opening the prototype again. A `map`'s `showUserLocation` doesn't ask either.
+- **Where on Android** (#5556). ProtoViewer asks through `permissions.request` only: its import refuses
+  `location.request`, which is a sensitive call. An imported prototype can draw the position with a `map`'s
+  `showUserLocation` but can't read it: `location.updated` is refused too, and the position can't be copied into
+  its data. A prototype saved on CtrlProxy's launcher can use both calls. CtrlProxy's overlay has no activity to
+  show a prompt over, and the app shell's manifest declares no location permission: there nothing asks, and a
+  missing grant is `permission_denied` at once.
+- **The prompt.** `permissions.request` asks for fine and coarse together. So does `location.request` with
+  `accuracy: "precise"`, the default; `"approximate"` asks for coarse alone. An approximate location is a grant:
+  `/platform/permissions/location` is `granted`, as on iOS, positions say `approximate: true`, and nothing asks again.
+  After a refusal the state is `denied` and the next call asks again; after a refusal for good it is `blocked` and
+  no prompt shows. Android doesn't tell a new process about a refusal for good, so there the state reads
+  `notDetermined`, though still no prompt shows.
+- **`location.request` alone.** A refusal is `permission_denied`. With location services off the call is
+  `unavailable` (`disabled`) without a prompt. On Android `timeoutMs` (10 seconds by default) starts after the
+  prompt is answered; on iOS it includes the time in the prompt.
+- **One prompt at a time**, for every permission of the activity: while another is open the call ends with
+  `too_many_in_flight` in its event, which a location's `__meta` shows as `platform_error`. Calls to
+  `location.request` made while its prompt is open share the answer. Closing the prototype cancels it.
+
 ## ProtoViewer
 
 ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a
@@ -365,8 +389,9 @@ offline style; no bundled tile source or key; the APK size recorded (below).
   the last one applied from the spec or written is skipped, so the authored camera is never written
   back; where a `fit` left the map is written, as on iOS.
 - **`showUserLocation`** (#4683). A dot at the location module's position, tagged `<node id>/user`,
-  while the app is in the foreground and already holds the location permission. The map never asks
-  for it, and reading the position changes neither `/platform/location` nor its events.
+  while the app is in the foreground and holds the location permission, one granted while the prototype
+  is open included. The map never asks for it, and reading the position changes neither
+  `/platform/location` nor its events.
 - **In a `repeat`.** The row binds `camera.data`, `markers.path`, each `polylines[].path` and
   `onMarkerTap`; the marker's own placeholders wait for the marker's row. A marker alias with the
   repeat's name shadows it in `onMarkerTap`.
