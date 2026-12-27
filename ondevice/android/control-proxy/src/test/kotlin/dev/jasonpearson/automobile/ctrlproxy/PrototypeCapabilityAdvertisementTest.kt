@@ -97,6 +97,7 @@ class PrototypeCapabilityAdvertisementTest {
     assertEquals(
       setOf(
         "prototype_platform_audio_v1",
+        "prototype_platform_auth_v1",
         "prototype_platform_battery_v1",
         "prototype_platform_ble_v1",
         "prototype_platform_connectivity_v1",

@@ -40,6 +40,7 @@
     "prototype_nested_repeat_v1",
     "prototype_pager_options_v1",
     "prototype_pager_state_key_v1",
+    "prototype_platform_auth_v1",
     "prototype_platform_biometric_v1",
     "prototype_platform_clipboard_v1",
     "prototype_platform_device_v1",
