@@ -229,8 +229,9 @@ mod tests {
         assert_eq!(t.colors("prototype_icon_background").unwrap(), [0xff11_2233]);
         let after = t.clone().into_bytes();
         let changed: Vec<usize> = (0..before.len()).filter(|i| before[*i] != after[*i]).collect();
-        // The color's three bytes, then the style item's type and its four (it was a reference).
-        assert_eq!((before.len(), changed.len()), (after.len(), 8), "{changed:?}");
+        // The color's type (it was one with no alpha) and its three bytes, then the style item's type and its four
+        // (it was a reference).
+        assert_eq!((before.len(), changed.len()), (after.len(), 9), "{changed:?}");
         assert!(t.set_style_color("Theme.PrototypeApp", "windowSplashScreenBackground", 0).unwrap_err().contains("doesn't set"));
     }
 

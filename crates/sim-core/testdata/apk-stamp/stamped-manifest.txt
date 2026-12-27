@@ -1,0 +1,31 @@
+manifest android:versionCode=1 android:versionName="0.5.1" android:compileSdkVersion=37 android:compileSdkVersionCodename="17" package="dev.jasonpearson.automobile.app.news_reader_9486cbbc" platformBuildVersionCode=37 platformBuildVersionName=17
+  uses-sdk android:minSdkVersion=26 android:targetSdkVersion=37
+  uses-permission android:name="android.permission.INTERNET"
+  uses-permission android:name="android.permission.CAMERA"
+  application android:theme=@0x7f060001 android:label="News Reader" android:icon=@0x7f040000 android:allowBackup=false android:supportsRtl=true android:fullBackupContent=false android:usesCleartextTraffic=false android:roundIcon=@0x7f040000 android:appComponentFactory="androidx.core.app.CoreComponentFactory" android:dataExtractionRules=@0x7f070000
+    activity android:name="dev.jasonpearson.automobile.prototype.appshell.PrototypeAppActivity" android:exported=true android:launchMode=2 android:enableOnBackInvokedCallback=true
+      meta-data android:name="automobile.prototype.linkSchemes" android:value="amp-news-reader"
+      intent-filter
+        action android:name="android.intent.action.VIEW"
+        category android:name="android.intent.category.DEFAULT"
+        category android:name="android.intent.category.BROWSABLE"
+        data android:scheme="amp-news-reader"
+      intent-filter
+        action android:name="android.intent.action.MAIN"
+        category android:name="android.intent.category.LAUNCHER"
+    receiver android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationReceiver" android:exported=false
+      intent-filter
+        action android:name="android.app.action.APP_BLOCK_STATE_CHANGED"
+        action android:name="android.app.action.NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED"
+    activity android:theme=@0x01030055 android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationActivity" android:exported=false android:taskAffinity="" android:excludeFromRecents=true
+    activity android:theme=@0x01030010 android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareActivity" android:exported=false android:taskAffinity="" android:excludeFromRecents=true android:configChanges=0x40007ff4
+    receiver android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareReceiver" android:exported=false
+    provider android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareFileProvider" android:exported=false android:authorities="dev.jasonpearson.automobile.app.news_reader_9486cbbc.prototype.share" android:grantUriPermissions=true
+      meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource=@0x7f070001
+    provider android:name="androidx.startup.InitializationProvider" android:exported=false android:authorities="dev.jasonpearson.automobile.app.news_reader_9486cbbc.androidx-startup"
+      meta-data android:name="androidx.profileinstaller.ProfileInstallerInitializer" android:value="androidx.startup"
+      meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" android:value="androidx.startup"
+      meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup"
+    uses-library android:name="androidx.window.extensions" android:required=false
+    uses-library android:name="androidx.window.sidecar" android:required=false
+    activity android:name="androidx.compose.ui.tooling.PreviewActivity" android:exported=true

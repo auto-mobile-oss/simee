@@ -156,9 +156,12 @@ pub mod testing {
         Ok(u32::from_le_bytes(*n))
     }
 
-    /// The certificate each scheme (2, 3) of `apk` is signed by. `verify(public key, message, signature)`
-    /// answers for RSA PKCS#1 v1.5 with SHA-256.
-    pub fn verify(apk: &[u8], verify: &dyn Fn(&[u8], &[u8], &[u8]) -> bool) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    /// Answers for a public key, a message and a signature.
+    pub type Verify<'a> = &'a dyn Fn(&[u8], &[u8], &[u8]) -> bool;
+
+    /// The certificate each scheme (2, 3) of `apk` is signed by. `verify`
+    /// checks RSA PKCS#1 v1.5 with SHA-256.
+    pub fn verify(apk: &[u8], verify: Verify<'_>) -> Result<Vec<(u32, Vec<u8>)>, String> {
         use sha2::Digest as _;
         let end = apk.windows(4).rposition(|w| w == b"PK\x05\x06").ok_or("no end record")?;
         let directory = u32::from_le_bytes(apk[end + 16..end + 20].try_into().map_err(|_| "end record")?) as usize;

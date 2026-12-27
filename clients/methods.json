@@ -19831,6 +19831,172 @@
     },
     {
       "deprecated": null,
+      "description": "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from the template app. The package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images and fonts the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path (absolute), by default the one beside simee or in the checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the template can't do (named), media assets, and background work. A file at path with other contents is kept unless overwrite: true. Not yet: maps, which need a template of their own (#4684), https links, iOS",
+      "input_schema": {
+        "properties": {
+          "assets": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "icon_background": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "spec": {
+            "examples": [
+              [
+                "frames.fps p50 >= 55 error",
+                "cpu.pct mean <= 80"
+              ]
+            ],
+            "type": [
+              "string",
+              "object",
+              "array"
+            ]
+          },
+          "template": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec",
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "prototype_stamp",
+      "output_schema": {
+        "properties": {
+          "assets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "assets_missing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "duration_ms": {
+            "type": "number"
+          },
+          "icon": {
+            "enum": [
+              "asset",
+              "monogram",
+              "template"
+            ],
+            "type": "string"
+          },
+          "icon_background": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "link_scheme": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "platform": {
+            "enum": [
+              "android"
+            ],
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "signer": {
+            "type": "string"
+          },
+          "splash_background": {
+            "type": "string"
+          },
+          "template": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "path",
+              "sha256"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "platform",
+          "package",
+          "label",
+          "link_scheme",
+          "permissions",
+          "icon",
+          "icon_background",
+          "splash_background",
+          "assets",
+          "assets_missing",
+          "signer",
+          "template",
+          "path",
+          "bytes",
+          "sha256",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "parameters": "spec, path, template?, label?, icon?, icon_background?, assets?, overwrite?",
+      "platforms": [
+        "Android"
+      ],
+      "toolsets": [
+        "debug"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Every demo clip under `dir` (default `demos`; `<area>/<feature>.yaml`, #3605, docs/demos.md) with its feature, title, duration, step count and `needs` (`macos`, `ios-simulator`, `android-emulator`, or `synthetic` for a clip that boots no device). Each file is parsed and checked: a duration of 5 to 15 s, steps and camera moments inside it, fixtures from the area's own `<area>:fixtures`, `needs` matching the devices, and every number in the caption found in the row of `benchmarks` the clip names as `benchmark` (default `docs/benchmarks.md` beside `demos`). A clip that fails is listed with its `error` (line and column for YAML) and counted in `invalid`. A relative `dir` is from the server's directory; symbolic links are skipped. Reads files; renders nothing and needs no device",
       "input_schema": {
         "properties": {

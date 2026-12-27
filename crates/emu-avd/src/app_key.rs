@@ -173,7 +173,7 @@ mod tests {
         let cert = sim_core::cert::Cert::from_der(&key().certificate).unwrap();
         assert!(cert.self_signed && cert.subject == "CN=simee prototype apps", "{cert:?}");
         // An app installed with one certificate only updates with the same one, so a change here strands every app stamped before.
-        assert_eq!(cert.sha256, "CERT_SHA256");
+        assert_eq!(cert.sha256, "3a8ed140d35a386c690cc193b3a709e25e318e1c2a5dded1c52a6d60692dd57d");
     }
 
     #[cfg(unix)]

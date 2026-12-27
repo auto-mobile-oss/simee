@@ -95,7 +95,7 @@ pub(super) fn assets(v: Option<&Value>) -> Result<Vec<Asset>, String> {
 type Image = (String, &'static str, Vec<u8>);
 
 /// The files of `assets` for an app of their own (`prototype_stamp`), which holds images and fonts but no media.
-pub(crate) fn whole(v: Option<&Value>) -> Result<Vec<Image>, String> {
+pub(crate) fn app_files(v: Option<&Value>) -> Result<Vec<Image>, String> {
     let file = |a: Asset| match a.content {
         Content::Whole(bytes) => Ok((a.id, a.kind.mime, bytes)),
         Content::Media { .. } => Err(format!("prototype: asset `{}` is {}: the template app plays no media", a.id, a.kind.mime)),

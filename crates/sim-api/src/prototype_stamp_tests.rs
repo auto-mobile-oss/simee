@@ -66,9 +66,9 @@ fn a_spec_becomes_a_signed_app_of_its_own() {
     let manifest = axml_edit::describe(&axml_edit::read(&host.file("AndroidManifest.xml")).unwrap());
     assert!(manifest.contains(out["package"].as_str().unwrap()) && manifest.contains("News Reader"), "{manifest}");
     assert_eq!(out["template"]["name"], "base");
-    // `apk_check` reads what was written as a signed app, and the same call writes the same bytes.
+    // `apk_check` finds nothing wrong with what was written, and the same call writes the same bytes.
     let check = crate::apk_check::call(&json!({"path": host.at("out.apk")}), None).unwrap();
-    assert!(check.to_string().contains(out["signer"].as_str().unwrap()), "{check}");
+    assert_eq!((&check["verdict"], &check["package"]), (&json!("nothing_found"), &out["package"]), "{check}");
     let again = host.stamp(&spec, json!({"assets": [{"id": "logo", "path": host.at("logo.png")}]})).unwrap();
     assert_eq!(again["sha256"], out["sha256"]);
     // Another spec is another app, and doesn't replace the first one's file unasked.

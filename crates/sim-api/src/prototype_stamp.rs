@@ -96,7 +96,7 @@ fn stamp(p: &Value, key: &dyn Fn() -> Result<AppKey, String>) -> Result<Value, S
     let overwrite = opt_bool(p, "overwrite")?.unwrap_or(false);
     // The app shows it in an activity, so it has the larger budget (`AppShellLoader`).
     let spec = crate::prototype::load_spec(spec, true)?;
-    let files = crate::prototype::whole(p.get("assets"))?;
+    let files = crate::prototype::app_files(p.get("assets"))?;
     let given: Vec<(&str, &str)> = files.iter().map(|(id, mime, _)| (id.as_str(), *mime)).collect();
     let assets_missing = plan::check_assets(&spec, &given)?;
 
