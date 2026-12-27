@@ -39,7 +39,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available \
          memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, \
          frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a \
-         1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin \
+         1 s ring (with time spent in each thermal state), the load trend, CPU idle time, and an admit/hold/backoff verdict with every reason (load holds only under 20% idle); `hogs` lists host processes outside the devices that spin \
          (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), \
          and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
     ),
@@ -453,7 +453,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting \
          and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind \
          running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict \
-         (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off \
+         (the `host` verdict, which still applies, and the prediction: hold at 85% memory used, or at the host's load limit with too little CPU idle time, back off \
          at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the \
          same as `admission`",
     ),
@@ -9058,7 +9058,8 @@ pub(crate) mod tests {
     pub(crate) fn fake_host(total_gib: u64, thermal: Option<sim_host::ThermalState>) -> HostState {
         use sim_host::{Level, MemReading, Reading, Thresholds, decide};
         let reading = Reading {
-            load1: Some(2.0),
+            load1: Some(sim_host::Steady::new(2.0)),
+            idle_pct: None,
             cpus: 16,
             mem: Some(MemReading { available_bytes: None, level: Level::Normal }),
             thermal,
@@ -9066,7 +9067,8 @@ pub(crate) mod tests {
         };
         HostState {
             cpus: 16,
-            load1: Some(2.0),
+            load1: Some(sim_host::Steady::new(2.0)),
+            idle_pct: None,
             memory_total_bytes: Some(total_gib << 30),
             memory_available_bytes: None,
             memory_free_pct: Some(59.0),

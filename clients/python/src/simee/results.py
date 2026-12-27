@@ -224,6 +224,7 @@ class AdmissionPredicted(TypedDict, total=False):
     boot_cpu_pct: float
     boot_memory_bytes: float
     costs: List[Dict[str, Any]]
+    cpu_idle_pct: Optional[Dict[str, Any]]
     devices: float
     idle_cpu_pct: float
     idle_memory_bytes: float
@@ -2774,7 +2775,9 @@ class HostAppResultStoodInItem(_HostAppResultStoodInItem, _HostAppResultStoodInI
 
 class _HostResult(TypedDict):
     averages: List[Dict[str, Any]]
+    cpu_idle_pct: Optional[HostResultCpuIdlePct]
     hogs: List[HostResultHogsItem]
+    load1: Optional[HostResultLoad1]
     load_trend: str
     reasons: List[str]
     snapshot: Dict[str, Any]
@@ -2789,6 +2792,11 @@ class HostResult(_HostResult, total=False):
     hogs_unavailable: str
 
 
+class HostResultCpuIdlePct(TypedDict):
+    judged: float
+    now: float
+
+
 class _HostResultHogsItem(TypedDict):
     pid: float
     process: str
@@ -2799,6 +2807,11 @@ class _HostResultHogsItem(TypedDict):
 class HostResultHogsItem(_HostResultHogsItem, total=False):
     cpu_pct: float
     hint: str
+
+
+class HostResultLoad1(TypedDict):
+    judged: float
+    now: float
 
 
 class HostResultVerdict(TypedDict):
