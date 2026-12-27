@@ -367,7 +367,7 @@
             [
                 "switch", "checkbox", "button", "slider", "chip", "radioGroup", "listItem", "iconButton",
                 "fab", "segmentedButton", "topAppBar", "timePicker", "datePicker", "dialog", "snackbar", "searchBar",
-                "menu", "tooltip",
+                "menu", "popover", "tooltip",
                 "select",
             ].contains(node.type)
         }
@@ -481,7 +481,7 @@
             case "bottomNav":
                 bottomNavBar
                     .modifier(PrototypeBarClip(fraction: node.onScroll == "hide" ? barFraction : 0))
-            case "bottomSheet":
+            case "bottomSheet", "popover":
                 sheet
             case "slider":
                 PrototypeSliderView(node: node, model: model, style: style)
@@ -544,6 +544,8 @@
                 PrototypeMenuView(node: node, model: model)
             case "select":
                 PrototypeSelectView(node: node, model: model)
+            case "contextMenu":
+                PrototypeContextMenuView(node: node, model: model)
             case "snackbar":
                 PrototypeSnackbarView(node: node, model: model, text: interpolated(node.text))
             default:

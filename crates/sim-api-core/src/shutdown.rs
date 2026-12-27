@@ -13,17 +13,6 @@
 //! Ctrl-C at a terminal goes to the whole process group, so the Android emulators `serve` started
 //! (its children) get the SIGINT too, and power off.
 
-/// `eprintln!` without its panic on a closed stderr: a shutdown message must never stop the
-/// shutdown it announces.
-#[cfg(unix)]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! say {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($arg)*);
-    }};
-}
 use sim_core::hostfs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -124,17 +113,32 @@ pub fn watch(first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
         let mut first = Some(first);
         for sig in signals.forever() {
             let Some(shutdown) = first.take() else {
-                say!("simee: a second {}: exiting now", name(sig));
+                sim_core::serve_log::info("simee", &format!("simee: a second {}: exiting now", name(sig)));
                 hard_exit(sig);
             };
             SIGNAL.store(sig, Ordering::SeqCst);
-            say!("simee: {}: shutting down (a second Ctrl-C or SIGTERM exits at once)", name(sig));
+            sim_core::serve_log::info("simee", &format!("simee: {}: shutting down (a second Ctrl-C or SIGTERM exits at once)", name(sig)));
             if let Err(e) = std::thread::Builder::new().name("simee-shutdown".into()).spawn(move || shutdown(sig)) {
-                say!("simee: cannot start the shutdown ({e}): exiting now");
+                sim_core::serve_log::info("simee", &format!("simee: cannot start the shutdown ({e}): exiting now"));
                 hard_exit(sig);
             }
         }
     })?;
+    Ok(())
+}
+
+/// Runs `reload` at each SIGHUP from now on, on a thread of its own (`--config`'s reload, #4280).
+/// Without this call a SIGHUP ends the process, as ever.
+#[cfg(unix)]
+pub fn on_hangup(mut reload: impl FnMut() + Send + 'static) -> std::io::Result<()> {
+    let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGHUP])?;
+    std::thread::Builder::new().name("simee-hangup".into()).spawn(move || signals.forever().for_each(|_| reload()))?;
+    Ok(())
+}
+
+/// [`on_hangup`] where there are no signals: never called.
+#[cfg(not(unix))]
+pub fn on_hangup(_reload: impl FnMut() + Send + 'static) -> std::io::Result<()> {
     Ok(())
 }
 
