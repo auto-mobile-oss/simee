@@ -1,3 +1,4 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
 
 # docs/bazel.md "On-device Android".
@@ -71,5 +72,18 @@ android_app_module(
         "@maven//:io_ktor_ktor_server_websockets",
         "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+# The accessibility service never carries a map renderer or its native library (#4098).
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":lib",
+    forbidden_groups = ["org.maplibre.gl"],
+    modules = [
+        "//ondevice/android/auto-mobile-sdk",
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-saved",
     ],
 )

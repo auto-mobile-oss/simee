@@ -670,6 +670,9 @@ impl Instance {
         plan.warn_unpatched();
         #[cfg(soft)]
         self.warn_no_video(&plan);
+        #[cfg(soft)]
+        let sleeps = !emulated
+            && plan.sleep_in_waits(&self.avd, std::env::var(emu_avd::vendor_fix::WAITS_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -760,6 +763,10 @@ impl Instance {
                             return;
                         }
                         booted.store(true, std::sync::atomic::Ordering::Release);
+                        #[cfg(soft)]
+                        if sleeps && let Err(e) = emu_vmm::hv::set_halt_poll(std::time::Duration::ZERO) {
+                            eprintln!("emu: the host still polls for halted vCPUs, which costs CPU while Android draws: {e}");
+                        }
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
                         for change in [&locale, &refresh_rate].into_iter().flatten() {
@@ -1780,6 +1787,35 @@ impl BootPlan {
 }
 
 impl BootPlan {
+    /// For a guest on KVM: has the guest's graphics driver sleep while it waits for the host, in memory (#5470,
+    /// `emu_avd::vendor_fix::sleeping_waits`), `var` being `EMU_GUEST_WAITS`'s value. Whether this boot has it: not one as
+    /// shipped, nor an image with another driver.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn sleep_in_waits(&mut self, avd: &Avd, var: Option<&str>) -> std::result::Result<bool, String> {
+        if !emu_avd::vendor_fix::waits_wanted(var)? || self.unmodified.is_some() {
+            return Ok(false);
+        }
+        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source).unwrap_or_else(|why| {
+            eprintln!("emu: Android spins while it waits for the renderer on this boot: {why}");
+            Default::default()
+        });
+        Ok(self.lay_over_system(patch))
+    }
+
+    /// Adds `patch` to what the system disk's in-memory copy gets. Whether there was anything to add.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn lay_over_system(&mut self, patch: emu_avd::vendor_fix::Patch) -> bool {
+        let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system").filter(|_| !patch.is_empty()) else { return false };
+        let mut writes = system.patch.take().map(|p| p.to_vec()).unwrap_or_default();
+        writes.extend(patch.writes);
+        system.patch = Some(std::sync::Arc::new(writes));
+        eprintln!(
+            "emu: Android's graphics driver is changed in memory: it sleeps while it waits for the renderer ({}=stock boots it as shipped)",
+            emu_avd::vendor_fix::WAITS_ENV
+        );
+        true
+    }
+
     /// Says on stderr which of the system disk's patches this boot goes without, and why.
     #[cfg_attr(not(boots), allow(dead_code))]
     fn warn_unpatched(&self) {
@@ -3929,6 +3965,29 @@ mod tests {
         let phone = plan(&s, "phone");
         assert!(phone.vendor_fix.is_none(), "API 36: no fix, the image isn't read");
         assert!(!phone.to_string().contains("vendor    fix"), "{phone}");
+    }
+
+    /// On KVM the guest's waits for the host are changed beside the other patches (#5470), but not on a boot as shipped or with
+    /// `EMU_GUEST_WAITS=stock`, and an image without the driver they are for boots as it is.
+    #[test]
+    fn the_guests_waits_are_changed_beside_the_other_patches() {
+        let s = sdk("waits");
+        let avd = s.env.load("x86").expect("load");
+        let system = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
+        let mut p = BootPlan::new(&avd, &Opts::default(), None);
+        assert_eq!(p.sleep_in_waits(&avd, None), Ok(false), "no vendor partition to change");
+        assert_eq!(p.sleep_in_waits(&avd, Some("stock")), Ok(false));
+        assert!(p.sleep_in_waits(&avd, Some("off")).is_err());
+        assert!(!p.lay_over_system(Default::default()));
+        assert_eq!(system(&p), None);
+
+        let patch = |at| emu_avd::vendor_fix::Patch { writes: vec![(at, vec![1])], fixed: vec!["waits"] };
+        assert!(p.lay_over_system(patch(7)) && p.lay_over_system(patch(9)));
+        assert_eq!(system(&p).as_deref(), Some(&vec![(7, vec![1]), (9, vec![1])]));
+
+        let mut shipped = BootPlan::new(&avd, &Opts { unmodified_image: true, ..Opts::default() }, None);
+        assert_eq!(shipped.sleep_in_waits(&avd, None), Ok(false));
+        assert_eq!(system(&shipped), None);
     }
 
     /// sim-core's test root CA (`0297e8ef.0`).
