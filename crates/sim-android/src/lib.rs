@@ -1843,9 +1843,9 @@ impl Device {
         touch_step(self.avd.as_ref().map_or(60, Avd::vsync_hz))
     }
 
-    /// The display's refresh rate: the AVD's (`hw.lcd.vsync`), 60 for a device with no AVD.
-    pub fn refresh_hz(&self) -> f64 {
-        f64::from(self.avd.as_ref().map_or(60, Avd::vsync_hz))
+    /// The display's refresh rate, the AVD's (`hw.lcd.vsync`); `None` for a device with no AVD.
+    pub fn refresh_hz(&self) -> Option<f64> {
+        self.avd.as_ref().map(|a| f64::from(a.vsync_hz()))
     }
 
     /// The size the guest lays out for, which [`play`](Self::play) and [`touch`](Self::touch)
