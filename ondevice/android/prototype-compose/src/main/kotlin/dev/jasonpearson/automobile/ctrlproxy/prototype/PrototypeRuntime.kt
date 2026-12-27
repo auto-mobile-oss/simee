@@ -327,12 +327,14 @@ class PrototypeRuntime(
     timerEngine.pause()
     platformForeground = false
     stopPlatformUpdates()
+    capturingModules().forEach { it.onScreen(false) }
   }
 
   fun resumeTimers() {
     timerEngine.resume()
     platformForeground = true
     startPlatformUpdates()
+    capturingModules().forEach { it.onScreen(true) }
   }
 
   fun timerReports(): List<PrototypeTimerReport> = timerEngine.reports()
@@ -568,6 +570,9 @@ class PrototypeRuntime(
 
   private fun sensorsModules() = platformRegistry.modules.filterIsInstance<PrototypeSensorsModule>()
 
+  private fun capturingModules() =
+    platformRegistry.modules.filterIsInstance<PrototypeCapturingModule>()
+
   private fun stopPlatformUpdates() {
     locationModules().forEach { it.stopUpdates() }
     sensorsModules().forEach { it.stopSensors() }
@@ -776,6 +781,7 @@ class PrototypeRuntime(
         revision = revision,
         stateRevisions = before.stateRevisions + changed.associateWith { revision },
       )
+    capturingModules().forEach { it.configure(current.spec) }
     startPlatformUpdates()
     updateRealtime()
     // The commit is authoritative even if an ancillary event sink fails. Cancellation propagates.

@@ -430,8 +430,13 @@ final class PrototypeAgent: NSObject {
     }
 
     @objc
-    private func flushStorageNotification(_: Notification) {
+    private func flushStorageNotification(_ notification: Notification) {
         model.flushStorage()
+        switch notification.name {
+        case UIApplication.didEnterBackgroundNotification: model.enteredBackground(true)
+        case UIApplication.willEnterForegroundNotification: model.enteredBackground(false)
+        default: break
+        }
     }
 
     /// Selector delivery matches keyboard notifications and stays on the UIKit main actor.

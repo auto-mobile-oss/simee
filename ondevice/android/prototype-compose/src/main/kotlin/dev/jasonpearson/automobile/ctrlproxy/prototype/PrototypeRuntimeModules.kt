@@ -31,6 +31,16 @@ interface PrototypeSpecAwareModule {
   fun configure(spec: PrototypeSpec)
 }
 
+/**
+ * A module that holds the microphone or the camera open (#4055). The runtime also calls [configure]
+ * after a patch, so a capture whose controls the patch took away can end.
+ */
+@InternalAutoMobilePrototypeApi
+interface PrototypeCapturingModule : PrototypeSpecAwareModule {
+  /** Whether the prototype's window is on the screen; false too while the device is locked. */
+  fun onScreen(visible: Boolean)
+}
+
 /** A module that shows uploaded assets. The runtime calls [useAssets] once, before `configure`. */
 @InternalAutoMobilePrototypeApi
 interface PrototypeAssetAwareModule {

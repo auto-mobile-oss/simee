@@ -6,6 +6,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -65,6 +66,22 @@ class ProtoViewerCapabilitiesTest {
       emptyList<String>(),
       capabilities.filter { name -> media.any { name.startsWith("prototype_platform_$it") } },
     )
+  }
+
+  /** Voice notes (#4055) are CtrlProxy's: the recorder isn't even in ProtoViewer's build. */
+  @Test
+  fun aVoiceNoteIsRefusedAndTheRecorderIsNotLinked() {
+    val spec =
+      generateSequence(File(System.getProperty("user.dir") ?: ".").absoluteFile) { it.parentFile }
+        .map { File(it, "test/fixtures/prototype-spec/valid/platform-audio-recorder.json") }
+        .first { it.isFile }
+        .readText()
+    val capabilities = protoViewerMcpAbout(42, "test").capabilities
+    val refused = PrototypeSpecValidator.validate(spec, capabilities, library = true)
+    assertTrue(refused.toString(), refused is PrototypeSpecValidation.Failure)
+    assertTrue(refused.toString(), "audioRecorder" in refused.toString())
+    val recorder = "dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAudioRecorderModule"
+    assertThrows(ClassNotFoundException::class.java) { Class.forName(recorder) }
   }
 
   @Test
