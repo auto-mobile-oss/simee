@@ -2098,6 +2098,64 @@ are one configuration measured twice. 2026-12-26, simee 4a5d33d, 18 pairs on 6 o
 
 Worse on simee's board: about half again as many halt and host interrupt exits during the Compose scroll, inside a total that is 62% lower.
 
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, two devices at once
+
+The same arms, AVDs and method as for one device, but two of each arm's devices start together and share the runner's 4 vCPUs; each value is for both
+devices. The SDK emulator's guests have 512 MB more RAM each. simee a00b66a22, 2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners
+(shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with a Xeon 6975P-C, 1 Xeon Platinum 8573C and 2 EPYC 9V45.
+[Run 51989766911](https://github.com/auto-mobile-oss/simee/actions/runs/51989766911), by
+`gh workflow run bench-linux.yml -f suite=two-devices -f runners=6 -f rounds=3`, which runs
+`scripts/bench/linux-kvm.sh --arms native emu stock --devices 2 --rounds 3 --no-quiet-gate`. No boot failed and no pair was dropped.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: launch until all booted, s | 25.9 | 37 | 50.3 | -39% (-51 to -22) | -48% (-58 to -36) | 18 |
+| Cold boot: launch until the median device booted, s | 25 | 36.4 | 49.2 | -39% (-52 to -23) | -49% (-58 to -38) | 18 |
+| Warm boot: launch until all booted, s | 14.1 | 21.3 | 32.8 | -42% (-53 to -29) | -60% (-67 to -51) | 18 |
+| Warm boot: launch until the median device booted, s | 13.6 | 20.6 | 32.4 | -42% (-54 to -28) | -60% (-68 to -52) | 18 |
+| Memory: RSS of all, MB | 4,674 | 4,822 | 5,108 | -3% (-4 to -3) | -8% (-9 to -7) | 18 |
+| Memory: PSS of all, MB | 4,574 | 4,618 | 4,985 | -1.0% (-2 to -0.4) | -8% (-9 to -7) | 18 |
+| Idle: KVM exits per second, all | 2,146 | 2,406 | 2,615 | -12% (-20 to -4) | -18% (-21 to -15) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 0 | 58 | +8.0 per second (+0.5 to +16) | -53 per second (-67 to -39) | 18 |
+| Idle: KVM exits per second, MMIO | 33 | 2.5 | 85.5 | +1032% (+681 to +1542) | -61% (-62 to -59) | 18 |
+| Idle: KVM exits per second, halt | 521 | 522 | 641 | no clear change (-4 to +3) | -20% (-22 to -17) | 18 |
+| Idle: KVM exits per second, host interrupt | 60.5 | 83.5 | 91.5 | no clear change (-51 to +12) | -31% (-44 to -15) | 18 |
+| Idle host CPU over 60 s, % of one core | 6.6 | 10.6 | 11.3 | -44% (-59 to -24) | -45% (-54 to -34) | 18 |
+
+Worse on simee's board: a few more port I/O exits than QEMU, inside a lower total. As with one device, the MMIO row doesn't compare it with QEMU's board.
+
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, four devices at once
+
+The same arms, AVDs and method as for one device, but four of each arm's devices start together and share the runner's 4 vCPUs; each value is for all
+four. The SDK emulator's guests have 512 MB more RAM each. simee 702193225, 2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners
+(shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 9V74, 1 EPYC 9V45, 1 Xeon Platinum 8573C and 1 Xeon 6975P-C.
+[Run 52014372390](https://github.com/auto-mobile-oss/simee/actions/runs/52014372390), by
+`gh workflow run bench-linux.yml -f suite=four-devices -f runners=6 -f rounds=3`, which runs
+`scripts/bench/linux-kvm.sh --arms native emu stock --devices 4 --rounds 3 --no-quiet-gate`. No boot failed, of 72 cold and 72 warm ones of each
+arm, and no pair was dropped. It needs a build with the fix for [#5423](https://github.com/auto-mobile-oss/simee/issues/5423), merged on the same day:
+before it, some warm boots of four devices never finished on emu.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: launch until all booted, s | 60.4 | 85.8 | 104 | -34% (-39 to -29) | -42% (-48 to -35) | 18 |
+| Cold boot: launch until the median device booted, s | 57.2 | 81.4 | 96.2 | -36% (-42 to -29) | -43% (-50 to -35) | 18 |
+| Warm boot: launch until all booted, s | 28.5 | 41.4 | 58.6 | -33% (-37 to -29) | -52% (-58 to -45) | 18 |
+| Warm boot: launch until the median device booted, s | 26.4 | 39.6 | 55.7 | -35% (-38 to -31) | -52% (-57 to -47) | 18 |
+| Memory: RSS of all, MB | 9,227 | 9,454 | 9,890 | -2% (-3 to -2) | -7% (-7 to -6) | 18 |
+| Memory: PSS of all, MB | 8,973 | 8,981 | 9,537 | no clear change (-0.5 to +0.3) | -6% (-6 to -5) | 18 |
+| Idle: KVM exits per second, all | 4,187 | 4,784 | 5,403 | no clear change (-36 to +2) | -26% (-34 to -18) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 0 | 95.5 | no clear change (-3.0 to +11) | -95 per second (-113 to -77) | 18 |
+| Idle: KVM exits per second, MMIO | 67 | 5 | 185 | +1073% (+750 to +1518) | -69% (-79 to -55) | 18 |
+| Idle: KVM exits per second, halt | 1,012 | 1,012 | 1,348 | no clear change (-9 to +6) | -28% (-35 to -20) | 18 |
+| Idle: KVM exits per second, host interrupt | 140 | 171 | 208 | no clear change (-70 to +23) | -41% (-52 to -27) | 18 |
+| Idle host CPU over 60 s, % of one core | 11.2 | 18.4 | 21 | -52% (-72 to -16) | -50% (-56 to -43) | 18 |
+
+Worse on simee's board: only the idle MMIO exits, and as with one device that row doesn't compare it with QEMU's board. The total of the exits and the PSS
+have no clear change against QEMU.
+
+Not measured with two or four devices: the time until adb lists each device, peak memory, screenshots, swipes, the Compose scroll, taps, disk and network. The
+benchmark measures those on one device only.
+
 ### Linux without KVM: simee's own x86-64 CPU and patched QEMU (#4841)
 
 One build of emu (a6bcd51aa) as a user without KVM gets it, on [simee's own x86-64 CPU](android.md#software-mode-linux-without-kvm), against the same
@@ -2164,64 +2222,6 @@ memory; a bytecode interpreter whose operations are close together. On one of th
 
 This build doesn't have copied blocks ([#5526](https://github.com/auto-mobile-oss/simee/pull/5526)), which came after it and are about the first two of those. They
 haven't been measured against QEMU by these rules.
-
-### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, two devices at once
-
-The same arms, AVDs and method as for one device, but two of each arm's devices start together and share the runner's 4 vCPUs; each value is for both
-devices. The SDK emulator's guests have 512 MB more RAM each. simee a00b66a22, 2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners
-(shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with a Xeon 6975P-C, 1 Xeon Platinum 8573C and 2 EPYC 9V45.
-[Run 51989766911](https://github.com/auto-mobile-oss/simee/actions/runs/51989766911), by
-`gh workflow run bench-linux.yml -f suite=two-devices -f runners=6 -f rounds=3`, which runs
-`scripts/bench/linux-kvm.sh --arms native emu stock --devices 2 --rounds 3 --no-quiet-gate`. No boot failed and no pair was dropped.
-
-| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
-| --- | --- | --- | --- | --- | --- | --- |
-| Cold boot: launch until all booted, s | 25.9 | 37 | 50.3 | -39% (-51 to -22) | -48% (-58 to -36) | 18 |
-| Cold boot: launch until the median device booted, s | 25 | 36.4 | 49.2 | -39% (-52 to -23) | -49% (-58 to -38) | 18 |
-| Warm boot: launch until all booted, s | 14.1 | 21.3 | 32.8 | -42% (-53 to -29) | -60% (-67 to -51) | 18 |
-| Warm boot: launch until the median device booted, s | 13.6 | 20.6 | 32.4 | -42% (-54 to -28) | -60% (-68 to -52) | 18 |
-| Memory: RSS of all, MB | 4,674 | 4,822 | 5,108 | -3% (-4 to -3) | -8% (-9 to -7) | 18 |
-| Memory: PSS of all, MB | 4,574 | 4,618 | 4,985 | -1.0% (-2 to -0.4) | -8% (-9 to -7) | 18 |
-| Idle: KVM exits per second, all | 2,146 | 2,406 | 2,615 | -12% (-20 to -4) | -18% (-21 to -15) | 18 |
-| Idle: KVM exits per second, port I/O | 0 | 0 | 58 | +8.0 per second (+0.5 to +16) | -53 per second (-67 to -39) | 18 |
-| Idle: KVM exits per second, MMIO | 33 | 2.5 | 85.5 | +1032% (+681 to +1542) | -61% (-62 to -59) | 18 |
-| Idle: KVM exits per second, halt | 521 | 522 | 641 | no clear change (-4 to +3) | -20% (-22 to -17) | 18 |
-| Idle: KVM exits per second, host interrupt | 60.5 | 83.5 | 91.5 | no clear change (-51 to +12) | -31% (-44 to -15) | 18 |
-| Idle host CPU over 60 s, % of one core | 6.6 | 10.6 | 11.3 | -44% (-59 to -24) | -45% (-54 to -34) | 18 |
-
-Worse on simee's board: a few more port I/O exits than QEMU, inside a lower total. As with one device, the MMIO row doesn't compare it with QEMU's board.
-
-### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, four devices at once
-
-The same arms, AVDs and method as for one device, but four of each arm's devices start together and share the runner's 4 vCPUs; each value is for all
-four. The SDK emulator's guests have 512 MB more RAM each. simee 702193225, 2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners
-(shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 9V74, 1 EPYC 9V45, 1 Xeon Platinum 8573C and 1 Xeon 6975P-C.
-[Run 52014372390](https://github.com/auto-mobile-oss/simee/actions/runs/52014372390), by
-`gh workflow run bench-linux.yml -f suite=four-devices -f runners=6 -f rounds=3`, which runs
-`scripts/bench/linux-kvm.sh --arms native emu stock --devices 4 --rounds 3 --no-quiet-gate`. No boot failed, of 72 cold and 72 warm ones of each
-arm, and no pair was dropped. It needs a build with the fix for [#5423](https://github.com/auto-mobile-oss/simee/issues/5423), merged on the same day:
-before it, some warm boots of four devices never finished on emu.
-
-| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
-| --- | --- | --- | --- | --- | --- | --- |
-| Cold boot: launch until all booted, s | 60.4 | 85.8 | 104 | -34% (-39 to -29) | -42% (-48 to -35) | 18 |
-| Cold boot: launch until the median device booted, s | 57.2 | 81.4 | 96.2 | -36% (-42 to -29) | -43% (-50 to -35) | 18 |
-| Warm boot: launch until all booted, s | 28.5 | 41.4 | 58.6 | -33% (-37 to -29) | -52% (-58 to -45) | 18 |
-| Warm boot: launch until the median device booted, s | 26.4 | 39.6 | 55.7 | -35% (-38 to -31) | -52% (-57 to -47) | 18 |
-| Memory: RSS of all, MB | 9,227 | 9,454 | 9,890 | -2% (-3 to -2) | -7% (-7 to -6) | 18 |
-| Memory: PSS of all, MB | 8,973 | 8,981 | 9,537 | no clear change (-0.5 to +0.3) | -6% (-6 to -5) | 18 |
-| Idle: KVM exits per second, all | 4,187 | 4,784 | 5,403 | no clear change (-36 to +2) | -26% (-34 to -18) | 18 |
-| Idle: KVM exits per second, port I/O | 0 | 0 | 95.5 | no clear change (-3.0 to +11) | -95 per second (-113 to -77) | 18 |
-| Idle: KVM exits per second, MMIO | 67 | 5 | 185 | +1073% (+750 to +1518) | -69% (-79 to -55) | 18 |
-| Idle: KVM exits per second, halt | 1,012 | 1,012 | 1,348 | no clear change (-9 to +6) | -28% (-35 to -20) | 18 |
-| Idle: KVM exits per second, host interrupt | 140 | 171 | 208 | no clear change (-70 to +23) | -41% (-52 to -27) | 18 |
-| Idle host CPU over 60 s, % of one core | 11.2 | 18.4 | 21 | -52% (-72 to -16) | -50% (-56 to -43) | 18 |
-
-Worse on simee's board: only the idle MMIO exits, and as with one device that row doesn't compare it with QEMU's board. The total of the exits and the PSS
-have no clear change against QEMU.
-
-Not measured with two or four devices: the time until adb lists each device, peak memory, screenshots, swipes, the Compose scroll, taps, disk and network. The
-benchmark measures those on one device only.
 
 ## Not yet measured
 
