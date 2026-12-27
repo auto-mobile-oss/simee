@@ -3414,7 +3414,7 @@ flip with a 400 ms pitch step after it lands at 1.0 s in the window and in a tak
 ```
 
 - `output` is required: `path` (an H.264 `.mp4`, fragmented, one fragment per keyframe run, a
-  keyframe at least every 2 s) and/or `frames_dir` (`frame-000001.png`, ...), `fps` (1 to 60,
+  keyframe at least every 2 s) and/or `frames_dir` (`frame-000001.png`, ...), `fps` (1 to 120,
   default 30), `width` and `height` (as `scene_render`'s, rounded down to even for 4:2:0), and
   `renderer` (`auto` and `software` render in software; `gpu` is refused until the window's
   process renders: the answer's `renderer` is the one that ran). The MP4 is encoded by VideoToolbox

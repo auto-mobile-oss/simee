@@ -1,0 +1,13 @@
+Found by: groups a_group_that_keeps_failing_stays_in_translated_code
+
+--- a/crates/emu-x86soft/src/translate.rs
++++ b/crates/emu-x86soft/src/translate.rs
+@@ -366,7 +366,7 @@ impl Vcpu<'_> {
+                 Ok(())
+             }
+             Left::Alone { from } => {
+-                self.ahead.from = from;
++                let _ = from;
+                 self.without_groups()
+             }
+             Left::Request => Ok(()),
