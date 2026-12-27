@@ -191,18 +191,18 @@ c "mek / linux-tls-off" neutral Skipped | answer
 route linux-tls-off
 want "linux-tls-off: a skip by mek runs it on GitHub" 0 , "no answer"
 
-{ c "mek / linux-tests-1" success Passed && c "mek / linux-tests-2" ""; } | answer answer.1
-{ c "mek / linux-tests-1" success Passed && c "mek / linux-tests-2" success Passed; } | answer
+c "mek / linux-tests" "" | answer answer.1
+c "mek / linux-tests" success Passed | answer
 rm -f "$work/s/reads"
 route linux
-want "linux: both halves of the tests have to pass" 0 ,linux,
-{ c "mek / linux-tests-1" success Passed && c "mek / linux-tests-2" failure "Failed with exit code 100"; } | answer
+want "linux: waits for its tests, then takes them" 0 ,linux,
+c "mek / linux-tests" failure "Failed with exit code 100" | answer
 rm -f "$work/s/answer.1"
 route linux
-want "linux: a failed half is red" 1 ,linux, "::error::linux"
-{ c "mek / linux-tests-1" success Passed && c "mek / linux-tests-2" failure "No machine"; } | answer
+want "linux: failed tests are red" 1 ,linux, "::error::linux"
+c "mek / linux-tests" failure "No machine" | answer
 route linux
-want "linux: a half without a machine runs the job on GitHub" 0 , "runs here"
+want "linux: tests without a machine run the job on GitHub" 0 , "runs here"
 
 # The map and mek's pipeline name the same reports.
 want_reports=$(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n' | while read -r j; do

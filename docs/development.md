@@ -1853,7 +1853,7 @@ The jobs, for the `MEK_JOBS` switch:
 
 - `linux-lint`: `lint` and `rustdoc` with profile `ci`, and `lint` with the codec features. `rustdoc` checks private
   items' docs too, as `scripts/check.sh` does.
-- `linux`: `test`, every test of the workspace in two shares on two machines. mek's machines have no `/dev/kvm`, Chromium, Node,
+- `linux`: `test`, every test of the workspace on one machine. mek's machines have no `/dev/kvm`, Chromium, Node,
   `sqlite3` or Android SDK, and a test that needs one skips itself and passes. The 44 that ran on GitHub's or Namespace's runners and
   not on mek's (of 15,554, measured 2026-12-26) run in `ci.yml`'s `linux-host`, with `simee-emu-kvm`'s guests and the job's script
   tests, on a GitHub runner beside mek (`scripts/ci/linux-host-tests.sh`; a test that skips itself there fails it). `ci-ok` wants

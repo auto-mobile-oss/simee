@@ -32,7 +32,7 @@ routed=(linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
 # whose tests that mek's machines can't run are ci.yml's `linux-host`: --verify wants that job green when mek answered `linux`.
 checks() {
   case $1 in
-    linux) echo "linux-tests-1 linux-tests-2" ;;
+    linux) echo "linux-tests" ;;
     linux-lint) echo "linux-lint linux-doc linux-lint-codecs?" ;;
     linux-tls-off) echo "linux-tls-off" ;;
     mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop" ;;

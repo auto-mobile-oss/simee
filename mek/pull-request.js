@@ -73,15 +73,6 @@ const crates = reach.crates;
 const has = (name) => crates.includes(name);
 const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1"];
 const emuCodecs = ["simee-emu/openh264", "simee-emu/hevc", "simee-emu/vp9", "simee-emu/av1"];
-// `linux`'s tests. NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile retries a failed test once, so a
-// test that fails once on a loaded machine shows as FLAKY, not red.
-const everyTest = {
-  when: rust,
-  profile: "ci",
-  threads: 16,
-  env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
-  features: codecs,
-};
 // The macOS cross-lint's options: AGENTS.md's command, with no Apple SDK.
 const mac = {
   target: "aarch64-apple-darwin",
@@ -97,11 +88,19 @@ const jobs = [
   // median of 466 s, up to 941, over 23 merges, 2026-12-26); `rustdoc` writes none, and skips a crate that passed.
   rustdoc({ report: "linux-doc", when: rust, profile: "ci" }),
   lint({ report: "linux-lint-codecs", when: rust && (has("simee") || has("simee-emu")), profile: "ci", features: [...codecs, ...emuCodecs] }),
-  // linux: every test of the workspace, as ci.yml's job runs them, in two shares on two machines (every other test each).
+  // linux: every test of the workspace, as ci.yml's job runs them, on one machine: two would each build it all.
   // Not only the reached crates' tests, nor only those Bazel leaves out: `linux` runs them all. The ones that need a device or a
   // program these machines don't have skip themselves here and run in ci.yml's `linux-host` (scripts/ci/linux-host-tests.sh).
-  test({ report: "linux-tests-1", partition: "1/2", ...everyTest }),
-  test({ report: "linux-tests-2", partition: "2/2", ...everyTest }),
+  // NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile retries a failed test once, so a test that
+  // fails once on a loaded machine shows as FLAKY, not red.
+  test({
+    report: "linux-tests",
+    when: rust,
+    profile: "ci",
+    threads: 16,
+    env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
+    features: codecs,
+  }),
   // linux-tls-off: the crates with `tls` and `inspect` again, with `simee` out of the selection so both are off.
   test({
     report: "linux-tls-off",
