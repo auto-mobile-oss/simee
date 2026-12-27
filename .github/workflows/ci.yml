@@ -583,7 +583,7 @@ jobs:
         run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads "$TEST_THREADS"
       # The pull request's build (same packages, targets and features), so the entry this job saves
       # holds what pull requests build (docs/build.md "A fresh entry on every push to main").
-      - run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8 -E 'package(=simee-encode) + package(=simee-camera) + package(=simee-netshape) + package(=simee-mcp) + package(=simee-api) + package(=simee)'
+      - run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh

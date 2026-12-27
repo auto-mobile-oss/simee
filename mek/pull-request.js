@@ -133,18 +133,15 @@ const jobs = [
   // median of 466 s, up to 941, over 23 merges, 2026-12-26); `rustdoc` writes none, and skips a crate that passed.
   rustdoc({ report: "linux-doc", when: rust, profile: "ci" }),
   lint({ report: "linux-lint-codecs", when: rust && (has("simee") || has("simee-emu")), profile: "ci", features: [...codecs, ...emuCodecs] }),
-  // linux: the reached crates' tests that grotz doesn't run, with the codecs when the CLI is one of them.
-  // NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile retries a failed test once, so a test that
-  // fails once on a loaded machine shows as FLAKY, not red. NEXTEST_NO_TESTS: grotz may have all of a change's tests.
-  test({
-    when: rust && crates.length > 0,
-    profile: "ci",
-    threads: 8,
-    filter: notOnGrotz,
-    env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci", NEXTEST_NO_TESTS: "pass" },
-    ...(reach.everything ? {} : { packages: crates }),
-    ...(has("simee") ? { features: codecs } : {}),
-  }),
+  ...["1/2", "2/2"].map((partition) =>
+    test({
+      profile: "ci",
+      threads: 16,
+      partition,
+      env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
+      features: codecs,
+    }),
+  ),
   // linux-tls-off: the crates with `tls` and `inspect` again, with `simee` out of the selection so both are off.
   // grotz builds them with both on, so all their tests stay here.
   test({

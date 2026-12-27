@@ -1,3 +1,8 @@
+experimental = ["wrapper-scripts"]
+
+[scripts.wrapper.noskip]
+command = { command-line = "scripts/ci/noskip.sh", relative-to = "workspace-root" }
+
 [profile.default]
 # Fail fast locally: the first failing test is usually all you need.
 fail-fast = true
@@ -135,8 +140,8 @@ priority = 50
 
 [profile.ci]
 fail-fast = false
-retries = 1
-failure-output = "immediate-final"
+retries = 0
+failure-output = "never"
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # `cargo llvm-cov` makes the x86-64 translator's sweeps many times slower: 3 to 29 s without it, over 120 s with it, on a
@@ -147,3 +152,7 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 path = "junit.xml"
+
+[[profile.ci.scripts]]
+filter = 'all()'
+run-wrapper = 'noskip'
