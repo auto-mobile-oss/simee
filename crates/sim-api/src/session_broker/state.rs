@@ -22,11 +22,12 @@ const SNAPSHOT_MAX_S: u64 = 1800;
 
 /// The goldens recorded on this host, as `golden_list` has them. A session never gets one: its
 /// clones are only as good as it is.
-pub(crate) fn goldens(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Value>, String> {
+pub(crate) fn goldens(t: &mut dyn Methods, platform: Platform, set: Option<&Value>) -> Result<Vec<Value>, String> {
     if platform != Platform::Ios {
         return Ok(Vec::new());
     }
-    match t.call("golden_list", &json!({})) {
+    let p = set.map_or_else(|| json!({}), |set| json!({"set": set}));
+    match t.call("golden_list", &p) {
         Ok(Value::Array(list)) => Ok(list),
         Ok(other) => Err(format!("golden_list: not a list: {other}")),
         Err(e) => Err(format!("golden_list: {e}")),

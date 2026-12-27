@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 
 use sim_core::host_art::Build;
 
-use crate::{Error, Result};
+use crate::{Error, Result, mapped};
 
 /// A runtime that is whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     root: PathBuf,
     build: &'static Build,
+    boot_dir: Option<PathBuf>,
 }
 
 impl Runtime {
@@ -20,7 +21,7 @@ impl Runtime {
         let root = root.into();
         let missing = missing(&root, build);
         if missing.is_empty() {
-            Ok(Runtime { root, build })
+            Ok(Runtime { root, build, boot_dir: None })
         } else {
             let shown: Vec<&str> = missing.iter().map(String::as_str).take(5).collect();
             Err(Error::Setup(format!(
@@ -31,6 +32,22 @@ impl Runtime {
                 if missing.len() > shown.len() { ", ..." } else { "" }
             )))
         }
+    }
+
+    /// Starts from copies of the boot jars it reads at each start, whose dex can be mapped, made under
+    /// `cache` on first use. Only for speed: where they can't be made, it reads its own.
+    pub fn with_mapped_boot_jars(mut self, cache: &Path, canceled: &dyn Fn() -> bool) -> Runtime {
+        let jars = self.build.jars_read_at_start();
+        let dir = cache.join(self.build.release);
+        if !jars.is_empty() && jars.iter().all(|j| mapped::kept(&self.root.join(j), &dir, canceled).is_ok()) {
+            self.boot_dir = Some(dir);
+        }
+        self
+    }
+
+    /// Where the copies of [`Build::jars_read_at_start`] are, once made.
+    pub fn boot_dir(&self) -> Option<&Path> {
+        self.boot_dir.as_deref()
     }
 
     pub fn root(&self) -> &Path {
@@ -54,6 +71,23 @@ pub(crate) mod tests {
     use sim_core::host_art::{LINUX_X86_64, MACOS_ARM64};
 
     use super::*;
+
+    #[test]
+    fn copies_are_only_for_the_boot_jars_a_start_reads_and_never_a_reason_to_fail() {
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-boot");
+        let cache = dir.join("boot");
+        let of = |build| Runtime { root: dir.join("rt"), build, boot_dir: None };
+        assert_eq!(of(&LINUX_X86_64).with_mapped_boot_jars(&cache, &|| false).boot_dir(), None, "it has a boot image");
+        assert_eq!(of(&MACOS_ARM64).with_mapped_boot_jars(&cache, &|| false).boot_dir(), None, "no jar to copy");
+        let jar = dir.join("rt/framework/core-all.jar");
+        std::fs::create_dir_all(jar.parent().expect("parent")).expect("dirs");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).expect("jar"));
+        zip.start_file("classes.dex", zip::write::SimpleFileOptions::default()).expect("entry");
+        zip.finish().expect("done");
+        let made = of(&MACOS_ARM64).with_mapped_boot_jars(&cache, &|| false);
+        assert_eq!(made.boot_dir(), Some(&*cache.join(MACOS_ARM64.release)));
+        assert!(cache.join(MACOS_ARM64.release).join("core-all.jar").is_file());
+    }
 
     pub(crate) fn fake_runtime(dir: &Path) {
         for f in LINUX_X86_64.files {

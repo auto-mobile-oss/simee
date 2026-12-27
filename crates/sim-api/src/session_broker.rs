@@ -595,7 +595,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         None => crate::pool_runner::host(t, pool_platform(req.platform)),
     };
     let wait_ms = |turn: &Turn| turn.waits().then(|| deadline.now().saturating_sub(open.started_at_ms));
-    let goldens = match state::goldens(t, req.platform) {
+    let goldens = match state::goldens(t, req.platform, None) {
         Err(e) if req.state.is_some() => return Err(e.into()),
         listed => listed.unwrap_or_default(),
     };
