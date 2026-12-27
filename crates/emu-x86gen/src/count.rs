@@ -54,7 +54,10 @@ tallies! {
     Stack = "checks of the kept entry",
     Time = "reads of the time",
     TimeInOrder = "of those, after what came before",
-    Shared = "checks in the table that an earlier one of the block covers",
+    Shared = "accesses in the table within 512 bytes of an earlier one of the block",
+    Covered = "accesses without a check, for one that an earlier one made",
+    StackCovered = "the same off the stack's register",
+    GroupLeft = "checks for several accesses that failed for good",
 }
 
 impl Gen<'_> {

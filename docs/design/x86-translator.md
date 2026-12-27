@@ -157,15 +157,123 @@ Three kinds of operand, chosen when the block is translated:
 | **Stack** | the base is rsp: a third of all accesses hit it (measured) | one kept entry at a fixed place in GS: 2 cycles on a dependent load |
 | **Table** | everything else | the check above |
 
-- A group that crosses a page, or misses, goes to an out-of-line copy that makes each access on its own, in order, so
-  faults stay exact. Using one translation for a whole block is what a hardware TLB does; an invalidation can only
-  arrive between blocks.
+- A group's rules are below, in "One check for several accesses".
 - The stack entry is refilled from the table. It has no slot, so no tag of its own is safely empty. Its empty tag is
   `0x8000_0000_0000_0000`, a page that is never canonical, and its host page then points at a guard page: an access that
   matches faults on the host, and the interpreter runs the instruction, which raises #GP or #SS. Not tested yet.
-- Groups aren't built yet. An earlier check of the same block covers a third of the table's, 1.3 of 3.9 billion in a boot to zygote
-  (counted, section 7).
 - Later, if counts support it: one range entry for reads through the kernel's direct map (2 cycles, measured).
+
+### One check for several accesses
+
+**A group** is the accesses of one block off the same register at constant distances, as long as the register has the value it had at
+the first. `push`, `pop`, `call` and `add` or `sub` with a constant move rsp by a known distance, so they don't end a group of the stack.
+All of it lies within 512 bytes. The first access checks for all, the **covered** ones after it check nothing:
+
+```text
+first:   lea  r10, [base + low]            ; the group's lowest address
+         ...                               ; the check, against 4096 - (high - low), for a write if one of them writes
+         lea  r11, [r10 - low]             ; not for the stack: its kept entry has the difference already
+         sub  r11, base                    ; the host's address less the guest's
+         mov  gs:[SLOT], r11
+covered: mov  r10, gs:[SLOT]
+         mov  rax, [r10 + base + disp]     ; its own point: it can fault on the host
+```
+
+It keeps the flags, so what stands before a covered access needs no `lahf`.
+
+**Not in a group:** a locked access, which has to look at its cache line anyway; one with ah to bh, during which the host's registers are
+exchanged; one with an index, a segment or a 32-bit address; a bit that a register numbers; the strings. No group begins right behind an `sti`,
+or where `stac` has changed the mode since the block's start: its way out below is an exit, and neither place may have one.
+
+**Slots.** A block may have several groups at a time, and each has a slot of its own from its first access to its last, four in the area. A group that
+finds none free is no group: each of its accesses has its own check. The stack has one group at a time, and no slot: an access off rsp that its group
+doesn't cover may put another page in the kept entry, so it ends the group. A block fills a slot before it reads it, so what an earlier block left there
+is never used.
+
+**Why one check is enough.** No translation is for less than 4 KiB, and `emu_x86walk` decides by page, mode and direction, never by the
+address inside the page. All of a group is in one page, so what the first access was allowed, the others are, as long as three things stay the same: the
+translation (c), the rights (h) and the register (g). What could go wrong, one by one:
+
+- **(a) A fault.** The guest has to see it at the same instruction, with the same address, error code and registers. The group's check itself raises
+  nothing. When it fails, the slow path calls `MISS` for the *first access alone*, with its own address, size and direction, as without a group: a fault
+  is that access's. When `MISS` comes back, the group's check is made once more. If it fails again (the page may be read but
+  not written, it has code, or no entry can hold it), the block leaves at this instruction, which has done nothing yet, for a **block without groups**
+  at the same address (below). A range that crosses a page goes there at once, without `MISS`. There each access has its own check, and so its own fault, at its own instruction. A covered access can't fault for the guest:
+  same page, same direction, and nothing between has changed the translation, or (c) has taken the difference away.
+  Where `MISS` finds no page, the interpreter runs the instruction, and the fault is what it raises.
+- **(b) Reads and writes.** One write makes the first check one for a write, also when the first access is a read. That needs the page's dirty bit
+  set, which only a write may do: the slow path asks `MISS` for a read, so nothing is set too early. The second check then fails, and the block
+  without groups makes the write, which sets the bit. The next run finds the write tag. An access that reads and writes counts as a write.
+- **(c) An invalidation.** *Its own*: `invlpg`, a CR write and `invpcid` are the interpreter's and end the block, and so does an interrupt, which is
+  taken at a poll by leaving. *Another vCPU's* reaches this one as an interrupt, so the same holds, and until then the old translation may be
+  used (SDM volume 3A, 5.10.4 and 5.10.5). *The host's own* removals (a page gets watched, memory is unmapped, an entry has to make room) are made by the
+  vCPU itself, on its own area, in a stub that a block calls. **So the difference is never kept in a register over an
+  instruction.** It is in the area, and whatever takes the page's entry away puts one there that no access gets through: 2^62, which makes any
+  canonical address one that isn't. The covered access then faults on the host at its point, and the interpreter runs that instruction with
+  the state before it. That is microseconds. "What takes a difference away" says why none is forgotten.
+- **(d) Code.** A page with code has no write tag, so a group that writes never gets past its check there. That goes for the block's own page and for a
+  page that is watched. A page that gets its first code while the group runs: the translator waits until this vCPU has polled or left, and it takes the
+  write tag away on its way, so with (c) no covered store comes after the bytes were read. A store beside code, which `MISS` allows once and
+  without an entry, fails the second check and is made by the block without groups.
+- **(e) Devices and memory of the host.** A device's page has no entry, so `MISS` doesn't come back and the interpreter runs the first access.
+  Memory that the machine maps for the guest has an entry like RAM. Taking it away again needs every vCPU to drop it first, which is (c).
+- **(f) The end of a page.** The check compares the lowest address's place in the page with 4096 less the whole range, so a range over a boundary fails it, though
+  each access by itself may be fine, and the block without groups runs. No access of a group crosses a page.
+- **(g) The register.** An instruction that writes it ends the group after its own access (`mov rbx, [rbx]`, `xadd`, `leave`), but for the known moves of rsp.
+  A covered access is made before its instruction changes anything, as every access is. The sum is without an index, a segment or a 32-bit address, and
+  wraps at 2^64 on both sides alike: guest base plus distance, plus the difference. An address that isn't canonical is in no entry, so the first access
+  misses, and its #GP or #SS is its own. The others are in the same page, so not canonical either, and are never reached. The host's instruction has r10
+  as its base, never rbp or rsp, so what the host raises is #GP.
+- **(h) Rights.** Besides page and direction they depend on the CPL, on AC with SMAP, and on CR0.WP, CR4.SMAP and protection keys. The CPL changes only
+  where a block ends. `stac` and `clac` end every group, as the code after them uses another table. A `popfq` that changes AC is the interpreter's, and so
+  is every write to CR0 and CR4: the block ends. (No entry depends on WP: where a page may be read but not written there is no write tag, whatever WP
+  is.) The guest is offered no protection keys: CR4.PKE is a reserved bit, and `wrpkru` an invalid opcode.
+
+**What takes a difference away.** Every entry that a check can pass with is a copy of one in the second table (`emu_x86run`'s `Second`), the kept entries and
+the slots included. Only four of its functions take something from an entry: `remove` (a new entry needs the place, `invlpg`, a flush of a PCID or of what
+isn't global), `make_read_only` (a page is watched), `make_all_read_only` (too many are) and `clear` (a flush of everything, memory that was unmapped,
+the last space used up). Each returns a `Gone`, `#[must_use]`, and the one thing that takes a `Gone` is **`Area::gone`**, which drops the copies: from the first tables, the
+kept entries and the slots. So a new way to take an entry away doesn't build without it. Two functions hide entries that stay in the second table: `Area::select`,
+for another PCID, and `renew_view`, which gives a flushed PCID a new space. Both empty all slots, though no block goes on after either.
+
+`gone` knows the entry's guest page and host page, and so its difference. It puts 2^62 into **every slot that has this difference**, and into all of them for
+`make_all_read_only` and `clear`. Not into all of them each time: the second table is full most of the time, so nearly every miss with a walk takes some
+entry's place, and each would cost every group around it a host fault. A slot that was filled through the entry has the entry's difference, so none is missed.
+Another page may have the same one, all of the kernel's direct map does: then a group faults for nothing, which costs time only.
+
+**What runs between two accesses of a group.** Rust runs and comes back to a block from two stubs only, `MISS` and `POLL`, both in `Area::go`, and whatever
+they drop goes through `gone`. `Area::resume` goes back in after a miss that the machine saw to, and drops the same way before it. `STRING` and `COMPARE` run on what the first table has and
+take nothing out of it; for a page that isn't there they come back to the block, which calls `MISS`. What they fault on is theirs, with their own point.
+`X87` only moves registers. An instruction for the interpreter ends the block, so none runs in the middle of a group.
+
+**A block without groups** is a block of its own for the same address, whose key has `CodeMode::ALONE` in its mode, which no state has. The group's block goes there through an
+exit of a kind of its own, linked once it was taken like any other, so a check that fails for good costs that check and a jump. No jump cache has such a block, and it has no outer entry: only
+that exit, in its own page, leads to it. Its own exits lead to the usual blocks.
+
+**A group that keeps failing** pays that at every run: a range over a page's end some fifteen host instructions, out of line, and no stub; a store beside code or to a page
+that is only read the miss stub besides, but such a store calls it anyway. So nothing counts failures to make the block anew. With `EMU_X86_COUNT=1` the ways out are counted.
+
+**Measured** (#4840), Android 36's boot, main without groups against the same with them:
+
+| | without | with | on |
+|---|---|---|---|
+| Host instructions in line, a run of a kernel block | 33.4 | 28.5 | Xeon 6975P-C, 4 vCPUs, one boot each |
+| Bytes in line, a run of a kernel block | 173 | 147 | the same |
+| Boot, 4 vCPUs | 99.6 s | 97.7 s | EPYC 7763, medians of 8 boots each |
+| Boot, 1 vCPU | 154.2 s | 153.1 s | the same |
+| A call that saves 5 registers and has 4 locals | 13.4 ns | 9.1 ns | a hosted runner, medians of 5 |
+| Translating a block of a C library | 585 ns | 655 ns | an Apple silicon Mac, medians of 3 |
+
+By round the boot took 2.0% less with 4 vCPUs (from 2.8% less to 2.3% more) and 2.2% less with 1 (from 4.9% less to 2.1% more), so for 1 it is hardly
+more than noise. Part of what the shorter blocks save goes into finding the groups: an eighth more for each of some six million blocks. With an
+earlier search that took longer, the boot with 1 vCPU took 0.9% more (6 boots each). Where the rest goes wasn't measured. On vCPU 0 of a boot,
+2.9 thousand million accesses were covered, against 4.8 with a check, and a check failed for good in 0.3% of the blocks run.
+
+**What a host fault means.** The handler can't tell a slot without a difference from a misaligned operand of 16 bytes: both are #GP. So the interpreter runs the instruction for
+either, and raises the guest's #GP where there is one, instead of the runtime.
+
+**`EMU_X86_CHECK`** compares a covered access like any other, by what it read or wrote. One that faults on the host stops the block before its instruction, as an access through an empty kept
+entry does now: the two are compared up to there, and it is no mismatch. An access that always did so would never be compared, so the report has how many did.
 
 ### A miss
 
@@ -835,7 +943,9 @@ pub struct Unit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit { /** Offset of the 32-bit displacement to patch, a multiple of 4. */ pub at: u32, pub kind: ExitKind, pub target: u64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExitKind { SamePage, OtherPage, Return, Indirect }
+pub enum ExitKind { SamePage, OtherPage, Return, Indirect, /** The block for this place without groups. */ Alone }
+/// With an exit's number in r10: it is of kind `Alone`.
+pub const ALONE_EXIT: u32 = 1 << 30;
 pub use emu_x86math::{FlagsAt, Point, Term};
 /// The first instruction can't be translated: interpret it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -845,19 +955,25 @@ pub struct Interpret;
 pub fn generate(host: HostCpu, model: &emu_x86dec::Model, key: &Key, page: Option<u32>, source: &[u8], out: &mut Unit) -> Result<(), Interpret>;
 /// Offsets in a vCPU's area that generated code uses.
 pub mod area {
-    pub const STATE: usize = 0;
-    pub const REQUEST: usize = 0x400;
-    pub const SAVED_FLAGS: usize = 0x808;
-    pub const STACK_ENTRY: [usize; 2] = [0x840, 0x860];
-    pub const KERNEL_TLB: usize = 0x1000;
-    pub const KERNEL_PAGES: usize = 0x5000;
-    pub const KERNEL_JUMPS: usize = 0x9000;
-    pub const USER: usize = 0x1_9000;
+    /// The current process's part, first: an instruction names the fields of its TLB's first entry in one byte.
+    pub const USER: usize = 0;
     pub const USER_TLB: usize = USER;
     pub const USER_PAGES: usize = USER + 0x4000;
     pub const USER_JUMPS: usize = USER + 0x8000;
     pub const BOTH_TLB: usize = USER + 0x1_8000;
-    pub const LEN: usize = USER + 0x1_c000;
+    /// What all processes share.
+    pub const SHARED: usize = USER + 0x1_c000;
+    pub const STATE: usize = SHARED;
+    pub const REQUEST: usize = SHARED + 0x400;
+    pub const SAVED_FLAGS: usize = SHARED + 0x808;
+    pub const GROUP: usize = SHARED + 0x820;
+    pub const GROUPS: usize = 4;
+    pub const NOWHERE: u64 = 1 << 62;
+    pub const STACK_ENTRY: [usize; 2] = [SHARED + 0x840, SHARED + 0x860];
+    pub const KERNEL_TLB: usize = SHARED + 0x1000;
+    pub const KERNEL_PAGES: usize = SHARED + 0x5000;
+    pub const KERNEL_JUMPS: usize = SHARED + 0x9000;
+    pub const LEN: usize = SHARED + 0x1_9000;
 }
 ```
 
@@ -1024,6 +1140,8 @@ pub enum Left {
     Miss { va: u64, access: Access },
     /// RIP has no block yet, or this exit isn't linked to it.
     NoBlock { from: Option<(BlockId, u16)> },
+    /// A group's check can't pass: RIP goes on in its block without groups, to which this exit isn't linked.
+    Alone { from: Option<(BlockId, u16)> },
     Request,
     Interpret,
     /// A host fault that is the guest's.
@@ -1150,9 +1268,13 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
 
 - **Boots.** API 36 on an EPYC 7763, first and second boot to `sys.boot_completed`: 113 and 57.7 s, against QEMU's 158 and 83.4 s
   ([run 51850924050](https://github.com/auto-mobile-oss/simee/actions/runs/51850924050)).
-- **Also faster:** frames while scrolling, file transfers, installs, `dex2oat`. Memory and idle CPU are lower.
-- **Slower:** starting programs from `adb shell` (`echo`, `getprop`, `pm`, `am`, `dumpsys`) and the stock path of `observe`, which starts one each
-  time; the first run of new code; random memory loads and setting memory; page faults and `mprotect`; some Java work (maps, sorting, first runs).
+- **The build that ships**, without copied blocks, 5 rounds behind the quiet gate on [hosted runners](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363) (EPYC 7763 and 9V74), and
+  all but boots, frames, app starts, idle CPU and memory on a cloud VM (Xeon at 3.6 GHz) too:
+  - **Faster:** boots, frames while scrolling and swiping, app starts, file transfers, installs, `dex2oat`, floating point, copying and setting memory, page faults,
+    system calls, `mprotect`. Memory and idle CPU are lower.
+  - **Slower on both:** code that another process has run before, loaded by a new one at another address (what copied blocks are for; code that nothing has run
+    since the boot is faster than in QEMU); random loads in 64 MiB; a bytecode interpreter's step where the operations are close together.
+  - **Slower on the EPYC only:** starting programs from `adb shell` (`echo`, `getprop`, `pm`, `dumpsys`), SHA-256 in C, four `md5sum` at once.
 - **Crashes:** three in 345 rounds of soak on the API 36 Play Store image, in WebView, in ART's garbage collector in the Google app and in Google Maps, all
   unexplained; none in 401 rounds on KVM beside it ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). The soaks of API 36 `default` and Google TV had none.
   The one in WebView may be the image's own fault: its Vulkan driver refuses some valid binds on KVM too, and refusing one there on purpose
@@ -1161,8 +1283,11 @@ Against patched QEMU on GitHub's hosted runners, 2026-12-25 and 26, 4 vCPUs, med
   extensions comes out short when two threads start Vulkan at once, on Hypervisor.framework too. API 35 `google_apis_ps16k` loses
   `system_server` in 1 of 18 first boots, and on KVM in 3 of 18, with crashes of the same kind in other programs, so that isn't particular to this CPU
   ([run 51962252818](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818)).
+- **Images:** every image of `x86-images.yml` that `emu` accepted on 2026-12-26 boots twice in a row and draws, but for `google_atd`, which draws nothing on KVM either
+  ([the table](../android.md#images-tried-on-simees-own-cpu)). On a slow host the car and audio services of Automotive API 34 and 35 can miss time
+  limits that `emu` can't change; KVM with its vCPUs slowed misses them too ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)).
 
-So #4841's "faster on every row" and "no crash" are not reached. A quiet host has to repeat the comparison ([what is owed](../benchmarks-pending.md)).
+So #4841's "faster on every row" and "no crash" are not reached. The numbers need more runners before they are published ([what is owed](../benchmarks-pending.md)).
 
 ### A release with a profile
 

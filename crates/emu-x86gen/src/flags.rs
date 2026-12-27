@@ -179,6 +179,9 @@ pub struct Counts {
     pub table: u64,
     pub fixed: u64,
     pub stack: u64,
+    /// Accesses without a check, for one that an earlier one made, and how many of those there are.
+    pub covered: u64,
+    pub groups: u64,
     /// Checks and polls that found the flags in the host's only, so they were saved first.
     pub saved: u64,
     /// The ones that didn't: another way to them was known.
