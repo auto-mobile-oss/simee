@@ -1,0 +1,24 @@
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{display:flex;flex-direction:column;font:14px system-ui,-apple-system,Roboto,sans-serif;background:#f3f3f3;color:#1d1b20}
+[data-toolbar]{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;border-bottom:1px solid #ccc;background:#fff}
+[data-toolbar] button,[data-toolbar] select{font:inherit;padding:4px 10px}
+[aria-pressed=true]{font-weight:700}
+[data-main]{flex:1;display:flex;min-height:0}
+[data-viewport]{flex:1;overflow:hidden;position:relative;cursor:grab;touch-action:none}
+[data-stage]{position:absolute;left:50%;top:50%;transform-origin:center}
+[data-view]{position:absolute;transform:translate(-50%,-50%)}
+[data-note]{color:#5f5b66;font-size:12px}
+[hidden]{display:none!important}
+@keyframes prototype-fade{from,to{mask-image:var(--fade-mask)}}
+@supports (animation-timeline:scroll()){[data-fade]{animation-name:prototype-fade;animation-duration:auto;animation-timing-function:linear;animation-fill-mode:both;animation-timeline:scroll(self y)}[data-fade=x]{animation-timeline:scroll(self x)}}
+@supports not (animation-timeline:scroll()){[data-fade]{mask-image:var(--fade-mask)}}
+@position-try --pa-menu-clamp{top:auto;bottom:0}
+@supports not (transform-style:preserve-3d){[data-3d-control]{display:none!important}}
+[data-device3d] [data-viewport]{perspective:2400px}
+[data-orbit]{position:absolute;left:0;top:0;transform-style:preserve-3d}
+[data-device3d] [data-stage],[data-wrapped]{transform-style:preserve-3d}
+[data-wrapped]>*,[data-face],[data-back],[data-cover]{backface-visibility:hidden}
+[data-back]{background:linear-gradient(135deg,#3a3a3e,#1c1c1f)}
+[data-orbit],[data-leaf]{transition:transform .45s cubic-bezier(.2,.7,.2,1)}
+@media (prefers-reduced-motion:reduce){[data-orbit],[data-leaf]{transition:none}}

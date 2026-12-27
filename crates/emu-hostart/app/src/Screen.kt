@@ -1,0 +1,209 @@
+// The screen: running the app until it settles, its picture, and input to it.
+package simee.host
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Point
+import android.graphics.Rect
+import android.os.Binder
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.WindowManagerGlobal
+
+private val loopOnce = method(Looper::class.java, "loopOnce", 3)
+
+/** Runs the main Looper for [ms]. */
+fun pump(ms: Long) {
+  var over = false
+  Handler(Looper.getMainLooper()).postDelayed({ over = true }, ms)
+  val once = loopOnce
+  while (!over) {
+    check(once.on(null, Looper.myLooper(), Binder.clearCallingIdentity(), 0) as Boolean) { "the main Looper quit" }
+    if (StoodIn.isStrict) StoodIn.natives()
+  }
+}
+
+/** Android's renderer over a buffer. Kept for the process: destroying it with a ripple on screen crashed layoutlib 16.0.1. */
+class OffScreen(private val w: Int, private val h: Int) {
+  private val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 1)
+  private val node = android.graphics.RenderNode("host").apply { setPosition(0, 0, w, h) }
+  private val renderer = android.graphics.HardwareRenderer().apply {
+    setSurface(reader.surface)
+    isOpaque = false
+    // The light ThreadedRenderer sets from the theme's defaults: without it nothing casts a shadow.
+    val dp = DPI / 160f
+    setLightSourceGeometry(WIDTH / 2f, 0f, 500 * dp * (WIDTH / (450 * dp) + 2) / 3, 800 * dp)
+    setLightSourceAlpha(0.039f, 0.19f)
+    setContentRoot(node)
+  }
+
+  fun draw(v: View, to: Bitmap) {
+    v.draw(node.beginRecording(w, h))
+    node.endRecording()
+    val did = renderer.createRenderRequest().syncAndDraw()
+    val image = checkNotNull(reader.acquireNextImage()) { "no image, syncAndDraw said $did" }
+    val plane = image.planes[0]
+    val row = IntArray(w)
+    // The host's renderer writes BGRA whatever format was asked for, which is a little-endian ARGB int.
+    val pixels = plane.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    for (y in 0 until h) {
+      pixels.position(y * plane.rowStride)
+      pixels.asIntBuffer().get(row)
+      // The buffer's colors are multiplied by their alpha, and setPixels wants them plain.
+      for (x in 0 until w) {
+        val p = row[x]
+        val a = p ushr 24
+        if (a == 255) continue
+        fun plain(c: Int) = if (a == 0) 0 else minOf(255, ((p ushr c and 255) * 255 + a / 2) / a) shl c
+        row[x] = a shl 24 or plain(16) or plain(8) or plain(0)
+      }
+      to.setPixels(row, 0, w, 0, y, w, 1)
+    }
+    image.close()
+  }
+}
+
+class Screen {
+  private class Window(val root: Any, val view: View, val attrs: WindowManager.LayoutParams)
+
+  private val renderers = HashMap<Point, OffScreen>()
+  private var focused: Any? = null
+
+  /** The app's windows on the screen, lowest first. */
+  private fun windows(): List<Window> {
+    val g = WindowManagerGlobal.getInstance()
+    val roots = g.get("mRoots") as List<*>
+    val views = g.get("mViews") as List<*>
+    val attrs = g.get("mParams") as List<*>
+    return roots.indices.map { Window(roots[it]!!, views[it] as View, attrs[it] as WindowManager.LayoutParams) }.filter { it.view.visibility == View.VISIBLE && it.view.width > 0 }
+  }
+
+  private fun List<Window>.active() = lastOrNull { it.attrs.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0 }
+
+  /** Gives the focus to the top window that takes it, as the window manager does. */
+  private fun focus() {
+    val now = windows().active()?.root
+    if (now === focused) return
+    focused?.let { old -> if (old in (WindowManagerGlobal.getInstance().get("mRoots") as List<*>)) method(old.javaClass, "windowFocusChanged", 1).on(old, false) }
+    now?.let { method(it.javaClass, "windowFocusChanged", 1).on(it, true) }
+    focused = now
+  }
+
+  private val recording = android.graphics.RenderNode("frame")
+
+  /**
+   * Runs the app for [ms], and draws what it marked dirty, as a frame does. With no surface ViewRootImpl
+   * skips that, and Compose only finishes a scroll's layout when it draws. Recorded, not rendered.
+   */
+  private fun frame(ms: Long) {
+    pump(ms)
+    focus()
+    for (w in windows()) {
+      val dirty = w.root.get("mDirty") as Rect
+      if (dirty.isEmpty) continue
+      dirty.setEmpty()
+      recording.setPosition(0, 0, w.view.width, w.view.height)
+      w.view.draw(recording.beginRecording(w.view.width, w.view.height))
+      recording.endRecording()
+    }
+  }
+
+  /** Whether the main thread has work queued for the next [ms]: Compose updates its nodes 100 ms after a change. */
+  private fun due(ms: Long): Boolean {
+    var m = Looper.myQueue().get("mMessages") as android.os.Message?
+    while (m != null && m.target == null) m = m.get("next") as android.os.Message? // A barrier is no work.
+    return m != null && m.`when` < SystemClock.uptimeMillis() + ms
+  }
+
+  /** Runs the app until it has asked for no frame and queued nothing for [quiet] ms, or [most] ms have passed (an animation that never ends). */
+  fun settle(quiet: Long = 40, most: Long = 1500) {
+    val choreographer = android.view.Choreographer.getInstance()
+    val end = SystemClock.uptimeMillis() + most
+    var last = SystemClock.uptimeMillis()
+    while (true) {
+      frame(8)
+      val now = SystemClock.uptimeMillis()
+      if (due(120) || choreographer.get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }) last = now
+      if (now - last >= quiet || now >= end) return
+    }
+  }
+
+  fun observe(): Dump? = windows().active()?.let { Dump(it.view) }
+
+  /** Every window where it is, with the dimming a dialog asks for under it. */
+  fun picture(): Bitmap {
+    val screen = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLACK) }
+    val c = Canvas(screen)
+    for (w in windows()) {
+      if (w.attrs.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) c.drawColor(((w.attrs.dimAmount * 255).toInt() shl 24))
+      val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
+      c.drawBitmap(rendered(w.view), at[0].toFloat(), at[1].toFloat(), null)
+    }
+    return screen
+  }
+
+  /** What the app's own render thread would draw, into an off-screen buffer: a software canvas has no RuntimeShader. */
+  private fun rendered(v: View): Bitmap {
+    val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+    try {
+      renderers.getOrPut(Point(v.width, v.height)) { OffScreen(v.width, v.height) }.draw(v, b)
+      return b
+    } catch (t: Throwable) {
+      println(t.stackTraceToString())
+      StoodIn.add(StoodIn.OUTSIDE, "the renderer: a window drawn in software", null)
+    }
+    b.eraseColor(0)
+    v.draw(Canvas(b))
+    return b
+  }
+
+  private fun send(root: Any, e: android.view.InputEvent) = root.javaClass.getMethod("dispatchInputEvent", android.view.InputEvent::class.java).on(root, e)
+
+  /** A finger from one point to another through the window's own input stages; the same point is a tap. */
+  fun finger(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long) {
+    // The top window there; one that is modal takes a touch outside it too.
+    val w =
+      (windows().lastOrNull {
+        val at = IntArray(2).also { a -> it.view.getLocationOnScreen(a) }
+        val modal = it.attrs.flags and (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0
+        it.attrs.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0 && (modal || Rect(at[0], at[1], at[0] + it.view.width, at[1] + it.view.height).contains(x1.toInt(), y1.toInt()))
+      }).orStep { "no window takes a touch at ${x1.toInt()},${y1.toInt()}" }
+    val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
+    val down = SystemClock.uptimeMillis()
+    fun event(action: Int, x: Float, y: Float) =
+      MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN; offsetLocation(-at[0].toFloat(), -at[1].toFloat()) }
+    send(w.root, event(MotionEvent.ACTION_DOWN, x1, y1))
+    val moves = if (x1 == x2 && y1 == y2) 0 else (ms / 17).toInt().coerceAtLeast(1)
+    for (i in 1..moves) {
+      frame(17)
+      val f = i.toFloat() / moves
+      send(w.root, event(MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f))
+    }
+    var held = 0L
+    while (moves == 0 && held < ms) { frame(10); held += 10 }
+    send(w.root, event(MotionEvent.ACTION_UP, x2, y2))
+  }
+
+  fun back() {
+    val root = windows().active().orStep { "the app has no window" }.root
+    val down = SystemClock.uptimeMillis()
+    for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+      send(root, KeyEvent(down, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD))
+      pump(10)
+    }
+  }
+
+  /** Text into the focused field, the way a keyboard commits it. */
+  fun type(text: String) {
+    val field = windows().active()?.view?.findFocus().orStep { "nothing has the focus" }
+    val info = android.view.inputmethod.EditorInfo().apply { packageName = field.context.packageName; fieldId = field.id }
+    val connection = field.onCreateInputConnection(info).orStep { "${field.javaClass.name} takes no text" }
+    if (!connection.commitText(text, 1)) throw StepError("the text was refused")
+  }
+}

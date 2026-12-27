@@ -163,6 +163,13 @@ simee host-test --tests t.jar --classpath c.jar --framework --filter 'dev.x.*Tes
 simee host-test --project ondevice/android --module :protoviewer --jobs 2   # Robolectric tests, through Bazel
 ```
 
+Experimental: an APK's activity with no emulator, some steps in it and what each showed ([host-app.md](host-app.md)). It lists
+what only got a default answer in place of a system, and exits non-zero unless every step was done.
+
+```bash
+simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
+```
+
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
 and a server restart. A source is a source id (`qr:TEXT`, `text:TEXT`, `image:PATH`,
 `solid:COLOR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name

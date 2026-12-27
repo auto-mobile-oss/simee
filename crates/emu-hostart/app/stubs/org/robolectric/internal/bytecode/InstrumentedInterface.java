@@ -1,0 +1,3 @@
+package org.robolectric.internal.bytecode;
+
+public interface InstrumentedInterface {}

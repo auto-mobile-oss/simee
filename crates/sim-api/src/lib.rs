@@ -130,6 +130,7 @@ mod forward;
 pub mod frames;
 mod gym_check;
 mod highlight;
+mod host_app;
 mod host_test;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;

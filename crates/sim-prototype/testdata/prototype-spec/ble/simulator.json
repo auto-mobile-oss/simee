@@ -1,0 +1,204 @@
+{
+  "scripts": [
+    {
+      "name": "nothing is simulated",
+      "steps": [
+        {"state": {"state": "unsupported", "scanning": false, "connection": "disconnected", "device": "", "connected": 0}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A37", "value": "0048"}, "refused": "no simulated Bluetooth adapter: send ble.adapter with peripherals first"},
+        {"simulate": "ble.connection", "data": {"device": "hr-1", "connection": "disconnected"}, "refused": "no simulated Bluetooth adapter: send ble.adapter with peripherals first"},
+        {"call": "ble.scan", "args": {}, "error": {"code": "unavailable", "message": "hardware_unavailable"}}
+      ]
+    },
+    {
+      "name": "a scan finds what matches, strongest first",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"state": {"state": "on", "scanning": false, "connection": "disconnected", "device": "", "connected": 0}},
+        {"call": "ble.scan", "args": {}, "result": [{"id": "lamp", "name": "Lamp", "rssi": -40, "connectable": true, "services": ["a1b2c3d4-0000-4000-8000-000000000001"]}, {"id": "hr-1", "name": "Polar H10", "rssi": -52, "connectable": true, "services": ["180d", "180f"]}, {"id": "tag", "name": "Tag", "rssi": -60, "connectable": false, "services": []}]},
+        {"call": "ble.scan", "args": {"services": ["0000180D-0000-1000-8000-00805F9B34FB", "1812"]}, "result": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "connectable": true, "services": ["180d", "180f"]}]},
+        {"call": "ble.scan", "args": {"namePrefix": "La"}, "result": [{"id": "lamp", "name": "Lamp", "rssi": -40, "connectable": true, "services": ["a1b2c3d4-0000-4000-8000-000000000001"]}]},
+        {"call": "ble.scan", "args": {"services": ["180D"], "namePrefix": "La"}, "result": []},
+        {"call": "ble.scan", "args": {"namePrefix": "la"}, "result": []}
+      ]
+    },
+    {
+      "name": "a heart rate strap is connected, read, written and heard",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"state": {"state": "on", "scanning": false, "connection": "connected", "device": "hr-1", "connected": 1}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"state": {"state": "on", "scanning": false, "connection": "connected", "device": "hr-1", "connected": 1}},
+        {"call": "ble.read", "args": {"device": "hr-1", "service": "180F", "characteristic": "2A19", "decode": "gatt.battery_level"}, "result": 90},
+        {"call": "ble.read", "args": {"device": "hr-1", "service": "180F", "characteristic": "2A19", "decode": "hex"}, "result": "5a"},
+        {"call": "ble.write", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A39", "value": 1, "encode": "uint8"}, "result": {"bytes": 1}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A37", "value": "0048"}, "delivered": null},
+        {"call": "ble.subscribe", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A37", "decode": "gatt.heart_rate_measurement"}, "result": {"device": "hr-1", "service": "180d", "characteristic": "2a37"}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A37", "value": "0048"}, "delivered": {"device": "hr-1", "service": "180d", "characteristic": "2a37", "value": {"heartRate": 72, "sensorContact": "unsupported"}}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A37", "value": "00"}, "delivered": {"device": "hr-1", "service": "180d", "characteristic": "2a37", "error": "decode_length"}},
+        {"call": "ble.subscribe", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A37", "decode": "hex"}, "result": {"device": "hr-1", "service": "180d", "characteristic": "2a37"}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A37", "value": "0048"}, "delivered": {"device": "hr-1", "service": "180d", "characteristic": "2a37", "value": "0048"}},
+        {"call": "ble.subscribe", "args": {"device": "hr-1", "service": "180F", "characteristic": "2A19", "decode": "uint8"}, "result": {"device": "hr-1", "service": "180f", "characteristic": "2a19"}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A19", "value": "32"}, "delivered": {"device": "hr-1", "service": "180f", "characteristic": "2a19", "value": 50}},
+        {"call": "ble.read", "args": {"device": "hr-1", "service": "180F", "characteristic": "2A19", "decode": "uint8"}, "result": 50},
+        {"call": "ble.unsubscribe", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A37"}, "result": {"device": "hr-1", "service": "180d", "characteristic": "2a37"}},
+        {"call": "ble.unsubscribe", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A37"}, "result": {"device": "hr-1", "service": "180d", "characteristic": "2a37"}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A37", "value": "0048"}, "delivered": null},
+        {"call": "ble.disconnect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "connection": "disconnected"}},
+        {"state": {"state": "on", "scanning": false, "connection": "disconnected", "device": "hr-1", "connected": 0}},
+        {"call": "ble.disconnect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "connection": "disconnected"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A19", "value": "31"}, "delivered": null}
+      ]
+    },
+    {
+      "name": "a write follows the characteristic's properties",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "lamp"}, "result": {"device": "lamp", "name": "Lamp", "services": [{"uuid": "a1b2c3d4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "a1b2c3d4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"]}]}]}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"call": "ble.write", "args": {"device": "lamp", "service": "a1b2c3d4-0000-4000-8000-000000000001", "characteristic": "a1b2c3d4-0000-4000-8000-000000000002", "value": "on", "encode": "utf8", "withResponse": false}, "result": {"bytes": 2}},
+        {"call": "ble.read", "args": {"device": "lamp", "service": "a1b2c3d4-0000-4000-8000-000000000001", "characteristic": "a1b2c3d4-0000-4000-8000-000000000002", "decode": "utf8"}, "result": "on"},
+        {"call": "ble.write", "args": {"device": "lamp", "service": "a1b2c3d4-0000-4000-8000-000000000001", "characteristic": "a1b2c3d4-0000-4000-8000-000000000002", "value": "on", "encode": "utf8"}, "error": {"code": "unsupported", "message": "not_writable"}},
+        {"call": "ble.write", "args": {"device": "lamp", "service": "a1b2c3d4-0000-4000-8000-000000000001", "characteristic": "a1b2c3d4-0000-4000-8000-000000000002", "value": "on", "encode": "utf8", "withResponse": true}, "error": {"code": "unsupported", "message": "not_writable"}},
+        {"call": "ble.write", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A39", "value": 1, "encode": "uint8", "withResponse": false}, "error": {"code": "unsupported", "message": "not_writable"}},
+        {"call": "ble.write", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A39", "value": 256, "encode": "uint8"}, "error": {"code": "invalid_args", "message": "encode_range"}},
+        {"call": "ble.write", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A39", "value": "1", "encode": "uint8"}, "error": {"code": "invalid_args", "message": "encode_format"}},
+        {"call": "ble.write", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A39", "value": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9", "encode": "utf8"}, "error": {"code": "invalid_args", "message": "encode_length"}},
+        {"call": "ble.read", "args": {"device": "lamp", "service": "a1b2c3d4-0000-4000-8000-000000000001", "characteristic": "a1b2c3d4-0000-4000-8000-000000000002", "decode": "uint8"}, "error": {"code": "platform_error", "message": "decode_length"}},
+        {"call": "ble.read", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A39", "decode": "hex"}, "error": {"code": "unsupported", "message": "not_readable"}},
+        {"call": "ble.subscribe", "args": {"device": "lamp", "service": "a1b2c3d4-0000-4000-8000-000000000001", "characteristic": "a1b2c3d4-0000-4000-8000-000000000002", "decode": "hex"}, "error": {"code": "unsupported", "message": "not_notifiable"}}
+      ]
+    },
+    {
+      "name": "what is missing is named",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.read", "args": {"device": "hr-1", "service": "180F", "characteristic": "2A19", "decode": "hex"}, "error": {"code": "unavailable", "message": "not_connected"}},
+        {"call": "ble.connect", "args": {"device": "nobody"}, "error": {"code": "unavailable", "message": "device_not_found"}},
+        {"state": {"state": "on", "scanning": false, "connection": "failed", "device": "nobody", "connected": 0}},
+        {"call": "ble.connect", "args": {"device": "tag"}, "error": {"code": "unavailable", "message": "connection_failed"}},
+        {"state": {"state": "on", "scanning": false, "connection": "failed", "device": "tag", "connected": 0}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"call": "ble.read", "args": {"device": "hr-1", "service": "1812", "characteristic": "2A19", "decode": "hex"}, "error": {"code": "invalid_args", "message": "service_not_found"}},
+        {"call": "ble.read", "args": {"device": "hr-1", "service": "180F", "characteristic": "2A37", "decode": "hex"}, "error": {"code": "invalid_args", "message": "characteristic_not_found"}},
+        {"call": "ble.subscribe", "args": {"device": "lamp", "service": "180D", "characteristic": "2A37", "decode": "hex"}, "error": {"code": "unavailable", "message": "not_connected"}},
+        {"simulate": "ble.notification", "data": {"device": "nobody", "characteristic": "2A37", "value": "00"}, "refused": "no simulated peripheral nobody"},
+        {"simulate": "ble.notification", "data": {"device": "lamp", "characteristic": "2A37", "value": "00"}, "refused": "lamp has no characteristic 2a37"},
+        {"simulate": "ble.connection", "data": {"device": "nobody", "connection": "disconnected"}, "refused": "no simulated peripheral nobody"},
+        {"simulate": "ble.connection", "data": {"device": "lamp", "connection": "disconnected"}, "refused": "lamp is not connected"}
+      ]
+    },
+    {
+      "name": "a lost link ends its subscriptions",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"call": "ble.subscribe", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A37", "decode": "hex"}, "result": {"device": "hr-1", "service": "180d", "characteristic": "2a37"}},
+        {"simulate": "ble.connection", "data": {"device": "hr-1", "connection": "disconnected"}, "delivered": {"device": "hr-1", "connection": "disconnected"}},
+        {"state": {"state": "on", "scanning": false, "connection": "disconnected", "device": "hr-1", "connected": 0}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A37", "value": "0048"}, "delivered": null},
+        {"call": "ble.unsubscribe", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A37"}, "error": {"code": "unavailable", "message": "not_connected"}}
+      ]
+    },
+    {
+      "name": "two links are counted, and the last one changed is named",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"call": "ble.connect", "args": {"device": "lamp"}, "result": {"device": "lamp", "name": "Lamp", "services": [{"uuid": "a1b2c3d4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "a1b2c3d4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"]}]}]}},
+        {"state": {"state": "on", "scanning": false, "connection": "connected", "device": "lamp", "connected": 2}},
+        {"call": "ble.disconnect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "connection": "disconnected"}},
+        {"state": {"state": "on", "scanning": false, "connection": "disconnected", "device": "hr-1", "connected": 1}}
+      ]
+    },
+    {
+      "name": "an adapter turned off drops every link and keeps the peripherals",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"call": "ble.subscribe", "args": {"device": "hr-1", "service": "180D", "characteristic": "2A37", "decode": "hex"}, "result": {"device": "hr-1", "service": "180d", "characteristic": "2a37"}},
+        {"simulate": "ble.adapter", "data": {"state": "off"}, "delivered": {"state": "off"}},
+        {"state": {"state": "off", "scanning": false, "connection": "disconnected", "device": "hr-1", "connected": 0}},
+        {"call": "ble.scan", "args": {}, "error": {"code": "unavailable", "message": "adapter_off"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "error": {"code": "unavailable", "message": "adapter_off"}},
+        {"call": "ble.disconnect", "args": {"device": "hr-1"}, "error": {"code": "unavailable", "message": "adapter_off"}},
+        {"call": "ble.read", "args": {"device": "hr-1", "service": "180F", "characteristic": "2A19", "decode": "hex"}, "error": {"code": "unavailable", "message": "adapter_off"}},
+        {"simulate": "ble.adapter", "data": {"state": "on"}, "delivered": {"state": "on"}},
+        {"call": "ble.scan", "args": {"namePrefix": "Polar"}, "result": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "connectable": true, "services": ["180d", "180f"]}]},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"simulate": "ble.notification", "data": {"device": "hr-1", "characteristic": "2A37", "value": "0048"}, "delivered": null}
+      ]
+    },
+    {
+      "name": "a missing permission is named",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"state": "unauthorized", "peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "unauthorized"}},
+        {"state": {"state": "unauthorized", "scanning": false, "connection": "disconnected", "device": "", "connected": 0}},
+        {"call": "ble.scan", "args": {}, "error": {"code": "permission_denied", "message": "bluetooth_unauthorized"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "error": {"code": "permission_denied", "message": "bluetooth_unauthorized"}}
+      ]
+    },
+    {
+      "name": "new peripherals take the old ones' place",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Other"}]}, "delivered": {"state": "on"}},
+        {"state": {"state": "on", "scanning": false, "connection": "disconnected", "device": "", "connected": 0}},
+        {"call": "ble.scan", "args": {}, "result": [{"id": "hr-1", "name": "Other", "rssi": -60, "connectable": true, "services": []}]}
+      ]
+    },
+    {
+      "name": "a refused event changes nothing",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"simulate": "ble.adapter", "data": {"state": "off", "peripherals": [{}]}, "refused": "peripherals[0].id must be 1 to 64 characters"},
+        {"state": {"state": "on", "scanning": false, "connection": "connected", "device": "hr-1", "connected": 1}}
+      ]
+    },
+    {
+      "name": "an empty event goes back to the device",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}, {"uuid": "2A39", "properties": ["write"]}]}, {"uuid": "0000180F-0000-1000-8000-00805F9B34FB", "characteristics": [{"uuid": "2A19", "properties": ["read", "indicate"], "value": "5A"}]}]}, {"id": "lamp", "name": "Lamp", "rssi": -40, "services": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000001", "characteristics": [{"uuid": "A1B2C3D4-0000-4000-8000-000000000002", "properties": ["read", "write_no_response"], "value": "6f6666"}]}]}, {"id": "tag", "name": "Tag", "connectable": false}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "result": {"device": "hr-1", "name": "Polar H10", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a37", "properties": ["notify"]}, {"uuid": "2a39", "properties": ["write"]}]}, {"uuid": "180f", "characteristics": [{"uuid": "2a19", "properties": ["read", "indicate"]}]}]}},
+        {"simulate": "ble.adapter", "data": {}, "delivered": null},
+        {"state": {"state": "unsupported", "scanning": false, "connection": "disconnected", "device": "", "connected": 0}},
+        {"call": "ble.connect", "args": {"device": "hr-1"}, "error": {"code": "unavailable", "message": "hardware_unavailable"}}
+      ]
+    },
+    {
+      "name": "at most four links and sixteen subscriptions",
+      "steps": [
+        {"simulate": "ble.adapter", "data": {"peripherals": [{"id": "d0", "name": "D0", "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A00", "properties": ["notify"]}, {"uuid": "2A01", "properties": ["notify"]}, {"uuid": "2A02", "properties": ["notify"]}, {"uuid": "2A03", "properties": ["notify"]}, {"uuid": "2A04", "properties": ["notify"]}, {"uuid": "2A05", "properties": ["notify"]}, {"uuid": "2A06", "properties": ["notify"]}, {"uuid": "2A07", "properties": ["notify"]}, {"uuid": "2A08", "properties": ["notify"]}, {"uuid": "2A09", "properties": ["notify"]}, {"uuid": "2A0A", "properties": ["notify"]}, {"uuid": "2A0B", "properties": ["notify"]}, {"uuid": "2A0C", "properties": ["notify"]}, {"uuid": "2A0D", "properties": ["notify"]}, {"uuid": "2A0E", "properties": ["notify"]}, {"uuid": "2A0F", "properties": ["notify"]}]}]}, {"id": "d1", "name": "D1", "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A00", "properties": ["notify"]}, {"uuid": "2A01", "properties": ["notify"]}, {"uuid": "2A02", "properties": ["notify"]}, {"uuid": "2A03", "properties": ["notify"]}, {"uuid": "2A04", "properties": ["notify"]}, {"uuid": "2A05", "properties": ["notify"]}, {"uuid": "2A06", "properties": ["notify"]}, {"uuid": "2A07", "properties": ["notify"]}, {"uuid": "2A08", "properties": ["notify"]}, {"uuid": "2A09", "properties": ["notify"]}, {"uuid": "2A0A", "properties": ["notify"]}, {"uuid": "2A0B", "properties": ["notify"]}, {"uuid": "2A0C", "properties": ["notify"]}, {"uuid": "2A0D", "properties": ["notify"]}, {"uuid": "2A0E", "properties": ["notify"]}, {"uuid": "2A0F", "properties": ["notify"]}]}]}, {"id": "d2", "name": "D2", "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A00", "properties": ["notify"]}, {"uuid": "2A01", "properties": ["notify"]}, {"uuid": "2A02", "properties": ["notify"]}, {"uuid": "2A03", "properties": ["notify"]}, {"uuid": "2A04", "properties": ["notify"]}, {"uuid": "2A05", "properties": ["notify"]}, {"uuid": "2A06", "properties": ["notify"]}, {"uuid": "2A07", "properties": ["notify"]}, {"uuid": "2A08", "properties": ["notify"]}, {"uuid": "2A09", "properties": ["notify"]}, {"uuid": "2A0A", "properties": ["notify"]}, {"uuid": "2A0B", "properties": ["notify"]}, {"uuid": "2A0C", "properties": ["notify"]}, {"uuid": "2A0D", "properties": ["notify"]}, {"uuid": "2A0E", "properties": ["notify"]}, {"uuid": "2A0F", "properties": ["notify"]}]}]}, {"id": "d3", "name": "D3", "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A00", "properties": ["notify"]}, {"uuid": "2A01", "properties": ["notify"]}, {"uuid": "2A02", "properties": ["notify"]}, {"uuid": "2A03", "properties": ["notify"]}, {"uuid": "2A04", "properties": ["notify"]}, {"uuid": "2A05", "properties": ["notify"]}, {"uuid": "2A06", "properties": ["notify"]}, {"uuid": "2A07", "properties": ["notify"]}, {"uuid": "2A08", "properties": ["notify"]}, {"uuid": "2A09", "properties": ["notify"]}, {"uuid": "2A0A", "properties": ["notify"]}, {"uuid": "2A0B", "properties": ["notify"]}, {"uuid": "2A0C", "properties": ["notify"]}, {"uuid": "2A0D", "properties": ["notify"]}, {"uuid": "2A0E", "properties": ["notify"]}, {"uuid": "2A0F", "properties": ["notify"]}]}]}, {"id": "d4", "name": "D4", "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A00", "properties": ["notify"]}, {"uuid": "2A01", "properties": ["notify"]}, {"uuid": "2A02", "properties": ["notify"]}, {"uuid": "2A03", "properties": ["notify"]}, {"uuid": "2A04", "properties": ["notify"]}, {"uuid": "2A05", "properties": ["notify"]}, {"uuid": "2A06", "properties": ["notify"]}, {"uuid": "2A07", "properties": ["notify"]}, {"uuid": "2A08", "properties": ["notify"]}, {"uuid": "2A09", "properties": ["notify"]}, {"uuid": "2A0A", "properties": ["notify"]}, {"uuid": "2A0B", "properties": ["notify"]}, {"uuid": "2A0C", "properties": ["notify"]}, {"uuid": "2A0D", "properties": ["notify"]}, {"uuid": "2A0E", "properties": ["notify"]}, {"uuid": "2A0F", "properties": ["notify"]}]}]}]}, "delivered": {"state": "on"}},
+        {"call": "ble.connect", "args": {"device": "d0"}, "result": {"device": "d0", "name": "D0", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a00", "properties": ["notify"]}, {"uuid": "2a01", "properties": ["notify"]}, {"uuid": "2a02", "properties": ["notify"]}, {"uuid": "2a03", "properties": ["notify"]}, {"uuid": "2a04", "properties": ["notify"]}, {"uuid": "2a05", "properties": ["notify"]}, {"uuid": "2a06", "properties": ["notify"]}, {"uuid": "2a07", "properties": ["notify"]}, {"uuid": "2a08", "properties": ["notify"]}, {"uuid": "2a09", "properties": ["notify"]}, {"uuid": "2a0a", "properties": ["notify"]}, {"uuid": "2a0b", "properties": ["notify"]}, {"uuid": "2a0c", "properties": ["notify"]}, {"uuid": "2a0d", "properties": ["notify"]}, {"uuid": "2a0e", "properties": ["notify"]}, {"uuid": "2a0f", "properties": ["notify"]}]}]}},
+        {"call": "ble.connect", "args": {"device": "d1"}, "result": {"device": "d1", "name": "D1", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a00", "properties": ["notify"]}, {"uuid": "2a01", "properties": ["notify"]}, {"uuid": "2a02", "properties": ["notify"]}, {"uuid": "2a03", "properties": ["notify"]}, {"uuid": "2a04", "properties": ["notify"]}, {"uuid": "2a05", "properties": ["notify"]}, {"uuid": "2a06", "properties": ["notify"]}, {"uuid": "2a07", "properties": ["notify"]}, {"uuid": "2a08", "properties": ["notify"]}, {"uuid": "2a09", "properties": ["notify"]}, {"uuid": "2a0a", "properties": ["notify"]}, {"uuid": "2a0b", "properties": ["notify"]}, {"uuid": "2a0c", "properties": ["notify"]}, {"uuid": "2a0d", "properties": ["notify"]}, {"uuid": "2a0e", "properties": ["notify"]}, {"uuid": "2a0f", "properties": ["notify"]}]}]}},
+        {"call": "ble.connect", "args": {"device": "d2"}, "result": {"device": "d2", "name": "D2", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a00", "properties": ["notify"]}, {"uuid": "2a01", "properties": ["notify"]}, {"uuid": "2a02", "properties": ["notify"]}, {"uuid": "2a03", "properties": ["notify"]}, {"uuid": "2a04", "properties": ["notify"]}, {"uuid": "2a05", "properties": ["notify"]}, {"uuid": "2a06", "properties": ["notify"]}, {"uuid": "2a07", "properties": ["notify"]}, {"uuid": "2a08", "properties": ["notify"]}, {"uuid": "2a09", "properties": ["notify"]}, {"uuid": "2a0a", "properties": ["notify"]}, {"uuid": "2a0b", "properties": ["notify"]}, {"uuid": "2a0c", "properties": ["notify"]}, {"uuid": "2a0d", "properties": ["notify"]}, {"uuid": "2a0e", "properties": ["notify"]}, {"uuid": "2a0f", "properties": ["notify"]}]}]}},
+        {"call": "ble.connect", "args": {"device": "d3"}, "result": {"device": "d3", "name": "D3", "services": [{"uuid": "180d", "characteristics": [{"uuid": "2a00", "properties": ["notify"]}, {"uuid": "2a01", "properties": ["notify"]}, {"uuid": "2a02", "properties": ["notify"]}, {"uuid": "2a03", "properties": ["notify"]}, {"uuid": "2a04", "properties": ["notify"]}, {"uuid": "2a05", "properties": ["notify"]}, {"uuid": "2a06", "properties": ["notify"]}, {"uuid": "2a07", "properties": ["notify"]}, {"uuid": "2a08", "properties": ["notify"]}, {"uuid": "2a09", "properties": ["notify"]}, {"uuid": "2a0a", "properties": ["notify"]}, {"uuid": "2a0b", "properties": ["notify"]}, {"uuid": "2a0c", "properties": ["notify"]}, {"uuid": "2a0d", "properties": ["notify"]}, {"uuid": "2a0e", "properties": ["notify"]}, {"uuid": "2a0f", "properties": ["notify"]}]}]}},
+        {"call": "ble.connect", "args": {"device": "d4"}, "error": {"code": "unavailable", "message": "too_many_connections"}},
+        {"state": {"state": "on", "scanning": false, "connection": "failed", "device": "d4", "connected": 4}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A00", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a00"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A01", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a01"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A02", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a02"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A03", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a03"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A04", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a04"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A05", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a05"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A06", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a06"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A07", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a07"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A08", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a08"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A09", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a09"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A0A", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a0a"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A0B", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a0b"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A0C", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a0c"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A0D", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a0d"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A0E", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a0e"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A0F", "decode": "hex"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a0f"}},
+        {"call": "ble.subscribe", "args": {"device": "d1", "service": "180D", "characteristic": "2A00", "decode": "hex"}, "error": {"code": "unavailable", "message": "too_many_subscriptions"}},
+        {"call": "ble.subscribe", "args": {"device": "d0", "service": "180D", "characteristic": "2A00", "decode": "uint8"}, "result": {"device": "d0", "service": "180d", "characteristic": "2a00"}},
+        {"call": "ble.disconnect", "args": {"device": "d0"}, "result": {"device": "d0", "connection": "disconnected"}},
+        {"call": "ble.subscribe", "args": {"device": "d1", "service": "180D", "characteristic": "2A00", "decode": "hex"}, "result": {"device": "d1", "service": "180d", "characteristic": "2a00"}}
+      ]
+    }
+  ]
+}

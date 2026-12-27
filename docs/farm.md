@@ -961,14 +961,14 @@ state_dir = "/var/lib/simee"        # and socket, namespace, [ports] emu = "6000
 goldens = ["android-36"]            # `ready` is false while one is missing
 
 [ceilings]                          # farm_ceiling
-total = 8
+total = 8                           # also android, ios, android_vcpus, android_boots, ios_boots
 
 [[pools]]                           # pool_set; `max` is required
 name = "ci"
 platform = "android"
 candidates = ["ci-1", "ci-2"]
 warm_min = 2
-max = 2
+max = 2                             # also reset, and [pools.requirements] for devices the pool creates
 
 [mcp]                               # simee mcp only; also toolsets, read_only
 http = "127.0.0.1:8377"
@@ -990,7 +990,7 @@ simee ready                         # {"ready": true, "reasons": [], "capacity":
 - **`simee config apply`** does the same from the command line. Run it as the service's user: it writes to the
   state directory. Applying again changes nothing. A pool or cap that an earlier apply made and the file no
   longer names is removed; one made by hand stays, under `kept`. A pool with a device leased or in
-  a session is not deleted: it is named under `failed`, and a running server tries again every 30 s. `restart` names the
+  a session is not deleted: it is named under `failed`, and a running server tries again after 2 s, then less often, down to every 30 s. `restart` names the
   changed settings that wait for the next start: `namespace`, `state_dir`, `socket`, `ports`, `mcp` and `logging`.
 - **Goldens** are not built by an apply: build them with `golden_ensure` (iOS) or by creating an AVD of the
   image (Android). The file names an iOS golden by its simulator's name or UDID, an Android one by its image
@@ -1079,7 +1079,7 @@ in a namespace.
 Namespaces: a name is 1 to 64 letters, digits, `.`, `_` or `-`. With hash = the first 10 hex digits of its SHA-256, the
 socket is `$TMPDIR/simee-<hash>.sock` (under `/tmp` when `$TMPDIR` would push it past 103 bytes, so a deep state directory
 never matters), the state directory `<user state dir>/namespaces/<name>` (else `$TMPDIR/simee-<hash>`), the iOS device
-set `<state dir>/ios-set`, and the console ports a block of 16 (eight emulators) from the pool 6000-6511, clear of
+set `<state dir>/ios-set` (made by the first `create` or iOS `session_open`), and the console ports a block of 16 (eight emulators) from the pool 6000-6511, clear of
 stock's 5554-5682. The block starts at a stable hash of the name and moves on to the next when another live namespace
 holds it; claims are files in `$TMPDIR/simee-ns/`, held while that namespace's socket exists or for ten minutes. Each
 of `SIMEE_SOCKET`, `SIMEE_STATE_DIR`, `SIMEE_IOS_DEVICE_SET` and `SIMEE_EMU_PORTS` still overrides its part. The CLI

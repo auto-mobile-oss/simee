@@ -2034,10 +2034,11 @@ case "$2" in
         '      extras={' '        android.title=String (Sync)' '        android.text=String (Done)' '      }' \
         '      actions={' '        [0] "Open" -> PendingIntent{1}' '      }'
       if [ -s "$d/notif.posted" ]; then
-        while IFS='~' read -r tag title text; do
-          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=3 key=0|com.android.shell|2000|$tag|2000: Notification(channel=shell_cmd flags=0x0))" '      extras={'
+        while IFS='~' read -r tag title text ch level labels; do
+          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=${level:-3} key=0|com.android.shell|2000|$tag|2000: Notification(channel=${ch:-shell_cmd} flags=0x0))" '      extras={'
           [ -n "$title" ] && echo "        android.title=String ($title)"
           printf '%s\n' "        android.text=String ($text)" '      }'
+          [ -n "$labels" ] && { echo '      actions={'; echo "$labels" | tr , '\n' | sed 's/.*/        [0] "&" -> PendingIntent{1}/'; echo '      }'; }
         done < "$d/notif.posted"
       fi
       printf '%s\n' \
@@ -3756,6 +3757,8 @@ impl FakeSettingsAgent {
                     Self::set_dnd(&req, &mut table.lock().expect("rows"))
                 } else if current && req["op"] == "svc" {
                     Self::svc(&req, guest.as_deref())
+                } else if current && req["op"] == "notify" {
+                    Self::notify(&req, guest.as_deref())
                 } else if current && req["op"] == "clock" {
                     Self::clock(guest.as_deref())
                 } else if let (true, "get", Some(adb)) = (current, req["op"].as_str().unwrap_or_default(), guest.as_deref()) {
@@ -3794,6 +3797,33 @@ impl FakeSettingsAgent {
         };
         rows.insert((0, "global".into(), "zen_mode".into()), zen.into());
         serde_json::json!({"ok": true, "output": "", "code": 0})
+    }
+
+    /// The `notify` op (#2471): a `tag~title~text~channel~importance~label,label` line of the fake
+    /// guest's `notif.posted`, which its dump lists. The channel `quiet` is there with importance
+    /// 2, so asking it for more posts nothing.
+    fn notify(req: &serde_json::Value, adb: Option<&std::path::Path>) -> serde_json::Value {
+        use serde_json::json;
+        let Some(adb) = adb else {
+            return json!({"ok": false, "code": "failed", "error": "notify: no guest (shell_through)"});
+        };
+        let text = |key: &str| req[key].as_str().unwrap_or_default().to_owned();
+        let asked = req["importance"].as_i64();
+        if text("channel") == "quiet" && asked.is_some_and(|i| i > 2) {
+            return json!({"ok": true, "posted": false, "importance": 2});
+        }
+        let labels: Vec<&str> = req["actions"].as_array().into_iter().flatten().filter_map(|a| a["label"].as_str()).collect();
+        let posted = adb.with_file_name("notif.posted");
+        let tag = text("tag");
+        let mut lines: Vec<String> = std::fs::read_to_string(&posted)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.split('~').next() != Some(tag.as_str()))
+            .map(str::to_owned)
+            .collect();
+        lines.push(format!("{tag}~{}~{}~{}~{}~{}", text("title"), text("text"), text("channel"), asked.unwrap_or(3), labels.join(",")));
+        std::fs::write(&posted, lines.join("\n") + "\n").expect("notif.posted");
+        json!({"ok": true, "output": "", "code": 0})
     }
 
     /// The `clock` op (#2661): the guest's clock as the fake guest's `date` reads it (the host's
