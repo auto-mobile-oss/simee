@@ -138,7 +138,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   `HOME`, `TMPDIR`, and the `adb` that `PATH` finds, which the Android backend falls back to). `PATH`
   itself is not part of it (a pyenv shim or an extra directory changed it without changing any
   result), nor are the client's own switches (`SIMEE_SOCKET`, `SIMEE_IN_PROCESS`,
-  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE`.
+  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE` and `SIMEE_LOG_*`.
 - **Call trace** (#2738, opt-in). With `SIMEE_CALL_TRACE=<file>` set where calls run (`simee serve`,
   or the CLI in process), each call appends one JSON line: `method`, `device`, `ms` (the call's time),
   `ok`, for `wait_idle` its `waited_ms` and `frames`, and for a two-backend method the path that ran
@@ -167,7 +167,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   in the server, instead of once per command (about 107 ms each). Starting is serialized by a
   lock, `<state dir>/serve/autostart.lock`, held only while starting and waiting, so commands
   started together start one server. The server's PID and socket are recorded in
-  `<state dir>/serve/autostart.pid` and its stderr goes to `<state dir>/serve/serve.log`; the
+  `<state dir>/serve/autostart.pid` and its stderr goes to `<state dir>/serve/serve.log` (`--log-dir` or `SIMEE_LOG_DIR` moves it); the
   directory is kept 0700 and the files are made 0600. A record is trusted only while its PID's
   command line (`ps -o args=`) is still `simee serve --socket <path>`: a PID gone or reused by
   another program is stale and replaced at once. A recorded server that is still that program
