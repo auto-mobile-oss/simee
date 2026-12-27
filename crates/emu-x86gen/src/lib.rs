@@ -373,7 +373,7 @@ pub fn generate_counting(
     generate_any(host, model, key, page, source, None, out, counts, None)
 }
 
-/// [`generate`], listing in `moves` what [`moved`] has to know to copy the block to another address.
+/// [`generate`], listing in `moves` what [`moved()`] has to know to copy the block to another address.
 pub fn generate_movable(
     host: HostCpu,
     model: &Model,
