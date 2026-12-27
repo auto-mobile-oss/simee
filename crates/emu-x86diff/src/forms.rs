@@ -324,6 +324,10 @@ pub const NOT_GENERATED: &str = "no generated code for ";
 /// What it says when the page tables, or a page they map, are where it has no memory.
 pub const NO_TABLES: &str = "tables outside the guest's memory";
 
+/// What an engine with one slot says when a case reached a later one, or what is after them, through the monitor's view of
+/// physical memory. It takes no special instruction: any register may come out as such an address.
+pub const OTHER_SLOTS: &str = "another case's memory, in the monitor's view";
+
 /// Whether an engine is known not to run a case with these `insns`, by its own words. Anything else that has no answer
 /// fails a run: it would compare nothing.
 pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
@@ -338,7 +342,7 @@ pub fn cannot_run(insns: &[Insn], why: &str) -> bool {
     // A jump into the middle of an instruction finds another one, of any group. One that is the case's own is no excuse.
     let named = why.strip_prefix(NOT_GENERATED);
     let strays = named.is_some_and(|form| insns.iter().any(Insn::ends_block) && insns.iter().all(|i| format!("{:?}", i.form()) != form));
-    strays || sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
+    why == OTHER_SLOTS || strays || sysenter || insns.iter().any(moves) && outside.iter().any(|w| why.contains(w))
 }
 
 #[cfg(test)]
@@ -410,6 +414,7 @@ mod tests {
         let stray = |code: &[u8], form: &str| cannot_run(&insns(code), &format!("{NOT_GENERATED}{form}"));
         assert!(stray(&[0xeb, 1, 0xf4], "Addps_xmm_xmmm128") && !stray(&[0xeb, 1, 0xf4], "Jmp_rel8_64"));
         assert!(cannot_run(&insns(&[0x0f, 0x22, 0xd8]), NO_TABLES) && !cannot_run(&insns(&[0x90]), NO_TABLES));
+        assert!(cannot_run(&insns(&[0x90]), OTHER_SLOTS), "whatever ran");
         assert!(!stray(&[0x90, 0xf4], "Addps_xmm_xmmm128"), "no jump");
         assert!(!cannot_run(&insns(&[0x90]), why) && !stray(&[0x0f, 0x58, 0xc1], "Addps_xmm_xmmm128"));
     }

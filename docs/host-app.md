@@ -13,7 +13,7 @@ simee host-app app-debug.apk --steps-file login.steps --strict
 ```
 
 The method is `host_app` (`simee call host_app '{...}'`, and an MCP tool, a task there). It is Android only and
-names no device. It has a native path only: the stock path, the same steps on a booted device, doesn't exist yet.
+names no device. It has a native path only: the stock path, the same steps on a booted device, doesn't exist yet (#5583).
 
 ## What it needs
 

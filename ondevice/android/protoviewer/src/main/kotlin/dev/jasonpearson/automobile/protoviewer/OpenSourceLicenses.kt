@@ -79,9 +79,9 @@ internal fun loadLicenseDocument(open: () -> InputStream): LicenseDocument? =
   }
 
 internal const val SECURITY_POLICY_URL =
-  "https://github.com/kaeawc/auto-mobile/blob/main/SECURITY.md"
+  "https://github.com/auto-mobile-oss/simee/security/advisories/new"
 
-/** Opens the published security policy in the user's browser; false when nothing can show it. */
+/** Opens simee's private security report form in the browser; false when nothing can show it. */
 internal fun launchSecurityPolicy(context: Context): Boolean =
   try {
     context.startActivity(Intent(Intent.ACTION_VIEW, SECURITY_POLICY_URL.toUri()))

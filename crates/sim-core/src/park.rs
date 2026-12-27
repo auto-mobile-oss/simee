@@ -487,6 +487,7 @@ const NEVER: &[&str] = &[
     "tooling_xcode",
     "pools",
     "pool_set",
+    "pool_drain",
     "pool_delete",
     "device_incidents",
     "sessions",

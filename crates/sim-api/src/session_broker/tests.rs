@@ -18,6 +18,7 @@ struct Fake {
     leases: BTreeMap<String, String>,
     verdict: &'static str,
     reset_fails: BTreeSet<String>,
+    boot_fails: BTreeSet<String>,
     /// Device id to the third-party apps on it.
     apps: BTreeMap<String, Vec<String>>,
     /// What each `reset {apply}` answers.
@@ -51,6 +52,7 @@ impl Fake {
             leases: BTreeMap::new(),
             verdict: "admit",
             reset_fails: BTreeSet::new(),
+            boot_fails: BTreeSet::new(),
             apps: BTreeMap::new(),
             reset_answer: json!({"clean": true}),
             clock: Rc::new(Cell::new(1_000)),
@@ -135,6 +137,7 @@ impl Methods for Fake {
                 let names = self.snapshots.get(&device).cloned().unwrap_or_default();
                 Ok(json!({"snapshots": names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()}))
             }
+            "erase" | "unpark" => Ok(Value::Null),
             "devices" => Ok(Value::Array(
                 self.devices
                     .iter()
@@ -189,6 +192,14 @@ impl Methods for Fake {
             "delete" => {
                 self.devices.remove(&device);
                 Ok(Value::Null)
+            }
+            "boot" if self.boot_fails.contains(&device) => Err("the emulator exited".into()),
+            "boot_many" => {
+                let ids: Vec<&str> = params["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                for id in &ids {
+                    self.devices.insert((*id).to_owned(), "Booted");
+                }
+                Ok(json!({"devices": ids.iter().map(|id| json!({"device": id, "ok": true})).collect::<Vec<_>>()}))
             }
             "boot" => {
                 self.clock.set(self.clock.get() + self.boot_ms);
@@ -546,6 +557,10 @@ fn session_recovery_fails_a_lapsed_session_whose_device_is_gone_without_a_reset(
     assert_eq!(all["sessions"][0]["receipt"]["release"]["outcome"], "destroyed");
     assert_eq!(all["sessions"][0]["receipt"]["release"]["fallback_reason"], "device_lost");
     assert!(after.called("reset").is_empty());
+    let incidents = sim_core::broker::incident_store::IncidentDir::new(dir.join("incidents")).list(None, None).expect("incidents");
+    let incidents = json!(incidents);
+    assert_eq!((incidents.as_array().map(Vec::len), &incidents[0]["device"]), (Some(1), &json!("a")), "{incidents}");
+    assert_eq!(incidents[0]["session"]["session"], all["sessions"][0]["session"]);
 }
 
 #[test]
@@ -1029,4 +1044,45 @@ fn a_sessions_calls_find_its_artifact_directory_while_it_is_open() {
     let now = t.clock.get();
     close(&mut t, &dir, &json!({"session": session}), now).expect("closes");
     assert_eq!(saved::dir_in(&dir, &session), None);
+}
+
+/// The pool `p` with the candidate `b`, up and idle.
+fn pool_of_b(t: &mut Fake, dir: &Path) {
+    crate::pool_runner::set(dir, "p", &json!({"platform": "android", "warm_min": 1, "candidates": ["b"], "quarantine_after": 1}))
+        .expect("set");
+    crate::pool_runner::run(t, dir, Some("p"), 0).expect("run");
+}
+
+fn member_b(t: &mut Fake, dir: &Path) -> Value {
+    crate::pool_runner::pools(t, dir, Some("p"), 5).expect("pools")["pools"][0]["members"][0].clone()
+}
+
+#[test]
+fn a_session_takes_a_pools_idle_device_first_and_gives_it_back() {
+    let dir = state_dir("pooled");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Shutdown")]);
+    pool_of_b(&mut t, &dir);
+    assert_eq!(member_b(&mut t, &dir)["state"], "idle");
+    let opened = open(&mut t, &dir, &want(), 1_000).expect("opens");
+    assert_eq!(opened["device"], "b", "before `a`, which runs too");
+    assert_eq!((&member_b(&mut t, &dir)["state"], &member_b(&mut t, &dir)["uses"]), (&json!("assigned"), &json!(1)));
+    let out = close(&mut t, &dir, &json!({"session": opened["session"]}), 9_000).expect("closes");
+    assert_eq!((&out["clean"], &out["released"], &out["pool_error"]), (&json!(true), &json!(true), &Value::Null));
+    assert_eq!((&member_b(&mut t, &dir)["state"], &member_b(&mut t, &dir)["idle_since_s"]), (&json!("idle"), &json!(9)));
+}
+
+#[test]
+fn a_pool_device_that_fails_an_open_is_quarantined_and_left_alone() {
+    let dir = state_dir("pool-fault");
+    let mut t = Fake::new(&[("b", "Shutdown")]);
+    pool_of_b(&mut t, &dir);
+    // It stopped since the last pass, and doesn't boot again.
+    t.devices.insert("b".into(), "Shutdown");
+    t.boot_fails.insert("b".into());
+    open(&mut t, &dir, &want(), 1_000).expect_err("the only device fails");
+    assert_eq!(member_b(&mut t, &dir)["state"], "quarantined");
+    assert!(t.leases.is_empty());
+    t.boot_fails.clear();
+    let opened = open(&mut t, &dir, &want(), 2_000).expect("a new device");
+    assert_ne!(opened["device"], "b", "a quarantined device serves no session");
 }

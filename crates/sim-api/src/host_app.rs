@@ -6,7 +6,7 @@
 //! says where that answer was only a default (`stood_in`, `exact`: `sim_core::host_app`), so a caller can tell what a
 //! run proves. The runtime, layoutlib and the framework are the ones `host_test` installs and keeps.
 //!
-//! One backend so far. The stock path would do the same steps on a booted device.
+//! One backend so far. The stock path, the same steps on a booted device, is #5583.
 
 use std::path::PathBuf;
 use std::time::Duration;
