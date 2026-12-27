@@ -191,7 +191,7 @@ How `devices` is applied:
 ### A token for one session's device
 
 A test runner that gives an agent one device shouldn't hand it the server's token. Over
-`simee mcp --http`, `session_open` takes `mcp: {toolsets?, tools_disabled?}` and answers, beside
+`simee mcp --http`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
 the device, `mcp: {url, token_file}`. The file (0600, in `mcp-sessions/` under the
 state directory, or `Config::scope_dir`) holds a bearer token that:
 
@@ -211,7 +211,18 @@ state directory, or `Config::scope_dir`) holds a bearer token that:
   opened end, and the file is removed.
 
 The result names the file and never the token, so the token stays out of tool results and the
-audit log, and it is compared in constant time with every live token. `mcp` is refused on a server
+audit log, and it is compared in constant time with every live token.
+
+A client that can't read this host's files (one in a container, or one whose SDK takes the header as
+configuration) asks for the value with `mcp: {inline_token: true}`: the reply then also has
+`mcp.token`, to send to `url` as `Authorization: Bearer <token>`. Scope and revocation are the same.
+The value is added to the reply alone. The audit log, `sessions.jsonl`, the receipt and the call
+trace never have it, a result kept as a file (over `SIMEE_MCP_INLINE_MAX_BYTES`) has `[redacted]` in
+its place, and a finished task gives it to the first `tasks/get` (and to `notifications/tasks`) and
+says `[redacted]` after that. Whoever sees the reply has the token: a model that calls `session_open`
+itself has it in its context, so let the runner make the call.
+
+`mcp` is refused on a server
 with no authentication (a token there would protect nothing) and by any front but `simee mcp --http`.
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 

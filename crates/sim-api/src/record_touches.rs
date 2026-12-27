@@ -70,7 +70,7 @@ impl Follow {
     pub(crate) fn stop(self) {
         self.input.stop();
         if self.thread.join().is_err() {
-            eprintln!("simee: the thread recording touches panicked");
+            sim_core::serve_log::warn("sim_api", "simee: the thread recording touches panicked");
         }
     }
 

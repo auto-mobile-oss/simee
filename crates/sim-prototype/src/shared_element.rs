@@ -296,11 +296,13 @@ fn glass_keys_error(keys: &[String], group: Option<&str>, at: &str, pairs: &mut 
     None
 }
 
-/// The dialog and bottom sheet paths around a node (the node included), joined.
+/// The dialog, popover and bottom sheet paths around a node (the node included), joined.
 fn boundary(nodes: &[Located<'_>], path: &str) -> String {
     nodes
         .iter()
-        .filter(|n| matches!(n.value.get("type").and_then(Value::as_str), Some("dialog" | "bottomSheet")) && inside_or_at(path, &n.path))
+        .filter(|n| {
+            matches!(n.value.get("type").and_then(Value::as_str), Some("dialog" | "popover" | "bottomSheet")) && inside_or_at(path, &n.path)
+        })
         .map(|n| n.path.as_str())
         .collect::<Vec<_>>()
         .join("/")
