@@ -68,7 +68,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free \
          disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
-         counts the findings by status. `simee doctor` renders it",
+         counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
     ),
     (
         "devices_usage",
@@ -1050,7 +1050,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
-         `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
+         `screen`'s units, which differ on a folded Android foldable). captured_ns is when simee had the pixels, on the clock of an observe frame's. simulate shows the screen as a viewer with that color vision \
          or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
          0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. \
          crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read \
@@ -2849,7 +2849,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50), screenshot?(false); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
@@ -2887,7 +2887,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; \
          the answer's scope says applied, nodes_before, nodes_after, app and region. suggest: N adds suggestions, the N likeliest \
          things to do on the main display, best first: {type: input|toggle|scroll|navigation|action, label, confidence, method, params, window, key}, where method \
-         with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. Android: simee's UiAutomation server (app_process, no APK), started by the \
+         with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. screenshot: true adds screenshot, the main display's PNG taken right after the read: \
+         {png, width, height, captured_ns, seq (the frame's), skew_ms (how long after the frame's captured_ns)}. Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
          process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
@@ -2905,7 +2906,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?, screenshot?(false); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -2921,7 +2922,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it \
          (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
-         is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
+         is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). screenshot: true adds observe's screenshot, of the last frame, to an answer that has one. Errors as \
          observe's",
     ),
     (
@@ -6651,6 +6652,11 @@ fn poke_watchers(s: &mut Session, method: &str, p: &Value) {
     }
 }
 
+/// A `screenshot`'s `captured_ns`, where its path didn't stamp the pixels before it encoded them.
+fn shot_time(method: &str, result: Result<Value, String>) -> Result<Value, String> {
+    if method == "screenshot" { crate::params::captured_at(sim_hostclock::mono_ns(), result) } else { result }
+}
+
 fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // `camera_back` / `camera_front` are linked (and saved) first, so the boot passes them to emu.
     if method == "boot" {
@@ -6677,6 +6683,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     // Opt-in: the device's highlight shapes drawn over the screenshot (#2525).
     if method == "screenshot" && crate::highlight::wanted(p)? {
         return crate::highlight::screenshot(s, p, |s, p| dispatch_method(s, method, p));
+    }
+    // The frame and a picture of it (#5507).
+    if matches!(method, "observe" | "watch") && crate::observe_shot::wanted(p)? {
+        return crate::observe_shot::call(s, method, p, dispatch_method);
     }
     match method {
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
@@ -7140,11 +7150,11 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                             p[crate::keyboard::KEYBOARD_TOP] = json!(top);
                         }
                     }
-                    let result = crate::ios::call(&mut s.ios, m, &p);
+                    let result = shot_time(m, crate::ios::call(&mut s.ios, m, &p));
                     note_input(s, platform, need_str(&p, "device")?, m, result)
                 }
                 Platform::Android => {
-                    let result = crate::android::call(&mut s.android, m, p, &udid);
+                    let result = shot_time(m, crate::android::call(&mut s.android, m, p, &udid));
                     note_input(s, platform, &udid, m, result)
                 }
             }

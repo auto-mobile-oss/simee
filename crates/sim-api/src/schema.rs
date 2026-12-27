@@ -697,7 +697,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_stage on iOS (#3663): a shared runtime cache, a directory or an https mirror
         "cache" => Str,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
-        "api" | "abi" => Str,
+        "api" => Doc,
+        "abi" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
         // tooling_install and create (#3029): the caller accepts the license of what is downloaded
@@ -1214,7 +1215,7 @@ fn property(method: &str, param: &Param) -> Value {
             json!({"type": ["string", "integer"]})
         }
         // What each of these handlers reads (#4846).
-        Some(Ty::Doc) if param.name == "text_size" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if matches!(param.name.as_str(), "text_size" | "api") => json!({"type": ["string", "integer"]}),
         Some(Ty::Doc) if param.name == "task" => json!({"type": ["integer", "string"]}),
         Some(Ty::Doc) if param.name == "dnd" => json!({"type": ["string", "boolean"]}),
         Some(Ty::Doc) if param.name == "frame" => json!({"type": ["string", "object"]}),
@@ -1653,6 +1654,7 @@ mod tests {
             (Platform::Ios, "wait_idle") => text(crate::idle::options(crate::idle::QUIET, p)),
             (_, "highlight") => text(crate::highlight::options(p)),
             (_, "screenshot") => text(crate::highlight::wanted(p)),
+            (_, "observe" | "watch") => text(crate::observe_shot::wanted(p)),
             (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
             (_, "wait_for") => {
                 let mut p = p.clone();

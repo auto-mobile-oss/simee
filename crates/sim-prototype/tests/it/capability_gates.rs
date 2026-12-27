@@ -107,3 +107,19 @@ fn every_gate_is_in_the_capability_list() {
     let missing: Vec<&str> = table().iter().map(|g| g.capability.as_str()).filter(|c| !needed.contains(c)).collect();
     assert!(missing.is_empty(), "add them to prototype-capabilities.json with `spec: true`: {missing:?}");
 }
+
+/// `designCoverage` says how each node is drawn under `design: platform`: by the system's control
+/// (`native`), by what the platform does where it has none (`convention`, with its reason), by the
+/// Material drawing still (`material`), or alike under every design (`neutral`).
+#[test]
+fn the_design_coverage_table_lists_every_node_and_says_why_one_is_not_native() {
+    let contract: Value = serde_json::from_str(include_str!("../../contract/prototype-spec-contract.json")).expect("JSON");
+    let coverage = contract["designCoverage"].as_object().expect("a table");
+    let types = contract["definitions"]["node"]["variants"].as_object().expect("node types");
+    assert_eq!(coverage.keys().collect::<BTreeSet<_>>(), types.keys().collect::<BTreeSet<_>>());
+    for (node, row) in coverage {
+        let looks: Vec<&str> = ["ios", "android"].iter().filter_map(|p| row[*p].as_str()).collect();
+        assert!(looks.len() == 2 && looks.iter().all(|l| ["native", "convention", "material", "neutral"].contains(l)), "{node}: {row}");
+        assert_eq!(looks.contains(&"convention"), row["why"].is_string(), "{node}: {row}");
+    }
+}
