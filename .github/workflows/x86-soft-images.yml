@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 340
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
@@ -82,6 +82,21 @@ jobs:
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1 >/dev/null
           ./emu -provision-renderer
           ./emu -accel-check || true
+      # The release bench-linux.yml pins, checked the same way.
+      - name: Stock emulator
+        env:
+          STOCK_ZIP: emulator-linux_x64-16970787.zip
+          STOCK_SHA256: a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
+        run: |
+          sudo apt-get install -yq --no-install-recommends libnss3 libasound2t64 >/dev/null
+          stock="$RUNNER_TEMP/stock-sdk"
+          mkdir -p "$stock"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$STOCK_ZIP" "https://dl.google.com/android/repository/$STOCK_ZIP"
+          echo "$STOCK_SHA256  $RUNNER_TEMP/$STOCK_ZIP" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$STOCK_ZIP" -d "$stock"
+          for d in platform-tools system-images; do ln -s "$ANDROID_HOME/$d" "$stock/$d"; done
+          echo "STOCK_SDK=$stock" >> "$GITHUB_ENV"
+          "$stock/emulator/emulator" -version | head -1
       - name: Boot
         run: python3 -I .github/x86-soft-images.py run
       - if: ${{ !cancelled() }}

@@ -23,7 +23,7 @@ SOFT_LINE = "guest CPU is simee's own x86-64 CPU"
 LATE = 90
 LIMIT = {"soft": 1200, "kvm": 300}
 CGROUPS = Path("/sys/fs/cgroup")
-FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes tombstones dropped aborts anrs faults fatal mib slowed note".split()
+FIELDS = "image shape cpu try boot result boot_s emu_s drawn settings late renderer kernels system_servers ages crashes tombstones dropped aborts anrs faults fatal mib slowed xr_abort late_buffers note".split()
 
 
 def plan():
@@ -31,7 +31,7 @@ def plan():
     jobs = [{"cpu": l[0], "images": [w for w in l[1:] if "=" not in w], "build": "".join(w[6:] for w in l if w.startswith("build=")), "name": re.sub(r"[^\w.-]", "-", l[0]) + "-" + re.sub(r"[^\w.-]", "-", l[1])} for l in lines]
     for n, j in enumerate(jobs):
         j["name"] += f"-{n}"
-    assert len({j["name"] for j in jobs}) == len(jobs) and all(re.fullmatch(r"soft|kvm(@\d+)?", a) for j in jobs for a in j["cpu"].split("+"))
+    assert len({j["name"] for j in jobs}) == len(jobs) and all(re.fullmatch(r"soft|stock|kvm(@\d+)?", a) for j in jobs for a in j["cpu"].split("+"))
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         # `.github/x86-soft-images.build` names an earlier run whose emu these jobs take.
         build = HERE / "x86-soft-images.build"
@@ -102,10 +102,17 @@ def boot(emu, arm, avd, once, d):
     cmd = [emu, "-avd", avd, "-port", PORT, "-profile", "full", "-no-audio", "-verbose", "-show-kernel", "-logcat-output", str(logcat)]
     if cpu == "kvm":
         cmd += ["-accel", "on"]
+    env = dict(os.environ)
+    if cpu == "stock":
+        # The SDK emulator, cold each time, with the software renderer emu uses. Its SDK links to emu's.
+        home = os.environ["STOCK_SDK"]
+        env.update(ANDROID_HOME=home, ANDROID_SDK_ROOT=home)
+        cmd = [f"{home}/emulator/emulator", "-avd", avd, "-port", PORT, "-no-window", "-no-audio", "-no-snapshot", "-no-metrics"]
+        cmd += ["-verbose", "-show-kernel", "-accel", "on", "-gpu", "lavapipe"]
     row = {"slowed": "-", "result": "?", "boot_s": "-", "emu_s": "-", "drawn": "no", "settings": "-", "late": "-", "note": ""}
     start = time.monotonic()
     with open(log, "wb") as f:
-        p = subprocess.Popen(cmd, stdout=f, stderr=f)
+        p = subprocess.Popen(cmd, stdout=f, stderr=f, env=env)
     # `-logcat-output` stays empty on a user build (TV, Wear, Play Store): adb's own logcat has those too.
     adb_cat = d / "adb-logcat"
     follow = f'while :; do timeout 1800 "$ANDROID_HOME/platform-tools/adb" -s emulator-{PORT} logcat -b all -v threadtime; sleep 2; done'
@@ -120,6 +127,9 @@ def boot(emu, arm, avd, once, d):
         took = time.monotonic() - start
         if m := re.search(r"emu: boot completed in ([\d.]+)s", text(log)):
             row["boot_s"], row["emu_s"] = f"{took:.1f}", m[1]
+            break
+        if cpu == "stock" and adb("shell", "getprop sys.boot_completed", limit=10).strip().endswith("1"):
+            row["boot_s"] = f"{time.monotonic() - start:.1f}"
             break
         if p.poll() is not None:
             row["note"] = f"emu exited with {p.returncode}: " + (text(log).strip().splitlines() or [""])[-1][:300]
@@ -190,6 +200,11 @@ def boot(emu, arm, avd, once, d):
     if cat.count("\n") < 1000:
         row["note"] += f" adb logcat has {cat.count(chr(10))} lines"
         cat += text(logcat)
+    # simee#5591: a buffer that didn't come in time, and then an abort of the same process.
+    late_pids = set(re.findall(r"^\S+ \S+ +(\d+) .*dequeueBuffer failed, error = -110", cat, re.M))
+    aborted = set(re.findall(r"Fatal signal 6 .* pid (\d+) \(", cat))
+    row["xr_abort"] = len(late_pids & aborted)
+    row["late_buffers"] = len(late_pids)
     count = lambda pattern, where: len(re.findall(pattern, where))
     row["kernels"] = count(r"Linux version \d", said)
     row["sf_starts"] = count(r"SurfaceFlinger is starting", cat)
