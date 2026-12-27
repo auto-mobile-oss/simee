@@ -253,7 +253,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
             findings: [{area: string, id: string, status: "ok"|"info"|"warn"|"fail", finding: string,
                 fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null}],
-            summary: {ok: number, info: number, warn: number, fail: number}}"#,
+            summary: {ok: number, info: number, warn: number, fail: number, ready: boolean}}"#,
     ),
     (
         "host",
@@ -638,7 +638,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, hash?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
+        "{width: number, height: number, captured_ns?: number, png?: string, jpeg?: string, hash?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
@@ -1226,11 +1226,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             view?: {name: "automobile"|"raw", display: number, api: number|null}, incomplete?: string, truncation?: [string], sources?: [string],
             covered?: [{window: number, node: string, label: string, bounds: object, by: {window: number, node: string, label: string},
             nodes: [object], nodes_omitted?: number}], covered_omitted?: number, other_displays?: [object],
+            screenshot?: {png?: string, width: number, height: number, captured_ns: number, seq: number, skew_ms: number|null, backend_used?: string, fallback_reason?: string},
             supplement?: {merged: boolean, source?: string, reason?: string, window?: number, nodes?: number, package?: string, why?: string},
             windows: [{id: number, kind: string, app: string|null, bounds: object, display: number, layer: number, active: boolean,
             focused: boolean, incomplete?: string, hash: string, root: object|null}], backend_used: "native"|"stock"}"#,
     ),
-    ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
+    ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string, screenshot?: {png?: string, width: number, height: number, captured_ns: number, seq: number, skew_ms: number|null, backend_used?: string, fallback_reason?: string}}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
     ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: number, at?: {x: number, y: number}, no_tap?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
     ("global_action", "{accepted: boolean, action: string, via?: string}"),
@@ -1251,7 +1252,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
             software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button: string}]}"#),
+    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button?: string, leave?: boolean}]}"#),
     (
         "system_alert",
         r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"paste"|"chooser"|"other", title: string|null, message: string|null,

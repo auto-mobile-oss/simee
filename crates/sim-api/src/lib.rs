@@ -205,6 +205,7 @@ mod observe;
 mod observe_handoff;
 #[cfg(target_os = "macos")]
 mod observe_ios;
+mod observe_shot;
 mod outputs;
 pub(crate) use sim_api_core::params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.

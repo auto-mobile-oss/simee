@@ -3686,7 +3686,9 @@ reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads
   `system_alert_policy {device, mode?, match?}`, which applies without it (off until set; `mode: off` clears it;
   set whole: the `match` goes with the mode). A match entry `{text_contains?, button}` presses the button
   labeled so on an alert whose title or message contains the text (any alert without one), in any language, and
-  beats the mode. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an
+  beats the mode. An entry with `leave: true` instead of a `button` leaves its alert showing, to test an app while a
+  permission is undecided (#5480), and the mode still answers every other alert: the phase that ended on it says `left: true` and
+  `alert {kind, title, message}`, with no warning, and it doesn't count as one of the 3. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an
   app's own dialog is answered by a match entry or left, and an ANR of a system process only ever with Wait.
   Before the gesture and after it (after the wait, and a press there is followed by one more wait), up to 3
   alerts are answered, each once two reads 250 ms apart (8 at most) agree on its text and its buttons' places, and the gate
