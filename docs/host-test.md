@@ -122,6 +122,7 @@ Bazel build that fails is an error, never a reason to try Gradle.
 Why `bazel test` and not a JVM that `simee` starts: the test process is the same JVM on the same
 classpath, and Bazel already does the sharding, the deadline and the cleanup. What it adds to a warm run
 is to be measured ([benchmarks-pending.md](benchmarks-pending.md)).
+`scripts/bench/host-test.sh` times the two backends against each other on the same modules.
 
 ## The native backend
 
