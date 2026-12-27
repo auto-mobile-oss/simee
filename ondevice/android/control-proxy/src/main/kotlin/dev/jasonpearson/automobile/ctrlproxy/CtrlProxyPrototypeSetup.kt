@@ -21,6 +21,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImeInset
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLifecycle
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRealtimeConfig
 import dev.jasonpearson.automobile.ctrlproxy.prototype.hasPrototypeTitle
+import dev.jasonpearson.automobile.ctrlproxy.prototype.retirePrototypeUploads
 import dev.jasonpearson.automobile.ctrlproxy.prototype.validatePrototypeShaderUniforms
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -72,10 +73,7 @@ internal fun CtrlProxy.createPrototypeController(): PrototypeController {
       },
     windowOnScreen = prototypeWindowProbe(),
     displays = prototypeDisplays,
-    clearAssets = {
-      prototypeAssets.clear()
-      prototypeMediaUploadController.clear()
-    },
+    retireAssets = { retirePrototypeUploads(prototypeAssets, prototypeMediaUploadController) },
     hasAsset = { prototypeAssets.lookup(it) != null },
     validateShaders = { validatePrototypeShaderUniforms(it, prototypeAssets::lookup) },
     images = prototypeImages,
