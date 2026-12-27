@@ -1,5 +1,6 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeCapabilityLists
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidation
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
 import dev.jasonpearson.automobile.prototype.AutoMobilePrototype
@@ -49,6 +50,23 @@ class AutoMobilePrototypeCapabilitiesTest {
   fun `glass is advertised for both the tonal scrim and blur`() {
     assertTrue("prototype_glass_v1" in AutoMobilePrototype.capabilitiesForSdk(30))
     assertTrue("prototype_glass_v1" in AutoMobilePrototype.capabilitiesForSdk(33))
+  }
+
+  @Test
+  fun `the overlay and the embedded renderer accept a scroll edge effect`() {
+    val spec =
+      """{"id":"edge","window":{"placement":{"type":"fullscreen"}},"root":{"type":"scroll","edgeEffect":"soft","child":{"type":"spacer"}}}"""
+    val renderers =
+      listOf(
+        AutoMobilePrototype.capabilitiesForSdk(30),
+        PrototypeCapabilityLists.CTRLPROXY.toSet(),
+      )
+    for (capabilities in renderers) {
+      assertTrue(
+        PrototypeSpecValidator.validate(spec, supportedCapabilities = capabilities)
+          is PrototypeSpecValidation.Success,
+      )
+    }
   }
 
   @Test
