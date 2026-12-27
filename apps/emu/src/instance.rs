@@ -3102,6 +3102,20 @@ fn boot_props(avd: &Avd, opts: &Opts, ram_bytes: u64) -> Vec<(String, String)> {
     props
 }
 
+/// Gives the host an adb key before a boot when it has none (#5662), so that the guest gets it on its first boot
+/// (`androidboot.qemu.adb.pubkey`). Only real boots call it: a dry run writes nothing.
+#[cfg(boots)]
+pub fn ensure_adb_key() {
+    let Some(dir) = emu_avd::adbkey::android_dir() else { return };
+    match emu_avd::adbkey::AdbKey::ensure_public(&dir) {
+        Ok(false) => {}
+        Ok(true) => {
+            eprintln!("emu: wrote {}, which the host didn't have, so that this device trusts its adb", dir.join("adbkey.pub").display())
+        }
+        Err(e) => eprintln!("emu: warning: this device may say unauthorized to adb: the host has no adb key and making one failed: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use emu_avd::{Env, NewAvd};
