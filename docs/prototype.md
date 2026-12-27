@@ -392,6 +392,30 @@ this crate accepts because the check that rejects them is not ported yet.
 mismatch and on a fixture that now matches but is still listed
 (`PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it).
 
+## The platform look
+
+`theme: {"design": "platform"}` asks for the platform's own controls. `designCoverage` in
+`contract/prototype-spec-contract.json` has a row for every node: `native` (the system's control),
+`convention` (what the platform does where it has no such control, with the reason in `why`),
+`material` (still the Material drawing) or `neutral` (nothing to choose). On iOS (#4074):
+
+| Node | Drawn as |
+| --- | --- |
+| `switch` | `UISwitch`; a tap on the label toggles too |
+| `segmentedButton` | `UISegmentedControl` |
+| `select` | a pop-up button with the system menu |
+| `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
+| `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
+| `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
+
+Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
+option already chosen still runs `onTap`. A list item's trailing switch, the bars, dialogs, menus and
+sheets are still drawn as Material. Android's look is Material 3 either way.
+
+`scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
+it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where
+there is more to scroll to; `none` draws nothing, and `fadeEdges` wins when a scroll has both.
+
 ## The `map` node on Android
 
 iOS draws a `map` node with MapKit. On Android ProtoViewer draws it with MapLibre Native (#4098),
