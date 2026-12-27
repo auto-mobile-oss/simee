@@ -56,6 +56,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("clone", EMULATOR_ONLY),
     ("rename", EMULATOR_ONLY),
     ("export", EMULATOR_ONLY),
+    ("relocate", EMULATOR_ONLY),
     ("import", EMULATOR_ONLY),
     ("erase", EMULATOR_ONLY),
     ("reset", EMULATOR_ONLY),

@@ -71,6 +71,8 @@ pub const RESET_VALUE: u8 = 0x06;
 /// `SLP_TYP` the DSDT's `\_S5` object names: a write of `SLP_EN | SLP_TYP << 10` to PM1a control
 /// with it powers the machine off.
 pub const SLP_TYP_S5: u8 = 5;
+/// `SLP_TYP` of `\_S3`, which the DSDT names only for a guest that may sleep: suspend to RAM.
+pub const SLP_TYP_S3: u8 = 1;
 
 /// The PM timer's frequency, in hertz.
 pub const PM_TMR_HZ: u32 = 3_579_545;

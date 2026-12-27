@@ -742,11 +742,11 @@ fn sessions_are_found_by_the_label_and_owner_their_client_gave() {
         rows.as_array().expect("rows").iter().map(|r| r["session"].clone()).collect()
     };
     let (one, two, three_id) = (one["session"].clone(), two["session"].clone(), three["session"].clone());
-    assert_eq!(find(json!({"label": "ci-1"})), [one.clone()]);
+    assert_eq!(find(json!({"label": "ci-1"})), std::slice::from_ref(&one));
     assert_eq!(find(json!({"label": "ci-*"})), [one.clone(), two.clone()]);
     assert_eq!(find(json!({"label": "ci"})), [Value::Null; 0]);
-    assert_eq!(find(json!({"owner": "runner"})), [one.clone()]);
-    assert_eq!(find(json!({"owner": lease})), [one.clone()]);
+    assert_eq!(find(json!({"owner": "runner"})), std::slice::from_ref(&one));
+    assert_eq!(find(json!({"owner": lease})), std::slice::from_ref(&one));
     assert_eq!(find(json!({"device": three["device"], "state": "open"})), [three_id]);
     close(&mut t, &dir, &json!({"session": one}), 5).expect("closes");
     let mut find = |p: Value| list(&mut t, &dir, &p, 6).expect("lists")["sessions"].as_array().expect("rows").len();

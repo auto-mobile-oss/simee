@@ -532,6 +532,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{device: string, bundle_id: string, from: string, applied: [string], skipped: [string], installed: boolean, uid?: number,
             exported_from: string, version?: string|null, build?: string|null}",
     ),
+    (
+        "relocate",
+        "{device: string, from: string, to: string, files: number, bytes: number, needs_bytes: number, free_bytes?: number, clones: boolean,
+            keeps_holes: boolean, resumes: boolean, plan_token: string, dry_run: boolean, executed: boolean, blocked?: string, next?: string,
+            copied?: \"reflink\"|\"sparse copy\"|\"copy\", note?: string}",
+    ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
     ("shutdown", "null | {already?: boolean, swept?: number, killed?: number, backend_used?: string, fallback_reason?: string}"),
     ("erase", "null"),

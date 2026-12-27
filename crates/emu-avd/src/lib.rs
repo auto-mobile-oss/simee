@@ -21,6 +21,7 @@ mod ini;
 pub mod init_wait;
 pub mod private;
 pub mod ramdisk_props;
+pub mod relocate;
 pub mod sdk_device;
 pub mod slow_guest;
 pub mod stock_scan;

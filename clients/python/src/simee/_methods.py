@@ -361,6 +361,12 @@ class Methods:
         params.update(extra)
         return self.call("rename", {k: v for k, v in params.items() if v is not None})
 
+    def relocate(self, *, device: str, to: str, dry_run: Optional[bool] = None, plan_token: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> _r.RelocateResult:
+        """Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call Platforms: Android."""
+        params: Dict[str, Any] = {"device": device, "to": to, "dry_run": dry_run, "plan_token": plan_token, "platform": platform}
+        params.update(extra)
+        return self.call("relocate", {k: v for k, v in params.items() if v is not None})
+
     def export(self, *, device: str, to: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> _r.ExportResult:
         """Pack a shut-down device into a portable bundle at `to` (a .tar file, else a new directory) with no host path in it: manifest.json and content-addressed chunks (1 MiB, BLAKE3, each LZ4-compressed; zero ranges stored as extents). Android: an AVD that has booted under simee (its simee disks, config.ini without host paths, boot.prop) and its system image's identity. iOS: the simulator's data directory (settings, apps and their containers, keychain) as data/, its directories, symlinks and modes in the manifest's tree, without the contents of Library/Caches and tmp (listed in `left_out`) or the symlinks an import refuses and the names holding an ignorable character (a zero-width joiner, a variation selector), which are dropped, a directory with its subtree, each listed in `dropped`, and its device type and runtime (identifier and build); only reads the device, refusing one that is booted or a `to` inside it. Captures disks, not RAM (resume is a cold boot). Records the device's links as hints (`links`: kind, its role, each peer's platform, name, form factor and system image or runtime); the link itself doesn't travel. Returns sizes, the identity and the secrets inventory Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "to": to, "platform": platform, "set": set}
@@ -2268,6 +2274,7 @@ METHOD_NAMES = (
     "golden_ensure",
     "golden_list",
     "rename",
+    "relocate",
     "export",
     "app_export",
     "app_import",

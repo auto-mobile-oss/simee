@@ -5920,6 +5920,30 @@ class RecordingsResult(TypedDict):
     recordings: List[RecordingSummary]
 
 
+_RelocateResult = TypedDict("_RelocateResult", {
+    "bytes": "float",
+    "clones": "bool",
+    "device": "str",
+    "dry_run": "bool",
+    "executed": "bool",
+    "files": "float",
+    "from": "str",
+    "keeps_holes": "bool",
+    "needs_bytes": "float",
+    "plan_token": "str",
+    "resumes": "bool",
+    "to": "str",
+})
+
+
+class RelocateResult(_RelocateResult, total=False):
+    blocked: str
+    copied: Literal["reflink", "sparse copy", "copy"]
+    free_bytes: float
+    next: str
+    note: str
+
+
 class _RenameResult(TypedDict):
     device: str
     name: str

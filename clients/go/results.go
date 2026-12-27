@@ -5880,6 +5880,28 @@ type RecordingsResult struct {
 	Recordings []RecordingSummary `json:"recordings"`
 }
 
+// RelocateResult is part of a result.
+type RelocateResult struct {
+	Blocked *string `json:"blocked,omitzero"`
+	Bytes   float64 `json:"bytes"`
+	Clones  bool    `json:"clones"`
+	// One of "reflink", "sparse copy", "copy".
+	Copied     *string  `json:"copied,omitzero"`
+	Device     string   `json:"device"`
+	DryRun     bool     `json:"dry_run"`
+	Executed   bool     `json:"executed"`
+	Files      float64  `json:"files"`
+	FreeBytes  *float64 `json:"free_bytes,omitzero"`
+	From       string   `json:"from"`
+	KeepsHoles bool     `json:"keeps_holes"`
+	NeedsBytes float64  `json:"needs_bytes"`
+	Next       *string  `json:"next,omitzero"`
+	Note       *string  `json:"note,omitzero"`
+	PlanToken  string   `json:"plan_token"`
+	Resumes    bool     `json:"resumes"`
+	To         string   `json:"to"`
+}
+
 // RenameResult is part of a result.
 type RenameResult struct {
 	Device   string  `json:"device"`
@@ -6654,7 +6676,6 @@ type SessionCloseResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
-	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionHeartbeatResult is part of a result.
@@ -6695,7 +6716,6 @@ type SessionOpenResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
-	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionOpenResultMcp is part of a result.
@@ -6755,31 +6775,6 @@ type SessionStatusResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
-	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
-}
-
-// SessionWatchResult is part of a result.
-type SessionWatchResult struct {
-	Cursor         string                         `json:"cursor"`
-	Events         []SessionWatchResultEventsItem `json:"events"`
-	MissedPossible *bool                          `json:"missed_possible,omitzero"`
-	More           *bool                          `json:"more,omitzero"`
-}
-
-// SessionWatchResultEventsItem is part of a result.
-type SessionWatchResultEventsItem struct {
-	AtMs   float64 `json:"at_ms"`
-	Clean  *bool   `json:"clean,omitzero"`
-	Device string  `json:"device"`
-	// One of "opened", "closed", "lapsed", "device_lost", "recovered".
-	Event string  `json:"event"`
-	Label *string `json:"label,omitzero"`
-	Owner string  `json:"owner"`
-	// One of "android", "ios".
-	Platform    string  `json:"platform"`
-	Reason      *string `json:"reason,omitzero"`
-	ResetReason *string `json:"reset_reason,omitzero"`
-	Session     string  `json:"session"`
 }
 
 // SessionsResult is part of a result.
@@ -6823,7 +6818,6 @@ type SessionsResultSessionsItemLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
-	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SetUiStateResult is part of a result.
