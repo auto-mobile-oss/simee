@@ -94,6 +94,9 @@ pub enum Left {
     /// RIP has no block yet, or this exit isn't linked to it. `from` is the exit, when it was one that
     /// can be linked.
     NoBlock { from: Option<(BlockId, u16)> },
+    /// At RIP a check for several accesses has failed: the block to go on with is the one there without such checks, whose key has
+    /// `CodeMode::ALONE`. `from` is as for [`Left::NoBlock`].
+    Alone { from: Option<(BlockId, u16)> },
     /// A poll found the request word set: [`Area::take_requests`].
     Request,
     /// The instruction at RIP is for the interpreter.

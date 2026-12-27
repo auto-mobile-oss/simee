@@ -206,7 +206,9 @@ impl Outputs {
         }
         let json = serde_json::to_vec(value).ok()?;
         let path = self.dir.as_ref()?.join(format!("{tool}-{}.json", crate::tasks::new_id()));
-        sim_core::private_file::write(&path, &json).map_err(|e| eprintln!("simee mcp: {e}; the result is sent inline")).ok()?;
+        sim_core::private_file::write(&path, &json)
+            .map_err(|e| sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: {e}; the result is sent inline")))
+            .ok()?;
         let link = self.keep(owner, tool, args, path.clone(), true, format!("{tool} result"))?;
         let uri = link["uri"].as_str()?;
         let text = format!(

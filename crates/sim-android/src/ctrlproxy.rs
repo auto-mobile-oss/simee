@@ -163,6 +163,11 @@ impl Client {
         Ok(None)
     }
 
+    /// Sends `frame` as it is and waits for nothing: an answer to something the device asked.
+    pub fn push(&mut self, frame: &str) -> Result<(), Error> {
+        self.socket.send(Message::text(frame)).map_err(|e| io_error("sending", e))
+    }
+
     /// How many text frames were dropped because they weren't a JSON object with a `type`. A call
     /// waiting on its reply goes on past one; it never fails the call.
     pub fn skipped_frames(&self) -> u64 {

@@ -59,12 +59,14 @@ mod android_resources;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
+mod android_stand_ins;
 mod android_state;
 mod android_system;
 mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;
 mod android_wake_unlock;
+mod apk_check;
 mod app_bundle;
 mod app_info;
 mod app_list;
@@ -89,6 +91,7 @@ mod camera_host;
 mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 pub(crate) use sim_api_core::bounded;
+mod call_log;
 mod call_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
@@ -700,9 +703,10 @@ fn reply(
                 return None;
             }
         };
-    // A static answer is written as its stored bytes (the same line `respond` would make).
-    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned && methods::deprecation(&req.method).is_none())
-    {
+    // A static answer is written as its stored bytes (the same line `respond` would make), unless
+    // calls are counted or all logged.
+    let canned = canned && !metrics::enabled() && !call_log::every_call() && methods::deprecation(&req.method).is_none();
+    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned) {
         out.extend_from_slice(b"{\"id\":");
         serde_json::to_writer(&mut *out, &req.id).ok();
         out.extend_from_slice(b",\"ok\":true,\"result\":");
@@ -1021,7 +1025,7 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
 #[cfg(unix)]
 fn shut_down(drain: Duration, make: MakeSession) {
     if !shutdown::drain(drain) {
-        sim_api_core::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
+        sim_core::serve_log::warn("sim_api", &format!("simee: calls still running after {} s: stopping anyway", drain.as_secs()));
     }
     stop_streams();
     awake::restore_on_exit(move || make());
@@ -1111,6 +1115,8 @@ pub(crate) fn holds_across_calls() -> bool {
     }
     long_lived()
 }
+
+pub use call_log::heartbeat as log_heartbeat;
 
 /// Releases broker sessions when their time is up, from now on: whichever process opened them, for
 /// as long as this one runs (#5119). [`serve`] and [`serve_in_background`] call it; an MCP server
