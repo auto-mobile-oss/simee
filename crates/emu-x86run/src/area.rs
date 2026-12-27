@@ -18,7 +18,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::code::Mark;
 use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
-use crate::second::{PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
+use crate::second::{Gone, PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
@@ -80,7 +80,7 @@ pub(crate) mod own {
     pub const KEEP: usize = RUNTIME + 0xc8;
     const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
-    pub const X87_IMAGE: usize = 0xa00;
+    pub const X87_IMAGE: usize = RUNTIME + 0x100;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
     pub const X87_SIZE: usize = 576;
 }
@@ -178,13 +178,13 @@ impl Remote {
 impl Pages {
     pub(crate) fn new() -> Result<Pages, Error> {
         let os = |e| Error::Os("mapping a vCPU's area", e);
-        let own = area::LEN - area::USER;
-        let file = memfd(c"simee-vcpu", 0, area::USER + VIEWS * own).map_err(os)?;
+        let shared = area::LEN - area::SHARED;
+        let file = memfd(c"simee-vcpu", 0, VIEWS * area::SHARED + shared).map_err(os)?;
         let mut space = Mapping::reserve(VIEWS * area::LEN)?;
         let rw = libc::PROT_READ | libc::PROT_WRITE;
         for view in 0..VIEWS {
-            space.place(view * area::LEN, &file, 0, area::USER, rw).map_err(os)?;
-            space.place(view * area::LEN + area::USER, &file, area::USER + view * own, own, rw).map_err(os)?;
+            space.place(view * area::LEN, &file, view * area::SHARED, area::SHARED, rw).map_err(os)?;
+            space.place(view * area::LEN + area::SHARED, &file, VIEWS * area::SHARED, shared, rw).map_err(os)?;
         }
         space.not_for_children();
         Ok(Pages {
@@ -270,6 +270,8 @@ pub struct Area {
     /// The [`Memory`] the entries' host pages come from; 0 before there are any.
     memory: u64,
     pub(crate) resume: Option<Resume>,
+    /// See [`Area::unmade`].
+    pub(crate) unmade: u64,
     /// What [`Area::learn_calls`] last went by.
     calls: Option<[u64; 6]>,
     pub(crate) here: Box<fault::Here>,
@@ -329,10 +331,11 @@ impl Area {
             next_space: 1,
             pcid: 0,
             kernel: CodePages::new(),
-            dice: 1,
+            dice: DICE,
             both: (1 << VIEWS) - 1,
             memory: 0,
             resume: None,
+            unmade: 0,
             calls: None,
             here: Box::new(here),
             code: 0,
@@ -506,6 +509,7 @@ impl Area {
         self.clock += 1;
         // The process's stack page is in the shared part.
         self.empty_kept(1);
+        self.lose_differences(None);
         if changed {
             self.hide_local_kernel();
         }
@@ -649,6 +653,8 @@ impl Area {
         self.owners.0[self.view] = space;
         self.views[self.view].used = self.clock;
         self.empty_kept(1);
+        // The entries under the old space are still in the second table, where nothing finds them.
+        self.lose_differences(None);
     }
 
     fn drop_page(&mut self, va: u64, pcid: u16, global: bool) {
@@ -681,9 +687,47 @@ impl Area {
 
     /// Empties slot `i` of the second table and what the first tables and kept entries copied from it.
     fn drop_second(&mut self, i: usize) {
-        let Some(slot) = self.second.get(i) else { return };
-        self.second.remove(i);
-        self.drop_copies(slot);
+        let gone = self.second.remove(i);
+        self.gone(gone);
+    }
+
+    /// The one thing to do with what was taken out of the second table: takes it from all that was copied from there. A block that goes on
+    /// after this may have checked an access already for others that are still to come.
+    fn gone(&mut self, gone: Gone) {
+        match gone {
+            Gone::Nothing => {}
+            Gone::Entry(slot) => {
+                self.drop_copies(slot);
+                self.lose_differences(Some((slot.host & PAGE_MASK).wrapping_sub(slot.va())));
+            }
+            Gone::WriteTags => {
+                self.clear_tlb(self.view, area::KERNEL_TLB);
+                for view in 0..VIEWS {
+                    self.clear_tlb(view, area::USER_TLB);
+                    self.clear_both(view);
+                }
+                self.empty_kept(0);
+                self.empty_kept(1);
+                self.lose_differences(None);
+            }
+            // `renew_view` empties the current view, and the others before they are used again.
+            Gone::Everything => {
+                self.clear_tlb(self.view, area::KERNEL_TLB);
+                self.empty_kept(0);
+                self.empty_kept(1);
+                self.lose_differences(None);
+            }
+        }
+    }
+
+    /// Has the accesses that an earlier one of their block checked for fault on the host, where the difference between the two addresses is `which`:
+    /// another page's may be the same. All of them for `None`.
+    fn lose_differences(&mut self, which: Option<u64>) {
+        for slot in (0..area::GROUPS).map(|n| area::GROUP + 8 * n) {
+            if which.is_none_or(|d| d == self.get(slot)) {
+                self.put(slot, area::NOWHERE);
+            }
+        }
     }
 
     fn drop_copies(&mut self, slot: crate::second::Slot) {
@@ -728,25 +772,16 @@ impl Area {
     }
 
     fn take_all_write_tags(&mut self) {
-        self.second.make_all_read_only();
+        let gone = self.second.make_all_read_only();
         // What was copied from it comes back from there.
-        self.clear_tlb(self.view, area::KERNEL_TLB);
-        for view in 0..VIEWS {
-            self.clear_tlb(view, area::USER_TLB);
-            self.clear_both(view);
-        }
-        for which in 0..2 {
-            self.empty_kept(which);
-        }
+        self.gone(gone);
     }
 
     fn take_write_tags(&mut self, frame: u64) {
         let mut from = 0;
         while let Some(i) = self.second.writable(frame, from) {
-            if let Some(slot) = self.second.get(i) {
-                self.second.make_read_only(i);
-                self.drop_copies(slot);
-            }
+            let gone = self.second.make_read_only(i);
+            self.gone(gone);
             from = i + 1;
         }
     }
@@ -763,10 +798,9 @@ impl Area {
 
     /// Everything: both tables, kept entries, page numbers and jump caches, of every PCID.
     fn clear_tables(&mut self) {
-        self.second.clear();
-        self.clear_tlb(self.view, area::KERNEL_TLB);
+        let gone = self.second.clear();
+        self.gone(gone);
         self.clear_code(None);
-        self.empty_kept(0);
         self.spaces.fill(0);
         self.next_space = 1;
         self.owners = Owners::default();
@@ -802,7 +836,7 @@ impl Area {
     }
 
     fn zero(&mut self, view: usize, at: usize, len: usize) {
-        assert!(at >= area::KERNEL_TLB && at + len <= area::LEN);
+        assert!(at + len <= area::SHARED || at >= area::KERNEL_TLB && at + len <= area::LEN);
         // SAFETY: one of the tables, which only this thread uses.
         unsafe { std::ptr::write_bytes(self.pages.view(view).add(at), 0, len) }
     }
@@ -812,6 +846,7 @@ impl Area {
         self.put(at, area::KEPT_EMPTY);
         self.put(at + 8, area::KEPT_EMPTY);
         self.put(at + 16, self.here.kept as u64);
+        self.put(at + 24, area::NOWHERE);
     }
 
     // ---- page numbers and jump caches. `None` is the kernel's tables, `Some` a view's.
@@ -1073,6 +1108,12 @@ impl Area {
         self.get(own::MISSES)
     }
 
+    /// How often an access of translated code faulted on the host and was left to the interpreter: its page was taken away after an earlier access
+    /// of the block had checked for it, or it went through a kept entry that holds nothing, or its operand wasn't aligned.
+    pub fn unmade(&self) -> u64 {
+        self.unmade
+    }
+
     /// How often its CPU serialized before it went into translated code.
     pub fn serialized(&self) -> Serialized {
         self.mark.done
@@ -1095,12 +1136,21 @@ impl Area {
         self.put(own::RETURN_SP, sp as u64);
     }
 
+    /// For the tests: from here on the same jumps go from full lines as in a new area.
+    #[doc(hidden)]
+    pub fn throw_dice_anew(&mut self) {
+        self.dice = DICE;
+    }
+
     /// The return stack's addresses, for the tests.
     #[doc(hidden)]
     pub fn returns_left(&self) -> usize {
         (self.here.top - self.get(own::RETURN_SP) as usize) / 8
     }
 }
+
+/// What [`roll`] begins with: anything but 0, which it never leaves.
+const DICE: u32 = 1;
 
 /// One of the places in a line of a jump cache, by chance (xorshift32).
 fn roll(dice: &mut u32) -> usize {

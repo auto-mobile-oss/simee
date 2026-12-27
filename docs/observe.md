@@ -1153,7 +1153,8 @@ anything. Nothing that answers a question about the screen sees a copy, though:
   This last rule is simee's own, and AutoMobile differs (#4580, both on one iOS 27.2 simulator,
   2026-12-26): on Settings' Accessibility page both tools list "Motion" as a cell and a button inside it,
   and AutoMobile refuses a `unique` tap on it ("Target ambiguous: 2 matches") where simee taps the cell.
-  simee keeps its rule, since the two are one row. On Settings' first page the rows aren't doubled, and
+  simee keeps its rule, since the two are one row, and says when it was used: the answer's `target` has
+  `merged`, the keys of the matches it counted with the one it took. On Settings' first page the rows aren't doubled, and
   AutoMobile's `unique` tap on "General" works.
 - `a11y_tree`, `observe`, a diff and `act` on a copy's key still list and find the copy, as before.
 

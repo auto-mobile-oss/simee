@@ -55,6 +55,7 @@
     {"method": "traffic", "phase": "read", "params": {"device": "{device}"}},
     {"method": "logs", "phase": "read", "smoke": true, "params": {"device": "{device}", "last": "30s"}, "android": {"params": {"lines": 50}}, "timeout": 60, "retry_on": "unexpected end of file", "retry_s": 10},
     {"method": "crash_reports", "phase": "read", "params": {"device": "{device}"}},
+    {"method": "stand_ins", "phase": "read", "params": {"device": "{device}"}, "timeout": 60},
     {"method": "containers", "phase": "read", "params": {"device": "{device}"}, "save": {"ios_data": "0.data"}},
     {"method": "ls", "phase": "read", "params": {"device": "{device}"}, "android": {"params": {"path": "data/data/{fixture_id}"}}},
     {"method": "du", "phase": "read", "params": {"device": "{device}"}, "android": {"params": {"path": "data/data/{fixture_id}"}}},

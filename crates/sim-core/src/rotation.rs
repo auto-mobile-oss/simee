@@ -160,6 +160,19 @@ impl Rotation {
         }
     }
 
+    /// A point of the `raw` panel and a distance on it, as the upright screen has them: the other way
+    /// around from [`Rotation::upright_to_panel`]. A stream's viewer sees the panel as stored, and
+    /// what moves in the interface's frame (an iPad's pointer) needs the upright screen's (#1243).
+    pub fn panel_to_upright(self, at: (f64, f64), (dx, dy): (f64, f64), raw: (u32, u32)) -> ((f64, f64), (f64, f64)) {
+        let distance = match self {
+            Self::Deg0 => (dx, dy),
+            Self::Deg90 => (-dy, dx),
+            Self::Deg180 => (-dx, -dy),
+            Self::Deg270 => (dy, -dx),
+        };
+        (self.inverse().upright_to_panel(at, self.turned(raw)), distance)
+    }
+
     /// The edge of a panel turned this far clockwise to show upright that shows as the screen's
     /// `edge`: a drag from the screen's edge starts on that edge of the panel (an iPhone Duo's
     /// inner home edge, the screen's bottom, is its stored frame's right).
@@ -502,6 +515,18 @@ mod tests {
             assert_eq!(turn.turned(inner), size, "Duo inner {o:?}");
             // The interface's top-left corner, where the stored turn then the orientation put it.
             assert_eq!(turn.panel_to_screen(top_left, inner), (0, 0), "Duo inner {o:?}");
+        }
+    }
+
+    /// Moving on the panel and then turning is turning and then moving: each way of `Rotation` (#1243).
+    #[test]
+    fn a_panel_point_and_distance_come_back_upright() {
+        let ipad = (1668, 2420);
+        for turn in [Rotation::Deg0, Rotation::Deg90, Rotation::Deg180, Rotation::Deg270] {
+            let (from, to) = ((300.0, 700.0), (420.0, 650.0));
+            let (a, b) = (turn.upright_to_panel(from, ipad), turn.upright_to_panel(to, ipad));
+            let (at, distance) = turn.panel_to_upright(a, (b.0 - a.0, b.1 - a.1), ipad);
+            assert_eq!((at, distance), (from, (120.0, -50.0)), "{turn:?}");
         }
     }
 

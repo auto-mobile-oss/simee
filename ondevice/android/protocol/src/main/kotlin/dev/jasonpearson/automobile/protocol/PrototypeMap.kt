@@ -18,7 +18,8 @@ import kotlinx.serialization.json.contentOrNull
  * `location` module, so it also needs `location` in `requires.platform` and the `location`
  * permission in `requires.permissions`; `onCameraIdle.into` is a `/data` write path; and an `emit`
  * that `onMarkerTap` runs cannot author a context name the runtime adds (`markerId`, #16492).
- * Contract only: no renderer draws a map.
+ * Drawing it is the host's: iOS with MapKit, Android with a registered `PrototypeMapModule`
+ * (#4098).
  */
 internal object PrototypeMap {
   /** Emit-context names the runtime adds to every `emit` a marker tap runs (#16492). */

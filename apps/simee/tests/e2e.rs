@@ -534,6 +534,99 @@ fn a_recording_exports_as_an_mp4() {
     assert!(has(b"avc1") && has(b"moov"), "{exported}");
 }
 
+/// A page with one button that plays a 1 kHz tone for three seconds, served on a loopback port
+/// until the test's process ends.
+fn tone_page() -> String {
+    use std::io::{Read, Write};
+    const PAGE: &str = r#"<!doctype html><meta name=viewport content="width=device-width"><title>simee</title>
+<button style="font-size:40px;width:90vw;height:40vh" onclick="var c=new AudioContext(),o=c.createOscillator();o.frequency.value=1000;
+o.connect(c.destination);o.start();o.stop(c.currentTime+3)">Play tone</button>"#;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+    let url = format!("http://{}/", listener.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
+            let _ = write!(stream, "{head}\r\nContent-Length: {}\r\n\r\n{PAGE}", PAGE.len());
+        }
+    });
+    url
+}
+
+/// A recording made with `audio` holds what an app played (#2536), and its MP4 has the sound beside
+/// the picture as AAC. Safari plays the tone, on a tap: a page may not start a sound by itself.
+#[test]
+#[ignore = "needs macOS's permission to record audio, and ffmpeg; run with --ignored"]
+fn a_recording_with_audio_exports_its_sound() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let mut call =
+        |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
+    let button = serde_json::json!({"text": "Play tone"});
+    call("open_url", serde_json::json!({"device": udid, "url": tone_page()}));
+    call("wait_for", serde_json::json!({"device": udid, "for": "appear", "selector": button, "timeout_ms": 20_000}));
+    let started = call("record_start", serde_json::json!({"device": udid, "audio": true, "logs": false}));
+    let id = started["id"].as_str().expect("a recording id").to_owned();
+    call("tap", serde_json::json!({"device": udid, "selector": button}));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let stopped = call("record_stop", serde_json::json!({"id": id}));
+    let path = std::env::temp_dir().join(format!("simee-e2e-audio-{}.mp4", std::process::id()));
+    let exported = call("recording_export", serde_json::json!({"id": id, "format": "mp4", "path": path}));
+    let file = std::fs::read(&path).expect("the file");
+    std::fs::remove_file(&path).ok();
+    call("recording_delete", serde_json::json!({"id": id}));
+    call("terminate", serde_json::json!({"device": udid, "bundle_id": "com.apple.mobilesafari"}));
+    assert_eq!((&stopped["warnings"], &exported["audio"]), (&serde_json::json!([]), &serde_json::json!(true)), "{stopped} {exported}");
+    let has = |name: &[u8]| file.windows(name.len()).any(|w| w == name);
+    assert!(has(b"avc1") && has(b"mp4a"), "{exported}");
+}
+
+/// A copy of a simulator that has been used is a device of its own, by either backend (#2536): its
+/// apps' containers are under its own data directory, with what the template's apps had written,
+/// and nothing it writes reaches the template. Makes, boots and deletes three simulators of
+/// `SIMEE_E2E_UDID`'s type and runtime: minutes.
+#[test]
+#[ignore = "boots three new simulators; run with --ignored"]
+fn a_clone_of_a_used_simulator_keeps_to_its_own_data() {
+    const SAFARI: &str = "com.apple.mobilesafari";
+    let Some(udid) = udid() else { return };
+    let list: serde_json::Value = serde_json::from_str(&ok(&["list", "--json"])).expect("json");
+    let me = list.as_array().expect("array").iter().find(|d| d["udid"] == udid.as_str()).expect("listed").clone();
+    let (ty, rt) = (me["device_type_id"].as_str().expect("type"), me["runtime_id"].as_str().expect("runtime"));
+    let prefix = std::env::var("SIMEE_E2E_PREFIX").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "e2e".into());
+    let name = |role: &str| format!("{prefix}-{role}-{}", std::process::id());
+    let template = ok(&["create", &name("template"), ty, rt]).trim().to_owned();
+    let result = std::panic::catch_unwind(|| {
+        ok(&["boot", &template]);
+        ok(&["launch", &template, SAFARI]);
+        let home = data_container(&template, SAFARI);
+        std::fs::write(format!("{home}/Documents/simee-e2e"), "template").expect("written in the template");
+        ok(&["shutdown", &template]);
+        for backend in ["native", "stock"] {
+            let p = serde_json::json!({"device": template, "name": name(backend), "backend": backend});
+            let made = sim_api::call_method(&mut sim_api::Session::default(), "clone", &p).expect("clone");
+            let clone = made["udid"].as_str().expect("udid").to_owned();
+            ok(&["boot", &clone]);
+            ok(&["launch", &clone, SAFARI]);
+            let copied = data_container(&clone, SAFARI);
+            assert!(copied.contains(&format!("/{clone}/data/Containers/Data/Application/")), "{backend}: {copied}");
+            let note = format!("{copied}/Documents/simee-e2e");
+            assert_eq!(std::fs::read_to_string(&note).expect("the template's file"), "template", "{backend}");
+            std::fs::write(&note, backend).expect("written in the clone");
+            let theirs = std::fs::read_to_string(format!("{home}/Documents/simee-e2e"));
+            assert_eq!(theirs.expect("still there"), "template", "{backend}: a clone wrote into its template");
+            ok(&["shutdown", &clone]);
+        }
+    });
+    // By name: a clone that failed part way has no UDID here. `delete` refuses a booted device.
+    for d in [template, name("native"), name("stock")] {
+        let _ = sim(&["shutdown", &d]);
+        let _ = sim(&["delete", &d]);
+    }
+    result.unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
 /// An iPhone Duo's two rotate paths (#3055) agree: each orientation the relay names, asked for
 /// through the relay and then through the sweep, leaves the lit screen showing it. Skipped on any
 /// other device, and on a runtime without the hinge relay. The relay is tried first each time,
