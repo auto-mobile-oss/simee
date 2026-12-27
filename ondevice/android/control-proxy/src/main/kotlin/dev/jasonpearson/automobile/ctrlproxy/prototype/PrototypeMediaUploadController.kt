@@ -6,6 +6,19 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** Marks everything uploaded so far, images and media; the release drops it. */
+internal fun retirePrototypeUploads(
+  images: PrototypeAssetStore,
+  media: PrototypeMediaUploadController,
+): PrototypeAssetRelease {
+  val retiredImages = images.retire()
+  val retiredMedia = media.retire()
+  return PrototypeAssetRelease { inUse ->
+    images.dropRetired(retiredImages, inUse)
+    retiredMedia.drop(inUse)
+  }
+}
+
 /**
  * Answers the chunked media upload requests (#14254): `put_prototype_asset_begin`, `_chunk`,
  * `_commit` and `_abort`. Every request gets exactly one `prototype_result` through [sink]; a
@@ -39,6 +52,15 @@ class PrototypeMediaUploadController(
 
   /** Drops every upload and stored media file, as when the prototype session ends. */
   fun clear() = receiver.clear()
+
+  /**
+   * Marks the uploads and stored files there are now; the returned release deletes them, and leaves
+   * what a host uploads in between.
+   */
+  fun retire(): PrototypeAssetRelease {
+    val ticket = receiver.retire()
+    return PrototypeAssetRelease { inUse -> receiver.dropRetired(ticket, inUse) }
+  }
 
   private suspend fun reply(requestId: String?, action: () -> PrototypeMediaResult?) {
     val result =
