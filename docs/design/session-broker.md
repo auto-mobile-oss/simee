@@ -274,10 +274,11 @@ under its lease), `state`.
                                                                        or quarantined)
 ```
 
-- `request_id` makes `session_open` idempotent: the same id and the same parameters return the
-  stored receipt (ready, pending or failed) and never acquire a second device; the same id with
-  different parameters is `request_id_conflict`. A new attempt needs a new id (AutoMobile's rule).
-  A replay that finds the session ready returns a fresh token ("Delivery on replay", above).
+- `request_id` makes `session_open` idempotent: while the session is open, the same id and the same
+  parameters return it and never acquire a second device; once it ended they are `session_ended`
+  (`session_status` has its receipt), and with different parameters the id is `request_id_conflict`. An
+  open that failed left no session, so its id may be tried again. A replay returns a fresh
+  token ("Delivery on replay", above).
 - Ending: `session_close`, its idle window or its owner's silence (next section), or the device lost
   (`device_lost`, with a `device_incident`, #2469). Every end runs the same release: journal revert,
   then the disposition (below), then the receipt is final.
@@ -585,8 +586,8 @@ As built (#5478): `request_id`, `reissue` and `session_status`.
   SHA-256 is in the session's record with one of the call's other parameters. The audit log masks it.
 - One open per id runs at a time: `<state dir>/broker/requests/<digest>` is locked while it does, so a retry in any
   process waits for it, within its own `timeout_s`, and gets its session or its refusal.
-- A replay returns the session only while it is open; after that it is `session_ended`, not the receipt as
-  planned above, because a client that takes any answer of `session_open` for a device would use one that is
+- A replay returns the session only while it is open; after that it is `session_ended`, not the
+  receipt, because a client that takes any answer of `session_open` for a device would use one that is
   somebody else's by then. `session_status` has the receipt. An open that failed leaves no session, so its id may be
   tried again: a new id for each try would lose the replay's point on a retryable refusal.
 - There is no lease token to rotate yet. The scoped MCP token (#4282) is: `simee mcp --http` replaces it on a
