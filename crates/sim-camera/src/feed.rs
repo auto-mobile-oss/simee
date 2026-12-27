@@ -170,9 +170,18 @@ fn unix_socket_path_in(dir: &Path, name: &str) -> Result<PathBuf> {
         .as_encoded_bytes()
         .iter()
         .fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
-    let base = Path::new(FALLBACK_BASE);
-    let uid = own_uid(base).map_err(|e| Error::Io(format!("camera feed: finding the user id in {FALLBACK_BASE}: {e}")))?;
-    let dir = private_dir_in(base, &format!("simee-{uid}"))?;
+    let dir = match sim_core::dirs::short_socket_dir() {
+        Some(dir) => {
+            let (base, name) = (dir.parent().unwrap_or(&dir), dir.file_name().unwrap_or_default());
+            std::fs::create_dir_all(base).map_err(|e| Error::Io(format!("camera feed: creating {}: {e}", base.display())))?;
+            private_dir_in(base, &name.to_string_lossy())?
+        }
+        None => {
+            let base = Path::new(FALLBACK_BASE);
+            let uid = own_uid(base).map_err(|e| Error::Io(format!("camera feed: finding the user id in {FALLBACK_BASE}: {e}")))?;
+            private_dir_in(base, &format!("simee-{uid}"))?
+        }
+    };
     let file = if name == "cam.sock" { format!("{hash:016x}.sock") } else { format!("{hash:016x}-{name}") };
     let path = dir.join(file);
     if path.as_os_str().len() > MAX_SOCKET_PATH {
