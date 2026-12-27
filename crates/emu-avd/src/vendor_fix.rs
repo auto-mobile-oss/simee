@@ -63,44 +63,7 @@ pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, Stri
     if fixes.peek().is_none() {
         return Ok(Patch::default());
     }
-    let mut out = patch(system_img, fixes)?;
-    if let Ok(how) = std::env::var("EMU_GUEST_SLEEP") {
-        longer_sleeps(system_img, &how, &mut out)?;
-    }
-    Ok(out)
-}
-
-/// Trial only: `how` is the first sleep's microseconds (the driver doubles it once, so later ones are twice that; 1 as shipped),
-/// or `grow`: each sleep twice the one before, up to 1 ms.
-fn longer_sleeps(system_img: &Path, how: &str, out: &mut Patch) -> Result<(), String> {
-    let file = File::open(system_img).map_err(|e| e.to_string())?;
-    let (base, len) = partition(&file, "vendor", false)?;
-    let fs = emu_ext4::read::Reader::open(&file, base, len).map_err(|e| e.to_string())?;
-    // `mov qword [r64+0x150], 1`, the sleep's length, or `mov qword [r64+0x148], 50000000`, the count after it was doubled.
-    let (field, before, after) = match how {
-        "grow" => (0x48u8, 50_000_000u32, 100_000_000u32),
-        us => (0x50, 1, us.parse::<u32>().map_err(|e| format!("EMU_GUEST_SLEEP: {e}"))?),
-    };
-    let mut tail = vec![field, 1, 0, 0];
-    tail.extend(before.to_le_bytes());
-    for path in ["/lib64/hw/vulkan.ranchu.so", "/lib64/libOpenglSystemCommon.so"] {
-        let b = fs.read(path).map_err(|e| format!("{path}: {e}"))?;
-        let places: Vec<(u64, u64)> = b
-            .windows(tail.len() + 3)
-            .enumerate()
-            .filter(|(_, w)| w[1] == 0xc7 && (w[0] | 1) == 0x49 && (0x80..0x88).contains(&w[2]) && w[3..] == tail[..])
-            .map(|(i, _)| (i as u64 + 7, 4))
-            .collect();
-        eprintln!("emu: trial: guest sleep {how}: {} places in {path}", places.len());
-        for runs in fs.byte_runs_of(path, &places).map_err(|e| e.to_string())? {
-            let (bytes, mut from) = (after.to_le_bytes(), 0);
-            for (off, n) in runs {
-                out.writes.push((base + off, bytes[from..from + n as usize].to_vec()));
-                from += n as usize;
-            }
-        }
-    }
-    Ok(())
+    patch(system_img, fixes)
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
