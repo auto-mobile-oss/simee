@@ -289,9 +289,12 @@ fn unmodified_with(avd: &Avd, opts: &Opts, timeouts: Option<&str>) -> anyhow::Re
     Ok(by)
 }
 
-/// Whether Android may sleep on this boot (`emu_avd::suspend`): only on Hypervisor.framework, whose backend answers the guest's suspend.
+/// Whether Android may sleep on this boot (`emu_avd::suspend`): on Hypervisor.framework, whose backend answers the guest's suspend, and on
+/// simee's own x86 board on Linux ([`Instance::prepare`] refuses QEMU's).
 fn may_suspend(avd: &Avd, opts: &Opts) -> std::result::Result<bool, String> {
-    let can = cfg!(target_os = "macos") && !avd.is_x86_64();
+    const X86_64: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    const ARM64: bool = cfg!(target_os = "macos");
+    let can = if avd.is_x86_64() { X86_64 } else { ARM64 };
     emu_avd::suspend::asked(opts.allow_suspend, avd.get(emu_avd::suspend::CONFIG_KEY), can)
 }
 
@@ -310,7 +313,18 @@ impl Instance {
     /// has it (`crate::software`).
     pub fn prepare(avd: &Avd, opts: &Opts, own_x86_board: bool) -> Result<Instance> {
         let unmodified = unmodified_image(avd, opts)?;
-        may_suspend(avd, opts).map_err(anyhow::Error::msg)?;
+        let mut awake = avd.clone();
+        let avd = if may_suspend(avd, opts).map_err(anyhow::Error::msg)? && avd.is_x86_64() && !own_x86_board {
+            const WHY: &str = "a guest can sleep only on simee's own x86 board, and this boot uses QEMU's";
+            if opts.allow_suspend {
+                bail!("{}: {WHY}", emu_avd::suspend::FLAG);
+            }
+            eprintln!("emu: {}=allow is left out: {WHY}", emu_avd::suspend::CONFIG_KEY);
+            std::sync::Arc::make_mut(&mut awake.config).remove(emu_avd::suspend::CONFIG_KEY);
+            &awake
+        } else {
+            avd
+        };
         let dir = emu_avd::state_dir(&avd.dir);
         emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {
@@ -1665,6 +1679,10 @@ impl BootPlan {
             bc.set(k, v);
         }
         if plan.may_suspend {
+            if avd.is_x86_64() {
+                plan.cmdline.push(' ');
+                plan.cmdline.push_str(emu_avd::suspend::X86_CMDLINE);
+            }
             bc.set(emu_avd::suspend::BOOT_PROPERTY, "1");
         }
         if takes_bootconfig(avd) {
@@ -4467,6 +4485,12 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(may_suspend(&avd, &flag).is_ok(), can);
         std::sync::Arc::make_mut(&mut avd.config).insert("simee.suspend".into(), "allow".into());
         assert_eq!(property(&avd, &Opts::default()), can);
+        let x86 = s.env.load("x86").expect("load");
+        let can = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        for (opts, sleeps) in [(&flag, can), (&Opts::default(), false)] {
+            assert_eq!(property(&x86, opts), sleeps);
+            assert_eq!(BootPlan::new(&x86, opts, None).cmdline.split(' ').any(|w| w == "no-kvmclock"), sleeps);
+        }
     }
 
     #[test]
