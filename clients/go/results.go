@@ -1717,6 +1717,7 @@ type DevicesResultItem struct {
 	Displays     []DevicesResultItemDisplaysItem `json:"displays,omitzero"`
 	FormFactor   *string                         `json:"form_factor"`
 	Golden       *DevicesResultItemGolden        `json:"golden,omitzero"`
+	Lease        *Lease                          `json:"lease,omitzero"`
 	Links        []map[string]any                `json:"links,omitzero"`
 	Name         string                          `json:"name"`
 	Parked       *bool                           `json:"parked,omitzero"`
@@ -2077,9 +2078,12 @@ type FarmStatusResult struct {
 // FarmStatusResultHeadroomItem is part of a result.
 type FarmStatusResultHeadroomItem struct {
 	Admissible float64  `json:"admissible"`
+	Booted     *float64 `json:"booted"`
 	FormFactor string   `json:"form_factor"`
+	Held       *float64 `json:"held"`
 	Platform   string   `json:"platform"`
 	Reasons    []string `json:"reasons"`
+	Reusable   *float64 `json:"reusable"`
 	// One of "admit", "hold", "backoff".
 	Verdict string `json:"verdict"`
 }
@@ -3299,6 +3303,14 @@ type LaunchResult struct {
 	BackendUsed    *string  `json:"backend_used,omitzero"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	Pid            *float64 `json:"pid"`
+}
+
+// Lease is part of a result.
+type Lease struct {
+	ExpiresInS float64 `json:"expires_in_s"`
+	Owner      string  `json:"owner"`
+	Persist    bool    `json:"persist"`
+	Session    *string `json:"session,omitzero"`
 }
 
 // Link is part of a result.
