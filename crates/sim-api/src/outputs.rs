@@ -67,6 +67,7 @@ const DEFS: &[(&str, &str)] = &[
             not_reproduced?: [string]"#,
     ),
     ("device", "{...@device_fields}"),
+    ("lease", "{owner: string, session?: string, expires_in_s: number, persist: boolean}"),
     (
         "device_fields",
         r#"udid: string, name: string, state: string, runtime_id: string, device_type_id: string, available: boolean,
@@ -277,7 +278,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "devices",
-        "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
+        "[{...@device_fields, lease?: @lease|null, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
             remote?: boolean, boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}]"),
@@ -440,7 +441,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{ceiling: number|null, limits: [{scope: string, used: number, limit: number, remaining: number}], running: number,
             devices: [object], queue: [{position: number, pid: number, method: string,
             subject: string, devices: [string], state: "waiting"|"booting", waited_s: number, booting_s?: number}],
-            headroom: [{platform: string, form_factor: string, admissible: number, verdict: "admit"|"hold"|"backoff",
+            headroom: [{platform: string, form_factor: string, admissible: number, booted: number|null, held: number|null,
+            reusable: number|null, verdict: "admit"|"hold"|"backoff",
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),

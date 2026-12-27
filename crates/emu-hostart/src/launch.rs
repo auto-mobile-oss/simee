@@ -293,6 +293,7 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     let launch = host_art::launch(&Input {
         runtime: req.runtime.root(),
         build: req.runtime.build(),
+        boot_dir: req.runtime.boot_dir(),
         data_dir: &data,
         classpath: &classpath,
         framework: req.framework,

@@ -213,6 +213,7 @@ fun PrototypeRuntimeContent(
           runtime.renderModel(snapshot).root,
           snapshot.spec.theme,
           deadTaps = snapshot.spec.window.deadTaps == true,
+          signIn = runtime.signInChooser?.collectAsState()?.value,
           interact = send,
         )
         if (traceEnabled) traceSink.end()
@@ -275,6 +276,7 @@ fun PrototypeSpecContent(
   root: PrototypeRenderNode,
   theme: PrototypeSpecTheme? = null,
   deadTaps: Boolean = false,
+  signIn: PrototypeSignInChooser? = null,
   interact: (PrototypeInteraction) -> Unit = {},
 ) {
   PrototypeTheme(root, theme) {
@@ -307,7 +309,7 @@ fun PrototypeSpecContent(
         ) {
           if (glassLayers != null) Box(Modifier.matchParentSize().prototypeGlassBaseSource())
           val modals = prototypeModalLayers(root)
-          PrototypeModalPage(modals) {
+          PrototypeModalPage(modals, covered = signIn != null) {
             RenderPrototypeNode(root, interact, windowRoot = true)
             PrototypeAnchorLayer(remember(root) { layeredPrototypeAnchors(root) }, interact)
           }
@@ -343,6 +345,7 @@ fun PrototypeSpecContent(
             }
           }
           PrototypeExpandedSelect(root, modals, menuLayers, interact)
+          signIn?.let { PrototypeSignInSheet(it) }
         }
       }
     }
