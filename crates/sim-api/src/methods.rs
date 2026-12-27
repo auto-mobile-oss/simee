@@ -1757,7 +1757,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
          allow_destructive_recovery?; iOS: set?",
         "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build \
-         ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. \
+         ({skipped: true, reason}); reset_data clears its data too, and with `existing` (an installed app's id) needs no build. signing_sha256: the certificates an installed copy must have. \
          allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
     ),
     (
@@ -6502,7 +6502,7 @@ fn subject(method: &str, p: &Value) -> String {
     match method {
         "create" => get("name").to_owned(),
         "clone" => format!("{device} as {}", get("name")),
-        "install" => format!("{} on {device}", get("path")),
+        "install" => format!("{} on {device}", str_param(p, "existing").unwrap_or_else(|| get("path"))),
         "export" => format!("{device} to {}", get("to")),
         "import" => format!("{} as {}", get("from"), get("name")),
         "mem_leaks" | "mem_heap" => match (crate::params::app_param(p), p.get("pid").and_then(Value::as_u64)) {

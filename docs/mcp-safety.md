@@ -71,6 +71,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `delete`, `erase` | The device, or what is on it |
 | `rm`, `clear_container` | Files, or an app's whole container |
 | `uninstall` | The app and its data |
+| `install` with `existing` and `reset_data: true` | The data of an app the device already has, unless the client's own open session installed it (it wasn't there before) on that session's device and the call carries the session's `owner` |
 | `reset_keychain` | Every keychain item |
 | `keychain_items` with `action: delete` | An iOS app's keychain items: its saved passwords, tokens and keys. `list` only reads, and never their secrets |
 | `keystore` with `action: reset` | An app's KeyStore keys, and with them whatever they encrypted. `list` and `attestation` only read |
