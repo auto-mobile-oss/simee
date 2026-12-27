@@ -12,6 +12,7 @@ data class PrototypeBundleExportInput(
   val specBytes: ByteArray,
   val assets: (String) -> PrototypeBundleAsset?,
   val fonts: (String) -> PrototypeBundleAsset?,
+  val media: (String) -> PrototypeMediaAsset? = { null },
 )
 
 object PrototypeBundleExport {
@@ -30,23 +31,25 @@ object PrototypeBundleExport {
   internal fun canonicalFiles(
     input: PrototypeBundleExportInput,
     requires: List<String>? = null,
-  ): Map<String, ByteArray> {
+  ): Map<String, PrototypeContent> {
     bundleRequire(
       input.specBytes.size <= PrototypeBundleLimits.MAX_SPEC_BYTES,
       entry_too_large,
       "spec.json",
     )
     val refs = PrototypeBundleSpec.references(input.specBytes)
-    val files = linkedMapOf<String, ByteArray>()
+    val files = linkedMapOf<String, PrototypeContent>()
     val assets = collect(refs.images, input.assets, false, files)
     val fonts = collect(refs.fonts, input.fonts, true, files)
-    val ids = assets.map { it.id }.toSet()
-    for (font in fonts) bundleRequire(font.id !in ids, manifest_invalid, font.id)
+    val media = collectMedia(refs.media, input.media, files)
+    val ids = assets.map { it.id }.toMutableSet()
+    for (other in fonts + media) bundleRequire(ids.add(other.id), manifest_invalid, other.id)
     val manifest = buildJsonObject {
-      put("bundleFormatVersion", 1)
+      put("bundleFormatVersion", if (media.isEmpty()) 1 else 2)
       put("specSha256", sha(input.specBytes))
       put("assets", JsonArray(assets.map { it.json() }))
       put("fonts", JsonArray(fonts.map { it.json() }))
+      if (media.isNotEmpty()) put("media", JsonArray(media.map { it.json() }))
       put(
         "requires",
         JsonArray(
@@ -61,11 +64,21 @@ object PrototypeBundleExport {
       "bundle.json",
     )
     parse(manifestBytes)
-    val result = linkedMapOf("bundle.json" to manifestBytes, "spec.json" to input.specBytes)
+    val result =
+      linkedMapOf(
+        "bundle.json" to PrototypeContent.of(manifestBytes),
+        "spec.json" to PrototypeContent.of(input.specBytes),
+      )
     for (path in files.keys.sorted()) result[path] = files.getValue(path)
-    bundleRequire(result.size <= PrototypeBundleLimits.MAX_ENTRIES, too_many_entries)
+    val (stored, plain) = result.entries.partition { PrototypeBundleLimits.isMedia(it.key) }
     bundleRequire(
-      result.values.sumOf { it.size.toLong() } <= PrototypeBundleLimits.MAX_EXPANDED_BYTES,
+      plain.size <= PrototypeBundleLimits.MAX_PLAIN_ENTRIES &&
+        stored.size <= PrototypeBundleLimits.MAX_MEDIA_ENTRIES,
+      too_many_entries,
+    )
+    bundleRequire(
+      plain.sumOf { it.value.size } <= PrototypeBundleLimits.MAX_PLAIN_BYTES &&
+        stored.sumOf { it.value.size } <= PrototypeBundleLimits.MAX_MEDIA_TOTAL_BYTES,
       expanded_too_large,
     )
     return result
@@ -75,7 +88,7 @@ object PrototypeBundleExport {
     ids: Set<String>,
     lookup: (String) -> PrototypeBundleAsset?,
     font: Boolean,
-    files: MutableMap<String, ByteArray>,
+    files: MutableMap<String, PrototypeContent>,
   ): List<PrototypeBundleManifestAsset> =
     ids.sorted().map { id ->
       val asset = lookup(id) ?: throw PrototypeBundleFailure(asset_missing, id)
@@ -96,7 +109,31 @@ object PrototypeBundleExport {
       bundleRequire(asset.bytes.size <= cap, entry_too_large, id)
       val sha = sha(asset.bytes)
       val file = file(asset.mediaType, sha)
-      files[file] = asset.bytes
+      files[file] = PrototypeContent.of(asset.bytes)
+      PrototypeBundleManifestAsset(id, file, sha, asset.mediaType)
+    }
+
+  private fun collectMedia(
+    ids: Set<String>,
+    lookup: (String) -> PrototypeMediaAsset?,
+    files: MutableMap<String, PrototypeContent>,
+  ): List<PrototypeBundleManifestAsset> =
+    ids.sorted().map { id ->
+      val asset = lookup(id) ?: throw PrototypeBundleFailure(asset_missing, id)
+      bundleRequire(validId(id), manifest_invalid, id)
+      bundleRequire(
+        PrototypeMediaContract.matches(asset.mediaType, asset.content),
+        asset_type_mismatch,
+        id,
+      )
+      bundleRequire(
+        asset.content.size <= PrototypeMediaContract.maxAssetBytes(asset.mediaType),
+        entry_too_large,
+        id,
+      )
+      val sha = asset.content.sha256()
+      val file = file(asset.mediaType, sha)
+      files[file] = asset.content
       PrototypeBundleManifestAsset(id, file, sha, asset.mediaType)
     }
 

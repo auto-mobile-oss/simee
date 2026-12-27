@@ -322,8 +322,7 @@ class LibraryImportTest {
     val input = CountingStream(zip)
     stream = input
     assertTrue(import() is LibraryImportResult.Rejected)
-    val limit =
-      if (zip) PrototypeBundleLimits.MAX_COMPRESSED_BYTES else PrototypeBundleLimits.MAX_SPEC_BYTES
+    val limit = if (zip) MAX_IMPORT_BYTES else PrototypeBundleLimits.MAX_SPEC_BYTES
     assertEquals(limit + 1, input.count)
     assertTrue(input.closed)
     assertNull(committed)
