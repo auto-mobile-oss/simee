@@ -318,7 +318,7 @@ fn a_replayed_open_replaces_the_token_and_never_closes_the_session() {
     let third = open(json!({"reissue": true})).expect("reissues")["mcp"]["token"].clone();
     assert!(live(&second).is_none() && live(&third).is_some());
     // With no token before it, there is none to give.
-    scopes.revoke("s-1");
+    scopes.revoke("s-1", "closed");
     assert!(open(json!({"reissue": true})).expect("reissues").get("mcp").is_none());
     assert!(fake.called("session_close").is_empty());
 }
