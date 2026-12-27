@@ -1,5 +1,6 @@
 //! `prototype_export` (#2533): a prototype spec as Jetpack Compose or SwiftUI source, or as AutoMobile's
-//! embed envelope, with `sim_prototype`'s exporters. It runs on the host and reads no device.
+//! embed envelope, with `sim_prototype`'s exporters, or as a web page to open in a browser. It runs on the host
+//! and reads no device.
 
 use std::path::Path;
 
@@ -7,6 +8,7 @@ use serde_json::{Value, json};
 use sim_prototype::compose_export::{ComposeOptions, export_compose};
 use sim_prototype::embed_export::{NoGlyphs, export_embed};
 use sim_prototype::swiftui_export::export_swiftui;
+use sim_prototype::web_page::{PageImage, render_page};
 
 use crate::params::{need_str, opt_bool, str_param};
 
@@ -27,10 +29,18 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
     if path.is_some_and(|p| !Path::new(p).is_absolute()) {
         return Err("`path` must be absolute".into());
     }
+    if format != "web"
+        && let Some(name) = ["frame", "assets"].into_iter().find(|n| p.get(n).is_some_and(|v| !v.is_null()))
+    {
+        return Err(format!("`{name}` is for format web only"));
+    }
     let overwrite = opt_bool(p, "overwrite")?.unwrap_or(false);
     // The format is checked before the spec is read.
-    if !["compose", "swiftui", "embed"].contains(&format) {
-        return Err(format!("`format` is compose, swiftui or embed, not `{format}`"));
+    if !["compose", "swiftui", "embed", "web"].contains(&format) {
+        return Err(format!("`format` is compose, swiftui, embed or web, not `{format}`"));
+    }
+    if format == "web" && path.is_none() {
+        return Err("format web needs `path`, an absolute path for the page: it is over 200 KB".into());
     }
     let spec = crate::prototype::load_spec(spec, false)?;
     let mut out = json!({"id": spec.get("id"), "format": format});
@@ -44,6 +54,14 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
             let e = export_swiftui(&spec).map_err(|e| e.to_string())?;
             (out["name"], out["warnings"]) = (json!(e.type_name), json!(e.warnings));
             e.source
+        }
+        "web" => {
+            let files = crate::prototype::images(p.get("assets"))?;
+            let images: Vec<PageImage<'_>> = files.iter().map(|(id, mime, bytes)| PageImage { id, mime, bytes }).collect();
+            let page = render_page(&spec, str_param(p, "frame"), &images).map_err(|e| e.to_string())?;
+            (out["frame"], out["warnings"]) = (json!(page.frame), json!(page.warnings));
+            (out["icons_missing"], out["images_missing"]) = (json!(page.icons_missing), json!(page.images_missing));
+            page.html
         }
         _ => {
             let e = export_embed(&spec, &NoGlyphs);
@@ -102,6 +120,24 @@ mod tests {
     }
 
     #[test]
+    fn a_web_page_is_written_with_its_images() {
+        let dir = sim_core::scratch::Scratch::new("simee-export-web");
+        let (path, image, font) = (dir.path().join("home.html"), dir.path().join("a.png"), dir.path().join("a.ttf"));
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01").unwrap();
+        std::fs::write(&font, [0, 1, 0, 0]).unwrap();
+        let mut spec = spec();
+        spec["root"] = json!({"type": "image", "asset": "logo"});
+        let p = |file: &Path| json!({"spec": spec, "format": "web", "path": path, "frame": "iphone-16", "assets": [{"id": "logo", "path": file}]});
+        let out = call(&p(&image)).unwrap();
+        assert_eq!((&out["frame"], &out["images_missing"], &out["path"]), (&json!("iphone-16"), &json!([]), &json!(path)), "{out}");
+        let html = std::fs::read_to_string(&path).unwrap();
+        assert!(html.starts_with("<!doctype html>") && html.contains("--pa-0-ar:2/1;"));
+        assert_eq!(out["bytes"], html.len());
+        let e = call(&p(&font)).unwrap_err();
+        assert!(e.contains("`logo`") && e.contains("font/ttf"), "{e}");
+    }
+
+    #[test]
     fn a_file_is_kept_unless_told_otherwise() {
         let dir = sim_core::scratch::Scratch::new("simee-export");
         let path = dir.path().join("Home.swift");
@@ -128,6 +164,9 @@ mod tests {
             (json!({"spec": spec(), "format": "swiftui", "package": "a.b"}), "compose only"),
             (json!({"spec": spec(), "format": "compose", "package": "A b"}), "invalid package"),
             (json!({"spec": spec(), "format": "compose", "path": "Home.kt"}), "must be absolute"),
+            (json!({"spec": spec(), "format": "web"}), "needs `path`"),
+            (json!({"spec": spec(), "format": "web", "path": "/x/home.html", "frame": "pixel-1"}), "pixel-9"),
+            (json!({"spec": spec(), "format": "embed", "frame": "pixel-9"}), "format web only"),
             (json!({"spec": {"id": 3}, "format": "compose"}), "invalid spec at"),
         ] {
             let e = call(&p).unwrap_err();

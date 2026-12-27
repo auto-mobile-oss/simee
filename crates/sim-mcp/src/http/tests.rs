@@ -1861,6 +1861,7 @@ fn pid_file_names_the_port_a_range_bound_not_the_first_one_asked_for() {
         let file = crate::daemon::PidFile::write(&path, &crate::daemon::Record::of(&running), |_| false).expect("written");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("JSON");
         assert_eq!(v["addr"], format!("127.0.0.1:{last}"));
+        assert_eq!(v["url"], format!("http://127.0.0.1:{last}/mcp"), "the port bound, as the stderr line has it");
         assert_eq!(v["pid"], std::process::id());
         assert_eq!(v["token_file"], Value::Null, "no token file with --no-auth");
         assert_eq!(running.sessions(), (running.session_counter())());

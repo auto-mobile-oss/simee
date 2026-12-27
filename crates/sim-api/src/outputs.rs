@@ -241,7 +241,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
             | [{code: string, class: string, retryable: boolean, same_device: boolean, meaning: string}]",
     ),
-    ("identity", "{build: string, exe: string|null, env: string}"),
+    ("identity", "{version: string, build: string, exe: string|null, env: string, app: string, state_dir: string|null}"),
     (
         "devtools",
         "{host: {pid: number, age_ms: number, version?: number}, panels?: [{id: string, name: string, summary: string, published: boolean}], panel?: string, snapshot?: object}",
@@ -1251,7 +1251,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
             software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button: string}]}"#),
+    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button?: string, leave?: boolean}]}"#),
     (
         "system_alert",
         r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"paste"|"chooser"|"other", title: string|null, message: string|null,
@@ -1419,7 +1419,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "notification_post",
-        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}, backend_used: "native"|"stock", fallback_reason?: string} | {via: "push", bundle_id: string, note: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification_policy",
@@ -1537,7 +1537,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
         "prototype_export",
-        r#"{id: any, format: "compose"|"swiftui"|"embed", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
+        r#"{id: any, format: "compose"|"swiftui"|"embed"|"web", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
+            frame?: string, images_missing?: [string],
             bytes: number, sha256: string, source?: string, path?: string}"#,
     ),
     (
@@ -1550,6 +1551,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{status: "built"|"failed"|"timeout"|"no_artifact", built: boolean, tool: "xcode"|"gradle"|"bazel",
             target_os: "ios"|"tvos"|"watchos"|"visionos"|"android"|null, artifact?: string, artifacts?: [string], errors?: [string], exit_code?: number,
             duration_ms: number, command: [string], output: string, output_truncated: boolean}"#,
+    ),
+    (
+        "host_app",
+        r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, package?: string, activity?: string, start_ms?: number,
+            steps: [{step: string, ok: boolean, ms: number, activity?: string, home?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
+            screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
+            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean,
+            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi: number},
+            runtime: {release: string, api: number}, pid: number, duration_ms: number, timeout_s: number, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),
     (
         "host_test",
@@ -1569,19 +1579,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "pools",
         r#"{pools: [{name: string, platform?: "android"|"ios", warm_min?: number, max?: number|null, idle_ttl_s?: number, max_uses?: number,
-            park?: boolean, quarantine_after?: number, candidates?: [string], verdict?: "admit"|"hold"|"backoff", held_by?: string|null,
+            park?: boolean, quarantine_after?: number, candidates?: [string], requirements?: object|null, reset?: string, draining?: boolean, verdict?: "admit"|"hold"|"backoff", held_by?: string|null,
             members?: [{id: string, state: "creating"|"warming"|"idle"|"assigned"|"resetting"|"quarantined"|"destroying",
-            platform: "android"|"ios", uses: number, idle_since_s: number, parked: boolean, lost: boolean, failures: number}],
+            platform: "android"|"ios", uses: number, idle_since_s: number, parked: boolean, lost: boolean, failures: number, created: boolean}],
             next?: [{action: "boot"|"park"|"unpark"|"shutdown"|"retire"|"replace", count?: number, id?: string, reason?: string}],
             error?: string}]}"#,
     ),
     (
         "pool_run",
-        r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], booted?: [string],
+        r#"{passes: [{pool: string, verdict?: "admit"|"hold"|"backoff", held_by?: string, actions?: [object], created?: [string], booted?: [string],
             failed?: [{device: string, error: string}], quarantined?: [string], removed?: [string], errors?: [string], error?: string}]}"#,
     ),
-    ("pool_set", r#"{name: string, created: boolean, path: string, pool: {platform: "android"|"ios", candidates: [string], warm_min: number, max?: number, idle_ttl_s: number, max_uses: number, park: boolean, quarantine_after: number}}"#),
-    ("pool_delete", r#"{name: string, shut_down: [string], removed: [string]}"#),
+    ("pool_set", r#"{name: string, created: boolean, path: string, pool: {platform: "android"|"ios", candidates: [string], warm_min: number, max?: number, idle_ttl_s: number, max_uses: number, park: boolean, quarantine_after: number, reset: string, requirements?: object}}"#),
+    ("pool_drain", r#"{name: string, draining: boolean, drained: [string], assigned: [string], quarantined: [string], cleanup_pending: [string], errors: [string]}"#),
+    ("pool_delete", r#"{name: string, shut_down: [string], deleted: [string], removed: [string]}"#),
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",

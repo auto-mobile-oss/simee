@@ -3,7 +3,7 @@
 `crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
 (`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
 process. It has no device code and no FFI; `sim-api`'s `prototype` method shows what it accepts on a
-device, and `prototype_export` writes it as Compose or SwiftUI code.
+device, and `prototype_export` writes it as Compose or SwiftUI code, or as a web page.
 
 | Piece | Module | What it does |
 | --- | --- | --- |
@@ -58,6 +58,34 @@ What this doesn't do:
 - Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
 - The node, image and depth limits are unchanged. Nobody has measured a renderer at ten times them
   (#4054).
+
+## As a web page
+
+`simee prototype-export spec.json --format web -o page.html` writes one HTML file. It opens from disk in a
+current browser, draws the spec in a device frame, and asks the network for nothing: its policy allows the
+script it holds, by hash, and `data:` images. The controls turn the frame, zoom it, pick a screen of the
+outermost stack, and set a foldable's posture; a tap on the prototype does nothing.
+
+The script is AutoMobile's own page renderer, minified (`crates/sim-prototype/src/web_page/page.js`; NOTICE.md
+beside the crate says which commit). It is carried as a file, so building or running simee needs no JavaScript
+tools. The Rust around it (`web_page`) writes the document, the spec as JSON and the images.
+
+| What | Rule |
+| --- | --- |
+| The page | At most 2 MiB (2,097,152 bytes), of which the script is 221,309 |
+| Images | The ones given as `assets`, in that order, each while it fits. One that doesn't is drawn as an empty box and listed in `images_missing`. They aren't scaled down or compressed again |
+| An image with no size of its own | One point a pixel, on every frame |
+| Frames | `--frame`: `pixel-9` (default), `iphone-16` and 12 more; an unknown name lists them |
+
+What the page doesn't do yet:
+
+- Icons are a box with the first letter of the name (`icons_missing` lists them): the shapes aren't in simee.
+- `webView`, `loadingIndicator`, `contextMenu` and `popover` are a box with the type's name.
+- A node's `testTag` is its element's `data-testid`; a node's `id` isn't in the document.
+- The script draws everything, so a browser with scripts off shows a sentence, and a tool that doesn't run
+  them sees no screen.
+- A JPEG's rotation tag is applied on every frame, though Android ignores it.
+- A page holds one revision of one prototype.
 
 ## Showing one on a device
 
@@ -150,6 +178,7 @@ device. It works the same way on Android and on iOS simulators:
 | --- | --- |
 | `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
 | `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
+| `event: ble.adapter` with `state` and `peripherals` | the `ble.*` calls answer from those peripherals ("Bluetooth Low Energy" below) |
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
@@ -159,6 +188,60 @@ A simulated value holds over later readings of the device, in that prototype alo
 next `show`. `status` reports the module's mode as `simulated`, and events and call results made
 this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
 changes nothing.
+
+## Bluetooth Low Energy
+
+A spec with `ble` in `requires.platform` and the `bluetooth` permission can scan, connect, read, write
+and subscribe. No runtime has a radio behind it yet (#4095): on Android and iOS every call answers
+`unavailable` with the message `hardware_unavailable`, and `/platform/ble/state` is `unsupported`, until
+the host describes peripherals:
+
+```json
+{"action": "simulate", "id": "hr", "event": "ble.adapter", "data": {"peripherals": [
+  {"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [
+    {"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}]},
+    {"uuid": "180F", "characteristics": [{"uuid": "2A19", "properties": ["read"], "value": "5a"}]}]}]}}
+```
+
+| `simulate` event | Data | Effect |
+| --- | --- | --- |
+| `ble.adapter` | `state` (`on`, the default, `off` or `unauthorized`), `peripherals` | new peripherals take the old ones' place and end every link; without `peripherals` the old ones stay; `off` and `unauthorized` end every link; `{}` goes back to the device |
+| `ble.notification` | `device`, `characteristic`, `value` (hex) | sets the value; the handler runs when the prototype subscribed, with `{device, service, characteristic, value}`, or `error` in place of `value` when the codec can't read it |
+| `ble.connection` | `device`, `connection: disconnected` | the link is lost and its subscriptions end; the handler runs |
+
+| Call | Arguments | Result |
+| --- | --- | --- |
+| `ble.scan` | `services`, `namePrefix`, `durationMs` (100 to 8000, default 2000), all optional | after that time, `[{id, name, rssi, connectable, services}]`, strongest first; a device with any of `services` matches |
+| `ble.connect` | `device` | `{device, name, services: [{uuid, characteristics: [{uuid, properties}]}]}` |
+| `ble.disconnect` | `device` | `{device, connection}`, connected or not |
+| `ble.read` | `device`, `service`, `characteristic`, `decode` | the decoded value |
+| `ble.write` | the same three, `value`, `encode`, `withResponse` (default true) | `{bytes}`; without a response the characteristic needs `write_no_response`, else `write` |
+| `ble.subscribe`, `ble.unsubscribe` | the same three; `decode` to subscribe | `{device, service, characteristic}` |
+
+A UUID is given as 4 or 8 hex digits or in full, and comes back in lower case, short (`180d`) when it can be.
+`decode` is `utf8`, `hex`, `base64`, `uint8`, `uint16le`, `int16le`, `uint32le`, `float32le`,
+`gatt.battery_level` or `gatt.heart_rate_measurement`; `encode` is any but the `gatt.` ones. To keep
+notifications in `/data`, handle the event:
+`{"ble.notification": [{"type": "setData", "path": "/data/heart", "value": {"event": "/value"}}]}`, or
+`upsertData` keyed by `/characteristic` for several.
+
+`/platform/ble` has `state`, `scanning`, `connected` (how many links), and `connection` with the `device`
+it is about: the last one whose link changed. A failed call's message is one word to test for:
+
+| Code | Messages |
+| --- | --- |
+| `unavailable` | `hardware_unavailable`, `adapter_off`, `device_not_found`, `connection_failed` (not `connectable`), `not_connected`, `too_many_connections`, `too_many_subscriptions` |
+| `permission_denied` | `bluetooth_unauthorized` |
+| `invalid_args` | `service_not_found`, `characteristic_not_found`, `encode_length`, `encode_range`, `encode_format` |
+| `unsupported` | `not_readable`, `not_writable`, `not_notifiable` |
+| `platform_error` | `decode_length`, `decode_range`, `decode_format` |
+
+Limits: 8 peripherals, 8 services each, 16 characteristics a service, 512 bytes a value, 4 links and 16
+subscriptions at once; one `simulate` event is at most 4096 bytes, which is reached first. Links,
+subscriptions and peripherals belong to one prototype and end with it. A simulated link is made at once,
+so `connection` is never `connecting`, and a link the host turns off with the adapter has no
+`ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
+`prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
 
 ## ProtoViewer
 
@@ -229,17 +312,17 @@ field of the first row left after `where`, `sort` and `limit`, as it is in the d
 
 `crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied at commit
 `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`; `ondevice/`
-links to it and to the contract, so both sides read one copy (#4056). It holds 496 valid
-specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
+links to it and to the contract, so both sides read one copy (#4056). It holds 498 valid
+specs, 2203 invalid ones with the path (and for some, the message) each must be rejected at, 118
 patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
 it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
 
 | Corpus | Result |
 | --- | --- |
-| `valid/` (496) | all accepted |
+| `valid/` (498) | all accepted |
 | `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
 | `invalid/` (2189) | 2000 rejected at the recorded path, with the recorded message where every host compares it |
-| capability sets of the valid specs | the gate table names exactly the recorded set for all 496 |
+| capability sets of the valid specs | the gate table names exactly the recorded set for all 498 |
 
 No invalid spec is rejected at a different path than the corpus names: the other 189 are specs
 this crate accepts because the check that rejects them is not ported yet.

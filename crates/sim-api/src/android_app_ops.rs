@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 use sim_android::apps::Adb;
 use sim_android::{Android, Device};
 use sim_core::app_ops::{self as ops, Command, Op};
+use sim_core::error_detail::coded;
 use sim_core::notification_policy as np;
-use sim_core::notifications::{self as notes, Notification};
+use sim_core::notifications::{self as notes, Look, Notification};
 use sim_core::platform::Platform;
 
 use crate::android_ime::{Agent, DeviceAgent};
@@ -185,7 +186,17 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                 },
             ),
             (
-                |_: &mut ()| Ok((post_request(p)?, d.adb_stock(android)?)),
+                |_: &mut ()| {
+                    let req = post_request(p)?;
+                    if req.look.is_some() {
+                        return Err(coded(
+                            "unsupported",
+                            "`cmd notification post` has no option for a channel, an importance or action buttons: \
+                             simee's guest agent posts with them (backend native or auto, API 30+)",
+                        ));
+                    }
+                    Ok((req, d.adb_stock(android)?))
+                },
                 |_: &mut (), (req, adb): (PostRequest, Adb)| with_picture(&adb, &req, || post_run(&adb, &req)),
             ),
         ),
@@ -607,13 +618,21 @@ pub(crate) struct PostRequest {
     text: String,
     /// The host's file, and where it is on the device while the post reads it.
     picture: Option<(PathBuf, String)>,
+    /// A channel and buttons, which only the agent can post with.
+    look: Option<Look>,
 }
 
 pub(crate) fn post_request(p: &Value) -> Result<PostRequest, String> {
+    if str_param(p, "bundle_id").is_some() {
+        return Err(coded(
+            "unsupported",
+            "`bundle_id` is iOS's: on Android the post is the shell package's own (`push` sends a message to an app)",
+        ));
+    }
     let text = str_param(p, "text").ok_or("missing `text` (the notification's text)")?;
     let (tag, title, text) = notes::post_args(str_param(p, "tag"), str_param(p, "title"), text)?;
     let picture = str_param(p, "picture").map(|path| picture(Path::new(path))).transpose()?;
-    Ok(PostRequest { tag, title, text, picture })
+    Ok(PostRequest { tag, title, text, picture, look: Look::parse(p)? })
 }
 
 fn picture(path: &Path) -> Result<(PathBuf, String), String> {
@@ -640,14 +659,15 @@ fn with_picture(adb: &Adb, req: &PostRequest, post: impl FnOnce() -> Result<Valu
 }
 
 /// `notification_post` on either path (#2471): `cmd notification post` (the shell's own, as the
-/// `com.android.shell` package), then the notification read back from the dump by its tag. `cmd`
+/// `com.android.shell` package), or the agent's own post of that package when the request has a
+/// channel or buttons, then the notification read back from the dump by its tag. `cmd`
 /// exits 0 on failure, so a post that isn't listed afterward is the error.
 pub(crate) fn post_run(g: &impl Guest, req: &PostRequest) -> Result<Value, String> {
-    let post = Command::Post {
-        tag: req.tag.clone(),
-        title: req.title.clone(),
-        text: req.text.clone(),
-        picture: req.picture.as_ref().map(|(_, on)| on.clone()),
+    let (tag, title, text) = (req.tag.clone(), req.title.clone(), req.text.clone());
+    let picture = req.picture.as_ref().map(|(_, on)| on.clone());
+    let post = match &req.look {
+        None => Command::Post { tag, title, text, picture },
+        Some(look) => Command::Notify { tag, title, text, picture, look: look.clone() },
     };
     run(g, &post, np::refusal)?;
     // The service files the post a moment after `cmd` returns: read the dump until it lists this
@@ -655,14 +675,19 @@ pub(crate) fn post_run(g: &impl Guest, req: &PostRequest) -> Result<Value, Strin
     for tries_left in (0..POST_READS).rev() {
         let active = active(g)?;
         let posted = notes::posted(&active, &req.tag, req.title.as_deref(), &req.text);
-        if let Some(n) = posted.filter(|n| n.picture || req.picture.is_none()) {
+        let whole = |n: &&Notification| (n.picture || req.picture.is_none()) && req.look.as_ref().is_none_or(|l| l.is_on(n));
+        if let Some(n) = posted.filter(whole) {
             return Ok(json!({"tag": req.tag, "notification": n.to_json()}));
         }
         if tries_left > 0 {
             std::thread::sleep(POST_WAIT);
         }
     }
-    let with = if req.picture.is_some() { "text and picture" } else { "text" };
+    let with = match (&req.picture, &req.look) {
+        (Some(_), None) => "text and picture",
+        (_, Some(_)) => "text, channel and buttons",
+        _ => "text",
+    };
     Err(format!("`{}` ran, but `dumpsys notification` lists no notification tagged {} with its {with}", post.shell_line(), req.tag))
 }
 
