@@ -93,8 +93,13 @@
             if view.isOn != isOn { view.setOn(isOn, animated: view.window != nil) }
         }
 
+        /// The size a switch gives itself: since iOS 26 it draws wider than its intrinsic size and
+        /// cuts its trailing edge off in a frame of that size.
+        private static let drawnSize = UISwitch().frame.size
+
         func sizeThatFits(_: ProposedViewSize, uiView: UISwitch, context _: Context) -> CGSize? {
-            uiView.intrinsicContentSize
+            let own = uiView.intrinsicContentSize
+            return CGSize(width: max(own.width, Self.drawnSize.width), height: max(own.height, Self.drawnSize.height))
         }
     }
 
@@ -350,13 +355,7 @@
             let selected = node.selectedOption(state: model.state)
             // Read as written, so an inserted value loses its shield here (#18628).
             let label = node.label.map(PrototypeTextShield.unshield)
-            HStack(spacing: 12) {
-                if let label {
-                    Text(label)
-                        .opacity(isEnabled ? 1 : disabledLabelOpacity)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityHidden(true)
-                }
+            PrototypeSelectRow(spacing: 12) {
                 PrototypeSystemPopUp(
                     node: node,
                     model: model,
@@ -364,9 +363,44 @@
                     label: node.contentDescription ?? label,
                     tint: palette.themed ? UIColor(ComponentColors(palette: palette).primary) : nil
                 )
-                .layoutPriority(1)
+                if let label {
+                    Text(label)
+                        .opacity(isEnabled ? 1 : disabledLabelOpacity)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+    }
+
+    /// The button spans the row, so a tap anywhere in it opens the menu, as in a system form, and its
+    /// value sits at the trailing edge. The label lies over the room that leaves.
+    private struct PrototypeSelectRow: Layout {
+        let spacing: CGFloat
+
+        private func label(_ subviews: Subviews, in width: CGFloat?) -> ProposedViewSize {
+            let button = subviews[0].sizeThatFits(.unspecified).width
+            return ProposedViewSize(width: width.map { Swift.max(0, $0 - button - spacing) }, height: nil)
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+            let button = subviews[0].sizeThatFits(.unspecified)
+            let given = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+            guard subviews.count > 1 else { return CGSize(width: given ?? button.width, height: Swift.max(44, button.height)) }
+            let text = subviews[1].sizeThatFits(label(subviews, in: given))
+            return CGSize(
+                width: given ?? button.width + spacing + text.width,
+                height: Swift.max(44, button.height, text.height)
+            )
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+            subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+            guard subviews.count > 1 else { return }
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: label(subviews, in: bounds.width)
+            )
         }
     }
 
@@ -375,6 +409,11 @@
     private final class PrototypePopUpButton: UIButton {
         weak var model: PrototypeModel?
         private let owner = PrototypeHitRectOwner()
+
+        /// The menu opens at the value, not in the middle of the row.
+        override func menuAttachmentPoint(for _: UIContextMenuConfiguration) -> CGPoint {
+            CGPoint(x: effectiveUserInterfaceLayoutDirection == .rightToLeft ? bounds.minX : bounds.maxX, y: bounds.midY)
+        }
 
         override func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction,
@@ -428,6 +467,7 @@
             configuration.indicator = .popup
             configuration.titleLineBreakMode = .byTruncatingTail
             let view = PrototypePopUpButton(configuration: configuration)
+            view.contentHorizontalAlignment = .trailing
             view.showsMenuAsPrimaryAction = true
             view.preferredMenuElementOrder = .fixed
             return view
@@ -457,7 +497,7 @@
         func sizeThatFits(_ proposal: ProposedViewSize, uiView: PrototypePopUpButton, context _: Context) -> CGSize? {
             let own = uiView.intrinsicContentSize
             guard let width = proposal.width, width.isFinite else { return own }
-            return CGSize(width: Swift.min(own.width, width), height: own.height)
+            return CGSize(width: width, height: Swift.max(own.height, proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 0))
         }
 
         static func dismantleUIView(_ view: PrototypePopUpButton, coordinator _: Coordinator) {
