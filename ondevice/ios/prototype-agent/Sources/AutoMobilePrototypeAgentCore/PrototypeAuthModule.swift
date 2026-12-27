@@ -77,10 +77,10 @@ protocol PrototypeStagedCallModule: PrototypePlatformModule {
 /// leaves `store`.
 @MainActor
 final class PrototypeAuthModule: PrototypeStagedCallModule, PrototypeSimulatedModule {
-    static let capabilityName = "prototype_platform_auth_v1"
-    static let signIn = "auth.signIn"
-    static let signOut = "auth.signOut"
-    static let expiredEvent = "auth.sessionExpired"
+    nonisolated static let capabilityName = "prototype_platform_auth_v1"
+    nonisolated static let signIn = "auth.signIn"
+    nonisolated static let signOut = "auth.signOut"
+    nonisolated static let expiredEvent = "auth.sessionExpired"
     private static let expiryStepMs = 60000
 
     let name = "auth"

@@ -7,7 +7,7 @@ import XCTest
 /// real session.
 @MainActor
 final class PrototypeAuthTests: XCTestCase {
-    private static let secret = "token-private-4094"
+    nonisolated private static let secret = "token-private-4094"
 
     private struct StoreFailure: Error, CustomStringConvertible {
         let description: String
