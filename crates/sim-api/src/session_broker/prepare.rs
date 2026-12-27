@@ -4,11 +4,13 @@
 //! step gets what is left of one [`Deadline`], and an open that passes it is refused, never
 //! finished late. A device that can't be made ready is given back as it was found.
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
+use sim_core::broker::disposition::Outcome;
 use sim_core::broker::receipt::{AcquisitionPhases, Baseline};
 use sim_core::broker::requirement::{self, Requirement};
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
@@ -80,6 +82,8 @@ pub(super) struct Target<'a> {
     pub booted: bool,
     /// The broker made it for this session.
     pub created: bool,
+    /// The state directory whose pools may have it; `None` for a hosted device.
+    pub pools: Option<&'a Path>,
 }
 
 /// What making a device ready did.
@@ -103,9 +107,9 @@ pub(super) fn check_apps(req: &Requirement) -> Result<(), String> {
     for app in &req.apps {
         let why = if app.trim().is_empty() {
             "is empty: give a bundle or package id, or the absolute path of an app to install"
-        } else if is_file(app) && !std::path::Path::new(app).is_absolute() {
+        } else if is_file(app) && !Path::new(app).is_absolute() {
             "is a relative path: give the app's absolute path"
-        } else if is_file(app) && !std::path::Path::new(app).exists() {
+        } else if is_file(app) && !Path::new(app).exists() {
             "doesn't exist"
         } else {
             continue;
@@ -253,8 +257,9 @@ pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, instal
 }
 
 /// Undoes [`prepare`] on a device the session won't use: a created one is deleted, one it booted
-/// is shut down, one that ran keeps running without the apps. The lease goes last. What couldn't be undone.
-pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String]) -> Vec<String> {
+/// is shut down, one that ran keeps running without the apps, and a pool's goes back to its pool, which
+/// counts it when the device is at `fault`. The lease goes last. What couldn't be undone.
+pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String], fault: bool) -> Vec<String> {
     let mut left = Vec::new();
     let p = json!({"device": target.id, "owner": target.owner});
     if !target.created {
@@ -270,6 +275,15 @@ pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[S
         && let Err(e) = t.call("delete", &p)
     {
         left.push(format!("the device made for it is still there: delete {}: {e}", target.id));
+    }
+    if let Some(state) = target.pools.filter(|_| !target.created) {
+        let outcome = match (fault, left.is_empty()) {
+            (true, _) => Outcome::Failed,
+            (false, true) => Outcome::Clean,
+            (false, false) => Outcome::Dirty,
+        };
+        let now_s = super::unix_now_ms() / 1000;
+        left.extend(crate::pool_runner::release(t, state, target.id, target.owner, outcome, now_s).err());
     }
     let _ = lease(t, target.id, "release", target.owner, 1);
     left
