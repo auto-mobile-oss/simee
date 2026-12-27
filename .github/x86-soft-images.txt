@@ -1,3 +1,15 @@
-# One image that x86-soft-images/rest couldn't get: it is on the dev channel only, and this emu says 404 where the script waited for "no stable
-# archive". Two boots on simee's own CPU, once more if it fails. The owner accepted its license, android-sdk-preview-license, on 2026-12-27.
-soft 36.1:android-automotive-ps16k
+# simee#5377: the launcher of API 37.0 google_apis_playstore died in 1 of 2 boots on simee's own CPU, with "synchronization barrier token has
+# not been posted or has already been removed" (MessageQueue.removeSyncBarrierDeliQueue). Is it our CPU, or a slow host?
+# 36 first boots an arm, each from a new AVD, the three arms in turn on the same hosts: our CPU, KVM, and KVM with 12% of a CPU a vCPU.
+#
+# The rule, written before the run. Counted: boots that reached sys.boot_completed in which a process of com.google.android.apps.nexuslauncher
+# died with that message, each boot once. Other crashes are listed, not counted. P is Fisher's exact test, one-sided, ours above the other arm.
+#   NOT OURS   a KVM arm has at least one such boot, and ours isn't above the KVM arm with more of them at P < 0.05.
+#   OURS       both KVM arms have none, and ours is above the slowed KVM at P < 0.05 (with 36 boots each: 5 or more).
+#   OURS MORE  a KVM arm has at least one, and ours is above both at P < 0.05: something of ours makes it more likely.
+#   NO VERDICT anything else, or fewer than 24 counted boots in an arm. A slowed KVM that boots faster than ours in the median says less about
+#              a slow host: the result then says so.
+soft+kvm+kvm@12 37.0:google_apis_playstore*9
+soft+kvm+kvm@12 37.0:google_apis_playstore*9
+soft+kvm+kvm@12 37.0:google_apis_playstore*9
+soft+kvm+kvm@12 37.0:google_apis_playstore*9
