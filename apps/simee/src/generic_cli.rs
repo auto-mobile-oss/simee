@@ -45,7 +45,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// The flags every command takes ahead of its name; after a method's name they would be
 /// parameters, which no method has.
-const GLOBAL_FLAGS: &[&str] = &["in-process", "verbose", "set", "owner"];
+const GLOBAL_FLAGS: &[&str] = &["in-process", "verbose", "set", "state-dir", "owner"];
 
 /// What the bare words after the device are, for the methods people type by hand (#4204). A name with
 /// a `|` is one of two parameters, told apart by the word ([`which`]).

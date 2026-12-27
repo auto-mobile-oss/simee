@@ -41,8 +41,8 @@
 //!   requirement's `state` is restored before the session is returned ([`state`]).
 //!
 //! Not yet: there is no catalog or defaults source, so a
-//! requirement matches the device rows as `devices` lists them (hardware by device type or name,
-//! `os` against the release of the row's runtime).
+//! requirement matches the device rows as `devices` lists them (hardware by device type, never by the
+//! device's name or id, `os` against the release of the row's runtime).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -306,8 +306,7 @@ fn satisfies(req: &Requirement, d: &Listed, runtimes: &[RuntimeInfo]) -> bool {
     match &req.hardware {
         None => {}
         Some(Hardware::Exact(name)) => {
-            let hit = |k: &str| text(k).is_some_and(|v| v.eq_ignore_ascii_case(name));
-            if !(hit("device_type_id") || hit("name") || hit("udid")) {
+            if !text("device_type_id").is_some_and(|v| v.eq_ignore_ascii_case(name)) {
                 return false;
             }
         }
@@ -322,6 +321,31 @@ fn satisfies(req: &Requirement, d: &Listed, runtimes: &[RuntimeInfo]) -> bool {
             .find(|r| Some(r.identifier.as_str()) == text("runtime_id"))
             .is_some_and(|r| requirement::runtime_satisfies(os, r)),
     }
+}
+
+/// Reads `requirements`: simee's own form, or AutoMobile's `SessionDeviceRequirement`, which names its
+/// `schemaVersion`.
+fn requirement_of(wire: &Value) -> Result<Requirement, String> {
+    if wire.get("schemaVersion").is_some() { from_automobile_v1(wire) } else { Requirement::from_json(wire) }
+        .map_err(|r| refuse(r.code.into(), &r.message))
+}
+
+/// Makes the namespace's own device set, `<state>/ios-set`, when an iOS open finds it is the
+/// environment's `set` and nothing has made it (#5505). Any other missing set stays refused: only
+/// `create` makes a set somebody named, so a mistyped one fails (#409).
+fn make_own_set(state: &Path, set: Option<&str>, p: &Value) -> Result<(), String> {
+    let Some(set) = set else { return Ok(()) };
+    let ios = p.get("requirements").is_some_and(|w| requirement_of(w).is_ok_and(|r| r.platform == Platform::Ios));
+    if !ios || !is_own_set(state, set) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(set).map_err(|e| format!("the device set {set}: {e}"))
+}
+
+/// Whether `set`, as a call resolves it, is the one a namespace with this state directory derives.
+fn is_own_set(state: &Path, set: &str) -> bool {
+    let own = state.join(sim_core::namespace::DEVICE_SET);
+    own.to_str().is_some_and(|own| crate::params::device_set_with(&json!({"set": own}), None).is_ok_and(|own| own.as_deref() == Some(set)))
 }
 
 /// The profile key receipts group by: the requirement as the device must be, without its apps.
@@ -438,9 +462,7 @@ fn open_session(
         ));
     }
     let wire = p.get("requirements").ok_or("missing `requirements`: session_open needs {platform, form_factor?, hardware?, os?}")?;
-    // AutoMobile's `SessionDeviceRequirement` names its `schemaVersion`; simee's own form doesn't.
-    let req = if wire.get("schemaVersion").is_some() { from_automobile_v1(wire) } else { Requirement::from_json(wire) }
-        .map_err(|r| refuse(r.code.into(), &r.message))?;
+    let req = requirement_of(wire)?;
     let seconds = |key: &str, default: u64| match p.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v
@@ -540,16 +562,14 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
     let mut want = req.clone();
     if !devices.iter().any(|d| satisfies(&want, d, &runtimes))
         && let Some(Hardware::Exact(name)) = &req.hardware
-        && let Some(ty) = prepare::device_types(t, req.platform)?
-            .into_iter()
-            .find(|ty| [&ty.identifier, &ty.name, &ty.model].iter().any(|n| n.eq_ignore_ascii_case(name)))
+        && let Some(ty) = requirement::find_type(&prepare::device_types(t, req.platform)?, req.platform, name)
     {
         // `iPhone 17` or `iPhone18,3`: the rows have the type's identifier. Android's plain `phone`
         // and `tablet` leave no name in the device they make: any of that form factor is one, or
         // each open would create another.
         want.hardware = match ty.form_factor {
             Some(f) if ty.identifier == f.as_str() => Some(Hardware::Archetype(Archetype(f))),
-            _ => Some(Hardware::Exact(ty.identifier)),
+            _ => Some(Hardware::Exact(ty.identifier.clone())),
         };
     }
     let pool = pool_platform(req.platform);
@@ -1286,7 +1306,12 @@ pub(crate) fn unix_now_ms() -> u64 {
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let state = crate::state_dir().ok_or(NO_STATE)?;
     match method {
-        "session_open" => open(s, &state, p, unix_now_ms()),
+        "session_open" => {
+            // An unusable set fails the calls that reach the simulators, with its reason.
+            let set = crate::methods::environment_set(s).ok().flatten();
+            make_own_set(&state, set.as_deref(), p)?;
+            open(s, &state, p, unix_now_ms())
+        }
         "session_close" => close(s, &state, p, unix_now_ms()),
         "session_heartbeat" => heartbeat(&state, p, unix_now_ms()),
         // The front with the MCP listener answers it (`crate::mcp_front`): here there is none.

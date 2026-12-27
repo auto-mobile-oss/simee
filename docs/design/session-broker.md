@@ -561,6 +561,11 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
   fits, not "never the newest" as above. The device is tagged `created_by: broker` and its `reset`
   baseline is captured before anything is installed. It isn't deleted at close: the next open of the
   requirement reuses it, and `reclaim {created_by: "broker"}` removes the ones left.
+- **`hardware.exact`** is compared to a device's type (`device_type_id`: the simulator device type, or the AVD's
+  `hw.device.name`), never to its name or UDID (#5567): a simulator somebody named `iPhone 16` isn't one for
+  that. A product model or display name is turned into the type first (`find_type`).
+- **A namespace's first open** makes the namespace's iOS device set, `<state dir>/ios-set` (#5505). A set named
+  any other way must exist, as for every method but `create`.
 - **`apps`**: an entry with a path separator is a file to install (absolute, `if_changed`), any other
   an id that must be there. They stay out of the profile key. What the open added is in the session's
   record, so the session's end removes it even where the device has no baseline.

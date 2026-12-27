@@ -107,6 +107,20 @@ fn an_existing_variable_still_overrides_its_part() {
     assert_eq!(field(&text, "socket:"), root.socket("job-a").to_str().unwrap());
 }
 
+/// #5500: a script tells a host that isn't ready (this one has no SDK) from a check that didn't run.
+#[test]
+fn doctor_check_exits_1_when_not_ready_and_2_when_it_could_not_check() {
+    let root = Root::new("doctor");
+    let code = |c: &mut Command| c.output().expect("simee").status.code();
+    assert_eq!(code(&mut root.simee(&["--in-process", "doctor"])), Some(0), "findings alone don't change the status");
+    let out = root.simee(&["--in-process", "doctor", "--check", "--json"]).output().expect("simee");
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("the report is still printed");
+    assert_eq!(report["summary"]["ready"], false);
+    assert_eq!(code(root.simee(&["doctor", "--check"]).env("SIMEE_REQUIRE_SERVER", "1")), Some(2), "no server");
+    assert_eq!(code(&mut root.simee(&["--namespace", "a/b", "doctor", "--check"])), Some(2), "refused before it started");
+}
+
 #[test]
 fn a_bad_name_is_refused() {
     let root = Root::new("bad");
@@ -166,6 +180,40 @@ fn the_default_socket_is_in_the_state_directory() {
     wait_for(&a.join("simee.sock"));
     assert!(!root.0.join("simee.sock").exists(), "not the shared socket");
     assert!(!b.join("simee.sock").exists(), "another state directory has its own");
+}
+
+/// #5499: `--state-dir` is `SIMEE_STATE_DIR` as a flag, for the server and its clients.
+#[test]
+fn a_server_and_a_client_given_the_same_state_dir_flag_meet_there() {
+    let root = Root::new("stateflag");
+    let (dir, other) = (root.0.join("mine"), root.0.join("other"));
+    let flag = dir.to_str().unwrap();
+    // The flag beats the variable.
+    let _server = Server(
+        root.simee(&["serve", "--state-dir", flag])
+            .env("SIMEE_STATE_DIR", &other)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("simee"),
+    );
+    wait_for(&dir.join("simee.sock"));
+    assert!(!other.join("simee.sock").exists());
+    let out = root.simee(&["--state-dir", flag, "call", "identity"]).output().expect("simee");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let id: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(id["state_dir"], flag);
+    // A relative one is this directory's.
+    let out = root.simee(&["--state-dir", "mine", "call", "identity"]).current_dir(&root.0).output().expect("simee");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_state_dir_flag_in_a_namespace_is_refused() {
+    let root = Root::new("stateboth");
+    let out = root.simee(&["--namespace", "job-a", "--state-dir", "/tmp/x", "form-factors"]).output().expect("simee");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("both name a state directory"), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 fn wait_for(path: &Path) {

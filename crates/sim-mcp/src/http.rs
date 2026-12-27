@@ -296,8 +296,7 @@ pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnO
 
 /// Says where `running` listens and what it takes for a credential, on the server's log.
 pub fn announce(running: &Running) {
-    let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
-    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr()));
+    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {}", running.url()));
     match running.tls_fingerprint() {
         Some(fingerprint) => {
             sim_core::serve_log::info(
@@ -394,6 +393,12 @@ impl Running {
     /// `session_open {mcp}` there gets a token for this endpoint ([`sim_api::set_mcp_front`]).
     pub fn front(&self) -> Arc<dyn sim_api::McpFront> {
         self.front.clone()
+    }
+
+    /// The endpoint at that address, such as `http://127.0.0.1:8379/mcp`: `https` with TLS.
+    pub fn url(&self) -> String {
+        let scheme = if self.shared.tls.is_some() { "https" } else { "http" };
+        format!("{scheme}://{}{ENDPOINT}", self.addr)
     }
 
     /// Blocks while the server accepts connections.

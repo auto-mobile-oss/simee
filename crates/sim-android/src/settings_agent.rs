@@ -23,7 +23,8 @@
 //! services' own shell commands and dumps, as `appops`, `cmd notification`, `pm` and `dumpsys` run
 //! them (`sim_core::app_ops::Command`'s request). And `system` and `clock`'s (#2661): `cmd
 //! notification set_dnd` and `cmd alarm set-time` the same way, and `{"op": "clock"}`, the guest's
-//! wall clock and zone. And `wait_idle`'s jank criterion (#4556): the activity service's dump for
+//! wall clock and zone. And `notification_post`'s channel and action buttons (#2471), through
+//! `INotificationManager`. And `wait_idle`'s jank criterion (#4556): the activity service's dump for
 //! the app in front, and the app's `gfxinfo` report and its reset.
 
 use std::io::{Read, Write};
@@ -523,6 +524,15 @@ mod tests {
             assert!(served.contains(&format!("case \"{service}\":")), "no case for {service}");
             assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "`{service} {verb}` isn't served");
         }
+    }
+
+    /// A post with a channel or buttons (#2471) is an op of its own, which the agent dispatches.
+    #[test]
+    fn the_agent_serves_a_post_with_a_channel() {
+        let look = sim_core::notifications::Look::parse(&json!({"channel": "a"})).expect("ok").expect("a look");
+        let post = sim_core::app_ops::Command::Notify { tag: "t".into(), title: None, text: "x".into(), picture: None, look };
+        let op = post.agent_request()["op"].as_str().expect("op").to_owned();
+        assert!(SOURCE.contains(&format!("if (op.equals(\"{op}\"))")), "`{op}` isn't dispatched");
     }
 
     /// #4556: a ping is answered by any version, so an old agent is replaced before the caller's clock runs.

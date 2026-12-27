@@ -4063,6 +4063,7 @@ dependencies = [
  "simee-api",
  "simee-encode",
  "simee-mcp",
+ "simee-prototype",
  "simee-rtc",
  "tungstenite",
 ]
