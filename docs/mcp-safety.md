@@ -231,9 +231,10 @@ with no authentication (a token there would protect nothing) and by one with no 
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 
 **More tokens for the session (#5506).** `session_token {session, toolsets?, tools_disabled?, ttl_s?, inline_token?}` answers
-`{session, device, mcp: {url, token_file}}`: another token for the same device, so a harness keeps the first one for its own
+`{session, device, tools, dropped, mcp: {url, token_file}}`: another token for the same device, so a harness keeps the first one for its own
 setup and hands its agent one with fewer tools. Its rules start from those of the token `session_open` returned, whoever asks,
-and only narrow: `toolsets` counts within that token's, `tools_disabled` adds to its own. It ends when the session does, or
+and only narrow: `toolsets` counts within that token's, `tools_disabled` adds to its own. Asking for more isn't refused: `tools` lists what the
+new token can use, and `dropped` the tools of the `toolsets` asked for that it can't. It ends when the session does, or
 after `ttl_s` seconds of the host being awake, and then gets `401` with `code: "token_expired"`. It is asked for where the
 session was opened: over the socket (`simee session-token`) or by an MCP client with the server's own token. A session's token is never served
 `session_token`, and a client limited to some devices gets one only for a session on a device it may touch.

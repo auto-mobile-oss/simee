@@ -511,6 +511,8 @@ pub(crate) struct Scoping {
     pub inner: Arc<dyn Backend>,
     pub scopes: Arc<Scopes>,
     pub base: Arc<Safety>,
+    /// The server's own toolsets, which every token's are within.
+    pub serves: Toolsets,
     /// The endpoint a scoped client connects to.
     pub url: String,
     /// Where token files go (`None`: nowhere to put one, so `mcp` is refused).
@@ -554,7 +556,30 @@ impl Scoping {
         self.scopes.first(session)?;
         call("session_heartbeat", &json!({"session": session}))?;
         let (scope, file) = self.scopes.narrow(session, &ask, ttl.map(Duration::from_secs), Some(dir))?;
-        Ok(json!({"session": session, "device": scope.device, "mcp": self.endpoint(&scope, file, ask.inline_token)}))
+        let (tools, dropped) = self.given(&scope, &ask)?;
+        let mut answer = json!({"session": session, "device": scope.device, "tools": tools, "dropped": dropped,
+            "mcp": self.endpoint(&scope, file, ask.inline_token)});
+        if let Some(seconds) = ttl {
+            answer["ttl_s"] = json!(seconds);
+        }
+        Ok(answer)
+    }
+
+    /// The tools `scope` is served, and those of the toolsets asked for that it isn't.
+    fn given(&self, scope: &Scope, ask: &Ask) -> Result<(Vec<&'static str>, Vec<&'static str>), String> {
+        let mut serves = self.serves.clone();
+        // A token's tools are chosen when it is made (`Server::toolsets_of`).
+        serves.turn(&[tools::SET_TOOL], None, false);
+        let tools = crate::selection::listed(&scope.safety.default_policy(), &serves);
+        let dropped = match &ask.toolsets {
+            None => Vec::new(),
+            Some(names) => {
+                let asked = Toolsets::parse(&names.join(","))?;
+                let kept = |t: &str| tools.contains(&t) || t == tools::SET_TOOL || ask.tools_disabled.iter().any(|d| d == t);
+                tools::all_tools().filter(|t| asked.contains(t) && !kept(t)).collect()
+            }
+        };
+        Ok((tools, dropped))
     }
 
     /// `mcp` as a reply has it.

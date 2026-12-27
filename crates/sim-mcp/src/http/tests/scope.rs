@@ -418,6 +418,37 @@ mod later_tokens {
         assert_eq!(std::fs::read_dir(farm.scratch.0.join("state/mcp-sessions")).expect("dir").count(), 0);
     }
 
+    /// A caller that asks for more than the first token has is told what it didn't get.
+    #[test]
+    fn the_answer_says_which_tools_the_token_has_and_which_were_dropped() {
+        let mut farm = Farm::new("later-says");
+        farm.open("s-one", "phone-a", json!({"toolsets": ["core"], "tools_disabled": ["swipe"]}));
+        let has = |answer: &Value, key: &str, tool: &str| answer[key].as_array().expect("a list").contains(&json!(tool));
+        for (asked, dropped_any) in [
+            (json!({}), false),
+            (json!({"tools_disabled": ["tap"]}), false),
+            (json!({"toolsets": ["all"], "tools_disabled": ["tap"]}), true),
+        ] {
+            let mut params = asked.clone();
+            (params["session"], params["ttl_s"]) = (json!("s-one"), json!(60));
+            let reply = token(&mut farm, params);
+            let answer = &reply["result"]["structuredContent"];
+            let listed = names(&farm.scoped(&value_of(&reply)).call("tools/list", json!({})));
+            let mut tools: Vec<String> = serde_json::from_value(answer["tools"].clone()).expect("names");
+            let mut offered = listed.clone();
+            tools.sort();
+            offered.sort();
+            assert_eq!(tools, offered, "{asked}: what the token's client is offered");
+            assert_eq!(answer["ttl_s"], 60);
+            assert_eq!(answer["dropped"].as_array().expect("a list").is_empty(), !dropped_any, "{asked}: {}", answer["dropped"]);
+            if dropped_any {
+                // Beyond the first token's toolsets, a tool it was refused, and a fleet tool; not what this ask itself left out.
+                assert!(has(answer, "dropped", "db_query") && has(answer, "dropped", "swipe") && has(answer, "dropped", "session_open"));
+                assert!(!has(answer, "dropped", "tap") && !has(answer, "tools", "tap"));
+            }
+        }
+    }
+
     /// Ways a narrow token's holder could try to get more than it was given.
     #[test]
     fn a_narrow_token_gets_no_wider() {

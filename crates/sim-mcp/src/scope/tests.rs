@@ -228,6 +228,7 @@ fn an_inline_token_is_in_the_reply_alone() {
         inner: fake.clone(),
         scopes: scopes.clone(),
         base: Arc::new(Safety::default()),
+        serves: Toolsets::all(),
         url: "http://127.0.0.1:1/mcp".into(),
         dir: Some(scratch.0.join("tokens")),
         authenticated: true,

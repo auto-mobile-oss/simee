@@ -6683,6 +6683,27 @@ class SessionOpenResultReceipt(_SessionOpenResultReceipt, total=False):
     release: Dict[str, Any]
 
 
+class _SessionTokenResult(TypedDict):
+    device: str
+    dropped: List[str]
+    mcp: SessionTokenResultMcp
+    session: str
+    tools: List[str]
+
+
+class SessionTokenResult(_SessionTokenResult, total=False):
+    ttl_s: float
+
+
+class _SessionTokenResultMcp(TypedDict):
+    token_file: str
+    url: str
+
+
+class SessionTokenResultMcp(_SessionTokenResultMcp, total=False):
+    token: str
+
+
 class SessionsResult(TypedDict):
     sessions: List[SessionsResultSessionsItem]
 
