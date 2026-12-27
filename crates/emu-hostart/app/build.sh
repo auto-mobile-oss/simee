@@ -48,11 +48,11 @@ jar --create --file "$work/classes.jar" --date 2026-01-01T00:00:00Z -C "$work/cl
 # The JDK as the library, for what the Kotlin library overrides. R8 can't read Robolectric's framework, and only
 # misses it for the program's own classes, which are all kept.
 java_home=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')
-java -cp "$cache/r8-9.6.3.jar" com.android.tools.r8.R8 --release --min-api 26 --lib "$java_home" \
-  --pg-conf "$here/keep.txt" --output "$work/dex" "$work/classes.jar" "$std" 2>"$work/r8.log" || {
+if ! java -cp "$cache/r8-9.6.3.jar" com.android.tools.r8.R8 --release --min-api 26 --lib "$java_home" \
+  --pg-conf "$here/keep.txt" --output "$work/dex" "$work/classes.jar" "$std" 2>"$work/r8.log"; then
   tail -20 "$work/r8.log" >&2
   exit 1
-}
+fi
 src_sha=$(cat "$here"/src/*.kt "$here/keep.txt" | sha256sum | cut -d' ' -f1)
 if ((check)); then
   cmp -s "$work/dex/classes.dex" "$here/HostApp.dex" && [[ $(cat "$here/HostApp.sha256") == "$src_sha" ]] || {
