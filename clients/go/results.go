@@ -2056,6 +2056,7 @@ type FarmCeilingResult struct {
 	Ceiling      *float64                      `json:"ceiling"`
 	Ios          *float64                      `json:"ios"`
 	IosBoots     *float64                      `json:"ios_boots"`
+	SleepHold    string                        `json:"sleep_hold"`
 }
 
 // FarmCeilingResultByFormFactor is part of a result.
@@ -2073,6 +2074,7 @@ type FarmStatusResult struct {
 	Queue      []FarmStatusResultQueueItem    `json:"queue"`
 	Recordings *FarmStatusResultRecordings    `json:"recordings"`
 	Running    float64                        `json:"running"`
+	SleepHold  *FarmStatusResultSleepHold     `json:"sleep_hold"`
 }
 
 // FarmStatusResultHeadroomItem is part of a result.
@@ -2124,6 +2126,16 @@ type FarmStatusResultRecordingsBacklog struct {
 	Bytes      float64 `json:"bytes"`
 	Ceiling    float64 `json:"ceiling"`
 	Recordings float64 `json:"recordings"`
+}
+
+// FarmStatusResultSleepHold is part of a result.
+type FarmStatusResultSleepHold struct {
+	Error *string  `json:"error,omitzero"`
+	Held  bool     `json:"held"`
+	Pid   *float64 `json:"pid,omitzero"`
+	// One of "auto", "never".
+	Setting string   `json:"setting"`
+	Since   *float64 `json:"since,omitzero"`
 }
 
 // FaultResult is part of a result.
