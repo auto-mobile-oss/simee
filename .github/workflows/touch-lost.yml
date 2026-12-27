@@ -11,15 +11,46 @@ permissions:
   actions: read
 
 jobs:
-  look:
-    name: look ${{ matrix.image }} ${{ matrix.replica }}
+  simee:
+    name: build ${{ matrix.arm }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
-      fail-fast: false
       matrix:
-        image: ["37.2-default", "36-default"]
-        replica: [0, 1, 2]
+        include:
+          - { arm: main, ref: 2a224491610dabc6ce7c80adc09cc809dad8df25 }
+          - { arm: fix, ref: 9757f3488c7c8141ac15e12719c72b42bcb13015 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo build --locked --release -p simee-emu -p simee
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simee-${{ matrix.arm }}
+          path: |
+            target/release/emu
+            target/release/simee
+
+  look:
+    name: look ${{ matrix.image }} ${{ matrix.replica }}
+    needs: simee
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        image: ["37.2-default", "37.0-default", "36.1-google_apis"]
+        replica: [0, 1, 2, 3, 4, 5]
+        rounds: [10]
+        include:
+          - { image: 36-default, replica: 0, rounds: 3 }
+          - { image: 35-default, replica: 0, rounds: 3 }
+          - { image: 34-default, replica: 0, rounds: 3 }
+          - { image: 33-default, replica: 0, rounds: 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,14 +62,14 @@ jobs:
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk ANDROID_AVD_HOME=$RUNNER_TEMP/avd SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
           mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME" out
-          gh run download 52149669337 --repo auto-mobile-oss/simee --name simee-bin --dir bin
-          chmod +x bin/emu bin/simee
+          for a in main fix; do gh run download "$GITHUB_RUN_ID" --repo auto-mobile-oss/simee --name "simee-$a" --dir "bin/$a"; done
+          chmod +x bin/*/emu bin/*/simee
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libx11-6 libxext6 \
             libxcb1 libxcb-shm0 libwayland-client0 libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1
-          bin/emu -provision "${IMAGE%%-*}" -tag "${IMAGE#*-}" -abi x86_64
-          bin/emu -provision-renderer
-          scripts/ci/touch-lost.sh "${IMAGE%%-*}" "${IMAGE#*-}" 2>&1 | tee out/log.txt
+          bin/fix/emu -provision "${IMAGE%%-*}" -tag "${IMAGE#*-}" -abi x86_64
+          bin/fix/emu -provision-renderer
+          scripts/ci/touch-lost.sh "${IMAGE%%-*}" "${IMAGE#*-}" ${{ matrix.rounds }} 2>&1 | tee out/log.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
