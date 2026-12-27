@@ -5,7 +5,7 @@ import Foundation
 enum PrototypeContentReport {
     /// Published contact for objectionable-content reports and abuse, the project's code-of-conduct
     /// address, as on Android and in the store listing.
-    static let contactEmail = "automobile+coc@jasonpearson.dev"
+    static let contactEmail = "simee+coc@jasonpearson.dev"
 
     /// Identifies the content without sending it: label, spec SHA-256 and how it arrived.
     static func details(_ entry: PrototypeLibraryEntry) -> String {
