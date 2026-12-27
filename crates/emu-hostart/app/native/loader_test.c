@@ -266,6 +266,10 @@ CASE(loaded_by_8_threads) {
   return bad || starts != 1;
 }
 CASE(misaligned_relr) { make(); AT64(0x900) = DATA + 4; tag(36, 0x900); tag(35, 8); return !REFUSED; }
+CASE(relocation_into_code) { make(); REL[0] = (struct rela){TEXT, 1027, 0xd4000001}; relocations(1); return !REFUSED; }
+CASE(relr_into_code) { make(); AT64(0x900) = TEXT; tag(36, 0x900); tag(35, 8); return !REFUSED; }
+CASE(relr_starts_with_a_bitmap) { make(); AT64(0x900) = 3; tag(36, 0x900); tag(35, 8); return !(REFUSED && strstr(why, "bitmap")); }
+CASE(relr_bitmap_into_code) { make(); AT64(0x900) = DATA; AT64(0x908) = ~0ull; tag(36, 0x900); tag(35, 16); struct library *l = load(); return l ? 0 : !*why; }
 CASE(unreadable_init_table) {
   // Between the two segments, where nothing is mapped: no initializers there.
   make(); PH[1].offset = PH[1].vaddr = 0x4000; PH[1].filesz = PH[1].memsz = 0x4000; PH[0].flags = 1; AT64(0x900) = 0; tag(25, 0x900); tag(27, 8);
@@ -278,7 +282,7 @@ static const struct { const char *name; int (*run)(void); int ends; } cases[] = 
   C(on_load_past_4_gb), C(on_load_is_data), C(names_before_symbols), C(init_none), C(init_outside), C(constant_like_thread_pointer), C(read_into_zero_register),
   ENDS(write_of_thread_pointer), ENDS(supervisor_call), C(missing_data), C(androids_relr_tag), C(old_init_function), C(absolute_symbol), C(loaded_twice), C(other_class_loader),
   C(refusal_gives_memory_back), C(large_bss), C(many_missing), C(registers_no_natives), C(finds_a_class), C(finds_an_array), C(finds_a_long_name), C(names_a_missing_class),
-  C(on_load_throws), C(two_class_loaders), C(loaded_by_8_threads), C(misaligned_relr), C(unreadable_init_table)};
+  C(on_load_throws), C(two_class_loaders), C(loaded_by_8_threads), C(misaligned_relr), C(relocation_into_code), C(relr_into_code), C(relr_starts_with_a_bitmap), C(relr_bitmap_into_code), C(unreadable_init_table)};
 static int run_cases(void) {
   int bad = 0;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {

@@ -313,6 +313,15 @@ static uint32_t symbols(const uint8_t *base, uint64_t span, uint64_t hash, uint6
   }
 }
 
+// Where a relocation may write: eight bytes of a segment that is written. The code was looked through for foreign
+// instructions in the file, so nothing may change it afterwards.
+static int relocatable(const struct phdr *ph, int phn, uint64_t at) {
+  if (at % 8) return 0;
+  for (int i = 0; i < phn; i++)
+    if (ph[i].type == 1 && ph[i].flags & 2 && at >= ph[i].vaddr && ph[i].memsz >= 8 && at - ph[i].vaddr <= ph[i].memsz - 8) return 1;
+  return 0;
+}
+
 static int fill(struct library *l, const uint8_t *file, uint64_t size, uint32_t **sites_out, char *why) {
   const struct ehdr *h = (void *)file;
   if (size < sizeof *h || memcmp(h->ident, "\177ELF\2\1", 6) || h->type != 3 || h->machine != 183) NO("not an arm64 library");
@@ -394,15 +403,16 @@ static int fill(struct library *l, const uint8_t *file, uint64_t size, uint32_t 
   }
 
   uint64_t where = 0;
+  if (d[RELRSZ] >= 8 && *(uint64_t *)(l->base + d[RELR]) & 1) NO("its RELR relocations begin with a bitmap");
   for (uint64_t i = 0; i < d[RELRSZ] / 8; i++) {
     uint64_t v = ((uint64_t *)(l->base + d[RELR]))[i];
     if (!(v & 1)) {
-      if (!IN(v, 8) || v % 8) NO("a relocation is out of bounds or misaligned");
+      if (!relocatable(ph, phn, v)) NO("a relocation is not in the library's data");
       *(uint64_t *)(l->base + v) += (uint64_t)l->base;
       where = v + 8;
     } else {
       for (int b = 1; b < 64; b++) if (v >> b & 1) {
-        if (!IN(where + 8 * (uint64_t)(b - 1), 8)) NO("a relocation is out of bounds");
+        if (!relocatable(ph, phn, where + 8 * (uint64_t)(b - 1))) NO("a relocation is not in the library's data");
         *(uint64_t *)(l->base + where + 8 * (uint64_t)(b - 1)) += (uint64_t)l->base;
       }
       where += 63 * 8;
@@ -414,7 +424,7 @@ static int fill(struct library *l, const uint8_t *file, uint64_t size, uint32_t 
     const struct rela *r = (void *)(l->base + d[plt ? JMPREL : RELA]), *end = r + d[plt ? PLTRELSZ : RELASZ] / sizeof *r;
     for (; r < end; r++) {
       uint32_t type = (uint32_t)r->info, n = (uint32_t)(r->info >> 32);
-      if (!IN(r->offset, 8) || r->offset % 8) STOP("a relocation is out of bounds or misaligned");
+      if (!relocatable(ph, phn, r->offset)) STOP("a relocation is not in the library's data");
       uint64_t to = r->offset, value = (uint64_t)l->base + (uint64_t)r->addend;
       if (type != 1027) {
         if (type != 1025 && type != 1026 && type != 257) STOP("relocation type %u", type);
