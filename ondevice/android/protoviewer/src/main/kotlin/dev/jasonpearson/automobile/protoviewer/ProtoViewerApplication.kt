@@ -14,6 +14,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.FilePrototypeRemoteImageS
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpClient
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMapModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRemoteImageTransport
@@ -27,6 +28,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeStorageRoot
 import dev.jasonpearson.automobile.protocol.PrototypeBundleDirectoryFileSystem
 import dev.jasonpearson.automobile.prototype.AutoMobilePrototype
 import dev.jasonpearson.automobile.prototype.PrototypeStorage
+import dev.jasonpearson.automobile.prototype.map.maplibre.MapLibrePrototypeEngine
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -277,4 +279,7 @@ internal val protoViewerCapabilities: Set<String>
       PrototypeNotificationsModule.CAPABILITY +
       PrototypePermissionsModule.CAPABILITY +
       PrototypeSecureStorageModule.CAPABILITY +
-      PrototypeWebViewModule.CAPABILITY
+      PrototypeWebViewModule.CAPABILITY +
+      // The map renderer is linked into ProtoViewer, so both the module and its backend are real.
+      PrototypeMapModule.CAPABILITY +
+      PrototypeMapModule.backendCapability(MapLibrePrototypeEngine.BACKEND)
