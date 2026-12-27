@@ -79,6 +79,11 @@ fn vacant() -> bool {
     }
 }
 
+/// How many devices are leased now.
+pub(crate) fn active() -> Result<usize, String> {
+    if vacant() { Ok(0) } else { with_table(|t| t.active(sim_core::device_lease_store::now_ms())) }
+}
+
 /// A session's place in the lease table: a socket connection's identity, whose close ends the
 /// leases and observations it holds. A session made with no connection (the CLI in-process, MCP,
 /// the desktop) has none, and is the holder only by naming the `owner`.
