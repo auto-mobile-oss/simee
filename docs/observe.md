@@ -22,7 +22,8 @@ method table (#2121).
 - `observe {device, automation?, backend?, view?, display?, supplement?, stock_timeout_ms?}`: one read of every window,
   answered as an observe frame ([The envelope](#the-envelope)) with `backend_used`. On Android,
   `display` (an id, `active` or `all`) cuts the frame to [one display's windows](#one-display-android),
-  `view: automobile` answers [AutoMobile's view](#automobiles-view-android) of one display instead
+  `view: automobile` answers AutoMobile's view ([Android](#automobiles-view-android), of one display;
+  [iOS](#automobiles-view-ios), which takes no `display`) instead
   of every window as read, and `supplement: true` merges a `uiautomator dump`'s nodes into a window the reader
   couldn't read ([Supplementing from uiautomator](#supplementing-from-uiautomator)). `backend: native` is the resident reader and
   `auto` runs it first. Android's `backend: stock` is `uiautomator dump`, converted to the same
@@ -545,9 +546,44 @@ without a view applies the same rule to the reader's frame.
   display took focus) answers `reset: true` with the frame of the new display, since `view.display` isn't a diff's to change.
 - iOS has one display here: `display` is refused there.
 
-A frame that is already a view is refused, as is `view: automobile` on iOS, whose accessibility tree isn't Android's (the
-rules read `native.flags`, window kinds and layers); a `display` the frame has no window on is a bad
-parameter.
+A frame that is already a view is refused; a `display` the frame has no window on is a bad parameter.
+
+### AutoMobile's view (iOS)
+
+`view: automobile` on iOS (#5457) answers AutoMobile's iOS hierarchy from the same read (`sim_a11y::ios_automobile`), in the
+same v1 frame. `raw` stays the default. Each node is the reader's, `key` and fields kept, with two members added:
+
+- `$`: AutoMobile's attributes of the node, as its `ViewHierarchyResult` has them: `text`, `value`, `resource-id`, `class`, `role`,
+  `bounds` (`{left, top, right, bottom}` in whole points), `hint-text`, `view-id`, `actions` and the booleans as strings. What each comes
+  from, and what is never there, is in [automobile-observe.md "Field mapping"](automobile-observe.md#field-mapping).
+- `extras`: `automobile:iosWindowLayer`, how far the node's window is from the front (`"0"` the topmost), on a window's top nodes
+  when two or more windows have any.
+
+```json
+{"key": "...", "role": "button", "label": "General", "bounds": {"x": 48, "y": 823, "width": 1110, "height": 156},
+ "$": {"text": "General", "resource-id": "com.apple.settings.general", "view-id": "com.apple.settings.general", "class": "UIButton",
+       "role": "button", "clickable": "true", "bounds": {"left": 16, "top": 274, "right": 386, "bottom": 326}}, "children": []}
+```
+
+AutoMobile's tree is one application node over what the windows hold, in order, with `children` as `node`. A window's `root` has no
+`$` when AutoMobile's tree has the window's nodes in its place, and has one when AutoMobile keeps the window (it has an identifier);
+a kept window with an alert is beside it under a bare root, `am:root`. With `jq`:
+
+```bash
+simee observe <udid> --view automobile | jq 'def am: {"$"} + (if .extras then {extras} else {} end)
+  + (if .children == [] then {} else {node: (.children | map(am))} end); [.windows[].root | if has("$") then . else .children[] end | am]'
+```
+
+- **Windows** are those AutoMobile's runner reads: the app in front's and its keyboard, then an alert SpringBoard shows over it
+  (that alert only), back to front; SpringBoard's own when no app is in front. A view service's window is left out: the app that hosts it
+  has the same nodes. `primary_window` is the app in front, AutoMobile's `packageName`.
+- **Pruning** is the runner's and its converter's: elements over 50 points off the screen, empty ones, and copies of another
+  (`native.duplicate_of`) go; a `UIView`, `UIWindow` or `UIImageView` that says nothing gives way to its children; a label that repeats
+  its control's text, a repeated scroll bar or dictation key, and an icon's artwork go. An app's alert or sheet comes after the
+  window's other nodes.
+- `focus` is null when its node went. `keyboard`, `screen_identity`, `errors` and the rest are the read's.
+- `$` and `extras` aren't in a window's hash, which a receiver can check as before; a diff carries a node whose `$` changed. `watch`
+  with the view is a feed of its own, as on Android.
 
 ### The frame's own fields (Android)
 

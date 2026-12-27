@@ -1903,6 +1903,30 @@ on branch `bench/hot-shaders-native`, which is not merged.
 | Warm boot, s | 7.36 | 7.36 | no clear change (-3 to +1) | 18 |
 | RSS of the process tree, MB | 2406 | 2398 | -0.3% (-0.5 to -0.2) | 18 |
 
+### Linux with KVM: Android's graphics driver sleeps while it waits (#5470)
+
+One build of emu (dd99aad09) on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`), against the default. What the
+default changes: [android.md](android.md#what-emu-changes-in-the-android-image). The SDK emulator was not in the run. API 36 `default` x86_64,
+720x1280@320, 4 vCPUs and 2 GB, `lavapipe-26.2.8-12`, warm boots, 2026-12-26. 36 pairs: 6 on each of 6 `ubuntu-24.04` runners (4 vCPUs; 3 with a Xeon
+6975P-C, 1 EPYC 7763, 1 EPYC 9V45, 1 EPYC 9V74), the order alternating. No boot failed and no pair was dropped.
+[Run 52031366510](https://github.com/auto-mobile-oss/simee/actions/runs/52031366510), by `scripts/bench/hot-shaders.sh --rounds 6 --no-quiet-gate` on
+branch `bench/hot-shaders-waits`, which is not merged.
+
+| Measure | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.532 | 0.451 | -13% (-15 to -10) | 36 |
+| Settings scroll: the guest's cores | 0.339 | 0.250 | -23% (-25 to -20) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 4.73 | 4.93 | +5% (+2 to +8) | 36 |
+| Settings scroll: frames per second | 41.30 | 41.14 | -0.3% (-0.6 to -0.0) | 36 |
+| Settings: start, ms | 312 | 298 | -3% (-6 to -0.3) | 36 |
+| Launcher swipes: all cores | 0.456 | 0.385 | -14% (-17 to -11) | 36 |
+| Launcher swipes: the guest's cores | 0.307 | 0.230 | -24% (-27 to -21) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 7.71 | 8.09 | +7% (+3 to +11) | 36 |
+| Launcher swipes: frame time p90, ms | 8.5 | 7 | -18% (-24 to -13) | 36 |
+| Idle: all cores | 0.044 | 0.042 | -4% (-8 to -0.8) | 36 |
+| Warm boot, s | 4.95 | 4.96 | no clear change (-1.5 to +1.4) | 36 |
+| RSS of the process tree, MB | 2397 | 2400 | no clear change (-0.1 to +0.2) | 36 |
+
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
 
 emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with

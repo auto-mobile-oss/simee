@@ -965,16 +965,19 @@ impl Source for FeedSource {
             self.seen = slot.count;
             drop(slot);
             if std::mem::replace(&mut self.stalled, false) {
-                eprintln!("camera feed {}: frames again", self.path.display());
+                sim_core::serve_log::info("sim_camera", &format!("camera feed {}: frames again", self.path.display()));
             }
             return Ok(CameraFrame::new(header.width, header.height, bgra, tick));
         }
         drop(slot);
         if !std::mem::replace(&mut self.stalled, true) {
-            eprintln!(
-                "camera feed {}: source missing: no frame in {:?} (the device it serves isn't delivering); the test card stands in",
-                self.path.display(),
-                self.stall
+            sim_core::serve_log::warn(
+                "sim_camera",
+                &format!(
+                    "camera feed {}: source missing: no frame in {:?} (the device it serves isn't delivering); the test card stands in",
+                    self.path.display(),
+                    self.stall
+                ),
             );
         }
         self.card.frame(spec, tick)

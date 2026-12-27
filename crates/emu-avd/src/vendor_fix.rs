@@ -44,6 +44,28 @@ pub fn for_image(avd: &crate::Avd, system_img: &Path) -> Option<Result<Patch, St
     Some(patch(system_img, vendor_fix::for_api(avd.api_level())))
 }
 
+/// `EMU_GUEST_WAITS=stock` leaves the guest's waits for the host as shipped.
+pub const WAITS_ENV: &str = "EMU_GUEST_WAITS";
+
+/// Whether a boot changes the guest's waits for the host ([`sleeping_waits`]), `var` being [`WAITS_ENV`]'s value.
+pub fn waits_wanted(var: Option<&str>) -> Result<bool, String> {
+    match var {
+        None | Some("" | "sleep") => Ok(true),
+        Some("stock") => Ok(false),
+        Some(other) => Err(format!("{WAITS_ENV} is `sleep` (the default) or `stock`, not `{other}`")),
+    }
+}
+
+/// The writes that make the guest's graphics driver sleep while it waits for the host (`vendor_fix::SLEEPING_WAITS`), over
+/// `system_img`. Empty when the image has no build they are for, and the image isn't read when none is for its API level.
+pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, String> {
+    let mut fixes = vendor_fix::SLEEPING_WAITS.iter().filter(|f| avd.is_x86_64() && Some(f.api) == avd.api_level()).peekable();
+    if fixes.peek().is_none() {
+        return Ok(Patch::default());
+    }
+    patch(system_img, fixes)
+}
+
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
 /// holds `vendor`). A fix whose file is missing or is another build is skipped, and so is every fix
 /// when the vendor isn't an ext4 filesystem or the disk's layout isn't one this reads (no GPT, a
@@ -70,9 +92,12 @@ pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFi
             Err(e) => return Err(format!("{}: {e}", fix.path)),
         };
         let Some(edits) = vendor_fix::edits(fix, &contents) else { continue };
-        for (at, bytes) in edits {
+        // All at once: each call looks at every file of the partition.
+        let ranges: Vec<(u64, u64)> = edits.iter().map(|(at, bytes)| (*at, bytes.len() as u64)).collect();
+        let places = fs.byte_runs_of(fix.path, &ranges).map_err(|e| format!("{}: {e}", fix.path))?;
+        for ((_, bytes), runs) in edits.iter().zip(places) {
             let mut from = 0usize;
-            for (off, n) in fs.byte_runs(fix.path, at, bytes.len() as u64).map_err(|e| format!("{}: {e}", fix.path))? {
+            for (off, n) in runs {
                 let n = n as usize;
                 out.writes.push((base + off, bytes[from..from + n].to_vec()));
                 from += n;
@@ -183,6 +208,12 @@ mod tests {
         let (sys, _) = crate::testing::system_img(&sys_dir, false);
         assert!(patch(&sys, [real]).expect_err("no vendor").contains("no vendor partition"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_guests_waits_sleep_unless_asked_not_to() {
+        assert_eq!([None, Some(""), Some("sleep"), Some("stock")].map(waits_wanted), [Ok(true), Ok(true), Ok(true), Ok(false)]);
+        assert!(waits_wanted(Some("no")).expect_err("a typo").contains("EMU_GUEST_WAITS"));
     }
 
     #[test]

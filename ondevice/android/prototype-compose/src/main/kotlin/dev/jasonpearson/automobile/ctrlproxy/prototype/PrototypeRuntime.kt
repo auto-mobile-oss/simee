@@ -2682,6 +2682,8 @@ internal fun prototypeDescendants(node: PrototypeNode): List<PrototypeNode> =
     is PrototypeBottomSheetNode -> listOf(node.child)
     is PrototypeDrawerNode -> listOf(node.child)
     is PrototypeDialogNode -> listOfNotNull(node.child)
+    is PrototypeContextMenuNode -> listOf(node.child)
+    is PrototypePopoverNode -> listOf(node.child)
     is PrototypeSearchBarNode -> listOfNotNull(node.child)
     else -> emptyList()
   }

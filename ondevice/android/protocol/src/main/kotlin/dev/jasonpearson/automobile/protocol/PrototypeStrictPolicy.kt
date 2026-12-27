@@ -287,6 +287,8 @@ internal object PrototypeStrictPolicy {
       "chart" to "chart",
       "list" to "lazy_list",
       "menu" to "menus",
+      "contextMenu" to "context_menu",
+      "popover" to "context_menu",
       "tooltip" to "tooltip",
       "adaptive" to "adaptive",
       "drawer" to "drawer",

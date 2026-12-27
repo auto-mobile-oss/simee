@@ -15,6 +15,7 @@ enum PrototypeCapabilityLists {
         "prototype_chat_scroll_v1",
         "prototype_checks_v1",
         "prototype_content_transition_v1",
+        "prototype_context_menu_v1",
         "prototype_data_actions_v1",
         "prototype_data_actions_v2",
         "prototype_data_actions_v3",
