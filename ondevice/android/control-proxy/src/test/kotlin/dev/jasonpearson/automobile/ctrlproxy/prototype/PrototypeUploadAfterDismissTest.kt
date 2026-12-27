@@ -1,6 +1,9 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import dev.jasonpearson.automobile.protocol.*
+import dev.jasonpearson.automobile.protocol.PrototypeMediaLimits
+import dev.jasonpearson.automobile.protocol.PrototypeMediaRejection
+import dev.jasonpearson.automobile.protocol.PrototypeMediaResult
 import java.security.MessageDigest
 import java.util.Base64
 import kotlin.coroutines.EmptyCoroutineContext
