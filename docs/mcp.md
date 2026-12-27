@@ -1044,6 +1044,8 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 
 ### Security
 
+- A client that spawns `simee mcp` for an agent that has one broker session starts it with `--session <id>`: calls need no
+  `device` or `owner`, and another's is refused ([mcp-safety.md](mcp-safety.md) "A token for one session's device").
 - The server heartbeats the broker sessions a client opens (`session_heartbeat` every 2 s) until `session_close` or the
   client's connection ends; then the device is released about 10 s later. A session is also released 2 minutes after
   the last call that carries its `owner`, so pass `owner` with each call ([session-broker.md](design/session-broker.md)

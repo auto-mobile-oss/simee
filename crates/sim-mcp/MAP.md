@@ -6,6 +6,7 @@ the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no F
 
 - `audit.rs`
 - `backend.rs` (`Backend`: `sim-api` in production, a fake in tests; worker threads). Agent safety (docs/mcp-safety.md): `safety.rs` (confirmations, the policy's guarded backend, which devices a call names)
+- `bind.rs` (`simee mcp --session <id>`, #5464: a stdio server bound to one broker session, with a scoped token's rules and the session's heartbeat)
 - `docs/mcp-clients.md` (`simee mcp install`).
 - `client_gen.rs` (the generated half of the official clients, #4126: `clients/methods.json` and the Python wrappers in `clients/python/src/simee/_methods.py`, printed from `METHODS`, `input_schema` and `platforms`; `cargo xtask docs` rewrites them and a test fails when one is stale)
 - `daemon.rs` (`--pid-file` and the orphan watchdog of `simee mcp --http` as a harness-private daemon, #3537)

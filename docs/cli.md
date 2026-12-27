@@ -433,5 +433,6 @@ Claude Code, Cursor, VS Code and others: see [MCP clients](mcp-clients.md).
 Destructive tools ask a person first, boots go through the host's admission check, and every call is
 logged. `--read-only`, `--allow-device PATTERN`, `--created-devices-only`, `--policy FILE`,
 `--admission ignore` and `--audit-log PATH` (or `--no-audit-log`) set what a client may do;
+`--session ID` serves one open broker session: its device and owner are every call's default, and any other is refused.
 `simee mcp-audit` reads the log back (`--tool`, `--client`, `--status`, `--limit`, `--json`). See
 [MCP safety](mcp-safety.md).
