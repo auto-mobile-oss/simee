@@ -59,7 +59,7 @@ fn canonical(avd_dir: &Path) -> PathBuf {
 
 #[cfg(unix)]
 fn short_dir() -> PathBuf {
-    PathBuf::from(format!("/tmp/simee-{}", rustix::process::geteuid().as_raw()))
+    sim_core::dirs::short_socket_dir().unwrap_or_else(|| PathBuf::from(format!("/tmp/simee-{}", rustix::process::geteuid().as_raw())))
 }
 
 /// Makes what `endpoint(avd_dir)` needs to bind: the user's private directory for a short

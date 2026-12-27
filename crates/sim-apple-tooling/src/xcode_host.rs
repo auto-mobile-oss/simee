@@ -33,18 +33,19 @@ pub fn candidate(dir: &str, source: Source) -> Candidate {
     Candidate { dir, source, exists, simulator_kit, version }
 }
 
-/// The Xcode apps in `/Applications` and `~/Applications` (`Xcode*.app`), as developer directories.
+/// The Xcode apps [`installed_dirs`] finds, as candidates.
 pub fn installed() -> Vec<Candidate> {
     installed_dirs().iter().map(|d| candidate(d, Source::Installed)).collect()
 }
 
-/// The developer directories of the Xcode apps in `/Applications` and `~/Applications`
-/// (`Xcode*.app`), sorted.
+/// The developer directories of the Xcode apps (`Xcode*.app`) in `$SIMEE_XCODE_DIR`,
+/// `/Applications` and `~/Applications`, sorted.
 pub fn installed_dirs() -> Vec<String> {
     let mut roots = vec![Path::new("/Applications").to_path_buf()];
     if let Some(home) = std::env::var_os("HOME") {
         roots.push(Path::new(&home).join("Applications"));
     }
+    roots.extend(sim_core::dirs::xcode_dir().filter(|d| !roots.contains(d)));
     let mut apps: Vec<String> = roots
         .iter()
         .filter_map(|r| std::fs::read_dir(r).ok())
