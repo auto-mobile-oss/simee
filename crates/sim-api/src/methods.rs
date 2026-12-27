@@ -94,7 +94,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
-        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
+        "List devices, their links and `lease` (its holder, or null); an AVD this host can't boot has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 allows old ones); `brief` skips lookups",
     ),
     (
         "runtimes",
@@ -584,7 +584,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and \
          emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, \
          method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host \
-         admits now, ceiling included, and the verdict and reasons for one more)",
+         admits now, ceiling included, the verdict and reasons for one more, and the devices already `booted`, how many of them are \
+         `held`, and how many are `reusable`: free, so a `session_open` takes one without a boot; other form factors are listed \
+         when one is booted). Each device has its `lease`: {owner, session?, expires_in_s, persist}, or null",
     ),
     (
         "ready",
@@ -2345,7 +2347,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          answers: {result} or {error: {code, message?}}). battery, power, audio and connectivity.changed take the values \
          to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, \
          and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: \
-         [{uuid, characteristics?: [{uuid, properties, value? (hex)}]}]}]}) that ble.* calls then answer from, ble.notification {device, characteristic, value (hex)} sends a value and ble.connection {device, connection: disconnected} drops a link. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
+         [{uuid, characteristics?: [{uuid, properties, value? (hex)}]}]}]}) that ble.* calls then answer from, ble.notification {device, characteristic, value (hex)} sends a value and ble.connection {device, connection: disconnected} drops a link. auth.sessionExpired (data {}) ends a fake sign-in, and an auth.signIn outcome {result: {userId}} signs that account in. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
          carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an \
          asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
          list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images \
@@ -6882,6 +6884,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     list.extend(rows);
                 }
             }
+            let held = crate::lease::all_held();
+            for row in out.as_array_mut().into_iter().flatten() {
+                held.put(row, "udid");
+            }
             Ok(out)
         }
         "runtimes" => {
@@ -7972,6 +7978,19 @@ pub(crate) mod tests {
             .map(|d| (d["udid"].as_str().unwrap_or(""), d["sub_platform"].as_str().unwrap_or("")))
             .collect();
         assert_eq!(labels, [("fold", "android"), ("watch", "wearos")]);
+        // Who holds each: a session, an owner of its own, or nobody.
+        let mut lease = |action: &str, owner: &str| {
+            let p = json!({"device": "fold", "action": action, "owner": owner, "ttl_s": 60, "persist": true});
+            call(&mut s, "device_lease", &p).expect(action);
+            let rows = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+            [rows[0]["lease"].clone(), rows[1]["lease"].clone()]
+        };
+        let [held, free] = lease("acquire", "session:ses_9");
+        assert_eq!((held["session"].as_str(), held["owner"].as_str(), free), (Some("ses_9"), Some("session:ses_9"), Value::Null));
+        lease("release", "session:ses_9");
+        let [held, _] = lease("acquire", "alice");
+        assert_eq!((held["owner"].as_str(), held.get("session")), (Some("alice"), None));
+        assert_eq!(lease("release", "alice"), [Value::Null, Value::Null]);
         // The brief list is the same rows without what is looked up per device.
         let mut plain = devices.clone();
         for row in plain.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
@@ -9696,6 +9715,40 @@ pub(crate) mod tests {
         assert_eq!(call(&mut none, "farm_ceiling", &json!({"ceiling": 2})), Err(crate::farm::NO_STATE.to_owned()));
         assert_eq!(call(&mut none, "farm_status", &json!({})).expect("status")["dir"], Value::Null);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn farm_status_names_who_holds_each_device_and_counts_the_free_ones() {
+        let row = |id: &str, platform: &str, f: &str| json!({"id": id, "platform": platform, "form_factor": f});
+        let mut s = Session {
+            fake_host: Some(fake_host(64, None)),
+            fake_running: Some(vec![
+                row("farm-lease-a", "android", "phone"),
+                row("farm-lease-b", "android", "phone"),
+                row("farm-lease-c", "android", "phone"),
+                row("farm-lease-w", "android", "watch"),
+            ]),
+            ..Session::default()
+        };
+        // Straight into the table: these devices have no AVD for `device_lease` to find.
+        crate::lease::act_in_test("acquire", "farm-lease-a", "session:ses_1");
+        crate::lease::act_in_test("acquire", "farm-lease-b", "alice");
+        let st = call(&mut s, "farm_status", &json!({})).expect("status");
+        let of = |i: usize| st["devices"][i]["lease"].clone();
+        assert_eq!((of(0)["owner"].as_str(), of(0)["session"].as_str()), (Some("session:ses_1"), Some("ses_1")), "{st}");
+        assert!(of(0)["expires_in_s"].as_u64().is_some_and(|n| (1..=60).contains(&n)) && of(0)["persist"] == true, "{st}");
+        assert_eq!((of(1)["owner"].as_str(), of(1).get("session")), (Some("alice"), None), "{st}");
+        assert_eq!((st["devices"][2].get("lease"), of(3)), (Some(&Value::Null), Value::Null), "free");
+        let counts: Vec<_> = st["headroom"]
+            .as_array()
+            .expect("headroom")
+            .iter()
+            .filter(|h| h["platform"] == "android")
+            .map(|h| json!([h["form_factor"], h["booted"], h["held"], h["reusable"]]))
+            .collect();
+        assert_eq!(json!(counts), json!([["phone", 3, 2, 1], ["watch", 1, 0, 1]]));
+        crate::lease::act_in_test("release", "farm-lease-a", "session:ses_1");
+        crate::lease::act_in_test("release", "farm-lease-b", "alice");
     }
 
     #[test]

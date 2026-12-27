@@ -176,6 +176,8 @@ export SIMEE_SDK_CACHE=/mnt/farm/sdk-cache     # a network share, or a CI cache 
 emu -provision 36                              # first host downloads, then writes the archive back
 ```
 
+- `SIMEE_DOWNLOAD_DIR` (or `--download-dir`) does the same with its `sdk` folder, and keeps iOS runtimes in `runtimes` too;
+  `SIMEE_SDK_CACHE` wins when both are set.
 - The cache holds archives named by their sha1. An install looks there first and checks the size
   and sha1 of what it finds; a bad entry is removed and the archive is downloaded and stored
   again. Nothing unverified is ever used.

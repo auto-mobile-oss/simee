@@ -1,0 +1,46 @@
+{
+  "auth": {
+    "provider": "fake",
+    "accounts": [{ "id": "u1", "name": "Ada Lovelace", "email": "ada@example.test" }]
+  },
+  "cases": [
+    { "name": "nothing stored", "nowMs": 0, "restored": "none" },
+    {
+      "name": "before its end",
+      "stored": "{\"token\":\"fake-a\",\"userId\":\"u1\",\"expiresAtMs\":3601000}",
+      "nowMs": 3600999,
+      "restored": "session"
+    },
+    {
+      "name": "at its end",
+      "stored": "{\"token\":\"fake-a\",\"userId\":\"u1\",\"expiresAtMs\":3601000}",
+      "nowMs": 3601000,
+      "restored": "expired"
+    },
+    {
+      "name": "an account the spec dropped",
+      "stored": "{\"token\":\"fake-a\",\"userId\":\"u2\",\"expiresAtMs\":3601000}",
+      "nowMs": 1000,
+      "restored": "dropped"
+    },
+    {
+      "name": "a dropped account past its end reports the end, as upstream does",
+      "stored": "{\"token\":\"fake-a\",\"userId\":\"u2\",\"expiresAtMs\":3601000}",
+      "nowMs": 3601000,
+      "restored": "expired"
+    },
+    { "name": "not JSON", "stored": "fake-a", "nowMs": 1000, "restored": "dropped" },
+    {
+      "name": "a field of the wrong type",
+      "stored": "{\"token\":\"fake-a\",\"userId\":\"u1\",\"expiresAtMs\":\"soon\"}",
+      "nowMs": 1000,
+      "restored": "dropped"
+    },
+    {
+      "name": "no token",
+      "stored": "{\"userId\":\"u1\",\"expiresAtMs\":3601000}",
+      "nowMs": 1000,
+      "restored": "dropped"
+    }
+  ]
+}

@@ -213,6 +213,17 @@ a size or hash mismatch, never unpacked unverified), keeps only the 92 MB a run 
 archive under `<sdk>/simee/host-art/art-15.0.0-beta2/`, and deletes the archive. It is never fetched
 at build time, and a run with no `install` and no runtime says how to get one.
 
+**Starting from the dex** (#4718). Two passes over every byte of the dex took a large part of each process's
+start, and simee spares ART both. The jars it makes or reads out of an image hold their dex stored on a multiple of 4,
+the only place ART maps one from; any other is copied into memory first. The Mac runtime's boot jar comes compressed, so a
+copy like that is made once, under `<sdk>/simee/host-art/boot/<release>/` (about 11 MB). And beside each jar of the
+call's own dex simee writes a `.dm` file holding a vdex (`sim_core::vdex`), which tells ART not to check the file's checksum and structure
+again. It says of every class that it isn't verified, so ART verifies each one when it is first used, as it does without the file. `tests`
+and `classpath` files a caller names get none. A framework read out of its image by an older simee keeps its unaligned jars: they work, only
+slower, until its directory under `<sdk>/simee/host-art/framework` is deleted. Compiling ahead with `dex2oat` isn't done yet: ART ignores compiled code once a
+jar before it on the classpath has changed, which every edit of a test does, it exists on Linux only, and it is no gain everywhere
+(rough runs in [benchmarks-pending.md](benchmarks-pending.md)).
+
 **The framework.** `framework: true` boots with a system image's `android.*` on the boot
 classpath: the 40-odd boot jars read out of the image in process (`emu-ext4`; the SDK's
 `system-images/android-35/*/x86_64`, on a Mac `android-36/*/arm64-v8a`, or `system_image`) and cached per

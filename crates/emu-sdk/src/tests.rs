@@ -153,6 +153,7 @@ fn site_list_and_urls() {
     );
     assert_eq!(sys_img_url("default"), format!("{REPO_URL}sys-img/android/sys-img2-3.xml"));
     assert_eq!(sys_img_url("google_apis_ps16k"), format!("{REPO_URL}sys-img/google_apis/sys-img2-3.xml"));
+    assert_eq!(sys_img_url("android-automotive-ps16k"), format!("{REPO_URL}sys-img/android-automotive/sys-img2-3.xml"));
     assert_eq!(sys_img_url("android-tv"), format!("{REPO_URL}sys-img/android-tv/sys-img2-3.xml"));
     for xr in ["google-xr", "android-xr", "android-xr-v3-playstore", "android-xr-preview-playstore", "ai-glasses"] {
         assert_eq!(sys_img_url(xr), format!("{REPO_URL}sys-img/google_xr/sys-img2-3.xml"), "{xr}");
@@ -813,6 +814,38 @@ fn tag_variants_are_found_on_whichever_site_lists_them() {
     assert_eq!(found.expect("found"), "system-images;android-34-ext9;android-wear-signed;arm64-v8a");
     assert_eq!(listed.expect("listed"), 1, "the TV site isn't cached, so it's skipped");
     assert!(missing.is_err());
+}
+
+/// A tag without a site of its own: the site that lists its image says which license it is under and why it can't be had.
+#[test]
+fn an_image_on_another_tags_site_has_that_sites_license_and_error() {
+    let dir = scratch("elsewhere");
+    let mut sdk = Sdk::new(&dir).expect("sdk");
+    sdk.quiet = true;
+    sdk.curl = "/nonexistent/curl".into(); // offline: only cached manifests load
+    std::fs::create_dir_all(sdk.downloads()).expect("downloads");
+    let cache = |url: &str, text: &str| std::fs::write(sdk.cache_path(url), text).expect("cache");
+    cache(
+        &sites_url(),
+        r#"<common:site-list xmlns:sdk="http://schemas.android.com/sdk/android/addons-list/5" xmlns:common="http://schemas.android.com/repository/android/sites-common/1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <site xsi:type="sdk:sysImgSiteType"><displayName>Cars</displayName><url>sys-img/android-automotive/sys-img2-3.xml</url></site>
+</common:site-list>"#,
+    );
+    cache(
+        &sys_img_url("android-automotive"),
+        r#"<sys-img:sdk-sys-img xmlns:sys-img="http://schemas.android.com/sdk/android/repo/sys-img2/03" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<license id="android-sdk-preview-license" type="text">Preview License Agreement</license>
+<channel id="channel-0">stable</channel><channel id="channel-2">dev</channel>
+<remotePackage path="system-images;android-36.1;android-automotive-playstore;x86_64"><uses-license ref="android-sdk-preview-license"/><revision><major>1</major></revision><display-name>x</display-name><channelRef ref="channel-2"/><archives><archive><complete><size>1</size><checksum type="sha1">5555555555555555555555555555555555555555</checksum><url>1.zip</url></complete></archive></archives></remotePackage>
+</sys-img:sdk-sys-img>"#,
+    );
+    let find = |channels: &[&str]| sdk.find_system_image_in("36.1", "android-automotive-playstore", "x86_64", HOST, channels);
+    let stable = find(&["stable"]);
+    let terms = find(&["stable", "dev"]).map(|d| sdk.terms_of(&d).id);
+    let _ = std::fs::remove_dir_all(&dir);
+    let why = stable.expect_err("only on dev").to_string();
+    assert!(why.contains("no stable archive"), "{why}");
+    assert_eq!(terms.expect("found on dev"), "android-sdk-preview-license");
 }
 
 /// #4335: an API level no image of a tag has is refused from the tag's own site.

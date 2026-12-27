@@ -67,14 +67,14 @@ pub fn sites_url() -> String {
 }
 
 /// The system-image manifest that carries `tag`. `default` lives under `sys-img/android/`, 16 KB
-/// page-size variants (`google_apis_ps16k`) share their base tag's manifest, and every Android XR
+/// page-size variants (`google_apis_ps16k`, `android-automotive-ps16k`) share their base tag's manifest, and every Android XR
 /// image (`google-xr`, `android-xr-*`, `ai-glasses`, or the `android-xr` tag they carry) is
 /// under `sys-img/google_xr/`.
 pub fn sys_img_url(tag: &str) -> String {
     let dir = match tag {
         "default" => "android",
         t if sim_core::form_factor::is_xr_tag(t) => "google_xr",
-        t => t.strip_suffix("_ps16k").unwrap_or(t),
+        t => t.strip_suffix("_ps16k").or_else(|| t.strip_suffix("-ps16k")).unwrap_or(t),
     };
     format!("{}sys-img/{dir}/sys-img2-3.xml", repository_base())
 }
@@ -471,8 +471,16 @@ impl Sdk {
             },
             Err(e) => e,
         };
-        let sites = self.all_system_image_manifests()?;
-        sites.iter().find_map(|m| m.resolve_system_image_in(api, tag, abi, host, channels).ok()).ok_or(first)
+        let mut why = first;
+        for m in self.all_system_image_manifests()? {
+            match m.resolve_system_image_in(api, tag, abi, host, channels) {
+                Err(Error::UnknownPackage(..)) => {}
+                // The site that lists the image says why it can't be had, such as its channel; the guessed one was only a 404.
+                Err(e) => why = e,
+                found => return found,
+            }
+        }
+        Err(why)
     }
 
     /// Downloads `d` (resuming a partial download), verifies its size and sha1, and unpacks it

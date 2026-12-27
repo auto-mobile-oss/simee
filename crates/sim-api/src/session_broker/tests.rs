@@ -347,6 +347,44 @@ fn session_open_a_second_time_gets_the_next_device_or_the_verdict() {
 }
 
 #[test]
+fn the_reusable_count_is_how_many_opens_reuse_a_device() {
+    let dir = state_dir("reusable");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Booted"), ("c", "Booted"), ("d", "Booted"), ("off", "Shutdown")]);
+    t.leases.insert("b".into(), "someone".into());
+    // `d` is quarantined by its pool: no session gets it.
+    let mut book = sim_core::broker::pool_state::Book::default();
+    book.add("d", PoolPlatform::Android);
+    book.members[0].member.state = sim_core::broker::pool::MemberState::Quarantined;
+    for (path, text) in [
+        ("pools", json!({"platform": "android", "candidates": ["d"]}).to_string()),
+        ("pool-members", serde_json::to_string(&book).expect("book")),
+    ] {
+        let at = dir.join("broker").join(path);
+        std::fs::create_dir_all(&at).expect("dir");
+        std::fs::write(at.join("p.json"), text).expect("write");
+    }
+    let count = |t: &mut Fake, f: FormFactor| {
+        let rows = t.call("devices", &json!({})).expect("rows").as_array().cloned().expect("array");
+        booted(Some(&dir), &rows, &[], (Platform::Android, f), |id| t.leases.contains_key(id))
+    };
+    assert_eq!(count(&mut t, FormFactor::Phone), Booted { booted: 4, held: 1, reusable: 2 });
+    assert_eq!(count(&mut t, FormFactor::Watch), Booted::default());
+    // The next two opens each reuse one, and the third boots.
+    for left in [1, 0] {
+        assert_eq!(open(&mut t, &dir, &want(), 1_000).expect("opens")["admission"], "reuse");
+        assert_eq!(count(&mut t, FormFactor::Phone), Booted { booted: 4, held: 3 - left, reusable: left });
+    }
+    let out = open(&mut t, &dir, &want(), 1_000).expect("opens");
+    assert_eq!((out["device"].as_str(), out["admission"].as_str()), (Some("off"), Some("create")));
+    // A golden and a hosted device are no reuse either.
+    let row = |id: &str| json!({"udid": id, "state": "Booted", "platform": "ios", "form_factor": "phone"});
+    let mut hosted = row("H");
+    hosted["remote"] = json!(true);
+    let kind = (Platform::Ios, FormFactor::Phone);
+    assert_eq!(booted(None, &[row("G"), hosted], &[json!({"udid": "G"})], kind, |_| false), Booted { booted: 1, held: 0, reusable: 0 });
+}
+
+#[test]
 fn session_open_refuses_what_no_device_matches() {
     let dir = state_dir("nomatch");
     let mut t = Fake::new(&[("a", "Booted")]);
