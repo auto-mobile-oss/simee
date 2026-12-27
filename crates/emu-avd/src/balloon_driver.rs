@@ -1,4 +1,5 @@
-//! Drivers first-stage init loads from the ramdisk: the balloon's (#2719) and the GPU's (#4983).
+//! Drivers first-stage init loads from the ramdisk: the balloon's (#2719), the GPU's (#4983) and the
+//! touchscreen's (#5643).
 //!
 //! The balloon's driver loaded at boot without root (#2719). Stock images build `virtio_balloon`
 //! as a module in `system_dlkm` and never load it (the stock board has no balloon), and loading it
@@ -19,7 +20,9 @@
 //! (#5423), or behind a 6.12 kernel's memory self-test (#4983), it comes too late. The graphics
 //! allocator opens the GPU once, when it starts: without one it crashes at its first allocation, the
 //! composer never recovers and the boot never ends. surfaceflinger aborts and restarts 5 s later.
-//! Loaded by first-stage init, the driver is there before any service starts. Several drivers share
+//! Loaded by first-stage init, the driver is there before any service starts. So is `virtio_input.ko`
+//! ([`input`]): a touchscreen that appears after Android's input service has started is sometimes
+//! never picked up (#5643). Several drivers share
 //! one archive ([`Driver::merge`]): a second archive would replace the first's module lists.
 
 use std::fs::File;
@@ -33,6 +36,9 @@ pub const MODULE: &str = "virtio_balloon.ko";
 
 /// The GPU's module (the hyphen is how the kernel builds it).
 pub const GPU_MODULE: &str = "virtio-gpu.ko";
+
+/// The touchscreen's, keyboard's and rotary's module.
+pub const INPUT_MODULE: &str = "virtio_input.ko";
 
 /// Where each place keeps its modules: a partition of the system image (logical, in super), or of
 /// the vendor image, and the directory in its filesystem.
@@ -127,6 +133,12 @@ pub fn find(sysdir: &Path) -> Result<Driver> {
 /// balloon's. An error when the module or a dependency is missing.
 pub fn gpu(sysdir: &Path) -> Result<Driver> {
     find_module(sysdir, GPU_MODULE)
+}
+
+/// The input devices' driver (#5643): `virtio_input.ko` and what it needs, from the same places as the
+/// balloon's. An error when the module or a dependency is missing.
+pub fn input(sysdir: &Path) -> Result<Driver> {
+    find_module(sysdir, INPUT_MODULE)
 }
 
 /// `module` in the image at `sysdir`, with the modules it needs (see [`find`]).
