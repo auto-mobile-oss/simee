@@ -83,8 +83,9 @@ fn errors_name_the_key() {
 fn flags_and_environment_win_over_the_file() {
     let c = parse(FULL).unwrap();
     let all: Vec<_> = c.env(|_| false).into_iter().map(|(k, _)| k).collect();
-    assert_eq!(all, ["SIMEE_NAMESPACE", "SIMEE_SOCKET", "SIMEE_STATE_DIR", "SIMEE_EMU_PORTS"]);
-    let left: Vec<_> = c.env(|k| k == "SIMEE_SOCKET" || k == "SIMEE_EMU_PORTS").into_iter().map(|(k, _)| k).collect();
+    assert_eq!(all, ["SIMEE_NAMESPACE", "SIMEE_SOCKET", "SIMEE_STATE_DIR", "SIMEE_EMU_PORTS", "SIMEE_MCP_TOOLSETS", "SIMEE_LOG_LEVEL"]);
+    let set = ["SIMEE_SOCKET", "SIMEE_EMU_PORTS", "SIMEE_MCP_TOOLSETS", "SIMEE_LOG_LEVEL"];
+    let left: Vec<_> = c.env(|k| set.contains(&k)).into_iter().map(|(k, _)| k).collect();
     assert_eq!(left, ["SIMEE_NAMESPACE", "SIMEE_STATE_DIR"]);
 }
 
@@ -126,4 +127,35 @@ fn pool_changes_diff_declared_against_present() {
 fn ports_accept_one_port_and_reject_junk() {
     assert_eq!(parse_ports("5554").unwrap(), 5554..=5554);
     assert!(parse_ports("a-b").is_err() && parse_ports("0-5").is_err());
+}
+
+#[test]
+fn a_cap_the_file_stopped_naming_is_cleared_and_a_hand_made_one_is_not() {
+    let was = Applied { ceilings: vec!["ceiling".into(), "ios".into()], ..Applied::default() };
+    let c = parse("[ceilings]\ntotal = 3").unwrap();
+    assert_eq!(c.ceiling_changes(&was), Some(json!({"ceiling": 3, "ios": 0})));
+    assert_eq!(c.ceiling_changes(&Applied::default()), Some(json!({"ceiling": 3})));
+    assert_eq!(parse("").unwrap().ceiling_changes(&Applied::default()), None);
+}
+
+#[test]
+fn settings_a_running_server_cannot_take_are_named() {
+    let c = parse(FULL).unwrap();
+    assert!(c.restart_changes(&c).is_empty());
+    // Pools, ceilings and goldens apply live: none of them is named.
+    assert_eq!(
+        c.restart_changes(&HostConfig::default()),
+        ["namespace", "state_dir", "socket", "ports.emu", "mcp.toolsets", "mcp.read_only", "mcp.http", "logging.level", "logging.file"]
+    );
+}
+
+#[test]
+fn a_pool_as_its_file_stores_it_is_unchanged() {
+    let c = parse(FULL).unwrap();
+    let stored = |p: &Pool| {
+        let (config, _) = crate::broker::pool_state::PoolConfig::render(&p.name, &pool_settings(p)).unwrap();
+        (p.name.clone(), config.to_json())
+    };
+    let present: Vec<_> = c.pools.iter().map(stored).collect();
+    assert_eq!(pool_changes(&c.pools, &present), PoolChanges::default());
 }

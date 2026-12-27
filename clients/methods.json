@@ -2120,6 +2120,25 @@
     },
     {
       "deprecated": null,
+      "description": "Whether this host can take work, for a load balancer to poll (`simee mcp --http` serves it as `GET /readyz`): `ready`, `reasons` (why not: a platform the pools need that can't run, a golden the host config names that is missing, a pool below its `warm_min`, every device the ceiling allows running and held) and `capacity`, per platform the sessions it can still take (`free`: room under the ceiling and running devices nobody holds) and the devices it may run (`max`), null without a limit. Reads files and samples already taken: starts no process",
+      "input_schema": {
+        "properties": {
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "ready",
+      "parameters": "iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. Returns ceiling, android, ios, by_form_factor",
       "input_schema": {
         "properties": {
