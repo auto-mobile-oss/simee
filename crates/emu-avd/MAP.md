@@ -5,7 +5,7 @@
 `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd` (`for_profile`), running-instance advertisements (`Running`).
 
 - `adbkey.rs` (the host's adb key in adb's directory, `ANDROID_USER_HOME` else `~/.android`: loaded, or made in adb's format (2048-bit PKCS#8 PEM, mode 0600, and `adbkey.pub`, 0644), and adbd's token signed as adb signs it; sim-android re-exports it)
-- `balloon_driver.rs` (`-balloon`'s driver loaded without root (#2719): `virtio_balloon.ko` and what it needs read from the image's `system_dlkm` (else `vendor_dlkm`, else vendor's `/lib/modules`), and the archive appended after the ramdisk with first-stage init's module lists extended; also x86 `virtio-gpu.ko` on a 6.12+ kernel (#4983), merged into the same archive)
+- `balloon_driver.rs` (`-balloon`'s driver loaded without root (#2719): `virtio_balloon.ko` and what it needs read from the image's `system_dlkm` (else `vendor_dlkm`, else vendor's `/lib/modules`), and the archive appended after the ramdisk with first-stage init's module lists extended; also x86 `virtio-gpu.ko` (#4983, #5423), merged into the same archive)
 - `bootconfig.rs` (Linux bootconfig: `androidboot.*` properties appended to the initrd, with its size, checksum and magic trailer)
 - `bundle.rs` (AVDs as portable bundles (#170): a stopped AVD's simee disks, `config.ini` and `boot.prop` with no host path, its system image named by content)
 - `cache.rs` (parsed `.ini` files remembered by (path, mtime, ctime, size, inode) so resolving a device doesn't re-read every AVD (#256))
@@ -25,5 +25,5 @@
 - `system_ca.rs` (the CAs declared for an AVD's image in `<avd>/simee/system-ca/` and the patch a boot lays over the system disk: the files in the system ext4 or EROFS (#2279), vbmeta's `HASHTREE_DISABLED`; what `network_inspect` checks first (#713))
 - `testing.rs` (fixture system images (`testing` feature))
 - `unmodified.rs` (`-unmodified-image` and `simee.image=unmodified`: a boot of the Android image as shipped, and what is refused beside it)
-- `vendor_fix.rs` (the `sim_core::vendor_fix` fixes for an AVD's image as writes over the system disk's in-memory copy: the file found in super's ext4 `vendor`, rewritten in place at its extents (#1542))
+- `vendor_fix.rs` (the `sim_core::vendor_fix` fixes for an AVD's image as writes over the system disk's in-memory copy: the file found in super's ext4 `vendor`, rewritten in place at its extents (#1542); the guest driver's sleeping waits, which a KVM boot asks for (#5470))
 - `watch_adb.rs` (the API 36 Wear images' USB properties as their boot ends with them, set from the start, so that Android has no reason to stop adbd (#5275))

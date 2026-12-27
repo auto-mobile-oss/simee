@@ -273,37 +273,49 @@ impl<'a> Reader<'a> {
     /// A block that another inode also maps (ext4's `shared_blocks`) is an error too: a write
     /// there would change a second file.
     pub fn byte_runs(&self, path: &str, at: u64, len: u64) -> io::Result<Vec<(u64, u64)>> {
+        Ok(self.byte_runs_of(path, &[(at, len)])?.concat())
+    }
+
+    /// [`Reader::byte_runs`] for each (byte, length) of `ranges`, in their order. Whether another inode maps one of the blocks
+    /// takes a look at every inode, which is done once for all of them.
+    pub fn byte_runs_of(&self, path: &str, ranges: &[(u64, u64)]) -> io::Result<Vec<Vec<(u64, u64)>>> {
         let ino = self.lookup(path)?;
         let inode = self.regular_inode(path, ino)?;
-        let end =
-            at.checked_add(len).filter(|&e| e <= inode.size).ok_or_else(|| bad(format!("{path}: bytes {at}+{len} are past its end")))?;
         if inode.flags & EXTENTS_FL == 0 || inode.flags & INLINE_DATA_FL != 0 {
             return Err(bad(format!("{path} keeps its data inline or block-mapped, not in extents")));
         }
         let mut runs = Vec::new();
         self.extents(&inode.i_block, MAX_DEPTH, &mut self.extent_budget(inode.size), &mut runs)?;
-        let mut out = Vec::new();
-        let mut pos = at;
-        while pos < end {
-            let n = pos / self.block;
-            let (logical, physical, _) = runs
-                .iter()
-                .find(|(logical, physical, count)| *physical != 0 && (*logical..logical + count).contains(&n))
-                .ok_or_else(|| bad(format!("{path}: byte {pos} is in a hole or an unwritten extent")))?;
-            let take = (self.block - pos % self.block).min(end - pos);
-            let off = (physical + (n - logical))
-                .checked_mul(self.block)
-                .and_then(|b| b.checked_add(pos % self.block))
-                .filter(|o| o.checked_add(take).is_some_and(|e| e <= self.len))
-                .ok_or_else(|| bad(format!("{path}: byte {pos} maps past the filesystem's end")))?;
-            out.push((off, take));
-            pos += take;
+        let mut all = Vec::with_capacity(ranges.len());
+        for &(at, len) in ranges {
+            let end = at
+                .checked_add(len)
+                .filter(|&e| e <= inode.size)
+                .ok_or_else(|| bad(format!("{path}: bytes {at}+{len} are past its end")))?;
+            let mut out = Vec::new();
+            let mut pos = at;
+            while pos < end {
+                let n = pos / self.block;
+                let (logical, physical, _) = runs
+                    .iter()
+                    .find(|(logical, physical, count)| *physical != 0 && (*logical..logical + count).contains(&n))
+                    .ok_or_else(|| bad(format!("{path}: byte {pos} is in a hole or an unwritten extent")))?;
+                let take = (self.block - pos % self.block).min(end - pos);
+                let off = (physical + (n - logical))
+                    .checked_mul(self.block)
+                    .and_then(|b| b.checked_add(pos % self.block))
+                    .filter(|o| o.checked_add(take).is_some_and(|e| e <= self.len))
+                    .ok_or_else(|| bad(format!("{path}: byte {pos} maps past the filesystem's end")))?;
+                out.push((off, take));
+                pos += take;
+            }
+            all.push(out);
         }
-        let blocks: Vec<(u64, u64)> = out.iter().map(|(off, n)| (off / self.block, (off + n - 1) / self.block)).collect();
+        let blocks: Vec<(u64, u64)> = all.iter().flatten().map(|(off, n)| (off / self.block, (off + n - 1) / self.block)).collect();
         if self.shared_with_another(ino, &blocks)? {
             return Err(bad(format!("{path}: a block it would change is also mapped by another file")));
         }
-        Ok(out)
+        Ok(all)
     }
 
     /// Whether any in-use inode but `ino` maps a block in `blocks` (inclusive ranges). An inode
@@ -457,6 +469,7 @@ pub(crate) mod tests {
         let twin = inode(0o100644, 1, data.len() as u64, &[(last - 8, half), (last - 8 + half + 1, 6 - half)], 0).expect("inode");
         file.write_all_at(&twin, inode_offset(&file, 14)).expect("twin");
         let err = r.byte_runs("/etc/plat.cil", 0, 10).expect_err("shared");
+        assert!(r.byte_runs_of("/etc/plat.cil", &[(0, 10)]).is_err(), "by the other call too");
         assert!(err.to_string().contains("another file"), "{err}");
         // A link count of 0 is a deleted inode, whose stale extents don't count.
         let mut gone = twin;
@@ -566,6 +579,9 @@ pub(crate) mod tests {
         assert_eq!(r.byte_runs("/etc/plat.cil", at, len).expect("runs").len(), 3, "a run per block touched");
         assert_eq!(read_runs(at, len), data[at as usize..(at + len) as usize]);
         assert_eq!(read_runs(data.len() as u64 - 3, 3), data[data.len() - 3..]);
+        let two = r.byte_runs_of("/etc/plat.cil", &[(at, len), (0, 1)]).expect("runs of both");
+        assert_eq!(two, [r.byte_runs("/etc/plat.cil", at, len).expect("runs"), r.byte_runs("/etc/plat.cil", 0, 1).expect("runs")]);
+        assert!(r.byte_runs_of("/etc/plat.cil", &[(0, 1), (data.len() as u64, 1)]).is_err(), "one past the end");
         let past = r.byte_runs("/etc/plat.cil", data.len() as u64 - 3, 4).expect_err("past the end");
         assert!(past.to_string().contains("past its end"), "{past}");
         assert!(r.byte_runs("/etc", 0, 1).is_err(), "a directory");

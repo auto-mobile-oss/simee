@@ -245,6 +245,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "type",
     "key",
     "open_url",
+    "apk_check",
     "install",
     "uninstall",
     "launch",
@@ -354,6 +355,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "crash_reports",
     "failures_watch",
     "logs_watch",
+    "stand_ins",
     "info",
     "network_state",
     "network_flows",
@@ -524,6 +526,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("ca_debug", NEEDS_SIMCTL_OVERRIDE),
     ("ca_debug_state", NEEDS_SIMCTL_OVERRIDE),
     ("reset_keychain", NEEDS_SIMCTL_OVERRIDE),
+    ("keychain_items", NEEDS_SIM_PROCESS),
     ("defaults_read", NEEDS_SIMCTL_OVERRIDE),
     ("defaults_write", NEEDS_SIMCTL_OVERRIDE),
     ("hardware_keyboard", NEEDS_SIMCTL_OVERRIDE),
@@ -535,6 +538,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("cert_remove", NEEDS_SIMCTL_OVERRIDE),
     ("ctrlproxy", NEEDS_SIMCTL_OVERRIDE),
     ("prototype_launch", NEEDS_SIMCTL_OVERRIDE),
+    ("prototype", NEEDS_SIMCTL_OVERRIDE),
 ];
 
 /// The other methods that reach iOS: `devicectl`, the runner or the host alone covers them on an iPhone.

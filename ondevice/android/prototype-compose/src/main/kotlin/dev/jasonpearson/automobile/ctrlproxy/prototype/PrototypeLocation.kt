@@ -147,6 +147,7 @@ class PrototypeLocationModule(
   companion object {
     const val CAPABILITY = "prototype_platform_location_v1"
     private const val UPDATED = "location.updated"
+    private const val POSITION_INTERVAL_MS = 1000L
   }
 
   private val moduleScope by lazy {
@@ -165,7 +166,13 @@ class PrototypeLocationModule(
   private val resubscribes = MutableStateFlow(0)
   override val events = mutableEvents.asSharedFlow()
   // A fix from the host stands in for the device's, permission and services included (#4049).
-  @Volatile private var simulated: LocationFix? = null
+  private val simulation = MutableStateFlow<LocationFix?>(null)
+  private var simulated: LocationFix?
+    get() = simulation.value
+    set(value) {
+      simulation.value = value
+    }
+
   private var lastReal: JsonObject? = null
   override val supportsSimulation = true
   override val simulating: Boolean
@@ -289,6 +296,37 @@ class PrototypeLocationModule(
           }
       }
   }
+
+  /**
+   * Where a `map` with `showUserLocation` draws the user (#4683), or null while there is nothing to
+   * draw: services are off, or the app does not hold the permission. It never asks for it, and
+   * changes neither this module's state nor its events. The grant is read when collection starts
+   * and for each fix, so collect it again after a prompt. A host's simulated fix is drawn as it is.
+   */
+  @OptIn(ExperimentalCoroutinesApi::class)
+  internal fun position(): Flow<LocationFix?> = simulation.flatMapLatest { fix ->
+    when {
+      closed -> flowOf(null)
+      fix != null -> flowOf(normalize(fix, PrototypeLocationAccuracy.PRECISE))
+      source.grant == PrototypeLocationGrant.NONE -> flowOf(null)
+      else -> source.servicesEnabled.flatMapLatest { if (it) devicePosition() else flowOf(null) }
+    }
+  }
+
+  private fun devicePosition(): Flow<LocationFix?> =
+    source
+      .updates(effectiveAccuracy(PrototypeLocationAccuracy.PRECISE), POSITION_INTERVAL_MS, 0.0)
+      .filter { it.valid() }
+      .map { fix ->
+        if (source.grant == PrototypeLocationGrant.NONE) null
+        else normalize(fix, PrototypeLocationAccuracy.PRECISE)
+      }
+      .catch { error ->
+        // The grant or the source went away; a map without the dot is still a map. Never log a fix.
+        if (error is CancellationException || error !is RuntimeException) throw error
+        warn("User position unavailable: ${error.javaClass.simpleName}")
+        emit(null)
+      }
 
   private fun resubscribeOnGrantChange() {
     if (updatesJob?.isActive == true && source.grant != subscribedGrant) resubscribes.value++

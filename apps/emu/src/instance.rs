@@ -670,6 +670,9 @@ impl Instance {
         plan.warn_unpatched();
         #[cfg(soft)]
         self.warn_no_video(&plan);
+        #[cfg(soft)]
+        let sleeps = !emulated
+            && plan.sleep_in_waits(&self.avd, std::env::var(emu_avd::vendor_fix::WAITS_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -747,6 +750,7 @@ impl Instance {
                 let booted = self.booted.clone();
                 let adb = self.delay_adb(opts);
                 let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
+                let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
                         // `-delay-adb`: held clients go to adbd now (the first-boot key push
@@ -759,10 +763,14 @@ impl Instance {
                             return;
                         }
                         booted.store(true, std::sync::atomic::Ordering::Release);
+                        #[cfg(soft)]
+                        if sleeps && let Err(e) = emu_vmm::hv::set_halt_poll(std::time::Duration::ZERO) {
+                            eprintln!("emu: the host still polls for halted vCPUs, which costs CPU while Android draws: {e}");
+                        }
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                        if let Some(l) = &locale {
-                            l.change();
+                        for change in [&locale, &refresh_rate].into_iter().flatten() {
+                            change.change();
                         }
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
                         if let Some(exits) = emu_vmm::exit_counts().filter(|_| verbose) {
@@ -933,6 +941,7 @@ impl Instance {
         let started = std::time::Instant::now();
         let adb = self.delay_adb(opts);
         let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
+        let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
         Ok(emu_vmm::soft::Config {
             qemu,
             // Short: unix socket paths are limited to 108 bytes.
@@ -954,8 +963,8 @@ impl Instance {
                     }
                     // On stdout, like the launch line: tools can watch for it.
                     println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                    if let Some(l) = &locale {
-                        l.change();
+                    for change in [&locale, &refresh_rate].into_iter().flatten() {
+                        change.change();
                     }
                 }
             })),
@@ -1401,9 +1410,9 @@ pub struct BootPlan {
     /// first-stage init loads from an archive after the ramdisk, or why there is none (the boot
     /// goes on; only a root shell can load it then). None without `-balloon` or in software mode.
     pub balloon_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
-    /// The x86 GPU driver (#4983, `emu_avd::balloon_driver::gpu`), loaded by first-stage init with
-    /// the balloon's, or why the image has none (the boot goes on as it was). None on arm64 (not
-    /// tried on a Mac) and on a kernel that loads it in time.
+    /// The x86 GPU driver (#4983, #5423, `emu_avd::balloon_driver::gpu`), loaded by first-stage init
+    /// with the balloon's, or why the image has none (the boot goes on as it was). None on arm64 and
+    /// on a board without virtio-gpu ([`pipe_gles`]).
     pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
     /// The first stage's `/init` (#4826, `emu_avd::init_wait`): the image's own without a 2 s wait, or as shipped, or a setting that
     /// can't be read (the boot refuses to start). None on arm64 and on API 30 and older, which boot as they are.
@@ -1558,9 +1567,8 @@ impl BootPlan {
             // Neither x86 board has a balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64() && !as_shipped)
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
-            gpu_driver: (avd.is_x86_64() && !as_shipped)
-                .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose())
-                .flatten(),
+            gpu_driver: (avd.is_x86_64() && !pipe_gles(avd) && !as_shipped)
+                .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string())),
             init: None,
             timeouts: None,
             watch_adb: None,
@@ -1779,6 +1787,35 @@ impl BootPlan {
 }
 
 impl BootPlan {
+    /// For a guest on KVM: has the guest's graphics driver sleep while it waits for the host, in memory (#5470,
+    /// `emu_avd::vendor_fix::sleeping_waits`), `var` being `EMU_GUEST_WAITS`'s value. Whether this boot has it: not one as
+    /// shipped, nor an image with another driver.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn sleep_in_waits(&mut self, avd: &Avd, var: Option<&str>) -> std::result::Result<bool, String> {
+        if !emu_avd::vendor_fix::waits_wanted(var)? || self.unmodified.is_some() {
+            return Ok(false);
+        }
+        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source).unwrap_or_else(|why| {
+            eprintln!("emu: Android spins while it waits for the renderer on this boot: {why}");
+            Default::default()
+        });
+        Ok(self.lay_over_system(patch))
+    }
+
+    /// Adds `patch` to what the system disk's in-memory copy gets. Whether there was anything to add.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn lay_over_system(&mut self, patch: emu_avd::vendor_fix::Patch) -> bool {
+        let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system").filter(|_| !patch.is_empty()) else { return false };
+        let mut writes = system.patch.take().map(|p| p.to_vec()).unwrap_or_default();
+        writes.extend(patch.writes);
+        system.patch = Some(std::sync::Arc::new(writes));
+        eprintln!(
+            "emu: Android's graphics driver is changed in memory: it sleeps while it waits for the renderer ({}=stock boots it as shipped)",
+            emu_avd::vendor_fix::WAITS_ENV
+        );
+        true
+    }
+
     /// Says on stderr which of the system disk's patches this boot goes without, and why.
     #[cfg_attr(not(boots), allow(dead_code))]
     fn warn_unpatched(&self) {
@@ -3985,6 +4022,29 @@ mod tests {
         assert!(!phone.to_string().contains("vendor    fix"), "{phone}");
     }
 
+    /// On KVM the guest's waits for the host are changed beside the other patches (#5470), but not on a boot as shipped or with
+    /// `EMU_GUEST_WAITS=stock`, and an image without the driver they are for boots as it is.
+    #[test]
+    fn the_guests_waits_are_changed_beside_the_other_patches() {
+        let s = sdk("waits");
+        let avd = s.env.load("x86").expect("load");
+        let system = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
+        let mut p = BootPlan::new(&avd, &Opts::default(), None);
+        assert_eq!(p.sleep_in_waits(&avd, None), Ok(false), "no vendor partition to change");
+        assert_eq!(p.sleep_in_waits(&avd, Some("stock")), Ok(false));
+        assert!(p.sleep_in_waits(&avd, Some("off")).is_err());
+        assert!(!p.lay_over_system(Default::default()));
+        assert_eq!(system(&p), None);
+
+        let patch = |at| emu_avd::vendor_fix::Patch { writes: vec![(at, vec![1])], fixed: vec!["waits"] };
+        assert!(p.lay_over_system(patch(7)) && p.lay_over_system(patch(9)));
+        assert_eq!(system(&p).as_deref(), Some(&vec![(7, vec![1]), (9, vec![1])]));
+
+        let mut shipped = BootPlan::new(&avd, &Opts { unmodified_image: true, ..Opts::default() }, None);
+        assert_eq!(shipped.sleep_in_waits(&avd, None), Ok(false));
+        assert_eq!(system(&shipped), None);
+    }
+
     /// sim-core's test root CA (`0297e8ef.0`).
     const ROOT: &str = "-----BEGIN CERTIFICATE-----
 MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
@@ -4102,9 +4162,9 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(missing.to_string().contains("balloon   no driver at boot"), "{missing}");
     }
 
-    /// An x86_64 image on a 6.12 kernel gets its GPU driver from first-stage init (#4983), alone or
-    /// with the balloon's in one archive; arm64 and older kernels get nothing; a missing module is
-    /// a line on stderr and the boot goes on.
+    /// An x86_64 image gets its GPU driver from first-stage init (#4983, #5423), alone or with the
+    /// balloon's in one archive; arm64 and a board without virtio-gpu get nothing; a missing module
+    /// is a line on stderr and the boot goes on.
     #[test]
     fn x86_gpu_driver_is_appended_to_the_first_stage_module_list() {
         const GPU: &[u8] = b"\x7fELF\0vermagic=6.12.81-android16-6-gabc SMP preempt mod_unload x86_64\0";
@@ -4136,17 +4196,15 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         both.balloon_driver = Some(emu_avd::balloon_driver::find(&dir).map_err(|e| e.to_string()));
         assert_eq!(modules_load(&both), "virtio_mmio.ko\nvirtio_balloon.ko\nvirtio_dma_buf.ko\nvirtio-gpu.ko\n");
 
-        // arm64 is left alone until somebody has tried it on a Mac.
+        // arm64 is left alone: the one API 37 image tried on a Mac loads it in time (#4983).
         let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
         assert!(arm.gpu_driver.is_none());
 
-        // A 6.6 kernel loads it in time.
+        // An older kernel's too (#5423).
         let old = std::str::from_utf8(GPU).expect("utf8").replace("6.12.81", "6.6.66").into_bytes();
         emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", &old), ("modules.dep", b"")]);
         let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
-        assert!(plan.gpu_driver.is_none());
-        assert!(plan.initrd().expect("initrd").starts_with(&ramdisk));
-        assert_eq!(plan.initrd().expect("initrd").len(), ramdisk.len() + plan.bootconfig.encode().len());
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\n");
 
         // A module missing: the plan says so and the boot goes on with the image's ramdisk.
         emu_avd::testing::system_img_dlkm(&dir, &[("modules.dep", b"")]);

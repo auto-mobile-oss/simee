@@ -1213,8 +1213,10 @@ LINT_ONLY = {"scripts/lint.sh"}
 # The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
 # Bazel builds both halves (docs/bazel.md "On-device iOS", "On-device Android"): their rules, the
 # module file, the Android Maven pin script, the flags they share with the Rust pilot and the root
-# package (which serves ondevice's shared test data) are inputs too.
+# package (which serves ondevice's shared test data) are inputs too, and so are the prototype contract
+# and corpus, which ondevice/ links to (#4056).
 ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|scripts/ondevice-bazel-pin\.py$|bazel/"
+                      r"|crates/sim-prototype/(?:contract|testdata/prototype-spec)/"
                       r"|scripts/ondevice-test-failures\.py$"
                       r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
 CI_YML = ".github/workflows/ci.yml"

@@ -459,6 +459,8 @@ pub struct State {
     pub foreground: device_header::Watch,
     /// The touch ripples ([`ripple`], #3443).
     pub ripple: ripple::Ripples,
+    /// The `highlight` method's shapes over the screen ([`highlights`], #2525).
+    pub highlights: highlights::Highlights,
     /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
     pub thumbs: thumbs::Thumbs,
     /// The New device sheet and its calls ([`new_device`]).
@@ -1003,6 +1005,7 @@ fn init() -> State {
         lease: lease_notice::Watch::default(),
         foreground: device_header::Watch::default(),
         ripple: ripple::Ripples::default(),
+        highlights: highlights::Highlights::default(),
         thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
         sidebar: sidebar::Live::default(),
@@ -1411,6 +1414,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
         s.thumbs.connect(w.clone());
+        s.highlights.start(w.clone());
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
@@ -1450,6 +1454,7 @@ fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     if let Some(live) = &s.live {
         live.set_visible(visible);
     }
+    s.highlights.set_visible(visible);
     split_view::set_visible(s, visible);
 }
 
@@ -1906,6 +1911,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed = true;
         tx.wake_after(mark::FRAME);
     }
+    changed |= highlights::poll(s, tx);
     // Option held or let go with the pointer still: the two touch points show or go (#1176).
     if two_fingers::on_mods(s, tx.mods()) {
         tx.request_poll();
@@ -2710,6 +2716,7 @@ scene_sets![
     events::SCENES,
     failures_pane::SCENES,
     health::SCENES,
+    highlights::SCENES,
     host_look::PANE_SCENES,
     host_look::SCENES,
     hud::SCENES,

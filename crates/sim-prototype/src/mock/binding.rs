@@ -1,8 +1,9 @@
 //! Placeholder binding for canned mock responses: `{params.id}`, `{query.q}` and `{body:/pointer}`,
 //! the same placeholder family as specs and no expressions. A string that is exactly one
 //! placeholder takes the bound value's type; a placeholder inside longer text is interpolated as
-//! text. An unbound placeholder is `null` (exact) or empty (interpolated). Ported from AutoMobile's
-//! `prototypeMockBinding.ts`.
+//! text. An unbound placeholder is `null` (exact) or empty (interpolated). A broadcast also binds
+//! `{item}` and `{item:/pointer}`, the item a write stored; elsewhere those stay as written. Ported
+//! from AutoMobile's `prototypeMockBinding.ts`.
 
 use super::MockError;
 use crate::json::{js_stringify, utf16_len};
@@ -16,10 +17,13 @@ pub(super) struct BindingContext<'a> {
     pub params: &'a BTreeMap<String, String>,
     pub query: &'a BTreeMap<String, String>,
     pub body: Option<&'a Value>,
+    /// The stored item of a collection write; only a broadcast has one.
+    pub item: Option<&'a Value>,
 }
 
 /// The token of the placeholder that starts at byte `at` (a `{`), and the index just past its `}`.
-fn placeholder_at(text: &str, at: usize) -> Option<(&str, usize)> {
+/// `items` says whether `{item}` is one.
+fn placeholder_at(text: &str, at: usize, items: bool) -> Option<(&str, usize)> {
     let rest = &text[at + 1..];
     let close = rest.find('}')?;
     let token = &rest[..close];
@@ -29,8 +33,10 @@ fn placeholder_at(text: &str, at: usize) -> Option<(&str, usize)> {
         name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     } else if let Some(name) = token.strip_prefix("query.") {
         plain(name)
-    } else if let Some(pointer) = token.strip_prefix("body:/") {
+    } else if let Some(pointer) = token.strip_prefix("body:/").or_else(|| token.strip_prefix("item:/").filter(|_| items)) {
         pointer.is_empty() || plain(pointer)
+    } else if token == "item" {
+        items
     } else {
         false
     };
@@ -38,12 +44,12 @@ fn placeholder_at(text: &str, at: usize) -> Option<(&str, usize)> {
 }
 
 /// Each `{token}` in `text`: its byte range and token, left to right.
-fn placeholders(text: &str) -> Vec<(usize, usize, &str)> {
+fn placeholders(text: &str, items: bool) -> Vec<(usize, usize, &str)> {
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(offset) = text[at..].find('{') {
         let start = at + offset;
-        match placeholder_at(text, start) {
+        match placeholder_at(text, start, items) {
             Some((token, end)) => {
                 found.push((start, end, token));
                 at = end;
@@ -61,6 +67,12 @@ fn lookup<'a>(token: &str, context: &'a BindingContext) -> Option<Cow<'a, Value>
     }
     if let Some(name) = token.strip_prefix("query.") {
         return context.query.get(name).map(|text| Cow::Owned(Value::String(text.clone())));
+    }
+    if token == "item" {
+        return context.item.map(Cow::Borrowed);
+    }
+    if let Some(pointer) = token.strip_prefix("item:") {
+        return resolve_pointer(context.item?, pointer).map(Cow::Borrowed);
     }
     let pointer = token.strip_prefix("body:")?;
     resolve_pointer(context.body?, pointer).map(Cow::Borrowed)
@@ -116,7 +128,7 @@ impl Binder<'_> {
     }
 
     fn bind_text(&mut self, text: &str) -> Result<Value, MockError> {
-        let found = placeholders(text);
+        let found = placeholders(text, self.context.item.is_some());
         if let [(0, end, token)] = found.as_slice()
             && *end == text.len()
         {

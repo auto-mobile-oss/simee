@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["ios", "android", "simulator", "emulator", "mcp"]
 categories = ["command-line-utilities", "development-tools::testing", "emulators"]
-include = ["/Cargo.toml", "/LICENSE", "/src", "/tests"]
+include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/src", "/tests"]
 
 [[bin]]
 name = "simee"
@@ -53,6 +53,10 @@ sim-apple-tooling.workspace = true
 sim-host.workspace = true
 sim-mcp.workspace = true
 toml_edit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The in-device program `tests/parity_backend.rs` adds a keychain item with.
+sim-netshape.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 # The pipe's access list, read back in `tests/transport.rs`.

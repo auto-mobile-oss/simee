@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use emu_hvf::{GuestRam, HostRange};
-use kvm_bindings::kvm_userspace_memory_region;
+use kvm_bindings::{KVM_CAP_HALT_POLL, kvm_enable_cap, kvm_userspace_memory_region};
 use kvm_ioctls::{IoEventAddress, NoDatamatch, VmFd};
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 
@@ -79,6 +79,15 @@ impl Vm {
 
     fn memory(&self) -> std::sync::MutexGuard<'_, Memory> {
         self.memory.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How long the kernel looks for work before it puts a halted vCPU's thread to sleep, at most and for this VM only,
+    /// instead of the host's `halt_poll_ns`. 0 sleeps at once. Callable from any thread while the guest runs; a kernel before
+    /// 5.11 can't, and keeps the host's.
+    pub fn set_halt_poll(&self, max: std::time::Duration) -> Result<()> {
+        let ns = u64::from(u32::try_from(max.as_nanos()).map_err(|_| Error::Invalid("halt polling is at most 4 s"))?);
+        let cap = kvm_enable_cap { cap: KVM_CAP_HALT_POLL, args: [ns, 0, 0, 0], ..Default::default() };
+        self.fd.enable_cap(&cap).map_err(kvm_err("KVM_ENABLE_CAP(halt polling)"))
     }
 
     /// Maps `ram` into the guest at its base address (a slot for each of its regions: nothing is

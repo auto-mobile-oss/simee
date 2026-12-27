@@ -156,6 +156,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `keyboard_profiles` (#2516): CtrlProxy's input method, so native only.
     ("keyboard_profiles", Platform::Android, Support::All, Support::Missing),
     ("prototype", Platform::Android, Support::All, Support::Missing),
+    ("prototype", Platform::Ios, Support::All, Support::Missing),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
     // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
@@ -197,8 +198,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `settle {ready: "ui"}` (#2485): how SpringBoard's screen is waited for on a booted device
     // (the quiet wait has one path). Native: reads through observe's accessibility helper until
     // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
-    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
-    // core tool takes no `backend`, for the core tools/list's size budget).
+    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait
+    // on the path its own `backend` picks for the boot.
     ("settle", Platform::Ios, Support::All, Support::All),
     // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
     // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
@@ -292,6 +293,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `log show` spawned through CoreSimulator; stock is `xcrun simctl spawn <udid> log show`.
     ("logs", Platform::Android, Support::Since(30), Support::All),
     ("logs", Platform::Ios, Support::All, Support::All),
+    // `stand_ins` (#5473) reads the same log by the same two paths.
+    ("stand_ins", Platform::Android, Support::Since(30), Support::All),
     // `signposts {action: start}` on iOS (#3305): the in-device `log stream --signpost`. Native:
     // spawned through CoreSimulator; stock: `xcrun simctl spawn <udid> log stream`. `status` and
     // `stop` act on the server's session and refuse `backend`.
@@ -315,6 +318,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
     // button or assistant command, so `backend: stock` answers `unsupported`.
     ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `keychain_items` (#2518): simee's in-device tool, built with the app's own access groups, asks securityd. Native
+    // starts it through CoreSimulator, stock with `simctl spawn`: `simctl keychain` itself only empties the whole keychain.
+    ("keychain_items", Platform::Ios, Support::All, Support::All),
     // `prototype_launch` (#2528): AutoMobile's prototype agent inserted through CoreSimulator's
     // launch (`DYLD_INSERT_LIBRARIES`) and its handshake checked. Stock: none; no stock tool
     // builds, inserts or talks to the agent, so `backend: stock` answers `unsupported`.
@@ -363,11 +369,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("uninstall", Platform::Ios, Support::All, Support::All),
     ("terminate", Platform::Ios, Support::All, Support::All),
     ("launch", Platform::Ios, Support::All, Support::All),
-    // A simulator made, copied, shut down, erased and deleted (#2451): `simctl`'s of the same names.
+    // A simulator made, copied, booted, shut down, erased and deleted (#2451): `simctl`'s of the same names.
     // Both paths pick the type and runtime, and relocate a copy, the same way. `erase` and
     // `delete` answer null, as a plain `shutdown` does; `shutdown {force}` is native only.
     ("create", Platform::Ios, Support::All, Support::All),
     ("clone", Platform::Ios, Support::All, Support::All),
+    ("boot", Platform::Ios, Support::All, Support::All),
     ("shutdown", Platform::Ios, Support::All, Support::All),
     ("erase", Platform::Ios, Support::All, Support::All),
     ("delete", Platform::Ios, Support::All, Support::All),
@@ -600,6 +607,7 @@ mod tests {
                         include_str!("ios/shake.rs"),
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
+                        include_str!("ios/keychain.rs"),
                         include_str!("ios/stock_apps.rs"),
                         include_str!("ios/stock_lifecycle.rs"),
                         include_str!("ios/stock_settings.rs"),
@@ -608,7 +616,8 @@ mod tests {
                         include_str!("focus_navigate.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("system_alert_ios.rs"),
-                        include_str!("ios/resources.rs")
+                        include_str!("ios/resources.rs"),
+                        include_str!("prototype.rs")
                     )
                 }
                 Platform::Android => {
@@ -626,11 +635,12 @@ mod tests {
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
                         include_str!("android_keystore.rs"),
-                        include_str!("android_prototype.rs"),
+                        include_str!("prototype.rs"),
                         include_str!("ble_peripheral.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),
+                        include_str!("android_stand_ins.rs"),
                         include_str!("add_files.rs"),
                         include_str!("content_seed.rs"),
                         include_str!("android_resources.rs"),
