@@ -6,6 +6,7 @@ extend-exclude = [
   "Cargo.lock",
   # ProtoViewer's third-party notices: other projects' words.
   "ondevice/android/protoviewer/notices.json",
+  "ondevice/android/protoviewer/license-config/licenses/LicenseRef-*.json",
   "*.png",
   # Captured from real devices and SDK repositories: process names and XML as the tools print them.
   "crates/sim-debug/fixtures/",

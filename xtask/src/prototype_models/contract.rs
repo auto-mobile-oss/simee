@@ -23,14 +23,18 @@ impl Json {
         }
     }
 
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Object(members) => members.iter().find(|(name, _)| name == key).map(|(_, value)| value),
             _ => None,
         }
     }
 
-    fn text(&self) -> Option<&str> {
+    pub fn items(&self) -> Option<&[Json]> {
+        if let Json::Array(items) = self { Some(items) } else { None }
+    }
+
+    pub fn text(&self) -> Option<&str> {
         if let Json::String(text) = self { Some(text) } else { None }
     }
 }

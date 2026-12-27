@@ -5,6 +5,7 @@ load("//bazel/android:notices.bzl", "third_party_notices")
 _DEPS = [
     "//ondevice/android/protocol",
     "//ondevice/android/prototype-compose",
+    "//ondevice/android/prototype-map-maplibre",
     "//ondevice/android/prototype-saved",
     "@maven//:androidx_activity_activity_compose",
     "@maven//:androidx_compose_foundation_foundation",
@@ -45,7 +46,14 @@ android_app_module(
 # The licenses screen's list (LicensesActivity): every Maven artifact the app packages.
 third_party_notices(
     name = "notices",
-    licenses = ["license-config/licenses/Apache-2.0.json"],
+    licenses = [
+        "license-config/licenses/Apache-2.0.json",
+        "license-config/licenses/BSD-2-Clause.json",
+        "license-config/licenses/LicenseRef-MapLibre-Native-core.json",
+        "license-config/licenses/LicenseRef-MapLibre-Native-vendored.json",
+        "license-config/licenses/LicenseRef-MapLibre-gestures.json",
+        "license-config/licenses/LicenseRef-MapLibre-java.json",
+    ],
     notices = "notices.json",
     deps = _DEPS,
 )
@@ -60,6 +68,7 @@ dependency_boundary_test(
     modules = [
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-map-maplibre",
         "//ondevice/android/prototype-saved",
     ],
 )
