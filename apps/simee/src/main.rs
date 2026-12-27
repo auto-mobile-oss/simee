@@ -84,6 +84,11 @@ struct Cli {
     /// `SIMEE_IOS_DEVICE_SET` instead.
     #[arg(long, global = true, value_name = "DIR")]
     set: Option<String>,
+    /// simee's state directory for this command, as `SIMEE_STATE_DIR` sets it (which this beats): the
+    /// default socket is `DIR/simee.sock`, so a server and its clients given the same DIR meet there.
+    /// Not with a namespace, which has a state directory of its own.
+    #[arg(long, global = true, value_name = "DIR")]
+    state_dir: Option<std::path::PathBuf>,
     /// Isolate this job's simee under one name (also `SIMEE_NAMESPACE`): a private socket, state
     /// directory, iOS device set and console-port block, each still overridden by its own
     /// variable. See docs/farm.md "Namespaces".
@@ -290,6 +295,10 @@ enum Cmd {
         /// Answer `--fix`'s confirmation.
         #[arg(long, short = 'y', requires = "fix")]
         yes: bool,
+        /// Exit 1 when a finding is `fail` (this host isn't ready), and 2 when the check itself couldn't
+        /// run. Without it, findings don't change the exit status.
+        #[arg(long)]
+        check: bool,
     },
     /// Open the desktop window of this simee's version: one installed beside simee or in its
     /// package's prefix, else (macOS) one in /Applications or ~/Applications, else one fetched
@@ -918,6 +927,9 @@ enum Cmd {
         /// The center, in pixels.
         #[arg(long, num_args = 2, value_names = ["X", "Y"])]
         at: Option<Vec<f64>>,
+        /// What the center is in: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long)]
+        coordinate_space: Option<String>,
         /// The fingers' distance apart at the start, in pixels.
         #[arg(long)]
         distance_start: Option<f64>,
@@ -944,6 +956,9 @@ enum Cmd {
         /// The center of the row, in pixels.
         #[arg(long, num_args = 2, value_names = ["X", "Y"])]
         at: Option<Vec<f64>>,
+        /// What the center is in: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long)]
+        coordinate_space: Option<String>,
         /// swipe: up, down, left or right.
         #[arg(long)]
         direction: Option<String>,
@@ -967,6 +982,9 @@ enum Cmd {
         /// The points' coordinates, X Y pairs.
         #[arg(required = true, num_args = 4.., value_names = ["X", "Y"])]
         points: Vec<f64>,
+        /// What the points are in: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long)]
+        coordinate_space: Option<String>,
         /// Each segment's duration (default 200).
         #[arg(long)]
         segment_ms: Option<u64>,
@@ -999,6 +1017,9 @@ enum Cmd {
         /// Where to drop it, as --from.
         #[arg(long, value_parser = place, requires = "from")]
         to: Option<Value>,
+        /// What the points are in: absolute (pixels, the default), normalized (0-1 of the screen) or percent (0-100).
+        #[arg(long)]
+        coordinate_space: Option<String>,
         /// How long to look for the elements, in milliseconds (default 0: once).
         #[arg(long, requires = "from")]
         search_ms: Option<u64>,
@@ -1143,7 +1164,7 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Android 12+: get, set, verify or reset a package's app links.
+    /// Get, set, verify or reset an app's links: Android 12+'s app links, iOS's universal links.
     AppLinks {
         device: String,
         bundle_id: String,
@@ -1173,8 +1194,8 @@ enum Cmd {
         reset_data: bool,
         #[command(flatten)]
         android: InstallAndroid,
-        /// Android: `native` (streamed over simee's own adb client), `stock` (`adb install`) or
-        /// `auto` (native, falling back to stock); prints the result as JSON, with the path that ran.
+        /// `native` (streamed over simee's own adb client on Android, CoreSimulator on iOS), `stock`
+        /// (`adb install`, `simctl install`) or `auto` (native, falling back to stock); prints the result as JSON, with the path that ran.
         #[arg(long)]
         backend: Option<String>,
     },
@@ -1230,7 +1251,8 @@ enum Cmd {
         /// Android: a user id or `current`.
         #[arg(long)]
         user: Option<String>,
-        /// Android: `native` (simee's guest agent), `stock` (adb) or `auto` (native, falling back to stock).
+        /// `native` (simee's guest agent on Android, CoreSimulator on iOS), `stock` (adb, simctl) or
+        /// `auto` (native, falling back to stock).
         #[arg(long)]
         backend: Option<String>,
     },
@@ -2579,16 +2601,17 @@ enum Cmd {
     /// Move D-pad focus to an element (Android TV, Apple TV), pressing the remote's arrows and reading
     /// the screen after each; prints the path as one JSON line and exits 1 when it wasn't reached
     FocusNavigate(observe_cli::FocusNavigateArgs),
-    /// Android: the system alert on top of the screen (an ANR or crash dialog, a permission prompt)
-    /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
-    /// system process is only ever answered with Wait
+    /// The system alert on top of the screen (a permission prompt; Android's ANR and crash dialogs;
+    /// iOS's paste prompt and an app's own alert) as one JSON line, or `null`; `--press
+    /// accept|deny|<label>` presses its button. An Android system process's ANR is only ever
+    /// answered with Wait
     SystemAlert(observe_cli::SystemAlertArgs),
     /// The share sheet an app has open, as one JSON line: `list` its targets, `select` one by
     /// `--label` or `--bundle-id` (Android), or `dismiss` it
     ShareSheet(observe_cli::ShareSheetArgs),
-    /// Android: a device's opt-in answer to system alerts, applied around its `act`, `tap` and
+    /// A device's opt-in answer to system alerts, applied around its `act`, `tap` and
     /// `swipe` calls and plan steps: `--mode report|allow|deny|allow_once` sets it, `off` clears it,
-    /// no `--mode` reads it. Kept by the process serving the API: it outlasts the call when `simee serve` answers, not in-process
+    /// no `--mode` reads it. Both platforms; a simulator of another device set is named with `--set`. Kept by the process serving the API: it outlasts the call when `simee serve` answers, not in-process
     SystemAlertPolicy(observe_cli::SystemAlertPolicyArgs),
     /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
     /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
@@ -2791,6 +2814,8 @@ enum Cmd {
         /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
         metrics: Option<String>,
+        #[command(flatten)]
+        daemon: Box<ServeDaemon>,
     },
     /// Check or apply a host config: one file with this host's pools, ceilings and server settings (docs/farm.md "A host service").
     Config {
@@ -3079,7 +3104,7 @@ struct McpTls {
 /// `simee mcp --http` as a harness-private daemon (docs/mcp.md "Private daemon").
 #[derive(clap::Args, Debug, Default)]
 struct McpDaemon {
-    /// Write `{pid, addr, version, token_file}` here once listening (atomically, mode 0600), and
+    /// Write `{pid, addr, url, version, token_file, state_dir}` here once listening (atomically, mode 0600), and
     /// remove it on exit. A file naming a running process is refused; a stale one is replaced.
     /// Removing the file makes the server drain and exit.
     #[arg(long, value_name = "PATH", requires = "http")]
@@ -3093,23 +3118,81 @@ struct McpDaemon {
     orphan_idle: Option<u64>,
 }
 
-/// What `simee mcp --http` does once it listens, for a private daemon: the PID file, then the
-/// watchdog. Nothing when no flag is given.
+/// [`McpDaemon`] for `simee serve` (docs/api.md "Private server").
+#[derive(clap::Args, Debug, Default)]
+struct ServeDaemon {
+    /// Write `{pid, version, build, socket, state_dir}` here once listening (atomically, mode 0600),
+    /// and remove it on exit. A file naming a running process is refused; a stale one is replaced.
+    /// Removing the file makes the server drain and exit.
+    #[arg(long, value_name = "PATH")]
+    pid_file: Option<std::path::PathBuf>,
+    /// The process that launched this server: once it is gone and no connection has been open for
+    /// `--orphan-idle`, drain and exit as SIGTERM does (Unix only).
+    #[arg(long, value_name = "PID")]
+    launcher_pid: Option<u32>,
+    /// How long the launcher may be gone, with no connection open, before exiting (default 900).
+    #[arg(long, value_name = "SECS", requires = "launcher_pid")]
+    orphan_idle: Option<u64>,
+}
+
+/// [`daemon_start`] for `simee mcp --http`: it counts MCP sessions.
 fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io::Result<()> {
+    let record = || sim_mcp::daemon::Record::of(running);
+    let flags = (d.pid_file.as_deref(), d.launcher_pid, d.orphan_idle);
+    daemon_start(flags, record, Box::new(running.session_counter()), |reason| {
+        // As a SIGTERM: calls in flight cancel, and a signal that came first owns the drain.
+        if sim_api::shutdown::begin(15) {
+            sim_core::serve_log::info("simee::mcp", &format!("simee mcp: {reason}: shutting down"));
+            mcp_drain(15)
+        }
+    })
+}
+
+/// [`daemon_start`] for `simee serve` on `socket`: it counts connections, those that came and went
+/// between two looks too.
+fn serve_daemon_start(d: &ServeDaemon, socket: &std::path::Path) -> std::io::Result<()> {
+    // A Windows pipe's name is absolute as it is.
+    let bound = if cfg!(unix) { std::path::absolute(socket)? } else { socket.to_owned() };
+    let seen = std::cell::Cell::new(0);
+    let connections = move || {
+        let (open, made) = sim_api::connections();
+        open + (made - seen.replace(made))
+    };
+    let flags = (d.pid_file.as_deref(), d.launcher_pid, d.orphan_idle);
+    daemon_start(
+        flags,
+        || sim_mcp::daemon::Record::of_socket(&bound),
+        Box::new(connections),
+        |reason| {
+            sim_core::serve_log::info("simee", &format!("simee serve: {reason}: shutting down"));
+            sim_mcp::daemon::remove_registered();
+            sim_api::shutdown::terminate();
+        },
+    )
+}
+
+/// What a server does once it listens, for a private daemon: the PID file, then the watchdog, which
+/// calls `end`. The flags are `--pid-file`, `--launcher-pid` and `--orphan-idle`; nothing when none
+/// is given.
+fn daemon_start(
+    (pid_file, launcher, orphan_idle): (Option<&std::path::Path>, Option<u32>, Option<u64>),
+    record: impl FnOnce() -> sim_mcp::daemon::Record,
+    sessions: Box<dyn Fn() -> usize + Send>,
+    end: impl FnOnce(sim_mcp::daemon::Reason) + Send + 'static,
+) -> std::io::Result<()> {
     use sim_mcp::daemon;
-    let launcher = d.launcher_pid;
     // Before any file is written: a launcher that can't be watched refuses the start.
     if let Some(pid) = launcher {
         daemon::process_alive(pid)?;
     }
-    let file = match &d.pid_file {
+    let file = match pid_file {
         Some(path) => {
             let alive = |pid| daemon::process_alive(pid).unwrap_or(true);
-            let file = daemon::PidFile::write(path, &daemon::Record::of(running), alive)?;
+            let file = daemon::PidFile::write(path, &record(), alive)?;
             daemon::register(&file);
             // The process ends in `exit`, which runs no destructors: the drain removes the file.
             std::mem::forget(file);
-            Some(path.clone())
+            Some(path.to_owned())
         }
         None => None,
     };
@@ -3118,18 +3201,12 @@ fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io:
     }
     let watch = daemon::Watch {
         launcher_alive: launcher.map(|pid| Box::new(move || daemon::process_alive(pid).unwrap_or(true)) as Box<dyn Fn() -> bool + Send>),
-        sessions: Box::new(running.session_counter()),
+        sessions,
         pid_file: file,
-        idle: d.orphan_idle.map_or(daemon::DEFAULT_ORPHAN_IDLE, std::time::Duration::from_secs),
+        idle: orphan_idle.map_or(daemon::DEFAULT_ORPHAN_IDLE, std::time::Duration::from_secs),
         poll: daemon::POLL,
     };
-    daemon::spawn(watch, |reason| {
-        // As a SIGTERM: calls in flight cancel, and a signal that came first owns the drain.
-        if sim_api::shutdown::begin(15) {
-            sim_core::serve_log::info("simee::mcp", &format!("simee mcp: {reason}: shutting down"));
-            mcp_drain(15)
-        }
-    })?;
+    daemon::spawn(watch, end)?;
     Ok(())
 }
 
@@ -3354,6 +3431,11 @@ fn main() -> Result<()> {
             sim_core::serve_log::error("simee", &format!("simee: {e:#}"));
             std::process::exit(1);
         }
+        // An error is 1, which `doctor --check` keeps for a host that isn't ready (#5500).
+        if matches!(Cli::try_parse_from(std::env::args_os()), Ok(Cli { command: Cmd::Doctor { check: true, .. }, .. })) {
+            eprintln!("Error: {e:?}");
+            std::process::exit(doctor::NOT_CHECKED);
+        }
     })
 }
 
@@ -3373,6 +3455,9 @@ fn real_main() -> Result<()> {
         Some(cli) => cli,
         None => Cli::parse_from(args),
     };
+    if let Some(dir) = &cli.state_dir {
+        namespace::enter_state_dir(dir, namespace.as_deref())?;
+    }
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
@@ -3395,7 +3480,7 @@ fn real_main() -> Result<()> {
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket, log, metrics, .. } => {
+        Cmd::Serve { socket, log, metrics, daemon, .. } => {
             log.install("serve", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
@@ -3407,8 +3492,9 @@ fn real_main() -> Result<()> {
             sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
             keep_applied("serve")?;
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
-            let code = sim_api::serve(&path)?;
-            std::process::exit(code);
+            let served = sim_api::serve(&path, || serve_daemon_start(daemon, &path));
+            sim_mcp::daemon::remove_registered();
+            std::process::exit(served?);
         }
         Cmd::TranscodeWorker => {
             let code = sim_api::run_transcode_worker().map_err(anyhow::Error::msg)?;
@@ -4011,7 +4097,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 write!(out, "{}", list_text(&devices)?)?;
             }
         }
-        Cmd::Doctor { json, fix, yes } => {
+        Cmd::Doctor { json, fix, yes, check } => {
             let mut r = call("doctor", json!({}))?;
             if fix {
                 let mut ask = |q: &str| ask_a_person(q);
@@ -4028,6 +4114,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     }
                 }
                 write!(out, "{}", doctor::text(&r))?;
+            }
+            if check {
+                doctor::check(&r)?;
             }
         }
         Cmd::FormFactors { json, platform } => {
@@ -4753,22 +4842,28 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display } => {
+        Cmd::Pinch { device, scale, direction, rotation, at, coordinate_space, distance_start, distance_end, duration_ms, display } => {
             let gesture = PinchArgs { scale, direction, rotation, at, distance_start, distance_end, duration_ms, display };
-            writeln!(out, "{}", pinch_line(&call("pinch", pinch_params(&device, gesture))?))?;
+            let mut params = pinch_params(&device, gesture);
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
+            writeln!(out, "{}", pinch_line(&call("pinch", params)?))?;
             input = true;
         }
-        Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display } => {
+        Cmd::MultiTouch { device, action, fingers, at, coordinate_space, direction, distance, spacing, duration_ms, display } => {
             let gesture = MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms, display };
-            let r = call("multi_touch", multi_touch_params(&device, gesture)?)?;
+            let mut params = multi_touch_params(&device, gesture)?;
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
+            let r = call("multi_touch", params)?;
             writeln!(out, "{} fingers, {} px apart", r["fingers"], number(&r["finger_spacing"]))?;
             if let Some(w) = r["warning"].as_str() {
                 writeln!(err, "simee: {w}")?;
             }
             input = true;
         }
-        Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display } => {
-            call("drag_path", drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms, &display)?)?;
+        Cmd::DragPath { device, points, coordinate_space, segment_ms, hold_ms, release_hold_ms, display } => {
+            let mut params = drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms, &display)?;
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
+            call("drag_path", params)?;
             input = true;
         }
         Cmd::DragAndDrop {
@@ -4779,6 +4874,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             to_y,
             from,
             to,
+            coordinate_space,
             search_ms,
             hold_ms,
             duration_ms,
@@ -4792,6 +4888,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             put(
                 &mut params,
                 [
+                    ("coordinate_space", json!(coordinate_space)),
                     ("search_ms", json!(search_ms)),
                     ("hold_ms", json!(hold_ms)),
                     ("duration_ms", json!(duration_ms)),
@@ -7978,7 +8075,7 @@ mod tests {
     #[test]
     fn pinch_and_multi_touch_parse_and_send_what_was_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display }) =
+        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display, .. }) =
             parse(&["pinch", "Pixel", "--scale", "2", "--rotation", "-45", "--at", "500", "900"])
         else {
             panic!("pinch didn't parse");
@@ -7987,6 +8084,9 @@ mod tests {
             pinch_params(&device, PinchArgs { scale, direction, rotation, at, distance_start, distance_end, duration_ms, display });
         assert_eq!(params, json!({"device": "Pixel", "display": "main", "x": 500.0, "y": 900.0, "scale": 2.0, "rotation_degrees": -45.0}));
         assert!(parse(&["pinch", "Pixel", "--at", "500"]).is_err(), "--at takes X and Y");
+        assert!(
+            matches!(parse(&["pinch", "Pixel", "--at", "50", "50", "--coordinate-space", "percent"]), Ok(Cmd::Pinch { coordinate_space: Some(ref c), .. }) if c == "percent")
+        );
         assert_eq!(
             pinch_line(&json!({"distance_start": 180, "distance_end": 360, "scale": 2, "rotation_degrees": 0})),
             "180 -> 360 px apart, scale 2"
@@ -7996,7 +8096,7 @@ mod tests {
             "300 -> 150 px apart, scale 0.5, turned -45°"
         );
 
-        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display }) =
+        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display, .. }) =
             parse(&["multi-touch", "Pixel", "long-press", "--fingers", "3", "--spacing", "120", "--duration-ms", "1500"])
         else {
             panic!("multi-touch didn't parse");
@@ -8020,7 +8120,7 @@ mod tests {
     #[test]
     fn multi_touch_refuses_an_unknown_action_in_the_cli_spelling() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display }) =
+        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display, .. }) =
             parse(&["multi-touch", "Pixel", "pinch"])
         else {
             panic!("multi-touch didn't parse");
@@ -8344,7 +8444,7 @@ mod tests {
     #[test]
     fn drag_path_parses_pairs_into_points() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display }) =
+        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display, .. }) =
             parse(&["drag-path", "Pixel", "100", "200", "300", "400", "500", "-1", "--segment-ms", "150", "--hold-ms", "600"])
         else {
             panic!("drag-path didn't parse");
@@ -8372,7 +8472,7 @@ mod tests {
     #[test]
     fn gestures_take_display() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display }) =
+        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display, .. }) =
             parse(&["pinch", "Duo", "--scale", "0.5", "--display", "inner"])
         else {
             panic!("pinch --display didn't parse");
@@ -8381,7 +8481,7 @@ mod tests {
             pinch_params(&device, PinchArgs { scale, direction, rotation, at, distance_start, distance_end, duration_ms, display });
         assert_eq!(params["display"], "inner");
 
-        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display }) =
+        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display, .. }) =
             parse(&["multi-touch", "Duo", "tap", "--display", "outer"])
         else {
             panic!("multi-touch --display didn't parse");
@@ -8391,7 +8491,7 @@ mod tests {
                 .expect("a known action");
         assert_eq!(params["display"], "outer");
 
-        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display }) =
+        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display, .. }) =
             parse(&["drag-path", "Duo", "1", "2", "3", "4", "--display", "inner"])
         else {
             panic!("drag-path --display didn't parse");
@@ -9294,6 +9394,18 @@ mod tests {
         assert!(parse(&["mcp", "--pid-file", "/tmp/m.pid"]).is_err(), "stdio has no PID file");
         assert!(parse(&["mcp", "--http", "--launcher-pid", "42"]).is_ok());
         assert!(parse(&["mcp", "--http", "--orphan-idle", "30"]).is_err(), "an idle window needs a launcher");
+    }
+
+    #[test]
+    fn serve_takes_the_same_pid_file_and_orphan_flags() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Serve { daemon, .. }) = parse(&["serve", "--pid-file", "/tmp/s.pid", "--launcher-pid", "42", "--orphan-idle", "30"])
+        else {
+            panic!("parsed")
+        };
+        assert_eq!(daemon.pid_file.as_deref(), Some(std::path::Path::new("/tmp/s.pid")));
+        assert_eq!((daemon.launcher_pid, daemon.orphan_idle), (Some(42), Some(30)));
+        assert!(parse(&["serve", "--orphan-idle", "30"]).is_err(), "an idle window needs a launcher");
     }
 
     #[test]

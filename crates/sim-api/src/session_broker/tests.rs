@@ -515,6 +515,7 @@ fn a_device_named_like_the_hardware_is_not_that_hardware() {
 
 /// A namespace's first iOS open makes the namespace's device set (#5505); a set somebody named and
 /// mistyped is refused as every read of it is (#409).
+#[cfg(unix)] // a device set is a `/`-rooted path (iOS simulators, macOS hosts); a Windows temp dir is not
 #[test]
 fn session_open_makes_only_the_namespaces_own_device_set() {
     let dir = state_dir("own-set");

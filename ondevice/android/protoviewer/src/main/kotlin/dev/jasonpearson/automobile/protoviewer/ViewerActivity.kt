@@ -361,10 +361,12 @@ private class ViewerContent(
         PrototypePlatform(
           PrototypeCaptureModules.retain(
             listOfNotNull(
+              // Without a prompt of its own: import refuses location.request, which is sensitive.
               PrototypeLocationModule(AndroidLocationSource(context)),
               PrototypeBiometricModule(AndroidBiometricSource(activity)),
               PrototypeNotificationsModule(AndroidNotificationSource(activity)),
-              // Camera and microphone prompt only when the spec calls permissions.request.
+              // Camera, microphone and location prompt only when the spec calls
+              // permissions.request.
               // Nothing here takes a picture or records sound, and docs/protoviewer/privacy.md says
               // so. A module that does (#4055) must change that page in the same change.
               PrototypePermissionsModule(androidPrototypePermissionSources(activity)),

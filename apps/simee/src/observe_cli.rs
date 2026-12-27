@@ -10,7 +10,8 @@
 
 use std::io::Write;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 /// `simee observe`'s arguments.
@@ -67,6 +68,10 @@ pub struct ObserveArgs {
     /// method and parameters that do it.
     #[arg(long)]
     pub suggest: Option<u32>,
+    /// Also a picture of the main display taken right after the read, written to this PNG file; the
+    /// frame's `screenshot` says its size and how long after the frame it was taken (`skew_ms`).
+    #[arg(long, value_name = "FILE")]
+    pub screenshot: Option<std::path::PathBuf>,
 }
 
 fn focus_arg(s: &str) -> Result<Value, String> {
@@ -271,7 +276,8 @@ pub struct SystemAlertPolicyArgs {
     /// Set the policy: `off` (clears it), `report`, `allow`, `deny` or `allow_once`. Without it, reads it.
     #[arg(long)]
     pub mode: Option<String>,
-    /// Buttons to press by alert text, a JSON list: `[{"text_contains":"location","button":"Don't allow"}]`.
+    /// Buttons to press by alert text, a JSON list: `[{"text_contains":"location","button":"Don't allow"}]`;
+    /// `"leave":true` instead of `button` leaves that alert showing.
     #[arg(long = "match")]
     pub matches: Option<String>,
 }
@@ -322,7 +328,17 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     if let Some(n) = a.suggest {
         params["suggest"] = json!(n);
     }
-    let frame = call("observe", params)?;
+    if a.screenshot.is_some() {
+        params["screenshot"] = json!(true);
+    }
+    let mut frame = call("observe", params)?;
+    if let Some(path) = a.screenshot {
+        let png = frame["screenshot"].as_object_mut().and_then(|s| s.remove("png"));
+        let png = png.as_ref().and_then(Value::as_str).context("the answer has no picture")?;
+        let png = base64::engine::general_purpose::STANDARD.decode(png)?;
+        std::fs::write(&path, png).with_context(|| path.display().to_string())?;
+        frame["screenshot"]["path"] = json!(path);
+    }
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
     Ok(())
 }
@@ -726,6 +742,19 @@ mod tests {
         s.run(&["keyboard", "UDID", "--hide"]).expect("keyboard");
         assert_eq!(s.calls[0].1, json!({"device": "UDID", "wait_ms": 800}));
         assert_eq!(s.calls[1].1, json!({"device": "UDID", "hide": true}));
+    }
+
+    #[test]
+    fn a_picture_goes_to_its_file_and_not_to_the_output() {
+        let dir = sim_core::scratch::Scratch::new("simee-observe-shot");
+        let path = dir.join("shot.png");
+        let mut frame = whole(1);
+        frame["screenshot"] = json!({"png": "YWJj", "skew_ms": 4});
+        let mut s = Script::new(vec![Ok(frame)]);
+        let (out, _) = s.run(&["observe", "UDID", "--screenshot", path.to_str().expect("path")]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "screenshot": true}));
+        assert_eq!(std::fs::read(&path).expect("written"), b"abc");
+        assert!(out.contains("\"skew_ms\":4") && !out.contains("YWJj"), "{out}");
     }
 
     #[test]
