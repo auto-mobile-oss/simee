@@ -43,8 +43,6 @@ with simee.Client() as client:
   `simee.ERROR_CODES` is the table). `RetryableError` may succeed later, `LeaseError` is another client's lease,
   `ConnectError` a missing server or a broken connection, `ProtocolError` a reply that is not a
   response. All are `simee.SimeeError`.
-- `simee.TABLE_HASH` names the method table this client was generated from; a server with the same one answers
-  `identity` with a `build` that ends with it.
 - A `Client` keeps one connection and serializes calls over it; use one per thread to run calls in
   parallel.
 

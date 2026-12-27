@@ -1,12 +1,12 @@
 //! The generated half of the official clients (#4126): `clients/methods.json`, the method table
-//! with each method's input and output schema, the shared types, the error codes and the table's hash
+//! with each method's input and output schema, the shared types and the error codes
 //! (what a client in any language reads), and the Python client's typed wrapper per method
 //! (`_methods.py`) and result types (`results.py`). `cargo xtask docs` rewrites them and a test
 //! fails when one is stale, so a new API method needs no client work.
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use sim_api::{METHODS, deprecation, input_schema, output_schema_with_refs, platforms, table_hash};
+use sim_api::{METHODS, deprecation, input_schema, output_schema_with_refs, platforms};
 use sim_core::error_detail;
 
 use crate::client_types::{Field, Record, Ty, Types};
@@ -40,7 +40,7 @@ fn methods_json(types: &Types) -> String {
             })
         })
         .collect();
-    let table = json!({"table_hash": table_hash(), "methods": methods, "defs": types.defs, "errors": error_detail::table_json()});
+    let table = json!({"methods": methods, "defs": types.defs, "errors": error_detail::table_json()});
     let mut text = serde_json::to_string_pretty(&table).expect("methods serialize");
     text.push('\n');
     text
@@ -147,7 +147,7 @@ fn python_results(types: &Types) -> String {
     out
 }
 
-/// `_methods.py`: the `Methods` mixin the client class inherits, the error codes and the table's hash.
+/// `_methods.py`: the `Methods` mixin the client class inherits, and the error codes.
 fn python_methods(types: &Types) -> String {
     let mut out = String::from(
         "\"\"\"Typed wrappers for every API method, generated from the method table.\n\n\
@@ -207,11 +207,6 @@ fn python_methods(types: &Types) -> String {
     });
     let _ = write!(out, "\n# Each error code's class and whether the same call can succeed later (docs/api.md \"Typed errors\").\n");
     let _ = write!(out, "ERROR_CODES: Dict[str, Tuple[str, bool]] = {{\n{}}}\n", codes.collect::<String>());
-    let _ = write!(
-        out,
-        "\n# The method table this file was generated from: `identity`'s `build` ends with it on a server that has the same one.\n"
-    );
-    let _ = writeln!(out, "TABLE_HASH = \"{}\"", table_hash());
     out
 }
 
@@ -275,7 +270,7 @@ fn parameters_named_like_python_words_keep_their_wire_name() {
 }
 
 #[test]
-fn the_table_carries_results_shared_types_error_codes_and_the_servers_hash() {
+fn the_table_carries_results_shared_types_and_error_codes_and_no_whole_file_value() {
     let json: Value = serde_json::from_str(&methods_json(&Types::read())).expect("json");
     let method = |name: &str| json["methods"].as_array().and_then(|m| m.iter().find(|m| m["name"] == name)).expect("a method");
     assert_eq!(method("devices")["output_schema"]["items"]["properties"]["udid"]["type"], "string");
@@ -285,8 +280,9 @@ fn the_table_carries_results_shared_types_error_codes_and_the_servers_hash() {
     }
     assert_eq!(json["defs"]["rate"]["type"], "object");
     assert!(json["errors"].as_array().is_some_and(|e| e.iter().any(|e| e["code"] == "device_lost" && e["retryable"] == true)));
-    let build = sim_api::identity()["build"].as_str().expect("build");
-    assert_eq!(build.split_once('+').map(|(_, hash)| hash), json["table_hash"].as_str());
+    // A count or a hash of the whole table would make every two open changes to it conflict.
+    let keys: Vec<&String> = json.as_object().expect("an object").keys().collect();
+    assert_eq!(keys, ["defs", "errors", "methods"]);
 }
 
 #[test]

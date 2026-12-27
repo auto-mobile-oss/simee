@@ -36,8 +36,9 @@ asset, so a client can pin a version and a diff between two versions shows what 
   `deprecated`, `input_schema` and `output_schema` (null for a method whose result has no schema yet).
 - `defs`: the types several results share; an output schema names one as `{"$ref": "#/defs/device"}`.
 - `errors`: every error code with its `class`, `retryable`, `same_device` and meaning.
-- `table_hash`: the hash of every method's name, parameters and description. A server's `identity` answers
-  `build` as `<version>+<table_hash>`, so a client can tell whether the server has the table it was generated from.
+- `table_hash`, only in a release's file: the hash of every method's name, parameters and description. (The one in the
+  repository leaves it out: it changes with every method, so any two open changes would conflict.) A server's `identity` answers
+  `build` as `<version>+<table_hash>`, so a client can tell whether the server has the table it was made for.
 
 ## Keeping the generated files current
 

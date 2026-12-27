@@ -151,13 +151,8 @@ fn fnv(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> u64 {
 /// The compiled-in build: the crate version and a hash of the method table (names, parameters,
 /// descriptions).
 pub fn build() -> String {
-    format!("{}+{}", env!("CARGO_PKG_VERSION"), table_hash())
-}
-
-/// The method table's hash, as `identity`'s `build` has it after the `+`: `clients/methods.json`
-/// carries it, so a client can tell whether a server has the table it was generated from.
-pub fn table_hash() -> String {
-    format!("{:016x}", hash_texts(METHODS.iter().flat_map(|(m, p, d)| [*m, *p, *d])))
+    let table = METHODS.iter().flat_map(|(m, p, d)| [*m, *p, *d]);
+    format!("{}+{:016x}", env!("CARGO_PKG_VERSION"), hash_texts(table))
 }
 
 /// [`fnv`] by the word, not the byte: the method table is long, and every forwarded command hashes
