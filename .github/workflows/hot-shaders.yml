@@ -75,7 +75,7 @@ jobs:
       fail-fast: false
       max-parallel: 12
       matrix:
-        image: [37.2-default]
+        image: [37.2-google_apis_ps16k, 36.1-google_apis_ps16k, 36-google_apis_ps16k, 35-google_apis_ps16k]
         replica: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
