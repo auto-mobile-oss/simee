@@ -445,6 +445,10 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   `perf` (run 51921415808). A boot makes half the blocks, and what that saves goes on lookups. The rest is in translated code itself: 77.1 s of
   the vCPU's time without and 83.4 with, the means of three first boots on an EPYC 9V45 (run 51926738617). Why isn't known: 1 in 100 block runs is a
   shared one. `work/4837-shared-blocks`.
+- **Links in a checked boot**, once a block's first N runs were compared (`EMU_X86_CHECK=N` links nothing): a first boot of API 36 with N=3 and 4
+  vCPUs took 715 s (663 to 737) in place of 3,792 (3,632 to 4,091), three alternated rounds on a Xeon at 3.60 GHz, a cloud VM, 2026-12-26. But it
+  compared 4.76 runs for each block made in place of 5.08, 93.7%, and the rule fixed before the run asked for 95%. Neither found a mismatch.
+  A higher N with links wasn't tried. `work/4837-check-links`.
 - **A larger code cache.** Evictions are the largest reason why blocks are translated again. A first boot of API 36 with 4 vCPUs made 3.27 million
   for 1.51 million places in the guest's memory (counted, one boot, EPYC 7763, with user code at several addresses in shared blocks, run
   51888021550):
