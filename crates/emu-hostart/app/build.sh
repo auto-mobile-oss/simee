@@ -50,9 +50,9 @@ jar --create --file "$work/classes.jar" --date 2026-01-01T00:00:00Z -C "$work/cl
 java_home=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')
 java -cp "$cache/r8-9.6.3.jar" com.android.tools.r8.R8 --release --min-api 26 --lib "$java_home" \
   --pg-conf "$here/keep.txt" --output "$work/dex" "$work/classes.jar" "$std" 2>"$work/r8.log" || {
-    tail -20 "$work/r8.log" >&2
-    exit 1
-  }
+  tail -20 "$work/r8.log" >&2
+  exit 1
+}
 src_sha=$(cat "$here"/src/*.kt "$here/keep.txt" | sha256sum | cut -d' ' -f1)
 if ((check)); then
   cmp -s "$work/dex/classes.dex" "$here/HostApp.dex" && [[ $(cat "$here/HostApp.sha256") == "$src_sha" ]] || {
