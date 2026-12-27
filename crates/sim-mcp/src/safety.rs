@@ -152,7 +152,7 @@ pub fn confirm_sentence(tool: &str) -> String {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
         }
         "create" => "with `install: true` (a missing Android system image is downloaded, gigabytes, into the SDK first)",
-        "install" => "with `allow_destructive_recovery: true`",
+        "install" => "with `allow_destructive_recovery: true`, or `existing` with `reset_data` for an app this client's own session didn't install",
         "tooling_images" => {
             "when it changes the SDK (`action: install` downloads system images, gigabytes each; `action: remove` with `dry_run: false` deletes the images a reviewed plan names; listing and a dry run only read)"
         }
@@ -237,6 +237,9 @@ struct Client {
     /// Ids of the audio captures it started: `audio_capture_stop` names one by id, and the ids are
     /// a counter, so a client with a device list may stop only its own.
     captures: BTreeSet<String>,
+    /// The owners (`session:<id>`) of the broker sessions it opened and hasn't closed: the apps those
+    /// installed are its own to clear (#5513).
+    sessions: BTreeSet<String>,
 }
 
 impl Default for Safety {
@@ -550,6 +553,17 @@ impl Safety {
                 return Verdict::Go(prepared);
             }
         }
+        // Clearing an app the client's own session installed, on that session's device (#5513).
+        if matches!(sometimes, Some(Destructive::ClearsData))
+            && !policy.confirm_also.contains(tool)
+            && let Some(udid) = self.own_installed_app(backend, client, &policy, args, &resolved)
+        {
+            // Run on the device that was judged: a name may be another device's by then.
+            let mut pinned = prepared.args.take().unwrap_or_else(|| args.clone());
+            pinned["device"] = udid.into();
+            prepared.args = Some(pinned);
+            return Verdict::Go(prepared);
+        }
         // The pair an `unlink {link}` removes, by its members' names (the id alone says nothing).
         let pair = if tool == "unlink" { linked_members(backend, tool, args).unwrap_or_default() } else { Vec::new() };
         let what = if tool == "reclaim" {
@@ -575,6 +589,39 @@ impl Safety {
         let sent = prepared.args.as_ref().unwrap_or(args);
         let state = self.seal_state(client, tool, sent);
         Verdict::Confirm(Confirmation { tool: tool.to_owned(), message: format!("An agent asks to {what}."), state, what }, prepared)
+    }
+
+    /// The device's UDID when `install {existing, reset_data}` clears an app that the session the call
+    /// is in put on that session's own device (#5513). `None` whenever any of it isn't certain:
+    ///
+    /// - the call carries the session's `owner`, and this client opened that session through this
+    ///   server and hasn't closed it (or its token is scoped to it): an owner is no secret (`sessions`
+    ///   lists them), so carrying one isn't enough;
+    /// - the broker, asked now, has the session open on the very device the call names, and that app
+    ///   in its `installed`: the apps that weren't on the device before the session.
+    fn own_installed_app(
+        &self,
+        backend: &dyn Backend,
+        client: &str,
+        policy: &ClientPolicy,
+        args: &Value,
+        resolved: &[(String, Result<Resolved, String>)],
+    ) -> Option<String> {
+        let app = args.get("existing")?.as_str()?;
+        let owner = args.get("owner")?.as_str()?;
+        // Another set's device, or a call that asks for more than the clear.
+        if ["set", "path", "paths", "user"].iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null())) {
+            return None;
+        }
+        let opened = self.clients().get(client).is_some_and(|c| c.sessions.contains(owner));
+        if !opened && policy.owner.as_deref() != Some(owner) {
+            return None;
+        }
+        let [(_, Ok(device))] = resolved else { return None };
+        let listed = backend.call("sessions", &json!({})).ok()?;
+        let session = listed["sessions"].as_array()?.iter().find(|s| s["owner"] == owner)?;
+        let installed = session["installed"].as_array()?.iter().any(|a| a == app);
+        (session["state"] == "open" && session["device"] == device.udid && installed).then(|| device.udid.clone())
     }
 
     /// The admission mode a boot or creation takes: the policy's unless the agent asked for a
@@ -611,7 +658,23 @@ impl Safety {
         }
         let mut clients = self.clients();
         let state = clients.entry(client.to_owned()).or_default();
+        // A restored snapshot can bring back a person's app under an id the session installed.
+        if (tool == "device_snapshot" && !tools::read_only_call(tool, args))
+            || (tool == "console" && console_commands(args).iter().any(|c| c.to_ascii_lowercase().contains("snapshot")))
+        {
+            state.sessions.clear();
+        }
         match tool {
+            "session_open" => {
+                if let Some(owner) = result["owner"].as_str() {
+                    state.sessions.insert(owner.to_owned());
+                }
+            }
+            "session_close" => {
+                if let Some(id) = args["session"].as_str() {
+                    state.sessions.remove(&format!("session:{id}"));
+                }
+            }
             "boot" | "boot_many" => {
                 state.booted.extend(prepared.resolved.iter().filter(|d| !d.running).map(|d| d.udid.clone()));
             }
@@ -1088,6 +1151,9 @@ fn what_it_does(
             let data = if args.get("keep_data") == Some(&Value::Bool(true)) { "keeping its data" } else { "with its data" };
             format!("uninstall `{}` from {on}, {data}", app())
         }
+        "install" if matches!(sometimes, Some(Destructive::ClearsData)) => {
+            format!("clear the data of `{}` on {on}: the app stays, signed out and as first installed", text("existing"))
+        }
         "install" => format!(
             "install `{}` on {on}; if the app there is newer or signed with another key, uninstall it first, with its data",
             text("path")
@@ -1358,6 +1424,8 @@ enum Destructive {
     Installs,
     /// An `install` that may uninstall the app there, with its data (#4780).
     Replaces,
+    /// An `install {existing, reset_data}`: an installed app's data cleared (#5513).
+    ClearsData,
 }
 
 /// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
@@ -1402,7 +1470,9 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             && args.get("oem").and_then(Value::as_str).is_some_and(sim_core::manufacturer::ends_app))
         .then_some(Destructive::Fault),
         "create" => (args.get("install") == Some(&Value::Bool(true))).then_some(Destructive::Installs),
-        "install" => (args.get("allow_destructive_recovery") == Some(&Value::Bool(true))).then_some(Destructive::Replaces),
+        "install" if args.get("allow_destructive_recovery") == Some(&Value::Bool(true)) => Some(Destructive::Replaces),
+        "install" => (args.get("existing").is_some_and(|v| !v.is_null()) && args.get("reset_data") == Some(&Value::Bool(true)))
+            .then_some(Destructive::ClearsData),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
         // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)

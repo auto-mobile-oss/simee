@@ -983,6 +983,12 @@ metadata kept). The iOS reset leaves App Group containers and the keychain alone
 may still hold the app's preferences in memory, so `UserDefaults` written before the reset can
 survive it until `cfprefsd` drops its cache.
 
+`install {existing: <bundle id>, reset_data: true}` clears an app the device already has, with no build (#5513): the same
+clear, by the app's id alone, on both platforms. An app that isn't installed is an error, and `if_changed` is refused with
+`existing`. On Android it runs `pm install-existing` first, for user 0. On iOS `existing` has no other use, so without
+`reset_data` it is refused. Over MCP it asks for confirmation, as `clear_container` does,
+except for an app in the `installed` list of the client's own open session, on that session's device, in a call with its `owner`.
+
 ## App bundles (`app_export`, `app_import`)
 
 One app, not a whole device (#174): the portable bundle of `export` (a manifest, content-addressed
