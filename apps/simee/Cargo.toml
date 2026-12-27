@@ -25,8 +25,9 @@ workspace = true
 # root Cargo.toml says why). `--no-default-features` builds without both; the
 # Linux cross-clippy from macOS does, having no cross C compiler (`scripts/check.sh`).
 default = ["tls", "inspect"]
-# `simee mcp --http` over TLS (`--tls-cert`, `--tls-key`, `--tls-self-signed`); see docs/mcp.md.
-tls = ["sim-mcp/tls"]
+# `simee mcp --http` over TLS (`--tls-cert`, `--tls-key`, `--tls-self-signed`; see docs/mcp.md) and
+# `stream_start` to an `https` endpoint.
+tls = ["sim-api/tls", "sim-mcp/tls"]
 # `stream_start` and H.264 `video:` camera sources on Linux: OpenH264, built from its C++ source
 # (needs a C++ compiler; `nasm` makes it several times faster on x86_64). Off by default; macOS
 # uses VideoToolbox and AVFoundation without it.
@@ -63,6 +64,8 @@ sim-netshape.workspace = true
 sim-winpipe.workspace = true
 
 [dev-dependencies]
+# Turns on simee-rtc's https test (`tests/https.rs`) in a run of the workspace's tests.
+sim-rtc = { workspace = true, features = ["testing"] }
 # `tests/parity_backend.rs`: a screenshot's inline PNG.
 base64.workspace = true
 emu-avd.workspace = true
