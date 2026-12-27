@@ -15,6 +15,7 @@ mod desktop_cli;
 mod doctor;
 mod fast_args;
 mod generic_cli;
+mod host_app_cli;
 mod host_cli;
 mod host_test_cli;
 mod license_cli;
@@ -2501,6 +2502,10 @@ enum Cmd {
         #[command(subcommand)]
         command: DemoCmd,
     },
+    /// Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host, with no
+    /// emulator, does the steps given and prints what the screen says after each. Lists what only got a stand-in's
+    /// answer; exits non-zero unless every step was done. Runs the app's code with no sandbox: only APKs you trust.
+    HostApp(host_app_cli::HostAppArgs),
     /// An Android module's JUnit tests with no emulator and no KVM: on host ART, Android's runtime as a
     /// process on this host (`--tests` the dex files, Linux x86_64), or through the project's Gradle
     /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
@@ -5733,6 +5738,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Golden { command } => golden(command, &mut call, out, err)?,
         Cmd::Demo { command } => demo(command, &mut call, out)?,
+        Cmd::HostApp(a) => {
+            // As for `host-test`: the app's process is in a group of its own.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            host_app_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
+        }
         Cmd::HostTest(a) => {
             // The test processes are in groups of their own, which a Ctrl-C doesn't reach: the call runs
             // here, sees the signal and ends them.
