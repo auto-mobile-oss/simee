@@ -22,6 +22,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeCheckboxNode
 import dev.jasonpearson.automobile.protocol.PrototypeChipNode
 import dev.jasonpearson.automobile.protocol.PrototypeColumnNode
 import dev.jasonpearson.automobile.protocol.PrototypeCondition
+import dev.jasonpearson.automobile.protocol.PrototypeContextMenuNode
 import dev.jasonpearson.automobile.protocol.PrototypeDataWhere
 import dev.jasonpearson.automobile.protocol.PrototypeDatePickerNode
 import dev.jasonpearson.automobile.protocol.PrototypeDecrementAction
@@ -46,12 +47,14 @@ import dev.jasonpearson.automobile.protocol.PrototypeListNode
 import dev.jasonpearson.automobile.protocol.PrototypeLoadingIndicatorNode
 import dev.jasonpearson.automobile.protocol.PrototypeMapNode
 import dev.jasonpearson.automobile.protocol.PrototypeMenuEntry
+import dev.jasonpearson.automobile.protocol.PrototypeMenuItem
 import dev.jasonpearson.automobile.protocol.PrototypeMenuNode
 import dev.jasonpearson.automobile.protocol.PrototypeNode
 import dev.jasonpearson.automobile.protocol.PrototypeObjectDataValue
 import dev.jasonpearson.automobile.protocol.PrototypePagerNode
 import dev.jasonpearson.automobile.protocol.PrototypePasteButtonNode
 import dev.jasonpearson.automobile.protocol.PrototypePlatformAction
+import dev.jasonpearson.automobile.protocol.PrototypePopoverNode
 import dev.jasonpearson.automobile.protocol.PrototypePrependDataAction
 import dev.jasonpearson.automobile.protocol.PrototypeProgressNode
 import dev.jasonpearson.automobile.protocol.PrototypePushAction
@@ -148,7 +151,18 @@ private fun hasSingleChild(node: PrototypeNode): Boolean =
     node is PrototypeBottomSheetNode ||
     node is PrototypeDrawerNode ||
     node is PrototypeDialogNode ||
+    node is PrototypeContextMenuNode ||
+    node is PrototypePopoverNode ||
     node is PrototypeSearchBarNode
+
+private fun PrototypeMenuItem.bound(instance: RepeatInstance): PrototypeMenuItem =
+  if (this is PrototypeMenuEntry)
+    copy(
+      label = instance.display(label),
+      trailingText = trailingText?.let(instance::display),
+      onTap = onTap?.map { it.bound(instance) },
+    )
+  else this
 
 private fun adaptiveChildEntries(
   node: PrototypeAdaptiveNode,
@@ -701,16 +715,7 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         shared = shared,
         visibleWhen = visibleWhen,
         openWhen = openWhen.copy(key = instance.interpolate(openWhen.key)),
-        items =
-          items.map { item ->
-            if (item is PrototypeMenuEntry)
-              item.copy(
-                label = instance.display(item.label),
-                trailingText = item.trailingText?.let(instance::display),
-                onTap = item.onTap?.map { it.bound(instance) },
-              )
-            else item
-          },
+        items = items.map { it.bound(instance) },
       )
     is PrototypeListItemNode ->
       copy(
@@ -725,6 +730,28 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         visibleWhen = visibleWhen,
         trailing = trailing?.bound(instance),
         swipeActions = swipeActions?.bound(instance),
+      )
+    is PrototypeContextMenuNode ->
+      copy(
+        semantics = semantics,
+        onAppear = onAppear,
+        onTap = onTap,
+        styleWhen = styleWhen,
+        shared = shared,
+        visibleWhen = visibleWhen,
+        items = items.map { it.bound(instance) },
+        child = child.bound(instance),
+      )
+    is PrototypePopoverNode ->
+      copy(
+        semantics = semantics,
+        onAppear = onAppear,
+        onTap = onTap,
+        styleWhen = styleWhen,
+        shared = shared,
+        visibleWhen = visibleWhen,
+        openWhen = openWhen.copy(key = instance.interpolate(openWhen.key)),
+        child = child.bound(instance),
       )
     is PrototypeDialogNode ->
       copy(
@@ -858,7 +885,8 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         shared = shared,
         visibleWhen = visibleWhen,
       )
-    // Contract only (#14309): no renderer draws a map yet.
+    // The markers' own placeholders stay for the marker rows (PrototypeMapTap, #4098); a marker
+    // alias that repeats this row's name shadows it.
     is PrototypeMapNode ->
       copy(
         semantics = semantics,
@@ -867,6 +895,12 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         styleWhen = styleWhen,
         shared = shared,
         visibleWhen = visibleWhen,
+        camera = camera?.boundText("data", instance),
+        markers = markers?.boundText("path", instance),
+        polylines = polylines?.map { it.boundText("path", instance) },
+        onMarkerTap =
+          if (markers?.get("as") == JsonPrimitive(instance.alias)) onMarkerTap
+          else onMarkerTap?.map { it.bound(instance) },
       )
     is PrototypeWebViewNode ->
       copy(
@@ -997,6 +1031,12 @@ private fun PrototypePlatformAction.boundPlatform(instance: RepeatInstance) =
     onSuccess = onSuccess?.map { it.bound(instance) },
     onError = onError?.map { it.bound(instance) },
   )
+
+/** This object with the text at [key] interpolated; anything else there stays. */
+private fun JsonObject.boundText(key: String, instance: RepeatInstance): JsonObject {
+  val text = (this[key] as? JsonPrimitive)?.takeIf { it.isString } ?: return this
+  return JsonObject(this + (key to JsonPrimitive(instance.interpolate(text.content))))
+}
 
 private fun PrototypeAction.bound(instance: RepeatInstance): PrototypeAction =
   when (this) {
@@ -1221,3 +1261,52 @@ private fun shieldPrototypeRowScalar(scalar: PrototypeScalar): PrototypeScalar =
   else scalar
 
 internal fun unshieldPrototypeRowText(text: String): String = text.replace("{$ROW_SHIELD", "{")
+
+/**
+ * A data row bound to its repeat alias outside a repeat, for what a row owns beyond its place in
+ * the tree: a map marker's fields and the actions its tap runs (#4098). [source] is the row as
+ * `/data` holds it; [item] its scalar members.
+ */
+internal class PrototypeRowBinding(
+  alias: String,
+  item: Map<String, PrototypeScalar>,
+  index: Int,
+  source: JsonObject = JsonObject(item.mapValues { EmitContextResolver.scalar(it.value) }),
+) {
+  private val instance = RepeatInstance(alias, item, index, source)
+
+  /** [text] with `{alias.field}` and `{index}` replaced; an unknown field stays as written. */
+  fun interpolate(text: String): String = instance.interpolate(text)
+
+  /**
+   * [actions] with the same replacements in every field a repeat row binds, and in the literal
+   * strings of an emit's context, which a repeat leaves alone and iOS binds for a marker.
+   */
+  fun actions(actions: List<PrototypeAction>): List<PrototypeAction> = actions.map {
+    emitLiterals(it).bound(instance)
+  }
+
+  private fun emitLiterals(action: PrototypeAction): PrototypeAction =
+    when (action) {
+      is PrototypeEmitAction ->
+        action.copy(context = action.context?.mapValues { literal(it.value) })
+      is PrototypeStartTimerAction -> action.copy(actions = action.actions.map(::emitLiterals))
+      is PrototypeRequestAction ->
+        action.copy(
+          onSuccess = action.onSuccess?.map(::emitLiterals),
+          onError = action.onError?.map(::emitLiterals),
+        )
+      is PrototypePlatformAction ->
+        action.copy(
+          onSuccess = action.onSuccess?.map(::emitLiterals),
+          onError = action.onError?.map(::emitLiterals),
+        )
+      else -> action
+    }
+
+  private fun literal(binding: JsonObject): JsonObject {
+    val text = (binding["value"] as? JsonPrimitive)?.takeIf { it.isString } ?: return binding
+    val value = EmitContextResolver.scalar(instance.interpolateTyped(text.content))
+    return JsonObject(binding + ("value" to value))
+  }
+}

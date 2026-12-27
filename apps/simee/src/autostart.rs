@@ -29,6 +29,9 @@ pub(crate) trait Start {
 pub(crate) struct Autostart {
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) verbose: bool,
+    /// `--log-dir`: before `SIMEE_LOG_DIR`.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) log_dir: Option<std::path::PathBuf>,
 }
 
 #[cfg(not(windows))]
@@ -42,7 +45,7 @@ impl Start for Autostart {
         let dir =
             dir().ok_or_else(|| Failure::Failed("no state directory to record the server in (set SIMEE_STATE_DIR or HOME)".into()))?;
         let exe = std::env::current_exe().map_err(|e| Failure::Failed(format!("this executable's path is unknown: {e}")))?;
-        let mut launcher = imp::ServeLauncher::new(exe, socket, &dir);
+        let mut launcher = imp::ServeLauncher::new(exe, socket, imp::Log::at(&dir, self.log_dir.as_deref()));
         let spawned = imp::ensure(&dir, socket, &mut launcher, sim_core::autostart::START_TIMEOUT)?;
         if self.verbose
             && let Some(pid) = spawned
@@ -95,9 +98,24 @@ mod imp {
 
     use super::{Failure, HANDSHAKE};
 
-    /// The started server's log: in `SIMEE_LOG_DIR` when set (#4242), else beside the record.
-    fn log_file(dir: &Path) -> PathBuf {
-        sim_core::autostart::log_file(dir, std::env::var_os(sim_core::serve_log::DIR_ENV).map(PathBuf::from).as_deref())
+    /// Where the started server logs (#4242).
+    pub(crate) struct Log {
+        /// `--log-dir`, else `SIMEE_LOG_DIR`, made absolute: the server runs in `/`.
+        dir: Option<PathBuf>,
+        /// Its stderr: `serve.log` in `dir`, else beside the record.
+        file: PathBuf,
+    }
+
+    impl Log {
+        pub(crate) fn at(serve_dir: &Path, flag: Option<&Path>) -> Log {
+            Log::from(serve_dir, flag, std::env::var_os(sim_core::serve_log::DIR_ENV).map(PathBuf::from))
+        }
+
+        fn from(serve_dir: &Path, flag: Option<&Path>, env: Option<PathBuf>) -> Log {
+            let given = flag.map(Path::to_owned).or(env).filter(|d| !d.as_os_str().is_empty());
+            let dir = given.map(|d| std::path::absolute(&d).unwrap_or(d));
+            Log { file: sim_core::autostart::log_file(serve_dir, dir.as_deref()), dir }
+        }
     }
 
     /// The host, as auto-start uses it.
@@ -110,6 +128,8 @@ mod imp {
         fn exited(&mut self) -> Option<String>;
         /// Whether process `pid` runs and is `simee serve` on this socket (not a reused PID).
         fn is_server(&self, pid: u32) -> bool;
+        /// Where the server's stderr goes, for the errors that name it.
+        fn log(&self) -> &Path;
         fn now(&self) -> Instant;
         fn sleep(&mut self, d: Duration);
     }
@@ -217,7 +237,7 @@ mod imp {
 
     fn start_or_wait(dir: &Path, socket: &Path, launcher: &mut dyn Launcher, deadline: &Deadline) -> Result<Option<u32>, Failure> {
         let record_path = dir.join(RECORD_FILE);
-        let log = log_file(dir);
+        let log = launcher.log().to_owned();
         let record = read_record(dir);
         let probe = launcher.probe(deadline.bound(launcher.now(), HANDSHAKE));
         let decided = plan(probe, record.as_ref(), socket, |p| launcher.is_server(p));
@@ -357,15 +377,15 @@ mod imp {
     pub(crate) struct ServeLauncher {
         exe: PathBuf,
         socket: PathBuf,
-        log: PathBuf,
+        log: Log,
         child: Option<std::process::Child>,
         /// The client of the handshake that found the server ready.
         pub(crate) client: Option<sim_api::Client>,
     }
 
     impl ServeLauncher {
-        pub(crate) fn new(exe: PathBuf, socket: &Path, dir: &Path) -> ServeLauncher {
-            ServeLauncher { exe, socket: socket.to_owned(), log: log_file(dir), child: None, client: None }
+        pub(crate) fn new(exe: PathBuf, socket: &Path, log: Log) -> ServeLauncher {
+            ServeLauncher { exe, socket: socket.to_owned(), log, child: None, client: None }
         }
     }
 
@@ -384,7 +404,11 @@ mod imp {
         fn spawn(&mut self) -> io::Result<u32> {
             use sim_core::hostfs::CommandExt as _;
             use std::process::Stdio;
-            let child = std::process::Command::new(&self.exe)
+            let mut command = std::process::Command::new(&self.exe);
+            if let Some(dir) = &self.log.dir {
+                command.env(sim_core::serve_log::DIR_ENV, dir);
+            }
+            let child = command
                 .arg("serve")
                 .arg("--socket")
                 .arg(&self.socket)
@@ -393,7 +417,7 @@ mod imp {
                 .current_dir("/")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(private_file(&self.log, false)?)
+                .stderr(private_file(&self.log.file, false)?)
                 // Its own process group: a Ctrl-C that ends the script doesn't end the server.
                 .process_group(0)
                 .spawn()?;
@@ -408,6 +432,10 @@ mod imp {
 
         fn is_server(&self, pid: u32) -> bool {
             is_serve_process(pid, &self.socket)
+        }
+
+        fn log(&self) -> &Path {
+            &self.log.file
         }
 
         fn now(&self) -> Instant {
@@ -518,6 +546,9 @@ mod imp {
             }
             fn is_server(&self, pid: u32) -> bool {
                 self.servers.contains(&pid)
+            }
+            fn log(&self) -> &Path {
+                Path::new(LOG_FILE)
             }
             fn now(&self) -> Instant {
                 self.now
@@ -636,6 +667,9 @@ mod imp {
                 fn is_server(&self, pid: u32) -> bool {
                     self.0.is_server(pid)
                 }
+                fn log(&self) -> &Path {
+                    self.0.log()
+                }
                 fn now(&self) -> Instant {
                     self.0.now()
                 }
@@ -670,6 +704,18 @@ mod imp {
             assert_eq!(fake.spawns, 1);
             assert_eq!(record_in(&dir).map(|r| r.pid), Some(1001), "ours and alive: kept");
             std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn the_log_goes_to_the_flag_then_the_environment_then_beside_the_record() {
+            let serve = Path::new("/state/serve");
+            let log = Log::from(serve, Some(Path::new("/flag")), Some("/env".into()));
+            assert_eq!((log.file, log.dir), (PathBuf::from("/flag/serve.log"), Some("/flag".into())));
+            assert_eq!(Log::from(serve, None, Some("/env".into())).file, Path::new("/env/serve.log"));
+            let relative = Log::from(serve, Some(Path::new("logs")), None);
+            assert_eq!(relative.dir, Some(std::env::current_dir().expect("cwd").join("logs")), "the server runs in `/`");
+            let log = Log::from(serve, None, Some(PathBuf::new()));
+            assert_eq!((log.file, log.dir), (serve.join(LOG_FILE), None));
         }
 
         #[test]
@@ -780,6 +826,9 @@ mod imp {
             }
             fn is_server(&self, _pid: u32) -> bool {
                 true
+            }
+            fn log(&self) -> &Path {
+                Path::new(LOG_FILE)
             }
             fn now(&self) -> Instant {
                 Instant::now()

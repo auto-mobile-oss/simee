@@ -179,6 +179,8 @@ pub struct Frames {
     /// Frames whose own work took longer than `budget_ms`.
     pub over_budget: usize,
     pub budget_ms: f64,
+    /// The display's refresh rate, whose period is the budget.
+    pub refresh_hz: f64,
     pub p50_ms: f64,
     pub p95_ms: f64,
     pub worst_ms: f64,
@@ -227,21 +229,24 @@ fn ms(ns: u64) -> f64 {
 }
 
 /// The summary of an Android trace: frames of the process `pid` (every process's with `None`) and,
-/// where callstacks were sampled, the functions they were in.
-pub fn perfetto_summary(what: &What, trace: &Trace, pid: Option<u32>) -> Summary {
+/// where callstacks were sampled, the functions they were in. The display ran at `refresh_hz`.
+pub fn perfetto_summary(what: &What, trace: &Trace, pid: Option<u32>, refresh_hz: f64) -> Summary {
     let mut out = Summary::default();
     let found = choreographer::frames(trace, pid);
     if !found.is_empty() {
-        let s = choreographer::summarize(&found, 60.0);
+        let s = choreographer::summarize(&found, refresh_hz);
         out.frames = Some(Frames {
             count: s.frames,
             over_budget: s.over_budget,
             budget_ms: ms(s.budget_ns),
+            refresh_hz,
             p50_ms: ms(s.p50_ns),
             p95_ms: ms(s.p95_ns),
             worst_ms: ms(s.worst.as_ref().map_or(0, choreographer::Frame::duration_ns)),
         });
-        out.limits.push("frames are the app's own work (Choreographer#doFrame) against a 60 Hz budget, not the time to display".into());
+        out.limits.push(format!(
+            "frames are the app's own work (Choreographer#doFrame) against a {refresh_hz} Hz budget, not the time to display"
+        ));
         if pid.is_none() {
             out.limits.push("frames are every process's: no running app was named".into());
         }
@@ -392,16 +397,16 @@ mod tests {
         ])]))
         .expect("trace");
         let frames = What::Template(Template::Frames);
-        let s = perfetto_summary(&frames, &t, Some(100));
+        let s = perfetto_summary(&frames, &t, Some(100), 60.0);
         let f = s.frames.expect("frames");
         assert_eq!((f.count, f.over_budget, f.worst_ms, f.budget_ms), (2, 1, 40.0, 16.67));
         assert_eq!((s.no_summary, s.limits.len()), (None, 1));
-        assert_eq!(perfetto_summary(&frames, &t, None).frames.expect("all").count, 3);
-        let quiet = perfetto_summary(&frames, &t, Some(300));
+        assert_eq!(perfetto_summary(&frames, &t, None, 60.0).frames.expect("all").count, 3);
+        let quiet = perfetto_summary(&frames, &t, Some(300), 60.0);
         assert!(quiet.frames.is_none() && quiet.no_summary.expect("why").contains("drew no frame"));
-        let heap = perfetto_summary(&What::Template(Template::Allocations), &Trace::default(), Some(1));
+        let heap = perfetto_summary(&What::Template(Template::Allocations), &Trace::default(), Some(1), 60.0);
         assert!(heap.no_summary.expect("why").contains("trace_processor_shell"));
-        let sched = perfetto_summary(&What::Categories(vec!["sched".into()]), &Trace::default(), None);
+        let sched = perfetto_summary(&What::Categories(vec!["sched".into()]), &Trace::default(), None, 60.0);
         assert!(sched.no_summary.expect("why").contains("`view` category"));
     }
 
@@ -418,7 +423,7 @@ mod tests {
             unwind_error: None,
         };
         let t = Trace { perf_samples: vec![sample(1, "parse"), sample(2, "parse"), sample(3, "draw")], ..Trace::default() };
-        let s = perfetto_summary(&What::Template(Template::Cpu), &t, Some(1));
+        let s = perfetto_summary(&What::Template(Template::Cpu), &t, Some(1), 60.0);
         let got: Vec<(String, u64)> = s.functions.expect("functions").into_iter().map(|f| (f.function, f.samples)).collect();
         assert_eq!(got, [("parse".to_owned(), 2), ("draw".to_owned(), 1)]);
     }

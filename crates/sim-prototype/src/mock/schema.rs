@@ -1,5 +1,6 @@
-//! The definition of a declarative mock backend: json-server style collections, canned routes and
-//! faults, with their caps; plain data, no code. Ported from AutoMobile's `prototypeMockSchema.ts`.
+//! The definition of a declarative mock backend: json-server style collections, canned routes,
+//! faults, realtime rooms, broadcasts and actors, with their caps; plain data, no code. Ported from
+//! AutoMobile's `prototypeMockSchema.ts`.
 
 use crate::contract::contract;
 use crate::json::js_stringify;
@@ -9,14 +10,30 @@ use std::collections::BTreeMap;
 pub const MAX_MOCK_COLLECTIONS: usize = 16;
 pub const MAX_MOCK_ROUTES: usize = 64;
 pub const MAX_MOCK_FAULTS: usize = 16;
-/// Collection data plus routes, as JSON text.
+pub const MAX_MOCK_ROOMS: usize = 64;
+/// Connections per room path.
+pub const MAX_MOCK_ROOM_MEMBERS: usize = 64;
+pub const MAX_MOCK_ROOM_FRAMES: usize = 64;
+/// A timeline entry fires at most this long after its connection opened.
+pub const MAX_MOCK_TIMELINE_MS: u64 = 600_000;
+pub const MAX_MOCK_ACTORS: usize = 16;
+pub const MAX_MOCK_ACTOR_STEPS: usize = 64;
+pub const MAX_MOCK_ACTOR_DELAY_MS: u64 = 600_000;
+pub const MIN_MOCK_ACTOR_EVERY_MS: u64 = 100;
+pub const MAX_MOCK_ACTOR_RUNS: u64 = 10_000;
+/// Collection data plus routes, rooms and broadcasts, as JSON text.
 pub const MAX_MOCK_BACKEND_BYTES: usize = 1024 * 1024;
 pub const MAX_MOCK_LATENCY_MS: u64 = 10_000;
 pub const MAX_MOCK_ROUTE_DELAY_MS: u64 = 10_000;
 
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-/// Parts of AutoMobile's definition this engine does not run yet.
-const LATER: [&str; 3] = ["rooms", "broadcasts", "actors"];
+const WRITE_METHODS: [&str; 3] = ["POST", "PUT", "PATCH"];
+/// Actor steps AutoMobile names and refuses.
+const LATER_STEPS: [(&str, &str); 3] = [
+    ("publish", "an actor writes to collections; a broadcast sends its write to a room"),
+    ("advance", "mock backends have no routes along a polyline"),
+    ("notify", "mock backends cannot deliver simulated push"),
+];
 
 /// A definition the check refused: where, and why.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -57,6 +74,64 @@ pub struct MockLatency {
     pub max: u64,
 }
 
+/// A realtime room: a WebSocket or an event stream to a path that matches joins the room of that path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MockRoom {
+    pub path: String,
+    /// Sent to each connection as it opens, before anything else.
+    pub on_connect: Vec<Value>,
+    /// A client's send comes back to that client.
+    pub echo: bool,
+    /// A client's send goes to every other member of the same room path.
+    pub relay: bool,
+    /// Scripted frames, each so many milliseconds after its connection opened.
+    pub timeline: Vec<(u64, Value)>,
+}
+
+/// What a successful write to a collection sends, and to which room.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MockBroadcast {
+    /// The room path, e.g. `/rooms/{item:/roomId}`.
+    pub room: String,
+    pub frame: Value,
+    /// The methods that broadcast; `POST` alone unless the definition says.
+    pub on: Vec<String>,
+}
+
+/// What starts an actor's run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MockCue {
+    /// A request that succeeded.
+    Request { method: String, path: String },
+    /// So often, this many times.
+    Every { ms: u64, runs: u64 },
+}
+
+/// The other side of a demo: scripted writes to the backend's collections.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MockActor {
+    pub cue: MockCue,
+    pub after_ms: u64,
+    pub steps: Vec<MockStep>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MockStep {
+    /// How long after the step before.
+    pub after_ms: u64,
+    /// `None` only waits.
+    pub write: Option<MockWrite>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MockWrite {
+    /// `POST`, `PATCH` or `DELETE`.
+    pub method: &'static str,
+    pub collection: String,
+    pub id: Option<Value>,
+    pub value: Option<Value>,
+}
+
 /// A checked backend definition.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MockBackendDefinition {
@@ -64,11 +139,15 @@ pub struct MockBackendDefinition {
     pub collections: BTreeMap<String, Vec<Value>>,
     pub routes: Vec<MockRoute>,
     pub faults: Vec<MockFault>,
+    pub rooms: Vec<MockRoom>,
+    /// By collection name.
+    pub broadcasts: BTreeMap<String, MockBroadcast>,
+    pub actors: Vec<MockActor>,
     pub latency_ms: Option<MockLatency>,
     /// The seed of the random stream behind latency and `rate` faults, for the `Random` a caller builds.
     pub seed: Option<u32>,
-    /// `JSON.stringify` size of the routes, which count against the backend budget.
-    pub(super) routes_bytes: usize,
+    /// `JSON.stringify` size of the routes, rooms and broadcasts, which count against the backend budget.
+    pub(super) fixed_bytes: usize,
 }
 
 /// A backend id: `[a-z0-9][a-z0-9-]{0,30}`.
@@ -258,26 +337,179 @@ pub(super) fn items_bytes(items: &[Value]) -> usize {
     2 + items.iter().map(|item| js_stringify(item).len()).sum::<usize>() + items.len().saturating_sub(1)
 }
 
-/// The size the backend budget counts: `JSON.stringify([collections, routes, rooms, broadcasts])`
-/// with no rooms or broadcasts, where `collections` is `None` when the definition has none.
-pub(super) fn backend_bytes<'a>(collections: Option<impl Iterator<Item = (&'a String, usize)>>, routes_bytes: usize) -> usize {
+/// The size the backend budget counts: `JSON.stringify([collections, routes, rooms, broadcasts])`,
+/// where `fixed` is the size of the last three and `collections` is `None` when the definition has none.
+pub(super) fn backend_bytes<'a>(collections: Option<impl Iterator<Item = (&'a String, usize)>>, fixed: usize) -> usize {
     let collections = collections.map_or(4, |entries| {
         let members: Vec<usize> = entries.map(|(name, bytes)| js_stringify(&Value::String(name.clone())).len() + 1 + bytes).collect();
         2 + members.iter().sum::<usize>() + members.len().saturating_sub(1)
     });
-    // `[` collections `,` routes `,null,null]`
-    1 + collections + 1 + routes_bytes + ",null,null]".len()
+    // Brackets and the commas between the four.
+    2 + 3 + collections + fixed
+}
+
+fn check_frame(value: Option<&Value>, path: &str) -> Result<Value, DefinitionError> {
+    let max_depth = contract().limits.count("MAX_PROTOTYPE_DATA_DEPTH");
+    match value {
+        None => refuse(path, "a frame is required"),
+        Some(frame) if depth_of(frame) > max_depth => refuse(path, format!("a frame may nest at most {max_depth} levels")),
+        Some(frame) => Ok(frame.clone()),
+    }
+}
+
+fn check_flag(map: &Map<String, Value>, name: &str, path: &str) -> Result<bool, DefinitionError> {
+    match map.get(name) {
+        None => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => refuse(format!("{path}.{name}"), format!("{name} must be true or false")),
+    }
+}
+
+/// `name` of `map`, an array of at most `max` entries; empty when it is absent.
+fn check_list<'a>(map: &'a Map<String, Value>, name: &str, max: usize, path: &str) -> Result<&'a [Value], DefinitionError> {
+    match map.get(name) {
+        None => Ok(&[]),
+        Some(Value::Array(entries)) if entries.len() <= max => Ok(entries),
+        Some(Value::Array(_)) => refuse(path, format!("at most {max} {name}")),
+        Some(_) => refuse(path, format!("{name} must be an array")),
+    }
+}
+
+/// `name` of `map`, a whole number of milliseconds.
+fn check_ms(map: &Map<String, Value>, name: &str, min: u64, max: u64, path: &str) -> Result<Option<u64>, DefinitionError> {
+    match map.get(name) {
+        None => Ok(None),
+        Some(ms) => int(ms, min, max)
+            .map_or_else(|| refuse(format!("{path}.{name}"), format!("{name} must be an integer from {min} to {max}")), |ms| Ok(Some(ms))),
+    }
+}
+
+fn check_room(value: &Value, path: &str) -> Result<MockRoom, DefinitionError> {
+    let map = strict(value, path, &["path", "onConnect", "echo", "relay", "timeline"])?;
+    let room_path = match map.get("path").and_then(Value::as_str) {
+        Some(text) if is_route_path(text) => text.to_owned(),
+        _ => return refuse(format!("{path}.path"), "path must look like /rooms/:roomId"),
+    };
+    let mut on_connect = Vec::new();
+    for (at, frame) in check_list(map, "onConnect", MAX_MOCK_ROOM_FRAMES, &format!("{path}.onConnect"))?.iter().enumerate() {
+        on_connect.push(check_frame(Some(frame), &format!("{path}.onConnect[{at}]"))?);
+    }
+    let mut timeline = Vec::new();
+    for (at, entry) in check_list(map, "timeline", MAX_MOCK_ROOM_FRAMES, &format!("{path}.timeline"))?.iter().enumerate() {
+        let here = format!("{path}.timeline[{at}]");
+        let entry = strict(entry, &here, &["afterMs", "frame"])?;
+        let Some(after) = check_ms(entry, "afterMs", 0, MAX_MOCK_TIMELINE_MS, &here)? else {
+            return refuse(format!("{here}.afterMs"), "afterMs is required");
+        };
+        timeline.push((after, check_frame(entry.get("frame"), &format!("{here}.frame"))?));
+    }
+    Ok(MockRoom { path: room_path, on_connect, echo: check_flag(map, "echo", path)?, relay: check_flag(map, "relay", path)?, timeline })
+}
+
+fn check_broadcast(value: &Value, path: &str) -> Result<MockBroadcast, DefinitionError> {
+    let map = strict(value, path, &["room", "frame", "on"])?;
+    let room = match map.get("room").and_then(Value::as_str) {
+        Some(room) if room.starts_with('/') && room.encode_utf16().count() <= 256 => room.to_owned(),
+        _ => return refuse(format!("{path}.room"), "room must be a path of at most 256 characters"),
+    };
+    let on = match map.get("on") {
+        None => vec!["POST".to_owned()],
+        Some(on) => on
+            .as_array()
+            .filter(|on| (1..=WRITE_METHODS.len()).contains(&on.len()))
+            .and_then(|on| on.iter().map(|m| m.as_str().filter(|m| WRITE_METHODS.contains(m)).map(str::to_owned)).collect())
+            .map_or_else(|| refuse(format!("{path}.on"), format!("on must name one or more of {}", WRITE_METHODS.join(", "))), Ok)?,
+    };
+    Ok(MockBroadcast { room, frame: check_frame(map.get("frame"), &format!("{path}.frame"))?, on })
+}
+
+fn check_step(value: &Value, path: &str) -> Result<MockStep, DefinitionError> {
+    let map = strict(value, path, &["afterMs", "append", "update", "remove", "id", "value", "publish", "advance", "notify"])?;
+    for (key, why) in LATER_STEPS {
+        if map.contains_key(key) {
+            return refuse(format!("{path}.{key}"), format!("{key} is not supported: {why}"));
+        }
+    }
+    let after = check_ms(map, "afterMs", 0, MAX_MOCK_ACTOR_DELAY_MS, path)?;
+    let mut kinds = [("append", "POST"), ("update", "PATCH"), ("remove", "DELETE")].into_iter().filter(|(kind, _)| map.contains_key(*kind));
+    let kind = kinds.next();
+    if kinds.next().is_some() {
+        return refuse(path, "a step takes at most one of append, update or remove");
+    }
+    if kind.is_none() && after.is_none() {
+        return refuse(path, "a step needs append, update, remove or afterMs");
+    }
+    let named = kind.map(|(kind, _)| kind);
+    if matches!(named, Some("append" | "update")) != map.contains_key("value") {
+        return refuse(format!("{path}.value"), "value goes with append or update");
+    }
+    if matches!(named, Some("update" | "remove")) != map.contains_key("id") {
+        return refuse(format!("{path}.id"), "id goes with update or remove");
+    }
+    let write = match kind {
+        None => None,
+        Some((kind, method)) => {
+            let Some(collection) = map[kind].as_str().filter(|name| is_collection_name(name)) else {
+                return refuse(format!("{path}.{kind}"), format!("{kind} must name a collection"));
+            };
+            let id = match map.get("id") {
+                Some(Value::String(id)) if id.is_empty() || id.encode_utf16().count() > 256 => {
+                    return refuse(format!("{path}.id"), "id is 1 to 256 characters");
+                }
+                Some(id) if !(id.is_string() || id.is_number()) => return refuse(format!("{path}.id"), "id must be a string or a number"),
+                id => id.cloned(),
+            };
+            let max_depth = contract().limits.count("MAX_PROTOTYPE_DATA_DEPTH");
+            let value = map.get("value");
+            if value.is_some_and(|v| !v.is_object() || depth_of(v) > max_depth) {
+                return refuse(format!("{path}.value"), format!("value must be an object that nests at most {max_depth} levels"));
+            }
+            Some(MockWrite { method, collection: collection.to_owned(), id, value: value.cloned() })
+        }
+    };
+    Ok(MockStep { after_ms: after.unwrap_or(0), write })
+}
+
+fn check_actor(value: &Value, path: &str) -> Result<MockActor, DefinitionError> {
+    let map = strict(value, path, &["on", "every", "maxRuns", "afterMs", "do"])?;
+    let every = check_ms(map, "every", MIN_MOCK_ACTOR_EVERY_MS, MAX_MOCK_ACTOR_DELAY_MS, path)?;
+    let runs = check_ms(map, "maxRuns", 1, MAX_MOCK_ACTOR_RUNS, path)?;
+    let cue = match (map.get("on"), every, runs) {
+        (Some(on), None, None) => {
+            let here = format!("{path}.on");
+            let route = strict(on, &here, &["route"])?.get("route").and_then(Value::as_str).and_then(|r| r.split_once(' '));
+            match route {
+                Some((method, route)) if METHODS.contains(&method) && is_route_path(route) => {
+                    MockCue::Request { method: method.to_owned(), path: route.to_owned() }
+                }
+                _ => return refuse(format!("{here}.route"), "route must look like \"POST /feed/:id\""),
+            }
+        }
+        (None, Some(ms), Some(runs)) => MockCue::Every { ms, runs },
+        (Some(_), None, Some(_)) | (None, Some(_), None) => {
+            return refuse(path, "every needs maxRuns, and maxRuns goes only with every");
+        }
+        _ => return refuse(path, "an actor takes exactly one of on or every"),
+    };
+    let after_ms = check_ms(map, "afterMs", 0, MAX_MOCK_ACTOR_DELAY_MS, path)?.unwrap_or(0);
+    let entries = check_list(map, "do", MAX_MOCK_ACTOR_STEPS, &format!("{path}.do"))?;
+    if entries.is_empty() {
+        return refuse(format!("{path}.do"), "an actor needs at least one step");
+    }
+    let mut steps = Vec::new();
+    for (at, step) in entries.iter().enumerate() {
+        steps.push(check_step(step, &format!("{path}.do[{at}]"))?);
+    }
+    Ok(MockActor { cue, after_ms, steps })
 }
 
 /// Checks a backend definition (the JSON an AutoMobile mock document holds): strict keys, the
-/// collection, route and fault caps, ids, depths and the whole-backend byte budget.
+/// caps of each part, ids, depths, the collections that broadcasts and actors name, and the
+/// whole-backend byte budget.
 pub fn check_definition(value: &Value) -> Result<MockBackendDefinition, DefinitionError> {
     let Some(map) = value.as_object() else { return refuse("", "a backend definition is an object") };
     for key in map.keys() {
-        if LATER.contains(&key.as_str()) {
-            return refuse(key.clone(), format!("{key} are not supported by this engine yet"));
-        }
-        if !["collections", "routes", "faults", "latencyMs", "seed"].contains(&key.as_str()) {
+        if !["collections", "routes", "faults", "rooms", "broadcasts", "actors", "latencyMs", "seed"].contains(&key.as_str()) {
             return refuse(key.clone(), "unknown key");
         }
     }
@@ -295,19 +527,32 @@ pub fn check_definition(value: &Value) -> Result<MockBackendDefinition, Definiti
             definition.collections.insert(name.clone(), check_collection(name, items, &path)?);
         }
     }
-    let list = |name: &str, max: usize| -> Result<Vec<&Value>, DefinitionError> {
-        match map.get(name) {
-            None => Ok(Vec::new()),
-            Some(Value::Array(entries)) if entries.len() <= max => Ok(entries.iter().collect()),
-            Some(Value::Array(_)) => refuse(name, format!("at most {max} {name}")),
-            Some(_) => refuse(name, format!("{name} must be an array")),
-        }
-    };
-    for (at, route) in list("routes", MAX_MOCK_ROUTES)?.into_iter().enumerate() {
+    for (at, route) in check_list(map, "routes", MAX_MOCK_ROUTES, "routes")?.iter().enumerate() {
         definition.routes.push(check_route(route, &format!("routes[{at}]"))?);
     }
-    for (at, fault) in list("faults", MAX_MOCK_FAULTS)?.into_iter().enumerate() {
+    for (at, fault) in check_list(map, "faults", MAX_MOCK_FAULTS, "faults")?.iter().enumerate() {
         definition.faults.push(check_fault(fault, &format!("faults[{at}]"))?);
+    }
+    for (at, room) in check_list(map, "rooms", MAX_MOCK_ROOMS, "rooms")?.iter().enumerate() {
+        definition.rooms.push(check_room(room, &format!("rooms[{at}]"))?);
+    }
+    if let Some(broadcasts) = map.get("broadcasts") {
+        let Some(members) = broadcasts.as_object() else { return refuse("broadcasts", "broadcasts must be an object") };
+        for (name, broadcast) in members {
+            if !definition.collections.contains_key(name) {
+                return refuse("broadcasts", "every broadcasts key must name a collection");
+            }
+            definition.broadcasts.insert(name.clone(), check_broadcast(broadcast, &format!("broadcasts.{name}"))?);
+        }
+    }
+    for (at, actor) in check_list(map, "actors", MAX_MOCK_ACTORS, "actors")?.iter().enumerate() {
+        let actor = check_actor(actor, &format!("actors[{at}]"))?;
+        for (index, step) in actor.steps.iter().enumerate() {
+            if let Some(write) = step.write.as_ref().filter(|w| !definition.collections.contains_key(&w.collection)) {
+                return refuse(format!("actors[{at}].do[{index}]"), format!("no collection named \"{}\"", write.collection));
+            }
+        }
+        definition.actors.push(actor);
     }
     if let Some(latency) = map.get("latencyMs") {
         definition.latency_ms = Some(check_latency(latency, "latencyMs")?);
@@ -318,13 +563,14 @@ pub fn check_definition(value: &Value) -> Result<MockBackendDefinition, Definiti
             None => return refuse("seed", "seed must be an integer from 0 to 4294967295"),
         }
     }
-    definition.routes_bytes = map.get("routes").map_or(4, |routes| js_stringify(routes).len());
+    // An absent part is `null` in the array.
+    definition.fixed_bytes = ["routes", "rooms", "broadcasts"].iter().map(|part| map.get(*part).map_or(4, |v| js_stringify(v).len())).sum();
     let bytes = backend_bytes(
         map.contains_key("collections").then(|| definition.collections.iter().map(|(name, items)| (name, items_bytes(items)))),
-        definition.routes_bytes,
+        definition.fixed_bytes,
     );
     if bytes > MAX_MOCK_BACKEND_BYTES {
-        return refuse("", format!("a backend holds at most {MAX_MOCK_BACKEND_BYTES} bytes of collections and routes"));
+        return refuse("", format!("a backend holds at most {MAX_MOCK_BACKEND_BYTES} bytes of collections, routes, rooms and broadcasts"));
     }
     Ok(definition)
 }

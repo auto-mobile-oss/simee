@@ -389,6 +389,9 @@ and the desktop window call the same table.
 
 ```bash
 simee serve                                   # $SIMEE_SOCKET, else $SIMEE_STATE_DIR/simee.sock, else $TMPDIR/simee.sock (Windows: \\.\pipe\simee-<sid>)
+simee serve --config /etc/simee/host.toml     # a host's pools, ceilings and settings from one file (docs/farm.md "A host service")
+simee config check|apply [PATH]               # what is wrong with that file; make its pools and ceilings the host's
+simee service install --launchd|--systemd     # run it at boot and again when it dies (--dry-run prints the unit); uninstall removes it
 simee call help                               # every method, with the platforms it supports
 simee call devices '{"platform":"android"}'
 simee call fold '{"device":"Fold","posture":"half-opened"}'
@@ -409,7 +412,7 @@ and `simee status-bar --help` lists the flags. Six take their main parameters as
 
 A command forwards to a matching `simee serve` on that socket when one listens. With
 `SIMEE_AUTOSTART=1` (or `--autostart`), the first command that finds none starts one (detached,
-its PID in `<state dir>/serve/autostart.pid`, its log in `serve.log` beside it, or in `$SIMEE_LOG_DIR` when set), so a script of
+its PID in `<state dir>/serve/autostart.pid`, its log in `serve.log` beside it, or in `--log-dir DIR` (before the command) or `$SIMEE_LOG_DIR` when set), so a script of
 repeated commands connects to the simulator service once instead of on every command. It runs
 until stopped: `kill -INT <pid>`. A server of an older build is left alone, and the command says
 how to stop it

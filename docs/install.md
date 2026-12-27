@@ -227,8 +227,8 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
   [android.md](android.md#rendering-modes).
 - With no display, `CI` set or `-no-window`, a phone boots at 540x960 and 30 Hz, as in software mode;
   `emu -avd NAME -profile full` keeps the AVD's own screen.
-- Images need API 35 or newer. Of API 34's, Automotive with Google APIs and google-xr boot; `emu` refuses the
-  others and says why ([android.md](android.md#api-34-on-x86-64-linux)). arm64 images are refused.
+- Images need API 34 or newer. Of API 34's, `emu` refuses Automotive with the Play Store and older phone images, and says
+  why ([android.md](android.md#api-34-on-x86-64-linux)). arm64 images are refused.
 - arm64 Linux with KVM is a different board that no Android image has been booted on yet
   ([android.md](android.md#linux-hosts-with-kvm)).
 
@@ -269,10 +269,10 @@ What to know before you rely on it ([all of it](android.md#limits-of-simees-own-
 - **Automotive images of API 34 and 35 boot and draw, but on a slow host their car and audio services can time out** and take
   the launcher and other apps down ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). Those limits can't be changed. QEMU
   doesn't run these images at all.
-- **Some things are slower than in the QEMU that ran the guest before**: starting programs from `adb shell` (`getprop`,
-  `pm`, `am`, `dumpsys`) and the stock path of `observe`, the first run of new code, random memory loads and
-  setting memory, page faults and `mprotect`, and some Java work (maps, sorting, first runs). Boots, frames while
-  scrolling, file transfers and installs are faster, and memory and idle CPU lower. No quiet host has measured either yet
+- **Some things are slower than in the QEMU that ran the guest before**: code that another process has run before, in a program
+  that starts, random loads in a large area of memory, and some interpreters; on some hosts also starting programs from `adb shell`
+  (`getprop`, `pm`, `dumpsys`). Boots, frames while scrolling, app starts, file transfers and installs are faster, and memory and idle
+  CPU lower. There are no published numbers yet
   ([what is owed](benchmarks-pending.md)).
 - **The console's `clock` changes and `profile start` don't work** without KVM.
 - The host's CPU needs SSE4.2, POPCNT and CMPXCHG16B. On one without, `emu` says so and uses QEMU.

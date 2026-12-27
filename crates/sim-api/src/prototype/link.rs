@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -95,13 +96,19 @@ impl Link {
         }
         Some(match self {
             Link::CtrlProxy(_) => format!("this CtrlProxy doesn't decode `{kind}`: update the CtrlProxy app on the device"),
-            Link::Agent(_) if kind.starts_with("put_prototype_asset") => {
-                "the iOS prototype agent takes images only, not video, audio or captions".to_owned()
-            }
             Link::Agent(_) => {
                 format!("this prototype agent doesn't decode `{kind}`: rebuild it (`scripts/ondevice-build.sh ios:prototype-agent`)")
             }
         })
+    }
+
+    /// The folder a media file may be left in for the other side, when it is one this host can write to
+    /// and the other side takes files that way.
+    pub(super) fn media_dir(&self) -> Option<&Path> {
+        match self {
+            Link::Agent(a) if a.supported.iter().any(|c| c == agent::COMMIT_FILE) => a.media_dir.as_deref(),
+            _ => None,
+        }
     }
 
     /// Push events that arrived while a request waited, oldest first.
@@ -117,6 +124,14 @@ impl Link {
         match self {
             Link::CtrlProxy(c) => Ok(c.next_event(timeout)?),
             Link::Agent(a) => a.next_event(timeout),
+        }
+    }
+
+    /// Sends `frame` as it is and waits for nothing: what the host answers a device's own request.
+    pub(super) fn push(&mut self, frame: &str) -> Result<(), LinkError> {
+        match self {
+            Link::CtrlProxy(c) => Ok(c.push(frame)?),
+            Link::Agent(a) => a.send(&format!("{frame}\n")),
         }
     }
 
@@ -138,6 +153,8 @@ pub(crate) struct Agent {
     events: VecDeque<Incoming>,
     next_id: u64,
     call: Duration,
+    /// [`agent::MEDIA_DIR`] in the app's container, when this host found it.
+    media_dir: Option<PathBuf>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -149,8 +166,15 @@ impl Agent {
         let stream = TcpStream::connect_timeout(&addr, connect).map_err(|e| format!("{addr}: {e}"))?;
         stream.set_nodelay(true).ok();
         stream.set_write_timeout(Some(call)).map_err(|e| e.to_string())?;
-        let mut a =
-            Agent { reader: BufReader::new(stream), partial: Vec::new(), supported: Vec::new(), events: VecDeque::new(), next_id: 1, call };
+        let mut a = Agent {
+            reader: BufReader::new(stream),
+            partial: Vec::new(),
+            supported: Vec::new(),
+            events: VecDeque::new(),
+            next_id: 1,
+            call,
+            media_dir: None,
+        };
         a.send(&agent::hello(token)).map_err(|e| e.to_string())?;
         let line = a.line(Instant::now() + connect).map_err(|e| e.to_string())?.ok_or("it didn't answer its hello in time")?;
         a.supported = agent::parse_hello_result(&line)?.capabilities;
@@ -159,6 +183,12 @@ impl Agent {
             a.supported.push(INSPECT.to_owned());
         }
         Ok(a)
+    }
+
+    /// The same connection, to an app whose data container is `container`.
+    pub(crate) fn in_container(mut self, container: Option<&Path>) -> Agent {
+        self.media_dir = container.map(|c| c.join(agent::MEDIA_DIR));
+        self
     }
 
     fn send(&mut self, line: &str) -> Result<(), LinkError> {
