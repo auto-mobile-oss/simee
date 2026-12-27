@@ -86,7 +86,10 @@ fn probe() -> Resolution {
     if let Ok(c) = &chosen
         && c.source == Source::Installed
     {
-        eprintln!("simee: using Xcode at {} ({}); `sudo xcode-select -s` would make it the system's", c.dir, c.reason);
+        sim_core::serve_log::info(
+            "sim_apple_tooling",
+            &format!("simee: using Xcode at {} ({}); `sudo xcode-select -s` would make it the system's", c.dir, c.reason),
+        );
     }
     Resolution { chosen, tried }
 }

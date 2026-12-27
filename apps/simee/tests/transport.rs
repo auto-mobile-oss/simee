@@ -210,8 +210,10 @@ fn the_pipe_is_open_to_its_owner_and_nobody_else() {
 fn auto_start_starts_one_server_and_later_commands_use_it() {
     let at = Endpoint::new("auto");
     let state = at.dir.join("state");
+    // `--log-dir` (#4242) moves the server's log.
+    let logs = at.dir.join("logs");
     let run = || {
-        let out = command(&at, &["--verbose", "form-factors", "--platform", "android"])
+        let out = command(&at, &["--verbose", "--log-dir", logs.to_str().expect("utf-8"), "form-factors", "--platform", "android"])
             .env("SIMEE_AUTOSTART", "1")
             .env("SIMEE_SOCKET", &at.path)
             .env("SIMEE_STATE_DIR", &state)
@@ -246,7 +248,7 @@ fn auto_start_starts_one_server_and_later_commands_use_it() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::metadata(p).expect("meta").permissions().mode() & 0o777
     };
-    assert_eq!((mode(&state.join("serve")), mode(&state.join("serve/serve.log"))), (0o700, 0o600));
+    assert_eq!((mode(&state.join("serve")), mode(&logs.join("serve.log"))), (0o700, 0o600));
     assert!(err.contains(&format!("started `simee serve` (pid {pid})")) && err.contains("`form_factors` runs on the server"), "{err}");
     let (second, err) = run();
     assert_eq!(second, first, "the same reply");

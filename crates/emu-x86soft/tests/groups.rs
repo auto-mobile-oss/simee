@@ -555,13 +555,16 @@ fn instructions_with_a_stub_between_them() {
             a.repe().cmpsb()?;
             a.mov(rdx, qword_ptr(rbx + 16))
         });
-        same("x87", how, 3, &sets, |a| {
-            a.fninit()?;
-            a.fild(qword_ptr(rbx))?;
-            a.fistp(qword_ptr(rbx + 8))?;
-            a.mov(rax, qword_ptr(rbx + 8))?;
-            a.mov(rdx, qword_ptr(rbx + 16))
-        });
+        // The interpreter has x87 done by the host's own CPU, which other hosts can't do.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            same("x87", how, 3, &sets, |a| {
+                a.fninit()?;
+                a.fild(qword_ptr(rbx))?;
+                a.fistp(qword_ptr(rbx + 8))?;
+                a.mov(rax, qword_ptr(rbx + 8))?;
+                a.mov(rdx, qword_ptr(rbx + 16))
+            });
+        }
         // What the interpreter does ends the block, and the group with it.
         same("cpuid", how, 0, &sets, |a| {
             a.mov(rsi, qword_ptr(rbx))?;

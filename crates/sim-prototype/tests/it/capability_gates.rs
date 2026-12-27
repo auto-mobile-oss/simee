@@ -2,7 +2,7 @@
 //! the generated platform module gates): what each finds, the refusal's order, and their wording.
 
 use serde_json::{Value, json};
-use simee_prototype::capability::{Renderer, gate_capabilities, required_capabilities};
+use simee_prototype::capability::{Renderer, gate_capabilities, required_capabilities, table};
 use simee_prototype::{ValidationOptions, validate_value};
 use std::collections::BTreeSet;
 
@@ -96,4 +96,14 @@ fn a_spec_without_gated_features_needs_no_capability() {
     let spec = spec_with(json!({"type": "column", "children": [{"type": "text", "text": "plain"}]}));
     assert!(gate_capabilities(&spec, None).is_empty());
     assert_eq!(validate_value(&spec, &supported(&[])), Ok(()));
+}
+
+/// The renderers' lists are written from this file, so a gate on a name it lacks could never pass.
+#[test]
+fn every_gate_is_in_the_capability_list() {
+    let list: Value = serde_json::from_str(include_str!("../../contract/prototype-capabilities.json")).expect("JSON");
+    let needed: BTreeSet<&str> =
+        list["capabilities"].as_array().expect("rows").iter().filter(|r| r["spec"] == true).filter_map(|r| r["name"].as_str()).collect();
+    let missing: Vec<&str> = table().iter().map(|g| g.capability.as_str()).filter(|c| !needed.contains(c)).collect();
+    assert!(missing.is_empty(), "add them to prototype-capabilities.json with `spec: true`: {missing:?}");
 }
