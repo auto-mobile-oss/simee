@@ -12,6 +12,9 @@
 //!
 //! [`archive`] answers with the ramdisk's own module for the kernel to unpack over it, the one jump past the refill made a `nop`: the
 //! driver then fills the queue each time it has taken packets from it. With a full queue that costs one buffer allocated and freed.
+//! The driver's worker comes by the check also when it finds that receiving has stopped (`!rx_run`), as it has on sleep, when the queue
+//! may be freed already. There the count nearly always keeps it from the refill; with that check gone the guest's kernel would write to
+//! freed memory. So that jump goes past the refill now.
 //! A module that carries a signature loses it, since it no longer holds: these kernels load modules without one, as API 35's are.
 //! In memory only, and a module that doesn't look as expected stays as it is.
 
@@ -85,6 +88,11 @@ const CHECK_X86: [Option<u8>; 16] = [
 const NOPS_X86: [u8; 2] = [0x90; 2];
 const ELF_X86: [u8; 2] = [62, 0];
 
+/// How far before the refill check its worker looks whether receiving has stopped; it is under 256 bytes in the drivers seen.
+const WORKER: usize = 1024;
+/// What loads the two counts sits between where that jump lands and the check: 4 to 9 bytes.
+const LOADS: usize = 16;
+
 /// Kernel command line of an x86-64 guest that may sleep. With kvm-clock, Linux asks the host for the wall clock when it wakes, and a
 /// `clock step` never happened; without it, it reads the board's RTC, which follows the guest's clock. It counts time with the TSC
 /// either way.
@@ -103,14 +111,17 @@ pub fn archive(ramdisk: &[u8]) -> Result<Vec<u8>, String> {
     Ok(lz4_legacy(&cpio))
 }
 
-/// The module `ko` with the refill unconditional and without its signature.
+/// The module `ko` with the refill unconditional while the driver receives, never done once it has stopped, and without its signature.
 fn fixed(ko: &[u8]) -> Result<Vec<u8>, String> {
-    let (check, nops): (Vec<Option<u8>>, Vec<u8>) = match (ko.get(..4), ko.get(18..20)) {
-        (Some(b"\x7fELF"), Some(m)) if *m == ELF_ARM64 => {
-            (CHECK.iter().flat_map(|w| w.to_le_bytes()).map(Some).collect(), NOP.to_le_bytes().to_vec())
-        }
-        (Some(b"\x7fELF"), Some(m)) if *m == ELF_X86 => (CHECK_X86.to_vec(), NOPS_X86.to_vec()),
+    let arm64 = match (ko.get(..4), ko.get(18..20)) {
+        (Some(b"\x7fELF"), Some(m)) if *m == ELF_ARM64 => true,
+        (Some(b"\x7fELF"), Some(m)) if *m == ELF_X86 => false,
         _ => return Err("the vsock driver isn't an arm64 or x86-64 module".into()),
+    };
+    let (check, nops): (Vec<Option<u8>>, Vec<u8>) = if arm64 {
+        (CHECK.iter().flat_map(|w| w.to_le_bytes()).map(Some).collect(), NOP.to_le_bytes().to_vec())
+    } else {
+        (CHECK_X86.to_vec(), NOPS_X86.to_vec())
     };
     let is_check = |w: &[u8]| w.iter().zip(&check).all(|(b, want)| want.is_none_or(|want| want == *b));
     let mut at = ko.windows(check.len()).enumerate().filter(|(_, w)| is_check(w)).map(|(i, _)| i);
@@ -119,8 +130,61 @@ fn fixed(ko: &[u8]) -> Result<Vec<u8>, String> {
     };
     let mut ko = unsigned(ko)?.to_vec();
     let end = first + check.len();
-    ko.get_mut(end - nops.len()..end).ok_or("the vsock driver's signature is longer than its code")?.copy_from_slice(&nops);
+    // Where the check's own jump goes: over what sets up the call, and the call.
+    let past = end + if arm64 { 8 } else { 12 };
+    let worker = first.saturating_sub(WORKER)..first;
+    let lands = |to: usize| (first.saturating_sub(LOADS)..=first).contains(&to);
+    let stops: Vec<_> = worker.filter_map(|at| if arm64 { stop_arm64(&ko, at, past) } else { stop_x86(&ko, at, past) }).collect();
+    let mut stops = stops.into_iter().filter(|stop| lands(stop.to));
+    let (Some(stop), None) = (stops.next(), stops.next()) else {
+        return Err("the vsock driver's look whether it has stopped isn't there once".into());
+    };
+    for (at, bytes) in [(end - nops.len(), nops.as_slice()), (stop.at, &stop.past)] {
+        ko.get_mut(at..at + bytes.len()).ok_or("the vsock driver's signature is longer than its code")?.copy_from_slice(bytes);
+    }
     Ok(ko)
+}
+
+/// `if (!rx_run) goto out`, as compiled.
+struct Stop {
+    /// Where the bytes are that say how far it jumps.
+    at: usize,
+    /// Where it lands.
+    to: usize,
+    /// Those bytes for a jump past the refill.
+    past: [u8; 4],
+}
+
+/// `cmpb $0, <rx_run>(%r14); je`, or with API 37's `$1` and `jne`, at `at`.
+fn stop_x86(ko: &[u8], at: usize, past: usize) -> Option<Stop> {
+    let code: &[u8; 14] = ko.get(at..)?.first_chunk()?;
+    let &[0x41, 0x80, 0xbe, _, _, _, _, value, 0x0f, jump, a, b, c, d] = code else { return None };
+    if !matches!((value, jump), (0, 0x84) | (1, 0x85)) {
+        return None;
+    }
+    let next = at + code.len();
+    let to = next.checked_add_signed(i32::from_le_bytes([a, b, c, d]) as isize)?;
+    Some(Stop { at: next - 4, to, past: i32::try_from(past.checked_sub(next)?).ok()?.to_le_bytes() })
+}
+
+/// `ldrb w8, <rx_run>; cbz w8`, or API 37's `ldrb w8, <rx_run>; cmp w8, #1; b.ne`, at `at`.
+fn stop_arm64(ko: &[u8], at: usize, past: usize) -> Option<Stop> {
+    const FAR: u32 = 0x7_ffff << 5;
+    let word = |i: usize| Some(u32::from_le_bytes(*ko.get(at + 4 * i..)?.first_chunk()?));
+    if word(0)? & 0xffc0_001f != 0x3940_0008 {
+        return None;
+    }
+    let jump = match (word(1)?, word(2)?) {
+        (cbz, _) if cbz & !FAR == 0x3400_0008 => 1,
+        (0x7100_051f, bne) if bne & !FAR == 0x5400_0001 => 2,
+        _ => return None,
+    };
+    let from = at + 4 * jump;
+    let code = word(jump)?;
+    // The distance is 19 bits, signed, in instructions; the jumps here go forward.
+    let to = from + ((code & FAR) >> 5) as usize * 4;
+    let far = u32::try_from(past.checked_sub(from)? / 4).ok().filter(|far| *far < 1 << 18)?;
+    Some(Stop { at: from, to, past: (code & !FAR | far << 5).to_le_bytes() })
 }
 
 fn unsigned(ko: &[u8]) -> Result<&[u8], String> {
@@ -146,14 +210,30 @@ mod tests {
         assert!(asked(false, Some("yes"), true).expect_err("yes").contains("allow or never"));
     }
 
+    /// The worker of API 36's arm64 driver, cut short: `ldrb w8; cbz w8, out`, two instructions, `out:` with the loads, the check, the
+    /// call, and what follows it.
     fn module(checks: usize) -> Vec<u8> {
         let mut ko = vec![0u8; 64];
         ko[..4].copy_from_slice(b"\x7fELF");
         ko[18] = 183;
         for _ in 0..checks {
-            ko.extend(CHECK.iter().flat_map(|w| w.to_le_bytes()));
-            ko.extend([7; 8]);
+            let code = [0x3944_6288, 0x3400_0068, 0x9000_0016, 0x9100_02d6, 0xb941_2288, 0xb941_1e89];
+            ko.extend(code.iter().chain(&CHECK).chain(&[0xd101_4280, 0x9400_0231, 0xaa13_03e0]).flat_map(|w| w.to_le_bytes()));
         }
+        ko
+    }
+
+    /// The same of an x86-64 driver, `rx_run` at `run`, its count at `place`, compared with `value`.
+    fn module_x86(pad: usize, run: u8, place: u32, value: u8) -> Vec<u8> {
+        let mut ko = vec![0u8; 64 + pad];
+        ko[..4].copy_from_slice(b"\x7fELF");
+        ko[18] = 62;
+        ko.extend([0x41, 0x80, 0xbe, run, 0, 0, 0, value, 0x0f, 0x84 + value, 5, 0, 0, 0]);
+        ko.extend([0x4c, 0x8d, 0x65, 0xcc, 0x90]);
+        ko.extend([0x41, 0x8b, 0x86, 0xf0, 0, 0, 0, 0x89, 0xc1]);
+        let mut place = place.to_le_bytes().into_iter();
+        ko.extend(CHECK_X86.iter().map(|b| b.unwrap_or_else(|| place.next().expect("four"))));
+        ko.extend([0x49, 0x83, 0xc6, 0xb0, 0x4c, 0x89, 0xf7, 0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xdf]);
         ko
     }
 
@@ -166,28 +246,45 @@ mod tests {
     }
 
     #[test]
-    fn only_the_jump_past_the_refill_changes() {
+    fn the_refill_is_done_while_it_receives_and_not_once_it_has_stopped() {
         let ko = module(1);
         let new = fixed(&ko).expect("fixed");
         let changed: Vec<_> = ko.chunks(4).zip(new.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i * 4).collect();
-        assert_eq!((new.len(), changed), (ko.len(), vec![64 + 12]));
-        assert_eq!(new[76..80], NOP.to_le_bytes());
-        assert_eq!(fixed(&signed(ko, 100)), Ok(new), "without the signature");
+        assert_eq!((new.len(), changed), (ko.len(), vec![64 + 4, 64 + 36]));
+        assert_eq!(new[100..104], NOP.to_le_bytes());
+        // From 68 to 112, what follows the call: 11 instructions.
+        assert_eq!(new[68..72], (0x3400_0008u32 | 11 << 5).to_le_bytes());
+        assert_eq!(fixed(&signed(ko.clone(), 100)), Ok(new), "without the signature");
+        // API 37's compares with 1.
+        let mut ko = ko;
+        ko.splice(68..76, [0x7100_051fu32, 0x5400_0061].iter().flat_map(|w| w.to_le_bytes()));
+        assert_eq!(fixed(&ko).expect("fixed")[72..76], (0x5400_0001u32 | 10 << 5).to_le_bytes());
     }
 
     #[test]
-    fn an_x86_drivers_jump_goes_wherever_its_count_is_kept() {
-        for (pad, place) in [(1, 0xccu32), (2, 0x11c)] {
-            let mut ko = vec![0u8; 64 + pad];
-            ko[..4].copy_from_slice(b"\x7fELF");
-            ko[18] = 62;
-            let mut place = place.to_le_bytes().into_iter();
-            ko.extend(CHECK_X86.iter().map(|b| b.unwrap_or_else(|| place.next().expect("four"))));
-            ko.extend([0x49, 0x83]);
+    fn an_x86_drivers_jumps_go_wherever_its_fields_are_kept() {
+        for (pad, run, place, value) in [(1, 0xc8, 0xccu32, 0), (2, 0x18, 0x11c, 0), (3, 0xe8, 0xec, 1)] {
+            let ko = module_x86(pad, run, place, value);
             let new = fixed(&ko).expect("fixed");
-            let at = 64 + pad + 14;
-            assert_eq!((new[..at] == ko[..at], &new[at..at + 2], new[at + 2..] == ko[at + 2..]), (true, &[0x90, 0x90][..], true));
+            let (stop, check) = (64 + pad + 10, 64 + pad + 42);
+            let changed: Vec<_> = (0..ko.len()).filter(|&i| ko[i] != new[i]).collect();
+            assert_eq!(changed, [stop, check, check + 1]);
+            assert_eq!(new[check..check + 2], NOPS_X86);
+            assert_eq!(stop + 4 + usize::from(new[stop]), ko.len() - 3, "what follows the call");
         }
+    }
+
+    #[test]
+    fn a_driver_that_does_not_look_whether_it_has_stopped_stays_as_it_is() {
+        let mut ko = module(1);
+        ko[68..72].copy_from_slice(&NOP.to_le_bytes());
+        assert!(fixed(&ko).expect_err("no jump").contains("stopped"));
+        let mut ko = module_x86(0, 0xc8, 0xcc, 0);
+        ko[64 + 10] = 0x7f;
+        assert!(fixed(&ko).expect_err("it goes elsewhere").contains("stopped"));
+        let mut ko = module_x86(0, 0xc8, 0xcc, 0);
+        ko[64 + 7] = 1;
+        assert!(fixed(&ko).expect_err("the other way round").contains("stopped"));
     }
 
     #[test]

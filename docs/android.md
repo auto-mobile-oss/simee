@@ -167,7 +167,7 @@ The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Se
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
 GPU driver loaded earlier ([x86, API 33 and later](#the-gpu-driver-in-first-stage-init-x86-4983)), and fixes to a few known vendor
-files (`sim_core::vendor_fix`, the `vendor` line of `-dry-run`). `-debug-boot`, `-balloon`, `-allow-suspend` (one jump in the vsock driver,
+files (`sim_core::vendor_fix`, the `vendor` line of `-dry-run`). `-debug-boot`, `-balloon`, `-allow-suspend` (two jumps in the vsock driver,
 [guest clock](#guest-clock)) and a CA you declare change the guest only
 when you ask for them.
 
@@ -2330,7 +2330,9 @@ PL031's alarm wakes it. On resume Linux resets every virtio device, and the driv
 - virtio-gpu's (up to 6.6) and vsock's on 5.15 can't suspend and go on with the queues they had, so the device keeps them until it is
   clear which it is (`VirtioDevice::keep`, `virtio/transport.rs`).
 - vsock's, from 5.18 up to at least 6.6.66, forgets to reset a count, and after two sleeps gives the device no more receive buffers, so adb hangs.
-  With `-allow-suspend`, emu gives the guest the image's own module with one jump changed, in memory (`emu_avd::suspend`).
+  With `-allow-suspend`, emu gives the guest the image's own module with two jumps changed, in memory (`emu_avd::suspend`): the driver
+  refills its queue whenever it receives, and never once it has stopped for a suspend. With the first change alone its worker could refill
+  a queue that was freed already: the guest's kernel panicked in 1 of 12 KVM runs of two `clock step 24h` each.
 
 On x86_64 the board offers ACPI's S3, and the CMOS clock's alarm wakes the guest, up to a year ahead. The guest's write that suspends it
 returns when it wakes, with its registers kept, so Linux goes on from there and not from its wake-up vector (`x86/pm.rs`). Such a guest boots
