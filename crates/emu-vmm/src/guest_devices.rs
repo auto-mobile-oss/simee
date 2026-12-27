@@ -145,7 +145,7 @@ pub(crate) fn input(cfg: &MachineConfig, slots: &mut Slots) {
         let th = cfg.touch_screen.then(|| {
             let (touch, th) = Input::new(Kind::Touch { width: w, height: h, screen: true }, "virtio_input_multi_touch_1");
             slots[slots::TOUCH as usize] = Some(Box::new(touch));
-            th
+            th.waking(&cfg.clock)
         });
         let (kbd, kh) = Input::new(Kind::Keyboard, virtio::input::KEYBOARD_NAME);
         let (rot, rh) = Input::new(Kind::Rotary, "virtio_input_rotary");
@@ -154,20 +154,28 @@ pub(crate) fn input(cfg: &MachineConfig, slots: &mut Slots) {
         let mouse = cfg.dual_mode_mouse.then(|| {
             let (mouse, mh) = Input::new(Kind::DualModeMouse, virtio::input::DUAL_MODE_MOUSE_NAME);
             slots[slots::MOUSE as usize] = Some(Box::new(mouse));
-            mh
+            mh.waking(&cfg.clock)
         });
         let touchpad = cfg.touchpad.map(|(tw, th)| {
             let (pad, ph) = Input::new(Kind::Touch { width: tw, height: th, screen: false }, virtio::input::TOUCHPAD_NAME);
             slots[slots::TOUCHPAD as usize] = Some(Box::new(pad));
-            ph
+            ph.waking(&cfg.clock)
         });
         let stylus = cfg.stylus.then(|| {
             let (pen, sh) = Input::new(Kind::Stylus { width: w, height: h }, virtio::input::STYLUS_NAME);
             slots[slots::STYLUS as usize] = Some(Box::new(pen));
-            sh
+            sh.waking(&cfg.clock)
         });
         if let Some(cb) = &cfg.on_input {
-            cb(Inputs { screen: (w, h), touch: th, keyboard: kh, rotary: rh, mouse, touchpad, stylus });
+            cb(Inputs {
+                screen: (w, h),
+                touch: th,
+                keyboard: kh.waking(&cfg.clock),
+                rotary: rh.waking(&cfg.clock),
+                mouse,
+                touchpad,
+                stylus,
+            });
         }
     }
 }
