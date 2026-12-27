@@ -67,3 +67,5 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
 - #4055: CtrlProxy keeps device media items a host puts there (`put_prototype_media_item`, `list_`, `read_` and
   `remove_prototype_media`; `item` on the upload's begin), answers a queued pick or capture with them, and
   image nodes resolve `{data}` bindings to them. The message types are simee's own; the iOS agent has them too.
+- #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in CtrlProxy and the app shell.
+  `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.

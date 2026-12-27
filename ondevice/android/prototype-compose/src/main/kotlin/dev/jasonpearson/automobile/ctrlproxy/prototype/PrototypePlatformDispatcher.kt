@@ -146,10 +146,8 @@ internal class PrototypePlatformDispatcher(
           call.simulated = scripted != null
           call.job =
             scope.launch(start = CoroutineStart.LAZY) {
-              if (scripted != null) {
-                val result = scriptedResult(call, scripted, checkNotNull(args))
-                exclusively { settle(call, result) }
-              }
+              if (scripted != null)
+                exclusively { settle(call, scriptedResult(call, args, scripted)) }
               else runCall(call, action, checkNotNull(args))
             }
           pending[call.id] = call
@@ -157,17 +155,6 @@ internal class PrototypePlatformDispatcher(
         }
       }
     if (registered) call.job.start() else limiter.release()
-  }
-
-  /** A queued result as the call gets it; a module may build it from the call's arguments. */
-  private fun scriptedResult(
-    call: Pending,
-    scripted: PlatformCallResult,
-    args: JsonObject,
-  ): PlatformCallResult {
-    val module = registry.module(call.action.call) as? PrototypeScriptedResultModule
-    if (module == null || scripted !is PlatformCallResult.Success) return scripted
-    return module.scripted(PlatformCall(call.id, call.action.call, args), scripted.value)
   }
 
   /** Why a call cannot start, or null once it holds a limiter slot. */
@@ -214,6 +201,25 @@ internal class PrototypePlatformDispatcher(
         failure(PlatformErrorCode.PLATFORM_ERROR, error.message ?: "Platform call failed")
       }
     exclusively { settle(call, result) }
+  }
+
+  /**
+   * A queued outcome as the call gets it, since what it means can depend on the call: a queued pick
+   * names media items (#4055), and a queued sign-in still signs in (#4094).
+   */
+  private fun scriptedResult(
+    call: Pending,
+    args: JsonObject?,
+    scripted: PlatformCallResult,
+  ): PlatformCallResult {
+    val asked = PlatformCall(call.id, call.action.call, args ?: JsonObject(emptyMap()))
+    return when (val module = registry.module(call.action.call)) {
+      is PrototypeStagedCallModule -> module.outcome(asked, scripted)
+      is PrototypeScriptedResultModule ->
+        if (scripted is PlatformCallResult.Success) module.scripted(asked, scripted.value)
+        else scripted
+      else -> scripted
+    }
   }
 
   private suspend fun settle(call: Pending, result: PlatformCallResult) {
@@ -277,14 +283,15 @@ internal class PrototypePlatformDispatcher(
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
 
     /**
-     * How long a call may take, or null to wait. A permission dialog waits for the user even with a
-     * `timeoutMs`: an elapsed deadline must not report an error while the OS can still grant. The
-     * share sheet waits too, unless the action sets `timeoutMs`: the default is far shorter than
-     * choosing where to share. Teardown still ends both.
+     * How long a call may take, or null to wait. A permission dialog and the account chooser wait
+     * for the user even with a `timeoutMs`: an elapsed deadline must not report an error while the
+     * user can still answer. The share sheet waits too, unless the action sets `timeoutMs`: the
+     * default is far shorter than choosing where to share. Teardown still ends all three.
      */
     fun deadlineMs(action: PrototypePlatformAction): Long? =
       when (action.call) {
-        "permissions.request" -> null
+        "permissions.request",
+        PrototypeAuthModule.SIGN_IN -> null
         "share.open" -> action.timeoutMs?.toLong()
         else -> (action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()
       }

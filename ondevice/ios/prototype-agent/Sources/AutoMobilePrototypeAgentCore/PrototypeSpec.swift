@@ -113,6 +113,8 @@ struct PrototypeSpec: Decodable {
     let locationBlock: JSONValue?
     let sensorsBlock: JSONValue?
     let notificationsBlock: JSONValue?
+    /// The fake identity provider's accounts and session length (#4094).
+    let authBlock: JSONValue?
     let requiresNotifications: Bool
     let platformHandlers: [String: JSONValue]
     let declaredPlatform: Set<String>
@@ -153,6 +155,7 @@ struct PrototypeSpec: Decodable {
         locationBlock = try container.decodeIfPresent(JSONValue.self, forKey: .location)
         sensorsBlock = try container.decodeIfPresent(JSONValue.self, forKey: .sensors)
         notificationsBlock = try container.decodeIfPresent(JSONValue.self, forKey: .notifications)
+        authBlock = try container.decodeIfPresent(JSONValue.self, forKey: .auth)
         links = try container.decodeIfPresent([JSONValue].self, forKey: .links) ?? []
         requiredCapabilities = try PrototypePlatformValidator.capabilities(
             container.decodeIfPresent(JSONValue.self, forKey: .requires)
@@ -186,7 +189,7 @@ struct PrototypeSpec: Decodable {
             requires: requires,
             handlers: container.decodeIfPresent(JSONValue.self, forKey: .platform),
             channels: channels,
-            auth: container.decodeIfPresent(JSONValue.self, forKey: .auth),
+            auth: authBlock,
             commerce: container.decodeIfPresent(JSONValue.self, forKey: .commerce),
             storage: container.decodeIfPresent(JSONValue.self, forKey: .storage),
             location: container.decodeIfPresent(JSONValue.self, forKey: .location),
@@ -308,6 +311,7 @@ struct PrototypeSpec: Decodable {
         locationBlock = spec.locationBlock
         sensorsBlock = spec.sensorsBlock
         notificationsBlock = spec.notificationsBlock
+        authBlock = spec.authBlock
         requiresNotifications = spec.requiresNotifications
         platformHandlers = spec.platformHandlers
         platformState = spec.platformState

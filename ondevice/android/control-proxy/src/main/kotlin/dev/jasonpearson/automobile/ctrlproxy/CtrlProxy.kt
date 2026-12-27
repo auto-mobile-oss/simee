@@ -39,6 +39,8 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PinnedPrototypeShortcuts
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetDirectory
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetStore
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthSessions
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBase64Decoder
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeChannelHostLink
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeController
@@ -515,10 +517,11 @@ class CtrlProxy : AccessibilityService() {
   }
 
   // Overlay shows only reconcile plain values. Secure storage belongs to Activity hosts and is
-  // touched here solely by explicit reset/removal.
+  // touched here solely by explicit reset/removal, which also ends a fake sign-in (#4094).
   internal suspend fun purgePrototypeSecureStorage(id: String): Int =
     kotlinx.coroutines.withContext(Dispatchers.IO) {
-      PrototypeSecureValueStores.inDirectory(prototypeStorageRoot(filesDir)).delete(id)
+      PrototypeSecureValueStores.inDirectory(prototypeStorageRoot(filesDir)).delete(id) +
+        PrototypeAuthSessions.clear(id, PrototypeAuthModule.store(this@CtrlProxy))
     }
 
   internal val savedPrototypeController by lazy {

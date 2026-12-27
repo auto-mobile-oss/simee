@@ -180,6 +180,11 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        if let auth = modules["auth"] as? PrototypeAuthModule {
+            let module = auth.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
         if let share = modules["share"] as? PrototypeShareModule {
             let module = share.forPresentation()
             scoped[module.name] = module
@@ -233,6 +238,17 @@ public final class PrototypePlatformRegistry {
     func configureMedia(for spec: PrototypeSpec?) -> Bool {
         (modules["media"] as? PrototypeFakeMediaModule)?
             .configure(prototypeId: spec?.id, media: spec?.media, data: spec?.data) ?? false
+    }
+
+    /// Restores the shown spec's fake sign-in, before its first draw.
+    func configureAuth(for spec: PrototypeSpec?) {
+        (modules["auth"] as? PrototypeAuthModule)?.configure(for: spec)
+    }
+
+    /// Why a spec that signs in can't show here; nil when it can or doesn't.
+    func authRefusal(for spec: PrototypeSpec) -> String? {
+        guard spec.declaredPlatform.contains("auth"), modules["auth"] == nil else { return nil }
+        return "The auth platform module keeps its session in the Keychain, which this app can't use. Launch the agent in an app that is signed with an application identifier."
     }
 
     /// Where `share.open` reads the presented prototype's images and files.
@@ -293,6 +309,7 @@ public final class PrototypePlatformRegistry {
         permissionAuthorities: [String: any PrototypePermissionAuthority] = [:],
         biometric: (any PrototypeBiometricSource)? = nil,
         secureStorage: (any PrototypeSecureValueStore)? = nil,
+        auth: (any PrototypeAuthSessionStore)? = nil,
         share: (any PrototypeShareSheet)? = nil,
         fakeMedia: Bool = false,
         deviceMedia: PrototypeDeviceMedia? = nil
@@ -309,6 +326,7 @@ public final class PrototypePlatformRegistry {
         ] + deviceStatus
         if fakeMedia { modules.append(PrototypeFakeMediaModule()) }
         if let deviceMedia { modules += PrototypeInjectedMediaModule.all(deviceMedia) }
+        if let auth { modules.append(PrototypeAuthModule(store: auth)) }
         if let location { modules.append(PrototypeLocationModule(source: location, bundle: bundle)) }
         if let biometric { modules.append(PrototypeBiometricModule(source: biometric, bundle: bundle)) }
         if let sensors { modules.append(PrototypeSensorsModule(source: sensors, bundle: bundle)) }

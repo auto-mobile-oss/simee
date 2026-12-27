@@ -360,6 +360,10 @@ final class PrototypeAgent: NSObject {
             self?.updateAccessibility(session: session)
             self?.applyInterfaceStyle(session: session)
         }
+        model.onSignInChooserChange = { [weak self] in
+            guard let self else { return }
+            updateAccessibility(session: self.model.session)
+        }
         model.onSessionChange?(model.session)
         observeKeyboard()
         observeAssistiveEscape()
@@ -550,7 +554,9 @@ final class PrototypeAgent: NSObject {
     /// prototype. An open dialog also hides the prototype's own page (#10899) with the UIKit flags the
     /// XCUITest snapshot honours; SwiftUI's `accessibilityHidden` inside one hosting view is not.
     private func updateAccessibility(session: PrototypeSession, force: Bool = false) {
-        let flags = PrototypeHostAccessibility(session: session, windowShown: window?.isHidden == false)
+        let flags = PrototypeHostAccessibility(
+            session: session, windowShown: window?.isHidden == false, signInOpen: model.signInChooser != nil
+        )
         guard force || flags != appliedAccessibility else { return }
         appliedAccessibility = flags
         layers?.apply(flags)
@@ -726,7 +732,8 @@ final class PrototypeAgent: NSObject {
     }
 
     private func clearStorage(_ message: [String: Any], result: ProtocolResult) {
-        // Wipes the stored values of an id (#12526); the shown prototype is left as it is.
+        // Wipes the stored values of an id (#12526); the shown prototype keeps its values, but a fake
+        // sign-in ends with its stored session (#4094).
         guard let id = message["id"] as? String, !id.isEmpty else {
             return result(false, "clear_prototype_storage needs an id")
         }
@@ -769,6 +776,7 @@ final class PrototypeAgent: NSObject {
         if !PrototypeCameraPreview.ids(spec.authoredRoot).isEmpty {
             return result(false, PrototypeCameraPreview.unsupported)
         }
+        if let refusal = model.platformRegistry.authRefusal(for: spec) { return result(false, refusal) }
         // The host resolves element anchors to bounds (#9316); drawing one that it did not
         // would silently misplace the node, so the show is refused and nothing changes.
         if let path = spec.root.unresolvedAnchorPath() {
