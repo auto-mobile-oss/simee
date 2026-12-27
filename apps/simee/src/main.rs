@@ -294,6 +294,10 @@ enum Cmd {
         /// Answer `--fix`'s confirmation.
         #[arg(long, short = 'y', requires = "fix")]
         yes: bool,
+        /// Exit 1 when a finding is `fail` (this host isn't ready), and 2 when the check itself couldn't
+        /// run. Without it, findings don't change the exit status.
+        #[arg(long)]
+        check: bool,
     },
     /// Open the desktop window of this simee's version: one installed beside simee or in its
     /// package's prefix, else (macOS) one in /Applications or ~/Applications, else one fetched
@@ -1147,7 +1151,7 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Android 12+: get, set, verify or reset a package's app links.
+    /// Get, set, verify or reset an app's links: Android 12+'s app links, iOS's universal links.
     AppLinks {
         device: String,
         bundle_id: String,
@@ -1177,8 +1181,8 @@ enum Cmd {
         reset_data: bool,
         #[command(flatten)]
         android: InstallAndroid,
-        /// Android: `native` (streamed over simee's own adb client), `stock` (`adb install`) or
-        /// `auto` (native, falling back to stock); prints the result as JSON, with the path that ran.
+        /// `native` (streamed over simee's own adb client on Android, CoreSimulator on iOS), `stock`
+        /// (`adb install`, `simctl install`) or `auto` (native, falling back to stock); prints the result as JSON, with the path that ran.
         #[arg(long)]
         backend: Option<String>,
     },
@@ -1234,7 +1238,8 @@ enum Cmd {
         /// Android: a user id or `current`.
         #[arg(long)]
         user: Option<String>,
-        /// Android: `native` (simee's guest agent), `stock` (adb) or `auto` (native, falling back to stock).
+        /// `native` (simee's guest agent on Android, CoreSimulator on iOS), `stock` (adb, simctl) or
+        /// `auto` (native, falling back to stock).
         #[arg(long)]
         backend: Option<String>,
     },
@@ -2552,16 +2557,17 @@ enum Cmd {
     /// Move D-pad focus to an element (Android TV, Apple TV), pressing the remote's arrows and reading
     /// the screen after each; prints the path as one JSON line and exits 1 when it wasn't reached
     FocusNavigate(observe_cli::FocusNavigateArgs),
-    /// Android: the system alert on top of the screen (an ANR or crash dialog, a permission prompt)
-    /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
-    /// system process is only ever answered with Wait
+    /// The system alert on top of the screen (a permission prompt; Android's ANR and crash dialogs;
+    /// iOS's paste prompt and an app's own alert) as one JSON line, or `null`; `--press
+    /// accept|deny|<label>` presses its button. An Android system process's ANR is only ever
+    /// answered with Wait
     SystemAlert(observe_cli::SystemAlertArgs),
     /// The share sheet an app has open, as one JSON line: `list` its targets, `select` one by
     /// `--label` or `--bundle-id` (Android), or `dismiss` it
     ShareSheet(observe_cli::ShareSheetArgs),
-    /// Android: a device's opt-in answer to system alerts, applied around its `act`, `tap` and
+    /// A device's opt-in answer to system alerts, applied around its `act`, `tap` and
     /// `swipe` calls and plan steps: `--mode report|allow|deny|allow_once` sets it, `off` clears it,
-    /// no `--mode` reads it. Kept by the process serving the API: it outlasts the call when `simee serve` answers, not in-process
+    /// no `--mode` reads it. Both platforms; a simulator of another device set is named with `--set`. Kept by the process serving the API: it outlasts the call when `simee serve` answers, not in-process
     SystemAlertPolicy(observe_cli::SystemAlertPolicyArgs),
     /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
     /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
@@ -3375,6 +3381,11 @@ fn main() -> Result<()> {
             sim_core::serve_log::error("simee", &format!("simee: {e:#}"));
             std::process::exit(1);
         }
+        // An error is 1, which `doctor --check` keeps for a host that isn't ready (#5500).
+        if matches!(Cli::try_parse_from(std::env::args_os()), Ok(Cli { command: Cmd::Doctor { check: true, .. }, .. })) {
+            eprintln!("Error: {e:?}");
+            std::process::exit(doctor::NOT_CHECKED);
+        }
     })
 }
 
@@ -4036,7 +4047,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 write!(out, "{}", list_text(&devices)?)?;
             }
         }
-        Cmd::Doctor { json, fix, yes } => {
+        Cmd::Doctor { json, fix, yes, check } => {
             let mut r = call("doctor", json!({}))?;
             if fix {
                 let mut ask = |q: &str| ask_a_person(q);
@@ -4053,6 +4064,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     }
                 }
                 write!(out, "{}", doctor::text(&r))?;
+            }
+            if check {
+                doctor::check(&r)?;
             }
         }
         Cmd::FormFactors { json, platform } => {

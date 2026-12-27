@@ -68,7 +68,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free \
          disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
-         counts the findings by status. `simee doctor` renders it",
+         counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
     ),
     (
         "devices_usage",

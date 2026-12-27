@@ -107,6 +107,20 @@ fn an_existing_variable_still_overrides_its_part() {
     assert_eq!(field(&text, "socket:"), root.socket("job-a").to_str().unwrap());
 }
 
+/// #5500: a script tells a host that isn't ready (this one has no SDK) from a check that didn't run.
+#[test]
+fn doctor_check_exits_1_when_not_ready_and_2_when_it_could_not_check() {
+    let root = Root::new("doctor");
+    let code = |c: &mut Command| c.output().expect("simee").status.code();
+    assert_eq!(code(&mut root.simee(&["--in-process", "doctor"])), Some(0), "findings alone don't change the status");
+    let out = root.simee(&["--in-process", "doctor", "--check", "--json"]).output().expect("simee");
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("the report is still printed");
+    assert_eq!(report["summary"]["ready"], false);
+    assert_eq!(code(root.simee(&["doctor", "--check"]).env("SIMEE_REQUIRE_SERVER", "1")), Some(2), "no server");
+    assert_eq!(code(&mut root.simee(&["--namespace", "a/b", "doctor", "--check"])), Some(2), "refused before it started");
+}
+
 #[test]
 fn a_bad_name_is_refused() {
     let root = Root::new("bad");
