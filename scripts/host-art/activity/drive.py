@@ -70,6 +70,8 @@ class Device:
                 raise RuntimeError(f'no "{arg}" to {name}')
             x, y = (found[0][1] + found[0][3]) // 2, (found[0][2] + found[0][4]) // 2
             self.run("shell", f"input tap {x} {y}" if name == "tap" else f"input swipe {x} {y} {x} {y} 700")
+        elif name == "at":
+            self.run("shell", "input tap " + arg.replace(",", " "))
         elif name == "swipe":
             self.run("shell", "input swipe " + arg.replace(",", " "))
         elif name == "text":

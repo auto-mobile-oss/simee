@@ -8,11 +8,25 @@
 #include <time.h>
 
 static void nothing(void) {}
-static jlong n_long(void) { return (jlong)(uintptr_t)nothing; }
-static jint n_int(void) { return 0; }
-static void *n_object(void) { return 0; }
-static jfloat n_float(void) { return 0; }
-static jdouble n_double(void) { return 0; }
+
+// One function for each stub, so that it can count its calls: an app told that something worked when nothing
+// happened is this approach's main risk, and the counts say where. A stub's number is its place here.
+#define STUBS 8192
+static unsigned calls[STUBS];
+#define HIT(n) __atomic_fetch_add(&calls[n], 1, __ATOMIC_RELAXED)
+#define ONE(n) \
+  static jlong z##n(void) { HIT(0##n); return 0; } \
+  static jlong p##n(void) { HIT(0##n); return (jlong)(uintptr_t)nothing; } \
+  static jdouble d##n(void) { HIT(0##n); return 0; }
+#define NAMES(n) {(void *)z##n, (void *)p##n, (void *)d##n},
+// Octal digits, so that a stub's name is also its number.
+#define O1(m, a) m(a##0) m(a##1) m(a##2) m(a##3) m(a##4) m(a##5) m(a##6) m(a##7)
+#define O2(m, a) O1(m, a##0) O1(m, a##1) O1(m, a##2) O1(m, a##3) O1(m, a##4) O1(m, a##5) O1(m, a##6) O1(m, a##7)
+#define O3(m, a) O2(m, a##0) O2(m, a##1) O2(m, a##2) O2(m, a##3) O2(m, a##4) O2(m, a##5) O2(m, a##6) O2(m, a##7)
+#define O4(m, a) O3(m, a##0) O3(m, a##1) O3(m, a##2) O3(m, a##3) O3(m, a##4) O3(m, a##5) O3(m, a##6) O3(m, a##7)
+#define ALL(m) O4(m, 0) O4(m, 1)
+ALL(ONE)
+static void *const stubs[STUBS][3] = {ALL(NAMES)};
 
 // ArtMethod::data_, a native method's function: 16 bytes in on a 64-bit ART 15 and 16.
 static void *entry(jlong art_method) { return *(void **)(uintptr_t)(art_method + 16); }
@@ -21,18 +35,13 @@ JNIEXPORT jlong JNICALL Java_simee_host_Natives_entry(JNIEnv *env, jclass c, jlo
   return (jlong)(uintptr_t)entry(art_method);
 }
 
-JNIEXPORT jboolean JNICALL Java_simee_host_Natives_stub(JNIEnv *env, jclass c, jclass owner, jstring name, jstring sig) {
+JNIEXPORT jboolean JNICALL Java_simee_host_Natives_stub(JNIEnv *env, jclass c, jclass owner, jstring name, jstring sig, jint number, jboolean pointer) {
+  if (number < 0 || number >= STUBS) return JNI_FALSE;
   const char *n = (*env)->GetStringUTFChars(env, name, 0), *s = (*env)->GetStringUTFChars(env, sig, 0);
   const char *ret = s;
   while (*ret != ')') ret++;
-  void *f;
-  switch (ret[1]) {
-    case 'J': f = (void *)n_long; break;
-    case 'F': f = (void *)n_float; break;
-    case 'D': f = (void *)n_double; break;
-    case 'L': case '[': f = (void *)n_object; break;
-    default: f = (void *)n_int; break;
-  }
+  // A float's zero is a double's: the same register.
+  void *f = stubs[number][ret[1] == 'J' && pointer ? 1 : ret[1] == 'F' || ret[1] == 'D' ? 2 : 0];
   JNINativeMethod m = {(char *)n, (char *)s, f};
   jint r = (*env)->RegisterNatives(env, owner, &m, 1);
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
@@ -87,6 +96,33 @@ JNIEXPORT jboolean JNICALL Java_simee_host_Natives_streamedAssets(JNIEnv *env, j
   JNINativeMethod m[] = {{"nativeOpenNonAssetFd", "(JILjava/lang/String;[J)Landroid/os/ParcelFileDescriptor;", (void *)no_non_asset_fd},
                          {"nativeOpenAssetFd", "(JLjava/lang/String;[J)Landroid/os/ParcelFileDescriptor;", (void *)no_asset_fd}};
   jint r = (*env)->RegisterNatives(env, assets, m, 2);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  return r == JNI_OK;
+}
+
+JNIEXPORT jintArray JNICALL Java_simee_host_Natives_calls(JNIEnv *env, jclass c) {
+  jintArray a = (*env)->NewIntArray(env, STUBS);
+  if (a) (*env)->SetIntArrayRegion(env, a, 0, STUBS, (const jint *)calls);
+  return a;
+}
+
+// A VirtualLightRefBase, as the renderer's objects behind VirtualRefBasePtr are: a virtual table whose second
+// entry deletes, then the count.
+struct counted { void (**virtuals)(struct counted *); int count; };
+static void inc(JNIEnv *env, jclass c, jlong p) {
+  struct counted *o = (struct counted *)p;
+  if (o && p != (jlong)(uintptr_t)nothing) __atomic_fetch_add(&o->count, 1, __ATOMIC_RELAXED);
+}
+static void dec(JNIEnv *env, jclass c, jlong p) {
+  struct counted *o = (struct counted *)p;
+  if (o && p != (jlong)(uintptr_t)nothing && __atomic_fetch_sub(&o->count, 1, __ATOMIC_ACQ_REL) == 1) o->virtuals[1](o);
+}
+
+// Counts Java's references to the renderer's objects. layoutlib has the class but aborts when asked to register
+// it; stubbed, a vector drawable's tree is freed with the first display list that drew it, while Java still draws it.
+JNIEXPORT jboolean JNICALL Java_simee_host_Natives_strongRefs(JNIEnv *env, jclass c, jclass pointer) {
+  JNINativeMethod m[] = {{"nIncStrong", "(J)V", (void *)inc}, {"nDecStrong", "(J)V", (void *)dec}};
+  jint r = (*env)->RegisterNatives(env, pointer, m, 2);
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   return r == JNI_OK;
 }

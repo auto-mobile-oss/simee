@@ -79,7 +79,14 @@ const val STATUS_BAR = 63
 object Natives {
   @JvmStatic external fun entry(artMethod: Long): Long
 
-  @JvmStatic external fun stub(owner: Class<*>, name: String, signature: String): Boolean
+  @JvmStatic external fun stub(owner: Class<*>, name: String, signature: String, number: Int, pointer: Boolean): Boolean
+
+  @JvmStatic private external fun calls(): IntArray
+
+  private val stubbed = ArrayList<String>()
+
+  /** The stubs that were called, and how often. */
+  fun called(): Map<String, Int> = calls().let { n -> stubbed.withIndex().filter { n[it.index] > 0 }.associate { it.value to n[it.index] } }
 
   /** SystemClock's uptime on System.nanoTime()'s clock: a frame compares the two, and on a Mac they differ. */
   @JvmStatic external fun oneClock(systemClock: Class<*>): Boolean
@@ -90,6 +97,9 @@ object Natives {
   /** An APK is always as it was when opened: layoutlib 15's own answer locks a mutex that isn't there. */
   @JvmStatic external fun unchangedApks(apkAssets: Class<*>): Boolean
   @JvmStatic external fun streamedAssets(apkAssets: Class<*>): Boolean
+
+  /** VirtualRefBasePtr's two natives, for real. */
+  @JvmStatic external fun strongRefs(pointer: Class<*>): Boolean
 
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
@@ -117,10 +127,12 @@ object Natives {
       else -> if (c.isArray) c.name.replace('.', '/') else "L${c.name.replace('.', '/')};"
     }
 
-  /** Stubs what is missing in the boot jars; how many, and the list for the report. */
+  /**
+   * Stubs what is missing in the boot jars; how many, and the list for the report. A long answered is a pointer to a
+   * function that does nothing, but in android.net, where it is a network's handle: 0, no network.
+   */
   fun stubMissing(report: File): Int {
     val none = setOf("missing", "missingCritical").map { entryOf(Natives::class.java.getDeclaredMethod(it)) }.toSet()
-    val stubbed = ArrayList<String>()
     val jars = System.getProperty("java.boot.class.path").orEmpty().split(':').filter { "com.android.art" !in it && "i18n" !in it && "conscrypt" !in it }
     for (jar in jars) {
       val dex = try { @Suppress("DEPRECATION") DexFile(jar) } catch (e: Exception) { continue }
@@ -128,7 +140,7 @@ object Natives {
         val c = try { Class.forName(name, false, null) } catch (t: Throwable) { continue }
         val methods = try { c.declaredMethods } catch (t: Throwable) { continue }
         for (m in methods) {
-          if (Modifier.isNative(m.modifiers) && entryOf(m) in none && stub(c, m.name, signature(m))) stubbed += "$name ${m.name}"
+          if (Modifier.isNative(m.modifiers) && entryOf(m) in none && stub(c, m.name, signature(m), stubbed.size, !name.startsWith("android.net."))) stubbed += "$name ${m.name}"
         }
       }
     }
@@ -216,6 +228,8 @@ class Fake(private val answers: Map<String, Answer>) : Binder() {
         t == ParceledListSlice::class.java -> ParceledListSlice.emptyList<android.os.Parcelable>()
         t == Bundle::class.java -> Bundle()
         t == IBinder::class.java -> Fake(emptyMap())
+        t == LocaleList::class.java -> LocaleList.getEmptyLocaleList()
+        t.name.endsWith("SafeList") -> method(t, "empty", 0).on(null)
         t.name == "android.os.Service" -> noService(t)
         t.name == "android.view.inputmethod.ImeTracker\$Token" ->
           t.declaredConstructors.first { it.parameterCount == 2 }.apply { isAccessible = true }.newInstance(Binder(), "host")
@@ -260,6 +274,24 @@ class App(apk: File, data: File) {
       .mapNotNull { a -> activities.find { it.name == a.info.name } }
   }
 
+  /** The service of this app's an intent names or reaches. */
+  fun service(intent: Intent): android.content.pm.ServiceInfo? {
+    intent.component?.let { c -> return if (c.packageName == name) services.find { it.name == c.className } else null }
+    if (intent.`package` != name) return null
+    return pkg.services.firstOrNull { s -> s.intents.any { it.match(intent.action, intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 } }?.let { s -> services.find { it.name == s.info.name } }
+  }
+
+  /** The receivers in the manifest a broadcast from this app reaches: only one sent to the app itself reaches any. */
+  fun receivers(intent: Intent): List<ActivityInfo> {
+    intent.component?.let { c -> return if (c.packageName == name) receivers.filter { it.name == c.className } else emptyList() }
+    if (intent.`package` != name) return emptyList()
+    return pkg.receivers.filter { r -> r.intents.any { it.match(intent.action, intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 } }.mapNotNull { r -> receivers.find { it.name == r.info.name } }
+  }
+
+  /** The activity a launcher's icon starts. */
+  fun launcher(): String =
+    checkNotNull(resolve(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), null).firstOrNull()) { "no launcher activity" }.name
+
   private fun resolved(a: Array<out Any?>) = resolve(a[0] as Intent, a[1] as String?).map { ResolveInfo().apply { activityInfo = it } }
 
   /** The package manager's answers about this app. An unknown component is null: NameNotFoundException. */
@@ -293,6 +325,36 @@ class App(apk: File, data: File) {
   companion object {
     const val FLAGS = PackageManager.GET_META_DATA or PackageManager.GET_SHARED_LIBRARY_FILES
   }
+}
+
+private val requests = java.util.concurrent.atomic.AtomicInteger()
+
+/** The one volume a phone has: its emulated shared storage, in a folder of the run's. */
+private fun sharedStorage(at: File): android.os.storage.StorageVolume {
+  at.mkdirs()
+  val make = android.os.storage.StorageVolume::class.java.declaredConstructors.first { it.parameterCount > 8 }.apply { isAccessible = true }
+  var strings = 0
+  var files = 0
+  var flags = 0
+  return make.newInstance(*make.parameterTypes.map { t ->
+    when (t) {
+      String::class.java -> listOf("emulated;0", "Internal storage", null, "mounted")[strings++]
+      File::class.java -> at.also { files++ }
+      java.lang.Boolean.TYPE -> flags++.let { it == 0 || it == 2 } // Primary and emulated.
+      java.lang.Long.TYPE -> 0L
+      android.os.UserHandle::class.java -> android.os.Process.myUserHandle()
+      else -> null
+    }
+  }.toTypedArray()) as android.os.storage.StorageVolume
+}
+
+/** No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. */
+private class Offline(os: libcore.io.Os) : libcore.io.ForwardingOs(os) {
+  override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<java.net.InetAddress> =
+    throw android.system.GaiException("android_getaddrinfo", android.system.OsConstants.EAI_NODATA)
+
+  override fun connect(fd: java.io.FileDescriptor?, address: java.net.InetAddress?, port: Int) =
+    throw android.system.ErrnoException("connect", android.system.OsConstants.ENETUNREACH)
 }
 
 private fun service() =
@@ -347,7 +409,7 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
   return mapOf(
     "package" to app.answers,
     "activity" to
-      mapOf(
+      mapOf<String, Answer>(
         "getContentProvider" to { a ->
           val authority = a[2] as String
           val info = ProviderInfo().apply { this.authority = authority; name = authority; packageName = "android"; applicationInfo = app.info; exported = true }
@@ -356,8 +418,16 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
             noReleaseNeeded = true
           }
         },
-      ),
+      ) + Running(app, stack).answers,
     "activity_task" to stack.answers,
+    // No network, and none to come: a request is taken, and never fulfilled.
+    "connectivity" to listOf("requestNetwork", "listenForNetwork", "pendingRequestForNetwork", "getDefaultRequest").associateWith { _ -> { a: Array<out Any?> ->
+      val wanted = a.firstNotNullOfOrNull { it as? android.net.NetworkCapabilities } ?: android.net.NetworkCapabilities()
+      val kind = Class.forName("android.net.NetworkRequest\$Type")
+      android.net.NetworkRequest::class.java.declaredConstructors.first { it.parameterCount == 4 }.apply { isAccessible = true }
+        .newInstance(wanted, -1, requests.incrementAndGet(), field(kind, "LISTEN").get(null))
+    } },
+    "mount" to mapOf("getVolumeList" to { _ -> arrayOf(sharedStorage(File(app.info.dataDir).resolveSibling("sdcard"))) }),
     // An accessibility service is on, as simee's is on a device: Compose keeps its nodes current only then.
     "accessibility" to mapOf(
       "addClient" to { _ -> 1L },
@@ -397,6 +467,100 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
         "getBaseDisplayDensity" to { _ -> DPI },
       ),
   )
+}
+
+/** The app's own services and broadcasts, as an ActivityManager runs them, all in the app's one process. */
+class Running(private val app: App, private val stack: Stack) {
+  private class Service(val info: android.content.pm.ServiceInfo) {
+    val token = Binder()
+    var started = false
+    var last = 0
+    var bound = false
+    var binder: IBinder? = null
+    val clients = ArrayList<android.app.IServiceConnection>()
+  }
+
+  private val services = LinkedHashMap<String, Service>()
+  private val listening = ArrayList<Pair<android.content.IIntentReceiver, android.content.IntentFilter>>()
+  private val process: android.app.IApplicationThread get() = method(ActivityThread::class.java, "getApplicationThread", 0).on(stack.thread) as android.app.IApplicationThread
+  private val asIs = android.content.res.CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO
+
+  /** One foreground process state for everything: nothing here is ever in the background. */
+  private val state = android.app.ActivityManager.PROCESS_STATE_TOP
+
+  private fun created(intent: Intent): Service? {
+    val info = app.service(intent) ?: return null
+    return services.getOrPut(info.name) { Service(info).also { process.scheduleCreateService(it.token, info, asIs, state) } }
+  }
+
+  private fun name(s: Service) = ComponentName(app.name, s.info.name)
+
+  private fun stopIfIdle(s: Service) {
+    if (s.started || s.clients.isNotEmpty() || services.remove(s.info.name) == null) return
+    process.scheduleStopService(s.token)
+  }
+
+  private fun client(c: Any?) = (c as android.app.IServiceConnection).asBinder()
+
+  @Synchronized private fun start(intent: Intent): ComponentName? {
+    val s = created(intent) ?: return null
+    s.started = true
+    process.scheduleServiceArgs(s.token, ParceledListSlice(listOf(android.app.ServiceStartArgs(false, ++s.last, 0, intent))))
+    return name(s)
+  }
+
+  @Synchronized private fun bind(intent: Intent, c: android.app.IServiceConnection): Int {
+    val s = created(intent) ?: return 0
+    s.clients += c
+    val b = s.binder
+    if (b != null) c.connected(name(s), b, false)
+    else if (!s.bound) process.scheduleBindService(s.token, intent, false, state, 0L).also { s.bound = true }
+    return 1
+  }
+
+  @Synchronized private fun unbind(c: Any?): Boolean {
+    for (s in services.values.toList()) if (s.clients.removeAll { it.asBinder() === client(c) }) stopIfIdle(s)
+    return true
+  }
+
+  @Synchronized private fun publish(token: Any?, binder: IBinder?) {
+    val s = services.values.find { it.token === token } ?: return
+    s.binder = binder
+    s.clients.forEach { it.connected(name(s), binder, false) }
+  }
+
+  @Synchronized private fun stop(s: Service?, startId: Int): Boolean {
+    if (s == null || startId >= 0 && startId != s.last) return false
+    s.started = false
+    stopIfIdle(s)
+    return true
+  }
+
+  @Synchronized private fun send(intent: Intent, type: String?, then: android.content.IIntentReceiver?): Int {
+    val mine = app.receivers(intent)
+    val open = if (intent.component != null || intent.`package`.let { it != null && it != app.name }) emptyList() else
+      listening.filter { it.second.match(intent.action, type ?: intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 }
+    for ((r, _) in open) r.performReceive(Intent(intent), Activity.RESULT_OK, null, null, false, false, 0)
+    for (r in mine) process.scheduleReceiver(Intent(intent).setComponent(ComponentName(app.name, r.name)), r, asIs, Activity.RESULT_OK, null, null, false, true, 0, state, app.info.uid, app.name)
+    if (mine.isEmpty() && open.isEmpty()) Fake.log.add("broadcast to nobody: ${intent.action}")
+    then?.performReceive(intent, Activity.RESULT_OK, null, null, true, false, 0)
+    return 0
+  }
+
+  private fun outside(what: String, intent: Intent) = "$what outside the app: ${intent.component?.flattenToShortString() ?: intent.action}".let { Fake.log.add(it) }
+
+  val answers: Map<String, Answer> =
+    mapOf(
+      "startService" to { a -> start(a[1] as Intent) ?: run { outside("service", a[1] as Intent); null } },
+      "stopService" to { a -> if (stop(app.service(a[1] as Intent)?.let { services[it.name] }, -1)) 1 else 0 },
+      "stopServiceToken" to { a -> stop(services.values.find { it.token === a[1] }, a[2] as Int) },
+      "bindServiceInstance" to { a -> bind(a[2] as Intent, a[4] as android.app.IServiceConnection).also { if (it == 0) outside("service", a[2] as Intent) } },
+      "unbindService" to { a -> unbind(a[0]) },
+      "publishService" to { a -> publish(a[0], a[2] as IBinder?) },
+      "registerReceiverWithFeature" to { a -> synchronized(this) { (a[4] as android.content.IIntentReceiver?)?.let { listening += it to a[5] as android.content.IntentFilter } }; null },
+      "unregisterReceiver" to { a -> synchronized(this) { listening.removeAll { it.first === a[0] } }; null },
+      "broadcastIntentWithFeature" to { a -> send(a[2] as Intent, a[3] as String?, a[4] as android.content.IIntentReceiver?) },
+    )
 }
 
 /** The heights of a phone's system bars, with three buttons: what the stock image has at this size. */
@@ -601,7 +765,7 @@ class FakeServices : HashMap<String, IBinder>() {
       clear()
     }
 
-  private val absent = setOf("content_capture", "autofill", "connectivity", "network_watchlist")
+  private val absent = setOf("content_capture", "autofill", "network_watchlist")
 
   override fun get(key: String): IBinder? = if (key in absent) null else super.get(key) ?: Fake(answers[key].orEmpty()).also { put(key, it) }
 }
@@ -968,12 +1132,21 @@ object ActivityProof {
       run(args, out)
     } catch (t: Throwable) {
       t.printStackTrace(System.out)
-      File(out, "defaults.txt").writeText(Fake.log.joinToString("\n", postfix = "\n"))
+      report(out)
       System.out.flush()
       Runtime.getRuntime().halt(1)
     }
-    File(out, "defaults.txt").writeText(Fake.log.joinToString("\n", postfix = "\n"))
+    report(out)
   }
+
+  /** What only got an answer nobody wrote: a service's call, and a native that did nothing. */
+  fun report(out: File) {
+    File(out, "defaults.txt").writeText(synchronized(Fake.log) { Fake.log.toList() }.joinToString("\n", postfix = "\n"))
+    File(out, "stubs-called.txt").writeText(Natives.called().entries.sortedByDescending { it.value }.joinToString("\n", postfix = "\n") { "${it.value} ${it.key}" })
+  }
+
+  /** An exception on another thread, which on a device ends the app. */
+  @Volatile private var crash: String? = null
 
   private fun run(args: Array<String>, out: File) {
     System.load(args[0])
@@ -981,10 +1154,14 @@ object ActivityProof {
     field(android.graphics.Typeface::class.java, "sSystemFontMapBuffer").set(null, java.nio.ByteBuffer.allocate(0))
     step("stubbed ${Natives.stubMissing(File(out, "stubbed.txt"))} natives")
     check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
+    check(Natives.strongRefs(Class.forName("com.android.internal.util.VirtualRefBasePtr"))) { "VirtualRefBasePtr was not replaced" }
     // API 36's is another method, and layoutlib 16 answers it.
     if (android.os.Build.VERSION.SDK_INT < 36) check(Natives.unchangedApks(android.content.res.ApkAssets::class.java)) { "ApkAssets.nativeIsUpToDate was not replaced" }
     if (android.os.Build.VERSION.SDK_INT < 36) check(Natives.streamedAssets(android.content.res.AssetManager::class.java)) { "AssetManager's descriptors were not replaced" }
     SystemProperties.set("debug.choreographer.vsync", "false")
+    libcore.io.Libcore.os = Offline(libcore.io.Libcore.os)
+    // Asked of the file system /data is on, which a host has none of: no database would open.
+    field(Class.forName("android.database.sqlite.SQLiteGlobal"), "sDefaultPageSize").set(null, 4096)
     val apart = System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()
     if (kotlin.math.abs(apart) > 1000) step("SystemClock was $apart ms off System.nanoTime(); one clock now: ${Natives.oneClock(SystemClock::class.java)}")
     if (Looper.myLooper() == null) @Suppress("DEPRECATION") Looper.prepareMainLooper()
@@ -1002,9 +1179,11 @@ object ActivityProof {
     stack.thread = thread
     step("bound ${thread.application.javaClass.name}")
     frames()
-    val component = ComponentName(app.name, args[2])
+    Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "${t.name}: ${e.stackTraceToString().take(3000)}"; println("CRASH $crash") }
+    val name = if (args[2] == "LAUNCHER") app.launcher() else args[2]
+    val component = ComponentName(app.name, name)
     val intent = Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    val activity = stack.launch(checkNotNull(app.activity(component)) { "${args[2]} is not in the manifest" }, intent)
+    val activity = stack.launch(checkNotNull(app.activity(component)) { "$name is not in the manifest" }, intent)
     step("resumed ${activity.javaClass.name}")
     val screen = Screen(out)
     screen.settle()
@@ -1013,13 +1192,14 @@ object ActivityProof {
     var i = 4
     while (i < args.size) {
       val name = args[i++].removePrefix("--")
-      if (name == "serve") return serve(session)
+      if (name == "serve") return serve(session, out)
       session.shown(session.run(name, if (name in Session.PLAIN) "" else args[i++]))
     }
   }
 
   /** One JSON answer for each line of stdin: {"ok", "ms", "said", "activities"}, and "xml" or "png" for those two. */
-  private fun serve(session: Session) {
+  private fun serve(session: Session, out: File) {
+    var told = emptySet<String>()
     val lines = java.util.concurrent.LinkedBlockingQueue<String>()
     Thread { generateSequence(::readLine).forEach(lines::add); lines += "quit" }.apply { isDaemon = true }.start()
     println("READY")
@@ -1039,6 +1219,12 @@ object ActivityProof {
       } catch (t: Throwable) {
         answer.put("ok", false).put("error", t.toString())
       }
+      crash?.let { answer.put("ok", false).put("error", "crashed on $it") }
+      // What this step got no real answer for, that no step before it did.
+      val now = synchronized(Fake.log) { Fake.log.toSet() } + Natives.called().keys
+      answer.put("guessed", org.json.JSONArray((now - told).sorted()))
+      told = now
+      report(out)
       println("ANSWER " + answer.put("ms", (System.nanoTime() - began) / 1_000_000).put("activities", org.json.JSONArray(session.stack.names)))
       System.out.flush()
     }
