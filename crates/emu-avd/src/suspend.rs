@@ -36,7 +36,7 @@ pub fn asked(flag: bool, config: Option<&str>, can: bool) -> Result<bool, String
         Some("allow") => true,
         Some(other) => return Err(format!("{CONFIG_KEY}={other}: expected allow or never")),
     };
-    const WHERE: &str = "a guest can sleep only on Apple silicon so far (#5037)";
+    const WHERE: &str = "a guest can sleep only on Apple silicon so far (#5550)";
     if flag && !can {
         return Err(format!("{FLAG}: {WHERE}"));
     }

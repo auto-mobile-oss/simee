@@ -2286,15 +2286,15 @@ it, and its uptime stands still meanwhile. An emulated device can do that too:
 - **API 30 `google_apis` never sleeps**: its phone app asks for the signal strength every 20 s and holds a wake lock for the answer, in
   airplane mode too. A long step there is as without the flag.
 
-Measured on 2026-12-26 on an M-series Mac, two steps of a day each, the first 20 s after boot. `system_server`, SurfaceFlinger and the open
+Tried on 2026-12-26 on an M-series Mac in use (so not benchmark numbers), two steps of a day each, the first 20 s after boot. `system_server`, SurfaceFlinger and the open
 Settings app were the same processes after them, and no app stopped responding except one on API 33:
 
 | Image | First day | Second day | Without `-allow-suspend` |
 |---|---|---|---|
-| API 36 `google_apis` | 72 s, 16 naps | 77 s | 35 s, `system_server` restarted |
+| API 36 `google_apis` | 72 s, 16 naps | 77 s | 5 s, `system_server` restarted |
 | API 36 `google_apis_playstore` | 126 s, 17 naps | 81 s | not run |
-| API 35 `google_apis` | 111 s, 16 naps | 86 s | 35 s, `system_server` restarted |
-| API 33 `google_apis` | 134 s, 17 naps | 91 s | 35 s, `system_server` restarted |
+| API 35 `google_apis` | 111 s, 16 naps | 86 s | 5 s, `system_server` restarted |
+| API 33 `google_apis` | 134 s, 17 naps | 91 s | 5 s, `system_server` restarted |
 
 How the guest sleeps: emu answers as PSCI 1.0 then, and Linux finds `SYSTEM_SUSPEND` (`hv/hvf.rs`), its `deep` sleep. Suspend-to-idle
 (`echo freeze > /sys/power/state`) isn't enough: this board has no idle driver, so Linux never stops its clocks and uptime runs on. The
