@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.lifecycleScope
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationPrompt
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeCaptureSupport
@@ -48,6 +49,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMapModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePromptSlot
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRemoteImageProvider
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeScheduledTask
@@ -358,16 +360,21 @@ private class ViewerContent(
     val activity = checkNotNull(LocalActivity.current as? ComponentActivity)
     val platform =
       remember(context, activity) {
+        // The Activity shows one permission dialog at a time.
+        val prompts = PrototypePromptSlot()
         PrototypePlatform(
           PrototypeCaptureModules.retain(
             listOfNotNull(
-              PrototypeLocationModule(AndroidLocationSource(context)),
+              // Asks only when the spec calls location.request (#5556).
+              PrototypeLocationModule(
+                AndroidLocationSource(context, AndroidLocationPrompt(activity, prompts)),
+              ),
               PrototypeBiometricModule(AndroidBiometricSource(activity)),
               PrototypeNotificationsModule(AndroidNotificationSource(activity)),
               // Camera and microphone prompt only when the spec calls permissions.request.
               // Nothing here takes a picture or records sound, and docs/protoviewer/privacy.md says
               // so. A module that does (#4055) must change that page in the same change.
-              PrototypePermissionsModule(androidPrototypePermissionSources(activity)),
+              PrototypePermissionsModule(androidPrototypePermissionSources(activity, prompts)),
               secure?.let(::PrototypeSecureStorageModule),
               PrototypeWebViewModule(webFetcher, outside = webViewOutsideLinks(context)),
               // Draws `map` nodes with MapLibre over a plain offline style (#4098).

@@ -7,6 +7,8 @@ import kotlin.math.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 /** A platform reading. Optional measurements stay absent when the provider did not report them. */
@@ -68,8 +70,23 @@ enum class PrototypeLocationAccuracy {
   APPROXIMATE,
 }
 
+/** Asks the user for location. Only `location.request` calls it (#5556). */
+interface PrototypeLocationPrompt {
+  /** Answers at once, with no dialog, when the user refused for good. Cancelling ends the wait. */
+  suspend fun request(accuracy: PrototypeLocationAccuracy): PrototypePermissionOutcome
+
+  /** A surface's own prompt, with its own denial history. */
+  fun session(): PrototypeLocationPrompt = this
+
+  fun close()
+}
+
 /** Permission is read for each operation; implementations propagate cancellation and denial. */
 interface PrototypeLocationSource {
+  /** Null where nothing can ask, such as an overlay: without a grant a request is then denied. */
+  val prompt: PrototypeLocationPrompt?
+    get() = null
+
   val grant: PrototypeLocationGrant
   val servicesEnabled: StateFlow<Boolean>
 
@@ -86,6 +103,7 @@ interface PrototypeLocationSource {
 
 /** A controllable source with no Android, clock or process access. */
 class FakePrototypeLocationSource : PrototypeLocationSource {
+  override var prompt: PrototypeLocationPrompt? = null
   override var grant = PrototypeLocationGrant.PRECISE
   override val servicesEnabled = MutableStateFlow(true)
   var fix: LocationFix? = null
@@ -143,7 +161,7 @@ class PrototypeLocationModule(
   private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
   scope: CoroutineScope? = null,
   private val warn: (String) -> Unit = { Log.w("PrototypeLocation", it) },
-) : PrototypePlatformModule, PrototypeSimulatedModule {
+) : PrototypePlatformModule, PrototypeSimulatedModule, PrototypePromptingModule {
   companion object {
     const val CAPABILITY = "prototype_platform_location_v1"
     private const val UPDATED = "location.updated"
@@ -164,6 +182,10 @@ class PrototypeLocationModule(
   // The grant the live subscription was set up under; a later grant re-registers updates.
   private var subscribedGrant: PrototypeLocationGrant? = null
   private val resubscribes = MutableStateFlow(0)
+  private val prompt = source.prompt?.session()
+  private val prompting = Mutex()
+  // How many prompts ended without a grant; requests that waited for one share its answer.
+  @Volatile private var refusals = 0
   override val events = mutableEvents.asSharedFlow()
   // A fix from the host stands in for the device's, permission and services included (#4049).
   private val simulation = MutableStateFlow<LocationFix?>(null)
@@ -192,6 +214,47 @@ class PrototypeLocationModule(
 
   // Calls check permission and services together, preserving the typed disabled reason.
   override fun availability() = PlatformAvailability.Ready
+
+  /**
+   * Asks for the permission when the user may still give it. As on iOS, only a `location.request`
+   * asks: a surface's `location` block starts its updates once there is a grant and never prompts.
+   * An approximate grant is enough, so it isn't asked to become a precise one.
+   */
+  override suspend fun authorize(call: PlatformCall): PlatformCallResult? {
+    val prompt = prompt ?: return null
+    if (call.call != "location.request" || answersWithoutPrompt()) return null
+    if (!source.servicesEnabled.value) return disabled()
+    val accuracy = PrototypeLocationConfig.accuracy(call.args["accuracy"])
+    val seen = refusals
+    return prompting.withLock {
+      when {
+        answersWithoutPrompt() -> null
+        refusals != seen -> denied()
+        else -> ask(prompt, accuracy)
+      }
+    }
+  }
+
+  private fun answersWithoutPrompt() =
+    closed || simulated != null || source.grant != PrototypeLocationGrant.NONE
+
+  private suspend fun ask(
+    prompt: PrototypeLocationPrompt,
+    accuracy: PrototypeLocationAccuracy,
+  ): PlatformCallResult? {
+    val outcome = prompt.request(accuracy)
+    return when {
+      outcome == PrototypePermissionOutcome.Cancelled ->
+        failure(PlatformErrorCode.CANCELLED, "Location permission prompt cancelled")
+      answersWithoutPrompt() -> null
+      outcome == PrototypePermissionOutcome.Busy ->
+        failure(PlatformErrorCode.TOO_MANY_IN_FLIGHT, "Another permission prompt is open")
+      else -> {
+        refusals++
+        denied()
+      }
+    }
+  }
 
   override suspend fun call(call: PlatformCall): PlatformCallResult {
     if (call.call != "location.request")
@@ -380,6 +443,7 @@ class PrototypeLocationModule(
 
   internal fun detach() {
     closed = true
+    prompt?.close()
     stopUpdates()
     servicesJob?.cancel()
   }

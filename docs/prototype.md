@@ -160,6 +160,23 @@ next `show`. `status` reports the module's mode as `simulated`, and events and c
 this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
 changes nothing.
 
+## Asking for location
+
+- **What asks.** Only a `location.request` call, never opening or importing a prototype. A `location` block on its
+  own starts its updates once the app holds the permission and doesn't ask, on Android as on iOS, so a
+  prototype that wants updates makes a `location.request` first. A `map`'s `showUserLocation` doesn't ask either.
+- **Where on Android** (#5556). In ProtoViewer. CtrlProxy's overlay has no activity to show a prompt over, and
+  the app shell's manifest declares no location permission: there a missing grant is `permission_denied` at once.
+- **The prompt.** `accuracy: "precise"`, the default, asks for fine and coarse together, and `"approximate"` for coarse
+  alone. When the user allows only an approximate location, a precise request answers with an approximate fix and
+  doesn't ask again. A refusal is `permission_denied`; after a refusal for good, Android shows no prompt and the
+  answer comes at once. With location services off the call is `unavailable` (`disabled`) without a prompt.
+- **One prompt at a time**, shared with `permissions.request`: while another is open the call ends with
+  `too_many_in_flight` in its event, which `__meta` shows as `platform_error`. Requests for a location
+  made while its prompt is open share the answer. Closing the prototype cancels it.
+- **Time.** On Android `timeoutMs` (10 seconds by default) starts after the prompt is answered. On iOS it includes the
+  time in the prompt.
+
 ## ProtoViewer
 
 ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a

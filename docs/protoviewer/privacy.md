@@ -24,7 +24,7 @@ Android's cloud backup and device transfer leave all of it out.
 
 - **Camera and microphone.** Asked for only when an open prototype requests them. This version only tells the prototype whether you allowed it: ProtoViewer has no code that takes pictures or records sound, and web pages inside a prototype are refused both.
 - **Notifications.** Asked for only when an open prototype requests them. A prototype can then post notifications on your device.
-- **Location.** ProtoViewer never asks for it. If you allow it in Android's settings, an open prototype can read your location. If you also allowed network access, that prototype could send it, so allow both only for prototypes you trust. Web pages inside a prototype are refused your location.
+- **Location.** Asked for only when an open prototype requests it. Android keeps your answer for ProtoViewer as a whole, so if you allow it, every prototype you open can read your location. If you also allowed network access, a prototype could send it, so allow both only if you trust the prototypes you open. You can take it back in Android's settings. Web pages inside a prototype are refused your location.
 - **Local network.** On Android 17 and later, turning on **Allow network for imported prototypes** also asks for access to your local network. If you refuse, the setting turns off again.
 
 ## Deleting
