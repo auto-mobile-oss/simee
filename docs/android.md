@@ -2273,7 +2273,8 @@ it, and its uptime stands still meanwhile. An emulated device can do that too:
 - **`emu -allow-suspend`**, or `simee.suspend=allow` in the AVD's `config.ini`, lets Android sleep. Google's images hold a wake lock from
   boot on (`emulator_wake_lock`), and the boot property `qemu.allowsuspend=1` has them let go of it. Off by default, as on the stock
   emulator: with its screen off, such a device suspends to RAM by itself, and **adb drops until it wakes**. Its alarms wake it, and so does
-  any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). Apple silicon only so far.
+  any input (`event send EV_KEY:KEY_POWER:1 EV_KEY:KEY_POWER:0` on the console). Apple silicon only so far
+  ([#5550](https://github.com/auto-mobile-oss/simee/issues/5550) is about Linux).
 - **A `clock step` of 5 minutes or more** then passes as sleep: emu takes the device off its charger (on it, Android starts its nightly
   work and stays awake), turns the screen off, waits for the guest to suspend, and moves the clock to its next alarm, again and again. The wall
   clock and `elapsedRealtime()` move, `uptimeMillis()` doesn't, and alarms fire. Then the charger and the screen come back, behind the lock
