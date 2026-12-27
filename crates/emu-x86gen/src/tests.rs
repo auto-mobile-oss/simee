@@ -5,6 +5,7 @@ mod area;
 mod golden;
 mod groups;
 mod measure;
+mod moved;
 mod rules;
 mod sweep;
 mod vector;
