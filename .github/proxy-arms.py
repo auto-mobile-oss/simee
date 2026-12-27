@@ -6,7 +6,7 @@ had that about 25 times as often per proxy on our CPU as on KVM, and there each 
 one host:
 
   kvm      KVM as it is
-  slowed   KVM, each vCPU thread held to 1 ms of every 5, each by a limit of its own, so that they stop at different moments
+  slowed   KVM, each vCPU thread held to 1 ms of every 7, each by a limit of its own, so that they stop at different moments
   crowded  KVM, with 16 busy processes on the host's 4 CPUs, so that the host takes its CPUs away from the guest at any moment
   soft     simee's own CPU
 
@@ -28,6 +28,11 @@ Added on 2026-12-27, before the first run too, for what makes a number good enou
 
 The 95% interval of each R stands beside it and has no say.
 
+The first run, 52077218630, gave no verdict: 4 crashes on `soft`. Slowed KVM was 2.26 times as fast as `soft`, so it wouldn't have counted.
+Before the second run, on 2026-12-27, with those numbers known: `soft` gets 1500 s a turn, the others less, and slowed KVM 1 ms of every 7
+instead of 5. The rule stays. The second run is judged alone, without the first one's rounds, and there is no third: if `soft` has under
+10 crashes again, the answer is that there is no verdict.
+
   proxy-arms.py run <host number>    all turns on this host
   proxy-arms.py verdict <dir>...     of the out directories of all hosts
 """
@@ -43,12 +48,12 @@ import time
 from pathlib import Path
 
 ARMS = ("kvm", "slowed", "crowded", "soft")
-# Seconds of the program for a turn, of which each arm has two on each host. The arms in question need the most to show a low rate.
-TURN = {"kvm": 420, "slowed": 1200, "crowded": 1200, "soft": 360}
+# Seconds of the program for a turn, of which each arm has two on each host. `soft` makes the fewest proxies, so it needs the most.
+TURN = {"kvm": 300, "slowed": 600, "crowded": 600, "soft": 1500}
 ROUND = 90
 OF = ("Two", "Three", "Long4", "More", "None")
 LEAST_CRASHES, EXPLAINED, NOT, NONE_SEEN, SPEED = 10, 3, 10, 3, 2
-RUN_US, PERIOD_US, BUSY = 1000, 5000, 16
+RUN_US, PERIOD_US, BUSY = 1000, 7000, 16
 OUT = Path("out")
 GROUP = Path("/sys/fs/cgroup/race")
 
