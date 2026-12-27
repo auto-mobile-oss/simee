@@ -413,12 +413,10 @@ fn the_cpu_that_sleeps_wakes_for_its_alarm_a_rouse_and_a_stop() {
     let wakes: [(&str, &dyn Fn()); 3] = [
         ("a rouse", &|| clock.rouse()),
         ("the alarm", &|| left.store(0, Ordering::SeqCst)),
-        ("a stop", &|| {
-            left.store(u64::MAX, Ordering::SeqCst);
-            stopping.store(true, Ordering::SeqCst);
-        }),
+        ("a stop", &|| stopping.store(true, Ordering::SeqCst)),
     ];
     for (why, wake) in wakes {
+        left.store(u64::MAX, Ordering::SeqCst);
         let (c, s) = (clock.clone(), stopping.clone());
         let cpu = std::thread::spawn(move || c.sleep(0, || s.load(Ordering::SeqCst)));
         assert!(clock.wait_asleep(true, Duration::from_secs(10)), "{why}");
@@ -444,6 +442,9 @@ impl ClockBackend for Still {
         SEC
     }
     fn kick_all(&self) {}
+    fn apply_offset(&self, _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]
