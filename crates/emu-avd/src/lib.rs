@@ -420,9 +420,9 @@ fn valid_avd_name(name: &str) -> bool {
 }
 
 /// Console port claims: simee holds `<dir>/<port>.lock` locked for its process's life, taken
-/// before it probes or binds the port (`$HOME/Library/Caches/simee/ports`).
+/// before it probes or binds the port (`$SIMEE_RUN_DIR/ports`, else `$HOME/Library/Caches/simee/ports`).
 pub fn port_lock_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/simee/ports"))
+    sim_core::dirs::locks_dir().map(|d| d.join("ports"))
 }
 
 /// Whether some process holds console port `port`'s claim in `dir`. The probe takes the lock

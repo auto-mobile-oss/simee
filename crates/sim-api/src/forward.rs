@@ -261,6 +261,7 @@ pub fn identity() -> &'static Value {
             "env": environment(),
             "app": APP.get().unwrap_or(&CLI_APP),
             "state_dir": crate::state_dir().map(|d| d.display().to_string()),
+            "directories": sim_core::dirs::report(),
         })
     })
 }

@@ -80,6 +80,7 @@ run() { # home, args...
   out=$(env -i PATH="$stubs:/usr/bin:/bin" HOME="$home" SHELL=/bin/bash TMPDIR="$work" \
     ${SIMEE_VERSION+SIMEE_VERSION="$SIMEE_VERSION"} \
     ${SIMEE_RELEASE_URL+SIMEE_RELEASE_URL="$SIMEE_RELEASE_URL"} \
+    ${SIMEE_INSTALL_DIR+SIMEE_INSTALL_DIR="$SIMEE_INSTALL_DIR"} \
     ${SIMEE_INSTALL_OS+SIMEE_INSTALL_OS="$SIMEE_INSTALL_OS"} \
     ${SIMEE_INSTALL_ARCH+SIMEE_INSTALL_ARCH="$SIMEE_INSTALL_ARCH"} \
     ${FAKE_UID+FAKE_UID="$FAKE_UID"} ${FAKE_QUARANTINED+FAKE_QUARANTINED=1} \
@@ -130,6 +131,16 @@ check "--no-modify-path says how to put it on PATH" "$(is contains "$out" ". \"$
 check "  and the file it names exists" "$(is test -f "$h/tools/simee-env.sh")"
 envpath=$(env -i PATH=/usr/bin:/bin sh -c ". \"$h/tools/simee-env.sh\"; echo \$PATH")
 check "  and sourcing it puts the directory on PATH" "$(is test "$envpath" = "$h/tools:/usr/bin:/bin")"
+
+# SIMEE_INSTALL_DIR is --prefix as a variable, and --prefix wins over it (#5611).
+h=$work/home-var
+export SIMEE_INSTALL_DIR=$h/by-var
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path
+check "SIMEE_INSTALL_DIR installs there" "$(is test -x "$h/by-var/simee" -a ! -e "$h/.simee")"
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/by-flag"
+check "--prefix wins over it" "$(is test -x "$h/by-flag/simee")"
+unset SIMEE_INSTALL_DIR
+
 h=$work/home3
 SIMEE_VERSION=v1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-modify-path
 check "a release without setup still installs (exit 0)" "$(is test "$rc" -eq 0)"

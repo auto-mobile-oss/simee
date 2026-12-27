@@ -17,7 +17,7 @@
 # Options:
 #   --no-setup        install only; don't run `simee setup`
 #   --no-modify-path  leave the shell's startup files alone
-#   --prefix DIR      install into DIR instead of ~/.simee/bin
+#   --prefix DIR      install into DIR instead of ~/.simee/bin; or SIMEE_INSTALL_DIR=DIR
 #   --version V       install release V (0.5.1) instead of the latest; or SIMEE_VERSION=V
 #   -h, --help        this text
 #
@@ -44,7 +44,7 @@ that directory to PATH in your shell's startup files, then runs `simee setup`. N
 
   --no-setup        install only; don't run `simee setup`
   --no-modify-path  leave the shell's startup files alone
-  --prefix DIR      install into DIR instead of ~/.simee/bin
+  --prefix DIR      install into DIR instead of ~/.simee/bin; or SIMEE_INSTALL_DIR=DIR
   --version V       install release V (0.5.1) instead of the latest; or SIMEE_VERSION=V
 USAGE
 }
@@ -163,7 +163,7 @@ check_macos() { # dir
 main() {
   setup=1
   path=1
-  prefix=${HOME:?HOME is not set}/.simee/bin
+  prefix=${SIMEE_INSTALL_DIR:-${HOME:?HOME is not set}/.simee/bin}
   version=${SIMEE_VERSION:-}
   while [ $# -gt 0 ]; do
     case "$1" in

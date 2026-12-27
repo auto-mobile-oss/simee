@@ -41,7 +41,7 @@ the script also clears one an archive carried and checks `emu` has the hyperviso
 | --- | --- | --- |
 | Install only, no `simee setup` | `--no-setup` | `-NoSetup` |
 | Leave `PATH` and the shell's files alone | `--no-modify-path` | `-NoModifyPath` |
-| Another folder | `--prefix DIR` | `-Prefix DIR` |
+| Another folder | `--prefix DIR` or `SIMEE_INSTALL_DIR=DIR` | `-Prefix DIR` or `$env:SIMEE_INSTALL_DIR` |
 | A given release | `--version 0.5.2` or `SIMEE_VERSION=0.5.2` | `-Version 0.5.2` or `$env:SIMEE_VERSION` |
 
 Options reach a piped script like this:
@@ -53,6 +53,8 @@ curl -fsSL https://github.com/auto-mobile-oss/simee/releases/latest/download/ins
 ```powershell
 & ([scriptblock]::Create((irm https://github.com/auto-mobile-oss/simee/releases/latest/download/install.ps1))) -NoSetup
 ```
+
+Where simee keeps its own files once it runs, and how to move each, is in [api.md](api.md#transport) under "Directories".
 
 To read a script before running it, download it and its `.sha256` from the
 [release](https://github.com/auto-mobile-oss/simee/releases), check it, then run it (`sh install.sh`,

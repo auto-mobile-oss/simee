@@ -73,6 +73,30 @@ first), the perf store and its recordings default to `%LOCALAPPDATA%\simee\perf`
 default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
 `owner.sock` has no Windows form yet: another process's call to it answers `unsupported`.
 
+**Directories** (#5611). Everything simee writes is under one of these, on macOS and Linux:
+
+| What | Flag | Variable | `host.toml` | Default |
+| --- | --- | --- | --- | --- |
+| State | `--state-dir` | `SIMEE_STATE_DIR` | `state_dir` | above |
+| Cache: what simee can make again (built helpers, unpacked kernels, renderer checks) | `--cache-dir` | `SIMEE_CACHE_DIR` | `cache_dir` | `~/Library/Caches/simee`, on Linux too |
+| Kept downloads: SDK packages (`sdk/`) and iOS runtime images (`runtimes/`), looked at before downloading | `--download-dir` | `SIMEE_DOWNLOAD_DIR` | `download_dir` | none are kept |
+| Run: locks (console ports, disk files), network segments, sockets whose own path would be too long | `--run-dir` | `SIMEE_RUN_DIR` | `run_dir` | locks in `~/Library/Caches/simee`, segments in `$XDG_RUNTIME_DIR/simee` or `~/.simee/run`, sockets in `/tmp/simee-<uid>` |
+| Performance store, recordings | | `SIMEE_PERF_DIR` | | `SIMEE_STATE_DIR/perf`, else `~/.simee/perf` |
+| Temporary files | | `TMPDIR` | | the system's |
+| simee itself | `install.sh --prefix` | `SIMEE_INSTALL_DIR` | | `~/.simee/bin` |
+
+A flag wins over its variable, the variable over `host.toml`. A narrower variable wins over these: `SIMEE_SDK_CACHE` and
+`SIMEE_RUNTIME_CACHE` over the kept downloads, `SIMEE_LOG_DIR` and `SIMEE_MCP_AUDIT_DIR` over the state directory. Child
+processes (`emu`, an auto-started server) get the same directories, and `identity` and `doctor` list them with what set each
+(`directories`). A client must name the same ones as its server, as for every `SIMEE_*` variable.
+
+- **Share one run directory per host.** Two simees with different ones don't see each other's locks, so two emulators could
+  open one `-data` file. That is why the locks don't follow `--cache-dir`.
+- A run directory of more than 58 bytes is too deep for a socket: those sockets then stay in `/tmp/simee-<uid>`.
+- An SDK package is unpacked, and its unfinished download kept, inside the SDK (`<sdk>/.downloads`), so that installing it is a rename.
+- AVDs, the SDK and simulators are elsewhere: `ANDROID_AVD_HOME`, `ANDROID_HOME` and `SIMEE_IOS_DEVICE_SET`. adb's key, the
+  emulator's console token and its running-emulator files stay where Android's own tools look for them.
+
 **Per-call overhead** (#202). Measured with `cargo run --release -p simee-api --example api_overhead --
 before=<old simee> after=target/release/simee`: a private `simee serve` and `simee mcp` per binary,
 rounds interleaved, the median of 5 (Apple M3 Max, 16 cores, 2026-11-27, host load 19 to 22):

@@ -170,6 +170,10 @@ pub fn text(r: &Value) -> String {
             s(&health["reason"])
         ));
     }
+    // Only what someone set: the defaults are in docs/api.md.
+    for d in r["directories"].as_array().into_iter().flatten().filter(|d| d["set_by"] != json!("default")) {
+        out.push_str(&format!("{:<13}{} ({})\n", format!("{}:", s(&d["name"])), s(&d["path"]), s(&d["set_by"])));
+    }
     out.push_str("features:\n");
     for f in r["features"].as_array().into_iter().flatten() {
         let on = if f["on"] == json!(true) { "on " } else { "off" };
