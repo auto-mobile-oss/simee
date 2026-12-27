@@ -419,10 +419,9 @@ class GeneratedTests(unittest.TestCase):
         self.assertIn("created", opened.__optional_keys__)
         self.assertEqual(set(results.Rate.__annotations__), {"1s", "1m"})
 
-    def test_the_table_and_the_error_codes_are_the_checked_in_ones(self) -> None:
+    def test_the_error_codes_are_the_checked_in_ones(self) -> None:
         with open(os.path.join(REPO, "clients", "methods.json")) as f:
             table = json.load(f)
-        self.assertEqual(simee.TABLE_HASH, table["table_hash"])
         self.assertEqual(simee.ERROR_CODES, {e["code"]: (e["class"], e["retryable"]) for e in table["errors"]})
 
     def test_a_required_parameter_is_required_in_the_signature(self) -> None:

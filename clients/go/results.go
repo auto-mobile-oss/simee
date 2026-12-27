@@ -1378,19 +1378,23 @@ type DbQueryResult2 struct {
 
 // DbTablesResultItem is part of a result.
 type DbTablesResultItem struct {
-	Columns []DbTablesResultItemColumnsItem `json:"columns"`
-	Name    *string                         `json:"name"`
-	Sql     *string                         `json:"sql"`
-	Type    *string                         `json:"type"`
+	Columns  []DbTablesResultItemColumnsItem `json:"columns"`
+	Entities []string                        `json:"entities,omitzero"`
+	Name     *string                         `json:"name"`
+	Sql      *string                         `json:"sql"`
+	Type     *string                         `json:"type"`
 }
 
 // DbTablesResultItemColumnsItem is part of a result.
 type DbTablesResultItemColumnsItem struct {
-	Default any     `json:"default"`
-	Name    any     `json:"name"`
-	NotNull bool    `json:"not_null"`
-	Pk      float64 `json:"pk"`
-	Type    any     `json:"type"`
+	Attribute     *string `json:"attribute,omitzero"`
+	AttributeType *string `json:"attribute_type,omitzero"`
+	Default       any     `json:"default"`
+	Name          any     `json:"name"`
+	NotNull       bool    `json:"not_null"`
+	Pk            float64 `json:"pk"`
+	Relationship  *string `json:"relationship,omitzero"`
+	Type          any     `json:"type"`
 }
 
 // DemoListResult is part of a result.
@@ -2290,16 +2294,20 @@ type FrameStatsResult struct {
 	AgeMs             float64  `json:"age_ms"`
 	DeadlineMissed    float64  `json:"deadline_missed"`
 	Device            string   `json:"device"`
+	FpsMoving         *float64 `json:"fps_moving"`
 	HighInputLatency  float64  `json:"high_input_latency"`
+	IdleGaps          float64  `json:"idle_gaps"`
 	JankyFrames       float64  `json:"janky_frames"`
 	JankyPct          *float64 `json:"janky_pct"`
 	MissedVsync       float64  `json:"missed_vsync"`
+	MovingS           float64  `json:"moving_s"`
 	P50Ms             *float64 `json:"p50_ms"`
 	P90Ms             *float64 `json:"p90_ms"`
 	P95Ms             *float64 `json:"p95_ms"`
 	P99Ms             *float64 `json:"p99_ms"`
 	Package           string   `json:"package"`
 	Platform          string   `json:"platform"`
+	RefreshHz         *float64 `json:"refresh_hz"`
 	Reset             bool     `json:"reset"`
 	SlowBitmapUploads float64  `json:"slow_bitmap_uploads"`
 	SlowDrawCommands  float64  `json:"slow_draw_commands"`

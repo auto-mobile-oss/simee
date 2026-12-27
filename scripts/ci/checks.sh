@@ -47,6 +47,8 @@ steps=(
   # A job that restores a cache entry deletes rustdoc's output before `cargo doc` (#3309): 200 s against 23 s.
   'repo|test-check-rustdoc-fresh|scripts/test-check-rustdoc-fresh.sh'
   'repo|check-rustdoc-fresh|python3 -I scripts/check-rustdoc-fresh.py'
+  # A published crate's package has every file the crate compiles in; only a release built the packages.
+  'repo|check-package-files|python3 -I scripts/check-package-files.py'
   'repo|check-porting-map|python3 scripts/check-porting-map.py'
   'repo|check-fixture-provenance|python3 -I scripts/check-fixture-provenance.py'
   # The translator nightly's planted mistakes still apply to the code they change (#4838); builds nothing.

@@ -466,16 +466,14 @@ func TestTheDefaultEndpointFollowsTheServer(t *testing.T) {
 	}
 }
 
-func TestEveryMethodInTheCheckedInTableHasAMethodAndTheHashIsTheTables(t *testing.T) {
+func TestEveryMethodInTheCheckedInTableHasAMethodAndTheErrorCodesAreItsOwn(t *testing.T) {
 	text, err := os.ReadFile("../methods.json")
 	must(t, err)
 	var table struct {
-		TableHash string `json:"table_hash"`
-		Methods   []struct{ Name string }
-		Errors    []ErrorCode
+		Methods []struct{ Name string }
+		Errors  []ErrorCode
 	}
 	must(t, json.Unmarshal(text, &table))
-	check(t, "hash", TableHash, table.TableHash)
 	check(t, "codes", ErrorCodes, table.Errors)
 	client := reflect.TypeFor[*Client]()
 	for _, m := range table.Methods {

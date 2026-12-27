@@ -296,7 +296,7 @@ use transport::{Listener, Stream};
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
 pub use device_sampler::{DeviceSampler, sample_device};
-pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app, table_hash};
+pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
 pub use ios::{shutdown_device, upright_turn};

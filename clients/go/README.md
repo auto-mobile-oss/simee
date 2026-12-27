@@ -43,8 +43,6 @@ for answer, err := range session.FollowLogsWatch(ctx, simee.LogsWatchParams{}) {
   and `SameDevice` ([api.md](../../docs/api.md) "Typed errors"; `simee.ErrorCodes` is the table). A missing server or a
   broken connection is a `*simee.ConnectError`, a reply that is not a response a `*simee.ProtocolError`.
 - Canceling a call's context returns at once and drops the connection; the next call connects again.
-- `simee.TableHash` names the method table this client was generated from; a server with the same one answers
-  `identity` with a `Build` that ends with it.
 
 ## Not yet
 
