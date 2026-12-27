@@ -122,11 +122,13 @@ mod tests {
 
     #[test]
     fn a_result_names_the_files_its_call_takes() {
-        let many: Vec<String> = (0..65).map(|i| format!("/m/{i}.png")).collect();
+        // `/m/a.png` has no drive, so it isn't absolute on Windows.
+        let at = |name: &str| std::env::temp_dir().join(name);
+        let many: Vec<_> = (0..65).map(|i| at(&format!("{i}.png"))).collect();
         for (call, result) in [
-            ("mediaLibrary.pick", json!({"files": ["/m/a.PNG"]})),
+            ("mediaLibrary.pick", json!({"files": [at("a.PNG")]})),
             ("mediaLibrary.pick", json!({"files": many[..64]})),
-            ("camera.capture", json!({"files": ["/m/clip.webm"]})),
+            ("camera.capture", json!({"files": [at("clip.webm")]})),
         ] {
             assert_eq!(result_files(call, &result).unwrap().len(), result["files"].as_array().unwrap().len());
         }
@@ -134,11 +136,11 @@ mod tests {
             ("mediaLibrary.pick", json!({"files": []}), "1 to 64 absolute paths"),
             ("mediaLibrary.pick", json!({"files": many}), "1 to 64 absolute paths"),
             ("mediaLibrary.pick", json!({"files": ["a.png"]}), "absolute"),
-            ("mediaLibrary.pick", json!({"files": ["/m/a.gif"]}), ".webm files"),
-            ("mediaLibrary.pick", json!({"files": ["/m/a.png"], "extra": 1}), "is {files: [...]}"),
-            ("mediaLibrary.pick", json!(["/m/a.png"]), "is {files: [...]}"),
+            ("mediaLibrary.pick", json!({"files": [at("a.gif")]}), ".webm files"),
+            ("mediaLibrary.pick", json!({"files": [at("a.png")], "extra": 1}), "is {files: [...]}"),
+            ("mediaLibrary.pick", json!([at("a.png")]), "is {files: [...]}"),
             ("mediaLibrary.pick", json!({"media": ["media:1"]}), "is {files: [...]}"),
-            ("camera.capture", json!({"files": ["/a.png", "/b.png"]}), "exactly one absolute path"),
+            ("camera.capture", json!({"files": [at("a.png"), at("b.png")]}), "exactly one absolute path"),
         ] {
             let e = result_files(call, &result).unwrap_err();
             assert!(e.contains(want) && e.contains("cancelled"), "{e}");
