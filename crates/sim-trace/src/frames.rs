@@ -490,6 +490,80 @@ pub struct AppFrameStats {
     pub deadline_missed: u64,
 }
 
+/// A gap between two of an app's frames this long is an idle app, not a slow frame: both platforms' `frame_stats` count it
+/// and leave it out.
+pub const IDLE_GAP_NS: u64 = 250_000_000;
+
+/// How often an app drew while something moved: the idle time between its animations left out ([`IDLE_GAP_NS`]).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Moving {
+    /// Frames a second over `moving_s`; `None` when no two frames came within [`IDLE_GAP_NS`].
+    pub fps_moving: Option<f64>,
+    /// The time those frames took, seconds.
+    pub moving_s: f64,
+    /// Gaps of [`IDLE_GAP_NS`] or more, left out.
+    pub idle_gaps: u64,
+}
+
+impl Moving {
+    /// Of frames that ended at `ends` (ns, ascending).
+    pub fn of(ends: &[u64]) -> Moving {
+        let (mut frames, mut ns, mut idle_gaps) = (0u64, 0u64, 0);
+        for w in ends.windows(2) {
+            match w[1].saturating_sub(w[0]) {
+                gap if gap >= IDLE_GAP_NS => idle_gaps += 1,
+                gap => {
+                    frames += 1;
+                    ns += gap;
+                }
+            }
+        }
+        let round = |v: f64, k: f64| (v * k).round() / k;
+        let moving_s = ns as f64 / NS_PER_S;
+        Moving { fps_moving: (ns > 0).then(|| round(frames as f64 / moving_s, 10.0)), moving_s: round(moving_s, 1000.0), idle_gaps }
+    }
+
+    /// Of `dumpsys gfxinfo <package> framestats`: each of the app's windows lists its last 120 frames since the reset, and the
+    /// window that drew the most is the one read (two windows often draw for the same refresh). `None` when no window lists a frame.
+    pub fn parse_framestats(out: &str) -> Option<Moving> {
+        /// `FrameInfoFlags::SkippedFrame`: nothing was drawn.
+        const SKIPPED: u64 = 1 << 3;
+        // Each table stands between two marker lines.
+        let windows = out.split("---PROFILEDATA---").skip(1).step_by(2);
+        let ends = windows.filter_map(|table| {
+            let mut rows = table.trim().lines().map(|l| l.trim().split(',').collect::<Vec<_>>());
+            let header = rows.next()?;
+            let column = |name: &str| header.iter().position(|c| *c == name);
+            let (flags, done) = (column("Flags")?, column("FrameCompleted")?);
+            let number = |row: &[&str], at: usize| row.get(at).and_then(|v| v.parse::<u64>().ok());
+            let mut ends: Vec<u64> = rows
+                .filter(|r| number(r, flags).is_some_and(|f| f & SKIPPED == 0))
+                .filter_map(|r| number(&r, done).filter(|&t| t > 0))
+                .collect();
+            ends.sort_unstable();
+            Some(ends)
+        });
+        ends.max_by_key(Vec::len).filter(|e| !e.is_empty()).map(|e| Moving::of(&e))
+    }
+}
+
+/// An Android app's frame report and how often it drew while something moved.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AppFrames {
+    #[serde(flatten)]
+    pub stats: AppFrameStats,
+    #[serde(flatten)]
+    pub moving: Moving,
+}
+
+impl AppFrames {
+    /// Parses `dumpsys gfxinfo <package> framestats`, whose first part is the plain report's.
+    pub fn parse(package: &str, out: &str) -> Option<AppFrames> {
+        let stats = AppFrameStats::parse_gfxinfo(package, out)?;
+        Some(AppFrames { stats, moving: Moving::parse_framestats(out).unwrap_or_default() })
+    }
+}
+
 impl AppFrameStats {
     /// Parses `dumpsys gfxinfo <package>`'s summary (the first process's, when it lists more).
     /// `None` when it has no `Total frames rendered:` line (the app isn't running or never drew).
@@ -1034,6 +1108,38 @@ mod tests {
         }
         let rollup = start.elapsed().as_nanos() as f64 / 1000.0;
         println!("record: {per:.2} ns per frame; rollup (5 s at 60 fps): {:.1} µs ({sink})", rollup / 1000.0);
+    }
+
+    #[test]
+    fn the_moving_frame_rate_leaves_idle_time_out() {
+        let ms = |v: &[u64]| v.iter().map(|t| t * 1_000_000).collect::<Vec<_>>();
+        // Two bursts at 8 ms with a pause between them.
+        let m = Moving::of(&ms(&[0, 8, 16, 24, 1000, 1008, 1016]));
+        assert_eq!((m.fps_moving, m.moving_s, m.idle_gaps), (Some(125.0), 0.04, 1));
+        assert_eq!(Moving::of(&ms(&[0, 249])).idle_gaps, 0);
+        assert_eq!(Moving::of(&ms(&[0, 250])), Moving { fps_moving: None, moving_s: 0.0, idle_gaps: 1 });
+        assert_eq!((Moving::of(&[]), Moving::of(&[5])), (Moving::default(), Moving::default()));
+    }
+
+    /// A recording from an API 36 image at 120 Hz while `drag_path` moved once every 50 ms: 93 rows, of which some are skipped frames.
+    #[test]
+    fn a_recorded_framestats_dump_reads_its_frame_rate_while_moving() {
+        let m = Moving::parse_framestats(include_str!("../testdata/gfxinfo-framestats-120hz-api36.txt")).expect("frames");
+        assert_eq!((m.fps_moving, m.moving_s, m.idle_gaps), (Some(23.4), 3.895, 0));
+    }
+
+    #[test]
+    fn framestats_read_the_window_that_drew_the_most_without_its_skipped_frames() {
+        let table = |rows: &str| {
+            format!("---PROFILEDATA---\nFlags,FrameTimelineVsyncId,FrameCompleted,\n{rows}---PROFILEDATA---\n\nView hierarchy:\n")
+        };
+        let still = table("0,1,5000000,\n");
+        // A skipped frame (8), one of the render thread's own animation (2) and one that never finished (0).
+        let moved = table("0,1,16000000,\n8,2,17000000,\n2,3,32000000,\n0,4,48000000,\n0,5,0,\n");
+        let m = Moving::parse_framestats(&format!("{still}{moved}")).expect("two windows");
+        assert_eq!((m.fps_moving, m.moving_s, m.idle_gaps), (Some(62.5), 0.032, 0));
+        assert_eq!(Moving::parse_framestats("Total frames rendered: 3\n"), None);
+        assert_eq!(Moving::parse_framestats(&table("")), None, "a window that drew nothing");
     }
 
     #[test]

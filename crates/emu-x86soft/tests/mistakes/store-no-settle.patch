@@ -2,10 +2,10 @@ Found by: coherence smc_in_a_loop
 
 --- a/crates/emu-x86soft/src/mmu.rs
 +++ b/crates/emu-x86soft/src/mmu.rs
-@@ -473,7 +473,7 @@
-         let Some(code) = self.code else { return };
+@@ -386,7 +386,7 @@
          self.counters.watched_writes += 1;
          self.counters.invalidated += removed.gone().len() as u64;
+         self.counters.after_retired += u64::from(removed.has_told() && removed.gone().is_empty());
 -        self.outside(|b| code.settle(removed, Some(b.cpu)));
 +        self.outside(|b| _ = (code, b.cpu));
      }
