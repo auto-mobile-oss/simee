@@ -1515,33 +1515,42 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "pools",
         "name?",
         "Each device pool (#3435, docs/design/session-broker.md \"Pool\"): its settings from `<state dir>/broker/pools/<name>.json`, its members and their states \
-         (`creating`, `warming`, `idle`, `assigned`, `resetting`, `quarantined`, `destroying`, with `uses`, `idle_since_s`, `parked`, `lost` and the boots that \
-         `failures` in a row), the host `verdict` (`held_by` says when the farm's ceiling or an unreadable farm made it a hold) and `next`, the actions the policy \
-         plans on the next pass. Reads files and `farm_status`; boots nothing. `pool_set` writes the file and `pool_delete` removes it. Needs no device",
+         (`creating`, `warming`, `idle`, `assigned`, `resetting`, `quarantined`, `destroying`, with `uses`, `idle_since_s`, `parked`, `lost`, the \
+         `failures` in a row and whether the pool `created` the device), the host `verdict` (`held_by` says when the farm's ceiling or an unreadable farm made it a hold) and `next`, the actions the policy \
+         plans on the next pass. Reads files and `farm_status`; boots nothing. `pool_set` writes the file, `pool_drain` empties the pool (`draining`) and `pool_delete` removes it. Needs no device",
     ),
     (
         "pool_run",
         "name?",
         "One pass of the pool runner over each pool (or `name`), #3435: refreshes the members from `devices`, asks the policy (`sim_core::broker::pool`) what to do and \
          carries it out through `boot_many` (admission refuse), `park`, `unpark` and `shutdown`: boots to `warm_min` without passing `max`, shuts down members idle \
-         past `idle_ttl_s`, replaces a member the host no longer lists, retires one at `max_uses`, quarantines a device whose boot failed `quarantine_after` times \
-         in a row. A hold or backoff verdict, or a farm at its ceiling, boots nothing. Returns per pool `{verdict, held_by?, actions, booted, failed, quarantined, \
+         past `idle_ttl_s`, replaces a member the host no longer lists, retires one at `max_uses`, boots one again that stopped by itself, and quarantines one that failed `quarantine_after` times \
+         with neither a clean session nor 15 minutes up in between. A pool with `requirements` creates a device (`created_by: pool`) when no candidate is free, records its baseline (`reset` with `capture`) \
+         and deletes it when the member goes; a candidate is only ever shut down. A member a session's lease holds is `assigned`; one whose session ended without a release is erased if the pool created it. A hold or backoff verdict, or a farm at its ceiling, boots nothing. Returns per pool `{verdict, held_by?, actions, created, booted, failed, quarantined, \
          removed, errors}`. A second `pool_run` on a pool mid-pass answers busy; a device another owner leases is never booted, parked or shut down. Needs no device",
     ),
     (
         "pool_set",
-        "name, platform(android|ios), candidates?, warm_min?, max?, idle_ttl_s?, max_uses?, park?, quarantine_after?",
+        "name, platform?(android|ios; default requirements' own), candidates?, requirements?, warm_min?, max?, idle_ttl_s?, reset?(journal|clean_apps|baseline|destroy; default clean_apps), max_uses?, park?, quarantine_after?",
         "Make or replace a device pool (#2466): checks the settings as the runner reads them (a name of lowercase letters, digits, `_` and `-`; `candidates` the devices the pool may \
-         boot, taken in order, none twice; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
+         boot, taken in order, none twice; `requirements` {platform, form_factor?, sub_platform?, hardware?, os?}, as `session_open`'s without `apps` and `state`: the pool creates devices that meet them once no candidate is free; \
+         `reset` how far a created member goes after a session, whose own close is `clean_apps`: `baseline` erases it every time, `destroy` replaces it, and whatever the setting one left dirty is erased, one whose erase fails twice quarantined; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
          `max_uses` default 20; `park` default true) and writes `<state dir>/broker/pools/<name>.json` atomically, every default filled in. A pool of that name is replaced; \
-         its members stay as the book has them. Answers {name, created, path, pool}. Needs no device",
+         its members stay as the book has them, and a drained pool runs again. New `requirements` are refused while the pool has devices made to the old ones: `pool_drain` it first. Answers {name, created, path, pool}. Needs no device",
+    ),
+    (
+        "pool_drain",
+        "name, confirm",
+        "Empty a device pool and keep it empty (#2466): refused without `confirm: true`. Every member no session holds is let go, whatever the host verdict (a device the pool created is deleted, a candidate shut down), \
+         a member in use goes on the first `pool_run` after its session ends, and the pool boots nothing until `pool_set` sets it again. Answers {name, draining, drained, assigned, quarantined (left as they are), \
+         cleanup_pending (not let go yet: each `pool_run` tries again), errors}. A pool mid-pass answers busy. Needs no device",
     ),
     (
         "pool_delete",
         "name, confirm",
         "Delete a device pool (#2466): refused without `confirm: true`, and while any member is assigned to a session (nothing is shut down then). Otherwise it shuts down the idle and \
-         warming members through `shutdown` and removes `<state dir>/broker/pools/<name>.json` and the pool's member book. It holds the pool's pass lock, so a running `pool_run` answers \
-         busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, removed}. Needs no device",
+         warming members through `shutdown`, deletes the devices the pool created, quarantined ones too, and removes `<state dir>/broker/pools/<name>.json` and the pool's member book. It holds the pool's pass lock, so a running `pool_run` answers \
+         busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, deleted, removed}. Needs no device",
     ),
     (
         "session_open",
@@ -4464,6 +4473,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "pools",
     "pool_run",
     "pool_set",
+    "pool_drain",
     "pool_delete",
     // Through CtrlProxy on Android and the prototype agent on iOS (#2529).
     "prototype",

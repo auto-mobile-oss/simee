@@ -45,7 +45,7 @@ fn parses_every_table() {
     let c = parse(FULL).unwrap();
     assert_eq!(c.namespace.as_deref(), Some("fleet"));
     assert_eq!(c.emu_ports, Some(6000..=6511));
-    assert_eq!(c.ceilings, Ceilings { total: Some(8), android: Some(4), ios: Some(4) });
+    assert_eq!(c.ceilings, Ceilings { total: Some(8), android: Some(4), ios: Some(4), ..Ceilings::default() });
     assert_eq!(c.goldens, ["ios-18", "android-36"]);
     assert!(c.mcp.read_only && c.mcp.toolsets.as_deref() == Some(&["devices".to_owned(), "apps".to_owned()][..]));
     assert_eq!(c.log_level.as_deref(), Some("debug"));
@@ -158,4 +158,35 @@ fn a_pool_as_its_file_stores_it_is_unchanged() {
     };
     let present: Vec<_> = c.pools.iter().map(stored).collect();
     assert_eq!(pool_changes(&c.pools, &present), PoolChanges::default());
+}
+
+#[test]
+fn a_pool_with_requirements_and_the_vcpu_and_boot_caps_reach_the_calls() {
+    let text = r#"
+[ceilings]
+android_vcpus = 16
+android_boots = 2
+ios_boots = 1
+
+[[pools]]
+name = "made"
+max = 2
+reset = "baseline"
+[pools.requirements]
+platform = "android"
+form_factor = "phone"
+"#;
+    let c = parse(text).unwrap();
+    assert_eq!(c.farm_ceiling_args(), Some(json!({"android_vcpus": 16, "android_boots": 2, "ios_boots": 1})));
+    let set = &c.pool_set_calls()[0];
+    assert_eq!((&set["platform"], &set["reset"]), (&json!("android"), &json!("baseline")));
+    assert_eq!(set["requirements"], json!({"platform": "android", "form_factor": "phone"}));
+    // As stored, it is the same pool; one whose requirements the file dropped is set again.
+    let (stored, _) = crate::broker::pool_state::PoolConfig::render("made", &pool_settings(&c.pools[0])).unwrap();
+    let present = [("made".to_owned(), stored.to_json())];
+    assert_eq!(pool_changes(&c.pools, &present), PoolChanges::default());
+    let plain = parse("[[pools]]\nname = \"made\"\nplatform = \"android\"\nmax = 2").unwrap();
+    assert_eq!(pool_changes(&plain.pools, &present).set.len(), 1);
+    let bad = parse(&text.replace("\"phone\"", "\"toaster\"")).unwrap_err();
+    assert!(bad.contains("pools[0]"), "{bad}");
 }
