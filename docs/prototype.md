@@ -365,6 +365,11 @@ store's look and asks for no payment details. The buttons carry the ids `__purch
   `renew` starts a new period now, without the trial, `gracePeriod` and `billingRetry` hold the subscription
   until the next change, and `expire` and `refund` end it.
 
+The spec contract leaves two things open, and this is simee's reading of them. Its closed list of error codes has
+none for a product that is already held, so that is `platform_error` with the message "<id> is already owned".
+It names no way to settle a deferred or pending purchase, so the host does, with
+`commerce.entitlementsChanged {transactionId, resolution}`.
+
 A transaction id names a simulated purchase and proves nothing: there is no receipt and no token. Logs don't
 carry it, and a failed write is reported by the error's type alone.
 
