@@ -1157,6 +1157,7 @@ mod tests {
     /// doesn't cover.
     #[test]
     fn each_limit_queues_and_refuses_only_the_boots_it_covers() {
+        type Case = (&'static str, Option<usize>, Caps, Item, Item, Option<Item>);
         use FormFactor::{Phone, Tablet};
         use Platform::{Android, Ios};
         use std::cell::Cell;
@@ -1164,7 +1165,7 @@ mod tests {
         let none = Caps::default();
         let (phone, iphone, tablet, ipad) = (item(Android, Phone), item(Ios, Phone), item(Android, Tablet), item(Ios, Tablet));
         // The limit, what runs until 10 s, a boot it covers and one it doesn't (the host ceiling covers all).
-        let cases: [(&str, Option<usize>, Caps, Item, Item, Option<Item>); 5] = [
+        let cases: [Case; 5] = [
             ("ceiling:", Some(1), none.clone(), iphone, phone, None),
             ("cap android:", None, Caps { android: Some(1), ..none.clone() }, phone, tablet, Some(iphone)),
             ("cap ios:", None, Caps { ios: Some(1), ..none.clone() }, iphone, ipad, Some(phone)),
