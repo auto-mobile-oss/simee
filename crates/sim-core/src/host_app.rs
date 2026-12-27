@@ -273,6 +273,13 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
         "none, which is success: where native libraries may be loaded from, and the app's are listed themselves",
     ),
     (
+        "native",
+        "com.android.internal.os.DebugStore.beginEventNative",
+        "0: the number of a note about a broadcast or a service, for a report of a hung app, given back only when it ends",
+    ),
+    ("native", "com.android.internal.os.DebugStore.endEventNative", "returns nothing: the end of such a note"),
+    ("native", "com.android.internal.os.DebugStore.recordEventNative", "returns nothing: a note for a report of a hung app"),
+    (
         "outside",
         "a broadcast nothing here receives:",
         "the sender isn't told who received it, and a phone that lacks the other app does the same",

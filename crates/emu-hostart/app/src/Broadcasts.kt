@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.CompatibilityInfo
+import android.os.BatteryManager
 import android.os.Bundle
 
 /**
@@ -28,6 +29,21 @@ class Broadcasts(private val app: App, private val permissions: Permissions, pri
 
   /** The sticky ones, with their type. */
   private val kept = ArrayList<Pair<Intent, String?>>()
+
+  /** The battery as the stock emulator has it: full, on a charger, and it stays so. */
+  private val battery =
+    Intent(Intent.ACTION_BATTERY_CHANGED)
+      .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY or Intent.FLAG_RECEIVER_REPLACE_PENDING)
+      .putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+      .putExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_GOOD)
+      .putExtra(BatteryManager.EXTRA_PRESENT, true)
+      .putExtra(BatteryManager.EXTRA_LEVEL, 100)
+      .putExtra(BatteryManager.EXTRA_SCALE, 100)
+      .putExtra(BatteryManager.EXTRA_BATTERY_LOW, false)
+      .putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+      .putExtra(BatteryManager.EXTRA_VOLTAGE, 5000)
+      .putExtra(BatteryManager.EXTRA_TEMPERATURE, 250)
+      .putExtra(BatteryManager.EXTRA_TECHNOLOGY, "Li-ion")
 
   /** The ordered ones; the first is with a receiver. */
   private val waiting = ArrayDeque<Ordered>()
@@ -123,7 +139,8 @@ class Broadcasts(private val app: App, private val permissions: Permissions, pri
   @Synchronized
   private fun register(receiver: IIntentReceiver?, filter: IntentFilter, permission: String?): Intent? {
     if (receiver != null) listening += Listener(receiver, filter, permission)
-    val now = kept.filter { (intent, type) -> meets(filter, intent, type) }.map { it.first }
+    val now = (kept + (battery to null)).filter { (intent, type) -> meets(filter, intent, type) }.map { it.first }
+    for (action in SYSTEM_KEEPS) if (filter.hasAction(action)) StoodIn.add(StoodIn.OUTSIDE, "a broadcast the system keeps: $action")
     if (receiver != null) for (intent in now) give(receiver, intent, 0, null, null, false, true)
     return now.firstOrNull()?.let(::Intent)
   }
@@ -145,5 +162,17 @@ class Broadcasts(private val app: App, private val permissions: Permissions, pri
 
   private companion object {
     const val STICKY = "android.permission.BROADCAST_STICKY"
+
+    /**
+     * Sticky broadcasts of the system that a phone has from its start on, even in flight mode, beside the battery's:
+     * whoever registers for one is answered at once, and here never. Any other that doesn't come is news that there was none of.
+     */
+    val SYSTEM_KEEPS =
+      listOf(
+        "android.media.ACTION_SCO_AUDIO_STATE_UPDATED",
+        "android.media.RINGER_MODE_CHANGED",
+        "android.net.wifi.WIFI_STATE_CHANGED",
+        "android.hardware.usb.action.USB_STATE",
+      )
   }
 }

@@ -115,7 +115,7 @@ fn sdk_root() -> Option<PathBuf> {
 }
 
 /// Order, results, aborts, permissions and sticky ones are as on a phone, and the sender whose answer another app might
-/// have changed is on the list, unreviewed.
+/// have changed is on the list, unreviewed, as is the ringer mode that a phone would have answered with.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
 fn broadcasts_go_as_on_a_phone() {
@@ -130,9 +130,12 @@ fn broadcasts_go_as_on_a_phone() {
     texts.sort_unstable();
     let want = [
         "ABORTED: 2 start high",
+        "BATTERY: 100",
+        "Broadcasts",
         "HELD: received",
         "NOBODY: 1 start",
         "ORDERED: 4 start high named low",
+        "RINGER: null",
         "STICKY: kept",
         "STICKY: null once removed",
         "STICKY: received kept, sticky true",
@@ -143,14 +146,15 @@ fn broadcasts_go_as_on_a_phone() {
         .iter()
         .filter_map(|l| l.as_array())
         .flatten()
-        .filter_map(|s| Some((s["name"].as_str()?.strip_prefix("a broadcast nothing here ")?, s["harmless"].is_string())))
+        .filter_map(|s| Some((s["name"].as_str()?.strip_prefix("a broadcast ")?, s["harmless"].is_string())))
         .collect();
     of.sort_unstable();
     let want = [
-        ("answers: simee.fixture.NOBODY", false),
-        ("receives: simee.fixture.GUARDED", true),
-        ("receives: simee.fixture.LACKED", true),
-        ("receives: simee.fixture.STICKY", true),
+        ("nothing here answers: simee.fixture.NOBODY", false),
+        ("nothing here receives: simee.fixture.GUARDED", true),
+        ("nothing here receives: simee.fixture.LACKED", true),
+        ("nothing here receives: simee.fixture.STICKY", true),
+        ("the system keeps: android.media.RINGER_MODE_CHANGED", false),
     ];
     assert_eq!(of, want, "{v:#}");
 }

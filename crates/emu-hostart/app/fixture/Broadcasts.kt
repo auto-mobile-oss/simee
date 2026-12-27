@@ -6,6 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.Bundle
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -76,5 +78,9 @@ class Main : Activity() {
     on("STICKY") { show("STICKY: received ${it.getStringExtra("is")}, sticky $isInitialStickyBroadcast") }
     sticky("removed")
     show("STICKY: ${kept()} once removed")
+
+    // The system's own: the battery's level is answered, and the ringer mode isn't, which the run has to say.
+    show("BATTERY: ${registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)}")
+    show("RINGER: ${registerReceiver(null, IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION))?.action}")
   }
 }
