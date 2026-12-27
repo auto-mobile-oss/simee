@@ -186,7 +186,7 @@ internal object PrototypeSharedElementRules {
   private fun boundary(context: PrototypeStateChecks.Context, path: String): String =
     context.nodes
       .filter { (node, ancestor) ->
-        node.text("type") in setOf("dialog", "bottomSheet") &&
+        node.text("type") in setOf("dialog", "popover", "bottomSheet") &&
           (path == ancestor || path.startsWith("$ancestor."))
       }
       .joinToString("/") { it.path }

@@ -1209,7 +1209,7 @@ final class PrototypeNode: Decodable {
         repeatKey = try container.decodeIfPresent(String.self, forKey: .repeatKey)
         repeatIdentity = try container.decodeIfPresent(String.self, forKey: .repeatIdentity)
         axis = try container.decodeIfPresent(String.self, forKey: .axis)
-        if decodedType == "menu" {
+        if ["menu", "contextMenu"].contains(decodedType) {
             items = nil
             menuItems = try container.decode([PrototypeMenuItem].self, forKey: .items)
         } else {

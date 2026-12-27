@@ -21,7 +21,7 @@ refused="this image draws with the host's GL"
 # An Automotive image before API 36, which needs a sound card that QEMU's board hasn't got.
 not_in_qemu="isn't available on the QEMU board"
 mkdir -p "$out"
-adb() { timeout 20 "$adb_bin" -s "emulator-$port" "$@"; }
+adb() { timeout "${limit:-20}" "$adb_bin" -s "emulator-$port" "$@"; }
 trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
 ms() { date +%s%3N; }
 
@@ -58,7 +58,8 @@ boot() {
     sleep 20
     for _ in 1 2 3 4 5; do
       # In the guest: exec-out would put screencap's warning about a second display before the PNG.
-      adb exec-out 'screencap -p 2>/dev/null' >"$dir/screen.png" 2>/dev/null || true
+      # A headset's 16 megapixels take a busy runner longer than adb's usual limit.
+      limit=90 adb exec-out 'screencap -p 2>/dev/null' >"$dir/screen.png" 2>/dev/null || true
       # An XR headset's screencap gives nothing: the console's picture is what emu shows on its screen.
       [ -s "$dir/screen.png" ] || adb emu screenshot "$(realpath "$dir")/screen.png" >/dev/null 2>&1 || true
       if python3 -I "$here/png-drawn.py" "$dir/screen.png" 10000 >/dev/null 2>&1; then

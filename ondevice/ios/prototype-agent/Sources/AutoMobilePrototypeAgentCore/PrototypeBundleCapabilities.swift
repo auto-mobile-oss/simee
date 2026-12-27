@@ -92,6 +92,8 @@ enum PrototypeBundleCapabilities {
                 "carousel": "carousel",
                 "searchBar": "search_bar",
                 "menu": "menus",
+                "contextMenu": "context_menu",
+                "popover": "context_menu",
                 "tooltip": "tooltip",
                 "drawer": "drawer",
                 "adaptive": "adaptive",

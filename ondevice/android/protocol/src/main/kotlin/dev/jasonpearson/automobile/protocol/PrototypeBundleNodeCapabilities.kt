@@ -18,6 +18,8 @@ internal object PrototypeBundleNodeCapabilities {
         "list" to "lazy_list_v1",
         "stack" to "stack_v1",
         "menu" to "menus_v1",
+        "contextMenu" to "context_menu_v1",
+        "popover" to "context_menu_v1",
         "tooltip" to "tooltip_v1",
         "drawer" to "drawer_v1",
         "select" to "menus_v1",
