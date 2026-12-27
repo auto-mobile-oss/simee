@@ -46,7 +46,7 @@ class Fake(private val answers: Map<String, Answer>) : Binder() {
 
   companion object {
     /** API 36's answer for a service there isn't one of. */
-    private fun noService(t: Class<*>): Any? {
+    fun noService(t: Class<*>): Any? {
       val none = Class.forName("android.os.ServiceWithMetadata").getDeclaredConstructor().newInstance()
       return method(t, "serviceWithMetadata", 1).on(null, none)
     }
@@ -86,7 +86,11 @@ class FakeServices : HashMap<String, IBinder>() {
       clear()
     }
 
-  private val absent = setOf("content_capture", "autofill", "network_watchlist")
+  /**
+   * Content capture is off on a phone whose maker gave it no service to send what is on the screen to, and the
+   * framework then finds none. The watchlist only takes notes of the names an app looks up.
+   */
+  private val absent = setOf("content_capture", "network_watchlist")
 
   override fun get(key: String): IBinder? = if (key in absent) null else super.get(key) ?: Fake(answers[key].orEmpty()).also { put(key, it) }
 }

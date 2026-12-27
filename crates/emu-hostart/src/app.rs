@@ -106,7 +106,7 @@ pub fn libraries(apk: &Path) -> Result<Vec<String>> {
 pub struct Request<'a> {
     pub runtime: &'a Runtime,
     pub framework: &'a Framework,
-    /// The image's `framework-res.apk` ([`crate::framework::resources`]).
+    /// The image's `framework-res.apk`, with `platform.xml` beside it ([`crate::framework::resources`]).
     pub resources: &'a Path,
     pub native: &'a Native,
     /// A scratch directory: the app's files and the screenshots land here too ([`screenshot`]).

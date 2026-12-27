@@ -14,7 +14,7 @@ import android.content.pm.pkg.FrameworkPackageUserState
 import java.io.File
 
 /** The installed app, as the package manager would describe it, from its own manifest. */
-class App(apk: File, data: File) {
+class App(apk: File, data: File, private val allowed: Permissions) {
   private val pkg = PackageParser().parsePackage(apk, 0)
   private val state = FrameworkPackageUserState.DEFAULT
   val info: ApplicationInfo =
@@ -30,6 +30,10 @@ class App(apk: File, data: File) {
       flags = flags or ApplicationInfo.FLAG_INSTALLED
     }
   val name: String = pkg.packageName
+
+  /** The permissions the manifest asks for, and those it defines. */
+  val requested: List<String> = pkg.requestedPermissions
+  val permissions = pkg.permissions.associate { it.info.name to it.info }
   private val activities = pkg.activities.map { PackageParser.generateActivityInfo(it, FLAGS, state, 0).own() }
   private val receivers = pkg.receivers.map { PackageParser.generateActivityInfo(it, FLAGS, state, 0).own() }
   private val services = pkg.services.map { PackageParser.generateServiceInfo(it, FLAGS, state, 0).own() }
@@ -69,21 +73,22 @@ class App(apk: File, data: File) {
 
   /** The package manager's answers about this app. An unknown component is null: NameNotFoundException. */
   val answers: Map<String, Answer> =
-    mapOf(
+    mapOf<String, Answer>(
       "getApplicationInfo" to { a -> info.takeIf { a[0] == name } },
-      "getPackageInfo" to { a -> if (a[0] == name) packageInfo() else null },
+      "getPackageInfo" to { a -> if (a[0] == name) packageInfo(a[1] as Long) else null },
       "getActivityInfo" to { a -> activity(a[0] as ComponentName) },
       "getReceiverInfo" to { a -> receivers.find { it.name == (a[0] as ComponentName).className } },
       "getServiceInfo" to { a -> services.find { it.name == (a[0] as ComponentName).className } },
       "getProviderInfo" to { a -> providers.find { it.name == (a[0] as ComponentName).className } },
       "resolveIntent" to { a -> resolved(a).firstOrNull() },
       "queryIntentActivities" to { a -> ParceledListSlice(resolved(a)) },
+      "getSdkSandboxPackageName" to { _ -> "com.android.sdksandbox" },
       "getPackagesForUid" to { _ -> arrayOf(name) },
       "getPackageUid" to { _ -> info.uid },
       "hasSystemFeature" to { a -> a[0] == PackageManager.FEATURE_TOUCHSCREEN },
-    )
+    ) + allowed.packages + Properties(apk, name).answers
 
-  private fun packageInfo() =
+  private fun packageInfo(flags: Long) =
     android.content.pm.PackageInfo().also {
       it.packageName = name
       it.applicationInfo = info
@@ -93,6 +98,14 @@ class App(apk: File, data: File) {
       it.providers = providers.toTypedArray()
       it.services = services.toTypedArray()
       it.receivers = receivers.toTypedArray()
+      if (flags and PackageManager.GET_PERMISSIONS.toLong() != 0L) {
+        it.permissions = permissions.values.toTypedArray()
+        it.requestedPermissions = requested.toTypedArray()
+        it.requestedPermissionsFlags = IntArray(requested.size) { i ->
+          val granted = if (allowed.check(requested[i]) == 0) android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED else 0
+          android.content.pm.PackageInfo.REQUESTED_PERMISSION_REQUIRED or granted
+        }
+      }
     }
 
   companion object {

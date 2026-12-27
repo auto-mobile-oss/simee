@@ -78,14 +78,15 @@ class Running(private val app: App, private val stack: Stack) {
     return true
   }
 
-  @Synchronized private fun send(intent: Intent, type: String?, then: android.content.IIntentReceiver?): Int {
+  @Synchronized private fun send(intent: Intent, type: String?, then: android.content.IIntentReceiver?, code: Int, data: String?, extras: android.os.Bundle?): Int {
     val mine = app.receivers(intent)
     val open = if (intent.component != null || intent.`package`.let { it != null && it != app.name }) emptyList() else
       listening.filter { it.second.match(intent.action, type ?: intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 }
     for ((r, _) in open) r.performReceive(Intent(intent), Activity.RESULT_OK, null, null, false, false, 0)
     for (r in mine) process.scheduleReceiver(Intent(intent).setComponent(ComponentName(app.name, r.name)), r, asIs, Activity.RESULT_OK, null, null, false, true, 0, state, app.info.uid, app.name)
-    if (mine.isEmpty() && open.isEmpty()) StoodIn.add(StoodIn.OUTSIDE, "a broadcast nothing here receives: ${intent.action}")
-    then?.performReceive(intent, Activity.RESULT_OK, null, null, true, false, 0)
+    // The app only learns of a receiver from an answer it asked for: with none, its own comes back as it was.
+    if (mine.isEmpty() && open.isEmpty()) StoodIn.add(StoodIn.OUTSIDE, "a broadcast ${if (then == null) "nothing here receives" else "nothing here answers"}: ${intent.action}")
+    then?.performReceive(intent, code, data, extras, true, false, 0)
     return 0
   }
 
@@ -101,6 +102,6 @@ class Running(private val app: App, private val stack: Stack) {
       "publishService" to { a -> publish(a[0], a[2] as IBinder?) },
       "registerReceiverWithFeature" to { a -> synchronized(this) { (a[4] as android.content.IIntentReceiver?)?.let { listening += it to a[5] as android.content.IntentFilter } }; null },
       "unregisterReceiver" to { a -> synchronized(this) { listening.removeAll { it.first === a[0] } }; null },
-      "broadcastIntentWithFeature" to { a -> send(a[2] as Intent, a[3] as String?, a[4] as android.content.IIntentReceiver?) },
+      "broadcastIntentWithFeature" to { a -> send(a[2] as Intent, a[3] as String?, a[4] as android.content.IIntentReceiver?, a[5] as Int, a[6] as String?, a[7] as android.os.Bundle?) },
     )
 }
