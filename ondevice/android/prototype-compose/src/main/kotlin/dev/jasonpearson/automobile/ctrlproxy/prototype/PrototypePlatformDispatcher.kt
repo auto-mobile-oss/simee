@@ -152,7 +152,8 @@ internal class PrototypePlatformDispatcher(
           call.simulated = scripted != null
           call.job =
             scope.launch(start = CoroutineStart.LAZY) {
-              if (scripted != null) exclusively { settle(call, scripted) }
+              if (scripted != null)
+                exclusively { settle(call, scriptedResult(call, args, scripted)) }
               else runCall(call, action, checkNotNull(args))
             }
           pending[call.id] = call
@@ -212,6 +213,17 @@ internal class PrototypePlatformDispatcher(
       }
     exclusively { settle(call, result) }
   }
+
+  /** A queued sign-in still signs in, so its module turns the outcome into its own answer. */
+  private fun scriptedResult(
+    call: Pending,
+    args: JsonObject?,
+    scripted: PlatformCallResult,
+  ): PlatformCallResult =
+    (registry.module(call.action.call) as? PrototypeStagedCallModule)?.outcome(
+      PlatformCall(call.id, call.action.call, args ?: JsonObject(emptyMap())),
+      scripted,
+    ) ?: scripted
 
   private suspend fun settle(call: Pending, result: PlatformCallResult) {
     if (call.action.call == "clipboard.paste" && result is PlatformCallResult.Success) {
@@ -274,15 +286,16 @@ internal class PrototypePlatformDispatcher(
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
 
     /**
-     * How long a call may take, or null to wait. A permission dialog waits for the user even with a
-     * `timeoutMs`: an elapsed deadline must not report an error while the OS can still grant. The
-     * share sheet waits too, unless the action sets `timeoutMs`: the default is far shorter than
-     * choosing where to share. Teardown still ends both. The prompt of a [PrototypePromptingModule]
-     * comes before the deadline starts.
+     * How long a call may take, or null to wait. A permission dialog and the account chooser wait
+     * for the user even with a `timeoutMs`: an elapsed deadline must not report an error while the
+     * user can still answer. The share sheet waits too, unless the action sets `timeoutMs`: the
+     * default is far shorter than choosing where to share. Teardown still ends all three. The
+     * prompt of a [PrototypePromptingModule] comes before the deadline starts.
      */
     fun deadlineMs(action: PrototypePlatformAction): Long? =
       when (action.call) {
-        "permissions.request" -> null
+        "permissions.request",
+        PrototypeAuthModule.SIGN_IN -> null
         "share.open" -> action.timeoutMs?.toLong()
         else -> (action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()
       }

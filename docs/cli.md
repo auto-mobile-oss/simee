@@ -403,6 +403,7 @@ and the desktop window call the same table.
 simee serve                                   # $SIMEE_SOCKET, else $SIMEE_STATE_DIR/simee.sock, else $TMPDIR/simee.sock (Windows: \\.\pipe\simee-<sid>)
 simee serve --state-dir DIR                   # DIR/simee.sock; `simee --state-dir DIR <command>` reaches it (SIMEE_STATE_DIR as a flag, any command)
 simee serve --pid-file PATH                   # {pid, version, build, socket, state_dir} while it runs; --launcher-pid PID ends it once that process is gone
+simee serve --cache-dir DIR --download-dir DIR --run-dir DIR   # where else simee writes (docs/api.md "Directories"); any command
 simee serve --config /etc/simee/host.toml     # a host's pools, ceilings and settings from one file (docs/farm.md "A host service")
 simee config check|apply [PATH]               # what is wrong with that file; make its pools and ceilings the host's
 simee service install --launchd|--systemd     # run it at boot and again when it dies (--dry-run prints the unit); uninstall removes it
@@ -447,5 +448,6 @@ Claude Code, Cursor, VS Code and others: see [MCP clients](mcp-clients.md).
 Destructive tools ask a person first, boots go through the host's admission check, and every call is
 logged. `--read-only`, `--allow-device PATTERN`, `--created-devices-only`, `--policy FILE`,
 `--admission ignore` and `--audit-log PATH` (or `--no-audit-log`) set what a client may do;
+`--session ID` serves one open broker session: its device and owner are every call's default, and any other is refused.
 `simee mcp-audit` reads the log back (`--tool`, `--client`, `--status`, `--limit`, `--json`). See
 [MCP safety](mcp-safety.md).

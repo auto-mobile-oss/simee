@@ -160,8 +160,7 @@ pub fn dex_name() -> String {
 
 /// Where built servers are kept on the host.
 pub fn cache_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    home.join("Library/Caches/simee/ui-server")
+    sim_core::dirs::cache_subdir("ui-server")
 }
 
 // ---- Building ------------------------------------------------------------------------------

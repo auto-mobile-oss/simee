@@ -22,6 +22,12 @@
               },
               "type": "array"
             },
+            "cpu_idle_pct": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "devices": {
               "type": "number"
             },
@@ -803,6 +809,28 @@
         "set",
         "valid",
         "stale_reason"
+      ],
+      "type": "object"
+    },
+    "lease": {
+      "properties": {
+        "expires_in_s": {
+          "type": "number"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "persist": {
+          "type": "boolean"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "expires_in_s",
+        "persist"
       ],
       "type": "object"
     },
@@ -2701,7 +2729,7 @@
     },
     {
       "deprecated": null,
-      "description": "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a 1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
+      "description": "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a 1 s ring (with time spent in each thermal state), the load trend, CPU idle time, and an admit/hold/backoff verdict with every reason (load holds only under 20% idle); `hogs` lists host processes outside the devices that spin (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -2714,6 +2742,24 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "cpu_idle_pct": {
+            "properties": {
+              "judged": {
+                "type": "number"
+              },
+              "now": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "now",
+              "judged"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "history_note": {
             "type": "string"
@@ -2755,6 +2801,24 @@
           },
           "hogs_unavailable": {
             "type": "string"
+          },
+          "load1": {
+            "properties": {
+              "judged": {
+                "type": "number"
+              },
+              "now": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "now",
+              "judged"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "load_trend": {
             "type": "string"
@@ -2816,6 +2880,8 @@
           "snapshot",
           "averages",
           "load_trend",
+          "load1",
+          "cpu_idle_pct",
           "thermal_state",
           "thresholds",
           "verdict",
@@ -3392,7 +3458,7 @@
     },
     {
       "deprecated": null,
-      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
+      "description": "List devices, their links and `lease` (its holder, or null); an AVD this host can't boot has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 allows old ones); `brief` skips lookups",
       "input_schema": {
         "properties": {
           "booted": {
@@ -3505,6 +3571,16 @@
                 "created_unix"
               ],
               "type": "object"
+            },
+            "lease": {
+              "anyOf": [
+                {
+                  "$ref": "#/defs/lease"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "links": {
               "items": {
@@ -7814,7 +7890,7 @@
     },
     {
       "deprecated": null,
-      "description": "Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the same as `admission`",
+      "description": "Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict (the `host` verdict, which still applies, and the prediction: hold at 85% memory used, or at the host's load limit with too little CPU idle time, back off at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the same as `admission`",
       "input_schema": {
         "properties": {
           "count": {
@@ -9229,7 +9305,7 @@
     },
     {
       "deprecated": null,
-      "description": "The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host admits now, ceiling included, and the verdict and reasons for one more)",
+      "description": "The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host admits now, ceiling included, the verdict and reasons for one more, and the devices already `booted`, how many of them are `held`, and how many are `reusable`: free, so a `session_open` takes one without a boot; other form factors are listed when one is booted). Each device has its `lease`: {owner, session?, expires_in_s, persist}, or null",
       "input_schema": {
         "properties": {
           "set": {
@@ -9266,8 +9342,20 @@
                 "admissible": {
                   "type": "number"
                 },
+                "booted": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
                 "form_factor": {
                   "type": "string"
+                },
+                "held": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
                 },
                 "platform": {
                   "type": "string"
@@ -9277,6 +9365,12 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "reusable": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
                 },
                 "verdict": {
                   "enum": [
@@ -9291,6 +9385,9 @@
                 "platform",
                 "form_factor",
                 "admissible",
+                "booted",
+                "held",
+                "reusable",
                 "verdict",
                 "reasons"
               ],
@@ -21321,7 +21418,7 @@
     },
     {
       "deprecated": null,
-      "description": "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects; its `reset` baseline is recorded first): the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id. `apps` are ids that must be installed, or absolute paths of apps to install (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. Not yet: an app that was installed already and is updated from its path keeps the update. Android and iOS",
+      "description": "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects): the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id. `apps` are ids that must be installed, or absolute paths of apps to install (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. What `session_close` resets the device to is its `reset` baseline: a device without one has it recorded here, after the boot and before `apps`, inside the deadline, and one that has a baseline keeps it. The receipt's `reset_baseline` {kind, unverified?, error?} says which: `created` (the device was made for this session), `recorded` (it had one), `admission` (taken now from a device that was here already; `unverified: true` when no `state` was restored first, since whatever earlier users left on it is then in the baseline) or `no_baseline` with the `error` (it couldn't be taken: the session goes on, and its close can't reset the device). `reset {action: capture}` records another. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. Not yet: an app that was installed already and is updated from its path keeps the update. Android and iOS",
       "input_schema": {
         "properties": {
           "admission": {
@@ -21498,7 +21595,7 @@
     },
     {
       "deprecated": null,
-      "description": "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. A reset that fails (no captured baseline) still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. A device the session created stays, for the next open. Closing twice is an error",
+      "description": "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. A device the session created stays, for the next open. Closing twice is an error",
       "input_schema": {
         "properties": {
           "session": {
@@ -30648,7 +30745,7 @@
     },
     {
       "deprecated": null,
-      "description": "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. Returns {id, revision (the host's: 1 for the first show, one more for each show or landed patch), device}. patch: id and patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host and the result is validated, then patch_prototype is sent. base_revision is the revision the patch was built on: it is required when an op touches /state, and a revision that isn't the latest is refused as stale (with the latest) before anything is sent. Returns {id, revision, device_revision}. A /state patch is refused when the user changed any value since, with what changed and the revision to rebuild on. dismiss: id, or all: true, sends dismiss_prototype and drops the events kept for it; returns {dismissed}. status: what the host knows without asking the device: the prototypes this session shows on it (or id's), each with its kept revisions (20 at most) and its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-3600000: the prototype's clock steps on without waiting; returns fired), event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call answers: {result} or {error: {code, message?}}). battery, power, audio and connectivity.changed take the values to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: [{uuid, characteristics?: [{uuid, properties, value? (hex)}]}]}]}) that ble.* calls then answer from, ble.notification {device, characteristic, value (hex)} sends a value and ble.connection {device, connection: disconnected} drops a link. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB each) and WebVTT (256 KiB), at most 16 of these and 128 MiB together; iOS takes no fonts and no shaders. Media goes in 1 MiB chunks, or through the app's container to a simulator (media_sent: chunks or file), and a refusal ends with its reason in brackets, such as (sha256_mismatch), (count_limit) or (total_limit). define_backend (#2532): backend_id and definition (an object, JSON text or a file path) make a server in this process that answers the spec's requests to https://<backend_id>.mock.automobile.invalid and its channels to wss:// there (`via` host, the default), with no network: {collections?: {name: [items with id]}, routes?: [{method, path, status?, headers?, body?, delayMs?}], faults?: [{path, method?, status, every|rate}], latencyMs?: {min, max}, seed?, rooms?: [{path: '/rooms/:id', onConnect?: [frame], echo?, relay?, timeline?: [{afterMs, frame}]}], broadcasts?: {collection: {room: '/rooms/{item:/room}', frame, on?: [POST|PUT|PATCH]}}, actors?: [{on: {route: 'POST /path/:id'}|every+maxRuns, afterMs?, do: [{afterMs?, append|update|remove: collection, id?, value?}]}]}; it replaces the device's backend of that id and closes its channels, and returns {backend: {id, origin, collections, ...}}. mock_backends on show: {backend_id: definition}, defined first. backend_log (backend_id, since?): {backend_log}, the requests and room frames seen, the latest 200. publish (backend_id, room, frame) speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. One connection per device, kept between calls; a broken one is reported and dropped, never replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl have no command for a prototype. Returns {backend_used}",
+      "description": "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. Returns {id, revision (the host's: 1 for the first show, one more for each show or landed patch), device}. patch: id and patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host and the result is validated, then patch_prototype is sent. base_revision is the revision the patch was built on: it is required when an op touches /state, and a revision that isn't the latest is refused as stale (with the latest) before anything is sent. Returns {id, revision, device_revision}. A /state patch is refused when the user changed any value since, with what changed and the revision to rebuild on. dismiss: id, or all: true, sends dismiss_prototype and drops the events kept for it; returns {dismissed}. status: what the host knows without asking the device: the prototypes this session shows on it (or id's), each with its kept revisions (20 at most) and its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-3600000: the prototype's clock steps on without waiting; returns fired), event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call answers: {result} or {error: {code, message?}}). battery, power, audio and connectivity.changed take the values to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: [{uuid, characteristics?: [{uuid, properties, value? (hex)}]}]}]}) that ble.* calls then answer from, ble.notification {device, characteristic, value (hex)} sends a value and ble.connection {device, connection: disconnected} drops a link. auth.sessionExpired (data {}) ends a fake sign-in, and an auth.signIn outcome {result: {userId}} signs that account in. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB each) and WebVTT (256 KiB), at most 16 of these and 128 MiB together; iOS takes no fonts and no shaders. Media goes in 1 MiB chunks, or through the app's container to a simulator (media_sent: chunks or file), and a refusal ends with its reason in brackets, such as (sha256_mismatch), (count_limit) or (total_limit). define_backend (#2532): backend_id and definition (an object, JSON text or a file path) make a server in this process that answers the spec's requests to https://<backend_id>.mock.automobile.invalid and its channels to wss:// there (`via` host, the default), with no network: {collections?: {name: [items with id]}, routes?: [{method, path, status?, headers?, body?, delayMs?}], faults?: [{path, method?, status, every|rate}], latencyMs?: {min, max}, seed?, rooms?: [{path: '/rooms/:id', onConnect?: [frame], echo?, relay?, timeline?: [{afterMs, frame}]}], broadcasts?: {collection: {room: '/rooms/{item:/room}', frame, on?: [POST|PUT|PATCH]}}, actors?: [{on: {route: 'POST /path/:id'}|every+maxRuns, afterMs?, do: [{afterMs?, append|update|remove: collection, id?, value?}]}]}; it replaces the device's backend of that id and closes its channels, and returns {backend: {id, origin, collections, ...}}. mock_backends on show: {backend_id: definition}, defined first. backend_log (backend_id, since?): {backend_log}, the requests and room frames seen, the latest 200. publish (backend_id, room, frame) speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. One connection per device, kept between calls; a broken one is reported and dropped, never replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl have no command for a prototype. Returns {backend_used}",
       "input_schema": {
         "properties": {
           "action": {
