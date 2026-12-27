@@ -336,6 +336,12 @@ pub fn state_dir() -> Option<PathBuf> {
     sim_core::state_dir::state_dir()
 }
 
+/// Where a call whose `params` carry the owner of an open session with an artifact directory leaves
+/// the output `name`: `outputs/<name>` in it (#4283).
+pub fn session_output(params: &serde_json::Value, name: &str) -> Option<PathBuf> {
+    session_broker::saved::output(params, name)
+}
+
 /// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
 /// process was given instead ([`state_dir`] is the one to use).
 pub fn user_state_dir() -> Option<PathBuf> {

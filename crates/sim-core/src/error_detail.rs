@@ -91,6 +91,9 @@ pub const CODES: &[Code] = &[
     row("device_cap", Class::Capacity, true, false, "every matching device is held or the device ceiling is reached"),
     row("host_hold", Class::Capacity, true, false, "the host is loaded and holds new devices"),
     row("host_backoff", Class::Capacity, true, false, "the host asks for a backoff before new devices"),
+    row("not_ready", Class::Device, true, false, "a session's device wasn't ready within the open's timeout_s"),
+    row("app_unavailable", Class::App, false, true, "an app a session's requirement names isn't there or didn't install"),
+    row("state_unavailable", Class::Host, false, true, "no matching device can be put at the state a session's requirement names"),
     row("device_lost", Class::Device, true, false, "the device exited, hung or dropped off adb"),
     row(
         "control_connection_lost",
