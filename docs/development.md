@@ -1709,7 +1709,7 @@ checkout and at the end):
 - every step that builds or tests waits its turn in the Mac's own build queue, waaagh
   (`shell: bash scripts/ci/mac-grant.sh {0}`; on a hosted runner that is plain `bash -e`). It asks for 4 to 8 cores at
   priority `review`: before the normal local builds, after a `red-main` one. A job waits at most 10 minutes in all; with
-  no grant by then, or with waaagh missing or its daemon down, the step runs without one on 4 cores, so the queue can
+  no grant by then, or with waaagh missing or its daemon down, the step runs without one on 4 cores (`scripts/ondevice-build.sh` passes either number to Bazel, xcodebuild and swift), so the queue can
   slow a job but not fail it. Each step's log says how long it waited (`mac-grant: waited 12 s`). The job has its own
   `HOME`, so `setup` passes the owner's waaagh directory in `SIMEE_CI_WAAAGH_DIR`;
 - rust-cache is skipped (the target directory is the cache), and so is the hosted runner's

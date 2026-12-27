@@ -45,7 +45,7 @@ left=$((budget - spent))
 # The step without a grant, kept to the fewest cores it would have had with one.
 without() { # why
   echo "::notice title=Mac build queue::$1: this step runs without a grant, on $least cores"
-  export CARGO_BUILD_JOBS=$least NEXTEST_TEST_THREADS=$least RUST_TEST_THREADS=$least
+  export WAAAGH_BUILD_CORES=$least CARGO_BUILD_JOBS=$least NEXTEST_TEST_THREADS=$least RUST_TEST_THREADS=$least
   exec nice -n 5 bash -e "$script"
 }
 
