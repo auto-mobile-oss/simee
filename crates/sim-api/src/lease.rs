@@ -405,9 +405,9 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
 }
 
 /// `p` without the `owner` that named the lease holder: the gate has read it, and no method but
-/// `device_lease` takes one (`storage`'s strict parameter check rejects it).
+/// `device_lease`, `session_open` and `sessions` takes one (`storage`'s strict parameter check rejects it).
 pub(crate) fn without_owner<'a>(method: &str, p: &'a Value) -> std::borrow::Cow<'a, Value> {
-    if is_method(method) || p.get("owner").is_none() {
+    if is_method(method) || matches!(method, "session_open" | "sessions") || p.get("owner").is_none() {
         return std::borrow::Cow::Borrowed(p);
     }
     let mut rest = p.clone();
@@ -580,7 +580,9 @@ mod tests {
     fn owner_is_stripped_after_the_gate_reads_it() {
         let p = json!({"device": "x", "owner": "ci"});
         assert_eq!(*without_owner("tap", &p), json!({"device": "x"}));
-        assert_eq!(*without_owner("device_lease", &p), p);
+        for takes_one in ["device_lease", "session_open", "sessions"] {
+            assert_eq!(*without_owner(takes_one, &p), p);
+        }
         let e = call(&mut Session::default(), "reclaim", &json!({"owner": "ci"})).err().unwrap_or_default();
         assert!(!e.contains("owner"), "{e}");
     }

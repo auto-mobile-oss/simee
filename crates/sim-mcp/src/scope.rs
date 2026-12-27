@@ -356,7 +356,7 @@ impl Scoping {
         let minted = (|| {
             let session = opened["session"].as_str().ok_or("session_open answered no session")?;
             let device = opened["device"].as_str().ok_or("session_open answered no device")?;
-            let owner = opened["owner"].as_str().ok_or("session_open answered no owner")?;
+            let owner = opened["lease"]["owner"].as_str().or(opened["owner"].as_str()).ok_or("session_open answered no owner")?;
             let (scope, file) = self.scopes.mint(Target { session, device, owner }, &ask, &self.base, Some(dir))?;
             Ok::<_, String>((scope, file))
         })();

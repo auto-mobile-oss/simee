@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_core::device_baseline::{self as baseline, Baseline, Keep, Plan, Rows, State};
+use sim_core::error_detail::coded;
 
 use crate::params::{opt_bool, str_param};
 
@@ -59,8 +60,9 @@ fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!(
-                "{device} has no baseline: `simee reset <device> capture` records one (API: `reset` with action `capture`)"
+            return Err(coded(
+                "no_baseline",
+                format!("{device} has no baseline: `simee reset <device> capture` records one (API: `reset` with action `capture`)"),
             ));
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),

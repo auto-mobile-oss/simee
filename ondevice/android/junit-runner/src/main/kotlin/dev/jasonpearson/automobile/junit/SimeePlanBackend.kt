@@ -84,9 +84,11 @@ internal class SimeePlanBackend(
     val timeoutMs = options.effectiveExecutePlanTimeoutMs()
     val session = open(requirements(plan.text, options.apps), timeoutMs)
     val id = session.text("session")
+    // `owner` may be a name a client gave the session; the lease's is what its calls carry.
+    val owner = (session["lease"] as? JsonObject)?.get("owner")?.string() ?: session.text("owner")
     try {
       return SimeeSessionHeartbeat(api, id, heartbeatMs).use {
-        runOn(Target(session.text("device"), session.text("owner")), plan, parameters, options)
+        runOn(Target(session.text("device"), owner), plan, parameters, options)
       }
     } finally {
       uninterrupted { close(id) }

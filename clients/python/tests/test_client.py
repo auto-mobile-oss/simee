@@ -165,7 +165,7 @@ class ClientTests(unittest.TestCase):
         def handler(request: Dict[str, Any]) -> Any:
             method = request["method"]
             if method == "session_open":
-                return ok(request, {"session": "s1", "device": "UDID-1", "owner": "session:s1"})
+                return ok(request, {"session": "s1", "device": "UDID-1", "owner": "ci", "lease": {"owner": "session:s1"}})
             if method == "observe":
                 return ok(request, {"elements": [{"text": "OK"}]})
             return ok(request)

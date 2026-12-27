@@ -1443,8 +1443,11 @@ enum Cmd {
         /// With no device free or the host held: `wait` in the farm's queue, or `refuse` (the default).
         #[arg(long, value_parser = ["wait", "refuse"])]
         admission: Option<String>,
+        /// A name to find the session by: `simee sessions --label`.
+        #[arg(long)]
+        label: Option<String>,
     },
-    /// Reset a broker session's device and release its lease.
+    /// Reset a broker session's device and release its lease; of a session that ended, say how it ended.
     SessionClose { session: String },
     /// The emulators simee booted that went away without being stopped, newest first, as JSON.
     DeviceIncidents {
@@ -1453,8 +1456,18 @@ enum Cmd {
         #[arg(long)]
         limit: Option<u32>,
     },
-    /// The broker's open sessions (or all of them), as JSON.
+    /// The broker's open sessions (or all of them, or those that match), as JSON; with `--owner`, that owner's.
     Sessions {
+        /// One session by its id, open or ended.
+        session: Option<String>,
+        /// Those with this label; `ci-*` matches what starts with `ci-`.
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long, value_parser = ["open", "closed", "failed"])]
+        state: Option<String>,
+        /// Those on this device.
+        #[arg(long)]
+        device: Option<String>,
         #[arg(long)]
         all: bool,
     },
@@ -5072,7 +5085,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
@@ -5081,7 +5094,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     "session_open",
                     one_shot(
                         "session_open",
-                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission})
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label})
                     )
                 )?)?
             )?
@@ -5093,7 +5106,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = json!({"device": device, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("device_incidents", params)?)?)?
         }
-        Cmd::Sessions { all } => writeln!(out, "{}", serde_json::to_string_pretty(&call("sessions", json!({"all": all}))?)?)?,
+        Cmd::Sessions { session, label, state, device, all } => {
+            let params = json!({"session": session, "label": label, "state": state, "device": device, "all": all});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("sessions", params)?)?)?
+        }
         Cmd::SdkCapabilities { device, bundle_id, process, backend } => {
             let params = json!({"device": device, "bundle_id": bundle_id, "process": process, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("sdk_capabilities", params)?)?)?

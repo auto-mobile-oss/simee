@@ -460,6 +460,8 @@ began with has exited, or a simulator an earlier call found booted no longer is,
 | `bad_request` | request | no | yes | the request line or its parameters are invalid |
 | `unknown_method` | request | no | yes | no method has that name |
 | `device_not_found` | request | no | yes | no device matches the name or UDID |
+| `session_not_found` | request | no | yes | the broker has no session of that id, open or ended |
+| `no_baseline` | request | no | yes | nothing was captured for `reset` to put the device back to |
 | `stale` | request | no | yes | the node, window or frame the call names is gone or changed; observe again |
 | `invalid_requirement` | request | no | yes | a broker requirement is invalid |
 | `unsupported` | unsupported | no | yes | this platform, form factor, OS version or backend can't do it |

@@ -110,6 +110,8 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("mem_artifact", "content", "a boolean: whether to include contents"),
     ("stream_start", "input", "a boolean: whether the stream takes input"),
     ("record_mark", "label", "a name the caller gives a mark, shown with it"),
+    ("session_open", "label", "a name the caller gives a session"),
+    ("sessions", "label", "the name that picks sessions"),
     ("record_save", "label", "a name the caller gives a saved recording"),
     ("focus_navigate", "label", "the text of the element to focus: what the screen shows, not what is typed"),
     ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
