@@ -9521,8 +9521,8 @@ pub(crate) mod tests {
         let set = call(&mut s, "farm_ceiling", &json!({"android_vcpus": 8})).expect("set");
         assert_eq!((set["android_vcpus"].as_u64(), set["android"].clone()), (Some(8), Value::Null));
         let over = "cap android_vcpus: 3 more vCPUs would make 9 in use, over the farm's budget of 8 (farm_ceiling); 2 fit";
-        for method in ["boot", "boot_many"] {
-            let p = json!({"device": "pixel", "devices": ["pixel"], "admission": "refuse"});
+        for (method, mut p) in [("boot", json!({"device": "pixel"})), ("boot_many", json!({"devices": ["pixel"]}))] {
+            p["admission"] = json!("refuse");
             let err = call(&mut s, method, &p).expect_err("refused");
             assert!(err.starts_with(&format!("admission hold: {over}")), "{method}: {err}");
         }
@@ -9561,17 +9561,29 @@ pub(crate) mod tests {
         let first = other.start(entry, Platform::Android, 1, 1, false).expect("start").expect("a place");
         assert_eq!(limits(&mut s), json!([{"scope": "android_boots", "used": 1, "limit": 1, "remaining": 0}]));
         let over = "cap android_boots: 1 Android boots are in progress and the farm's cap is 1 (farm_ceiling)";
+        // `boot` takes `device`, `boot_many` `devices`.
+        let asks = |method: &str, mode: &str| {
+            let mut p = json!({"admission": mode, "timeout_s": 1});
+            if method == "boot" {
+                p["device"] = json!("pixel");
+            } else {
+                p["devices"] = json!(["pixel"]);
+            }
+            if mode == "wait" {
+                p["admission_timeout_s"] = json!(0);
+            }
+            p
+        };
         for method in ["boot", "boot_many"] {
-            let err = call(&mut s, method, &json!({"device": "pixel", "devices": ["pixel"], "admission": "refuse"})).expect_err("refused");
+            let err = call(&mut s, method, &asks(method, "refuse")).expect_err("refused");
             assert!(err.starts_with(&format!("admission hold: {over}")), "{method}: {err}");
         }
         let check = |platform: &str| json!({"platform": platform, "count": 1});
         assert_eq!(call(&mut s, "admission_check", &check("android")).expect("check")["verdict"], "hold");
         assert_eq!(call(&mut s, "admission_check", &check("ios")).expect("check")["verdict"], "admit");
-        let wait = json!({"device": "pixel", "devices": ["pixel"], "admission": "wait", "admission_timeout_s": 0, "timeout_s": 1});
-        let err = call(&mut s, "boot", &wait).expect_err("held");
+        let err = call(&mut s, "boot", &asks("boot", "wait")).expect_err("held");
         assert!(err.contains(over) && err.ends_with("nothing was booted"), "{err}");
-        let r = call(&mut s, "boot_many", &wait).expect("paced");
+        let r = call(&mut s, "boot_many", &asks("boot_many", "wait")).expect("paced");
         assert!(r["devices"][0]["error"].as_str().is_some_and(|e| e.contains(over)), "{r}");
         // A boot past the cap under `ignore` goes ahead (and fails, with no emulator to run), then leaves.
         let r = call(&mut s, "boot", &json!({"device": "pixel", "timeout_s": 1}));
@@ -9579,9 +9591,7 @@ pub(crate) mod tests {
         // The other boot ends: both are admitted, and their places are given back.
         drop(first);
         for (method, mode) in [("boot", "refuse"), ("boot", "wait"), ("boot_many", "refuse"), ("boot_many", "wait")] {
-            let mut p = wait.clone();
-            p["admission"] = json!(mode);
-            let r = call(&mut s, method, &p);
+            let r = call(&mut s, method, &asks(method, mode));
             assert!(!format!("{r:?}").contains("cap android_boots"), "{method} {mode}: {r:?}");
             assert_eq!(limits(&mut s), free, "{method} {mode}");
         }
@@ -9589,10 +9599,10 @@ pub(crate) mod tests {
         let entry = sim_host::farm::Entry { pid: 4242, method: "boot".into(), ..Default::default() };
         let mut head = other.join(entry).expect("join");
         head.booting().expect("booting");
-        let r = call(&mut s, "boot", &wait);
+        let r = call(&mut s, "boot", &asks("boot", "wait"));
         assert!(!format!("{r:?}").contains("queue: "), "beside the head: {r:?}");
         call(&mut s, "farm_ceiling", &json!({"android_boots": 0})).expect("clear");
-        let err = call(&mut s, "boot", &wait).expect_err("behind the head");
+        let err = call(&mut s, "boot", &asks("boot", "wait")).expect_err("behind the head");
         assert!(err.contains("queue: 1 boot ahead"), "{err}");
         drop(head);
         std::fs::remove_dir_all(dir).ok();
