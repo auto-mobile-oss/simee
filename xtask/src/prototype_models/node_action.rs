@@ -143,6 +143,12 @@ pub const NODE: Options = Options {
             `/data` array read through its `y` (and optional `x`) member. A ring draws its one series' latest\n\
             value against [goal]; other variants draw [goal] as a reference line.",
         ),
+        ("contextMenu", "[child] with a menu of 1 to 12 [items] that a long press opens (`prototype_context_menu_v1`)."),
+        (
+            "popover",
+            "A surface shown while [openWhen] holds: beside its parent in a window 600 dp or wider, a sheet in\n\
+            a narrower one (`prototype_context_menu_v1`).",
+        ),
     ],
     kotlin_base_fields: &[
         "id",

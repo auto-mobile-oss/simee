@@ -34,7 +34,7 @@ internal fun Modifier.prototypeTargetBounds(node: PrototypeRenderNode): Modifier
   val targets = LocalPrototypeTooltipTargets.current
   val focus = LocalPrototypeTargetFocus.current
   val targeted = node.identity in targets.values
-  val measured = targeted || node.children.any { it.role == "menu" }
+  val measured = targeted || node.children.any { it.role == "menu" || it.role == "popover" }
   if (measured) {
     val requester = remember(node.identity) { FocusRequester() }
     DisposableEffect(node.identity, layers) {

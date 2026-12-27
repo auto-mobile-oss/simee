@@ -386,7 +386,7 @@ enum PrototypeRepeat {
         case .string("select")?:
             string("label", &fields)
             list("options", &fields)
-        case .string("menu")?:
+        case .string("menu")?, .string("contextMenu")?:
             guard case let .array(items)? = fields["items"] else { break }
             fields["items"] = .array(items.map { item in
                 guard case var .object(entry) = item else { return item }
@@ -794,7 +794,7 @@ struct PrototypeRepeatInstance {
         case "chart":
             // A repeat-bound series path takes the row's placeholders, as Android's repeat does.
             bindList("series", in: &fields) { bindString("path", in: &$0) }
-        case "menu":
+        case "menu", "contextMenu":
             bindList("items", in: &fields) { bindPartFields(&$0) }
         case "dialog":
             bindPart("confirm", in: &fields)
