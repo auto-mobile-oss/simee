@@ -187,7 +187,11 @@ mod tests {
         std::fs::write(w.state_dir.join("emu.log"), "emu: boot completed\ntoken=abc123\nemu: out of memory\n").expect("log");
         // No process has this PID: it is above every host's limit.
         w.booted(i32::MAX as u32);
-        std::fs::write(sim_core::thumbnail::android_path(&w.state_dir), b"png").expect("frame");
+        let frame = sim_core::thumbnail::android_path(&w.state_dir);
+        std::fs::write(&frame, b"png").expect("frame");
+        // Linux stamps files with a clock some milliseconds behind the one `booted` read.
+        let later = std::time::SystemTime::now() + Duration::from_secs(1);
+        std::fs::File::options().write(true).open(&frame).and_then(|f| f.set_modified(later)).expect("time");
         w.sweep();
         w.sweep();
         let all = incidents(&w);

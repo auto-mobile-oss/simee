@@ -1,4 +1,4 @@
-//! The incidents on disk (#2469): [`incident::Store`] as one JSON file in a directory of its own
+//! The incidents on disk (#2469): [`Store`] as one JSON file in a directory of its own
 //! (`<state dir>/incidents`), with a copy of each lost device's last frame beside it. A lock file
 //! serializes the processes that write it (`simee serve`, the CLI, the desktop), and a write
 //! replaces the file, so a reader never sees half of one. The output tail and the frame show what

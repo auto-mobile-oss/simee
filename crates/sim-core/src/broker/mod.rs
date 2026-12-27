@@ -11,6 +11,8 @@ pub mod automobile_config;
 mod conformance;
 pub mod disposition;
 pub mod incident;
+// Not on wasm: files on the host.
+#[cfg(not(target_family = "wasm"))]
 pub mod incident_store;
 pub mod liveness;
 pub mod loss;

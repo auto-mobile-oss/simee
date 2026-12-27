@@ -836,17 +836,17 @@ class Methods:
         params.update(extra)
         return self.call("session_heartbeat", {k: v for k, v in params.items() if v is not None})
 
+    def device_incidents(self, *, device: Optional[str] = None, limit: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
+        """The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "limit": limit, "platform": platform}
+        params.update(extra)
+        return self.call("device_incidents", {k: v for k, v in params.items() if v is not None})
+
     def sessions(self, *, all: Optional[bool] = None, **extra: Any) -> Any:
         """The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device Platforms: Android, iOS."""
         params: Dict[str, Any] = {"all": all}
         params.update(extra)
         return self.call("sessions", {k: v for k, v in params.items() if v is not None})
-
-    def device_incidents(self, *, device: Optional[str] = None, limit: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> Any:
-        """The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it (a crash, an out-of-memory kill, `adb emu kill`), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} when the exit was seen, output_tail (the end of its emu.log), last_frame (a host PNG of the last thumbnail kept during that run, absent when none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "limit": limit, "platform": platform}
-        params.update(extra)
-        return self.call("device_incidents", {k: v for k, v in params.items() if v is not None})
 
     def a11y_tree(self, *, device: str, app: Optional[str] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, display: Optional[str] = None, flat: Optional[bool] = None, interactive_only: Optional[bool] = None, max_nodes: Optional[int] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
         """The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order where each element has its parent's id instead (`elements`). interactive_only keeps controls and what leads to them. A tree past max_nodes (default 2000) is trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a running TalkBack may lose its focus ring; source uiautomator), or, while observe or watch holds the device's one UiAutomation connection, reads through simee's UI server instead (source uiautomation, #2114): that read holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) and keeps the nodes AutoMobile's CtrlProxy keeps (its extractor's pruning and occlusion, at most 10000 nodes and depth 100; native.truncation on the root says when a read stopped short), so its nodes and total differ from a dump's both ways (docs/observe.md "The tree read through the reader"). app narrows either read to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements} Platforms: Android, iOS."""
@@ -2314,8 +2314,8 @@ METHOD_NAMES = (
     "session_open",
     "session_close",
     "session_heartbeat",
-    "sessions",
     "device_incidents",
+    "sessions",
     "a11y_tree",
     "a11y_element",
     "a11y_audit",

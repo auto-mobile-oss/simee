@@ -1556,18 +1556,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          It doesn't move the 2-minute idle window, which only calls carrying the session's `owner` do. `simee mcp` and the clients in `clients/` send it themselves. Returns session; `session_ended` when the session is over, and then it is time to stop. Needs no device",
     ),
     (
-        "sessions",
-        "all?",
-        "The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
-    ),
-    (
         "device_incidents",
         "device?, limit?",
         "The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it \
-         (a crash, an out-of-memory kill, `adb emu kill`), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection \
+         (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection \
          (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} \
-         when the exit was seen, output_tail (the end of its emu.log), last_frame (a host PNG of the last thumbnail kept during that run, absent when \
+         when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when \
          none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device",
+    ),
+    (
+        "sessions",
+        "all?",
+        "The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
     ),
     (
         "a11y_tree",
