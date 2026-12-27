@@ -30,5 +30,5 @@
 - `unmodified.rs` (`-unmodified-image` and `simee.image=unmodified`: a boot of the Android image as shipped, and what is refused beside it)
 - `vendor_fix.rs` (the `sim_core::vendor_fix` fixes for an AVD's image as writes over the system disk's in-memory copy: the file found in super's ext4 `vendor`, rewritten in place at its extents (#1542); the guest driver's sleeping waits, which a KVM boot asks for (#5470))
 - `volume.rs` (what the file system under a directory can do (#5614), tried with small files: clones, holes, locks, sockets, modes; `take_lock`, which refuses a lock that keeps nobody out)
-- `volume_tests.rs` (tests of `volume.rs`, one of them on the file systems `scripts/test-volumes.sh` mounts)
+- `volume_tests.rs` (tests of `volume.rs`, one of them on the file systems `scripts/check-volumes.sh` mounts)
 - `watch_adb.rs` (the API 36 Wear images' USB properties as their boot ends with them, set from the start, so that Android has no reason to stop adbd (#5275))

@@ -1,4 +1,4 @@
-//! Tests of `volume.rs`. `every_mounted_file_system` runs on the ones `scripts/test-volumes.sh`
+//! Tests of `volume.rs`. `every_mounted_file_system` runs on the ones `scripts/check-volumes.sh`
 //! mounts.
 #![allow(clippy::unwrap_used)]
 
@@ -47,7 +47,7 @@ fn the_deepest_mount_names_the_file_system() {
 /// `SIMEE_TEST_VOLUMES` is `name=directory` pairs, one per line. On each: the probe answers as the
 /// file system is known to, and an AVD's disk is cloned, read back, written and moved.
 #[test]
-#[ignore = "needs mounted file systems: scripts/test-volumes.sh"]
+#[ignore = "needs mounted file systems: scripts/check-volumes.sh"]
 fn every_mounted_file_system() {
     let given = std::env::var("SIMEE_TEST_VOLUMES").expect("SIMEE_TEST_VOLUMES");
     let mut wrong = Vec::new();
@@ -64,13 +64,24 @@ fn every_mounted_file_system() {
             "xfs-plain" | "ext4" | "tmpfs" | "nfs" => [false, true, true, true, true],
             // As the file systems under it, which are the host's.
             "overlay" => [v.clones == Some(true), true, true, true, true],
-            "exfat" if cfg!(target_os = "macos") => [false, false, v.sockets == Some(true), false, false],
             "exfat" => [false, false, false, false, false],
             other => panic!("nothing is known of {other}"),
         };
         let got = [v.clones, v.holes, v.sockets, v.modes, v.case_sensitive];
         if got != known.map(Some) || v.locks != Some(Locks::Work) || v.rename != Some(true) || v.problem.is_some() {
             wrong.push(format!("{name}: clones, holes, sockets, modes, case: {got:?}, known {known:?}; {v:?}"));
+        }
+        // A device's screen is served wherever its disks are.
+        let avd = dir.join("s.avd");
+        let served = std::fs::create_dir_all(crate::state_dir(&avd)).and_then(|()| crate::display_link::prepare(&avd)).and_then(|()| {
+            let at = crate::display_link::endpoint(&avd);
+            let bound = crate::display_link::Listener::bind(&at);
+            let _ = std::fs::remove_file(&at);
+            bound.map(|_| at.starts_with(dir))
+        });
+        std::fs::remove_dir_all(&avd).unwrap();
+        if !matches!(served, Ok(own) if Some(own) == v.sockets) {
+            wrong.push(format!("{name}: the screen's socket: {served:?} (true: in the AVD)"));
         }
         if names(dir) != before {
             wrong.push(format!("{name}: the probe left {:?}", names(dir)));

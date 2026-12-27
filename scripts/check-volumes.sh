@@ -6,7 +6,7 @@
 # tmpfs, overlayfs, and NFS from this machine to itself. macOS: disk images (no sudo): APFS,
 # case-sensitive APFS, exFAT.
 #
-#   scripts/test-volumes.sh [cargo nextest options, as --cargo-profile ci]
+#   scripts/check-volumes.sh [cargo nextest options, as --cargo-profile ci]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,7 +30,7 @@ cleanup() {
     fi
   done
   if [ "$left" = 1 ]; then
-    echo "test-volumes: $work has something mounted that wouldn't unmount" >&2
+    echo "check-volumes: $work has something mounted that wouldn't unmount" >&2
   elif [ "$(uname)" = Darwin ]; then
     rm -rf "$work"
   else
@@ -61,7 +61,7 @@ if [ "$(uname)" = Darwin ]; then
     name=${spec%%=*}
     mkdir "$work/$name"
     hdiutil create -quiet -size 200m -fs "${spec#*=}" -volname "simee-$name" "$work/$name.dmg"
-    hdiutil attach -quiet -nobrowse -mountpoint "$work/$name" "$work/$name.dmg"
+    hdiutil attach -quiet -nobrowse -owners on -mountpoint "$work/$name" "$work/$name.dmg"
     mounted+=("$work/$name")
     add "$name"
   done

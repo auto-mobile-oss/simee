@@ -109,14 +109,6 @@ pub fn findings(for_what: Use, v: &Volume) -> Vec<Finding> {
         if no(v.fsync) {
             add("volume_fsync", Level::Warn, "it can't be told to write to the disk now, so a crash can lose the last changes");
         }
-        if no(v.sockets) {
-            let what = if avd {
-                "Unix sockets can't be made there, and a device's screen is served on one"
-            } else {
-                "Unix sockets can't be made there, and simee's server listens on one"
-            };
-            add("volume_sockets", Level::Fail, what);
-        }
         if no(v.modes) {
             let what = if avd {
                 "files there can't be made private: other users of this machine can read the devices' data"
@@ -129,6 +121,10 @@ pub fn findings(for_what: Use, v: &Volume) -> Vec<Finding> {
     if avd {
         if v.network == Some(true) {
             add("volume_network", Level::Warn, "it is on the network: run its devices from one machine only");
+        }
+        if no(v.sockets) {
+            let what = "Unix sockets can't be made there: a device's screen is served from simee's run directory instead, and a camera can't show another device's screen";
+            add("volume_sockets", Level::Warn, what);
         }
         if no(v.holes) {
             add("volume_holes", Level::Warn, "it keeps no holes, so every disk takes its full size at once");
@@ -190,7 +186,7 @@ mod tests {
             (Volume { locks: Some(Locks::Shared), ..v.clone() }, "volume_locks", vec![(Use::Avd, Level::Fail), (Use::State, Level::Fail)]),
             (Volume { rename: no, ..v.clone() }, "volume_rename", vec![(Use::Avd, Level::Fail), (Use::State, Level::Fail)]),
             (Volume { fsync: no, ..v.clone() }, "volume_fsync", vec![(Use::Avd, Level::Warn), (Use::State, Level::Warn)]),
-            (Volume { sockets: no, ..v.clone() }, "volume_sockets", vec![(Use::Avd, Level::Fail), (Use::State, Level::Fail)]),
+            (Volume { sockets: no, ..v.clone() }, "volume_sockets", vec![(Use::Avd, Level::Warn)]),
             (Volume { modes: no, ..v.clone() }, "volume_modes", vec![(Use::Avd, Level::Warn), (Use::State, Level::Warn)]),
             (Volume { network: Some(true), ..v.clone() }, "volume_network", vec![(Use::Avd, Level::Warn)]),
             (Volume { holes: no, punch: no, ..v.clone() }, "volume_holes", vec![(Use::Avd, Level::Warn)]),

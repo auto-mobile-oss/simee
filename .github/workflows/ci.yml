@@ -606,7 +606,7 @@ jobs:
       - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/test-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'

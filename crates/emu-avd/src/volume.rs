@@ -88,10 +88,11 @@ pub fn measure(dir: &Path) -> Volume {
         }
     };
     v.clones = clones(&room).ok();
-    (v.holes, v.punch) = holes(&room).map_or((None, None), |(h, p)| (Some(h), p));
+    (v.holes, v.punch) = holes(&room).map_or((None, None), |(h, p)| (Some(h), if h { p } else { Some(false) }));
     v.locks = locks(&room).ok();
     v.sockets = sockets(&room);
-    v.modes = private(&room).ok();
+    // Where owners are ignored every user is each file's owner, whatever its mode says.
+    v.modes = if mounted.owners == Some(false) { Some(false) } else { private(&room).ok() };
     v.case_sensitive = room.file("CaSe").ok().map(|_| !room.0.join("cAsE").exists());
     v.rename = rename(&room).ok();
     v.fsync = room.file("sync").ok().map(|(_, f)| f.sync_all().is_ok());
@@ -182,6 +183,25 @@ struct Mounted {
     network: Option<bool>,
     exec: Option<bool>,
     free: Option<u64>,
+    /// Files have owners there.
+    owners: Option<bool>,
+}
+
+/// Whether `dir` is on a file system known to have no Unix sockets: exFAT and FAT.
+pub fn no_sockets(dir: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return matches!(mounted(dir).kind.as_deref(), Some("exfat" | "msdos"));
+    #[cfg(target_os = "linux")]
+    {
+        // `EXFAT_SUPER_MAGIC` and `MSDOS_SUPER_MAGIC`: one call, where the mount table is a file to read.
+        const FAT: [u64; 2] = [0x2011_BAB0, 0x4D44];
+        rustix::fs::statfs(dir).is_ok_and(|s| FAT.contains(&(s.f_type as u64)))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = dir;
+        false
+    }
 }
 
 const NETWORK: [&str; 8] = ["nfs", "nfs4", "smbfs", "cifs", "afpfs", "9p", "ceph", "webdav"];
@@ -190,12 +210,15 @@ const NETWORK: [&str; 8] = ["nfs", "nfs4", "smbfs", "cifs", "afpfs", "9p", "ceph
 fn mounted(at: &Path) -> Mounted {
     /// `MNT_NOEXEC` of `sys/mount.h`.
     const NOEXEC: u32 = 4;
+    /// `MNT_IGNORE_OWNERSHIP`: Finder's "Ignore ownership on this volume", usual for external drives.
+    const NO_OWNERS: u32 = 0x0020_0000;
     let Ok(s) = rustix::fs::statfs(at) else { return Mounted::default() };
     let name: Vec<u8> = s.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
     let kind = String::from_utf8(name).ok();
     Mounted {
         network: kind.as_deref().map(|k| NETWORK.contains(&k)),
         exec: Some(s.f_flags & NOEXEC == 0),
+        owners: Some(s.f_flags & NO_OWNERS == 0),
         free: Some(s.f_bavail.saturating_mul(u64::from(s.f_bsize))),
         kind,
     }
@@ -210,6 +233,7 @@ fn mounted(at: &Path) -> Mounted {
         network: kind.as_deref().map(|k| NETWORK.contains(&k)),
         exec: vfs.as_ref().map(|s| !s.f_flag.contains(rustix::fs::StatVfsMountFlags::NOEXEC)),
         free: vfs.map(|s| s.f_bavail.saturating_mul(s.f_frsize)),
+        owners: None,
         kind,
     }
 }
