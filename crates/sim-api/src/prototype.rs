@@ -16,6 +16,9 @@
 //! (#2530; the first three on Android only), and `assets` on `show` and `save` sends the files a spec
 //! names first.
 //!
+//! `define_backend`, `clear_backend`, `backend_log`, `publish` and `mock_backends` on `show` (#2532) keep the
+//! mock backends its requests and channels may name, in this process ([`host::mocks`]).
+//!
 //! There is one path per platform (native: the socket). `adb` and `simctl` have no command that shows or
 //! patches a prototype, so `backend: stock` answers unsupported.
 
@@ -32,6 +35,7 @@ use sim_core::ctrlproxy::{Incoming, Request};
 use sim_core::platform::Platform;
 use sim_prototype::conflict::parse_patch_reply;
 use sim_prototype::events::{EventFilter, EventKey, PrototypeEvent};
+use sim_prototype::mock::MockBackendDefinition;
 use sim_prototype::patch::{PatchOptions, apply_patch, patch_touches_state};
 use sim_prototype::revisions::{Operation, Patched, Platform as ShownOn, Revision, Shown};
 use sim_prototype::{ValidationOptions, validate_spec, validate_value};
@@ -42,6 +46,7 @@ mod host;
 mod link;
 
 use host::Host;
+use host::mocks::{self, Mocks};
 use link::{Link, LinkError};
 
 /// How long `await_event` waits when `timeout_ms` doesn't say.
@@ -80,10 +85,14 @@ enum Action {
     ListSaved,
     DeleteSaved,
     ClearStorage,
+    DefineBackend,
+    ClearBackend,
+    BackendLog,
+    Publish,
 }
 
 /// Every action, by its name.
-const ACTIONS: [(&str, Action); 11] = [
+const ACTIONS: [(&str, Action); 15] = [
     ("show", Action::Show),
     ("patch", Action::Patch),
     ("dismiss", Action::Dismiss),
@@ -95,6 +104,10 @@ const ACTIONS: [(&str, Action); 11] = [
     ("list_saved", Action::ListSaved),
     ("delete_saved", Action::DeleteSaved),
     ("clear_storage", Action::ClearStorage),
+    ("define_backend", Action::DefineBackend),
+    ("clear_backend", Action::ClearBackend),
+    ("backend_log", Action::BackendLog),
+    ("publish", Action::Publish),
 ];
 
 /// One file for the device, read and checked.
@@ -113,6 +126,14 @@ enum Injection {
     Outcome(String, Value),
 }
 
+/// What is asked of a mock backend.
+#[derive(Clone, Debug, PartialEq)]
+enum Mocked {
+    Clear,
+    Log(u64),
+    Publish(String, Value),
+}
+
 /// One call's parameters, read and checked before the device is touched.
 #[derive(Clone, Debug)]
 struct Plan {
@@ -128,6 +149,10 @@ struct Plan {
     label: Option<String>,
     icon: Option<String>,
     pin: bool,
+    /// The mock backends to define, by id.
+    backends: Vec<(String, MockBackendDefinition)>,
+    /// The mock backend an action is on, and what is asked of it.
+    mocked: Option<(String, Mocked)>,
 }
 
 /// How long a kept connection is read for what came since the last call, and how many frames of it.
@@ -158,6 +183,8 @@ pub(crate) struct State {
     hosted: BTreeSet<String>,
     /// What is done for them, on the open connection.
     host: Option<Host>,
+    /// The mock backends their requests and channels may name.
+    mocks: Mocks,
 }
 
 impl State {
@@ -171,7 +198,7 @@ impl State {
     fn note_host(&mut self, device: &str, id: &str, spec: &Value) {
         if sim_prototype::host::uses_host(spec) {
             self.hosted.insert(id.to_owned());
-            self.host.get_or_insert_default();
+            self.start_host();
         } else {
             self.hosted.remove(id);
         }
@@ -179,6 +206,11 @@ impl State {
             let shown = self.shown.get(device);
             host.cancel(|prototype| shown.is_none_or(|ids| !ids.contains(prototype)));
         }
+    }
+
+    /// The host's side of the open connection.
+    fn start_host(&mut self) -> &mut Host {
+        self.host.get_or_insert_with(|| Host::new(self.mocks.clone()))
     }
 
     /// Keeps `client` as `device`'s connection: a test's, or one a caller opened itself.
@@ -311,6 +343,12 @@ fn parse(p: &Value) -> Result<Plan, String> {
         ("label", &[Action::Save]),
         ("icon", &[Action::Save]),
         ("pin", &[Action::Save]),
+        ("mock_backends", &[Action::Show]),
+        ("backend_id", &[Action::DefineBackend, Action::ClearBackend, Action::BackendLog, Action::Publish]),
+        ("definition", &[Action::DefineBackend]),
+        ("since", &[Action::BackendLog]),
+        ("room", &[Action::Publish]),
+        ("frame", &[Action::Publish]),
     ];
     for (key, actions) in only {
         if present(key) && !actions.contains(&action) {
@@ -333,6 +371,8 @@ fn parse(p: &Value) -> Result<Plan, String> {
         label: None,
         icon: None,
         pin: false,
+        backends: Vec::new(),
+        mocked: None,
     };
     match action {
         Action::Show | Action::Save => {
@@ -342,6 +382,11 @@ fn parse(p: &Value) -> Result<Plan, String> {
             plan.spec =
                 Some(load_spec(p.get("spec").filter(|v| !v.is_null()).ok_or_else(|| format!("prototype: `{name}` needs `spec`"))?)?);
             plan.assets = assets(p.get("assets"))?;
+            match p.get("mock_backends") {
+                None | Some(Value::Null) => {}
+                Some(Value::Object(all)) => plan.backends = mocks::check(all).map_err(|e| format!("prototype: {e}"))?,
+                Some(_) => return Err("prototype: `mock_backends` is an object, {backend_id: definition}".into()),
+            }
             plan.pin = flag("pin")?;
             plan.label = str_param(p, "label").map(str::to_owned);
             if plan.label.as_ref().is_some_and(|l| l.is_empty() || l.encode_utf16().count() > 120) {
@@ -373,6 +418,27 @@ fn parse(p: &Value) -> Result<Plan, String> {
         }
         Action::DeleteSaved | Action::ClearStorage => {
             plan.id.as_ref().ok_or_else(|| format!("prototype: `{name}` needs `id`, the prototype's"))?;
+        }
+        Action::DefineBackend | Action::ClearBackend | Action::BackendLog | Action::Publish => {
+            if plan.id.is_some() {
+                return Err(format!("prototype: `{name}` takes the backend's `backend_id`, not `id`"));
+            }
+            let backend = str_param(p, "backend_id").ok_or_else(|| format!("prototype: `{name}` needs `backend_id`"))?.to_owned();
+            let ask = match action {
+                Action::ClearBackend => Mocked::Clear,
+                Action::BackendLog => Mocked::Log(whole(p, "since")?.unwrap_or(0)),
+                Action::Publish => {
+                    let room = str_param(p, "room").filter(|r| r.starts_with('/')).ok_or("prototype: `publish` needs `room`, a path")?;
+                    Mocked::Publish(room.to_owned(), p.get("frame").ok_or("prototype: `publish` needs `frame`")?.clone())
+                }
+                _ => {
+                    let given = p.get("definition").filter(|v| !v.is_null()).ok_or("prototype: `define_backend` needs `definition`")?;
+                    let all = Map::from_iter([(backend, definition(given)?)]);
+                    plan.backends = mocks::check(&all).map_err(|e| format!("prototype: {e}"))?;
+                    return Ok(plan);
+                }
+            };
+            plan.mocked = Some((backend, ask));
         }
         Action::Simulate => {
             plan.id.as_ref().ok_or("prototype: `simulate` needs `id`, the prototype it reaches")?;
@@ -487,6 +553,17 @@ pub(crate) fn load_spec(v: &Value) -> Result<Value, String> {
     }
 }
 
+/// A mock backend's definition: an object, JSON text or the path of a file.
+fn definition(v: &Value) -> Result<Value, String> {
+    let Some(s) = v.as_str() else { return Ok(v.clone()) };
+    let text = if s.trim_start().starts_with('{') {
+        s.to_owned()
+    } else {
+        std::fs::read_to_string(s).map_err(|e| format!("prototype: can't read the definition file {s}: {e}"))?
+    };
+    serde_json::from_str(&text).map_err(|e| format!("prototype: the definition isn't JSON: {e}"))
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
@@ -595,7 +672,7 @@ fn on_frame(state: &mut State, device: &str, frame: Incoming) {
     if kind == "prototype_event" {
         record_event(state, device, &body);
     } else if sim_prototype::host::is_for_host(&kind) {
-        state.host.get_or_insert_default().handle(&kind, &body);
+        state.start_host().handle(&kind, &body);
     }
 }
 
@@ -628,7 +705,25 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
             Ok(json!({"id": plan.id, "cleared": body.get("cleared").cloned().unwrap_or(json!(0))}))
         }
         Action::AwaitEvent => await_event(state, device, plan, connect),
+        Action::DefineBackend | Action::ClearBackend | Action::BackendLog | Action::Publish => {
+            mocked(&state.mocks, plan).map_err(|e| format!("prototype: {e}"))
+        }
     }
+}
+
+/// An action on a mock backend, which is this process's alone: the device isn't asked.
+fn mocked(mocks: &Mocks, plan: Plan) -> Result<Value, String> {
+    let Some((id, ask)) = plan.mocked else {
+        let id = plan.backends.first().map(|(id, _)| id.clone()).ok_or("there is no backend to define")?;
+        mocks.define(plan.backends)?;
+        return Ok(json!({"backend": mocks.describe(&id)?}));
+    };
+    let origin = sim_prototype::mock::origin(&id);
+    Ok(match ask {
+        Mocked::Clear => json!({"backend": {"id": id, "origin": origin, "cleared": mocks.clear(&id)}}),
+        Mocked::Log(since) => json!({"backend_log": mocks.log(&id, since)?}),
+        Mocked::Publish(room, frame) => json!({"backend": {"id": id, "origin": origin, "delivered": mocks.publish(&id, &room, &frame)?}}),
+    })
 }
 
 /// One request of `kind`, and the fields of its reply.
@@ -754,7 +849,7 @@ fn open(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link, 
         ids.retain(|id| there.iter().any(|p| p["id"] == id.as_str()));
     }
     if state.wants_host(device) {
-        state.host.get_or_insert_default();
+        state.start_host();
     }
     Ok(client)
 }
@@ -789,6 +884,7 @@ fn status(state: &mut State, device: &str, id: Option<&str>) -> Result<Value, St
         "connected": connection.is_some(),
         "supported_commands": connection.map(|c| c.supported().to_vec()),
         "prototypes": prototypes,
+        "mock_backends": state.mocks.ids(),
     }))
 }
 
@@ -811,6 +907,7 @@ fn show(
 ) -> Result<Value, String> {
     let spec = plan.spec.ok_or("prototype: `show` needs `spec`")?;
     let id = spec.get("id").and_then(Value::as_str).ok_or("prototype: the spec has no `id`")?.to_owned();
+    state.mocks.define(plan.backends).map_err(|e| format!("prototype: {e}"))?;
     // A new showing starts a new event sequence; events of the old one never reach a wait.
     state.events.buffer(&event_key(device, &id)).start_epoch();
     let uploaded = upload(state, device, &plan.assets, &mut connect)?;
