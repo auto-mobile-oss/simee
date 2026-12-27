@@ -16,12 +16,14 @@ const LIMIT: Duration = Duration::from_secs(30);
 const TRIES: u32 = 5;
 const BETWEEN: Duration = Duration::from_secs(2);
 
-/// A locale to give the guest when it has booted.
+/// A shell command for the guest when it has booted: its locale, or its refresh rate (`refresh_rate`).
 #[derive(Clone)]
 pub struct AtBoot {
     adb: PathBuf,
     serial: String,
     command: String,
+    /// What the command changes, for the warning when it fails.
+    what: &'static str,
     /// Set by the first boot that gets it: the framework's restart reports another boot, and the
     /// properties persist over a guest reboot.
     done: Arc<AtomicBool>,
@@ -30,12 +32,18 @@ pub struct AtBoot {
 impl AtBoot {
     /// None without one of the three flags.
     pub fn new(avd: &emu_avd::Avd, change: &LocaleChange, console_port: u16) -> Option<AtBoot> {
-        (!change.is_empty()).then(|| AtBoot {
+        (!change.is_empty()).then(|| AtBoot::running(avd, console_port, guest_command(change), "locale"))
+    }
+
+    /// `command`, which changes the guest's `what`.
+    pub fn running(avd: &emu_avd::Avd, console_port: u16, command: String, what: &'static str) -> AtBoot {
+        AtBoot {
             adb: emu_avd::Env { sdk_root: avd.sdk_root.clone(), avd_home: PathBuf::new() }.sdk_adb().unwrap_or_else(|| "adb".into()),
             serial: format!("emulator-{console_port}"),
-            command: guest_command(change),
+            command,
+            what,
             done: Arc::default(),
-        })
+        }
     }
 
     /// Starts the change, the first time only.
@@ -44,13 +52,13 @@ impl AtBoot {
             return;
         }
         let this = self.clone();
-        let spawned = std::thread::Builder::new().name("guest-locale".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name(format!("guest-{}", self.what.replace(' ', "-"))).spawn(move || {
             if let Err(e) = this.run() {
-                eprintln!("emu: warning: the guest's locale wasn't changed: {e}");
+                eprintln!("emu: warning: the guest's {} wasn't changed: {e}", this.what);
             }
         });
         if let Err(e) = spawned {
-            eprintln!("emu: warning: the guest's locale wasn't changed: {e}");
+            eprintln!("emu: warning: the guest's {} wasn't changed: {e}", self.what);
         }
     }
 

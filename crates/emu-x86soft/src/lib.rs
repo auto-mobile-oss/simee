@@ -385,7 +385,11 @@ impl Drop for Machine {
 pub struct Counters {
     pub tlb_misses: u64,
     pub walks: u64,
+    /// Made, those in `copied` included.
     pub blocks: u64,
+    /// From a living block of the same code at another address, and how often there was one that couldn't be copied.
+    pub copied: u64,
+    pub unfit: u64,
     /// How often it asked for a block at an instruction that none begins with. Each such place should be asked about once.
     pub refused: u64,
     pub lookups: u64,
@@ -395,6 +399,8 @@ pub struct Counters {
     pub polls_taken: u64,
     pub invalidated: u64,
     pub watched_writes: u64,
+    /// Of these, stores to pages whose blocks there the cache had retired, before the vCPUs knew.
+    pub after_retired: u64,
     /// Stores to a page that holds code, but not to a line that does.
     pub beside_code: u64,
     /// How often translated code was let make one itself. Then it did, unless its own block was gone meanwhile.

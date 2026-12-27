@@ -42,6 +42,7 @@ under "Changes from upstream", with simee's own unit tests:
 | `Sources/AutoMobilePrototypeAgent` | the UIKit and SwiftUI half and `Loader.c`, the load-time constructor that starts the agent |
 | `Sources/AutoMobilePrototypeAgentCore` | the UIKit-free core: spec decoding, conditions, the session, the wire protocol and its handshake |
 | `Sources/PrivacyInfo.xcprivacy` | the privacy manifest |
+| `contract-swift.sh` | simee's (#4056): writes `PrototypeContractData.swift`, the contract as text, before each build. Upstream commits two such files |
 | `Package.swift`, `BUILD.bazel`, `Tests/` | simee's: the core as a library and its unit tests on the Mac (#4059), run with the runner's |
 | `Shaders/PrototypeEffects.metal` | the effect presets, compiled to a metallib and embedded in the dylib as base64 |
 

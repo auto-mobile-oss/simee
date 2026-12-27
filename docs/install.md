@@ -266,12 +266,13 @@ What to know before you rely on it ([all of it](android.md#limits-of-simees-own-
   Android's runtime, in the Google app. KVM beside it had no crash in 401 rounds, nor had API 36 `default` and Google TV on this CPU.
 - **The API 35 image with 16 KB pages crashes now and then, on KVM too**: Android's own programs did in 5 of 18 first boots here
   and in 7 of 18 on KVM.
-- **Automotive images of API 34 and 35 boot, but their launcher and other apps crashed in a second boot**
-  ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). QEMU doesn't run them at all.
-- **Some things are slower than in the QEMU that ran the guest before**: starting programs from `adb shell` (`getprop`,
-  `pm`, `am`, `dumpsys`) and the stock path of `observe`, the first run of new code, random memory loads and
-  setting memory, page faults and `mprotect`, and some Java work (maps, sorting, first runs). Boots, frames while
-  scrolling, file transfers and installs are faster, and memory and idle CPU lower. No quiet host has measured either yet
+- **Automotive images of API 34 and 35 boot and draw, but on a slow host their car and audio services can time out** and take
+  the launcher and other apps down ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). Those limits can't be changed. QEMU
+  doesn't run these images at all.
+- **Some things are slower than in the QEMU that ran the guest before**: code that another process has run before, in a program
+  that starts, random loads in a large area of memory, and some interpreters; on some hosts also starting programs from `adb shell`
+  (`getprop`, `pm`, `dumpsys`). Boots, frames while scrolling, app starts, file transfers and installs are faster, and memory and idle
+  CPU lower. There are no published numbers yet
   ([what is owed](benchmarks-pending.md)).
 - **The console's `clock` changes and `profile start` don't work** without KVM.
 - The host's CPU needs SSE4.2, POPCNT and CMPXCHG16B. On one without, `emu` says so and uses QEMU.

@@ -157,32 +157,49 @@ pub struct Entry {
     pub size: u64,
 }
 
+/// One file as the central directory lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed<'a> {
+    pub name: &'a [u8],
+    pub entry: Entry,
+    /// Neither encrypted nor ZIP64, so `entry` says where its bytes are.
+    pub plain: bool,
+}
+
+/// The files in the central directory `cd`, in its order, up to the first record that isn't whole.
+pub fn listed(cd: &[u8]) -> impl Iterator<Item = Listed<'_>> {
+    let mut at = 0usize;
+    std::iter::from_fn(move || {
+        let h = cd.get(at..at.checked_add(46)?).filter(|h| h[..4] == [0x50, 0x4b, 0x01, 0x02])?;
+        let word = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+        let half = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
+        let name_len = usize::from(half(28));
+        let name = cd.get(at + 46..at + 46 + name_len)?;
+        at += 46 + name_len + usize::from(half(30)) + usize::from(half(32));
+        let (compressed, size, offset) = (word(20), word(24), word(42));
+        Some(Listed {
+            name,
+            entry: Entry { offset: u64::from(offset), method: half(10), compressed: u64::from(compressed), size: u64::from(size) },
+            plain: h[8] & 1 == 0 && ![compressed, size, offset].contains(&u32::MAX),
+        })
+    })
+}
+
 /// The `META-INF/<name>.RSA|DSA|EC` files in the central directory `cd`, at most
 /// [`MAX_SIGNATURES`], that [`v1_signature`] can read (stored or deflated, not encrypted, not
 /// ZIP64, within [`MAX_SIGNATURE`]).
 pub fn signature_entries(cd: &[u8]) -> Vec<Entry> {
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    while out.len() < MAX_SIGNATURES {
-        let Some(h) = cd.get(at..at.saturating_add(46)).filter(|h| h[..4] == [0x50, 0x4b, 0x01, 0x02]) else { break };
-        let word = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
-        let half = |i: usize| usize::from(u16::from_le_bytes([h[i], h[i + 1]]));
-        let (name_len, extra, comment) = (half(28), half(30), half(32));
-        let Some(name) = cd.get(at + 46..at + 46 + name_len) else { break };
-        at += 46 + name_len + extra + comment;
+    let signature = |name: &[u8]| {
         let name = String::from_utf8_lossy(name).to_ascii_uppercase();
-        let Some(file) = name.strip_prefix("META-INF/").filter(|f| !f.contains('/')) else { continue };
-        if !(file.ends_with(".RSA") || file.ends_with(".DSA") || file.ends_with(".EC")) || h[8] & 1 != 0 {
-            continue;
-        }
-        let entry =
-            Entry { offset: u64::from(word(42)), method: half(10) as u16, compressed: u64::from(word(20)), size: u64::from(word(24)) };
-        let zip64 = [word(20), word(24), word(42)].contains(&u32::MAX);
-        if !zip64 && matches!(entry.method, 0 | 8) && entry.compressed <= MAX_SIGNATURE && entry.size <= MAX_SIGNATURE {
-            out.push(entry);
-        }
-    }
-    out
+        name.strip_prefix("META-INF/")
+            .is_some_and(|f| !f.contains('/') && (f.ends_with(".RSA") || f.ends_with(".DSA") || f.ends_with(".EC")))
+    };
+    listed(cd)
+        .filter(|l| l.plain && signature(l.name))
+        .map(|l| l.entry)
+        .filter(|e| matches!(e.method, 0 | 8) && e.compressed <= MAX_SIGNATURE && e.size <= MAX_SIGNATURE)
+        .take(MAX_SIGNATURES)
+        .collect()
 }
 
 /// Where `entry`'s bytes start in the file, from its local header (the first [`LOCAL_HEADER_LEN`]
@@ -402,6 +419,19 @@ pub mod testing {
         out.extend_from_slice(&(directory.len() as u32).to_le_bytes());
         out.extend_from_slice(&cd.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    /// `zip` ([`zip`]'s) with a signing block before its central directory: one signer of `cert`, by the
+    /// scheme whose block id is `scheme`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn signed(zip: &[u8], scheme: u32, cert: &[u8]) -> Vec<u8> {
+        let at = zip.len() - 22 + 16;
+        let cd = u32::from_le_bytes(zip[at..at + 4].try_into().expect("offset"));
+        let block = block(&[(scheme, scheme_value(&[cert]))]);
+        let mut out = [&zip[..cd as usize], &block, &zip[cd as usize..]].concat();
+        let at = at + block.len();
+        out[at..at + 4].copy_from_slice(&(cd + block.len() as u32).to_le_bytes());
         out
     }
 

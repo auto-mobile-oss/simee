@@ -564,32 +564,48 @@ impl Modem {
         self.data
     }
 
-    /// Sets the voice registration state; returns the `+CREG` update. Roaming switches the
+    /// The registration `+CREG` (`own` is voice's) or `+CGREG`/`+CEREG` (data's) reports. Stock keeps
+    /// one state for a radio on the console port (API 31+; captured from 37.2.13's radio log, API 35
+    /// and 36, #160): `gsm data unregistered` alone answers 0 to `AT+CREG?` as well, so the guest is
+    /// out of service for voice and data, its mobile network is suspended, and calls still ring.
+    /// There the last `gsm` command wins; here the state that is off does, whichever came last, as
+    /// `gsm status` and the data gate still have it off. API 30's radio on the pipe hears each
+    /// state on its own, on stock too.
+    fn reported(&self, own: RegState) -> RegState {
+        if self.reference_ril {
+            return own;
+        }
+        match (self.voice, self.data) {
+            (v, _) if !v.registered() => v,
+            (RegState::Roaming, d) if d.registered() => RegState::Roaming,
+            (_, d) => d,
+        }
+    }
+
+    /// Sets the voice registration state; returns the registration updates. Roaming switches the
     /// operator to the stock roaming network ("TelKila", 310295).
     pub fn set_voice_state(&mut self, state: RegState) -> Vec<u8> {
         self.voice = state;
-        let mut out = Vec::new();
-        if self.radio_on && self.creg_n > 0 {
-            push_line(&mut out, &self.reg_line("CREG", self.creg_n, self.voice, false));
-        }
-        out
+        let changed: &[&str] = if self.reference_ril { &["CREG"] } else { &["CREG", "CGREG", "CEREG"] };
+        if self.radio_on { self.registration(changed) } else { Vec::new() }
     }
 
-    /// Sets the data registration state; returns the `+CGREG`/`+CEREG` updates. While data is
-    /// not registered, `AT+CGCONTRDP` fails, so data calls cannot come up. The AIDL radio HAL
-    /// (API 31+) derives the data registration it reports from `+CREG` alone and only stores
-    /// `+CGREG`, so these updates reach the reference RIL (API 30 and older) only; what turns
-    /// data off on every image is [`crate::telephony::Telephony`]'s data gate, which the
-    /// cellular NAT reads, as stock's `gsm data` sets `android_net_disable`.
+    /// Sets the data registration state; returns the registration updates. While data is not
+    /// registered, `AT+CGCONTRDP` fails, so data calls cannot come up. What stops the traffic is
+    /// [`crate::telephony::Telephony`]'s data gate, which the cellular NAT reads: Android only
+    /// marks the network suspended.
     pub fn set_data_state(&mut self, state: RegState) -> Vec<u8> {
         self.data = state;
+        let changed: &[&str] = if self.reference_ril { &["CGREG", "CEREG"] } else { &["CREG", "CGREG", "CEREG"] };
+        if self.radio_on { self.registration(changed) } else { Vec::new() }
+    }
+
+    /// The unsolicited lines for `names`, those the guest asked for (`AT+CREG=<n>`).
+    fn registration(&self, names: &[&str]) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.radio_on {
-            if self.cgreg_n > 0 {
-                push_line(&mut out, &self.reg_line("CGREG", self.cgreg_n, self.data, false));
-            }
-            if self.cereg_n > 0 {
-                push_line(&mut out, &self.reg_line("CEREG", self.cereg_n, self.data, false));
+        for (name, n, own) in [("CREG", self.creg_n, self.voice), ("CGREG", self.cgreg_n, self.data), ("CEREG", self.cereg_n, self.data)] {
+            if n > 0 && names.contains(&name) {
+                push_line(&mut out, &self.reg_line(name, n, self.reported(own), false));
             }
         }
         out
@@ -639,13 +655,7 @@ impl Modem {
     /// The full registration and signal state as unsolicited codes, e.g. to resynchronize a
     /// guest that reopened the port.
     pub fn network_status(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (name, n, state) in [("CREG", self.creg_n, self.voice), ("CGREG", self.cgreg_n, self.data), ("CEREG", self.cereg_n, self.data)]
-        {
-            if n > 0 {
-                push_line(&mut out, &self.reg_line(name, n, state, false));
-            }
-        }
+        let mut out = self.registration(&["CREG", "CGREG", "CEREG"]);
         push_line(&mut out, &self.csq_line());
         out
     }
@@ -847,6 +857,7 @@ impl Modem {
                 }
                 if query {
                     let n = *n;
+                    let state = self.reported(state);
                     if self.reference_ril {
                         return line(self.ril_reg_line(short, n, state));
                     }
