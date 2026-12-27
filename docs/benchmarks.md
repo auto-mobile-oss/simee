@@ -2097,6 +2097,77 @@ without them, each time with `subscriptionId 1 is not in the list of valid subsc
 | Warm boot, s | 8.005 | 7.935 | no clear change (-2.7 to +9.8) | 24 |
 | RSS of the process tree, MB | 2675 | 2680 | -0.4% (-0.8 to -0.1) | 24 |
 
+### Linux with KVM: the graphics driver's sleeps on API 37 and 36.1 (#5623)
+
+One build of emu on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`) against the default, which has the 50 and 100 µs sleeps of
+[the section above](#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582). The SDK emulator was not in the runs. x86_64 images, 720x1280@320, 4 vCPUs and 2 GB,
+`lavapipe-26.2.8-12`, warm boots, 2026-12-27. 24 pairs an image: 4 on each of 6 `ubuntu-24.04` runners (4 vCPUs), the order alternating, by
+`scripts/bench/hot-shaders.sh --rounds 4 --no-quiet-gate` on branch `bench/hot-shaders-waits`, which is not merged. All devices booted.
+
+The launcher drew about 80 to 200 frames in some boots and 270 to 1350 in others, on both sides, and why is not known. So its rows are CPU over the same swipes, not the same frames, and its
+per-frame numbers and frame times are left out.
+
+**API 37.2 `default`**: 2 runners with an EPYC 9V45, 2 Xeon 6975P-C, 1 EPYC 7763, 1 EPYC 9V74,
+[run 52164458201](https://github.com/auto-mobile-oss/simee/actions/runs/52164458201). An earlier run
+([52149669337](https://github.com/auto-mobile-oss/simee/actions/runs/52149669337)) had only 14 usable Settings pairs, because Settings drew no frames in 16 of its 48 boots, as when Android has no touchscreen (#5643); it said
+-7.8% for all cores in the Settings scroll and -6.5% in launcher swipes.
+
+| Measure, API 37.2 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.7895 | 0.704 | -10.0% (-12.0 to -8.3) | 24 |
+| Settings scroll: the guest's cores | 0.4415 | 0.3515 | -18.4% (-20.5 to -16.3) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.3335 | 0.348 | no clear change (-1.5 to +3.9) | 24 |
+| Settings scroll: frames per second | 42.56 | 42.59 | no clear change (-0.7 to +0.7) | 24 |
+| Settings scroll: frame time p90, ms | 6 | 5 | -15.9% (-21.9 to -9.8) | 24 |
+| Settings: start, ms | 422.5 | 347 | -13.1% (-18.2 to -8.8) | 24 |
+| Launcher swipes: all cores | 1.693 | 1.716 | -3.7% (-7.6 to -0.2) | 24 |
+| Launcher swipes: the guest's cores | 0.861 | 0.783 | -14.0% (-23.4 to -4.9) | 24 |
+| Launcher swipes: emu's cores, without the guest | 0.8615 | 0.932 | +6.0% (+1.9 to +11.1) | 24 |
+| Idle: all cores | 0.0765 | 0.068 | no clear change (-25.4 to +10.0) | 24 |
+| Warm boot, s | 5.71 | 5.675 | no clear change (-3.0 to +0.1) | 24 |
+| The guest's CPUs started, ms | 168 | 181 | +9.3% (+6.1 to +12.0) | 24 |
+| CPU to boot, s | 20.7 | 20.54 | -2.2% (-4.0 to -0.5) | 24 |
+| RSS of the process tree, MB | 2382 | 2367 | no clear change (-1.1 to +0.1) | 24 |
+
+**API 37.0 `default`**: 3 runners with an EPYC 9V74, 2 Xeon 6975P-C, 1 Xeon 8573C, run 52149669337. The Settings scroll has 21 pairs, as Settings drew no frames in 3 boots (#5643).
+
+| Measure, API 37.0 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.765 | 0.696 | -7.5% (-10.2 to -4.9) | 21 |
+| Settings scroll: the guest's cores | 0.413 | 0.334 | -16.3% (-19.6 to -12.2) | 21 |
+| Settings scroll: emu's cores, without the guest | 0.352 | 0.361 | +3.0% (+0.6 to +5.9) | 21 |
+| Settings scroll: frames per second | 42.44 | 42.71 | no clear change (-0.4 to +1.3) | 21 |
+| Settings scroll: frame time p90, ms | 6 | 5 | -11.8% (-17.0 to -5.6) | 21 |
+| Settings: start, ms | 425.5 | 372 | -10.8% (-13.9 to -7.5) | 24 |
+| Launcher swipes: all cores | 1.86 | 1.625 | -8.9% (-12.6 to -4.6) | 24 |
+| Launcher swipes: the guest's cores | 0.9615 | 0.737 | -22.6% (-31.3 to -12.9) | 24 |
+| Launcher swipes: emu's cores, without the guest | 0.881 | 0.9245 | +5.3% (+0.9 to +10.0) | 24 |
+| Idle: all cores | 0.0525 | 0.0495 | -8.7% (-21.4 to -2.0) | 24 |
+| Warm boot, s | 5.945 | 5.945 | no clear change (-1.7 to +0.9) | 24 |
+| The guest's CPUs started, ms | 195.5 | 206 | +5.6% (+4.5 to +6.6) | 24 |
+| CPU to boot, s | 21.77 | 21.46 | -1.3% (-2.5 to -0.2) | 24 |
+| RSS of the process tree, MB | 2327 | 2342 | +0.6% (+0.1 to +1.1) | 24 |
+
+**API 36.1 `google_apis`**: 1 runner with an EPYC 9V45, 1 Xeon 6975P-C, 2 Xeon 8573C, 2 EPYC 9V74, run 52149669337. The Settings scroll has 19 pairs, as Settings drew no frames in 5 boots
+(#5643), and the launcher 23, as its script failed once.
+
+| Measure, API 36.1 `google_apis` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.699 | 0.58 | -13.5% (-20.8 to -6.7) | 19 |
+| Settings scroll: the guest's cores | 0.446 | 0.29 | -24.3% (-35.3 to -12.2) | 19 |
+| Settings scroll: emu's cores, without the guest | 0.262 | 0.279 | no clear change (-2.1 to +9.0) | 19 |
+| Settings scroll: frames per second | 42.13 | 42.06 | no clear change (-0.6 to +0.4) | 19 |
+| Settings scroll: frame time p90, ms | 5 | 5 | no clear change (-12.0 to +3.7) | 19 |
+| Settings: start, ms | 356 | 350.5 | -9.3% (-13.6 to -4.6) | 24 |
+| Launcher swipes: all cores | 1.879 | 1.66 | -10.8% (-14.0 to -7.1) | 23 |
+| Launcher swipes: the guest's cores | 1.003 | 0.545 | -39.2% (-47.7 to -28.5) | 23 |
+| Launcher swipes: emu's cores, without the guest | 0.86 | 1.021 | +21.8% (+17.7 to +27.0) | 23 |
+| Idle: all cores | 0.1025 | 0.0975 | no clear change (-14.2 to +0.2) | 24 |
+| Warm boot, s | 8.495 | 8.15 | -3.4% (-5.8 to -0.7) | 24 |
+| The guest's CPUs started, ms | 191 | 201.5 | +4.7% (+3.3 to +6.1) | 24 |
+| CPU to boot, s | 24.58 | 23.31 | -5.6% (-8.3 to -2.6) | 24 |
+| RSS of the process tree, MB | 2518 | 2513 | no clear change (-0.5 to +0.1) | 24 |
+
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
 
 emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with
