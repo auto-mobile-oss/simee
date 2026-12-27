@@ -65,6 +65,11 @@ struct Cli {
     /// docs/cli.md "Auto-start".
     #[arg(long)]
     autostart: bool,
+    /// The log directory of the server auto-start starts: its `serve.log` goes there, not in
+    /// `serve` in the state directory (also `SIMEE_LOG_DIR`). For `serve` and `mcp`, their own
+    /// `--log-dir`.
+    #[arg(long, value_name = "DIR")]
+    log_dir: Option<std::path::PathBuf>,
     /// Say on stderr where each command runs and, when not on the server, why (also
     /// `SIMEE_VERBOSE=1`). `SIMEE_REQUIRE_SERVER=1` makes a command that could have gone to a
     /// server fail instead of running here.
@@ -3155,7 +3160,7 @@ impl McpTools {
             .and_then(|t| t.with_tools(&add, &add_from, &remove, &remove_from))
             .map_err(anyhow::Error::msg)?;
         for note in toolsets.notes() {
-            eprintln!("{note}");
+            sim_core::serve_log::warn("simee::mcp", &note);
         }
         Ok(toolsets)
     }
@@ -3272,11 +3277,19 @@ fn main() -> Result<()> {
         if is_broken_pipe_panic(message) {
             std::process::exit(BROKEN_PIPE_EXIT);
         }
-        default_hook(info);
+        // A server's own log, when stderr is JSON lines or the log is a file (#4242).
+        if !sim_core::serve_log::log_panic(info) {
+            default_hook(info);
+        }
     }));
     real_main().inspect_err(|e| {
         if is_broken_pipe(e) {
             std::process::exit(BROKEN_PIPE_EXIT);
+        }
+        // Returned, it would be printed as text (#4242).
+        if sim_core::serve_log::is_json() {
+            sim_core::serve_log::error("simee", &format!("simee: {e:#}"));
+            std::process::exit(1);
         }
     })
 }
@@ -3305,7 +3318,7 @@ fn real_main() -> Result<()> {
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
         Cmd::Serve { socket, log, metrics } => {
-            log.install("serve")?;
+            log.install("serve", cli.log_dir.as_deref())?;
             start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             namespace::guard(&path, namespace.as_deref(), allow_shared, true)?;
@@ -3336,7 +3349,7 @@ fn real_main() -> Result<()> {
             return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
         Cmd::Mcp { http: None, safety, tools, log, metrics, .. } => {
-            log.install("mcp")?;
+            log.install("mcp", cli.log_dir.as_deref())?;
             start_metrics(metrics.as_deref())?;
             safety.install()?;
             let toolsets = tools.toolsets()?;
@@ -3352,7 +3365,7 @@ fn real_main() -> Result<()> {
             return Ok(());
         }
         Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, log, metrics, .. } => {
-            log.install("mcp")?;
+            log.install("mcp", cli.log_dir.as_deref())?;
             start_metrics(metrics.as_deref())?;
             safety.install()?;
             let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
@@ -3395,7 +3408,7 @@ fn real_main() -> Result<()> {
     transport.verbose = cli.verbose || flag("SIMEE_VERBOSE");
     transport.require = flag("SIMEE_REQUIRE_SERVER");
     if sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV)) {
-        transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose }));
+        transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose, log_dir: cli.log_dir.clone() }));
     }
     transport.set = set;
     transport.owner = cli.owner.clone();
@@ -3478,8 +3491,8 @@ fn mcp_shutdown_on_signal() -> Result<()> {
 /// a private daemon. Removes the PID file, if any, before it exits.
 fn mcp_drain(sig: i32) -> ! {
     if !sim_mcp::Drain::shared().finish(sim_mcp::drain::DRAIN) {
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), "simee: calls still running after {} s: stopping anyway", sim_mcp::drain::DRAIN.as_secs());
+        let after = sim_mcp::drain::DRAIN.as_secs();
+        sim_core::serve_log::warn("simee::mcp", &format!("simee: calls still running after {after} s: stopping anyway"));
     }
     sim_api::stop_streams();
     sim_api::restore_devices();
@@ -7960,11 +7973,10 @@ mod tests {
             Ok(Cmd::ApkCheck { paths, device }) => apk_check_params(&paths, device.as_deref()),
             _ => panic!("{args:?} didn't parse"),
         };
-        assert_eq!(params(&["apk-check", "/a.apk"]), json!({"path": "/a.apk"}));
-        assert_eq!(
-            params(&["apk-check", "/a.apk", "/b.apk", "--device", "Pixel"]),
-            json!({"path": "/a.apk", "paths": ["/b.apk"], "device": "Pixel"})
-        );
+        // On Windows `/a.apk` is on the current drive.
+        let (a, b) = (absolute("/a.apk"), absolute("/b.apk"));
+        assert_eq!(params(&["apk-check", "/a.apk"]), json!({"path": a}));
+        assert_eq!(params(&["apk-check", "/a.apk", "/b.apk", "--device", "Pixel"]), json!({"path": a, "paths": [b], "device": "Pixel"}));
         assert!(parse(&["apk-check"]).is_err(), "a file is needed");
     }
 
