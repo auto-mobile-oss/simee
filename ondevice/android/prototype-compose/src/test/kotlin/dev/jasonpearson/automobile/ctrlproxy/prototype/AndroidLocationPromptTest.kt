@@ -133,6 +133,51 @@ class AndroidLocationPromptTest {
     assertSame(before, asked())
   }
 
+  private fun permission() =
+    androidPrototypePermissionSources(activity, slot).getValue(PrototypeRuntimePermission.LOCATION)
+
+  @Test
+  fun `permissions request asks for both and counts an approximate grant`() = runTest {
+    val location = permission()
+    assertEquals(PrototypePermissionState.NOT_DETERMINED, location.status())
+    assertNull("a source asks for nothing by itself", asked())
+    val outcome = async(start = CoroutineStart.UNDISPATCHED) { location.request().first() }
+    settle()
+    assertEquals(
+      listOf(ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION),
+      asked().requestedPermissions.toList(),
+    )
+    assertEquals(PrototypePermissionOutcome.Busy, prompt.request(PrototypeLocationAccuracy.PRECISE))
+    answer(ACCESS_COARSE_LOCATION)
+    assertEquals(
+      PrototypePermissionOutcome.Status(PrototypePermissionState.GRANTED),
+      outcome.await(),
+    )
+    assertEquals(PrototypePermissionState.GRANTED, location.status())
+    val before = asked()
+    assertEquals(
+      PrototypePermissionOutcome.Status(PrototypePermissionState.GRANTED),
+      location.request().first(),
+    )
+    assertSame("a grant is not asked for again", before, asked())
+    location.close()
+  }
+
+  @Test
+  fun `permissions request is unavailable where location is not declared`() = runTest {
+    shadowOf(app.packageManager)
+      .getInternalMutablePackageInfo(app.packageName)
+      .requestedPermissions = arrayOf(CAMERA)
+    val location = permission()
+    assertEquals(PrototypePermissionState.UNAVAILABLE, location.status())
+    assertEquals(
+      PrototypePermissionOutcome.Status(PrototypePermissionState.UNAVAILABLE),
+      location.request().first(),
+    )
+    assertNull(asked())
+    location.close()
+  }
+
   @Test
   fun `location and camera share the Activity's one prompt`() = runTest {
     val camera =

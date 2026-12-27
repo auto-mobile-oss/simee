@@ -18,7 +18,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 
 internal interface AndroidPermissionsGateway {
-  /** The contract name `permissions.request` takes, or null for one it doesn't (location). */
+  /** What `permissions.request` names, or null for a dialog it has no name for. */
   val permission: PrototypeRuntimePermission?
     get() = PrototypeRuntimePermission.NOTIFICATIONS
 
@@ -208,8 +208,8 @@ internal class FrameworkPermissionsGateway(
   private val activityResultRegistry: ActivityResultRegistry = activity.activityResultRegistry,
   override val permission: PrototypeRuntimePermission? = PrototypeRuntimePermission.NOTIFICATIONS,
   private val slot: PrototypePromptSlot = PrototypePromptSlot(),
-  /** What one dialog asks for. A grant of any of them is a grant, as with approximate location. */
-  private val manifestNames: List<String> = listOfNotNull(permission?.manifest),
+  /** What one dialog asks for; a grant of any of them is a grant. */
+  private val manifestNames: List<String> = permission?.manifests.orEmpty(),
 ) : AndroidPermissionsGateway {
   override val declared by lazy { manifestNames.any { declaresPermission(activity, it) } }
 

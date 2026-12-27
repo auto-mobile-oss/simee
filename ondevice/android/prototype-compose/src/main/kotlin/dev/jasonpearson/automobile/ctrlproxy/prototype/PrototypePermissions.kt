@@ -25,13 +25,16 @@ sealed interface PrototypePermissionOutcome {
 }
 
 /**
- * The runtime permissions an Android host can request for a spec, by contract name. Camera and
- * microphone are requested only by a spec that names them, never when a module registers.
+ * The runtime permissions an Android host can request for a spec, by contract name. Camera,
+ * microphone and location are requested only by a spec that names them, never when a module
+ * registers. One dialog asks for all of [manifests], and a grant of any of them is `granted`: a
+ * location the user allows only approximately counts, as on iOS.
  */
-enum class PrototypeRuntimePermission(val wire: String, val manifest: String) {
-  NOTIFICATIONS("notifications", "android.permission.POST_NOTIFICATIONS"),
-  CAMERA("camera", "android.permission.CAMERA"),
-  MICROPHONE("microphone", "android.permission.RECORD_AUDIO"),
+enum class PrototypeRuntimePermission(val wire: String, val manifests: List<String>) {
+  NOTIFICATIONS("notifications", listOf("android.permission.POST_NOTIFICATIONS")),
+  CAMERA("camera", listOf("android.permission.CAMERA")),
+  MICROPHONE("microphone", listOf("android.permission.RECORD_AUDIO")),
+  LOCATION("location", locationPermissions(PrototypeLocationAccuracy.PRECISE)),
 }
 
 /** One permission's authorization. One collection owns one permission-result registration. */

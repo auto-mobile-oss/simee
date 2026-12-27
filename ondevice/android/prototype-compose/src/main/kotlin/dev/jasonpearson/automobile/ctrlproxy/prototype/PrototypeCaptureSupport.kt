@@ -40,12 +40,13 @@ object PrototypeCaptureModules {
 
 class AndroidPrototypeCaptureSupport(private val context: Context) : PrototypeCaptureSupport {
   override fun available(permission: PrototypeRuntimePermission): Boolean =
-    declaresPermission(context, permission.manifest) && captureHardwarePresent(context, permission)
+    permission.manifests.any { declaresPermission(context, it) } &&
+      captureHardwarePresent(context, permission)
 }
 
 /**
- * Notification, camera and microphone sources for one Activity. They share [slot], since an
- * Activity shows one permission dialog at a time; pass the one its [AndroidLocationPrompt] has.
+ * Notification, camera, microphone and location sources for one Activity. They share [slot], since
+ * an Activity shows one permission dialog at a time; pass the one its [AndroidLocationPrompt] has.
  */
 fun androidPrototypePermissionSources(
   activity: ComponentActivity,
@@ -79,7 +80,8 @@ internal fun captureHardwarePresent(
   permission: PrototypeRuntimePermission,
 ): Boolean =
   when (permission) {
-    PrototypeRuntimePermission.NOTIFICATIONS -> true
+    PrototypeRuntimePermission.NOTIFICATIONS,
+    PrototypeRuntimePermission.LOCATION -> true
     PrototypeRuntimePermission.CAMERA -> cameraPresent(context)
     PrototypeRuntimePermission.MICROPHONE ->
       context

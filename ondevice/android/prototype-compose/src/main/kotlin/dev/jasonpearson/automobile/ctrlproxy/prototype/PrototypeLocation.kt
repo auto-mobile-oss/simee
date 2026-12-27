@@ -216,9 +216,9 @@ class PrototypeLocationModule(
   override fun availability() = PlatformAvailability.Ready
 
   /**
-   * Asks for the permission when the user may still give it. As on iOS, only a `location.request`
-   * asks: a surface's `location` block starts its updates once there is a grant and never prompts.
-   * An approximate grant is enough, so it isn't asked to become a precise one.
+   * Asks for the permission when the user may still give it. As on iOS, a surface's `location`
+   * block never prompts: its updates start once a `location.request` or a `permissions.request`
+   * brought the grant. An approximate grant is enough, so it isn't asked to become a precise one.
    */
   override suspend fun authorize(call: PlatformCall): PlatformCallResult? {
     val prompt = prompt ?: return null
@@ -391,7 +391,8 @@ class PrototypeLocationModule(
         emit(null)
       }
 
-  private fun resubscribeOnGrantChange() {
+  /** Starts the surface's updates when the permission has arrived since they were set up. */
+  internal fun resubscribeOnGrantChange() {
     if (updatesJob?.isActive == true && source.grant != subscribedGrant) resubscribes.value++
   }
 

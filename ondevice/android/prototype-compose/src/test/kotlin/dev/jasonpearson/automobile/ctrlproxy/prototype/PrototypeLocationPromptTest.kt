@@ -53,7 +53,10 @@ class PrototypeLocationPromptTest {
     prompt.answer.complete(PrototypePermissionOutcome.Status(state))
   }
 
-  private fun TestScope.runtime(location: JsonObject? = null): PrototypeRuntime =
+  private fun TestScope.runtime(
+    location: JsonObject? = null,
+    permissions: PrototypePermissionsSource? = null,
+  ): PrototypeRuntime =
     PrototypeRuntime(
         PrototypeSpec(
           "ask-location",
@@ -63,7 +66,7 @@ class PrototypeLocationPromptTest {
           state = mapOf("status" to PrototypeScalar.Text("")),
           requires =
             PrototypeRequires(
-              platform = listOf("location"),
+              platform = listOf("location", "permissions"),
               permissions =
                 listOf(PrototypePermissionRequirement("location", "Show places near you")),
             ),
@@ -77,7 +80,15 @@ class PrototypeLocationPromptTest {
         clock = { testScheduler.currentTime },
         platform =
           RuntimePlatform(
-            listOf(PrototypeLocationModule(source, { testScheduler.currentTime }, backgroundScope)),
+            listOfNotNull(
+              PrototypeLocationModule(source, { testScheduler.currentTime }, backgroundScope),
+              permissions?.let {
+                PrototypePermissionsModule(
+                  mapOf(PrototypeRuntimePermission.LOCATION to it),
+                  backgroundScope,
+                )
+              },
+            ),
           ),
       )
       .also { it.startPlatformModules() }
@@ -315,6 +326,49 @@ class PrototypeLocationPromptTest {
     assertEquals(1, source.activeSubscriptions)
     module.detach()
     runtime.close()
+  }
+
+  @Test
+  fun `a grant through permissions request starts the block's updates`() = runTest {
+    source.prompt = null
+    val answers = CompletableDeferred<Unit>()
+    val permissions =
+      FakePrototypePermissionsSource().apply {
+        current = PrototypePermissionState.NOT_DETERMINED
+      }
+    val runtime = runtime(location = JsonObject(emptyMap()), permissions = permissions)
+    backgroundScope.launch {
+      answers.await()
+      source.grant = PrototypeLocationGrant.APPROXIMATE
+      permissions.changes.emit(PrototypePermissionState.GRANTED)
+    }
+    runCurrent()
+    assertEquals(0, source.activeSubscriptions)
+    assertEquals(0, permissions.requests)
+    permissions.changes.emit(PrototypePermissionState.DENIED)
+    runCurrent()
+    assertEquals("a refusal starts nothing", 0, source.activeSubscriptions)
+    answers.complete(Unit)
+    runCurrent()
+    assertEquals(1, source.activeSubscriptions)
+    source.readings.emit(fix)
+    runCurrent()
+    val shown =
+      runtime.platformRegistry.modules
+        .filterIsInstance<PrototypeLocationModule>()
+        .single()
+        .state
+        .value
+        .getValue("current")
+        .jsonObject
+    assertEquals(JsonPrimitive(true), shown["approximate"])
+    // The same grant again keeps the subscription.
+    permissions.changes.emit(PrototypePermissionState.GRANTED)
+    runCurrent()
+    assertEquals(1, source.activeSubscriptions)
+    runtime.close()
+    runCurrent()
+    assertEquals(0, source.activeSubscriptions)
   }
 
   @Test
