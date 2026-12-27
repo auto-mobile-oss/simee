@@ -1,0 +1,608 @@
+== natives
+in V 1 -2 65518 -300 -70000 -81985529216486895 1.5 -2.25 text 0 -128 122 32767 1073741824 81985529216486895 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5 11.5 127 é 1 12.5
+-20
+in B 0 1 97 2 3 4 5 6 null 1 7 98 8 9 10 11 12 13 14 15 16 17 18 19 -20 x 0 21
+19.0
+in F 1 1 97 2 3 4 5 6 null 1 7 98 8 9 10 11 12 13 14 15 16 17 18 19 -20 x 0 21
+in L 1 1 97 2 3 4 5 6 null 1 7 98 8 9 10 11 12 13 14 15 16 17 18 19 -20 x 0 21
+fast -1.0900812345679E13 critical -1.09008123456785E13
+named false true a7 40 4
+dirty true 1 65281 -255
+== calls
+Z... 1
+  ...: Z peer 5 81985529216486895 1.25 -2.5 sé
+ZV 1
+  V: Z peer 5 81985529216486895 1.25 -2.5 sé
+ZA 1
+  A: Z peer 5 81985529216486895 1.25 -2.5 sé
+Zstatic... 1
+  static...: Z static 5 81985529216486895 1.25 -2.5 sé
+ZstaticV 1
+  staticV: Z static 5 81985529216486895 1.25 -2.5 sé
+ZstaticA 1
+  staticA: Z static 5 81985529216486895 1.25 -2.5 sé
+Znonvirtual... 1
+  nonvirtual...: Z child 5 81985529216486895 1.25 -2.5 sé
+ZnonvirtualV 1
+  nonvirtualV: Z child 5 81985529216486895 1.25 -2.5 sé
+ZnonvirtualA 1
+  nonvirtualA: Z child 5 81985529216486895 1.25 -2.5 sé
+B... -5
+  ...: B peer 5 81985529216486895 1.25 -2.5 sé
+BV -5
+  V: B peer 5 81985529216486895 1.25 -2.5 sé
+BA -5
+  A: B peer 5 81985529216486895 1.25 -2.5 sé
+Bstatic... -5
+  static...: B static 5 81985529216486895 1.25 -2.5 sé
+BstaticV -5
+  staticV: B static 5 81985529216486895 1.25 -2.5 sé
+BstaticA -5
+  staticA: B static 5 81985529216486895 1.25 -2.5 sé
+Bnonvirtual... -5
+  nonvirtual...: B child 5 81985529216486895 1.25 -2.5 sé
+BnonvirtualV -5
+  nonvirtualV: B child 5 81985529216486895 1.25 -2.5 sé
+BnonvirtualA -5
+  nonvirtualA: B child 5 81985529216486895 1.25 -2.5 sé
+C... 65518
+  ...: C peer 5 81985529216486895 1.25 -2.5 sé
+CV 65518
+  V: C peer 5 81985529216486895 1.25 -2.5 sé
+CA 65518
+  A: C peer 5 81985529216486895 1.25 -2.5 sé
+Cstatic... 65518
+  static...: C static 5 81985529216486895 1.25 -2.5 sé
+CstaticV 65518
+  staticV: C static 5 81985529216486895 1.25 -2.5 sé
+CstaticA 65518
+  staticA: C static 5 81985529216486895 1.25 -2.5 sé
+Cnonvirtual... 65518
+  nonvirtual...: C child 5 81985529216486895 1.25 -2.5 sé
+CnonvirtualV 65518
+  nonvirtualV: C child 5 81985529216486895 1.25 -2.5 sé
+CnonvirtualA 65518
+  nonvirtualA: C child 5 81985529216486895 1.25 -2.5 sé
+S... -500
+  ...: S peer 5 81985529216486895 1.25 -2.5 sé
+SV -500
+  V: S peer 5 81985529216486895 1.25 -2.5 sé
+SA -500
+  A: S peer 5 81985529216486895 1.25 -2.5 sé
+Sstatic... -500
+  static...: S static 5 81985529216486895 1.25 -2.5 sé
+SstaticV -500
+  staticV: S static 5 81985529216486895 1.25 -2.5 sé
+SstaticA -500
+  staticA: S static 5 81985529216486895 1.25 -2.5 sé
+Snonvirtual... -500
+  nonvirtual...: S child 5 81985529216486895 1.25 -2.5 sé
+SnonvirtualV -500
+  nonvirtualV: S child 5 81985529216486895 1.25 -2.5 sé
+SnonvirtualA -500
+  nonvirtualA: S child 5 81985529216486895 1.25 -2.5 sé
+I... -5
+  ...: I peer 5 81985529216486895 1.25 -2.5 sé
+IV -5
+  V: I peer 5 81985529216486895 1.25 -2.5 sé
+IA -5
+  A: I peer 5 81985529216486895 1.25 -2.5 sé
+Istatic... -5
+  static...: I static 5 81985529216486895 1.25 -2.5 sé
+IstaticV -5
+  staticV: I static 5 81985529216486895 1.25 -2.5 sé
+IstaticA -5
+  staticA: I static 5 81985529216486895 1.25 -2.5 sé
+Inonvirtual... -5
+  nonvirtual...: I child 5 81985529216486895 1.25 -2.5 sé
+InonvirtualV -5
+  nonvirtualV: I child 5 81985529216486895 1.25 -2.5 sé
+InonvirtualA -5
+  nonvirtualA: I child 5 81985529216486895 1.25 -2.5 sé
+J... -81985529216486895
+  ...: J peer 5 81985529216486895 1.25 -2.5 sé
+JV -81985529216486895
+  V: J peer 5 81985529216486895 1.25 -2.5 sé
+JA -81985529216486895
+  A: J peer 5 81985529216486895 1.25 -2.5 sé
+Jstatic... -81985529216486895
+  static...: J static 5 81985529216486895 1.25 -2.5 sé
+JstaticV -81985529216486895
+  staticV: J static 5 81985529216486895 1.25 -2.5 sé
+JstaticA -81985529216486895
+  staticA: J static 5 81985529216486895 1.25 -2.5 sé
+Jnonvirtual... -81985529216486895
+  nonvirtual...: J child 5 81985529216486895 1.25 -2.5 sé
+JnonvirtualV -81985529216486895
+  nonvirtualV: J child 5 81985529216486895 1.25 -2.5 sé
+JnonvirtualA -81985529216486895
+  nonvirtualA: J child 5 81985529216486895 1.25 -2.5 sé
+F... -1.25
+  ...: F peer 5 81985529216486895 1.25 -2.5 sé
+FV -1.25
+  V: F peer 5 81985529216486895 1.25 -2.5 sé
+FA -1.25
+  A: F peer 5 81985529216486895 1.25 -2.5 sé
+Fstatic... -1.25
+  static...: F static 5 81985529216486895 1.25 -2.5 sé
+FstaticV -1.25
+  staticV: F static 5 81985529216486895 1.25 -2.5 sé
+FstaticA -1.25
+  staticA: F static 5 81985529216486895 1.25 -2.5 sé
+Fnonvirtual... -1.25
+  nonvirtual...: F child 5 81985529216486895 1.25 -2.5 sé
+FnonvirtualV -1.25
+  nonvirtualV: F child 5 81985529216486895 1.25 -2.5 sé
+FnonvirtualA -1.25
+  nonvirtualA: F child 5 81985529216486895 1.25 -2.5 sé
+D... 2.5
+  ...: D peer 5 81985529216486895 1.25 -2.5 sé
+DV 2.5
+  V: D peer 5 81985529216486895 1.25 -2.5 sé
+DA 2.5
+  A: D peer 5 81985529216486895 1.25 -2.5 sé
+Dstatic... 2.5
+  static...: D static 5 81985529216486895 1.25 -2.5 sé
+DstaticV 2.5
+  staticV: D static 5 81985529216486895 1.25 -2.5 sé
+DstaticA 2.5
+  staticA: D static 5 81985529216486895 1.25 -2.5 sé
+Dnonvirtual... 2.5
+  nonvirtual...: D child 5 81985529216486895 1.25 -2.5 sé
+DnonvirtualV 2.5
+  nonvirtualV: D child 5 81985529216486895 1.25 -2.5 sé
+DnonvirtualA 2.5
+  nonvirtualA: D child 5 81985529216486895 1.25 -2.5 sé
+L... <sé>
+  ...: L peer 5 81985529216486895 1.25 -2.5 sé
+LV <sé>
+  V: L peer 5 81985529216486895 1.25 -2.5 sé
+LA <sé>
+  A: L peer 5 81985529216486895 1.25 -2.5 sé
+Lstatic... <sé>
+  static...: L static 5 81985529216486895 1.25 -2.5 sé
+LstaticV <sé>
+  staticV: L static 5 81985529216486895 1.25 -2.5 sé
+LstaticA <sé>
+  staticA: L static 5 81985529216486895 1.25 -2.5 sé
+Lnonvirtual... <sé>
+  nonvirtual...: L child 5 81985529216486895 1.25 -2.5 sé
+LnonvirtualV <sé>
+  nonvirtualV: L child 5 81985529216486895 1.25 -2.5 sé
+LnonvirtualA <sé>
+  nonvirtualA: L child 5 81985529216486895 1.25 -2.5 sé
+V... 
+  ...: V peer 5 81985529216486895 1.25 -2.5 sé
+VV 
+  V: V peer 5 81985529216486895 1.25 -2.5 sé
+VA 
+  A: V peer 5 81985529216486895 1.25 -2.5 sé
+Vstatic... 
+  static...: V static 5 81985529216486895 1.25 -2.5 sé
+VstaticV 
+  staticV: V static 5 81985529216486895 1.25 -2.5 sé
+VstaticA 
+  staticA: V static 5 81985529216486895 1.25 -2.5 sé
+Vnonvirtual... 
+  nonvirtual...: V child 5 81985529216486895 1.25 -2.5 sé
+VnonvirtualV 
+  nonvirtualV: V child 5 81985529216486895 1.25 -2.5 sé
+VnonvirtualA 
+  nonvirtualA: V child 5 81985529216486895 1.25 -2.5 sé
+new... 5 81985529216486895 1.25 -2.5 sé true q
+newV 5 81985529216486895 1.25 -2.5 sé true q
+newA 5 81985529216486895 1.25 -2.5 sé true q
+many... true -3 65518 -300 -70000 -81985529216486895 1.5 2.5 sé false 4 122 5 6 81985529216486895 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5 11.5 -128 null true 12.5
+manyV true -3 65518 -300 -70000 -81985529216486895 1.5 2.5 sé false 4 122 5 6 81985529216486895 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5 11.5 -128 null true 12.5
+reflected true -3 65518 -300 -70000 -81985529216486895 1.5 2.5 sé false 4 122 5 6 81985529216486895 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5 11.5 -128 null true 12.5
+exception 1
+thrown java.lang.IllegalArgumentException: made here
+bytes -16
+chars 65520
+shorts -16
+flag 1
+array 1 2 3 length 3
+vm 0 same 1 version 0x10006
+== threads
+mutex 560000
+first use 0 wrong
+static kinds 0 0 0 0, checked 0 35 0
+trylock 16 destroy 16
+attributes 22 recursive 0 over 1
+timed 0
+condition 4498500, timeouts 1 1, long enough 1, not too long 1
+static condition, past deadline 110
+once 1 call_once 2
+shared 400 together 1, static 0 16
+thread_local 828, ends 8, here 100
+key 0 ends 3, empty 1, delete 0 again 22
+atomic wait 2
+attach -2 0 from C++, own class 1 threw 0, detach 0 -2
+name 0 34
+== exceptions
+  left bottom
+  left deep
+  left deep
+caught deep one
+int 42
+again 1
+out of range
+invalid stoi: no conversion
+range stoi: out of range
+system 11 again: Try again
+carried other thread
+files filesystem error: in file_size: No such file or directory ["/nowhere/at all"]
+nested outer inner
+other library 5, its constructor ran 1 time
+across 7 odd 7
+across as its base range
+across 5
+the other way 9 -1 11
+dynamic_cast 1 sides 4 same type 1
+== words
+32 [-5 6 4000000000 beef BEEF 10 c %]
+19 [-1 -2 -3 -4 -5 6 -7]
+12 [255 65535 ff]
+77 [[   42] [42   ] [00042] [+42] [ 42] [042] [     042] [    42] [42    ] [0042]]
+15 [0xff 010 0XFF 0]
+66 [3.141590 2.67 1.234568e+04 1e-05 1E+20 0x1p+0 0X1.999999999999AP-4]
+34 [inf -INF nan  10.0 -02.5 1.00    |]
+21 [0 2 2 1. 100000 1e+06]
+38 [text tru      right left      | (null)]
+10 [0x1234 0x0]
+112 [1 2 3 4 5 6 7 8 9 1.000000 2.000000 3.000000 4.000000 5.000000 6.000000 7.000000 8.000000 9.000000 10.000000 end]
+100 [1.500000 0.100000000000000000000000000000 1.000000e+4000 1e-4000 0x1.999999999999999999999999999ap-4]
+69 [0.3333333333333333333333333333333333172839 1e+100 1E-07 0 2 -0.000000]
+97 [[          1234.56789] [1.23457e+03         ] [-0000000001234.56789] [+1.000000] [ 1.000000] [3.]]
+46 [inf -INF nan 0x1p+0 0x2.000p+0 0x1p+0 0X1.EP+1]
+25 [0x1p-16494 6.475175e-4966]
+102 [1 1.000000 2 2.000000 3.000000 3.000000 4 5 6 7 8 9 10 4.000000 11 5.000000 6.000000 7.000000 8.000000]
+31 [wide é中 😀 S [    é] [é]]
+9 [Try again]
+18 [File name too long]
+cut 6 [long]
+length only 5
+list 25 [7 seven 7.000000 7.500000]
+asprintf 6 made-9
+swprintf 27 53,32,119,233,32,110,233,32,49,46,53,48,48,48,48,48,32,50,46,53,48,48,48,48,48,32,233,
+swprintf short -1 errno 75
+sscanf 9
+  12 31 -99999999999 7 1.5 2500 word x abc
+sscanf quad 2 3fff199999999999999999999999999a 00000000002652ed564ca64e78e1adac at 14
+sscanf none 0 -1 -1
+sscanf wide 2 119 233 9
+strtold 0.1: 3ffb999999999999999999999999999a left 0 errno 0
+strtold 1: 3fff0000000000000000000000000000 left 0 errno 0
+strtold -3.14159265358979323846264338327950288: c000921fb54442d18469898cc51701b8 left 0 errno 0
+strtold 1e4932: 7ffeae596552b8fded99d037e3d04b75 left 0 errno 0
+strtold 1.2e4932: 7fff0000000000000000000000000000 left 0 errno 34
+strtold 1e-4950: 000000000000000000057c9647e1a018 left 0 errno 34
+strtold 6e-4966: 00000000000000000000000000000001 left 0 errno 34
+strtold 1e-5000: 00000000000000000000000000000000 left 0 errno 34
+strtold 0x1.8p3: 40028000000000000000000000000000 left 0 errno 0
+strtold 0x1p-16494: 00000000000000000000000000000001 left 0 errno 0
+strtold 0x.8p-16494: 00000000000000000000000000000000 left 0 errno 34
+strtold inf: 7fff0000000000000000000000000000 left 0 errno 0
+strtold nan: 7fff8000000000000000000000000000 left 0 errno 0
+strtold 1.18973149535723176508575932662800702e4932: 7ffeffffffffffffffffffffffffffff left 0 errno 0
+strtold 3.3621031431120935e-4932: 0000ffffffffffffffdda38620c7273f left 0 errno 34
+strtold 9007199254740993: 40340000000000000800000000000000 left 0 errno 0
+strtold x: 00000000000000000000000000000000 left 1 errno 0
+strtold 1e: 3fff0000000000000000000000000000 left 1 errno 0
+strtold 0x: 00000000000000000000000000000000 left 1 errno 0
+strtold 10384593717069655257060992658440192.5: 40700000000000000000000000000000 left 0 errno 0
+strtod [0.1]: 3fb999999999999a left 0 errno 0
+strtod [1e400]: 7ff0000000000000 left 0 errno 34
+strtod [1e-400]: 0000000000000000 left 0 errno 34
+strtod [-0x1.8p1]: c008000000000000 left 0 errno 0
+strtod [ 5x]: 4014000000000000 left 1 errno 0
+strtod [nan]: 7ff8000000000000 left 0 errno 0
+strtod []: 0000000000000000 left 0 errno 0
+strtoll [12] 0: 12 left 0 errno 0
+strtoll [12] 10: 12 left 0 errno 0
+strtoll [12] 16: 18 left 0 errno 0
+strtoll [12] 1: 0 left 2 errno 22
+strtoll [-9223372036854775809] 0: -9223372036854775808 left 0 errno 34
+strtoll [-9223372036854775809] 10: -9223372036854775808 left 0 errno 34
+strtoll [-9223372036854775809] 16: -9223372036854775808 left 0 errno 34
+strtoll [-9223372036854775809] 1: 0 left 20 errno 22
+strtoll [99999999999999999999] 0: 9223372036854775807 left 0 errno 34
+strtoll [99999999999999999999] 10: 9223372036854775807 left 0 errno 34
+strtoll [99999999999999999999] 16: 9223372036854775807 left 0 errno 34
+strtoll [99999999999999999999] 1: 0 left 20 errno 22
+strtoll [] 0: 0 left 0 errno 0
+strtoll [] 10: 0 left 0 errno 0
+strtoll [] 16: 0 left 0 errno 0
+strtoll [] 1: 0 left 0 errno 22
+strtoll [z] 0: 0 left 1 errno 0
+strtoll [z] 10: 0 left 1 errno 0
+strtoll [z] 16: 0 left 1 errno 0
+strtoll [z] 1: 0 left 1 errno 22
+strtoll [0x1g] 0: 1 left 1 errno 0
+strtoll [0x1g] 10: 0 left 3 errno 0
+strtoll [0x1g] 16: 1 left 1 errno 0
+strtoll [0x1g] 1: 0 left 4 errno 22
+strtoll [077] 0: 63 left 0 errno 0
+strtoll [077] 10: 77 left 0 errno 0
+strtoll [077] 16: 119 left 0 errno 0
+strtoll [077] 1: 0 left 3 errno 22
+strtoull 18446744073709551615 wcstol -77 errno 0
+wcstold 3ffb999999999999999999999999999a wcstod 2.5
+stream 0.1 0x1.999999999999999999999999999ap-4 0.10000000000000001 true Fri Jan  1 00:00:00 1971 01/01/71 00:00:00 Friday January 001 00 AM UTC
+read 3.25 77 word 3ffb999999999999999999999999999a
+to_string 1.500000 -7 stold 3ffd3333333333333333333333333333
+to_wstring 8 regex 1
+errno 0 Success
+errno 1 Operation not permitted
+errno 2 No such file or directory
+errno 3 No such process
+errno 4 Interrupted system call
+errno 5 I/O error
+errno 6 No such device or address
+errno 7 Argument list too long
+errno 8 Exec format error
+errno 9 Bad file descriptor
+errno 10 No child processes
+errno 11 Try again
+errno 12 Out of memory
+errno 13 Permission denied
+errno 14 Bad address
+errno 15 Block device required
+errno 16 Device or resource busy
+errno 17 File exists
+errno 18 Cross-device link
+errno 19 No such device
+errno 20 Not a directory
+errno 21 Is a directory
+errno 22 Invalid argument
+errno 23 File table overflow
+errno 24 Too many open files
+errno 25 Inappropriate ioctl for device
+errno 26 Text file busy
+errno 27 File too large
+errno 28 No space left on device
+errno 29 Illegal seek
+errno 30 Read-only file system
+errno 31 Too many links
+errno 32 Broken pipe
+errno 33 Math argument out of domain of func
+errno 34 Math result not representable
+errno 35 Resource deadlock would occur
+errno 36 File name too long
+errno 37 No record locks available
+errno 38 Function not implemented
+errno 39 Directory not empty
+errno 40 Too many symbolic links encountered
+errno 41 Unknown error 41
+errno 42 No message of desired type
+errno 43 Identifier removed
+errno 44 Channel number out of range
+errno 45 Level 2 not synchronized
+errno 46 Level 3 halted
+errno 47 Level 3 reset
+errno 48 Link number out of range
+errno 49 Protocol driver not attached
+errno 50 No CSI structure available
+errno 51 Level 2 halted
+errno 52 Invalid exchange
+errno 53 Invalid request descriptor
+errno 54 Exchange full
+errno 55 No anode
+errno 56 Invalid request code
+errno 57 Invalid slot
+errno 58 Unknown error 58
+errno 59 Bad font file format
+errno 60 Device not a stream
+errno 61 No data available
+errno 62 Timer expired
+errno 63 Out of streams resources
+errno 64 Machine is not on the network
+errno 65 Package not installed
+errno 66 Object is remote
+errno 67 Link has been severed
+errno 68 Advertise error
+errno 69 Srmount error
+errno 70 Communication error on send
+errno 71 Protocol error
+errno 72 Multihop attempted
+errno 73 RFS specific error
+errno 74 Not a data message
+errno 75 Value too large for defined data type
+errno 76 Name not unique on network
+errno 77 File descriptor in bad state
+errno 78 Remote address changed
+errno 79 Can not access a needed shared library
+errno 80 Accessing a corrupted shared library
+errno 81 .lib section in a.out corrupted
+errno 82 Attempting to link in too many shared libraries
+errno 83 Cannot exec a shared library directly
+errno 84 Illegal byte sequence
+errno 85 Interrupted system call should be restarted
+errno 86 Streams pipe error
+errno 87 Too many users
+errno 88 Socket operation on non-socket
+errno 89 Destination address required
+errno 90 Message too long
+errno 91 Protocol wrong type for socket
+errno 92 Protocol not available
+errno 93 Protocol not supported
+errno 94 Socket type not supported
+errno 95 Operation not supported on transport endpoint
+errno 96 Protocol family not supported
+errno 97 Address family not supported by protocol
+errno 98 Address already in use
+errno 99 Cannot assign requested address
+errno 100 Network is down
+errno 101 Network is unreachable
+errno 102 Network dropped connection because of reset
+errno 103 Software caused connection abort
+errno 104 Connection reset by peer
+errno 105 No buffer space available
+errno 106 Transport endpoint is already connected
+errno 107 Transport endpoint is not connected
+errno 108 Cannot send after transport endpoint shutdown
+errno 109 Too many references: cannot splice
+errno 110 Connection timed out
+errno 111 Connection refused
+errno 112 Host is down
+errno 113 No route to host
+errno 114 Operation already in progress
+errno 115 Operation now in progress
+errno 116 Stale NFS file handle
+errno 117 Structure needs cleaning
+errno 118 Not a XENIX named type file
+errno 119 No XENIX semaphores available
+errno 120 Is a named type file
+errno 121 Remote I/O error
+errno 122 Quota exceeded
+errno 123 No medium found
+errno 124 Wrong medium type
+errno 125 Operation Canceled
+errno 126 Required key not available
+errno 127 Key has expired
+errno 128 Key has been revoked
+errno 129 Key was rejected by service
+errno 130 Owner died
+errno 131 State not recoverable
+errno 132 Operation not possible due to RF-kill
+errno 133 Memory page has hardware error
+strerror_r small No 
+== locales
+max 4 setlocale C.UTF-8 unknown
+C C 1
+UTF-8 C.UTF-8 4
+uselocale 1 max 1
+newlocale 1 errno 2
+lconv [.] [] 255 255
+mbrtowc 61: 1 97 errno 0 state 1
+mbrtowc a9c3: 2 233 errno 0 state 1
+mbrtowc adb8e4: 3 20013 errno 0 state 1
+mbrtowc 80989ff0: 4 128512 errno 0 state 1
+mbrtowc c3: -2 0 errno 0 state 0
+mbrtowc ff: -1 0 errno 84 state 1
+mbrtowc 80c0: -1 0 errno 84 state 1
+mbrtowc 80a0ed: -1 0 errno 84 state 1
+mbrtowc 808090f4: -1 0 errno 84 state 1
+mbrtowc 28c3: -1 0 errno 84 state 1
+mbrtowc : -2 0 errno 0 state 1
+in parts -2 -2 1 20013, none -2
+wcrtomb 0: 1 00 errno 0
+wcrtomb 7f: 1 7f errno 0
+wcrtomb 80: 2 80c2 errno 0
+wcrtomb 7ff: 2 bfdf errno 0
+wcrtomb 800: 3 80a0e0 errno 0
+wcrtomb d800: 3 80a0ed errno 0
+wcrtomb ffff: 3 bfbfef errno 0
+wcrtomb 10000: 4 808090f0 errno 0
+wcrtomb 10ffff: 4 bfbf8ff4 errno 0
+wcrtomb 110000: 4 808090f4 errno 0
+mbsrtowcs 3 end 1 wcsrtombs 6 aé中 end 1
+counting -1 errno 84, short 2
+btowc 97 -1 wctob 97 -1
+mbtowc 2 -1 0
+class alpha ascii 52 latin 401 all 142759
+class blank ascii 2 latin 1 all 18
+class cntrl ascii 33 latin 32 all 65
+class digit ascii 10 latin 0 all 760
+class lower ascii 26 latin 196 all 2569
+class print ascii 95 latin 432 all 292464
+class punct ascii 32 latin 5 all 842
+class space ascii 6 latin 2 all 25
+class upper ascii 26 latin 196 all 1978
+class xdigit ascii 22 latin 0 all 784
+case up 1477 down 1460 ascii 26
+collate 1 1
+std::locale en_US.UTF-8
+== files
+made 1 again 0
+open 1 write 11
+exists -1 errno 17
+fstat 0 mode 100640 size 11 links 1 mine 1 blocks 1
+time 1 nanoseconds 1
+same file 1
+read 5 hello
+truncate 0 errno 0
+grow 0 errno 0
+closed -1 errno 9
+append 1 errno 0
+read a write-only one -1 errno 9
+size 10
+missing -1 errno 2
+not a directory -1 errno 20
+O_DIRECTORY -1 errno 20
+long name -1 errno 36
+loop -1 errno 40
+O_NOFOLLOW -1 errno 40
+lstat link 1 stat link 1
+readlink 3 one
+canonical 1 one
+not empty -1 errno 39
+rename over -1 errno 20
+rename not empty -1 errno 39
+chmod 0 errno 0
+permissions 400
+mtime 1000000
+utimensat 0 errno 0
+mtime 2000000
+copy 1 10
+hard link: Permission denied
+entry a 2
+entry a/b 2
+entry c 2
+entry c/x 2
+entry link 3
+entry loop 3
+entry one 1
+entry two 1
+readdir 8 links 2, missing 1 errno 2
+stream line one, line 2, 0.5, end 1
+ftell 20 seek 0
+fgets 5 five 5.50
+getc s ungetc S getc S
+fread 7 eof 1 error 0 close 0
+fputwc 1 1
+size 6 getwc e9 1f600 1
+fopen missing 1 errno 2
+statvfs 0 block 1 names 255 space 1
+empty pipe -1 errno 11
+pathconf 4096 255
+isatty 0 errno 25
+tmp 1 cwd 1
+removed 12 left 0
+== rest
+sleep 1 1
+clock 0 0 1
+clock 1 0 1
+clock 2 0 1
+clock 3 0 1
+clock 4 0 1
+clock 5 0 1
+clock 6 0 1
+clock 7 0 1
+no clock -1 errno 22
+real time 1
+forward 1, thread time is less 1
+memalign 0 0 bad 22
+realloc to nothing 1
+aligned new 0 off
+random 1 entropy 32
+dladdr 1 part_add
+dl_iterate_phdr 1 1
+dlopen 1 dlsym 1 missing 1
+dlerror 1 1
+math sin 3feaed548f090cee
+math cos 3fe14a280fb5068c
+math tan 3ff8eb245cbee3a6
+math exp 4005bf0a8b145769
+math log 40026bb1bbb55516
+math pow 3ff6a09e667f3bcd
+math atan2 3fddac670561bb4f
+math cbrt 3ff7137449123ef6
+math tgamma 40274371e7866c65
+math sinh 3ff2cd9fc44eb982
+math erf 3fe0a7ef5c18edd2
+math fmod 4000000000000000
+math log1p 3ddb7cdfd9d1d693
+math hypot 4014000000000000
+mt 3499211612
+== end

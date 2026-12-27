@@ -1,0 +1,32 @@
+503,513c503,513
+< class alpha ascii 52 latin 401 all 142759
+< class blank ascii 2 latin 1 all 18
+< class cntrl ascii 33 latin 32 all 65
+< class digit ascii 10 latin 0 all 760
+< class lower ascii 26 latin 196 all 2569
+< class print ascii 95 latin 432 all 292464
+< class punct ascii 32 latin 5 all 842
+< class space ascii 6 latin 2 all 25
+< class upper ascii 26 latin 196 all 1978
+< class xdigit ascii 22 latin 0 all 784
+< case up 1477 down 1460 ascii 26
+---
+> class alpha ascii 52 latin 401 all 136104
+> class blank ascii 2 latin 0 all 2
+> class cntrl ascii 33 latin 33 all 234
+> class digit ascii 10 latin 0 all 680
+> class lower ascii 26 latin 194 all 2233
+> class print ascii 95 latin 431 all 286484
+> class punct ascii 32 latin 7 all 851
+> class space ascii 6 latin 1 all 24
+> class upper ascii 26 latin 196 all 1831
+> class xdigit ascii 22 latin 0 all 692
+> case up 1450 down 1430 ascii 26
+548c548
+< hard link: Permission denied
+---
+> hard links 2 equivalent 1
+595c595
+< math tan 3ff8eb245cbee3a6
+---
+> math tan 3ff8eb245cbee3a5

@@ -1,0 +1,8 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write* (subpath (param "RUN")) (literal "/dev/null") (literal "/dev/dtracehelper"))
+(deny file-read* (subpath "/Users"))
+(allow file-read-metadata (subpath "/Users"))
+(allow file-read* (subpath (param "RUNTIME")))

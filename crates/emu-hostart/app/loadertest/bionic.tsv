@@ -1,0 +1,243 @@
+# Names of Android's C library, and how the C reference answers each on a Mac (../native/bionic_names.c).
+# from: cpp is one of the 169 that libandroidx.graphics.path.so, a small C++ library and libc++_shared.so import; test is one more.
+# name	from	decision	function	work	reason
+__android_log_print	test	adapter	g_log_print	easy	no such function on the Mac
+__android_log_vprint	test	adapter	g_log_vprint	easy	no such function on the Mac
+__android_log_write	test	adapter	g_log_write	easy	no such function on the Mac
+__ctype_get_mb_cur_max	cpp	adapter	g_mb_cur_max	medium	locale_t is a library's own object here: Android has only C and C.UTF-8, and other names and mask bits
+__cxa_atexit	cpp	adapter	g_cxa_atexit	easy	nothing is unloaded and the process ends without them, so what is registered never runs
+__cxa_finalize	cpp	adapter	g_cxa_finalize	easy	nothing is unloaded and the process ends without them, so what is registered never runs
+__cxa_thread_atexit_impl	cpp	adapter	g_thread_atexit	medium	destructors must run in Android's order against pthread keys: the Mac's own hook for thread-local variables
+__errno	cpp	adapter	g_errno	easy	the Mac's variable under another name
+__gnu_strerror_r	test	adapter	g_gnu_strerror_r	easy	no such function on the Mac
+__register_atfork	cpp	adapter	g_register_atfork	easy	error numbers differ
+__sF	cpp	adapter	g_sF	medium	data: three 152-byte objects whose address a library built for an old API level takes as stdin, stdout and stderr
+__stack_chk_fail	cpp	adapter	g_stack_chk_fail	easy	would end the host process: it says so and exits 97
+__system_property_get	cpp	adapter	g_property_get	easy	no such function on the Mac
+abort	cpp	adapter	g_abort	easy	would end the host process: it says so and exits 97
+android_set_abort_message	cpp	adapter	g_set_abort_message	easy	no such function on the Mac
+asprintf	test	adapter	g_asprintf	hard	variable arguments (AAPCS va_list: general and vector registers, then the stack; Apple's are 8 bytes each on the stack) and a 128-bit long double, which the Mac can't print
+atan2	test	direct	-	-	same arguments, results, errno values and meaning
+atoi	cpp	direct	-	-	same arguments, results, errno values and meaning
+btowc	cpp	adapter	g_btowc	easy	ASCII only, whatever the process's locale
+calloc	cpp	direct	-	-	same arguments, results, errno values and meaning
+cbrt	test	direct	-	-	same arguments, results, errno values and meaning
+chdir	cpp	adapter	g_chdir	easy	errno numbers differ above 34 and for 11: translate after a failure
+chmod	test	adapter	g_chmod	easy	errno numbers differ, and Android's mode_t is 32 bits where the Mac's is 16
+clock_getres	test	adapter	g_clock_getres	easy	a clock has another number
+clock_gettime	cpp	adapter	g_clock_gettime	easy	a clock has another number
+close	cpp	direct	-	-	same arguments, results, errno values and meaning
+closedir	cpp	adapter	g_closedir	medium	struct dirent is laid out differently, so a directory carries its own entry; errno
+closelog	cpp	adapter	g_closelog	easy	would write to the Mac's system log
+cos	test	direct	-	-	same arguments, results, errno values and meaning
+dirfd	test	adapter	g_dirfd	medium	struct dirent is laid out differently, so a directory carries its own entry; errno
+dl_iterate_phdr	cpp	adapter	g_dl_iterate_phdr	hard	the list of loaded libraries is ours: the unwinder finds exception tables through it
+dladdr	test	adapter	g_dladdr	medium	the list of loaded libraries is ours
+dlclose	test	adapter	g_dlclose	medium	the list of loaded libraries is ours
+dlerror	test	adapter	g_dlerror	medium	the list of loaded libraries is ours
+dlopen	test	adapter	g_dlopen	medium	the list of loaded libraries is ours
+dlsym	test	adapter	g_dlsym	medium	the list of loaded libraries is ours
+erf	test	direct	-	-	same arguments, results, errno values and meaning
+exit	test	adapter	g_exit	easy	would end the host process: it says so and exits 97
+exp	test	direct	-	-	same arguments, results, errno values and meaning
+fchmod	cpp	adapter	g_fchmod	easy	errno numbers differ, and Android's mode_t is 32 bits where the Mac's is 16
+fchmodat	cpp	adapter	g_fchmodat	medium	AT_FDCWD is -100 against -2 and the AT_ flags differ; errno
+fclose	cpp	adapter	g_fclose	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fdopen	cpp	adapter	g_fdopen	easy	errno numbers differ
+fdopendir	cpp	adapter	g_fdopendir	medium	struct dirent is laid out differently, so a directory carries its own entry; errno
+feof	test	adapter	g_feof	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+ferror	test	adapter	g_ferror	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fflush	cpp	adapter	g_fflush	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fgets	test	adapter	g_fgets	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fileno	cpp	adapter	g_fileno	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fmod	test	direct	-	-	same arguments, results, errno values and meaning
+fopen	cpp	adapter	g_fopen	easy	errno numbers differ
+fprintf	cpp	adapter	g_fprintf	hard	variable arguments (AAPCS va_list: general and vector registers, then the stack; Apple's are 8 bytes each on the stack) and a 128-bit long double, which the Mac can't print
+fputc	cpp	adapter	g_fputc	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fputs	test	adapter	g_fputs	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fputwc	cpp	adapter	g_fputwc	medium	a stream may be an element of __sF; wide characters are UTF-8 whatever the process's locale; WEOF and errno
+fread	cpp	adapter	g_fread	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+free	cpp	direct	-	-	same arguments, results, errno values and meaning
+freelocale	cpp	adapter	g_freelocale	medium	locale_t is a library's own object here: Android has only C and C.UTF-8, and other names and mask bits
+fseek	cpp	adapter	g_fseek	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fseeko	cpp	adapter	g_fseek	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+fstat	cpp	adapter	g_fstat	medium	struct stat is laid out differently (128 bytes on Android); errno
+fstatat	test	adapter	g_fstatat	medium	AT_FDCWD is -100 against -2 and the AT_ flags differ; errno
+ftell	test	adapter	g_ftello	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+ftello	cpp	adapter	g_ftello	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+ftruncate	cpp	adapter	g_ftruncate	easy	errno numbers differ above 34 and for 11: translate after a failure
+fwrite	cpp	adapter	g_fwrite	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+getauxval	cpp	adapter	g_getauxval	easy	no such function on the Mac
+getc	cpp	adapter	g_getc	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+getcwd	cpp	adapter	g_getcwd	easy	errno numbers differ above 34 and for 11: translate after a failure
+getenv	cpp	direct	-	-	same arguments, results, errno values and meaning
+gettid	test	adapter	g_gettid	easy	no such function on the Mac; a thread's number is cut to 32 bits
+getuid	test	direct	-	-	same arguments, results, errno values and meaning
+getwc	cpp	adapter	g_getwc	medium	a stream may be an element of __sF; wide characters are UTF-8 whatever the process's locale; WEOF and errno
+gmtime	test	direct	-	-	same arguments, results, errno values and meaning
+hypot	test	direct	-	-	same arguments, results, errno values and meaning
+ioctl	cpp	adapter	g_ioctl	easy	the constants that name what is asked have other values; a name not listed ends the run
+isatty	cpp	direct	-	-	same arguments, results, errno values and meaning
+iswalpha_l	cpp	adapter	g_iswalpha_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswblank_l	cpp	adapter	g_iswblank_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswcntrl_l	cpp	adapter	g_iswcntrl_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswdigit_l	cpp	adapter	g_iswdigit_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswlower_l	cpp	adapter	g_iswlower_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswprint_l	cpp	adapter	g_iswprint_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswpunct_l	cpp	adapter	g_iswpunct_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswspace_l	cpp	adapter	g_iswspace_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswupper_l	cpp	adapter	g_iswupper_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+iswxdigit_l	cpp	adapter	g_iswxdigit_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+link	cpp	adapter	g_link	easy	errno numbers differ above 34 and for 11: translate after a failure
+localeconv	cpp	adapter	g_localeconv	medium	struct lconv has its members in another order
+log	test	direct	-	-	same arguments, results, errno values and meaning
+log1p	test	direct	-	-	same arguments, results, errno values and meaning
+lseek	test	adapter	g_lseek	easy	whence has SEEK_DATA and SEEK_HOLE the other way round; errno
+lstat	cpp	adapter	g_lstat	medium	struct stat is laid out differently (128 bytes on Android); errno
+malloc	cpp	direct	-	-	same arguments, results, errno values and meaning
+mbrlen	cpp	adapter	g_mbrlen	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+mbrtowc	cpp	adapter	g_mbrtowc	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+mbsinit	test	adapter	g_mbsinit	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+mbsnrtowcs	cpp	adapter	g_mbsnrtowcs	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+mbsrtowcs	cpp	adapter	g_mbsrtowcs	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+mbtowc	cpp	adapter	g_mbtowc	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+memchr	cpp	direct	-	-	same arguments, results, errno values and meaning
+memcmp	cpp	direct	-	-	same arguments, results, errno values and meaning
+memcpy	cpp	direct	-	-	same arguments, results, errno values and meaning
+memfd_create	cpp	missing	-	-	the Mac has none; a call names it and ends the run
+memmove	cpp	direct	-	-	same arguments, results, errno values and meaning
+memset	cpp	direct	-	-	same arguments, results, errno values and meaning
+mkdir	cpp	adapter	g_mkdir	easy	errno numbers differ, and Android's mode_t is 32 bits where the Mac's is 16
+nanosleep	cpp	direct	-	-	same arguments, results, errno values and meaning
+newlocale	cpp	adapter	g_newlocale	medium	locale_t is a library's own object here: Android has only C and C.UTF-8, and other names and mask bits
+open	cpp	adapter	g_open	medium	open flags have other values (O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC and more); mode arrives as an unnamed argument; errno
+openat	cpp	adapter	g_openat	medium	open flags have other values (O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC and more); mode arrives as an unnamed argument; errno
+opendir	cpp	adapter	g_opendir	medium	struct dirent is laid out differently, so a directory carries its own entry; errno
+openlog	cpp	adapter	g_openlog	easy	would write to the Mac's system log
+pathconf	cpp	adapter	g_pathconf	easy	the constants that name what is asked have other values; a name not listed ends the run
+pipe2	test	adapter	g_pipe2	medium	open flags have other values (O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC and more); mode arrives as an unnamed argument; errno
+posix_memalign	cpp	direct	-	-	same arguments, results, errno values and meaning
+pow	test	direct	-	-	same arguments, results, errno values and meaning
+printf	test	adapter	g_printf	hard	variable arguments (AAPCS va_list: general and vector registers, then the stack; Apple's are 8 bytes each on the stack) and a 128-bit long double, which the Mac can't print
+pthread_attr_destroy	test	adapter	g_attr_destroy	medium	pthread_attr_t is laid out differently and the smallest stack differs; a new thread needs its thread pointer block
+pthread_attr_init	test	adapter	g_attr_init	medium	pthread_attr_t is laid out differently and the smallest stack differs; a new thread needs its thread pointer block
+pthread_attr_setdetachstate	test	adapter	g_attr_setdetachstate	medium	pthread_attr_t is laid out differently and the smallest stack differs; a new thread needs its thread pointer block
+pthread_attr_setstacksize	test	adapter	g_attr_setstacksize	medium	pthread_attr_t is laid out differently and the smallest stack differs; a new thread needs its thread pointer block
+pthread_cond_broadcast	cpp	adapter	g_cond_broadcast	hard	as a mutex; the clock waited on may be the monotonic one, which the Mac can't: a relative wait
+pthread_cond_clockwait	test	adapter	g_cond_clockwait	hard	as a mutex; the clock waited on may be the monotonic one, which the Mac can't: a relative wait
+pthread_cond_destroy	cpp	adapter	g_cond_destroy	hard	as a mutex; the clock waited on may be the monotonic one, which the Mac can't: a relative wait
+pthread_cond_init	test	adapter	g_cond_init	hard	as a mutex; the clock waited on may be the monotonic one, which the Mac can't: a relative wait
+pthread_cond_signal	cpp	adapter	g_cond_signal	hard	as a mutex; the clock waited on may be the monotonic one, which the Mac can't: a relative wait
+pthread_cond_timedwait	cpp	adapter	g_cond_timedwait	hard	as a mutex; the clock waited on may be the monotonic one, which the Mac can't: a relative wait
+pthread_cond_wait	cpp	adapter	g_cond_wait	hard	as a mutex; the clock waited on may be the monotonic one, which the Mac can't: a relative wait
+pthread_condattr_destroy	test	adapter	g_condattr_destroy	easy	8 bytes against 16, and the kinds have other numbers
+pthread_condattr_init	test	adapter	g_condattr_init	easy	8 bytes against 16, and the kinds have other numbers
+pthread_condattr_setclock	test	adapter	g_condattr_setclock	easy	8 bytes against 16, and the kinds have other numbers
+pthread_create	cpp	adapter	g_pthread_create	medium	pthread_attr_t is laid out differently and the smallest stack differs; a new thread needs its thread pointer block
+pthread_detach	cpp	direct	-	-	same arguments, results, errno values and meaning
+pthread_getspecific	cpp	adapter	g_getspecific	easy	a key is a 4-byte int with its top bit set, 8 bytes on the Mac
+pthread_join	cpp	adapter	g_pthread_join	easy	error numbers differ
+pthread_key_create	cpp	adapter	g_key_create	easy	a key is a 4-byte int with its top bit set, 8 bytes on the Mac
+pthread_key_delete	cpp	adapter	g_key_delete	easy	a key is a 4-byte int with its top bit set, 8 bytes on the Mac
+pthread_mutex_destroy	cpp	adapter	g_mutex_destroy	hard	the object is smaller than the Mac's (mutex 40 bytes against 64) and may start as zeros or a static initialiser: it holds a Mac one's address, made at first use with a compare-and-swap; errors are Android's
+pthread_mutex_init	cpp	adapter	g_mutex_init	hard	the object is smaller than the Mac's (mutex 40 bytes against 64) and may start as zeros or a static initialiser: it holds a Mac one's address, made at first use with a compare-and-swap; errors are Android's
+pthread_mutex_lock	cpp	adapter	g_mutex_lock	hard	the object is smaller than the Mac's (mutex 40 bytes against 64) and may start as zeros or a static initialiser: it holds a Mac one's address, made at first use with a compare-and-swap; errors are Android's
+pthread_mutex_trylock	cpp	adapter	g_mutex_trylock	hard	the object is smaller than the Mac's (mutex 40 bytes against 64) and may start as zeros or a static initialiser: it holds a Mac one's address, made at first use with a compare-and-swap; errors are Android's
+pthread_mutex_unlock	cpp	adapter	g_mutex_unlock	hard	the object is smaller than the Mac's (mutex 40 bytes against 64) and may start as zeros or a static initialiser: it holds a Mac one's address, made at first use with a compare-and-swap; errors are Android's
+pthread_mutexattr_destroy	cpp	adapter	g_mutexattr_destroy	easy	8 bytes against 16, and the kinds have other numbers
+pthread_mutexattr_init	cpp	adapter	g_mutexattr_init	easy	8 bytes against 16, and the kinds have other numbers
+pthread_mutexattr_settype	cpp	adapter	g_mutexattr_settype	easy	8 bytes against 16, and the kinds have other numbers
+pthread_once	cpp	adapter	g_once	hard	4 bytes against 16: a state machine of our own, others wait until the first has ended
+pthread_rwlock_destroy	test	adapter	g_rwlock_destroy	hard	as a mutex (rwlock 56 bytes against 200)
+pthread_rwlock_init	test	adapter	g_rwlock_init	hard	as a mutex (rwlock 56 bytes against 200)
+pthread_rwlock_rdlock	cpp	adapter	g_rwlock_rdlock	hard	as a mutex (rwlock 56 bytes against 200)
+pthread_rwlock_tryrdlock	test	adapter	g_rwlock_tryrdlock	hard	as a mutex (rwlock 56 bytes against 200)
+pthread_rwlock_trywrlock	test	adapter	g_rwlock_trywrlock	hard	as a mutex (rwlock 56 bytes against 200)
+pthread_rwlock_unlock	cpp	adapter	g_rwlock_unlock	hard	as a mutex (rwlock 56 bytes against 200)
+pthread_rwlock_wrlock	cpp	adapter	g_rwlock_wrlock	hard	as a mutex (rwlock 56 bytes against 200)
+pthread_self	cpp	direct	-	-	same arguments, results, errno values and meaning
+pthread_setname_np	test	adapter	g_pthread_setname_np	easy	takes the thread; the Mac's names only the calling one, so another's name is refused
+pthread_setspecific	cpp	adapter	g_setspecific	easy	a key is a 4-byte int with its top bit set, 8 bytes on the Mac
+puts	test	adapter	g_puts	easy	errno numbers differ
+read	cpp	adapter	g_read	easy	errno numbers differ above 34 and for 11: translate after a failure
+readdir	cpp	adapter	g_readdir	medium	struct dirent is laid out differently, so a directory carries its own entry; errno
+readlink	cpp	adapter	g_readlink	easy	errno numbers differ above 34 and for 11: translate after a failure
+realloc	cpp	adapter	g_realloc	easy	a size of 0 frees and answers null on Android
+realpath	cpp	adapter	g_realpath	easy	Android answers other errors and resolves into a 4096-byte buffer; errno
+remove	cpp	adapter	g_remove	easy	errno numbers differ above 34 and for 11: translate after a failure
+rename	cpp	adapter	g_rename	easy	errno numbers differ above 34 and for 11: translate after a failure
+rmdir	test	adapter	g_rmdir	easy	errno numbers differ above 34 and for 11: translate after a failure
+sendfile	cpp	adapter	g_sendfile	medium	another function on the Mac: argument order, offset and result differ
+setbuf	cpp	adapter	g_setbuf	easy	BUFSIZ is 1024 on both, but a stream may be an element of __sF
+setlocale	cpp	adapter	g_setlocale	medium	locale_t is a library's own object here: Android has only C and C.UTF-8, and other names and mask bits
+sin	test	direct	-	-	same arguments, results, errno values and meaning
+sinh	test	direct	-	-	same arguments, results, errno values and meaning
+snprintf	cpp	adapter	g_snprintf	hard	variable arguments (AAPCS va_list: general and vector registers, then the stack; Apple's are 8 bytes each on the stack) and a 128-bit long double, which the Mac can't print
+sprintf	test	adapter	g_sprintf	hard	variable arguments (AAPCS va_list: general and vector registers, then the stack; Apple's are 8 bytes each on the stack) and a 128-bit long double, which the Mac can't print
+sscanf	cpp	adapter	g_sscanf	hard	variable arguments, and a %Lf writes 16 bytes to the address, not 8
+stat	cpp	adapter	g_stat	medium	struct stat is laid out differently (128 bytes on Android); errno
+statvfs	cpp	adapter	g_statvfs	medium	struct statvfs is laid out differently and its block counts are 64 bits; errno
+stderr	test	adapter	g_stderr	easy	data: a variable that holds the stream, under another name on the Mac
+stdin	test	adapter	g_stdin	easy	data: a variable that holds the stream, under another name on the Mac
+stdout	test	adapter	g_stdout	easy	data: a variable that holds the stream, under another name on the Mac
+strcmp	cpp	direct	-	-	same arguments, results, errno values and meaning
+strcoll_l	cpp	adapter	g_strcoll_l	easy	the locale is not a Mac one and changes nothing on Android
+strerror	test	adapter	g_strerror	easy	errno numbers differ above 34 and for 11: translate after a failure
+strerror_r	cpp	adapter	g_strerror_r	easy	Android's text for each error, and its result when the room is too small
+strftime_l	cpp	adapter	g_strftime_l	easy	the locale is not a Mac one and changes nothing on Android
+strlen	cpp	direct	-	-	same arguments, results, errno values and meaning
+strncmp	cpp	direct	-	-	same arguments, results, errno values and meaning
+strstr	test	direct	-	-	same arguments, results, errno values and meaning
+strtod	cpp	adapter	g_strtod	easy	the Mac's follows the process's locale
+strtof	cpp	adapter	g_strtof	easy	the Mac's follows the process's locale
+strtol	cpp	adapter	g_strtoll	easy	text without a number and base 1 leave errno otherwise than on the Mac
+strtold	cpp	adapter	g_strtold	hard	long double has 128 bits on Android and 64 on the Mac: parsed exactly, rounded once, answered in q0
+strtold_l	cpp	adapter	g_strtold	hard	long double has 128 bits on Android and 64 on the Mac: parsed exactly, rounded once, answered in q0
+strtoll	cpp	adapter	g_strtoll	easy	text without a number and base 1 leave errno otherwise than on the Mac
+strtoll_l	cpp	adapter	g_strtoll	easy	text without a number and base 1 leave errno otherwise than on the Mac
+strtoul	cpp	adapter	g_strtoull	easy	text without a number and base 1 leave errno otherwise than on the Mac
+strtoull	cpp	adapter	g_strtoull	easy	text without a number and base 1 leave errno otherwise than on the Mac
+strtoull_l	cpp	adapter	g_strtoull	easy	text without a number and base 1 leave errno otherwise than on the Mac
+strxfrm_l	cpp	adapter	g_strxfrm_l	easy	the locale is not a Mac one and changes nothing on Android
+swprintf	cpp	adapter	g_swprintf	hard	as printf, with wide text, whose %s and %ls differ, and -1 with errno 75 when the room is too small
+symlink	cpp	adapter	g_symlink	easy	errno numbers differ above 34 and for 11: translate after a failure
+syscall	cpp	adapter	g_syscall	hard	Linux's calls by number: futex (waiter lists of our own), gettid, getrandom, and rt_sigprocmask as the unwinder uses it to ask whether an address can be read; any other number ends the run
+sysconf	cpp	adapter	g_sysconf	easy	the constants that name what is asked have other values; a name not listed ends the run
+syslog	cpp	adapter	g_syslog	easy	would write to the Mac's system log
+tan	test	direct	-	-	same arguments, results, errno values and meaning
+tgamma	test	direct	-	-	same arguments, results, errno values and meaning
+time	test	direct	-	-	same arguments, results, errno values and meaning
+tolower_l	test	adapter	g_tolower_l	easy	the locale is not a Mac one and changes nothing on Android
+toupper_l	test	adapter	g_toupper_l	easy	the locale is not a Mac one and changes nothing on Android
+towlower_l	cpp	adapter	g_towlower_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+towupper_l	cpp	adapter	g_towupper_l	medium	the locale is not a Mac one; the Mac's Unicode tables stand in for ICU's, and the answers differ (see the classes in api36-differences.txt)
+truncate	cpp	adapter	g_truncate	easy	errno numbers differ above 34 and for 11: translate after a failure
+umask	test	adapter	g_umask	easy	errno numbers differ, and Android's mode_t is 32 bits where the Mac's is 16
+ungetc	cpp	adapter	g_ungetc	easy	a stream may be an element of __sF, which has to be turned into the host's; errno
+ungetwc	cpp	adapter	g_ungetwc	medium	a stream may be an element of __sF; wide characters are UTF-8 whatever the process's locale; WEOF and errno
+unlinkat	cpp	adapter	g_unlinkat	medium	AT_FDCWD is -100 against -2 and the AT_ flags differ; errno
+uselocale	cpp	adapter	g_uselocale	medium	locale_t is a library's own object here: Android has only C and C.UTF-8, and other names and mask bits
+usleep	test	direct	-	-	same arguments, results, errno values and meaning
+utimensat	cpp	adapter	g_utimensat	medium	AT_FDCWD is -100 against -2 and the AT_ flags differ; errno
+vasprintf	cpp	adapter	g_vasprintf	hard	variable arguments (AAPCS va_list: general and vector registers, then the stack; Apple's are 8 bytes each on the stack) and a 128-bit long double, which the Mac can't print
+vfprintf	cpp	adapter	g_vfprintf	hard	variable arguments (AAPCS va_list: general and vector registers, then the stack; Apple's are 8 bytes each on the stack) and a 128-bit long double, which the Mac can't print
+vsnprintf	cpp	adapter	g_vsnprintf	hard	variable arguments (AAPCS va_list: general and vector registers, then the stack; Apple's are 8 bytes each on the stack) and a 128-bit long double, which the Mac can't print
+vsscanf	cpp	adapter	g_vsscanf	hard	variable arguments, and a %Lf writes 16 bytes to the address, not 8
+vswprintf	test	adapter	g_vswprintf	hard	as printf, with wide text, whose %s and %ls differ, and -1 with errno 75 when the room is too small
+wcrtomb	cpp	adapter	g_wcrtomb	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+wcscoll_l	cpp	adapter	g_wcscoll_l	easy	wchar_t is unsigned on Android, so the order differs
+wcslen	cpp	direct	-	-	same arguments, results, errno values and meaning
+wcsnrtombs	cpp	adapter	g_wcsnrtombs	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+wcsrtombs	test	adapter	g_wcsrtombs	medium	mbstate_t is 4 bytes against 128, always UTF-8; Android's rules for part of a character, surrogates and what lies past 0x10ffff
+wcstod	cpp	adapter	g_wcstod	easy	the Mac's follows the process's locale
+wcstof	cpp	adapter	g_wcstof	easy	the Mac's follows the process's locale
+wcstol	cpp	adapter	g_wcstoll	easy	text without a number and base 1 leave errno otherwise than on the Mac
+wcstold	cpp	adapter	g_wcstold	hard	long double has 128 bits on Android and 64 on the Mac: parsed exactly, rounded once, answered in q0
+wcstoll	cpp	adapter	g_wcstoll	easy	text without a number and base 1 leave errno otherwise than on the Mac
+wcstoul	cpp	adapter	g_wcstoull	easy	text without a number and base 1 leave errno otherwise than on the Mac
+wcstoull	cpp	adapter	g_wcstoull	easy	text without a number and base 1 leave errno otherwise than on the Mac
+wcsxfrm_l	cpp	adapter	g_wcsxfrm_l	easy	the locale is not a Mac one and changes nothing on Android
+wctob	cpp	adapter	g_wctob	easy	ASCII only, whatever the process's locale
+wmemchr	cpp	direct	-	-	same arguments, results, errno values and meaning
+wmemcmp	cpp	adapter	g_wmemcmp	easy	wchar_t is unsigned on Android, so the order differs
+write	test	adapter	g_write	easy	errno numbers differ above 34 and for 11: translate after a failure
