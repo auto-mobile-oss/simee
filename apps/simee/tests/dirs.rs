@@ -44,6 +44,8 @@ impl Root {
         }
         c.env("ANDROID_HOME", self.at("sdk")).env("ANDROID_AVD_HOME", self.at("avd")).env("ANDROID_USER_HOME", self.at("android"));
         c.env_remove("ANDROID_SDK_ROOT");
+        // No `adb`: it makes an empty `$HOME/.android` whatever `ANDROID_USER_HOME` says.
+        c.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
         c
     }
 

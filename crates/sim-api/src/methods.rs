@@ -745,6 +745,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          at most 100 characters, with no control, format or invisible character, not `booted`, a UDID's shape or any device's id, and unique among the platform's devices ignoring case",
     ),
     (
+        "relocate",
+        "device, to, dry_run?(true), plan_token?",
+        "Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. \
+         With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the \
+         file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, \
+         compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole \
+         device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that \
+         name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call",
+    ),
+    (
         "export",
         "device, to; iOS: set?",
         "Pack a shut-down device into a portable bundle at `to` (a .tar file, else a new directory) with no host path in it: \
@@ -4539,6 +4549,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // An AVD to another AVD home (#5613).
+    "relocate",
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
     // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).
@@ -4733,7 +4745,7 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
 /// The simulators [`resolve`] and [`ios_device_exists`] select from: the host's, or under test the
 /// session's `fake_simulators` when a test sets them. Listing the host's asks the simulator
 /// service, which on a busy CI Mac can take past a test's timeout (#4141).
-fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+pub(crate) fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
     #[cfg(test)]
     if let Some(sims) = &s.fake_simulators {
         return Ok(sims.clone());
@@ -6475,7 +6487,7 @@ fn undo_made(s: &mut Session, method: &str, result: &Value) -> String {
 
 /// The long methods (past admission) a watched call reports the phases of, and stops before
 /// starting when canceled. Their work can't be interrupted from here once it runs.
-const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "mem_leaks", "mem_heap"];
+const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "relocate", "mem_leaks", "mem_heap"];
 
 /// What a long method is doing, and what it has done, in a step's message.
 fn phase_words(method: &str) -> (&'static str, &'static str) {
@@ -6489,6 +6501,7 @@ fn phase_words(method: &str) -> (&'static str, &'static str) {
         "shutdown" => ("shutting down", "shut down"),
         "export" => ("exporting", "exported"),
         "import" => ("importing", "imported"),
+        "relocate" => ("moving", "moved"),
         "mem_leaks" => ("finding the leaks of", "found the leaks of"),
         "mem_heap" => ("reading the heap of", "read the heap of"),
         _ => ("running", "ran"),
@@ -6503,7 +6516,7 @@ fn subject(method: &str, p: &Value) -> String {
         "create" => get("name").to_owned(),
         "clone" => format!("{device} as {}", get("name")),
         "install" => format!("{} on {device}", get("path")),
-        "export" => format!("{device} to {}", get("to")),
+        "export" | "relocate" => format!("{device} to {}", get("to")),
         "import" => format!("{} as {}", get("from"), get("name")),
         "mem_leaks" | "mem_heap" => match (crate::params::app_param(p), p.get("pid").and_then(Value::as_u64)) {
             (Some(app), _) => format!("{app} on {device}"),
@@ -7036,6 +7049,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        // Finds `device` itself: a move being finished has taken it out of the listing (#5613).
+        "relocate" => crate::relocate::call(s, p),
         // Name no device: the device set's goldens (#1100).
         "golden_ensure" | "golden_list" => {
             if opt_platform(p)? == Some(Platform::Android) {
