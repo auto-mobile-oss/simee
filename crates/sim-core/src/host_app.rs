@@ -187,6 +187,12 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("native", "android.os.GraphicsEnvironment.setLayerPaths", "returns nothing: where to look for GPU debug layers"),
     ("native", "android.os.Process.getProcessGroup", "0: read only to name a thread's scheduling group in a trace of slow messages"),
     ("native", "android.os.Process.setArgV0Native", "returns nothing: the process's name in a process list"),
+    (
+        "native",
+        "android.os.Process.setThreadPriority",
+        "returns nothing: how much of the processor a thread gets, which changes when work is done and not what",
+    ),
+    ("native", "android.os.Trace.nativeIsTagEnabled", "false: no trace is being taken, so nothing is written to one"),
     ("native", "android.tracing.perfetto.DataSource.nativeCreate", "a handle only the other tracing functions take"),
     (
         "native",
@@ -249,6 +255,16 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
         "native",
         "android.view.SurfaceControl.nativeSetTransformHint",
         "returns nothing: how a turned screen's buffers are turned, and this one never turns",
+    ),
+    (
+        "native",
+        "android.view.SurfaceSession.nativeCreate",
+        "a handle only the other surface functions take, and each of those is listed itself when called",
+    ),
+    (
+        "native",
+        "android.view.SurfaceSession.nativeDestroy",
+        "returns nothing: frees a session that is a stand-in too, with nothing to free",
     ),
     ("native", "com.android.internal.os.BinderInternal.handleGc", "returns nothing: binder's own count after a garbage collection"),
     (
@@ -356,6 +372,11 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
         "service",
         "com.android.internal.inputmethod.IImeTracker.onStart",
         "a name for the record of a request for the keyboard, which is listed itself",
+    ),
+    (
+        "service",
+        "com.android.internal.view.IInputMethodManager.isImeTraceEnabled",
+        "false: whether the keyboard's service is recording a trace, and there is none",
     ),
 ];
 
