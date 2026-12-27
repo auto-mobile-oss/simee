@@ -27,6 +27,10 @@ if ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
   echo 'simee: /dev/kvm is missing or not open to this user, so devices run on simee'"'"'s own CPU, which is much slower. Run the container with: --device /dev/kvm --group-add $(stat -c %g /dev/kvm)' >&2
 fi
 
+# No device runs yet in this container. A record that a killed one left on the volume names a PID, which another
+# process can have here, and its device would count as running.
+rm -f /data/Library/Caches/TemporaryItems/avd/running/pid_*.ini
+
 # To stderr, as all of this: stdout is the protocol in `simee mcp`.
 if ! emu -accel-check >&2; then
   echo 'simee: nothing in this container can run an Android guest, for the reasons above. The image has no QEMU and does not fetch one: give the container /dev/kvm, or lift what stops simee'"'"'s own CPU.' >&2

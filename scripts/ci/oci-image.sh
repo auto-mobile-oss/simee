@@ -18,14 +18,31 @@ image=${1:?image} out=${2:?output dir}
 mkdir -p "$out"
 box=simee-oci-$$
 volume=$box-data
+avd=/data/avd/ci.avd
+# logs: what the containers there are, and the device's emu, have printed.
+logs() {
+  local c
+  for c in "$box" "$box-mcp"; do
+    docker container inspect "$c" >/dev/null 2>&1 || continue
+    echo "--- docker logs $c"
+    docker logs "$c" 2>&1 | tail -100 || true
+  done
+  if docker cp "$box:$avd/simee/emu.log" "$out/emu.log" >/dev/null 2>&1; then
+    echo "--- emu.log"
+    tail -100 "$out/emu.log"
+  fi
+}
 fail() {
   echo "::error::$1"
-  docker logs "$box" 2>&1 | tail -50 || true
+  logs
   exit 1
 }
 cleanup() {
   docker logs "$box" >"$out/container.log" 2>&1 || true
-  docker cp "$box:/data/avd/ci.avd/simee/." "$out/" >/dev/null 2>&1 || true
+  local log
+  for log in emu.log console.log; do
+    docker cp "$box:$avd/simee/$log" "$out/$log" >/dev/null 2>&1 || true
+  done
   docker rm -f "$box" "$box-mcp" >/dev/null 2>&1 || true
   docker volume rm "$volume" >/dev/null 2>&1 || true
 }
@@ -36,7 +53,7 @@ refuses() {
   local want=$1 rc=0 said
   shift
   said=$(timeout 120 docker run --rm "$@" 2>&1 </dev/null) || rc=$?
-  echo "$said" | tail -5
+  echo "$said"
   { [ "$rc" != 0 ] && [ "$rc" != 124 ]; } || fail "it should have refused, and exited $rc (124: still running after 120 s): $*"
   grep -qiF -- "$want" <<<"$said" || fail "the refusal doesn't say '$want'"
 }
@@ -50,7 +67,11 @@ found=$(docker run --rm --user 0 "$image" find / -xdev \( -name 'qemu-system*' -
 echo "::endgroup::"
 
 echo "::group::No license, no download"
-refuses "Android Software Development Kit License" "$image" serve
+# Each package names its own license, and platform-tools comes first: its stable version is under this one.
+refuses "needs your acceptance of the Android Software Development Kit License Agreement" -v "$volume:/data" "$image" serve
+found=$(docker run --rm -v "$volume:/data" "$image" \
+  find /data \( -name '*.zip*' -o -name '*.tar.gz*' -o -name platform-tools -o -name system-images -o -name licenses \))
+[ -z "$found" ] || fail "without the license the start left $found"
 echo "::endgroup::"
 
 # wait_up <seconds>: until the server in the box answers.
@@ -76,9 +97,9 @@ boot() {
   echo "$(($(date +%s%3N) - start)) ms from simee boot to sys.boot_completed" | tee "$out/$1"
   inside 10 adb devices | tee "$out/adb-devices.txt"
   grep -qE '^emulator-5554[[:space:]]+device$' "$out/adb-devices.txt" || fail "adb devices doesn't list emulator-5554"
-  pid=$(inside 10 pgrep -x emu) || fail "no emu runs in the container"
+  pid=$(inside 10 pgrep -o -x emu) || fail "no emu runs in the container"
   grep -q '^anon_inode:kvm-vcpu' <<<"$(inside 10 find "/proc/$pid/fd" -type l -printf '%l\n')" || fail "emu holds no KVM vCPU"
-  if inside 10 grep -F "running SwiftShader" /data/avd/ci.avd/simee/emu.log; then fail "lavapipe lacks a library in the image"; fi
+  if inside 10 grep -F "running SwiftShader" "$avd/simee/emu.log"; then fail "lavapipe lacks a library in the image"; fi
 }
 # stop: `docker stop`, which has to end the server and the device without the SIGKILL.
 stop() {
@@ -100,6 +121,9 @@ stop
 echo "::endgroup::"
 
 echo "::group::Second start, on the same volume"
+# With the record a killed container leaves of its device, naming a PID that is alive in the next one (1 always is).
+docker run --rm -v "$volume:/data" "$image" sh -c 'cd /data/Library/Caches/TemporaryItems/avd/running &&
+  printf "%s\n" port.serial=5554 port.adb=5555 avd.name=ci avd.dir=/data/avd/ci.avd emulator=simee >pid_1.ini'
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 docker start "$box" >/dev/null
 wait_up 60
@@ -135,9 +159,9 @@ status() {
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
     https://localhost:8377/mcp
 }
-code=$(status)
+code=$(status) || fail "curl could not ask the server"
 [ "$code" = 401 ] || fail "a client with no token got $code, not 401"
-code=$(status -H "Authorization: Bearer $(docker exec "$box-mcp" cat /data/state/mcp-token)")
+code=$(status -H "Authorization: Bearer $(docker exec "$box-mcp" cat /data/state/mcp-token)") || fail "curl could not ask the server"
 [ "$code" = 200 ] || fail "a client with the token got $code, not 200"
 echo "::endgroup::"
 echo "the image boots API 36 on KVM: $(cat "$out/first-boot.txt"); again: $(cat "$out/second-boot.txt")"
