@@ -1,7 +1,18 @@
-# XR on KVM, main of 2026-12-27: 8 AVDs, two boots each, and 2 with run 51965608823's emu (267e89010), which has the renderer release before.
-# Fixed on 2026-12-27, before the run. A boot is bad if its logcat has `dequeueBuffer failed, error = -110` followed by an abort of the same
-# process. One bad boot of the 16 makes an issue, with the count and its 95% interval; none makes no issue, and says at most 17% of boots (the
-# 95% limit). The 4 boots with the old emu are too few to compare: they can only show that the fault is older than the new release.
-kvm 34:google-xr 34:google-xr 34:google-xr 34:google-xr
-kvm 34:google-xr 34:google-xr 34:google-xr 34:google-xr
-kvm 34:google-xr 34:google-xr build=51965608823
+# The images x86-images.yml does not list, two boots each on simee's own CPU, a failed one once more; 36.1, 37.0 and 37.1 first. The emu is main of 2026-12-27, from run 52090573921.
+# Not here: 36:ai-glasses, which has a license of its own (microxr-sysimage-license) that nobody has accepted for this repository.
+soft 36.1:android-wear-signed 37.0:android-wear-signed 36.1:google_apis
+soft 37.0:google_apis 36.1:google_apis_playstore 37.0:google_apis_playstore
+soft 37.1:google_apis_ps16k 37.0:google_apis_ps16k 36.1:google_apis_ps16k
+soft 37.1:google_apis_playstore_ps16k 37.0:google_apis_playstore_ps16k 36.1:google_apis_playstore_ps16k
+soft 36.1:android-automotive-playstore 36.1:android-automotive-ps16k 37.1:android-desktop
+soft 37.0:google_atd 37.0:aosp_atd
+soft 35-ext15:android-wear 35:android-wear 38.0-beta2:google_apis_ps16k
+soft 38.0-beta2:google_apis_playstore_ps16k 37.2:google_apis_playstore_ps16k 36:google_apis_playstore_ps16k
+soft 35:google_apis_playstore_ps16k 36:google-tv-ps16k 36:google_apis_tablet
+soft 35:google_apis_tablet 36:google_apis_playstore_tablet 35:google_apis_playstore_tablet
+soft 35-ext15:google_apis 36-ext19:google_apis 35-ext15:google_apis_playstore
+soft 36-ext19:google_apis_playstore 35-ext15:android-automotive-playstore 34:android-desktop
+soft 34:android-xr-v3-playstore 34:android-xr-preview-playstore
+soft 37.2:google_atd 35:google_atd 37.2:aosp_atd
+soft 36:aosp_atd 35:aosp_atd canary-20261209:google_apis_ps16k
+soft 34-ext9:android-automotive-playstore
