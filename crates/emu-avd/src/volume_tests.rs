@@ -100,6 +100,8 @@ fn clone_write_and_move(dir: &Path) -> Result<(), String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let home = dir.join("t/avd");
     let disks = home.join("dev.avd/simee");
+    // What a failed try left.
+    let _ = std::fs::remove_dir_all(dir.join("t"));
     std::fs::create_dir_all(&disks).map_err(|e| text(&e))?;
     std::fs::write(home.join("dev.avd/config.ini"), "AvdId=dev\n").map_err(|e| text(&e))?;
     let (golden, disk) = (dir.join("t/golden.img"), disks.join("userdata.img"));

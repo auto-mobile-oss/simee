@@ -494,16 +494,16 @@ impl Env {
                 return refuse(format!("{name} {busy}; stop it before moving it"));
             }
         }
-        // Held to the end, so simee's emulator can't start it meanwhile. The stock emulator
+        // Held until the original is out of sight, so simee's emulator can't start it meanwhile. The stock emulator
         // doesn't look at it: what it would change is seen below, before the original goes.
-        let mut _held = None;
+        let mut held = None;
         if state_dir(&f.from).is_dir() {
             let at = state_dir(&f.from).join("instance.lock");
             let lock = File::create(&at).map(Unlocking).map_err(io_at(&at))?;
             if !try_lock_settled(&lock) {
                 return refuse(format!("{name} is running; stop it before moving it"));
             }
-            _held = Some(lock);
+            held = Some(lock);
         }
         let go = |name: &str| if step(name) { Ok(()) } else { refuse(format!("stopped at {name}")) };
         let pointer = home.join(format!("{name}.ini"));
@@ -561,6 +561,8 @@ impl Env {
         }
         sync_dir(&self.avd_home);
         go("remove the old directory")?;
+        // NFS keeps a removed file that is still open, under another name, and with it the directory.
+        drop(held.take());
         remove_dir(&gone)?;
         go("remove the note")?;
         let at = Note::at(&f.to);
