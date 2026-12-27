@@ -6839,7 +6839,7 @@ mod tests {
         // Not installed is already uninstalled (#4205), no longer `DELETE_FAILED_INTERNAL_ERROR`.
         assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.missing.app"})), Ok(json!({"already": true})));
         let err = run(&mut s, "launch", json!({"bundle_id": "com.missing.app"})).expect_err("no launcher");
-        assert!(err.contains("has no launcher activity"), "{err}");
+        assert!(err.starts_with("app_not_installed: `com.missing.app` isn't installed"), "{err}");
         let err = run(&mut s, "install", json!({"path": root.join("absent.apk")})).expect_err("absent");
         assert!(err.ends_with("isn't a file"), "{err}");
         let err = run(&mut s, "open_url", json!({"url": "nowhere://x"})).expect_err("no handler");
