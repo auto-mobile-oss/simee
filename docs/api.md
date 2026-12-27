@@ -313,6 +313,7 @@ screenshot says to use native. Other methods refuse the key.
 | `crash_app` | `kill` in the same `adb shell` as a `pidof` check that the pid is still the app's (`su 0` where the shell user may not), DropBox's report by pid, over simee's own adb client | the same over `adb` | kill(2) right after a check of the pid's launchd label, the host's `.ips` by bundle and pid | `simctl spawn` `launchctl kill`, the same `.ips` |
 | `apps` (`type`, `search`) | simee's guest agent (API 30+): the package service's packages and launcher activities, and each name from its APK's resources in the device's language | one `adb shell` of `pm list packages`, `cmd package query-activities` and `dumpsys package packages`; no shell command prints a name, so `label` is null | CoreSimulator's app records and each bundle's `Info.plist` | `xcrun simctl listapps` and the same `Info.plist` |
 | `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host, or a system app's bundle in the runtime root | `xcrun simctl get_app_container` (a booted device) |
+| `stand_ins` | the log read by simee's guest agent, as `logs` (API 30+) | `adb logcat -d` | n/a | n/a |
 | `jobs`, `alarms` | missing (the app_process server's JobScheduler and AlarmManager reads) | `adb shell dumpsys jobscheduler`, `dumpsys alarm`, `cmd jobscheduler run` | n/a | n/a |
 | `media_session` | `dumpsys media_session` and `cmd media_session dispatch` over simee's own adb client (no `adb` binary; devices simee's emu runs) | the same through `adb shell` | n/a | n/a |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
@@ -340,6 +341,11 @@ store_password, key_password?}, modules?, local_testing?}` signs an `.aab`'s APK
 passwords from files only you can read, never its command line) and names the feature modules to install. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
 build and the other usual `pm` failures say what to pass; a stalled install says it timed out after 300 s. The native path needs
 simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why.
+
+An install the package manager refuses ends with what `apk_check` (#5474) finds of its .apk files, one `apk_check: <sentence>
+(<code>, <file>)` line each: libraries for no ABI the device runs, a missing or mismatched split, a `minSdkVersion` above the
+device's, no signature or another signer's. Only a refusal runs the check, so a good install costs nothing more, and a check that
+can't run leaves the error as it was. `apk_check {path, paths?, device?}` runs it before an install, with no device needed.
 
 Two guards, on `install` and `uninstall` (#4780). `signing_sha256` is the complete set of certificates the installed app must be
 signed with, as `app_info` lists them; any other set, or one that can't be read, is refused and the app is left as it is
@@ -1065,6 +1071,21 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `stand_ins` (#5473), Android only, lists what the device's apps used that it only stands in for or lacks, once per app and feature
+  since the device booted: `{app, feature, instead, evidence, at}`, where `instead` is what the device does instead and `evidence` the
+  log line that shows it. It reads the device's `main` and `system` log by `logs`' two paths and knows three kinds of line. The Play
+  services library inside an app logs that the image has no Google Play services, or no Play Store. `SystemServiceRegistry` logs a
+  system service the device doesn't run, for which `getSystemService` answers null (the system's own processes log the same at every boot;
+  those are left out). `CameraService` logs each app that opens a camera, which on an emulator has no lens behind it. The app is the
+  one the line names, else the one `ActivityManager` started with that pid, else the running process with it; a line none of them names is
+  left out. `crash_reports` repeats each one its app had used by the time of the crash, as a `Stand-in:` line under the report's first
+  line; when the log can't be read the reports come without them, and `stand_ins` says why.
+  What it can't tell on Android: a use whose line the log has already dropped (its buffers hold the newest lines only), a sensor
+  that never changes, a key kept without secure hardware, a radio with no network behind it, and a feature an app finds missing without a
+  log line (`hasSystemFeature`, or a Play services check that its own code makes).
+  On iOS there is none: a simulator's frameworks answer that a feature is missing inside the app's own process (AVFoundation lists no
+  camera, for one), CoreSimulator has no I/O port that reports it ([research/audio-camera.md](research/audio-camera.md) lists the ports), and
+  simee knows of no line in the device's log that names the app and what it asked for. The call is refused with that reason.
 - `failures_watch` (#2469) is `crash_reports` as a feed, a long poll that keeps nothing on the host. Its cursor is the time
   of the newest DropBox entry the caller has seen and how many entries of each tag were seen at that time (`tag:n`), so
   failures in one second, even of one tag, are each delivered once, whichever order they arrive in. A call without a cursor answers `{cursor, failures: []}` (where the feed stands; the past is in
