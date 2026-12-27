@@ -305,7 +305,11 @@ class ProtoViewerServices(
 internal fun protoViewerMcpAbout(versionCode: Long, versionName: String?): McpAbout =
   McpAbout(versionCode, versionName, protoViewerCapabilities)
 
-/** Capabilities of the renderer and the app-owned modules registered by ViewerActivity. */
+/**
+ * Capabilities of the renderer and the app-owned modules registered by ViewerActivity. A module
+ * that captures, plays or sends anything new may break a promise in `docs/protoviewer/privacy.md`:
+ * change that page with it.
+ */
 internal val protoViewerCapabilities: Set<String>
   get() =
     AutoMobilePrototype.capabilities +
