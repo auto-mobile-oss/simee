@@ -559,6 +559,11 @@ impl VirtioPci {
             }
             (0x1a, 2) => {
                 self.forget(&mut s);
+                // Over PCI a driver can't clear `queue_enable`. What Linux does as it takes a running queue away (it frees the
+                // rings right after, as when the guest suspends) is this.
+                if v == u32::from(NO_VECTOR) {
+                    s.core.set_ready(sel, false);
+                }
                 let mut m = self.router.lock();
                 let v = m.valid(v);
                 if let Some(qv) = m.queue_vectors.get_mut(sel) {
@@ -1312,6 +1317,59 @@ mod tests {
         assert_eq!([c.r(0x10, 2), c.r(0x1a, 2)], [u64::from(NO_VECTOR); 2]);
         assert_eq!(c.r(0x1c, 2), 0, "no queue");
         assert!(msi.take().is_empty());
+    }
+
+    /// Linux's virtio-input driver suspends without a reset: it takes its queues' vectors away and frees the rings.
+    #[test]
+    fn a_running_queue_that_loses_its_vector_is_taken_down() {
+        struct Input(Arc<Mutex<Vec<usize>>>);
+        impl VirtioDevice for Input {
+            fn device_id(&self) -> u32 {
+                18
+            }
+            fn features(&self) -> u64 {
+                0
+            }
+            fn num_queues(&self) -> usize {
+                2
+            }
+            fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
+            fn activate(&mut self, _act: crate::virtio::Activation) -> Result<(), String> {
+                Ok(())
+            }
+            fn notify(&mut self, _queue: u16) {}
+            fn reset(&mut self) {}
+            fn taken_down(&mut self, queue: usize) {
+                self.0.lock().expect("lock").push(queue);
+            }
+        }
+        let down = Arc::new(Mutex::new(Vec::new()));
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let bars = VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 };
+        let msi = Arc::new(TestMsi::default());
+        let f = VirtioPci::new(Box::new(Input(down.clone())), mem, Arc::new(TestLine::default()), msi, bars);
+        let c = Common(&f);
+        let vector = |queue, v: u16| {
+            c.w(0x16, 2, queue);
+            c.w(0x1a, 2, u64::from(v));
+        };
+        c.w(0x08, 4, 1);
+        c.w(0x0c, 4, F_VERSION_1 >> 32);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+        // Queue 1 stays unused.
+        vector(0, NO_VECTOR);
+        c.w(0x20, 8, RAM_BASE + 0x1000);
+        c.w(0x1c, 2, 1);
+        vector(0, 1);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
+        vector(0, 2);
+        assert!(down.lock().expect("lock").is_empty(), "another vector is no end");
+        vector(1, NO_VECTOR);
+        vector(0, NO_VECTOR);
+        vector(0, NO_VECTOR);
+        assert_eq!(*down.lock().expect("lock"), [0], "once, and only the one in use");
+        c.w(0x16, 2, 0);
+        assert_eq!(c.r(0x1c, 2), 0);
     }
 
     /// A device with nothing but shared memory regions.
