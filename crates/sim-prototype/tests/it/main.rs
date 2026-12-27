@@ -30,4 +30,5 @@ mod shared_elements;
 mod state_types;
 mod stores;
 mod swiftui_export;
+mod web_page;
 mod widgets;

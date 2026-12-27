@@ -26,16 +26,30 @@ internal interface PrototypeWebPage {
   fun reload()
 }
 
-/** Each runtime gets its own attached pages; registering the host never creates a WebView. */
+/** Opens a link the user tapped on a pinned page outside the app; called on the main thread. */
+@InternalAutoMobilePrototypeApi
+fun interface PrototypeOutsideLinks {
+  fun open(url: String)
+}
+
+/**
+ * Each runtime gets its own attached pages; registering the host never creates a WebView. With
+ * [outside] every page is pinned to the URL its spec authored, so it can't be used to browse, and
+ * links go there instead: release builds pass it (#4065).
+ */
 @InternalAutoMobilePrototypeApi
 class PrototypeWebViewModule(
   internal val fetcher: PrototypeWebFetcher,
   private val main: PrototypeMainThread = AndroidPrototypeMainThread(),
+  internal val outside: PrototypeOutsideLinks? = null,
 ) : PrototypePlatformModule {
   private val pages = ConcurrentHashMap<String, PrototypeWebPage>()
   @Volatile
   internal var closed = false
     private set
+
+  internal val pinned: Boolean
+    get() = outside != null
 
   override val name = "webview"
   override val capability = CAPABILITY
@@ -47,7 +61,7 @@ class PrototypeWebViewModule(
     if (closed) PlatformAvailability.Unavailable("Web view module closed")
     else PlatformAvailability.Ready
 
-  internal fun session() = PrototypeWebViewModule(fetcher, main)
+  internal fun session() = PrototypeWebViewModule(fetcher, main, outside)
 
   internal fun attach(id: String?, page: PrototypeWebPage) {
     if (id != null && !closed) pages[id] = page

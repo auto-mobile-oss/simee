@@ -1,6 +1,7 @@
 //! Files a client can fetch over the protocol (#4774): a result too big to send inline, kept as a
 //! file and answered with a summary and a `resource_link`, and the host files a result names (an
-//! exported recording, a crash report, a trace), which a client on another machine can't open.
+//! exported recording, a crash report, a trace), which a client on another machine can't open. A
+//! picture is kept too (#5507): the image block stays, and the structure says where to read it again.
 //! Each is `simee://outputs/{id}`, read whole or in ranges for [`TTL`]. An id is given only to the
 //! client whose call made it, and every read asks the policy again whether that call is allowed,
 //! as a list's next page does ([`crate::tools::Pages`]).
@@ -24,6 +25,9 @@ pub const TTL: Duration = Duration::from_secs(3600);
 
 /// The most kept at once; the oldest go first.
 const KEPT: usize = 256;
+
+/// The most pictures written here kept at once: an agent takes one a step, each up to a few MB.
+const PICTURES: usize = 64;
 
 /// The most a read returns when it names no `length`, and at most.
 const READ: u64 = 1 << 20;
@@ -61,6 +65,7 @@ const FILES: &[(&str, Option<&[&str]>)] = &[
     ("plan_suite", Some(&["report"])),
     ("profile_vm", Some(&["raw", "folded", "trace"])),
     ("pull_file", Some(&["host_path"])),
+    ("record_stop", Some(&["path"])),
     ("recording_export", Some(&["path"])),
     ("recording_frame", Some(&["path"])),
     ("scene_record", Some(&["path"])),
@@ -69,6 +74,10 @@ const FILES: &[(&str, Option<&[&str]>)] = &[
     ("signposts", Some(&["trace_file"])),
     ("wait_idle", Some(&["path"])),
 ];
+
+/// The tools whose answer is a picture, and those whose answer is a frame that may have one.
+const PICTURED: &[&str] = &["screenshot", "recording_frame", "thumbnail", "wait_idle", "scene_render"];
+const FRAMES: &[&str] = &["observe", "watch"];
 
 struct Kept {
     id: String,
@@ -94,6 +103,8 @@ impl Drop for Kept {
 pub struct Outputs {
     dir: Option<PathBuf>,
     inline_max: usize,
+    /// Where a call in a broker session leaves a file of this name ([`sim_api::session_output`]).
+    session: fn(&Value, &str) -> Option<PathBuf>,
     kept: Mutex<VecDeque<Kept>>,
 }
 
@@ -145,7 +156,7 @@ impl Outputs {
         if let Some(dir) = &dir {
             sweep(dir);
         }
-        Outputs { dir, inline_max, kept: Mutex::default() }
+        Outputs { dir, inline_max, session: sim_api::session_output, kept: Mutex::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<Kept>> {
@@ -159,6 +170,11 @@ impl Outputs {
         kept.retain(|k| k.at.elapsed() < TTL);
         while kept.len() >= KEPT {
             kept.pop_front();
+        }
+        let picture = |k: &Kept| k.ours && k.mime.starts_with("image/");
+        if ours && mime.starts_with("image/") && kept.iter().filter(|k| picture(k)).count() >= PICTURES {
+            let oldest = kept.iter().position(picture);
+            oldest.and_then(|at| kept.remove(at));
         }
         let link = json!({"type": "resource_link", "uri": format!("{PREFIX}{id}"), "name": name, "mimeType": mime, "size": size});
         kept.push_back(Kept {
@@ -187,15 +203,67 @@ impl Outputs {
                 self.keep(owner, tool, args, path, false, name)
             })
             .collect();
-        let images = result["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "image"));
-        if !images && let Some((link, text, residue)) = self.spill(owner, tool, args, schema, &result["structuredContent"]) {
-            result["content"] = json!([{"type": "text", "text": text}]);
+        self.picture(owner, tool, args, &links, result);
+        let images: Vec<Value> = result["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "image").cloned().collect();
+        // A picture's own answer is small; a frame with one is as big as any frame.
+        if (images.is_empty() || FRAMES.contains(&tool))
+            && let Some((link, text, residue)) = self.spill(owner, tool, args, schema, &result["structuredContent"])
+        {
+            let text = json!({"type": "text", "text": text});
+            result["content"] = std::iter::once(text).chain(images).collect();
             result["structuredContent"] = residue;
             links.insert(0, link);
         }
         if let Some(content) = result["content"].as_array_mut() {
             content.append(&mut links);
         }
+    }
+
+    /// Says in the structure of a result with a picture where to read the picture again: `uri`,
+    /// `mime_type` and `bytes`, in its `screenshot` for a frame's. A picture that couldn't be written
+    /// is in its block only.
+    fn picture(&self, owner: &str, tool: &str, args: &Value, links: &[Value], result: &mut Value) {
+        if !FRAMES.contains(&tool) && !PICTURED.contains(&tool) {
+            return;
+        }
+        let blocks = result["content"].as_array();
+        let Some(image) = blocks.into_iter().flatten().find(|b| b["type"] == "image") else { return };
+        // A session kept the screenshot already: its file is linked.
+        let link = links.iter().find(|l| l["mimeType"] == image["mimeType"]).cloned().or_else(|| {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(image["data"].as_str()?).ok()?;
+            let ext = if image["mimeType"] == "image/jpeg" { "jpg" } else { "png" };
+            let (path, ours) = self.write(args, &format!("{tool}-{}.{ext}", crate::tasks::new_id()), &bytes)?;
+            self.keep(owner, tool, args, path, ours, format!("{tool} image"))
+        });
+        let Some(link) = link else { return };
+        let before = result["structuredContent"].to_string();
+        let shot = &mut result["structuredContent"];
+        let shot = if FRAMES.contains(&tool) { &mut shot["screenshot"] } else { shot };
+        shot["uri"] = link["uri"].clone();
+        shot["mime_type"] = link["mimeType"].clone();
+        shot["bytes"] = link["size"].clone();
+        // The text says what the structure does.
+        let after = result["structuredContent"].to_string();
+        let text = result["content"].as_array_mut().into_iter().flatten().find(|b| b["text"] == before.as_str());
+        if let Some(text) = text {
+            text["text"] = after.into();
+        }
+    }
+
+    /// Writes `bytes` as `name`: in the artifacts of the session `args` names, else here. Says
+    /// whether the file is the server's to delete.
+    fn write(&self, args: &Value, name: &str, bytes: &[u8]) -> Option<(PathBuf, bool)> {
+        // A session's artifacts are its client's to keep and delete.
+        let session = (self.session)(args, name);
+        let ours = session.is_none();
+        let path = match session {
+            Some(path) => path,
+            None => self.dir.as_ref()?.join(name),
+        };
+        sim_core::private_file::write(&path, bytes)
+            .map_err(|e| sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: {e}; the result is only sent inline")))
+            .ok()?;
+        Some((path, ours))
     }
 
     /// The link, the text and the inline rest of a result over the limit. `None` leaves it inline:
@@ -213,16 +281,14 @@ impl Outputs {
             serde_json::to_vec(value)
         }
         .ok()?;
-        let path = self.dir.as_ref()?.join(format!("{tool}-{}.json", crate::tasks::new_id()));
-        sim_core::private_file::write(&path, &json)
-            .map_err(|e| sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: {e}; the result is sent inline")))
-            .ok()?;
-        let link = self.keep(owner, tool, args, path.clone(), true, format!("{tool} result"))?;
+        let (path, ours) = self.write(args, &format!("{tool}-{}.json", crate::tasks::new_id()), &json)?;
+        let link = self.keep(owner, tool, args, path.clone(), ours, format!("{tool} result"))?;
         let uri = link["uri"].as_str()?;
         let text = format!(
-            "The full result is {} bytes of JSON, kept for an hour: read the resource {uri} (add ?offset=…&length=… for a part), or on \
+            "The full result is {} bytes of JSON, kept {}: read the resource {uri} (add ?offset=…&length=… for a part), or on \
              this host the file {}. structuredContent holds it with its lists emptied and its long texts cut.",
             json.len(),
+            if ours { "for an hour" } else { "in the session's artifacts" },
             path.display()
         );
         Some((link, text, residue(value, schema)))
@@ -361,6 +427,29 @@ mod tests {
         result
     }
 
+    #[test]
+    fn a_big_result_in_a_session_goes_to_its_artifacts() {
+        let (dir, art) = (Scratch::new("simee-outputs-own"), Scratch::new("simee-outputs-session"));
+        let to: &'static Path = Box::leak(art.join("").into_boxed_path());
+        static ART: OnceLock<&'static Path> = OnceLock::new();
+        ART.get_or_init(|| to);
+        let mut outputs = Outputs::at(Some(dir.join("")), 100);
+        outputs.session = |p, name| (p["owner"] == "session:s1").then(|| ART.get().expect("set").join(name));
+        let value = json!({"nodes": ["x".repeat(400)]});
+        let run = |outputs: &Outputs, args: Value| {
+            let mut result = tools::result("observe", Ok(value.clone()), Era::Modern);
+            outputs.attach("me", "observe", &args, &tools::output_schema("observe", Era::Modern), &mut result);
+            result["content"][0]["text"].as_str().expect("text").to_owned()
+        };
+        let text = run(&outputs, json!({"device": "a", "owner": "session:s1"}));
+        assert!(text.contains(&art.join("").display().to_string()) && text.contains("in the session's artifacts"), "{text}");
+        assert!(run(&outputs, json!({"device": "a"})).contains("kept for an hour"));
+        drop(outputs);
+        let left: Vec<_> = std::fs::read_dir(art.join("")).expect("dir").flatten().map(|f| f.path()).collect();
+        assert_eq!(left.len(), 1, "the session keeps its file");
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&left[0]).expect("file")).expect("json"), value);
+    }
+
     fn link(result: &Value) -> String {
         let blocks = result["content"].as_array().unwrap();
         blocks.iter().find(|b| b["type"] == "resource_link").unwrap()["uri"].as_str().unwrap().to_owned()
@@ -436,6 +525,43 @@ mod tests {
         // A file that has gone says so.
         std::fs::remove_file(&movie).unwrap();
         assert!(outputs.read(&Policy(true), "me", &link(&r)).unwrap_err().message.contains("expired"));
+    }
+
+    #[test]
+    fn a_picture_says_where_to_read_it_again() {
+        let dir = Scratch::new("simee-outputs-picture");
+        let outputs = Outputs::at(Some(dir.join("o")), 300);
+        let shot = json!({"width": 2, "height": 1, "captured_ns": 7, "png": "AJ+Slg=="});
+        let r = shaped(&outputs, "screenshot", shot.clone());
+        let uri = r["structuredContent"]["uri"].as_str().unwrap();
+        assert_eq!(
+            r["structuredContent"],
+            json!({"width": 2, "height": 1, "captured_ns": 7, "uri": uri, "mime_type": "image/png", "bytes": 4})
+        );
+        assert_eq!(r["content"][0]["data"], "AJ+Slg==", "the block stays");
+        assert_eq!(serde_json::from_str::<Value>(r["content"][1]["text"].as_str().unwrap()).unwrap(), r["structuredContent"]);
+        let read = outputs.read(&Policy(true), "me", uri).unwrap();
+        assert_eq!((&read["blob"], &read["mimeType"]), (&json!("AJ+Slg=="), &json!("image/png")));
+
+        // A frame's picture, with the frame over the inline limit.
+        let frame = json!({"seq": 3, "windows": ["x".repeat(400)], "screenshot": shot});
+        let r = shaped(&outputs, "observe", frame);
+        let kept = &r["structuredContent"]["screenshot"];
+        assert_eq!((&kept["bytes"], &kept["captured_ns"], kept.get("png")), (&json!(4), &json!(7), None), "{r}");
+        assert!(outputs.read(&Policy(true), "me", kept["uri"].as_str().unwrap()).unwrap()["blob"] == "AJ+Slg==");
+        assert_eq!(r["content"][1]["type"], "image", "{r}");
+        let whole = outputs.read(&Policy(true), "me", &link(&r)).unwrap();
+        assert!(whole["text"].as_str().unwrap().contains(kept["uri"].as_str().unwrap()), "{whole}");
+
+        // Pictures push out pictures, not the frame kept before them.
+        for _ in 0..PICTURES {
+            shaped(&outputs, "thumbnail", json!({"width": 2, "png": "AJ+Slg=="}));
+        }
+        assert!(outputs.read(&Policy(true), "me", uri).is_err());
+        assert!(outputs.read(&Policy(true), "me", &link(&r)).is_ok());
+        // Nowhere to write: the block is all there is.
+        let r = shaped(&Outputs::at(None, 0), "screenshot", json!({"width": 2, "height": 1, "png": "AJ+Slg=="}));
+        assert_eq!(r["structuredContent"], json!({"width": 2, "height": 1}));
     }
 
     #[test]

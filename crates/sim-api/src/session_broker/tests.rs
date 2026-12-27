@@ -18,6 +18,7 @@ struct Fake {
     leases: BTreeMap<String, String>,
     verdict: &'static str,
     reset_fails: BTreeSet<String>,
+    boot_fails: BTreeSet<String>,
     /// Device id to the third-party apps on it.
     apps: BTreeMap<String, Vec<String>>,
     /// What each `reset {apply}` answers.
@@ -38,6 +39,13 @@ struct Fake {
     restore_answer: Value,
     platform: &'static str,
     goldens: Value,
+    /// The device set's directory: a call that reads the simulators is refused without it, as #409 has it.
+    set: Option<PathBuf>,
+    /// The hardware each device that isn't a `pixel_8` was made as.
+    hardware: BTreeMap<String, &'static str>,
+    /// What `failures_watch` and `logs_watch` have after the open.
+    failures: Value,
+    log: Vec<&'static str>,
     calls: Vec<(String, Value)>,
 }
 
@@ -48,6 +56,7 @@ impl Fake {
             leases: BTreeMap::new(),
             verdict: "admit",
             reset_fails: BTreeSet::new(),
+            boot_fails: BTreeSet::new(),
             apps: BTreeMap::new(),
             reset_answer: json!({"clean": true}),
             clock: Rc::new(Cell::new(1_000)),
@@ -60,6 +69,10 @@ impl Fake {
             restore_answer: json!({"clean": true, "failed": []}),
             platform: "android",
             goldens: json!([]),
+            set: None,
+            hardware: BTreeMap::new(),
+            failures: json!([]),
+            log: Vec::new(),
             calls: Vec::new(),
         }
     }
@@ -100,7 +113,28 @@ impl Methods for Fake {
         if self.admits_at.is_some_and(|at| self.clock.get() >= at) {
             self.verdict = "admit";
         }
+        if matches!(method, "devices" | "runtimes" | "device_types")
+            && let Some(set) = self.set.as_ref().filter(|s| !s.is_dir())
+        {
+            return Err(format!("the device set {} doesn't exist: `create` a device in it to make it", set.display()));
+        }
         match method {
+            "failures_watch" if params["cursor"].is_null() => Ok(json!({"cursor": "f1", "failures": []})),
+            "failures_watch" => Ok(json!({"cursor": "f2", "failures": self.failures})),
+            "logs_watch" => {
+                // A page of one line.
+                let at = params["cursor"].as_str().map_or(0, |c| c.parse::<usize>().expect("cursor"));
+                let line = self.log.get(at).filter(|_| !params["cursor"].is_null());
+                let next = at + usize::from(line.is_some());
+                Ok(json!({"cursor": next.to_string(), "lines": line.into_iter().collect::<Vec<_>>(), "more": next < self.log.len()}))
+            }
+            "logs" => Ok(json!({"lines": self.log, "backend_used": "native"})),
+            "record_start" => Ok(json!({"id": "rec-1"})),
+            "record_stop" => Ok(json!({"id": params["id"]})),
+            "recording_export" => {
+                std::fs::write(params["path"].as_str().expect("path"), b"mp4").expect("writes");
+                Ok(json!({"path": params["path"]}))
+            }
             "golden_list" => Ok(self.goldens.clone()),
             "clone" => {
                 let name = params["name"].as_str().expect("name").to_owned();
@@ -114,12 +148,13 @@ impl Methods for Fake {
                 let names = self.snapshots.get(&device).cloned().unwrap_or_default();
                 Ok(json!({"snapshots": names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()}))
             }
+            "erase" | "unpark" => Ok(Value::Null),
             "devices" => Ok(Value::Array(
                 self.devices
                     .iter()
                     .map(|(id, st)| {
                         json!({"udid": id, "name": id, "state": st, "platform": self.platform, "form_factor": "phone",
-                        "sub_platform": "android", "device_type_id": "pixel_8", "available": true,
+                        "sub_platform": "android", "device_type_id": self.hardware.get(id).copied().unwrap_or("pixel_8"), "available": true,
                         "runtime_id": "system-images;android-35;google_apis;arm64-v8a"})
                     })
                     .collect(),
@@ -127,6 +162,11 @@ impl Methods for Fake {
             "farm_status" => {
                 Ok(json!({"headroom": [{"platform": "android", "verdict": self.verdict}, {"platform": "ios", "verdict": self.verdict}]}))
             }
+            "runtimes" if self.platform == "ios" => Ok(json!([{"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+                "name": "iOS 27.2", "version": "27.2", "build": "1", "available": true, "platform": "ios"}])),
+            "device_types" if self.platform == "ios" => Ok(json!([{"identifier": IPHONE, "name": "iPhone 17", "model": "iPhone18,3",
+                "product_family": "iPhone", "screen_width": 1.0, "screen_height": 1.0, "screen_scale": 3.0,
+                "platform": "ios", "form_factor": "phone"}])),
             "runtimes" => Ok(json!([35, 36].map(|api| json!({
                 "identifier": format!("system-images;android-{api};google_apis;arm64-v8a"), "name": format!("Android {api}"),
                 "version": api.to_string(), "build": "1", "available": true, "platform": "android"})))),
@@ -138,9 +178,11 @@ impl Methods for Fake {
             "create" => {
                 let name = params["name"].as_str().expect("name").to_owned();
                 self.devices.insert(name.clone(), "Shutdown");
-                Ok(json!({"udid": name, "name": name, "state": "Shutdown", "platform": "android", "form_factor": params["form_factor"],
-                    "sub_platform": "android", "device_type_id": params["device"].as_str().unwrap_or("custom"), "available": true,
-                    "runtime_id": params["system_image"]}))
+                let made = |ios: &str, android: &str| params[if self.platform == "ios" { ios } else { android }].clone();
+                let hardware = made("device_type", "device");
+                Ok(json!({"udid": name, "name": name, "state": "Shutdown", "platform": self.platform, "form_factor": params["form_factor"],
+                    "sub_platform": self.platform, "device_type_id": hardware.as_str().unwrap_or("custom"), "available": true,
+                    "runtime_id": made("runtime", "system_image")}))
             }
             "apps" => Ok(json!(self.apps.get(&device).cloned().unwrap_or_default())),
             // The app a file holds is its name: `/tmp/x/com.example.apk` is `com.example`.
@@ -168,6 +210,14 @@ impl Methods for Fake {
             "delete" => {
                 self.devices.remove(&device);
                 Ok(Value::Null)
+            }
+            "boot" if self.boot_fails.contains(&device) => Err("the emulator exited".into()),
+            "boot_many" => {
+                let ids: Vec<&str> = params["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                for id in &ids {
+                    self.devices.insert((*id).to_owned(), "Booted");
+                }
+                Ok(json!({"devices": ids.iter().map(|id| json!({"device": id, "ok": true})).collect::<Vec<_>>()}))
             }
             "boot" => {
                 self.clock.set(self.clock.get() + self.boot_ms);
@@ -204,6 +254,8 @@ impl Methods for Fake {
         Ok((DevicePlatform::Android, p["device"].as_str().unwrap_or_default().to_owned()))
     }
 }
+
+const IPHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
 
 fn state_dir(name: &str) -> sim_core::scratch::Scratch {
     sim_core::scratch::Scratch::new(&format!("simee-sessions-{name}"))
@@ -437,6 +489,60 @@ fn session_open_refuses_apps_it_cannot_put_on_a_device() {
     assert_eq!(t.devices["a"], "Booted", "a device that ran keeps running");
 }
 
+/// `hardware.exact` is the device type: a device somebody named or numbered like one isn't it (#5567).
+#[test]
+fn a_device_named_like_the_hardware_is_not_that_hardware() {
+    let open_exact = |device: &str, hardware: Option<&'static str>, exact: &str| {
+        let dir = state_dir("exact");
+        let mut t = Fake::new(&[(device, "Booted")]);
+        t.hardware.extend(hardware.map(|h| (device.to_owned(), h)));
+        let out = t.open(&dir, &json!({"requirements": {"platform": "android", "hardware": {"exact": exact}}}));
+        (out.map(|o| o["admission"].clone()), t.called("create").len())
+    };
+    // The fake's rows carry the id as both `udid` and `name`.
+    for name in ["Pixel Tablet", "pixel_tablet"] {
+        assert_eq!(open_exact(name, None, name), (Ok(json!("create")), 1), "{name} is a pixel_8");
+    }
+    let (refused, made) = open_exact("my phone", None, "my phone");
+    assert!(refused.expect_err("no hardware is called that").starts_with("unsupported_hardware:") && made == 0);
+    // The id, or the display name of its type, still finds the hardware, whatever the device is called.
+    for exact in ["pixel_tablet", "PIXEL_TABLET", "Pixel Tablet"] {
+        assert_eq!(open_exact("a", Some("pixel_tablet"), exact), (Ok(json!("reuse")), 0), "{exact}");
+    }
+    // A profile `device_types` doesn't list is the AVD's own `hw.device.name`.
+    assert_eq!(open_exact("a", None, "pixel_8"), (Ok(json!("reuse")), 0));
+}
+
+/// A namespace's first iOS open makes the namespace's device set (#5505); a set somebody named and
+/// mistyped is refused as every read of it is (#409).
+#[test]
+fn session_open_makes_only_the_namespaces_own_device_set() {
+    let dir = state_dir("own-set");
+    let resolved = |p: &Path| crate::params::device_set_with(&json!({"set": p.to_str()}), None).expect("a set").expect("named");
+    let own = PathBuf::from(resolved(&dir.join("ios-set")));
+    let p = json!({"requirements": {"platform": "ios", "hardware": {"exact": "iPhone18,3"}}});
+    let ios = |set: &Path| {
+        let mut t = Fake::new(&[]);
+        (t.platform, t.set) = ("ios", Some(set.to_owned()));
+        t
+    };
+
+    let android = json!({"requirements": {"platform": "android"}});
+    make_own_set(&dir, own.to_str(), &android).expect("nothing to do");
+    assert!(!own.exists(), "an Android open leaves it alone");
+    make_own_set(&dir, own.to_str(), &p).expect("makes it");
+    let mut t = ios(&own);
+    let out = t.open(&dir, &p).expect("opens");
+    assert_eq!((&out["created"], &out["admission"]), (&json!(true), &json!("create")));
+    assert_eq!(t.called("create")[0]["device_type"], IPHONE);
+
+    let typo = PathBuf::from(resolved(&dir.join("ios-sett")));
+    make_own_set(&dir, typo.to_str(), &p).expect("not its business");
+    assert!(!typo.exists());
+    let err = ios(&typo).open(&dir, &p).expect_err("refused");
+    assert!(err.contains("ios-sett doesn't exist") && err.contains("create"), "{err}");
+}
+
 #[test]
 fn session_open_matches_the_release_of_the_devices_runtime() {
     let dir = state_dir("os");
@@ -458,7 +564,7 @@ fn session_artifacts_land_in_one_folder_and_close_writes_the_manifest() {
     std::fs::write(art.join("shot.png"), b"abc").expect("writes");
     let id = opened["session"].as_str().expect("session").to_owned();
     let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
-    assert_eq!(out["artifacts"]["files"], 1);
+    assert_eq!((&out["artifacts"]["files"], &out["artifacts"]["incidents"]), (&json!(1), &json!(0)));
     let manifest: Value = serde_json::from_str(&std::fs::read_to_string(art.join("manifest.json")).expect("manifest")).expect("json");
     assert_eq!(manifest["version"], 1);
     assert_eq!(manifest["session"], id);
@@ -525,6 +631,10 @@ fn session_recovery_fails_a_lapsed_session_whose_device_is_gone_without_a_reset(
     assert_eq!(all["sessions"][0]["receipt"]["release"]["outcome"], "destroyed");
     assert_eq!(all["sessions"][0]["receipt"]["release"]["fallback_reason"], "device_lost");
     assert!(after.called("reset").is_empty());
+    let incidents = sim_core::broker::incident_store::IncidentDir::new(dir.join("incidents")).list(None, None).expect("incidents");
+    let incidents = json!(incidents);
+    assert_eq!((incidents.as_array().map(Vec::len), &incidents[0]["device"]), (Some(1), &json!("a")), "{incidents}");
+    assert_eq!(incidents[0]["session"]["session"], all["sessions"][0]["session"]);
 }
 
 #[test]
@@ -940,4 +1050,113 @@ fn a_golden_is_cloned_once_and_reset_after() {
     t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": false, "stale_reason": "its runtime changed"}]);
     let err = t.open(&dir, &p).expect_err("stale");
     assert!(err.starts_with("state_unavailable: the golden `golden-17` is stale (its runtime changed)"), "{err}");
+}
+
+/// What a session's `manifest.json` says.
+fn manifest_of(art: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(art.join("manifest.json")).expect("manifest")).expect("json")
+}
+
+#[test]
+fn a_session_captures_crashes_logs_and_a_recording_from_open_to_close() {
+    for platform in ["android", "ios"] {
+        let dir = state_dir(&format!("capture-{platform}"));
+        let art = dir.join("out");
+        let mut t = Fake::new(&[("a", "Booted")]);
+        t.platform = platform;
+        let p = json!({"requirements": {"platform": platform}, "artifacts": {"dir": art, "capture": ["crashes", "logs", "recording"]}});
+        let opened = t.open(&dir, &p).expect("opens");
+        assert!(opened["artifacts"].get("warnings").is_none(), "{opened}");
+        t.log = vec!["one", "two", "three"];
+        t.failures = json!([{"at": "12-26 10:00:00", "kind": "crash", "tag": "data_app_crash", "process": "com.example", "pid": 7,
+            "package": "com.example", "summary": "boom", "report": "boom\nat a.b"}]);
+        t.calls.clear();
+        let now = t.clock.get();
+        let out = close(&mut t, &dir, &json!({"session": opened["session"]}), now).expect("closes");
+        assert_eq!((&out["artifacts"]["files"], &out["artifacts"]["incidents"]), (&json!(3), &json!(1)), "{out}");
+        let manifest = manifest_of(&art);
+        assert_eq!(manifest["incidents"][0]["summary"], "boom");
+        assert_eq!(manifest["incidents"][0]["file"], "crashes/001-crash-com.example.txt");
+        assert!(manifest["incidents"][0].get("report").is_none(), "the text is in the file");
+        assert_eq!(std::fs::read_to_string(art.join("crashes/001-crash-com.example.txt")).expect("report"), "boom\nat a.b");
+        assert_eq!(std::fs::read_to_string(art.join("logs/device.log")).expect("log"), "one\ntwo\nthree\n");
+        assert!(art.join("recordings/rec-1.mp4").is_file());
+        let calls = t.methods();
+        let at = |m: &str| calls.iter().position(|c| *c == m).expect(m);
+        assert!(at("failures_watch") < at("reset") && at("record_stop") < at("reset"), "{calls:?}");
+        let wait = &t.called("failures_watch")[0]["wait_ms"];
+        assert_eq!(wait, if platform == "ios" { 25_000 } else { 0 });
+    }
+}
+
+#[test]
+fn a_session_whose_device_is_gone_leaves_a_manifest_that_says_so() {
+    let dir = state_dir("capture-lost");
+    let art = dir.join("out");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let p = json!({"requirements": {"platform": "android"}, "artifacts": {"dir": art, "capture": ["crashes"]}});
+    t.open(&dir, &p).expect("opens");
+    t.devices.clear();
+    let now = t.clock.get();
+    list(&mut t, &dir, &json!({}), now).expect("lists");
+    let manifest = manifest_of(&art);
+    assert_eq!(manifest["incidents"], json!([{"kind": "device_lost", "at_ms": now}]));
+    assert!(manifest["warnings"][0].as_str().is_some_and(|w| w.contains("the device is gone")));
+}
+
+#[test]
+fn a_sessions_calls_find_its_artifact_directory_while_it_is_open() {
+    let dir = state_dir("artifact-dir");
+    let art = dir.join("out");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let mut p = want();
+    p["artifacts"] = json!({"dir": art});
+    let opened = t.open(&dir, &p).expect("opens");
+    let session = opened["session"].as_str().expect("session").to_owned();
+    assert_eq!(saved::dir_in(&dir, &session), Some(art.to_path_buf()));
+    assert_eq!(saved::dir_in(&dir, "other"), None);
+    let now = t.clock.get();
+    close(&mut t, &dir, &json!({"session": session}), now).expect("closes");
+    assert_eq!(saved::dir_in(&dir, &session), None);
+}
+
+/// The pool `p` with the candidate `b`, up and idle.
+fn pool_of_b(t: &mut Fake, dir: &Path) {
+    crate::pool_runner::set(dir, "p", &json!({"platform": "android", "warm_min": 1, "candidates": ["b"], "quarantine_after": 1}))
+        .expect("set");
+    crate::pool_runner::run(t, dir, Some("p"), 0).expect("run");
+}
+
+fn member_b(t: &mut Fake, dir: &Path) -> Value {
+    crate::pool_runner::pools(t, dir, Some("p"), 5).expect("pools")["pools"][0]["members"][0].clone()
+}
+
+#[test]
+fn a_session_takes_a_pools_idle_device_first_and_gives_it_back() {
+    let dir = state_dir("pooled");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Shutdown")]);
+    pool_of_b(&mut t, &dir);
+    assert_eq!(member_b(&mut t, &dir)["state"], "idle");
+    let opened = open(&mut t, &dir, &want(), 1_000).expect("opens");
+    assert_eq!(opened["device"], "b", "before `a`, which runs too");
+    assert_eq!((&member_b(&mut t, &dir)["state"], &member_b(&mut t, &dir)["uses"]), (&json!("assigned"), &json!(1)));
+    let out = close(&mut t, &dir, &json!({"session": opened["session"]}), 9_000).expect("closes");
+    assert_eq!((&out["clean"], &out["released"], &out["pool_error"]), (&json!(true), &json!(true), &Value::Null));
+    assert_eq!((&member_b(&mut t, &dir)["state"], &member_b(&mut t, &dir)["idle_since_s"]), (&json!("idle"), &json!(9)));
+}
+
+#[test]
+fn a_pool_device_that_fails_an_open_is_quarantined_and_left_alone() {
+    let dir = state_dir("pool-fault");
+    let mut t = Fake::new(&[("b", "Shutdown")]);
+    pool_of_b(&mut t, &dir);
+    // It stopped since the last pass, and doesn't boot again.
+    t.devices.insert("b".into(), "Shutdown");
+    t.boot_fails.insert("b".into());
+    open(&mut t, &dir, &want(), 1_000).expect_err("the only device fails");
+    assert_eq!(member_b(&mut t, &dir)["state"], "quarantined");
+    assert!(t.leases.is_empty());
+    t.boot_fails.clear();
+    let opened = open(&mut t, &dir, &want(), 2_000).expect("a new device");
+    assert_ne!(opened["device"], "b", "a quarantined device serves no session");
 }

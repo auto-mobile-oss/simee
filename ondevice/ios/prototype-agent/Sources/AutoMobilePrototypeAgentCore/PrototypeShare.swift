@@ -26,7 +26,7 @@ enum PrototypeShareResolution: Equatable {
     }
 }
 
-/// Pure contract reference. System sheet dispatch and fake mode are implemented separately.
+/// The pure share contract. `PrototypeShareModule` runs the call against the system share sheet.
 enum PrototypeShare {
     static let maxTextBytes = PrototypeContractValidator.limit("MAX_PROTOTYPE_SHARE_TEXT_BYTES")
     static let maxImages = PrototypeContractValidator.limit("MAX_PROTOTYPE_SHARE_IMAGES")
@@ -367,15 +367,35 @@ enum PrototypeShare {
                 raw = PrototypeDataPointer.resolve(inputs["event"]?.objectFields, pointer: pointer)
             }
             guard let raw else { return failure(.init(path: "args.\(name)", message: "Share binding is missing")) }
-            var value = bindStrings(raw, inputs)
-            if name == "images", case let .array(array) = value {
-                value = .array(array.map { entry in
-                    guard let pointer = entry.objectFields?["data"]?.stringValue else { return entry }
-                    return PrototypeDataPointer.resolve(inputs["data"]?.objectFields, pointer: pointer) ?? .null
-                })
-            }
-            resolved[name] = value
+            resolved[name] = bindArgument(name, raw, inputs)
         }
+        return resolveBoundShare(resolved, inputs: inputs)
+    }
+
+    /// Fills the `{key}`, `{data:/pointer}`, `{item.field}` and `{index}` placeholders in one
+    /// `share.open` argument whose binding a runtime already resolved, and the `{data}` entries of
+    /// `images`. A placeholder `inputs` (`state`, `data`, `item`, `index`) cannot fill stays as written.
+    static func bindArgument(_ name: String, _ raw: JSONValue, _ inputs: [String: JSONValue]) -> JSONValue {
+        let value = bindStrings(raw, inputs)
+        guard name == "images", case let .array(array) = value else { return value }
+        return .array(array.map { entry in
+            guard let pointer = entry.objectFields?["data"]?.stringValue else { return entry }
+            return PrototypeDataPointer.resolve(inputs["data"]?.objectFields, pointer: pointer) ?? .null
+        })
+    }
+
+    /// `resolvePrototypeShare` for arguments that are plain values already. `inputs` hold the `assets`
+    /// inventory and, once the sheet closed, its `outcome` and `target`.
+    static func resolveBoundShare(
+        _ resolved: [String: JSONValue],
+        inputs: [String: JSONValue]
+    )
+        -> PrototypeShareResolution
+    {
+        func failure(_ error: Violation) -> PrototypeShareResolution { .failure(.init(
+            path: error.path,
+            message: error.message
+        )) }
         let assets = inputs["assets"]?.objectFields ?? [:]
         if let error = argumentsError(resolved, path: "args", assets: Set(assets.keys), resolved: true) {
             return failure(error)

@@ -1,0 +1,8 @@
+# Only the Kotlin library is shrunk: this program is reached by name and by JNI, and its names are in what it reports.
+-keep class simee.host.** { *; }
+-dontobfuscate
+-dontoptimize
+-keepattributes *Annotation*,SourceFile,LineNumberTable
+# The framework's classes aren't given (build.sh says why).
+-dontwarn **
+-ignorewarnings

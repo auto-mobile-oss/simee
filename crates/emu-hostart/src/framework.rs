@@ -138,6 +138,28 @@ pub fn prepare(image: &Path, layoutlib: &Path, cache: &Path, profile: &ApiProfil
     assemble(&dir, layoutlib, profile)
 }
 
+/// The image's `framework-res.apk`, the system's own resources, beside the boot jars [`prepare`] keeps: a run of an
+/// app needs it and a test run doesn't, so it is read out when first asked for.
+pub fn resources(image: &Path, cache: &Path, profile: &ApiProfile, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    let dir = cache_dir(cache, image, profile.api)?.join("system/framework");
+    let apk = dir.join("framework-res.apk");
+    if apk.is_file() {
+        return Ok(apk);
+    }
+    let _lock = lock::take(&dir.join(".resources.lock"), EXTRACT_WAIT, &|| {}, canceled)?;
+    if apk.is_file() {
+        return Ok(apk);
+    }
+    let tmp = dir.join(".resources");
+    let file = File::open(image).map_err(Error::io(image))?;
+    let name = image.display().to_string();
+    with_fs(&file, &name, |fs| fs.copy_files("/system/framework", "framework-res.apk", &tmp))?;
+    std::fs::rename(tmp.join("framework-res.apk"), &apk)
+        .map_err(|e| Error::Setup(format!("{name}: no /system/framework/framework-res.apk: {e}")))?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(apk)
+}
+
 /// How long a call waits for another to finish an extraction, which takes seconds.
 const EXTRACT_WAIT: Duration = Duration::from_secs(600);
 

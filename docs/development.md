@@ -1831,7 +1831,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   verdict with no such check ends the wait at once: mek never made the call. The fallback sits in the job, not in `ci-ok`: the job already has the runner and steps that build the
   APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
   verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
-- `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and `wasm`: `ci.yml`'s `mek-route` job
+- `linux`, `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and `wasm`: `ci.yml`'s `mek-route` job
   (`scripts/ci/mek-route.sh`) waits for mek's checks for all of those `MEK_JOBS` names, on one runner. A job starts on
   GitHub's runners only when mek gave it no answer:
 
@@ -1853,10 +1853,11 @@ The jobs, for the `MEK_JOBS` switch:
 
 - `linux-lint`: `lint` and `rustdoc` with profile `ci`, and `lint` with the codec features. `rustdoc` checks private
   items' docs too, as `scripts/check.sh` does.
-- `linux` (a shadow: **don't name it in `MEK_JOBS`**, mek has only part of its tests): `test`, only the tests Bazel
-  doesn't run on grotz ([bazel.md](bazel.md)): about 4,780 of 15,334 when a change reaches every crate (2026-12-26).
-  Grotz has the other 10,550, the library tests of the crates in `mek/pull-request.js`'s `onGrotz` and `simee`'s binary
-  tests; `ci.yml` runs and gates all of them. It leaves out `simee-emu-kvm`'s KVM tests, which need `/dev/kvm`.
+- `linux`: `test`, every test of the workspace on one machine. mek's machines have no `/dev/kvm`, Chromium, Node,
+  `sqlite3` or Android SDK, and a test that needs one skips itself and passes. The 44 that ran on GitHub's or Namespace's runners and
+  not on mek's (of 15,554, measured 2026-12-26) run in `ci.yml`'s `linux-host`, with `simee-emu-kvm`'s guests and the job's script
+  tests, on a GitHub runner beside mek (`scripts/ci/linux-host-tests.sh`; a test that skips itself there fails it). `ci-ok` wants
+  `linux-host` green whenever mek answered `linux`. When a test starts to need a program mek doesn't have, add its module there.
 - `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.

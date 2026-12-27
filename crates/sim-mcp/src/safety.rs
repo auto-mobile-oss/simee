@@ -57,6 +57,7 @@ pub const CONFIRM: &[&str] = &[
     "perf_record_delete",
     "mem_artifact_delete",
     "recording_delete",
+    "pool_drain",
     "pool_delete",
     "perf_retention",
     "tooling_install",
@@ -80,6 +81,7 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
     "tooling_cleanup",
     "reclaim",
     "create",
+    "pool_drain",
     "pool_delete",
 ];
 
@@ -159,7 +161,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "reclaim" => {
             "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected, or with `trim: true` removes regenerable data (logs, caches, wallpapers) from shut-down iOS simulators and keeps them, or with `dedupe: true` replaces their files identical to another's with clones and keeps them; the default plan only reads)"
         }
-        "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
+        "farm_ceiling" => "when a client limited to some devices sets a limit (it holds every device of this user on the host)",
         "fault" => {
             "for `kind: kill` (the app's processes are killed; also a `kind: kill_profile` whose recipe stops, hibernates or revokes), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
         }
@@ -1072,9 +1074,8 @@ fn what_it_does(
             text("path")
         ),
         "farm_ceiling" => format!(
-            "set the farm's device ceiling to {} (0 clears it): it limits every boot of this user's simee processes on the host, not \
-             only this client's devices",
-            text("ceiling")
+            "set the farm's limits ({args}; 0 clears one): they hold every boot of this user's simee processes on the host, not only \
+             this client's devices"
         ),
         "tooling_policy" => {
             let mut changes: Vec<String> = ["download", "apply", "delete"]
@@ -1343,8 +1344,7 @@ enum Destructive {
 /// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
 /// holds every boot of this user's simee processes, so it asks first. Reading it doesn't.
 fn ceiling_for_some(policy: &ClientPolicy, tool: &str, args: &Value) -> Option<Destructive> {
-    let sets = args.get("ceiling").is_some_and(|v| !v.is_null());
-    (tool == "farm_ceiling" && sets && policy.devices.is_some()).then_some(Destructive::Ceiling)
+    (tool == "farm_ceiling" && sim_api::sets_farm_limits(args) && policy.devices.is_some()).then_some(Destructive::Ceiling)
 }
 
 /// The commands a `console` call sends.

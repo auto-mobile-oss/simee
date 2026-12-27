@@ -13,6 +13,9 @@ simee_library(
         "//crates/sim-mcp:simee-mcp",
         "//crates/sim-rtc:simee-rtc",
     ],
+    dev_deps = [
+        "//crates/sim-prototype:simee-prototype",
+    ],
     test_data = [
         "//:simee_whep_tests_repo_files",
         "//crates/sim-rtc:testdata",

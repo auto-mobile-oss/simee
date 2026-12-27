@@ -9,6 +9,8 @@ pub(crate) mod manifest;
 mod refs;
 mod zip;
 
+pub(crate) use refs::image_references;
+
 use crate::asset;
 use std::borrow::Cow;
 use std::collections::BTreeMap;

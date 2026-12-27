@@ -1880,6 +1880,7 @@ class DoctorResultSummary(TypedDict):
     fail: float
     info: float
     ok: float
+    ready: bool
     warn: float
 
 
@@ -2045,9 +2046,12 @@ class FailuresWatchResultFailuresItem(_FailuresWatchResultFailuresItem, total=Fa
 
 class FarmCeilingResult(TypedDict):
     android: Optional[float]
+    android_boots: Optional[float]
+    android_vcpus: Optional[float]
     by_form_factor: FarmCeilingResultByFormFactor
     ceiling: Optional[float]
     ios: Optional[float]
+    ios_boots: Optional[float]
 
 
 class FarmCeilingResultByFormFactor(TypedDict):
@@ -2059,6 +2063,7 @@ class FarmStatusResult(TypedDict):
     devices: List[Dict[str, Any]]
     dir: Optional[str]
     headroom: List[FarmStatusResultHeadroomItem]
+    limits: List[FarmStatusResultLimitsItem]
     queue: List[FarmStatusResultQueueItem]
     recordings: Optional[FarmStatusResultRecordings]
     running: float
@@ -2070,6 +2075,13 @@ class FarmStatusResultHeadroomItem(TypedDict):
     platform: str
     reasons: List[str]
     verdict: Literal["admit", "hold", "backoff"]
+
+
+class FarmStatusResultLimitsItem(TypedDict):
+    limit: float
+    remaining: float
+    scope: str
+    used: float
 
 
 class _FarmStatusResultQueueItem(TypedDict):
@@ -2664,6 +2676,102 @@ class HitTestResult(TypedDict):
     window: Optional[float]
 
 
+class _HostAppResult(TypedDict):
+    backend_used: Literal["native"]
+    duration_ms: float
+    exact: bool
+    ok: bool
+    output: str
+    output_truncated: bool
+    pid: float
+    runtime: HostAppResultRuntime
+    screen: HostAppResultScreen
+    status: Literal["done", "step_failed", "crashed", "not_started", "refused", "timeout", "exit", "crash"]
+    steps: List[HostAppResultStepsItem]
+    stood_in: List[HostAppResultStoodInItem]
+    timeout_s: float
+
+
+class HostAppResult(_HostAppResult, total=False):
+    activity: str
+    error: str
+    package: str
+    refused: HostAppResultRefused
+    stack: str
+    start_ms: float
+
+
+class _HostAppResultRefused(TypedDict):
+    kind: str
+    name: str
+
+
+_HostAppResultRefusedOptional = TypedDict("_HostAppResultRefusedOptional", {
+    "from": "str",
+}, total=False)
+
+
+class HostAppResultRefused(_HostAppResultRefused, _HostAppResultRefusedOptional, total=False):
+    pass
+
+
+class HostAppResultRuntime(TypedDict):
+    api: float
+    release: str
+
+
+class HostAppResultScreen(TypedDict):
+    dpi: float
+    height: float
+    width: float
+
+
+class _HostAppResultStepsItem(TypedDict):
+    ms: float
+    ok: bool
+    step: str
+    texts: List[str]
+
+
+class HostAppResultStepsItem(_HostAppResultStepsItem, total=False):
+    activity: str
+    elements: List[Dict[str, Any]]
+    error: str
+    home: bool
+    screenshot: Dict[str, Any]
+    stood_in: List[HostAppResultStepsItemStoodInItem]
+    x: float
+    y: float
+
+
+class _HostAppResultStepsItemStoodInItem(TypedDict):
+    kind: Literal["service", "native", "library", "outside"]
+    name: str
+
+
+_HostAppResultStepsItemStoodInItemOptional = TypedDict("_HostAppResultStepsItemStoodInItemOptional", {
+    "from": "str",
+}, total=False)
+
+
+class HostAppResultStepsItemStoodInItem(_HostAppResultStepsItemStoodInItem, _HostAppResultStepsItemStoodInItemOptional, total=False):
+    harmless: str
+
+
+class _HostAppResultStoodInItem(TypedDict):
+    kind: Literal["service", "native", "library", "outside"]
+    name: str
+
+
+_HostAppResultStoodInItemOptional = TypedDict("_HostAppResultStoodInItemOptional", {
+    "from": "str",
+}, total=False)
+
+
+class HostAppResultStoodInItem(_HostAppResultStoodInItem, _HostAppResultStoodInItemOptional, total=False):
+    harmless: str
+
+
 class _HostResult(TypedDict):
     averages: List[Dict[str, Any]]
     hogs: List[HostResultHogsItem]
@@ -2782,9 +2890,12 @@ class HostTestResultRuntime(TypedDict):
 
 
 class IdentityResult(TypedDict):
+    app: str
     build: str
     env: str
     exe: Optional[str]
+    state_dir: Optional[str]
+    version: str
 
 
 class _ImeActionResult(TypedDict):
@@ -4076,6 +4187,17 @@ class NotificationPostResult(_NotificationPostResult, total=False):
     fallback_reason: str
 
 
+class _NotificationPostResult2(TypedDict):
+    backend_used: Literal["native", "stock"]
+    bundle_id: str
+    note: str
+    via: Literal["push"]
+
+
+class NotificationPostResult2(_NotificationPostResult2, total=False):
+    fallback_reason: str
+
+
 class NotificationPostResultNotification(TypedDict):
     actions: List[str]
     bundle_id: str
@@ -4190,6 +4312,7 @@ class ObserveResult(_ObserveResult, total=False):
     primary_window: Optional[ObserveResultPrimaryWindow]
     scope: ObserveResultScope
     screen_identity: Optional[ObserveResultScreenIdentity]
+    screenshot: ObserveResultScreenshot
     sources: List[str]
     suggestions: List[ObserveResultSuggestionsItem]
     supplement: ObserveResultSupplement
@@ -4269,6 +4392,20 @@ class ObserveResultScreenIdentityComponents(TypedDict, total=False):
     navigation_title: str
     presentation: str
     selected_tab: str
+
+
+class _ObserveResultScreenshot(TypedDict):
+    captured_ns: float
+    height: float
+    seq: float
+    skew_ms: Optional[float]
+    width: float
+
+
+class ObserveResultScreenshot(_ObserveResultScreenshot, total=False):
+    backend_used: str
+    fallback_reason: str
+    png: str
 
 
 class ObserveResultSuggestionsItem(TypedDict):
@@ -4948,9 +5085,20 @@ class PlanSuiteResultResultsItem(_PlanSuiteResultResultsItem, total=False):
 
 
 class PoolDeleteResult(TypedDict):
+    deleted: List[str]
     name: str
     removed: List[str]
     shut_down: List[str]
+
+
+class PoolDrainResult(TypedDict):
+    assigned: List[str]
+    cleanup_pending: List[str]
+    drained: List[str]
+    draining: bool
+    errors: List[str]
+    name: str
+    quarantined: List[str]
 
 
 class PoolRunResult(TypedDict):
@@ -4964,6 +5112,7 @@ class _PoolRunResultPassesItem(TypedDict):
 class PoolRunResultPassesItem(_PoolRunResultPassesItem, total=False):
     actions: List[Dict[str, Any]]
     booted: List[str]
+    created: List[str]
     error: str
     errors: List[str]
     failed: List[PoolRunResultPassesItemFailedItem]
@@ -4992,11 +5141,13 @@ class _PoolSetResultPool(TypedDict):
     park: bool
     platform: Literal["android", "ios"]
     quarantine_after: float
+    reset: str
     warm_min: float
 
 
 class PoolSetResultPool(_PoolSetResultPool, total=False):
     max: float
+    requirements: Dict[str, Any]
 
 
 class PoolsResult(TypedDict):
@@ -5009,6 +5160,7 @@ class _PoolsResultPoolsItem(TypedDict):
 
 class PoolsResultPoolsItem(_PoolsResultPoolsItem, total=False):
     candidates: List[str]
+    draining: bool
     error: str
     held_by: Optional[str]
     idle_ttl_s: float
@@ -5019,11 +5171,14 @@ class PoolsResultPoolsItem(_PoolsResultPoolsItem, total=False):
     park: bool
     platform: Literal["android", "ios"]
     quarantine_after: float
+    requirements: Optional[Dict[str, Any]]
+    reset: str
     verdict: Literal["admit", "hold", "backoff"]
     warm_min: float
 
 
 class PoolsResultPoolsItemMembersItem(TypedDict):
+    created: bool
     failures: float
     id: str
     idle_since_s: float
@@ -5249,14 +5404,16 @@ class ProfileVmResultTopItem(TypedDict):
 
 class _PrototypeExportResult(TypedDict):
     bytes: float
-    format: Literal["compose", "swiftui", "embed"]
+    format: Literal["compose", "swiftui", "embed", "web"]
     id: Any
     sha256: str
     warnings: List[str]
 
 
 class PrototypeExportResult(_PrototypeExportResult, total=False):
+    frame: str
     icons_missing: List[str]
+    images_missing: List[str]
     name: str
     package: str
     path: str
@@ -6293,6 +6450,7 @@ class _ScreenshotResult(TypedDict):
 
 class ScreenshotResult(_ScreenshotResult, total=False):
     backend_used: str
+    captured_ns: float
     crop: ScreenshotResultCrop
     fallback_reason: str
     format: str
@@ -7059,11 +7217,9 @@ class SystemAlertPolicyResult(TypedDict):
     mode: Literal["off", "report", "allow", "deny", "allow_once"]
 
 
-class _SystemAlertPolicyResultMatchItem(TypedDict):
+class SystemAlertPolicyResultMatchItem(TypedDict, total=False):
     button: str
-
-
-class SystemAlertPolicyResultMatchItem(_SystemAlertPolicyResultMatchItem, total=False):
+    leave: bool
     text_contains: str
 
 
@@ -8137,6 +8293,21 @@ class WatchResult(_WatchResult, total=False):
     ended: bool
     error: str
     reset: bool
+    screenshot: WatchResultScreenshot
+
+
+class _WatchResultScreenshot(TypedDict):
+    captured_ns: float
+    height: float
+    seq: float
+    skew_ms: Optional[float]
+    width: float
+
+
+class WatchResultScreenshot(_WatchResultScreenshot, total=False):
+    backend_used: str
+    fallback_reason: str
+    png: str
 
 
 class _WearResult(TypedDict):

@@ -7,6 +7,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.JsonObject
 
+/** A module that asks the user for a permission before some of its calls. */
+interface PrototypePromptingModule {
+  /**
+   * Shows the prompt [call] needs and waits for the answer, outside the call's deadline, which
+   * covers what follows. Null when the call can go on, else why it can't. Cancelling ends the wait.
+   */
+  suspend fun authorize(call: PlatformCall): PlatformCallResult?
+}
+
 /**
  * Runtime-owned subscriptions and calls; all mutations and callbacks execute under the host lock.
  */
@@ -37,6 +46,8 @@ internal class PrototypePlatformDispatcher(
     var clipboardBytes: Int = 0
     /** The host chose the result, by queuing it or by setting what the module answers (#4049). */
     var simulated: Boolean = false
+    /** The prototype or its host ended the call; no follow-up runs. A user's cancel is a result. */
+    var ended: Boolean = false
     lateinit var job: Job
   }
 
@@ -173,17 +184,21 @@ internal class PrototypePlatformDispatcher(
   }
 
   private suspend fun runCall(call: Pending, action: PrototypePlatformAction, args: JsonObject) {
-    call.simulated = (registry.module(action.call) as? PrototypeSimulatedModule)?.simulating == true
+    val module = registry.module(action.call)
     val result =
       try {
-        // A permission dialog waits for the user. Teardown/caller cancellation still releases it;
-        // an elapsed wall-clock deadline must not report an error while the OS can still grant.
-        if (action.call == "permissions.request") invokeModule(registry, call, action, args)
+        // The time a prompt is open must not run into the deadline of what comes after it.
+        val refused =
+          (module as? PrototypePromptingModule)?.authorize(PlatformCall(call.id, action.call, args))
+        call.simulated = (module as? PrototypeSimulatedModule)?.simulating == true
+        val deadline = deadlineMs(action)
+        if (refused != null) refused
+        else if (deadline == null) invokeModule(registry, call, action, args)
         else
-          withTimeoutOrNull((action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()) {
-            invokeModule(registry, call, action, args)
-          } ?: failure(PlatformErrorCode.TIMEOUT, "Platform call timed out")
+          withTimeoutOrNull(deadline) { invokeModule(registry, call, action, args) }
+            ?: failure(PlatformErrorCode.TIMEOUT, "Platform call timed out")
       } catch (cancelled: CancellationException) {
+        call.ended = true
         withContext(NonCancellable) {
           exclusively {
             settle(call, failure(PlatformErrorCode.CANCELLED, "Platform call cancelled"))
@@ -220,6 +235,7 @@ internal class PrototypePlatformDispatcher(
         pending.values.toList().also { pending.clear() }
       }
     calls.forEach {
+      it.ended = true
       it.job.cancel()
       limiter.release()
     }
@@ -238,6 +254,7 @@ internal class PrototypePlatformDispatcher(
       }
     subscriptions.forEach { it.cancel() }
     calls.forEach {
+      it.ended = true
       it.job.cancel()
       limiter.release()
     }
@@ -255,6 +272,20 @@ internal class PrototypePlatformDispatcher(
   companion object {
     val MAX_IN_FLIGHT = PrototypePlatformCalls.maxInFlight
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
+
+    /**
+     * How long a call may take, or null to wait. A permission dialog waits for the user even with a
+     * `timeoutMs`: an elapsed deadline must not report an error while the OS can still grant. The
+     * share sheet waits too, unless the action sets `timeoutMs`: the default is far shorter than
+     * choosing where to share. Teardown still ends both. The prompt of a [PrototypePromptingModule]
+     * comes before the deadline starts.
+     */
+    fun deadlineMs(action: PrototypePlatformAction): Long? =
+      when (action.call) {
+        "permissions.request" -> null
+        "share.open" -> action.timeoutMs?.toLong()
+        else -> (action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()
+      }
 
     fun failure(code: PlatformErrorCode, message: String) =
       PlatformCallResult.Failure(PlatformError(code, message.take(512)))

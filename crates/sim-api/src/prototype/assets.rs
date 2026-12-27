@@ -91,6 +91,18 @@ pub(super) fn assets(v: Option<&Value>) -> Result<Vec<Asset>, String> {
     Ok(out)
 }
 
+/// An image's id, type and bytes.
+type Image = (String, &'static str, Vec<u8>);
+
+/// The files of `assets` as images for a web page (`prototype_export`).
+pub(crate) fn images(v: Option<&Value>) -> Result<Vec<Image>, String> {
+    let image = |a: Asset| match a.content {
+        Content::Whole(bytes) if a.kind.mime.starts_with("image/") => Ok((a.id, a.kind.mime, bytes)),
+        _ => Err(format!("prototype: a web page takes PNG, JPEG and WebP images; asset `{}` is {}", a.id, a.kind.mime)),
+    };
+    assets(v)?.into_iter().map(image).collect()
+}
+
 /// The file at `path`: its first bytes say whether it is media, which is only read through for its checksum.
 fn read(id: &str, path: &str) -> Result<Asset, String> {
     let unreadable = |e: std::io::Error| format!("prototype: can't read asset `{id}` ({path}): {e}");

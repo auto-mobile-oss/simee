@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::Android;
-use sim_core::device::DeviceInfo;
 use sim_core::error_detail::app_failure;
 use sim_core::fold::StockPosture;
 use sim_core::form_factor::Posture;
@@ -48,10 +47,6 @@ impl Session {
 
     pub fn backend(&mut self) -> &Android {
         self.android.get_or_insert_with(crate::host_android)
-    }
-
-    pub fn devices(&mut self) -> Vec<DeviceInfo> {
-        self.backend().devices()
     }
 }
 
@@ -1386,7 +1381,7 @@ fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String
                 return image_result(shot.screen.0, shot.screen.1, shot.image, shape.format, shot.bytes, p);
             }
             let shot = d.screenshot_for(&shape)?;
-            shaped_screen_result(&shot.frame, shot.screen, &shot.shape, p)
+            crate::params::captured_at(sim_hostclock::mono_ns(), shaped_screen_result(&shot.frame, shot.screen, &shot.shape, p))
         }
     }
 }
@@ -1406,7 +1401,7 @@ fn screenshot_stock(adb: &sim_android::apps::Adb, p: &Value) -> Result<Value, St
     // `None`: the default display. Dispatch never passes a display id here (`-d <id>` is reached
     // only by tests); wiring `display` through would make a folded foldable's fallback match native.
     let (w, h, png) = adb.screencap_png(None)?;
-    shaped_png_result(w, h, png, p)
+    crate::params::captured_at(sim_hostclock::mono_ns(), shaped_png_result(w, h, png, p))
 }
 
 /// `key {android_keycode}`'s native check (#2437): every key has a scan code on emu's keyboard.
@@ -1768,6 +1763,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("failures_watch", crate::android_crash::failures_watch_request),
     ("logs_watch", |p| crate::android_logs::watch_request(p).map(drop)),
     ("stand_ins", |p| crate::android_stand_ins::app(p).map(drop)),
+    ("notification_post", |p| crate::android_app_ops::post_request(p).map(drop)),
     ("port_reverse", |p| crate::android_net::reverse_request(p).map(drop)),
     ("cert_install", |p| crate::certs::android_request("cert_install", p).map(drop)),
     ("cert_remove", |p| crate::certs::android_request("cert_remove", p).map(drop)),
@@ -3501,6 +3497,8 @@ mod tests {
                         // `record/stock_tests.rs` runs the stock path on a fake adb and `record/tests.rs` the native one.
                         | "record_start"
                         | "record_stop"
+                        // The same with an APK: `host_app_tests.rs`.
+                        | "host_app"
                         // Names no device and runs the files it is given: `host_test_tests.rs` drives both paths on a fake runtime and a fake `gradlew`.
                         | "host_test"
                         // Names no device: `build_app_tests.rs` drives it on a fake `gradlew`, `xcrun` and `bazel`.
@@ -3901,8 +3899,20 @@ mod tests {
             asked.iter().any(|r| r["service"] == "notification" && r["args"] == json!(["post", "-t", "CI's done", "ci", "Build ok"])),
             "{asked:?}"
         );
+        // A channel and buttons go by the agent, `auto` included, and are listed by both paths; stock
+        // says it can't, and a channel's importance is never raised.
+        let look = json!({"text": "Lunch?", "tag": "chat", "channel": "alerts", "importance": "high",
+            "actions": [{"label": "Reply", "intent": {"action": "a.REPLY", "kind": "broadcast"}}, {"label": "Open", "intent": {"data": "https://example.com"}}]});
+        let out = post(&mut s, "auto", look.clone()).expect("a channel and buttons");
+        assert_eq!((&out["backend_used"], &out["notification"]["channel"]), (&json!("native"), &json!("alerts")), "{out}");
+        assert_eq!((&out["notification"]["importance"], &out["notification"]["actions"]), (&json!(4), &json!(["Reply", "Open"])), "{out}");
+        assert_eq!(both(&mut s, "notifications", json!({"bundle_id": "com.android.shell"}))["count"], 3);
+        let e = post(&mut s, "stock", look).expect_err("no option for them");
+        assert_eq!(sim_core::error_detail::classify(&e).code, "unsupported", "{e}");
+        let e = post(&mut s, "auto", json!({"text": "x", "channel": "quiet", "importance": "high"})).expect_err("a quiet channel");
+        assert!(e.contains("`quiet` has importance low") && sim_core::error_detail::classify(&e).code == "bad_request", "{e}");
         // Bad arguments never reach the device; an error on a zero exit, and a post that isn't listed, are errors.
-        for bad in [json!({}), json!({"text": "x", "tag": "a b"}), json!({"text": " "})] {
+        for bad in [json!({}), json!({"text": "x", "tag": "a b"}), json!({"text": " "}), json!({"text": "x", "bundle_id": "a.b"})] {
             assert!(post(&mut s, "stock", bad).is_err());
         }
         std::fs::write(tools.join("notif.silent"), "").expect("silent");
@@ -6844,7 +6854,7 @@ mod tests {
         // Not installed is already uninstalled (#4205), no longer `DELETE_FAILED_INTERNAL_ERROR`.
         assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.missing.app"})), Ok(json!({"already": true})));
         let err = run(&mut s, "launch", json!({"bundle_id": "com.missing.app"})).expect_err("no launcher");
-        assert!(err.contains("has no launcher activity"), "{err}");
+        assert!(err.starts_with("app_not_installed: `com.missing.app` isn't installed"), "{err}");
         let err = run(&mut s, "install", json!({"path": root.join("absent.apk")})).expect_err("absent");
         assert!(err.ends_with("isn't a file"), "{err}");
         let err = run(&mut s, "open_url", json!({"url": "nowhere://x"})).expect_err("no handler");
