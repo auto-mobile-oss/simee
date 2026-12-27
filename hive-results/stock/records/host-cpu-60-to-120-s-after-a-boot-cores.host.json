@@ -1,0 +1,38 @@
+{
+ "bench": "x86-use-stock",
+ "bench_version": "x86-use.py@33a81b4d0b99",
+ "rounds": 5,
+ "args": "stock",
+ "date": "2026-12-26T20:42:26Z",
+ "commit": "0ae725607",
+ "model": "x86_64",
+ "chip": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+ "cores": 4,
+ "cores_physical": 4,
+ "mem_gb": 15.8,
+ "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+ "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+ "kvm": false,
+ "load1_start": 2.87,
+ "load1_end": 1.33,
+ "load_source": "loadavg",
+ "thermal_start": "unavailable",
+ "thermal_end": "unavailable",
+ "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+ "power_start": "unknown",
+ "power_end": "unknown",
+ "laptop": false,
+ "quiet_gate": "not to publish: no number of stock round 3, stock round 4; the gate itself: passed before each of 30 boots, 1 after a wait",
+ "load": null,
+ "github_run": null,
+ "memory_start": {},
+ "memory_end": {},
+ "publishable": false,
+ "not_publishable": [
+  "the quiet gate did not run (not to publish: no number of stock round 3, stock round 4; the gate itself: passed before each of 30 boots, 1 after a wait)",
+  "noisy: host CPU 60 to 120 s after a boot, cores (qemu) IQR/p50 0.43 over its budget 0.25"
+ ],
+ "noisy": [
+  "host CPU 60 to 120 s after a boot, cores (qemu) IQR/p50 0.43 over its budget 0.25"
+ ]
+}

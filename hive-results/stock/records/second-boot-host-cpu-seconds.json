@@ -1,0 +1,242 @@
+{
+ "benchmark": "x86-use-stock",
+ "args": "stock",
+ "note": "stock: the SDK emulator, started with -accel off; it says: INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A); WARNING      | x86_64 emulation may not work without hardware acceleration!; TCG doesn't support requested feature: CPUID.01H:ECX.avx [bit 28]; TCG doesn't support requested feature: CPUID.01H:ECX.f16c [bit 29]; /dev/kvm: No such file or directory, 0 KVM files held; qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 the SDK emulator = 37.3.10, build 16970787",
+ "host_start": {
+  "date": "2026-12-26T20:42:26Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 2.87,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "host_end": {
+  "date": "2026-12-27T08:07:18Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 1.33,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "record": {
+  "bench": "x86-use-stock",
+  "bench_version": "x86-use.py@33a81b4d0b99",
+  "rounds": 5,
+  "args": "stock",
+  "date": "2026-12-26T20:42:26Z",
+  "commit": "0ae725607",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.87,
+  "load1_end": 1.33,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "not to publish: no number of stock round 3, stock round 4; the gate itself: passed before each of 30 boots, 1 after a wait",
+  "load": null,
+  "github_run": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (not to publish: no number of stock round 3, stock round 4; the gate itself: passed before each of 30 boots, 1 after a wait)",
+   "noisy: second boot, host CPU seconds (stock) IQR/p50 1.03 over its budget 0.25"
+  ],
+  "noisy": [
+   "second boot, host CPU seconds (stock) IQR/p50 1.03 over its budget 0.25"
+  ]
+ },
+ "arms": [
+  "stock",
+  "qemu",
+  "soft"
+ ],
+ "medians": {
+  "stock": {
+   "second boot, host CPU seconds": 1153.08
+  },
+  "qemu": {
+   "second boot, host CPU seconds": 289.63
+  },
+  "soft": {
+   "second boot, host CPU seconds": 198.32
+  }
+ },
+ "spread": {
+  "stock": {
+   "second boot, host CPU seconds": {
+    "n": 3,
+    "p50": 1153.08,
+    "p95": 3225.1229999999996,
+    "iqr": 1188.795,
+    "stddev": 1351.48402773889,
+    "rel_iqr": 1.0309735664481217,
+    "budget": 0.25,
+    "noisy": true
+   }
+  },
+  "qemu": {
+   "second boot, host CPU seconds": {
+    "n": 5,
+    "p50": 289.63,
+    "p95": 374.092,
+    "iqr": 32.39999999999998,
+    "stddev": 45.10074977203815,
+    "rel_iqr": 0.11186686462037765,
+    "budget": 0.25,
+    "noisy": false
+   }
+  },
+  "soft": {
+   "second boot, host CPU seconds": {
+    "n": 5,
+    "p50": 198.32,
+    "p95": 219.656,
+    "iqr": 18.389999999999986,
+    "stddev": 14.815522940483739,
+    "rel_iqr": 0.09272892295280348,
+    "budget": 0.25,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "stock",
+   "metric": "second boot, host CPU seconds",
+   "value": 1153.08,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "stock",
+   "metric": "second boot, host CPU seconds",
+   "value": 1077.76,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "stock",
+   "metric": "second boot, host CPU seconds",
+   "value": "none",
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "stock",
+   "metric": "second boot, host CPU seconds",
+   "value": "none",
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "stock",
+   "metric": "second boot, host CPU seconds",
+   "value": 3455.35,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "second boot, host CPU seconds",
+   "value": 289.63,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "second boot, host CPU seconds",
+   "value": 276.9,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "second boot, host CPU seconds",
+   "value": 387.71,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "qemu",
+   "metric": "second boot, host CPU seconds",
+   "value": 319.62,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "qemu",
+   "metric": "second boot, host CPU seconds",
+   "value": 287.22,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "second boot, host CPU seconds",
+   "value": 187.52,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "second boot, host CPU seconds",
+   "value": 187.65,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "second boot, host CPU seconds",
+   "value": 198.32,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft",
+   "metric": "second boot, host CPU seconds",
+   "value": 223.06,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft",
+   "metric": "second boot, host CPU seconds",
+   "value": 206.04,
+   "load1": null
+  }
+ ]
+}

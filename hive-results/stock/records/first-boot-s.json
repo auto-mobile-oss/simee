@@ -1,0 +1,242 @@
+{
+ "benchmark": "x86-use-stock",
+ "args": "stock",
+ "note": "stock: the SDK emulator, started with -accel off; it says: INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A); WARNING      | x86_64 emulation may not work without hardware acceleration!; TCG doesn't support requested feature: CPUID.01H:ECX.avx [bit 28]; TCG doesn't support requested feature: CPUID.01H:ECX.f16c [bit 29]; /dev/kvm: No such file or directory, 0 KVM files held; qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 the SDK emulator = 37.3.10, build 16970787",
+ "host_start": {
+  "date": "2026-12-26T20:42:26Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 2.87,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "host_end": {
+  "date": "2026-12-27T08:07:18Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 1.33,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "record": {
+  "bench": "x86-use-stock",
+  "bench_version": "x86-use.py@33a81b4d0b99",
+  "rounds": 5,
+  "args": "stock",
+  "date": "2026-12-26T20:42:26Z",
+  "commit": "0ae725607",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.87,
+  "load1_end": 1.33,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "not to publish: no number of stock round 2, stock round 3, stock round 4, stock round 5; the gate itself: passed before each of 30 boots, 1 after a wait",
+  "load": null,
+  "github_run": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (not to publish: no number of stock round 2, stock round 3, stock round 4, stock round 5; the gate itself: passed before each of 30 boots, 1 after a wait)",
+   "noisy: first boot, s (qemu) IQR/p50 0.16 over its budget 0.10"
+  ],
+  "noisy": [
+   "first boot, s (qemu) IQR/p50 0.16 over its budget 0.10"
+  ]
+ },
+ "arms": [
+  "stock",
+  "qemu",
+  "soft"
+ ],
+ "medians": {
+  "stock": {
+   "first boot, s": 2928.483267341
+  },
+  "qemu": {
+   "first boot, s": 273.82122952400096
+  },
+  "soft": {
+   "first boot, s": 232.34772365899698
+  }
+ },
+ "spread": {
+  "stock": {
+   "first boot, s": {
+    "n": 1,
+    "p50": 2928.483267341,
+    "p95": 2928.483267341,
+    "iqr": 0.0,
+    "stddev": 0.0,
+    "rel_iqr": 0.0,
+    "budget": 0.1,
+    "noisy": false
+   }
+  },
+  "qemu": {
+   "first boot, s": {
+    "n": 5,
+    "p50": 273.82122952400096,
+    "p95": 307.9163745844009,
+    "iqr": 43.17795275699609,
+    "stddev": 24.26943535302085,
+    "rel_iqr": 0.1576866513675904,
+    "budget": 0.1,
+    "noisy": true
+   }
+  },
+  "soft": {
+   "first boot, s": {
+    "n": 5,
+    "p50": 232.34772365899698,
+    "p95": 247.86159373719858,
+    "iqr": 3.384627395997086,
+    "stddev": 10.821301384608333,
+    "rel_iqr": 0.01456707792396754,
+    "budget": 0.1,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "stock",
+   "metric": "first boot, s",
+   "value": 2928.483267341,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "stock",
+   "metric": "first boot, s",
+   "value": "over 3600",
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "stock",
+   "metric": "first boot, s",
+   "value": "over 3600",
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "stock",
+   "metric": "first boot, s",
+   "value": "over 3600",
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "stock",
+   "metric": "first boot, s",
+   "value": "over 3600",
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "first boot, s",
+   "value": 257.21436786699996,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "first boot, s",
+   "value": 258.65451517300244,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "first boot, s",
+   "value": 301.83246792999853,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "qemu",
+   "metric": "first boot, s",
+   "value": 309.4373512480015,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "qemu",
+   "metric": "first boot, s",
+   "value": 273.82122952400096,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "first boot, s",
+   "value": 221.9816950170025,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "first boot, s",
+   "value": 230.03433968600075,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "first boot, s",
+   "value": 232.34772365899698,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft",
+   "metric": "first boot, s",
+   "value": 251.47225040099875,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft",
+   "metric": "first boot, s",
+   "value": 233.41896708199783,
+   "load1": null
+  }
+ ]
+}

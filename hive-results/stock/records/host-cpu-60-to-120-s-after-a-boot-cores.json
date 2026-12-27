@@ -1,0 +1,242 @@
+{
+ "benchmark": "x86-use-stock",
+ "args": "stock",
+ "note": "stock: the SDK emulator, started with -accel off; it says: INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A); WARNING      | x86_64 emulation may not work without hardware acceleration!; TCG doesn't support requested feature: CPUID.01H:ECX.avx [bit 28]; TCG doesn't support requested feature: CPUID.01H:ECX.f16c [bit 29]; /dev/kvm: No such file or directory, 0 KVM files held; qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 the SDK emulator = 37.3.10, build 16970787",
+ "host_start": {
+  "date": "2026-12-26T20:42:26Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 2.87,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "host_end": {
+  "date": "2026-12-27T08:07:18Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 1.33,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "record": {
+  "bench": "x86-use-stock",
+  "bench_version": "x86-use.py@33a81b4d0b99",
+  "rounds": 5,
+  "args": "stock",
+  "date": "2026-12-26T20:42:26Z",
+  "commit": "0ae725607",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.87,
+  "load1_end": 1.33,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "not to publish: no number of stock round 3, stock round 4; the gate itself: passed before each of 30 boots, 1 after a wait",
+  "load": null,
+  "github_run": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (not to publish: no number of stock round 3, stock round 4; the gate itself: passed before each of 30 boots, 1 after a wait)",
+   "noisy: host CPU 60 to 120 s after a boot, cores (qemu) IQR/p50 0.43 over its budget 0.25"
+  ],
+  "noisy": [
+   "host CPU 60 to 120 s after a boot, cores (qemu) IQR/p50 0.43 over its budget 0.25"
+  ]
+ },
+ "arms": [
+  "stock",
+  "qemu",
+  "soft"
+ ],
+ "medians": {
+  "stock": {
+   "host CPU 60 to 120 s after a boot, cores": 1.592294095386631
+  },
+  "qemu": {
+   "host CPU 60 to 120 s after a boot, cores": 0.7860613999250159
+  },
+  "soft": {
+   "host CPU 60 to 120 s after a boot, cores": 0.2690828704577647
+  }
+ },
+ "spread": {
+  "stock": {
+   "host CPU 60 to 120 s after a boot, cores": {
+    "n": 3,
+    "p50": 1.592294095386631,
+    "p95": 1.6100996704873112,
+    "iqr": 0.2757060737167123,
+    "stddev": 0.31280326044174234,
+    "rel_iqr": 0.1731502204997922,
+    "budget": 0.25,
+    "noisy": false
+   }
+  },
+  "qemu": {
+   "host CPU 60 to 120 s after a boot, cores": {
+    "n": 5,
+    "p50": 0.7860613999250159,
+    "p95": 1.5760215143860727,
+    "iqr": 0.33631525180291,
+    "stddev": 0.430558617828503,
+    "rel_iqr": 0.42784857752205085,
+    "budget": 0.25,
+    "noisy": true
+   }
+  },
+  "soft": {
+   "host CPU 60 to 120 s after a boot, cores": {
+    "n": 5,
+    "p50": 0.2690828704577647,
+    "p95": 0.2738487838961809,
+    "iqr": 0.017978376360845594,
+    "stddev": 0.011631303079167727,
+    "rel_iqr": 0.06681352971395288,
+    "budget": 0.25,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "stock",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 1.592294095386631,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "stock",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 1.0606659202872952,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "stock",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": "none",
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "stock",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": "none",
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "stock",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 1.61207806772072,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 0.7860613999250159,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 0.6905652150649361,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 1.7122607786292183,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "qemu",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 1.031064457413491,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "qemu",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 0.6947492056105811,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 0.2722313412896308,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 0.2742531445478184,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 0.2482464576443307,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 0.2690828704577647,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft",
+   "metric": "host CPU 60 to 120 s after a boot, cores",
+   "value": 0.2542529649287852,
+   "load1": null
+  }
+ ]
+}

@@ -1,0 +1,15 @@
+1	stock	memory: proportional set of all processes, MB	3094.1962890625	
+2	stock	memory: proportional set of all processes, MB	2950.3330078125	
+3	stock	memory: proportional set of all processes, MB	none	
+4	stock	memory: proportional set of all processes, MB	none	
+5	stock	memory: proportional set of all processes, MB	2398.84375	
+1	qemu	memory: proportional set of all processes, MB	3391.4970703125	
+2	qemu	memory: proportional set of all processes, MB	3389.287109375	
+3	qemu	memory: proportional set of all processes, MB	3394.7763671875	
+4	qemu	memory: proportional set of all processes, MB	3371.8505859375	
+5	qemu	memory: proportional set of all processes, MB	3390.9697265625	
+1	soft	memory: proportional set of all processes, MB	2678.279296875	
+2	soft	memory: proportional set of all processes, MB	2668.759765625	
+3	soft	memory: proportional set of all processes, MB	2663.251953125	
+4	soft	memory: proportional set of all processes, MB	2657.2392578125	
+5	soft	memory: proportional set of all processes, MB	2658.5634765625	

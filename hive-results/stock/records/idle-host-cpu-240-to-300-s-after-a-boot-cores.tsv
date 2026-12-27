@@ -1,0 +1,15 @@
+1	stock	idle: host CPU 240 to 300 s after a boot, cores	1.0644703808519587	
+2	stock	idle: host CPU 240 to 300 s after a boot, cores	1.0548210505060207	
+3	stock	idle: host CPU 240 to 300 s after a boot, cores	none	
+4	stock	idle: host CPU 240 to 300 s after a boot, cores	none	
+5	stock	idle: host CPU 240 to 300 s after a boot, cores	1.485197051354994	
+1	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.4275095638561118	
+2	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.4103901483359882	
+3	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.4565348616302043	
+4	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.45205765003643733	
+5	qemu	idle: host CPU 240 to 300 s after a boot, cores	0.3960288467402669	
+1	soft	idle: host CPU 240 to 300 s after a boot, cores	0.2285377157765096	
+2	soft	idle: host CPU 240 to 300 s after a boot, cores	0.23156567430350017	
+3	soft	idle: host CPU 240 to 300 s after a boot, cores	0.23043118521757505	
+4	soft	idle: host CPU 240 to 300 s after a boot, cores	0.24042770927029178	
+5	soft	idle: host CPU 240 to 300 s after a boot, cores	0.2309275021465788	

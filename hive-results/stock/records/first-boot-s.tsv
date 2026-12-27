@@ -1,0 +1,15 @@
+1	stock	first boot, s	2928.483267341	
+2	stock	first boot, s	over 3600	
+3	stock	first boot, s	over 3600	
+4	stock	first boot, s	over 3600	
+5	stock	first boot, s	over 3600	
+1	qemu	first boot, s	257.21436786699996	
+2	qemu	first boot, s	258.65451517300244	
+3	qemu	first boot, s	301.83246792999853	
+4	qemu	first boot, s	309.4373512480015	
+5	qemu	first boot, s	273.82122952400096	
+1	soft	first boot, s	221.9816950170025	
+2	soft	first boot, s	230.03433968600075	
+3	soft	first boot, s	232.34772365899698	
+4	soft	first boot, s	251.47225040099875	
+5	soft	first boot, s	233.41896708199783	

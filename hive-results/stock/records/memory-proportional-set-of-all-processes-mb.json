@@ -1,0 +1,242 @@
+{
+ "benchmark": "x86-use-stock",
+ "args": "stock",
+ "note": "stock: the SDK emulator, started with -accel off; it says: INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A); WARNING      | x86_64 emulation may not work without hardware acceleration!; TCG doesn't support requested feature: CPUID.01H:ECX.avx [bit 28]; TCG doesn't support requested feature: CPUID.01H:ECX.f16c [bit 29]; /dev/kvm: No such file or directory, 0 KVM files held; qemu: emu: software mode: QEMU 11.1 at /workspaces/x86-hive/sdk/simee/qemu/simee-2026.12.24.1/bin/qemu-system-x86_64, guest CPU on TCG (-accel off); /dev/kvm: No such file or directory, 0 KVM files held; soft: emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board; /dev/kvm: No such file or directory, 0 KVM files held. The builds: soft = a6bcd51aa656abdc0f31546b9cd8162cb3f66b28 the SDK emulator = 37.3.10, build 16970787",
+ "host_start": {
+  "date": "2026-12-26T20:42:26Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 2.87,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "host_end": {
+  "date": "2026-12-27T08:07:18Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "kvm": false,
+  "load1": 1.33,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "0ae725607"
+ },
+ "record": {
+  "bench": "x86-use-stock",
+  "bench_version": "x86-use.py@33a81b4d0b99",
+  "rounds": 5,
+  "args": "stock",
+  "date": "2026-12-26T20:42:26Z",
+  "commit": "0ae725607",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 2.20GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 15.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 2.87,
+  "load1_end": 1.33,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "not to publish: no number of stock round 3, stock round 4; the gate itself: passed before each of 30 boots, 1 after a wait",
+  "load": null,
+  "github_run": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (not to publish: no number of stock round 3, stock round 4; the gate itself: passed before each of 30 boots, 1 after a wait)",
+   "noisy: memory: proportional set of all processes, MB (stock) IQR/p50 0.12 over its budget 0.10"
+  ],
+  "noisy": [
+   "memory: proportional set of all processes, MB (stock) IQR/p50 0.12 over its budget 0.10"
+  ]
+ },
+ "arms": [
+  "stock",
+  "qemu",
+  "soft"
+ ],
+ "medians": {
+  "stock": {
+   "memory: proportional set of all processes, MB": 2950.3330078125
+  },
+  "qemu": {
+   "memory: proportional set of all processes, MB": 3390.9697265625
+  },
+  "soft": {
+   "memory: proportional set of all processes, MB": 2663.251953125
+  }
+ },
+ "spread": {
+  "stock": {
+   "memory: proportional set of all processes, MB": {
+    "n": 3,
+    "p50": 2950.3330078125,
+    "p95": 3079.8099609375,
+    "iqr": 347.67626953125,
+    "stddev": 367.0495422408407,
+    "rel_iqr": 0.11784305995648664,
+    "budget": 0.1,
+    "noisy": true
+   }
+  },
+  "qemu": {
+   "memory: proportional set of all processes, MB": {
+    "n": 5,
+    "p50": 3390.9697265625,
+    "p95": 3394.1205078125,
+    "iqr": 2.2099609375,
+    "stddev": 9.067852980708748,
+    "rel_iqr": 0.0006517194536384981,
+    "budget": 0.1,
+    "noisy": false
+   }
+  },
+  "soft": {
+   "memory: proportional set of all processes, MB": {
+    "n": 5,
+    "p50": 2663.251953125,
+    "p95": 2676.375390625,
+    "iqr": 10.1962890625,
+    "stddev": 8.587053137956332,
+    "rel_iqr": 0.003828510873909584,
+    "budget": 0.1,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "stock",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3094.1962890625,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "stock",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2950.3330078125,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "stock",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": "none",
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "stock",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": "none",
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "stock",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2398.84375,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3391.4970703125,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3389.287109375,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3394.7763671875,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3371.8505859375,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "qemu",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 3390.9697265625,
+   "load1": null
+  },
+  {
+   "round": 1,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2678.279296875,
+   "load1": null
+  },
+  {
+   "round": 2,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2668.759765625,
+   "load1": null
+  },
+  {
+   "round": 3,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2663.251953125,
+   "load1": null
+  },
+  {
+   "round": 4,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2657.2392578125,
+   "load1": null
+  },
+  {
+   "round": 5,
+   "arm": "soft",
+   "metric": "memory: proportional set of all processes, MB",
+   "value": 2658.5634765625,
+   "load1": null
+  }
+ ]
+}

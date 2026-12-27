@@ -1,0 +1,15 @@
+1	stock	host CPU 60 to 120 s after a boot, cores	1.592294095386631	
+2	stock	host CPU 60 to 120 s after a boot, cores	1.0606659202872952	
+3	stock	host CPU 60 to 120 s after a boot, cores	none	
+4	stock	host CPU 60 to 120 s after a boot, cores	none	
+5	stock	host CPU 60 to 120 s after a boot, cores	1.61207806772072	
+1	qemu	host CPU 60 to 120 s after a boot, cores	0.7860613999250159	
+2	qemu	host CPU 60 to 120 s after a boot, cores	0.6905652150649361	
+3	qemu	host CPU 60 to 120 s after a boot, cores	1.7122607786292183	
+4	qemu	host CPU 60 to 120 s after a boot, cores	1.031064457413491	
+5	qemu	host CPU 60 to 120 s after a boot, cores	0.6947492056105811	
+1	soft	host CPU 60 to 120 s after a boot, cores	0.2722313412896308	
+2	soft	host CPU 60 to 120 s after a boot, cores	0.2742531445478184	
+3	soft	host CPU 60 to 120 s after a boot, cores	0.2482464576443307	
+4	soft	host CPU 60 to 120 s after a boot, cores	0.2690828704577647	
+5	soft	host CPU 60 to 120 s after a boot, cores	0.2542529649287852	
