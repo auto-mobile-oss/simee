@@ -812,6 +812,28 @@
       ],
       "type": "object"
     },
+    "lease": {
+      "properties": {
+        "expires_in_s": {
+          "type": "number"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "persist": {
+          "type": "boolean"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "expires_in_s",
+        "persist"
+      ],
+      "type": "object"
+    },
     "link": {
       "properties": {
         "active": {
@@ -2722,25 +2744,21 @@
             "type": "array"
           },
           "cpu_idle_pct": {
-            "anyOf": [
-              {
-                "properties": {
-                  "judged": {
-                    "type": "number"
-                  },
-                  "now": {
-                    "type": "number"
-                  }
-                },
-                "required": [
-                  "now",
-                  "judged"
-                ],
-                "type": "object"
+            "properties": {
+              "judged": {
+                "type": "number"
               },
-              {
-                "type": "null"
+              "now": {
+                "type": "number"
               }
+            },
+            "required": [
+              "now",
+              "judged"
+            ],
+            "type": [
+              "object",
+              "null"
             ]
           },
           "history_note": {
@@ -2785,25 +2803,21 @@
             "type": "string"
           },
           "load1": {
-            "anyOf": [
-              {
-                "properties": {
-                  "judged": {
-                    "type": "number"
-                  },
-                  "now": {
-                    "type": "number"
-                  }
-                },
-                "required": [
-                  "now",
-                  "judged"
-                ],
-                "type": "object"
+            "properties": {
+              "judged": {
+                "type": "number"
               },
-              {
-                "type": "null"
+              "now": {
+                "type": "number"
               }
+            },
+            "required": [
+              "now",
+              "judged"
+            ],
+            "type": [
+              "object",
+              "null"
             ]
           },
           "load_trend": {
@@ -3557,6 +3571,16 @@
                 "created_unix"
               ],
               "type": "object"
+            },
+            "lease": {
+              "anyOf": [
+                {
+                  "$ref": "#/defs/lease"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "links": {
               "items": {
@@ -9318,8 +9342,20 @@
                 "admissible": {
                   "type": "number"
                 },
+                "booted": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
                 "form_factor": {
                   "type": "string"
+                },
+                "held": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
                 },
                 "platform": {
                   "type": "string"
@@ -9329,6 +9365,12 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "reusable": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
                 },
                 "verdict": {
                   "enum": [
@@ -9343,6 +9385,9 @@
                 "platform",
                 "form_factor",
                 "admissible",
+                "booted",
+                "held",
+                "reusable",
                 "verdict",
                 "reasons"
               ],
