@@ -13,7 +13,20 @@ import sys
 from pathlib import Path
 
 # A POM's license URL or name, for each SPDX license an app here may ship.
-SPDX = {"Apache-2.0": re.compile(r"apache\.org/licenses/LICENSE-2\.0|^(The )?Apache( Software)?( License)?,? (Version )?2\.0$|^Apache-2\.0$", re.I)}
+SPDX = {
+    "Apache-2.0": re.compile(r"apache\.org/licenses/LICENSE-2\.0|^(The )?Apache( Software)?( License)?,? (Version )?2\.0$|^Apache-2\.0$", re.I),
+    "BSD-2-Clause": re.compile(r"opensource\.org/licenses/BSD-2-Clause|^BSD-2-Clause$", re.I),
+}
+
+# What an artifact holds beyond its POM's license: the version whose files were read, and the licenses
+# (license-config/licenses/) of the code inside it. MapLibre's native library is built from some 40
+# projects, and its Java utilities ship an MIT license while their POMs say Apache (#4098).
+WITHIN = {
+    "org.maplibre.gl:android-sdk": ("13.8.0", ["LicenseRef-MapLibre-Native-core", "LicenseRef-MapLibre-Native-vendored"]),
+    "org.maplibre.gl:android-sdk-geojson": ("6.0.1", ["LicenseRef-MapLibre-java"]),
+    "org.maplibre.gl:android-sdk-turf": ("6.0.1", ["LicenseRef-MapLibre-java"]),
+    "org.maplibre.gl:maplibre-android-gestures": ("0.0.4", ["LicenseRef-MapLibre-gestures"]),
+}
 
 
 def shown_artifacts(coordinates, overrides):
@@ -59,7 +72,8 @@ def notice(pom):
     out = {"uniqueId": ga, "artifactVersion": pom.version}
     out.update(fields(name=value("name") or ga, description=value("description"), website=value("url")))
     out["developers"] = [
-        fields(name=pom.expand(d.findtext("name") or "").strip(), organisationUrl=pom.expand(d.findtext("organizationUrl") or "").strip())
+        # Gson's developer is an organization with no name of its own.
+        fields(name=pom.expand(d.findtext("name") or d.findtext("organization") or "").strip(), organisationUrl=pom.expand(d.findtext("organizationUrl") or "").strip())
         for d in (developers if developers is not None else [])
     ]
     organization = fields(name=value("organization/name"), url=value("organization/url"))
@@ -68,7 +82,7 @@ def notice(pom):
     scm = fields(connection=value("scm/connection"), developerConnection=value("scm/developerConnection"), url=value("scm/url"))
     if scm:
         out["scm"] = scm
-    out["licenses"] = sorted(set(licenses))
+    out["licenses"] = sorted(set(licenses + WITHIN.get(ga, ("", []))[1]))
     out["funding"] = []
     return out
 
@@ -83,6 +97,10 @@ def problems(notices, artifacts, licenses):
     for n in notices:
         if not n["licenses"]:
             out.append(f"{n['uniqueId']} declares no license")
+        read, within = WITHIN.get(n["uniqueId"], (n["artifactVersion"], []))
+        if read != n["artifactVersion"]:
+            out.append(f"{n['uniqueId']}: the licenses of the code inside were read at {read}, not {n['artifactVersion']} (WITHIN in notices.py)")
+        out += [f"{n['uniqueId']} lacks the license of code inside it: {l}" for l in within if l not in n["licenses"]]
         out += [f"{n['uniqueId']}'s license isn't reviewed: {l}" for l in n["licenses"] if l not in licenses]
     return out
 
