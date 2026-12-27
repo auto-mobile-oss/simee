@@ -259,7 +259,7 @@ fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
 }
 
 /// `device_lease` for a minute on a device no backend knows.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn act_in_test(action: &str, device: &str, owner: &str) {
     with_table(|t| table_action(t, action, device, now_ms(), None, None, || Ok(owner), || Ok(60_000))).expect("table").expect(action);
 }
