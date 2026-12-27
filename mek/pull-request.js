@@ -10,7 +10,7 @@
 // mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules need no
 // machine: they read the files from mek's git mirror of simee.
 
-const { rust, desktop, reach } = await plan({
+const { rust, desktop, ondevice, reach } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
