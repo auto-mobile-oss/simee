@@ -10,10 +10,10 @@
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 # The libraries: docs/install.md "Linux: Android with KVM", and docs/android.md "Rendering modes" for lavapipe.
-# tini reaps the devices' processes; procps has the entrypoint's pgrep and pkill.
+# curl is what `emu -provision` downloads with; tini reaps the devices' processes; procps has the entrypoint's pgrep and pkill.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates procps tini \
+      ca-certificates curl procps tini \
       libgl1 libpulse0 libx11-6 libx11-xcb1 libxkbfile1 libxshmfence1 \
       libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 \
  && rm -rf /var/lib/apt/lists/*

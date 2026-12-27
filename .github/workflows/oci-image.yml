@@ -70,10 +70,10 @@ jobs:
           tar czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
       - name: Build the image
-        env:
-          VERSION: ${{ inputs.version }}
         run: |
-          archive="$(basename dist/simee-v"${VERSION:-*}-$TARGET".tar.gz)"
+          archives=(dist/simee-v*-"$TARGET".tar.gz)
+          [ "${#archives[@]}" = 1 ]
+          archive="${archives[0]##*/}"
           version="${archive#simee-v}"
           docker build -t "simee:${version%-"$TARGET".tar.gz}" -t simee:test \
             --build-context dist=dist --build-arg "ARCHIVE=$archive" \
