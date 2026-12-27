@@ -247,7 +247,7 @@ mod tests {
         fn reset(&mut self) {
             self.seen.lock().expect("seen").resets += 1;
         }
-        fn resumes_without_driver(&self) -> bool {
+        fn keep(&mut self) -> bool {
             self.resumes
         }
         fn shm_region(&self, id: u8) -> Option<(u64, u64)> {

@@ -89,7 +89,9 @@ pub struct Vsock {
     registry: Arc<PipeRegistry>,
     events: Sender<WorkerEvent>,
     rx: Option<Receiver<WorkerEvent>>,
-    worker: Option<JoinHandle<(Receiver<WorkerEvent>, Next)>>,
+    worker: Option<JoinHandle<(Receiver<WorkerEvent>, Worker)>>,
+    /// The worker while the guest may be resuming, with its connections and queues ([`VirtioDevice::keep`]).
+    paused: Option<Worker>,
     next: Next,
 }
 
@@ -111,17 +113,42 @@ pub fn event_channel() -> (Sender<WorkerEvent>, Receiver<WorkerEvent>) {
 
 impl Vsock {
     pub fn new(guest_cid: u64, registry: Arc<PipeRegistry>, events: Sender<WorkerEvent>, rx: Receiver<WorkerEvent>) -> Vsock {
-        Vsock { guest_cid, registry, events, rx: Some(rx), worker: None, next: FIRST }
+        Vsock { guest_cid, registry, events, rx: Some(rx), worker: None, paused: None, next: FIRST }
+    }
+
+    fn start(&mut self, mut w: Worker) -> Result<(), String> {
+        let rx = self.rx.take().ok_or("vsock worker receiver missing")?;
+        let handle = std::thread::Builder::new()
+            .name("vsock".into())
+            .spawn(move || {
+                crate::device_thread();
+                w.run(&rx);
+                (rx, w)
+            })
+            .map_err(|e| e.to_string())?;
+        self.worker = Some(handle);
+        Ok(())
+    }
+
+    /// Stops the worker with its connections open; what the host sends meanwhile waits in the channel.
+    fn pause(&mut self) {
+        if let Some(h) = self.worker.take() {
+            let _ = self.events.send(WorkerEvent::Stop);
+            if let Ok((rx, w)) = h.join() {
+                // Keep the receiver: host threads hold senders for the device's lifetime.
+                self.rx = Some(rx);
+                self.paused = Some(w);
+            }
+        }
     }
 
     fn stop_worker(&mut self) {
-        if let Some(h) = self.worker.take() {
-            let _ = self.events.send(WorkerEvent::Stop);
-            if let Ok((rx, next)) = h.join() {
-                self.next = next;
-                // Keep the receiver: host threads hold senders for the device's lifetime.
+        self.pause();
+        if let Some(mut w) = self.paused.take() {
+            w.close_all();
+            self.next = w.next;
+            if let Some(rx) = &self.rx {
                 while rx.try_recv().is_ok() {}
-                self.rx = Some(rx);
             }
         }
     }
@@ -157,28 +184,30 @@ impl VirtioDevice for Vsock {
         let rxq = act.queues.get(RXQ).copied().flatten().ok_or("vsock rx queue not enabled")?;
         let txq = act.queues.get(TXQ).copied().flatten().ok_or("vsock tx queue not enabled")?;
         self.stop_worker();
-        let rx = self.rx.take().ok_or("vsock worker receiver missing")?;
         let event_idx = act.features & F_RING_EVENT_IDX != 0;
         let (rxq, txq) = (Queue::new(rxq, event_idx), Queue::new(txq, event_idx));
         let mut w = Worker::new(act.mem, act.irq, rxq, txq, self.guest_cid, self.registry.clone(), self.events.clone());
         w.next = self.next;
-        let handle = std::thread::Builder::new()
-            .name("vsock".into())
-            .spawn(move || {
-                crate::device_thread();
-                w.run(&rx);
-                w.close_all();
-                (rx, w.next)
-            })
-            .map_err(|e| e.to_string())?;
-        self.worker = Some(handle);
-        Ok(())
+        self.start(w)
     }
     fn notify(&mut self, _queue: u16) {
         let _ = self.events.send(WorkerEvent::Kick);
     }
     fn reset(&mut self) {
         self.stop_worker();
+    }
+    /// Linux's driver suspends since 5.18; on 5.15 (API 33) it goes on with its queues and connections. A newer one
+    /// frees its receive buffers right after the reset, so the worker must not run until it's clear which this is.
+    fn keep(&mut self) -> bool {
+        self.pause();
+        self.paused.is_some()
+    }
+    fn go_on(&mut self) {
+        if let Some(w) = self.paused.take()
+            && let Err(e) = self.start(w)
+        {
+            eprintln!("emu: vsock: the worker didn't start again: {e}");
+        }
     }
 }
 
@@ -1389,6 +1418,25 @@ mod tests {
         g.send(OP_RESPONSE, h.dst_port, h.src_port, &[]);
         let (_, d) = g.recv_where(|h| h.op == OP_RW);
         assert_eq!(d, b"CNXN");
+    }
+
+    #[test]
+    fn a_guest_whose_driver_cannot_suspend_keeps_its_connections() {
+        let (mut g, mut client, key) = adb_guest();
+        assert!(g.dev.keep());
+        client.write_all(b"while asleep").expect("write");
+        std::thread::sleep(Duration::from_millis(50));
+        g.poll();
+        assert!(!g.inbox.iter().any(|(h, _)| h.op == OP_RW), "nothing reaches a sleeping guest's memory");
+        g.dev.go_on();
+        let (h, data) = g.recv_where(|h| h.op == OP_RW);
+        assert_eq!((h.dst_port, h.src_port, &data[..]), (key.0, key.1, &b"while asleep"[..]));
+        // A reset that isn't followed by a resume closes them.
+        assert!(g.dev.keep());
+        g.dev.reset();
+        client.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        assert_eq!(client.read(&mut [0; 8]).unwrap_or(0), 0, "closed");
+        assert!(!g.dev.keep(), "nothing runs");
     }
 
     /// A guest that slept resets the device and may still hold the dead connection: the next one has other ports.

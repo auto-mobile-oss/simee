@@ -340,7 +340,9 @@ impl VirtioDevice for Gpu {
     fn reset(&mut self) {
         self.stop_worker();
     }
-    fn resumes_without_driver(&self) -> bool {
+    /// Linux's driver doesn't suspend, up to 6.6 at least: nothing of the GPU's changes while the guest sleeps, and the
+    /// worker has no work until it goes on.
+    fn keep(&mut self) -> bool {
         true
     }
 }

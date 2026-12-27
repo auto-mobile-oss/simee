@@ -1731,6 +1731,14 @@ impl BootPlan {
                 }
             }
         }
+        let may_sleep = self.bootconfig.get(emu_avd::vsock_resume::ALLOW_SUSPEND) == Some("1");
+        if may_sleep && self.unmodified.is_none() {
+            // After the balloon's archive: the kernel keeps the last file of a name.
+            match std::fs::read(&self.ramdisk).map_err(|e| e.to_string()).and_then(|r| emu_avd::vsock_resume::archive(&r)) {
+                Ok(archive) => initrd.extend(archive),
+                Err(why) => eprintln!("emu: the guest's vsock driver is as shipped, so adb may hang after the guest slept: {why}"),
+            }
+        }
         if !self.bootconfig.entries().is_empty() {
             initrd.extend_from_slice(&self.bootconfig.encode());
         }

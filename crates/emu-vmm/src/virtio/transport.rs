@@ -33,7 +33,7 @@ pub struct Core {
     pub queues: Vec<QueueRegs>,
     pub status: u32,
     pub activated: bool,
-    /// The driver reset a device that [`VirtioDevice::resumes_without_driver`] while it ran: the features and queues
+    /// The driver reset a device that answers [`VirtioDevice::keep`] while it ran: the features and queues
     /// it had. The device itself hasn't been told yet.
     kept: Option<(u64, Vec<QueueRegs>)>,
 }
@@ -94,7 +94,7 @@ impl Core {
     /// on ([`Core::try_activate`]). A driver that starts or ends touches a queue first ([`Core::queue_mut`]), which
     /// resets the device then. Either follows within microseconds.
     pub fn reset(&mut self) {
-        if self.activated && self.dev.as_ref().is_some_and(|d| d.resumes_without_driver()) {
+        if self.activated && self.dev.as_mut().is_some_and(|d| d.keep()) {
             self.kept = Some((self.driver_features, self.queues.clone()));
         } else if self.kept.is_none()
             && let Some(d) = self.dev.as_mut()
@@ -146,6 +146,9 @@ impl Core {
             if features == self.driver_features {
                 self.queues = queues;
                 self.activated = true;
+                if let Some(d) = self.dev.as_mut() {
+                    d.go_on();
+                }
                 // An interrupt from before the reset may have been acknowledged with it, and a kick lost.
                 irq.raise_queues(self.queues.iter().enumerate().filter(|(_, q)| q.ready).fold(0, |b, (i, _)| b | queue_bit(i)));
                 if let Some(d) = self.dev.as_mut() {

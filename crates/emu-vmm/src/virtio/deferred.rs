@@ -126,8 +126,13 @@ impl VirtioDevice for Deferred {
             let _ = self.with(|d| d.reset());
         }
     }
-    fn resumes_without_driver(&self) -> bool {
-        self.built() && self.with(|d| d.resumes_without_driver()).unwrap_or(false)
+    fn keep(&mut self) -> bool {
+        self.built() && self.with(|d| d.keep()).unwrap_or(false)
+    }
+    fn go_on(&mut self) {
+        if self.built() {
+            let _ = self.with(|d| d.go_on());
+        }
     }
     fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
         self.shm(id)

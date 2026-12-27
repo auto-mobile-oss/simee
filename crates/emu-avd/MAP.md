@@ -26,4 +26,5 @@
 - `testing.rs` (fixture system images (`testing` feature))
 - `unmodified.rs` (`-unmodified-image` and `simee.image=unmodified`: a boot of the Android image as shipped, and what is refused beside it)
 - `vendor_fix.rs` (the `sim_core::vendor_fix` fixes for an AVD's image as writes over the system disk's in-memory copy: the file found in super's ext4 `vendor`, rewritten in place at its extents (#1542); the guest driver's sleeping waits, which a KVM boot asks for (#5470))
+- `vsock_resume.rs` (the arm64 images' vsock driver, for a guest that may sleep (#5037): the ramdisk archive with their own module, one jump made a `nop`, since Linux up to 6.6 stops giving the device receive buffers after about two sleeps)
 - `watch_adb.rs` (the API 36 Wear images' USB properties as their boot ends with them, set from the start, so that Android has no reason to stop adbd (#5275))

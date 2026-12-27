@@ -1275,7 +1275,7 @@ mod tests {
             }
             fn notify(&mut self, _queue: u16) {}
             fn reset(&mut self) {}
-            fn resumes_without_driver(&self) -> bool {
+            fn keep(&mut self) -> bool {
                 true
             }
         }
