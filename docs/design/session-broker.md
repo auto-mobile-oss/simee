@@ -664,8 +664,7 @@ Each feed is a method of its own with observe's cursor long-poll: `perf_watch`, 
 frame path), read by `device_incidents {device?, limit?}` (built for emulators simee booted). It is
 written where the loss is seen, by whichever process that is, so it is kept in
 `<state dir>/incidents/`, not in the broker store. A session that ends with `device_lost` names
-itself on its device's incident, or opens one (`device_incidents::session_lost`; the call from the
-session's end is not made yet).
+itself on its device's incident, or opens one (`device_incidents::session_lost`).
 
 ### The backend rule (#2428)
 
