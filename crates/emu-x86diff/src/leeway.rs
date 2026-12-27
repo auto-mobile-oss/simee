@@ -137,6 +137,21 @@ pub fn on_amd(case: &Case, first: &Outcome, second: &Outcome, differences: &[Dif
     })
 }
 
+/// Why an AMD CPU may differ from itself. FXSAVE stores the x87's pointers only while an exception is pending (APM 5), and
+/// so does the host's save of a guest's state: after a switch to another thread between the two they are 0. Seen on an
+/// EPYC 9V45, once in some 100,000 cases. For cases cut by [`pointers_cut`].
+pub fn amd_itself(case: &Case, first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<String> {
+    let why = vectors::saved_pointers(case, &case.instructions(), first, second, differences);
+    why.map(|why| format!("AMD: {why}"))
+}
+
+/// Cuts a case after an instruction that stores the x87's pointers, which itself is compared.
+pub fn pointers_cut(case: &Case) -> Option<(usize, &'static str)> {
+    let insns = case.instructions();
+    let saved = insns.iter().position(vectors::saves_pointers).map(|n| n + 1).filter(|n| *n < insns.len());
+    saved.map(|n| (n, "AMD: what could read the pointers that fnstenv, fnsave or fxsave stored"))
+}
+
 /// Where a case is cut short on an Intel CPU, as [`amd_cut`] says: after an ENTER that may leave EBP another upper half
 /// than the manual's ([`leeway`] knows that), which the next instruction could use.
 pub fn intel_cut(case: &Case) -> Option<(usize, &'static str)> {
@@ -184,12 +199,9 @@ pub fn amd_cut(case: &Case) -> Option<(usize, &'static str)> {
     let insns = case.instructions();
     let branch = insns.iter().position(|i| case.mode == Mode::Bits64 && short(i));
     let branch = branch.map(|n| (n, "AMD: a near branch with a 66 prefix in 64-bit mode"));
-    // The instruction itself is compared.
-    let saved = insns.iter().position(vectors::saves_pointers).map(|n| n + 1).filter(|n| *n < insns.len());
-    let saved = saved.map(|n| (n, "AMD: what could read the pointers that fnstenv, fnsave or fxsave stored"));
     let copied = insns.iter().position(|i| case.mode != Mode::Bits64 && copies_short(i)).map(|n| n + 1).filter(|n| *n < insns.len());
     let copied = copied.map(|n| (n, "AMD: what could read the bytes that a REP MOVS with 16-bit addresses copied wrong"));
-    branch.into_iter().chain(saved).chain(copied).chain(of_the_host(case, &insns)).min_by_key(|(n, _)| *n)
+    branch.into_iter().chain(pointers_cut(case)).chain(copied).chain(of_the_host(case, &insns)).min_by_key(|(n, _)| *n)
 }
 
 /// MOVSXD with a 16-bit operand size still reads 32 bits: only where the two bytes more are what made the CPU stop.
@@ -498,6 +510,22 @@ mod tests {
         // btc fs:[rdi+0x1c], rdi, whose bit offset reaches below the upper half
         assert!(why("64 kernel code=64480fbb7f1c rdi=ffff800000000000", fault(GP), page(2, 0), same));
         assert!(!why("64 kernel code=64480fbb7f1c rdi=4000", fault(GP), page(2, 0), same));
+    }
+
+    #[test]
+    fn an_amd_cpu_may_lose_the_x87s_pointers_between_two_runs_and_nothing_else() {
+        let why = |case: &str, changed: &[u64]| {
+            let (case, first, second) = ends(case, RAN, RAN, |o| o.writes = changed.iter().map(|&at| (at, vec![0x5a])).collect());
+            amd_itself(&case, &first, &second, &compare(&case, &first, &second)).is_some()
+        };
+        // fucomp st0, st0; fnstenv [esi], as `x86 diff` came to it: FIP and its selector, then the tag word before them
+        let case = "32 user code=dde8d936 rsi=4620";
+        assert!(why(case, &[0x462c, 0x4630]));
+        assert!(!why(case, &[0x4628]) && !why(case, &[0x462c, 0x4628]));
+        // With something after it, whose own store that could be, and without it
+        assert!(!why("32 user code=dde8d93690 rsi=4620", &[0x462c]) && !why("32 user code=dde88906 rsi=462c", &[0x462c]));
+        let cut = |case: &str| pointers_cut(&case.parse().expect("a case")).map(|(n, _)| n);
+        assert_eq!((cut("32 user code=dde8d93690"), cut(case), cut("64 user code=9066c3")), (Some(2), None, None));
     }
 
     #[test]
