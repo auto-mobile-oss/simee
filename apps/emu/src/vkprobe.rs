@@ -36,7 +36,7 @@ pub enum Verdict {
 
 /// Where emu keeps verdicts between boots.
 pub fn cache_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/simee"))
+    sim_core::dirs::cache_dir()
 }
 
 /// The verdict file for `icd` on the renderer build `lib64`, under `dir`: keyed by the backend

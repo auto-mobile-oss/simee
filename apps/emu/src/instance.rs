@@ -413,7 +413,7 @@ impl Instance {
         } else {
             emu_vmm::disk::ensure_sparse(&key_image(avd, opts), 18 << 20)?;
         }
-        // `<HOME>/Library/Caches/simee/ports/<port>.lock`, which launchers (sim-android's
+        // `<run dir>/ports/<port>.lock` (`emu_avd::port_lock_dir`), which launchers (sim-android's
         // allocator) also look at.
         let lock_dir = emu_avd::port_lock_dir().unwrap_or_else(|| dir.join("ports"));
         let (console_port, port_claim) = match opts.port {
@@ -701,7 +701,7 @@ impl Instance {
             ram_bytes: plan.ram_bytes,
             kernel: plan.kernel,
             // Inflated gzip kernels, beside vkprobe's verdicts.
-            kernel_cache: std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/simee")),
+            kernel_cache: sim_core::dirs::cache_dir(),
             initrd: Some(initrd),
             cmdline: plan.cmdline,
             disks: plan.disks,
@@ -2814,7 +2814,7 @@ pub fn no_gl_for(avd: &Avd) -> Option<NoGl> {
         let default = default_egl(avd.api_level(), image, ANGLE_34);
         let var = std::env::var("EMU_GUEST_EGL").ok();
         asked_off_angle(var.as_deref(), avd.feature_override("GuestAngle"), default)
-            .map_or_else(|| NoGl::Image(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
+            .map_or_else(|| (if image.glasses { NoGl::Kind } else { NoGl::Image })(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
     })
 }
 

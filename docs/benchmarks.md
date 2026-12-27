@@ -2003,6 +2003,100 @@ failed and no pair was dropped.
 | Warm boot, s | 6.50 | 6.58 | no clear change (-3.7 to +2.8) | 36 |
 | RSS of the process tree, MB | 2660 | 2662 | no clear change (-0.6 to +0.2) | 36 |
 
+### Linux with KVM: longer sleeps in the graphics driver's waits (#5582)
+
+One build of emu on its own x86 board: the driver's sleeps of 1 and then 2 µs, as [above](#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)
+(a switch only the bench branch has), against the default of 50 and then 100 µs. These changes come on top of that section's. The SDK emulator was not in the run. x86_64 images, 720x1280@320, 4 vCPUs and 2 GB,
+`lavapipe-26.2.8-12`, warm boots, 2026-12-27. 24 pairs an image: 4 on each of 6 `ubuntu-24.04` runners (4 vCPUs), the order alternating. No boot failed and no pair was dropped.
+[Run 52110304082](https://github.com/auto-mobile-oss/simee/actions/runs/52110304082), by `scripts/bench/hot-shaders.sh --rounds 4 --no-quiet-gate` on
+branch `bench/hot-shaders-waits` (fadf46ae1), which is not merged.
+
+**API 36 `default`**, whose two libraries `google_apis` has too: 2 runners with a Xeon 6975P-C, 1 EPYC 7763, 1 EPYC 9V74, 2 EPYC 9V45.
+
+| Measure, API 36 `default` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.473 | 0.435 | -6.8% (-10.0 to -3.0) | 24 |
+| Settings scroll: the guest's cores | 0.2625 | 0.2235 | -13.0% (-16.3 to -9.5) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 5.11 | 5.125 | no clear change (-2.0 to +4.9) | 24 |
+| Settings scroll: frames per second | 41.34 | 41.23 | no clear change (-0.6 to +0.2) | 24 |
+| Settings: start, ms | 306 | 273.5 | -8.8% (-13.5 to -3.5) | 24 |
+| Launcher swipes: all cores | 0.396 | 0.3585 | -9.0% (-11.4 to -6.3) | 24 |
+| Launcher swipes: the guest's cores | 0.237 | 0.1985 | -15.9% (-18.3 to -13.1) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 8.24 | 8.305 | no clear change (-1.5 to +4.3) | 24 |
+| Launcher swipes: frame time p90, ms | 7 | 6 | -12.5% (-19.6 to -5.5) | 24 |
+| Idle: all cores | 0.041 | 0.042 | no clear change (-2.7 to +7.7) | 24 |
+| Warm boot, s | 4.925 | 4.92 | no clear change (-2.8 to +1.0) | 24 |
+| RSS of the process tree, MB | 2403 | 2402 | no clear change (-0.2 to +0.1) | 24 |
+
+**API 35 `default`**, which gains the least: 1 runner with a Xeon 6975P-C, 2 Xeon 6973P-C, 2 EPYC 7763, 1 EPYC 9V74.
+
+| Measure, API 35 `default` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.691 | 0.676 | no clear change (-8.2 to +0.2) | 24 |
+| Settings scroll: the guest's cores | 0.4 | 0.352 | -10.7% (-15.6 to -5.1) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.96 | 7.265 | no clear change (-0.6 to +4.8) | 24 |
+| Settings scroll: frames per second | 43.34 | 43.69 | no clear change (-0.9 to +3.6) | 24 |
+| Settings: start, ms | 409.5 | 400 | -5.6% (-10.1 to -0.8) | 24 |
+| Launcher swipes: all cores | 0.715 | 0.7065 | -2.6% (-4.5 to -0.6) | 24 |
+| Launcher swipes: the guest's cores | 0.3575 | 0.3255 | -8.3% (-11.6 to -4.7) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 15.88 | 16.02 | +2.2% (+0.3 to +4.3) | 24 |
+| Launcher swipes: frame time p90, ms | 24 | 24 | no clear change (-7.0 to +6.2) | 24 |
+| Idle: all cores | 0.043 | 0.0415 | no clear change (-9.5 to +4.5) | 24 |
+| Warm boot, s | 5.825 | 5.815 | no clear change (-3.3 to +0.3) | 24 |
+| RSS of the process tree, MB | 2526 | 2529 | no clear change (-0.3 to +0.3) | 24 |
+
+**API 35 `google_apis`**: 2 runners with a Xeon 6975P-C, 1 EPYC 7763, 3 EPYC 9V74.
+
+| Measure, API 35 `google_apis` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.6455 | 0.6015 | -5.6% (-8.1 to -2.8) | 24 |
+| Settings scroll: the guest's cores | 0.3575 | 0.3115 | -12.4% (-14.4 to -10.2) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.68 | 6.745 | no clear change (-0.3 to +4.1) | 24 |
+| Settings scroll: frames per second | 43.06 | 43.58 | no clear change (-0.3 to +2.8) | 24 |
+| Settings: start, ms | 472.5 | 463.5 | no clear change (-7.7 to +6.0) | 24 |
+| Launcher swipes: all cores | 0.8145 | 0.7745 | -4.6% (-6.6 to -2.8) | 24 |
+| Launcher swipes: the guest's cores | 0.372 | 0.334 | -11.1% (-13.8 to -8.5) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 16.2 | 16.56 | no clear change (-0.2 to +3.4) | 24 |
+| Launcher swipes: frame time p90, ms | 24.5 | 23.5 | -5.4% (-9.8 to -0.0) | 24 |
+| Idle: all cores | 0.065 | 0.071 | no clear change (-15.7 to +25.6) | 24 |
+| Warm boot, s | 6.43 | 6.165 | no clear change (-2.9 to +0.4) | 24 |
+| RSS of the process tree, MB | 2759 | 2762 | no clear change (-0.1 to +0.3) | 24 |
+
+**API 34 `default`**: 1 runner with a Xeon 6975P-C, 2 Xeon 8573C, 1 EPYC 9V74, 2 EPYC 7763.
+
+| Measure, API 34 `default` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.68 | 0.6655 | no clear change (-9.7 to +1.7) | 24 |
+| Settings scroll: the guest's cores | 0.341 | 0.31 | -11.5% (-17.8 to -5.2) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 7.63 | 7.995 | no clear change (-1.4 to +6.2) | 24 |
+| Settings scroll: frames per second | 42.86 | 43.74 | no clear change (-0.2 to +4.0) | 24 |
+| Settings: start, ms | 450 | 411 | -7.2% (-12.6 to -2.4) | 24 |
+| Launcher swipes: all cores | 0.7065 | 0.6815 | -5.2% (-6.4 to -4.0) | 24 |
+| Launcher swipes: the guest's cores | 0.3 | 0.2585 | -12.7% (-15.4 to -10.1) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 29.62 | 29.26 | no clear change (-1.5 to +1.5) | 24 |
+| Launcher swipes: frame time p90, ms | 32 | 30 | -8.7% (-12.9 to -4.7) | 24 |
+| Idle: all cores | 0.033 | 0.034 | no clear change (-3.3 to +6.2) | 24 |
+| Warm boot, s | 7.51 | 7.425 | no clear change (-2.6 to +0.2) | 24 |
+| RSS of the process tree, MB | 2354 | 2344 | no clear change (-0.5 to +0.5) | 24 |
+
+**API 34 `google_apis`**: 3 runners with an EPYC 7763, 1 EPYC 9V74, 2 Xeon 8573C. SystemUI crashed once in two of the 24 boots with the longer sleeps and in none
+without them, each time with `subscriptionId 1 is not in the list of valid subscriptions`. The same crash came in boots with the driver as shipped in the runs of the section above.
+
+| Measure, API 34 `google_apis` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.834 | 0.7805 | -6.3% (-10.5 to -2.9) | 24 |
+| Settings scroll: the guest's cores | 0.4665 | 0.386 | -12.1% (-17.0 to -7.4) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 7.53 | 7.575 | no clear change (-2.9 to +2.8) | 24 |
+| Settings scroll: frames per second | 43.3 | 43.53 | no clear change (-0.8 to +3.0) | 24 |
+| Settings: start, ms | 626 | 648 | no clear change (-3.9 to +10.9) | 24 |
+| Launcher swipes: all cores | 1.421 | 1.312 | -8.0% (-10.9 to -5.2) | 24 |
+| Launcher swipes: the guest's cores | 0.7755 | 0.641 | -14.8% (-18.6 to -10.4) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 48.81 | 45.76 | no clear change (-9.9 to +0.2) | 24 |
+| Launcher swipes: frame time p90, ms | 38 | 34 | -12.5% (-15.9 to -8.9) | 24 |
+| Idle: all cores | 0.072 | 0.068 | no clear change (-39.5 to +3.4) | 24 |
+| Warm boot, s | 8.005 | 7.935 | no clear change (-2.7 to +9.8) | 24 |
+| RSS of the process tree, MB | 2675 | 2680 | -0.4% (-0.8 to -0.1) | 24 |
+
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
 
 emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with

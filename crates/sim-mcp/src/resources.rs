@@ -973,6 +973,14 @@ pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
             who.sort();
             Some(hash_of(&who.join("\n")))
         }
+        // The devices without their leases' countdowns: a lease taken or ended is a change, a second passing isn't.
+        Target::Devices => {
+            let mut rows = passive_call(backend, "devices", json!({})).ok()?;
+            for lease in rows.as_array_mut().into_iter().flatten().filter_map(|r| r.get_mut("lease")?.as_object_mut()) {
+                lease.remove("expires_in_s");
+            }
+            Some(hash_of(&rows.to_string()))
+        }
         other => fetch(backend, other, uri).ok().map(|contents| hash_of(&Value::Array(contents).to_string())),
     }
 }
@@ -1376,6 +1384,14 @@ mod tests {
         assert_eq!(print("simee://devices/phone/logs"), before);
         fake.answer("logs", Ok(json!(["b", "c", "d"])));
         assert_ne!(print("simee://devices/phone/logs"), before);
+        // The devices: a lease counting down is nothing; one taken or ended is something.
+        let row = |lease: Value| json!([{"udid": "phone", "state": "Booted", "lease": lease}]);
+        fake.answer("devices", Ok(row(json!({"owner": "a", "expires_in_s": 30}))));
+        let before = print("simee://devices");
+        fake.answer("devices", Ok(row(json!({"owner": "a", "expires_in_s": 29}))));
+        assert!(before.is_some() && print("simee://devices") == before);
+        fake.answer("devices", Ok(row(Value::Null)));
+        assert_ne!(print("simee://devices"), before);
         // Processes: busier is nothing; one more, or a different one, is something.
         fake.answer("processes", Ok(json!([{"pid": 1, "path": "/a", "cpu": 1.0, "rss_kb": 10}, {"pid": 2, "path": "/b", "cpu": 2.0}])));
         let before = print("simee://devices/phone/processes");

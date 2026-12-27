@@ -1,0 +1,184 @@
+//! The directories simee writes to beside its state directory ([`crate::state_dir`]), and what sets
+//! each (#5611): the cache (rebuilt when it is missing), kept downloads, and the run directory
+//! (locks, network segments, short sockets). `--cache-dir`, `--download-dir` and `--run-dir` set the
+//! variables here for one command and its children; `host.toml` sets them for a server.
+//!
+//! The run directory is apart from the cache because processes with different ones don't see each
+//! other's locks: redirecting or emptying a cache must not let two emulators write one disk image.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// Names the cache directory.
+pub const CACHE_ENV: &str = "SIMEE_CACHE_DIR";
+/// Names the directory downloaded archives are kept in.
+pub const DOWNLOAD_ENV: &str = "SIMEE_DOWNLOAD_DIR";
+/// Names the run directory.
+pub const RUN_ENV: &str = "SIMEE_RUN_DIR";
+
+/// The longest socket directory [`short_socket_dir`] takes from the run directory: with the longest
+/// name put in it the path still fits macOS's 103 bytes.
+const SHORT: usize = 60;
+
+/// `key`'s directory, made absolute against the working directory. Unset and empty are `None`.
+fn named(var: &dyn Fn(&str) -> Option<OsString>, key: &str) -> Option<PathBuf> {
+    let dir = PathBuf::from(var(key).filter(|v| !v.is_empty())?);
+    Some(std::path::absolute(&dir).unwrap_or(dir))
+}
+
+fn env(key: &str) -> Option<OsString> {
+    std::env::var_os(key)
+}
+
+/// `~/Library/Caches/simee`, on every host: where caches and locks are when nothing names a place.
+fn home_cache(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    var("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join("Library/Caches/simee"))
+}
+
+fn cache_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    named(var, CACHE_ENV).or_else(|| home_cache(var))
+}
+
+fn locks_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    named(var, RUN_ENV).or_else(|| home_cache(var))
+}
+
+/// The cache: `$SIMEE_CACHE_DIR`, else `~/Library/Caches/simee`. `None` without a home directory.
+pub fn cache_dir() -> Option<PathBuf> {
+    cache_from(&env)
+}
+
+/// The directory `name` of the cache, under the temporary directory when there is no cache.
+pub fn cache_subdir(name: &str) -> PathBuf {
+    cache_dir().unwrap_or_else(|| std::env::temp_dir().join("Library/Caches/simee")).join(name)
+}
+
+/// Where archives of kind `kind` (`sdk`, `runtimes`) are kept: under `$SIMEE_DOWNLOAD_DIR`. Unset,
+/// simee keeps none.
+pub fn download_dir(kind: &str) -> Option<PathBuf> {
+    named(&env, DOWNLOAD_ENV).map(|d| d.join(kind))
+}
+
+/// What holds the lock directories: `$SIMEE_RUN_DIR`, else `~/Library/Caches/simee`. Never the
+/// redirected cache (this module's doc says why).
+pub fn locks_dir() -> Option<PathBuf> {
+    locks_from(&env)
+}
+
+/// The directory for sockets whose own place is too deep for a socket path: `$SIMEE_RUN_DIR/s`
+/// when it is short enough itself, else `None` (the caller's private directory in `/tmp`).
+pub fn short_socket_dir() -> Option<PathBuf> {
+    short_from(&env)
+}
+
+fn short_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    named(var, RUN_ENV).map(|d| d.join("s")).filter(|d| d.as_os_str().len() <= SHORT)
+}
+
+/// One directory as `doctor` and `identity` report it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Row {
+    /// `state`, `cache`, `downloads` or `run`; or, only while its variable is set, a part of one
+    /// that is somewhere else (`NARROWER`).
+    pub name: &'static str,
+    /// `None`: there is none (no home directory, or no downloads are kept).
+    pub path: Option<String>,
+    /// The variable that set it, or `default`.
+    pub set_by: &'static str,
+}
+
+fn row(var: &dyn Fn(&str) -> Option<OsString>, name: &'static str, key: &'static str, path: Option<&Path>) -> Row {
+    let set = var(key).is_some_and(|v| !v.is_empty());
+    Row { name, path: path.map(|p| p.display().to_string()), set_by: if set { key } else { "default" } }
+}
+
+/// Variables that move one part of a directory above and win over it, so a caller who named the
+/// directory can see that part went elsewhere: the row's name and the variable.
+const NARROWER: [(&str, &str); 5] = [
+    ("perf", "SIMEE_PERF_DIR"),
+    ("sdk_downloads", "SIMEE_SDK_CACHE"),
+    ("runtime_downloads", "SIMEE_RUNTIME_CACHE"),
+    ("logs", "SIMEE_LOG_DIR"),
+    ("mcp_audit", "SIMEE_MCP_AUDIT_DIR"),
+];
+
+fn narrower(var: &dyn Fn(&str) -> Option<OsString>) -> Vec<Row> {
+    let row = |(name, key): (&'static str, &'static str)| {
+        let set = var(key).filter(|v| !v.is_empty())?;
+        let path = match name {
+            // The store ignores a relative one.
+            "perf" => Some(PathBuf::from(&set)).filter(|p| p.is_absolute())?,
+            // This one may be a mirror's URL.
+            "runtime_downloads" if set.to_string_lossy().contains("://") => PathBuf::from(&set),
+            _ => named(var, key)?,
+        };
+        Some(Row { name, path: Some(path.display().to_string()), set_by: key })
+    };
+    NARROWER.into_iter().filter_map(row).collect()
+}
+
+/// Every directory of this process and what set it.
+pub fn report() -> Vec<Row> {
+    let mut rows = vec![
+        row(&env, "state", "SIMEE_STATE_DIR", crate::state_dir::state_dir().as_deref()),
+        row(&env, "cache", CACHE_ENV, cache_dir().as_deref()),
+        row(&env, "downloads", DOWNLOAD_ENV, named(&env, DOWNLOAD_ENV).as_deref()),
+        row(&env, "run", RUN_ENV, locks_dir().as_deref()),
+    ];
+    rows.extend(narrower(&env));
+    rows
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn vars(set: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+        move |k| set.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(v))
+    }
+
+    #[test]
+    fn the_variable_then_the_home_directory() {
+        let v = vars(&[("HOME", "/h"), (CACHE_ENV, "/c"), (RUN_ENV, "/r")]);
+        assert_eq!((cache_from(&v), locks_from(&v)), (Some("/c".into()), Some("/r".into())));
+        let v = vars(&[("HOME", "/h"), (CACHE_ENV, ""), (RUN_ENV, "")]);
+        assert_eq!(cache_from(&v), Some("/h/Library/Caches/simee".into()), "empty is unset");
+        assert_eq!(locks_from(&v), cache_from(&v));
+        assert_eq!(cache_from(&vars(&[])), None);
+    }
+
+    #[test]
+    fn a_redirected_cache_leaves_the_locks_where_every_emulator_looks() {
+        let v = vars(&[("HOME", "/h"), (CACHE_ENV, "/c")]);
+        assert_eq!(locks_from(&v), Some("/h/Library/Caches/simee".into()));
+    }
+
+    #[test]
+    fn a_relative_directory_is_made_absolute() {
+        let dir = cache_from(&vars(&[(CACHE_ENV, "c")])).expect("a directory");
+        assert!(dir.is_absolute() && dir.ends_with("c"), "{dir:?}");
+    }
+
+    #[test]
+    fn a_deep_run_directory_holds_no_sockets() {
+        assert_eq!(short_from(&vars(&[(RUN_ENV, "/r")])), Some("/r/s".into()));
+        assert_eq!(short_from(&vars(&[(RUN_ENV, "/a/run/directory/that/is/much/too/deep/for/any/unix/socket/path")])), None);
+        assert_eq!(short_from(&vars(&[("HOME", "/h")])), None);
+    }
+
+    #[test]
+    fn a_narrower_variable_has_a_row_only_while_it_counts() {
+        assert!(narrower(&vars(&[("SIMEE_LOG_DIR", ""), ("SIMEE_PERF_DIR", "relative")])).is_empty());
+        let rows = narrower(&vars(&[("SIMEE_PERF_DIR", "/p"), ("SIMEE_RUNTIME_CACHE", "https://m.example/r")]));
+        let got: Vec<_> = rows.iter().map(|r| (r.name, r.path.as_deref(), r.set_by)).collect();
+        let want = [("perf", Some("/p"), "SIMEE_PERF_DIR"), ("runtime_downloads", Some("https://m.example/r"), "SIMEE_RUNTIME_CACHE")];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_row_says_what_set_it() {
+        let v = vars(&[(CACHE_ENV, "/c")]);
+        assert_eq!(row(&v, "cache", CACHE_ENV, Some(Path::new("/c"))).set_by, CACHE_ENV);
+        assert_eq!(row(&v, "run", RUN_ENV, None), Row { name: "run", path: None, set_by: "default" });
+    }
+}
