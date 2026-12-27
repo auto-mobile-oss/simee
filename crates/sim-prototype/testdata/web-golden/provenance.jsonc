@@ -1,0 +1,8 @@
+{
+  "provenance": "synthetic",
+  "summary": "The web pages simee writes for two of the prototype-spec corpus's specs, without the script's text",
+  "source": "SIMEE_UPDATE_GOLDEN=1 cargo nextest run -p simee-prototype golden_pages",
+  "capturedOn": "simee itself, no device",
+  "date": "2026-12-27",
+  "reason": "golden output: a change to the page shows in review",
+}

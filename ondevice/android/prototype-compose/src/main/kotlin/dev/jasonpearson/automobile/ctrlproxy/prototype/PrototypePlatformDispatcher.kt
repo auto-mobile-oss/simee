@@ -7,6 +7,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.JsonObject
 
+/** A module that asks the user for a permission before some of its calls. */
+interface PrototypePromptingModule {
+  /**
+   * Shows the prompt [call] needs and waits for the answer, outside the call's deadline, which
+   * covers what follows. Null when the call can go on, else why it can't. Cancelling ends the wait.
+   */
+  suspend fun authorize(call: PlatformCall): PlatformCallResult?
+}
+
 /**
  * Runtime-owned subscriptions and calls; all mutations and callbacks execute under the host lock.
  */
@@ -176,11 +185,16 @@ internal class PrototypePlatformDispatcher(
   }
 
   private suspend fun runCall(call: Pending, action: PrototypePlatformAction, args: JsonObject) {
-    call.simulated = (registry.module(action.call) as? PrototypeSimulatedModule)?.simulating == true
+    val module = registry.module(action.call)
     val result =
       try {
+        // The time a prompt is open must not run into the deadline of what comes after it.
+        val refused =
+          (module as? PrototypePromptingModule)?.authorize(PlatformCall(call.id, action.call, args))
+        call.simulated = (module as? PrototypeSimulatedModule)?.simulating == true
         val deadline = deadlineMs(action)
-        if (deadline == null) invokeModule(registry, call, action, args)
+        if (refused != null) refused
+        else if (deadline == null) invokeModule(registry, call, action, args)
         else
           withTimeoutOrNull(deadline) { invokeModule(registry, call, action, args) }
             ?: failure(PlatformErrorCode.TIMEOUT, "Platform call timed out")
@@ -275,7 +289,8 @@ internal class PrototypePlatformDispatcher(
      * How long a call may take, or null to wait. A permission dialog and the account chooser wait
      * for the user even with a `timeoutMs`: an elapsed deadline must not report an error while the
      * user can still answer. The share sheet waits too, unless the action sets `timeoutMs`: the
-     * default is far shorter than choosing where to share. Teardown still ends all three.
+     * default is far shorter than choosing where to share. Teardown still ends all three. The
+     * prompt of a [PrototypePromptingModule] comes before the deadline starts.
      */
     fun deadlineMs(action: PrototypePlatformAction): Long? =
       when (action.call) {

@@ -82,6 +82,21 @@ pub fn begin(sig: i32) -> bool {
     SIGNAL.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst).is_ok()
 }
 
+/// Shuts this process down as a SIGTERM does, through its own [`watch`] (the orphan watchdog of
+/// `simee serve`). Nothing when a shutdown had begun: a second signal would cut its drain short.
+#[cfg(unix)]
+pub fn terminate() {
+    if !shutting_down() {
+        let _ = signal_hook::low_level::raise(SIGTERM);
+    }
+}
+
+/// [`terminate`] where there are no signals, so no drain: exits at once.
+#[cfg(not(unix))]
+pub fn terminate() {
+    exit(15)
+}
+
 /// Whether this process is shutting down (a SIGINT or SIGTERM arrived).
 pub fn shutting_down() -> bool {
     signal().is_some()
