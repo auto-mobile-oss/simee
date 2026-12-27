@@ -83,6 +83,18 @@ fn names(listed: &Value) -> Vec<String> {
     listed["result"]["tools"].as_array().expect("tools").iter().map(|t| t["name"].as_str().expect("name").to_owned()).collect()
 }
 
+/// The 401 of a token whose session ended.
+fn assert_ended(reply: &Reply, session: &str, why: &str) {
+    assert_eq!(reply.status, 401, "{reply:?}");
+    let error = &reply.json()["error"];
+    let detail = &error["data"]["error_detail"];
+    assert_eq!((&detail["code"], &detail["class"], &detail["retryable"]), (&json!("session_ended"), &json!("ownership"), &json!(false)));
+    let message = error["message"].as_str().expect("a message");
+    assert!(message.contains(session) && message.contains(why), "{message}");
+    let challenge = reply.header("www-authenticate").expect("a challenge");
+    assert!(challenge.contains("error_description=\"session_ended: ") && challenge.contains(why), "{challenge}");
+}
+
 fn is_error(reply: &Value) -> bool {
     reply["error"].is_object() || reply["result"]["isError"] == json!(true)
 }
@@ -191,9 +203,9 @@ fn session_close_revokes_the_token_before_the_device_is_reset() {
     farm.fake.answer("session_close", Ok(json!({"session": "s-one", "closed": true})));
     farm.admin.call("tools/call", json!({"name": "session_close", "arguments": {"session": "s-one"}}));
     assert!(!file.exists(), "the token file is removed");
-    // Dead: 401 on its open session and on a fresh connection, nothing listed.
+    // Dead: 401 on its open session and on a fresh connection, nothing listed, and told why (#5465).
     let (reply, _) = client.request("tools/list", json!({}));
-    assert_eq!(reply.status, 401, "{reply:?}");
+    assert_ended(&reply, "s-one", "closed");
     assert!(!reply.body.contains("screenshot"), "{reply:?}");
     let mut fresh = Client::connect(farm.running.addr());
     fresh.token = Some(token);
@@ -209,22 +221,33 @@ fn session_close_revokes_the_token_before_the_device_is_reset() {
     assert!(!names(&farm.scoped(&other).call("tools/list", json!({}))).is_empty());
 }
 
-/// The server heartbeats a session whose client can't, and learns from that when it ended.
+/// The server heartbeats a session whose client can't, and learns from that when and why it ended.
 #[test]
-fn the_token_dies_when_the_session_ends() {
-    let mut farm = Farm::new("scope-ended");
-    farm.fake.answer("session_heartbeat", Ok(json!({"session": "s-one"})));
-    let (_, token) = farm.open("s-one", "phone-a", json!({}));
-    let mut client = farm.scoped(&token);
-    assert!(!names(&client.call("tools/list", json!({}))).is_empty());
-    farm.fake.answer("session_heartbeat", Err("session_ended: session `s-one` was released (idle_timeout)".into()));
-    let deadline = Instant::now() + WAIT;
-    while farm.scratch.0.join("state/mcp-sessions/s-one.token").exists() {
-        assert!(Instant::now() < deadline, "the ended session's token stays");
-        std::thread::sleep(Duration::from_millis(5));
+fn the_token_dies_when_the_session_ends_and_says_why() {
+    for why in ["idle_timeout", "device_lost"] {
+        let mut farm = Farm::new("scope-ended");
+        farm.fake.answer("session_heartbeat", Ok(json!({"session": "s-one"})));
+        let (_, token) = farm.open("s-one", "phone-a", json!({}));
+        let mut client = farm.scoped(&token);
+        assert!(!names(&client.call("tools/list", json!({}))).is_empty());
+        let ended = format!("session_ended: session `s-one` was released ({why}): open another with `session_open`");
+        farm.fake.answer("session_heartbeat", Err(ended));
+        let deadline = Instant::now() + WAIT;
+        while farm.scratch.0.join("state/mcp-sessions/s-one.token").exists() {
+            assert!(Instant::now() < deadline, "the ended session's token stays");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (reply, _) = client.request("tools/list", json!({}));
+        assert_ended(&reply, "s-one", why);
+        assert!(!reply.body.contains(&token) && !format!("{:?}", reply.headers).contains(&token), "{reply:?}");
+        // A token that never was is answered as before, with no hint of either.
+        let mut stranger = Client::connect(farm.running.addr());
+        stranger.token = Some("f".repeat(64));
+        let (reply, _) = stranger.request("tools/list", json!({}));
+        assert_eq!(reply.status, 401, "{reply:?}");
+        assert_eq!(reply.json()["error"], json!({"code": INVALID_REQUEST, "message": "a valid bearer token is required"}));
+        assert_eq!(reply.header("www-authenticate"), Some("Bearer realm=\"simee\""));
     }
-    let (reply, _) = client.request("tools/list", json!({}));
-    assert_eq!(reply.status, 401, "{reply:?}");
 }
 
 #[test]

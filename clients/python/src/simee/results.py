@@ -1728,6 +1728,7 @@ class DevicesResultItem(_DevicesResultItem, total=False):
     boot_blocker: str
     displays: List[DevicesResultItemDisplaysItem]
     golden: DevicesResultItemGolden
+    lease: Optional[Lease]
     links: List[Dict[str, Any]]
     parked: bool
     parked_since: Optional[str]
@@ -2074,9 +2075,12 @@ class FarmStatusResult(TypedDict):
 
 class FarmStatusResultHeadroomItem(TypedDict):
     admissible: float
+    booted: Optional[float]
     form_factor: str
+    held: Optional[float]
     platform: str
     reasons: List[str]
+    reusable: Optional[float]
     verdict: Literal["admit", "hold", "backoff"]
 
 
@@ -3341,6 +3345,16 @@ class LaunchResult(_LaunchResult, total=False):
     activity: str
     backend_used: str
     fallback_reason: str
+
+
+class _Lease(TypedDict):
+    expires_in_s: float
+    owner: str
+    persist: bool
+
+
+class Lease(_Lease, total=False):
+    session: str
 
 
 class _Link(TypedDict):

@@ -101,6 +101,31 @@ pub enum BaselineKind {
     Golden,
 }
 
+/// The `reset` baseline the session's end puts its device back to (#5570).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetBaseline {
+    pub kind: ResetBaselineKind,
+    /// The baseline was taken from a device nobody vouches for: whatever was on it is in the baseline.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unverified: bool,
+    /// Why there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResetBaselineKind {
+    /// Taken from the device `session_open` just made.
+    Created,
+    /// The device had one before this session.
+    Recorded,
+    /// Taken from an existing device when it was admitted.
+    Admission,
+    /// It couldn't be taken, so the session's end can't reset the device.
+    NoBaseline,
+}
+
 /// The acquisition half of a receipt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Acquisition {
@@ -118,6 +143,9 @@ pub struct Acquisition {
     pub phases: AcquisitionPhases,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Baseline>,
+    /// Absent for a hosted device, which isn't reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_baseline: Option<ResetBaseline>,
 }
 
 /// What a release reverted.
@@ -394,6 +422,7 @@ mod tests {
             completed_at_ms: Some(done),
             phases: AcquisitionPhases { create_ms: create, total_ms: Some(total), ..Default::default() },
             baseline: None,
+            reset_baseline: None,
         }
     }
 
