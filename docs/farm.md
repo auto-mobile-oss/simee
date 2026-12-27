@@ -990,7 +990,7 @@ simee ready                         # {"ready": true, "reasons": [], "capacity":
 - **`simee config apply`** does the same from the command line. Run it as the service's user: it writes to the
   state directory. Applying again changes nothing. A pool or cap that an earlier apply made and the file no
   longer names is removed; one made by hand stays, under `kept`. A pool with a device leased or in
-  a session is not deleted: it is named under `failed`, and a running server tries again every 30 s. `restart` names the
+  a session is not deleted: it is named under `failed`, and a running server tries again after 2 s, then less often, down to every 30 s. `restart` names the
   changed settings that wait for the next start: `namespace`, `state_dir`, `socket`, `ports`, `mcp` and `logging`.
 - **One service for the socket and MCP**: `simee service install ... -- --mcp-http` runs `simee serve` with an MCP
   listener at the file's `mcp.http` ([mcp.md](mcp.md#one-process-for-the-socket-and-mcp)).

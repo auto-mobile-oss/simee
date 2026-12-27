@@ -49,7 +49,7 @@ pub enum Health {
     Cold = 6,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct State {
     pub ac_online: bool,
     pub status: Status,
