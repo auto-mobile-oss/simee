@@ -1656,25 +1656,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "pinch",
-        "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; \
+        "device, x?, y?, coordinate_space?(absolute|normalized|percent), direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "Two-finger pinch about pixel (x, y) (or coordinate_space, as tap's; default: screen center) from distance_start to distance_end pixels apart (or scale times the start; \
          direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
     ),
     (
         "multi_touch",
-        "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
+        "device, action(tap|long_press|swipe), x?, y?, coordinate_space?(absolute|normalized|percent), fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "2-5 fingers (default 2) in a row about (x, y) (pixels, or coordinate_space, as tap's) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction. finger_spacing and distance are always pixels",
     ),
     (
         "drag_path",
-        "device, points, hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
+        "device, points, coordinate_space?(absolute|normalized|percent), hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "One finger along points [{x, y, duration_ms?}] (pixels, or coordinate_space, as tap's; 2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
     ),
     (
         "drag_and_drop",
-        "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+        "device, from, to, coordinate_space?(absolute|normalized|percent), search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
         "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over \
-         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or \
+         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} (pixels, or coordinate_space, as tap's) or \
          a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true \
          first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting \
          SpringBoard once, until false or shutdown)",
@@ -3166,7 +3166,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a \
          one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own \
          dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any \
-         language) on an alert whose title or message contains the text (any alert without it); a match entry wins over the mode, and an ANR of a system process is \
+         language) on an alert whose title or message contains the text (any alert without it), or {text_contains?, leave: true}, which leaves that alert \
+         showing for a test of the undecided state while the mode answers the others: a phase that ends on it says left: true and alert {kind, title, message}, with no warning; a match entry wins over the mode, and an ANR of a system process is \
          still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and \
          buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts \
          {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the \
@@ -7199,11 +7200,11 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         };
         return crate::ui_state::run(&mut live, platform, p, &req);
     }
-    // Given as a part of the screen (#4785): sent as the same call in pixels.
-    if matches!(method, "tap" | "swipe")
+    // Given as a part of the screen (#4785, #5468): sent as the same call in pixels.
+    if matches!(method, "tap" | "swipe" | "pinch" | "multi_touch" | "drag_path" | "drag_and_drop")
         && let Some(max) = sim_core::coordinate_space::scale(p)?
     {
-        if crate::by_selector::wanted(method, p) {
+        if crate::by_selector::only_elements(method, p) {
             return Err(format!("`coordinate_space` says what `{method}`'s coordinates are; an element has none"));
         }
         crate::by_selector::check_points(method, p)?;
@@ -8686,6 +8687,34 @@ pub(crate) mod tests {
             (json!({"device": "fold", "selector": {"text": "a"}, "coordinate_space": "normalized"}), "an element has none"),
         ] {
             assert!(call(&mut s, "tap", &p).expect_err("refused").contains(says), "{p}");
+        }
+    }
+
+    /// #5468: the gestures' points too; a distance stays pixels, and a drag between elements has no point.
+    #[test]
+    fn gestures_take_parts_of_the_screen() {
+        use sim_android::testing::wait_for;
+        let (mut s, fake, _root) = running_foldable("gestures", false);
+        let screen = call(&mut s, "screen", &json!({"device": "fold"})).expect("screen");
+        let half = |k: &str| (screen[k].as_f64().expect("size") / 2.0).round();
+        let (x, y) = (half("width"), half("height"));
+        let path = json!({"device": "fold", "points": [{"x": 0.5, "y": 0.5}, {"x": 0, "y": 0, "duration_ms": 20}], "coordinate_space": "normalized"});
+        call(&mut s, "drag_path", &path).expect("drag_path");
+        assert_eq!(wait_for(&fake.display, 1)[0], format!("touch {x} {y} down"));
+        let pinch = json!({"device": "fold", "x": 50, "y": 50, "distance_start": 100, "distance_end": 200, "duration_ms": 20, "coordinate_space": "percent"});
+        assert_eq!(call(&mut s, "pinch", &pinch).expect("pinch")["distance_end"], 200.0);
+        for (method, p, says) in [
+            ("pinch", json!({"x": 101, "y": 1, "coordinate_space": "percent"}), "`x` must be between 0 and 100"),
+            ("multi_touch", json!({"action": "tap", "x": 2, "y": 1, "coordinate_space": "normalized"}), "`x` must be between 0 and 1"),
+            ("drag_path", json!({"points": [{"x": 0, "y": 5}], "coordinate_space": "normalized"}), "`points[0].y` must be between 0 and 1"),
+            ("drag_and_drop", json!({"from": {"x": 1, "y": 1}, "to": {"x": 1, "y": 200}, "coordinate_space": "percent"}), "`to.y`"),
+            ("drag_and_drop", json!({"from": {"text": "a"}, "to": {"text": "b"}, "coordinate_space": "percent"}), "an element has none"),
+            ("pinch", json!({"x": 1, "y": 1, "coordinate_space": "feet"}), "absolute, normalized or percent"),
+        ] {
+            let mut p = p;
+            p["device"] = json!("fold");
+            let e = call(&mut s, method, &p).expect_err("refused");
+            assert!(e.contains(says), "{method} {p}: {e}");
         }
     }
 
