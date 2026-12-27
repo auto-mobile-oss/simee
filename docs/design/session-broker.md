@@ -635,14 +635,14 @@ and log captures defaulting their `path` into `dir`; oversized replies spilling 
 
 A member fails when its boot does, when it stops by itself, or when a session finds it doesn't work;
 `quarantine_after` failures with neither a clean session nor 15 minutes up in between quarantine it.
-A session marks its member with `pool_runner::assign` once it has the lease and gives it back with
+`session_open` takes a matching idle member before any other device and never a quarantined one. It marks the
+member with `pool_runner::assign` once it has the lease and gives it back with
 `pool_runner::release` before the lease ends, saying how its own `reset` (the ladder's `clean_apps`)
 went. From there [the ladder](#reset-2464) goes on for a device the pool created: `baseline` is `erase`
 and a boot on the next pass, `destroy` is `delete`. A pass reads the leases too, so a session that never
 told the pool is still seen; one that ended that way counts as dirty. A device is let go under the
 pool's own lease. `scripts/pool-check.sh` runs all of it on real devices, four per platform. Not yet:
-`session_open` calling the two and taking an idle member before any other match, `pool` in its
-parameters, and default pools per requirement digest.
+`pool` in `session_open`'s parameters, and default pools per requirement digest.
 
 ### Plans (#2467, #2468)
 

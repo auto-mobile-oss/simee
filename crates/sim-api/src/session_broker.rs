@@ -35,6 +35,8 @@
 //!   provider reports lost fails the session; however the session ends, it is released. No
 //!   `provider` and no file: nothing here runs.
 //!
+//! - A pool's idle device goes before any other match, and its pool has it back at the close, before the
+//!   lease is released ([`crate::pool_runner`], #2466).
 //! - `admission: "wait"` queues instead of refusing with a capacity code ([`queue`], #5455), and the
 //!   requirement's `state` is restored before the session is returned ([`state`]).
 //!
@@ -157,13 +159,14 @@ fn yes() -> bool {
 
 /// The sessions file, under a lock for each change.
 struct Store {
+    state: PathBuf,
     path: PathBuf,
     live: Live,
 }
 
 impl Store {
     fn new(state: &Path) -> Store {
-        Store { path: state.join("broker").join("sessions.jsonl"), live: Live::new(state) }
+        Store { state: state.to_owned(), path: state.join("broker").join("sessions.jsonl"), live: Live::new(state) }
     }
 
     /// What was last seen of an open session: with no files (it is older than they are), its open.
@@ -518,7 +521,9 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
             _ => Some(Hardware::Exact(ty.identifier)),
         };
     }
-    let mut matches: Vec<&Listed> = devices.iter().filter(|d| satisfies(&want, d, &runtimes)).collect();
+    let pool = pool_platform(req.platform);
+    let out_of_service = crate::pool_runner::out_of_service(&open.store.state, pool);
+    let mut matches: Vec<&Listed> = devices.iter().filter(|d| satisfies(&want, d, &runtimes) && !out_of_service.contains(&d.id)).collect();
     // Only a device that can be put at the state the requirement names will do.
     let mut golden = None;
     let mut baselines = BTreeMap::new();
@@ -552,7 +557,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         };
         ready.baseline = golden;
         ready.phases.create_ms = Some(deadline.now().saturating_sub(started));
-        let target = target_of(&made, req, owner, true);
+        let target = target_of(&made, open, true);
         if lease(t, &made.id, "acquire", owner, open.lease_ttl_s).is_err() {
             return Err(refuse(Code::DeviceCap, format!("{} was created for this session and another took it first", made.id)).into());
         }
@@ -564,7 +569,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         return match done {
             Ok(()) => Ok(commit(t, open, &target, ready)?),
             Err(fail) => {
-                let left = prepare::give_back(t, &target, &ready.installed);
+                let left = prepare::give_back(t, &target, &ready.installed, matches!(fail, Fail::Device(_)));
                 Err(fail_refusal(fail, deadline, &left).into())
             }
         };
@@ -574,8 +579,9 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         .copied()
         .filter(|d| !open_devices.contains(&d.id.as_str()) && !ahead.devices.contains(&d.id) && !tried.iter().any(|x| x.id == d.id))
         .collect();
-    // Booted devices first: a reuse costs no boot.
-    candidates.sort_by_key(|d| !d.booted);
+    // A pool's idle device first, the longest idle before the others, then the booted ones: a reuse costs no boot.
+    let idle = crate::pool_runner::idle_members(&open.store.state, pool);
+    candidates.sort_by_key(|d| (idle.iter().position(|i| *i == d.id).unwrap_or(idle.len()), !d.booted));
     let mut verdict = Verdict::Admit;
     let mut reasons: Vec<String> = tried.iter().map(|x| x.why.clone()).collect();
     for d in candidates {
@@ -596,14 +602,18 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         if lease(t, &d.id, "acquire", owner, open.lease_ttl_s).is_err() {
             continue;
         }
-        let target = target_of(d, req, owner, false);
+        // Its pool counts the use and unparks it. One a busy pool misses is marked by the pool's next pass.
+        if let Err(e) = crate::pool_runner::assign(t, &open.store.state, &d.id, owner) {
+            reasons.push(e);
+        }
+        let target = target_of(d, open, false);
         let mut ready = Ready { baseline: baselines.remove(&d.id), ..Ready::default() };
         ready.phases.admission_wait_ms = wait_ms(turn);
         turn.took(Some(&d.id), !d.booted);
         match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
             Ok(()) => return Ok(commit(t, open, &target, ready)?),
             Err(fail) => {
-                let left = prepare::give_back(t, &target, &ready.installed);
+                let left = prepare::give_back(t, &target, &ready.installed, matches!(fail, Fail::Device(_)));
                 let (why, app) = match fail {
                     Fail::Device(why) => (format!("{}: {why}", d.id), None),
                     Fail::MissingApp(app) => (format!("{} doesn't have {app}", d.id), Some(app)),
@@ -652,9 +662,17 @@ fn fail_refusal(fail: Fail, deadline: &Deadline<'_>, notes: &[String]) -> String
     }
 }
 
-fn target_of<'a>(d: &'a Listed, req: &Requirement, owner: &'a str, created: bool) -> Target<'a> {
+fn target_of<'a>(d: &'a Listed, open: &Opening<'a>, created: bool) -> Target<'a> {
     let form_factor = d.row["form_factor"].as_str().and_then(FormFactor::parse);
-    Target { id: &d.id, platform: req.platform, form_factor, owner, booted: d.booted, created }
+    Target {
+        id: &d.id,
+        platform: open.req.platform,
+        form_factor,
+        owner: open.owner,
+        booted: d.booted,
+        created,
+        pools: Some(&open.store.state),
+    }
 }
 
 /// What [`commit`] needs of the open besides its device.
@@ -676,7 +694,7 @@ struct Opening<'a> {
 fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut ready: Ready) -> Result<Value, String> {
     let held = Lease::new(target.id, target.owner, open.rules);
     if let Err(e) = lease(t, target.id, "renew", target.owner, held.ttl_s()) {
-        let left = prepare::give_back(t, target, &ready.installed);
+        let left = prepare::give_back(t, target, &ready.installed, false);
         return Err(refuse(Code::DeviceCap, format!("{} was taken while it was made ready: {e}{}", target.id, join_reasons(&left))));
     }
     let done = open.deadline.now();
@@ -716,7 +734,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
     let stored = open.store.live.start(open.session, &held, done).and_then(|()| open.store.update(|rs| rs.push(record.clone())));
     if let Err(e) = stored {
         open.store.live.remove(open.session);
-        let left = prepare::give_back(t, target, &record.installed);
+        let left = prepare::give_back(t, target, &record.installed, false);
         return Err(format!("{e}{}", join_reasons(&left)));
     }
     watch::start();
@@ -760,7 +778,15 @@ fn open_remote(
     let mut ready = Ready::default();
     ready.phases.boot_ms = Some(started.elapsed().as_millis() as u64);
     let address = reservation.address.clone();
-    let target = Target { id: &address, platform: req.platform, form_factor: req.form_factor, owner: &owner, booted: true, created: false };
+    let target = Target {
+        id: &address,
+        platform: req.platform,
+        form_factor: req.form_factor,
+        owner: &owner,
+        booted: true,
+        created: false,
+        pools: None,
+    };
     let opened = match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
         Ok(()) => {
             let remote = Some(Remote { provider: name.to_owned(), reservation: reservation.clone(), available: true });
@@ -781,7 +807,7 @@ fn open_remote(
                 ready,
             )
         }
-        Err(fail) => Err(fail_refusal(fail, deadline, &prepare::give_back(t, &target, &ready.installed))),
+        Err(fail) => Err(fail_refusal(fail, deadline, &prepare::give_back(t, &target, &ready.installed, false))),
     };
     if opened.is_err() {
         let _ = provider.release(&reservation);
@@ -886,7 +912,19 @@ fn finish(
     let apps_left = prepare::remove_apps(t, &record.device, &record.owner, &record.installed);
     // `reset` ran and says what it couldn't put back.
     let unclean = reset.as_ref().ok().filter(|r| r["clean"] == false).map(|r| json!({"missing": r["missing"], "failed": r["failed"]}));
-    let released = lease(t, &record.device, "release", &record.owner, 1).is_ok();
+    // Its pool takes the device back while the lease holds it: ready again, or erased, deleted or left alone.
+    let pooled = match &record.remote {
+        Some(_) => Ok(false),
+        None => {
+            use sim_core::broker::disposition::Outcome;
+            let clean = reset.is_ok() && unclean.is_none() && apps_left.is_empty();
+            let outcome = if clean { Outcome::Clean } else { Outcome::Dirty };
+            crate::pool_runner::release(t, &store.state, &record.device, &record.owner, outcome, now_ms / 1000)
+        }
+    };
+    let released = lease(t, &record.device, "release", &record.owner, 1).is_ok()
+        // A device the pool deleted has no lease.
+        || (pooled == Ok(true) && lease(t, &record.device, "status", &record.owner, 1).is_err());
     let (release_outcome, fallback_reason) = match (&record.remote, &reset) {
         (Some(remote), _) => match release_remote(providers, remote) {
             Ok(()) => ("clean".to_owned(), None),
@@ -933,6 +971,9 @@ fn finish(
     }
     if let Err(e) = reset {
         out["reset_error"] = json!(e);
+    }
+    if let Err(e) = pooled {
+        out["pool_error"] = json!(e);
     }
     Ok(out)
 }

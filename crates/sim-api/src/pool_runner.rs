@@ -766,7 +766,6 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
 
 /// The idle members of the pools on `platform`, the longest idle first: a session takes a match
 /// among these before any other device, under every host verdict.
-#[allow(dead_code)] // Called by `session_broker` when it opens a session (#2466).
 pub(crate) fn idle_members(state: &Path, platform: Platform) -> Vec<String> {
     let mut idle: Vec<Member> = names(state, None)
         .unwrap_or_default()
@@ -779,6 +778,19 @@ pub(crate) fn idle_members(state: &Path, platform: Platform) -> Vec<String> {
         .collect();
     idle.sort_by(|a, b| a.idle_since_s.cmp(&b.idle_since_s).then_with(|| a.id.cmp(&b.id)));
     idle.into_iter().map(|m| m.id).collect()
+}
+
+/// The members on `platform` that no session may have: quarantined ones, and those being deleted.
+pub(crate) fn out_of_service(state: &Path, platform: Platform) -> Vec<String> {
+    names(state, None)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| load_book(state, name).ok())
+        .flat_map(|book| book.members)
+        .map(|r| r.member)
+        .filter(|m| m.platform == platform && matches!(m.state, MemberState::Quarantined | MemberState::Destroying))
+        .map(|m| m.id)
+        .collect()
 }
 
 /// The pool `device` is a member of, its lock held: waits up to `wait` for a pass in progress.
@@ -801,7 +813,6 @@ fn pool_of(state: &Path, device: &str, wait: Duration) -> Result<Option<(String,
 /// A session took `device` and holds its lease as `owner`: a pool member is marked `assigned`, its
 /// use counted, and unparked. Whether a pool has it. A busy pool is an error the session can pass
 /// over: the next pass sees the lease and marks the member itself.
-#[allow(dead_code)] // Called by `session_broker` when it opens a session (#2466).
 pub(crate) fn assign(t: &mut dyn Methods, state: &Path, device: &str, owner: &str) -> Result<bool, String> {
     let Some((name, _held, mut book)) = pool_of(state, device, Duration::from_secs(1))? else { return Ok(false) };
     if !book.assign(device) {
@@ -820,7 +831,6 @@ pub(crate) fn assign(t: &mut dyn Methods, state: &Path, device: &str, owner: &st
 /// ended: `Clean`, `Dirty` when it failed or left something, `Failed` when the device itself didn't
 /// work. Whether a pool has it. Call it before the lease is released, so nobody takes the device
 /// halfway through.
-#[allow(dead_code)] // Called by `session_broker` when it closes a session (#2466).
 pub(crate) fn release(t: &mut dyn Methods, state: &Path, device: &str, owner: &str, outcome: Outcome, now: u64) -> Result<bool, String> {
     // A clean device can wait for the next pass; one that isn't must not look idle until then.
     let wait = Duration::from_secs(if outcome == Outcome::Clean { 1 } else { 60 });
