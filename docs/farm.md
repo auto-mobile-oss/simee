@@ -951,6 +951,25 @@ simee call farm_status                     # the ceiling, devices running, the q
   allows is a device measurement still to run; until then the numbers above (K) are the measured
   ones.
 
+## Keeping the host awake
+
+A farm host sees no keyboard and no display activity, so its idle-sleep policy can suspend it under a
+running test. While a device is leased (a session, a warm pool member or an `owner`), streamed or
+recorded, one long-lived simee process of the user (`simee serve`, `simee mcp` or the desktop) holds off
+idle sleep (#5563): `caffeinate -i -w <pid>` on macOS, `systemd-inhibit --what=idle:sleep` on Linux. The
+first use takes it and the last one's end drops it, within 30 and 5 seconds. It ends with its process,
+crash or not, and another process that still sees a use takes over.
+
+- The display still sleeps. Closing the lid, an explicit sleep, a shutdown and a low battery still
+  happen, and no power setting is changed.
+- A device leased by a one-shot CLI call is covered only while such a process runs. A stream or recording
+  is covered by the process that makes it.
+- `simee call farm_ceiling '{"sleep_hold": "never"}'` leaves sleep to the host, for every simee process
+  with this state directory; `auto` (the default) turns it back on.
+- `farm_status`'s `sleep_hold` says `setting`, `held`, `since` (Unix seconds) and `pid`, and `error` when
+  the host's tool is missing or refused (systemd's policy can deny a service an inhibitor); it is tried
+  again a minute later. On macOS, `pmset -g assertions` lists it as `PreventUserIdleSystemSleep`.
+
 ## A host service
 
 One file sets a host up, with no environment (#4280):
