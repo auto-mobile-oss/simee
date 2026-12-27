@@ -53,7 +53,7 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         // Android's settings provider takes any text: a Wi-Fi password, a custom keyboard's word list (#4625).
         "settings" | "setprop" => &["value"],
         // A notification's title and text are a message's content (#4625).
-        "notification_post" => &["text", "title"],
+        "notification_post" => &["text", "title", "actions"],
         "notification" => &["text", "title", "contains", "reply"],
         // What is spoken into the WAV, and later into the microphone (#4625).
         "audio_synthesize" => &["text"],

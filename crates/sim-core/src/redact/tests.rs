@@ -225,6 +225,7 @@ fn text_a_person_typed_or_a_message_carries_never_reaches_the_log() {
         ("settings", "value"),
         ("notification_post", "text"),
         ("notification_post", "title"),
+        ("notification_post", "actions"),
         ("audio_synthesize", "text"),
         ("key", "usage"),
         ("key", "android_keycode"),

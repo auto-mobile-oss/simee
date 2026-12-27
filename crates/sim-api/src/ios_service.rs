@@ -99,6 +99,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "pools",
     "pool_run",
     "pool_set",
+    "pool_drain",
     "pool_delete",
     "session_open",
     "session_close",

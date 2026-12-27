@@ -22,6 +22,8 @@
 //!
 //! API 35's x86_64 `default` image and API 34's x86_64 phones, Wear OS and Automotive have one more
 //! ([`FENCE_WAIT_API35_X86`], #4726): their Vulkan driver can wait forever on a fence that has signaled.
+//!
+//! Wear OS 34 to 36 has one for its sensor service ([`WRIST_TILT`], #5447).
 
 use sha2::{Digest, Sha256};
 
@@ -344,12 +346,12 @@ const fn looks<const N: usize>(at: [u64; N]) -> [Edit; N] {
     out
 }
 
-/// The x86_64 graphics libraries of API 36 (`default` and `google_apis` have the same) and API 35 (each its own), whose
+/// The x86_64 graphics libraries of API 36 (`default` and `google_apis` have the same) and of API 35 and 34 (each its own), whose
 /// waits for the host (`AddressSpaceStream::speculativeRead` and the ring's own) look 50,000,000 times before their first
 /// sleep, so they spin for the whole wait: 47% of the guest's CPU in a scroll on API 36 (#5470). With these they sleep after
 /// 20,000 looks. Each place is the immediate of a `cmp r64, 50000001`.
 ///
-/// Only images that were measured are here; API 34 wasn't yet.
+/// Only builds that were measured are here. API 34's Play Store image has the library of `google_apis`.
 ///
 /// Not in [`FIXES`]: nothing is broken without them, and they were only measured on KVM, so a boot asks for them by itself
 /// (`emu_avd::vendor_fix::sleeping_waits`).
@@ -398,9 +400,145 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         edits: &looks([0x16_d2ec, 0x16_d562, 0x16_dba4, 0x16_df93, 0x16_e274, 0x16_e5f3, 0x16_e884, 0x16_eb18]),
         what: "Vulkan sleeps while it waits for the host (#5470)",
     },
+    // API 34 `default`: the only library with the limit there
+    VendorFix {
+        api: 34,
+        path: "/lib64/libOpenglSystemCommon.so",
+        sha256: "fe838c41232531f25f2c316eba6791654c8beb5fc9b95d274dd0c80b2a712257",
+        edits: &looks([0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d]),
+        what: "the graphics transport sleeps while it waits for the host (#5470)",
+    },
+    // API 34 `google_apis` and `google_apis_playstore`
+    VendorFix {
+        api: 34,
+        path: "/lib64/libOpenglSystemCommon.so",
+        sha256: "4c43944afb4fb9b2975c243f37969fb9ad1e9ec14da563564ca1486c3499ac00",
+        edits: &looks([0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d]),
+        what: "the graphics transport sleeps while it waits for the host (#5470)",
+    },
 ];
 
-/// Every fix emu knows.
+/// What the fixes in [`WRIST_TILT`] do.
+const WRIST_TILT_WHAT: &str = "sensors: the wrist tilt sensor starts instead of ending the sensor service (#5447)";
+const SENSORS_HAL: &str = "/lib64/hw/android.hardware.sensors@2.1-impl.ranchu.so";
+
+/// `mov dword ptr [rbx+16], 1.0f`, then `jmp` by `rel`.
+const fn x86_tilt(rel: i32) -> [u8; 12] {
+    let r = rel.to_le_bytes();
+    [0xc7, 0x43, 0x10, 0x00, 0x00, 0x80, 0x3f, 0xe9, r[0], r[1], r[2], r[3]]
+}
+const A64_IS_TILT: u32 = 0x7100_68bf; // cmp  w5, #26                 w5: the sensor's type
+const A64_ONE: u32 = 0x1e2e_1000; // fmov s0, #1.0
+
+/// The sensors HAL of Wear OS 34, 35 and 36, which ends its own process when an app or Android itself turns the wrist tilt
+/// sensor on (#5447): `MultihalSensors::activationOnChangeSensorEvent` makes the first event of each sensor that reports
+/// changes, and calls `__android_log_assert` for a type it has no case for, which `WRIST_TILT_GESTURE` (26) is. Android
+/// turns it on as the screen goes off or on, so the service restarts each time. Google's own builds have the case from
+/// Wear OS 36.1 on (value 1.0, sent as any other event), and these edits add the same: on x86_64 as the entry of type 26
+/// in the `switch`'s table, on arm64 as one more compare. The new code is in the padding after the last of the executable
+/// segment (in Wear OS 34 x86_64, after the function). Wear OS 33's HAL has no such check.
+///
+/// Not in [`FIXES`]: arm64's API 36 build is also the phones', which don't have the sensor and need no change, so only a
+/// boot that has it asks for them (`emu_avd::vendor_fix::for_image`).
+pub const WRIST_TILT: &[VendorFix] = &[
+    // Wear OS 34 x86_64
+    VendorFix {
+        api: 34,
+        path: SENSORS_HAL,
+        sha256: "e8ccd68e4445621fabb98bcfdf762d60748b9b9394b00088e75146c05d942a22",
+        edits: &[
+            Edit { at: 0x4460, before: &0x5e1a_i32.to_le_bytes(), after: &0x5e66_i32.to_le_bytes() },
+            // In the file 0x1000 before its address, 0xa272.
+            Edit { at: 0x9272, before: &[0xcc; 12], after: &x86_tilt(-0x6c) },
+        ],
+        what: WRIST_TILT_WHAT,
+    },
+    // Wear OS 34 arm64: the nop is one of the instructions before the `switch`'s jump.
+    VendorFix {
+        api: 34,
+        path: SENSORS_HAL,
+        sha256: "c7c94d799c8ea7ab3ab6f235259236efa01d05e2de58ee7e1817c2217189083b",
+        edits: &[
+            Edit { at: 0x970c, before: &words::<1, 4>([0xd503_201f]), after: &words::<1, 4>([0x1400_17c9]) },
+            Edit {
+                at: 0xf630,
+                before: &[0; 20],
+                after: &words::<5, 20>([
+                    A64_IS_TILT,
+                    0x54fd_06e1, // b.ne 0x9710                   on to the switch
+                    A64_ONE,
+                    0x2a01_03e9, // mov  w9, w1                   the sensor's handle, as the switch has it
+                    0x17ff_e84d, // b    0x9774                   store the value
+                ]),
+            },
+        ],
+        what: WRIST_TILT_WHAT,
+    },
+    // Wear OS 35 x86_64
+    VendorFix {
+        api: 35,
+        path: SENSORS_HAL,
+        sha256: "dbe1293d0e38bd8675ae013bad8493c5064f584d9a42ef1155e124ffa4f59179",
+        edits: &[
+            Edit { at: 0x42c8, before: &0x620d_i32.to_le_bytes(), after: &0xc06c_i32.to_le_bytes() },
+            Edit { at: 0x1_02e0, before: &[0; 12], after: &x86_tilt(-0x5e84) },
+        ],
+        what: WRIST_TILT_WHAT,
+    },
+    // Wear OS 35 arm64: the last compare's `b.ne` to the assert.
+    VendorFix {
+        api: 35,
+        path: SENSORS_HAL,
+        sha256: "1cdd43d9a565f339f417c2bc324dbd3491440746484ce0aa11d9baa3c744f04a",
+        edits: &[
+            Edit { at: 0xa028, before: &words::<1, 4>([0x5400_0361]), after: &words::<1, 4>([0x5402_9f41]) },
+            Edit {
+                at: 0xf410,
+                before: &[0; 16],
+                after: &words::<4, 16>([
+                    A64_IS_TILT,
+                    0x54fd_6401, // b.ne 0xa094                   the assert
+                    A64_ONE,
+                    0x17ff_eb17, // b    0xa078                   store the value
+                ]),
+            },
+        ],
+        what: WRIST_TILT_WHAT,
+    },
+    // Wear OS 36 x86_64
+    VendorFix {
+        api: 36,
+        path: SENSORS_HAL,
+        sha256: "6ddd8878826a546cc1d7e74716f226c8cbd3c7cd72b2b347a3bec681f3674d50",
+        edits: &[
+            Edit { at: 0x42c8, before: &0x624d_i32.to_le_bytes(), after: &0xc11c_i32.to_le_bytes() },
+            Edit { at: 0x1_0390, before: &[0; 12], after: &x86_tilt(-0x5ef4) },
+        ],
+        what: WRIST_TILT_WHAT,
+    },
+    // Wear OS 36 arm64
+    VendorFix {
+        api: 36,
+        path: SENSORS_HAL,
+        sha256: "f3258a424f2dcaafa755d6be2095c28ebbb16c8d511a9c578773d2fb718a559b",
+        edits: &[
+            Edit { at: 0x9f94, before: &words::<1, 4>([0x5400_0361]), after: &words::<1, 4>([0x5402_9ce1]) },
+            Edit {
+                at: 0xf330,
+                before: &[0; 16],
+                after: &words::<4, 16>([
+                    A64_IS_TILT,
+                    0x54fd_6661, // b.ne 0xa000                   the assert
+                    A64_ONE,
+                    0x17ff_eb2a, // b    0x9fe4                   store the value
+                ]),
+            },
+        ],
+        what: WRIST_TILT_WHAT,
+    },
+];
+
+/// The fixes every image is looked at for.
 pub const FIXES: &[VendorFix] = &[
     ALLOCATOR_YV12_API35,
     ALLOCATOR_YV12_XR34,
@@ -473,6 +611,49 @@ mod tests {
         // The store goes to the slot the original code stored the YU12-or-0 fourcc in.
         assert_eq!((word(&CAVE_AFTER, 4) >> 10) & 0xfff, 0x1c / 4);
         assert_eq!(CAVE_AFTER.len(), CAVE_BEFORE.len());
+    }
+
+    #[test]
+    fn the_wrist_tilt_fixes_go_through_their_new_code_and_back() {
+        let int = |b: &[u8]| i64::from(i32::from_le_bytes(b.try_into().expect("4 bytes")));
+        // (the switch's table or the replaced instruction, the new code's address, where another type goes on, where the tilt does)
+        let builds: [(u64, u64, Option<u64>, u64); 6] = [
+            (0x440c, 0xa272, None, 0xa212),
+            (0x970c, 0xf630, Some(0x9710), 0x9774),
+            (0x4274, 0x1_02e0, None, 0xa468),
+            (0xa028, 0xf410, Some(0xa094), 0xa078),
+            (0x4274, 0x1_0390, None, 0xa4a8),
+            (0x9f94, 0xf330, Some(0xa000), 0x9fe4),
+        ];
+        assert_eq!(WRIST_TILT.len(), builds.len());
+        for (fix, (from, cave, other, store)) in WRIST_TILT.iter().zip(builds) {
+            let [enter, code] = fix.edits else { panic!("two edits: {fix:?}") };
+            assert_eq!(enter.before.len(), enter.after.len());
+            assert_eq!(code.before.len(), code.after.len());
+            assert_eq!(cave / 4096, (cave + code.after.len() as u64 - 1) / 4096, "one page");
+            if let Some(other) = other {
+                assert_eq!((enter.at, code.at), (from, cave));
+                assert_eq!(branch_target(from, word(enter.after, 0)), Some(cave));
+                assert_eq!(word(code.after, 0), 0x7100_001f | 26 << 10 | 5 << 5, "cmp w5, #26");
+                assert_eq!(word(code.after, 1) & 0xf, 1, "ne");
+                assert_eq!(branch_target(cave + 4, word(code.after, 1)), Some(other));
+                // Where the shipped branch went, or for the nop the instruction after it.
+                assert_eq!(branch_target(from, word(enter.before, 0)).unwrap_or(from + 4), other);
+                let last = code.after.len() / 4 - 1;
+                assert_eq!(word(code.after, 2), 0x1e20_1000 | 0x70 << 13, "fmov s0, #1.0");
+                if last == 4 {
+                    assert_eq!(word(code.after, 3), 0x2a00_03e0 | 1 << 16 | 9, "mov w9, w1");
+                }
+                assert_eq!(branch_target(cave + last as u64 * 4, word(code.after, last)), Some(store));
+            } else {
+                // The table starts at type 5, and its entries are from its own start.
+                assert_eq!(enter.at, from + (26 - 5) * 4);
+                assert_eq!(from.wrapping_add_signed(int(enter.after)), cave);
+                assert_eq!(code.after[..3], [0xc7, 0x43, 0x10]);
+                assert_eq!(code.after[3..7], 1.0f32.to_le_bytes());
+                assert_eq!((code.after[7], (cave + 12).wrapping_add_signed(int(&code.after[8..]))), (0xe9, store));
+            }
+        }
     }
 
     #[test]
@@ -615,7 +796,7 @@ mod tests {
     fn the_sleeping_waits_change_only_the_limit_and_are_no_ones_fix() {
         assert_eq!((LOOKS_SHIPPED, LOOKS_SOON), ([0x81, 0xf0, 0xfa, 0x02], [0x21, 0x4e, 0, 0]));
         for fix in SLEEPING_WAITS {
-            assert_eq!(fix.edits.len(), if fix.api == 35 { 8 } else { 9 }, "{} of {}", fix.path, fix.api);
+            assert_eq!(fix.edits.len(), if fix.api == 36 { 9 } else { 8 }, "{} of {}", fix.path, fix.api);
             assert!(fix.edits.windows(2).all(|w| w[0].at + 4 <= w[1].at), "in order, none over another");
             assert!(fix.edits.iter().all(|e| e.before == LOOKS_SHIPPED && e.after == LOOKS_SOON));
             assert!(!FIXES.contains(fix), "a boot asks for these by themselves");

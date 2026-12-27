@@ -2,10 +2,8 @@
 //! what is returned, ported from AutoMobile's `src/server/prototypeWebExport.ts` at commit
 //! `1ccbc7d9eec2321e69a1ccf9269ce9f3fb703b76` (kaeawc/auto-mobile, `main` on 2026-12-13).
 //!
-//! The page itself (AutoMobile's `features/prototype/web/*` renderer and its generated page
-//! bundle) is not ported yet: the caller hands in the page a resource read returned as a
-//! [`WebPage`], and the file holds exactly those bytes. The compose, swiftui and embed formats
-//! follow separately.
+//! The caller hands in the page as a [`WebPage`], and the file holds exactly those bytes; `web_page`
+//! writes one.
 
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
