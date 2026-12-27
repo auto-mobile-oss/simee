@@ -3,7 +3,7 @@
 //! it and `apk_check` what a manifest declares.
 //!
 //! The document comes from an APK, so nothing in it is trusted: every offset and length is checked,
-//! a string longer than [`MAX_TEXT`] isn't read, and an element has only the attributes that fit in
+//! a string longer than 64 KB isn't read, and an element has only the attributes that fit in
 //! its chunk. Damage is an `Err` or `None`, never a panic.
 
 pub(crate) const RES_XML: u16 = 0x0003;

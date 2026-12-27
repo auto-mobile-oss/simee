@@ -79,7 +79,7 @@ pub struct Finding {
     pub severity: Severity,
     pub file: String,
     pub message: String,
-    /// The libraries it is about, at most [`MAX_LISTED`].
+    /// The libraries it is about, at most 50.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub libraries: Vec<String>,
 }
