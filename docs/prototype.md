@@ -26,10 +26,30 @@ device, and `prototype_export` writes it as Compose or SwiftUI code.
 | Reached over | CtrlProxy's WebSocket, forwarded by `adb` | a loopback socket with a token per launch |
 | At a time | several | one: a new one takes its place |
 | `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |
-| `assets` | images, fonts, shaders, video, audio, captions | images |
+| `assets` | images, fonts, shaders, video, audio, captions | images, video, audio, captions |
 
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
+
+### Video, audio and captions
+
+An `assets` file is known by its first bytes. Images, fonts and shaders go in one message. MP4, WebM, M4A,
+MP3, Ogg and WebVTT go in pieces, so that neither side holds a whole file in memory (#4053):
+
+1. `put_prototype_asset_begin {id, mimeType, size, sha256}` is where the device refuses what it has no room for.
+2. `put_prototype_asset_chunk {id, offset, dataBase64}`, 1 MiB at a time and in order, is appended to a partial file.
+3. `put_prototype_asset_commit {id}` checks the length, the type, the SHA-256 and, for captions, UTF-8, and
+   gives the file its name. `put_prototype_asset_abort {id}` drops it.
+
+To an app on a simulator simee writes the file into the app's container instead
+(`Library/Caches/automobile-prototype-media`) and names it in the commit's `file`; the agent takes it over and
+checks it by the same rules. The result's `media_sent` says which way was used, `file` or `chunks`.
+
+A file holds at most 64 MiB, captions 256 KiB; a device holds 16 files and 128 MiB, unfinished uploads
+included. A refused upload leaves no partial file, and the prototype isn't sent. The error ends with the
+reason both platforms share, so `(sha256_mismatch)` (the bytes aren't the ones declared) is told apart from
+`(count_limit)` and `(total_limit)` (the device is full; nothing is dropped to make room). The files go when
+the server's connection closes, as images do.
 
 ### Requests and channels through the host
 
@@ -281,6 +301,7 @@ a new capability is one row there, with the renderers that have it.
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
 (file names are AutoMobile's, by the corpus groups they decide):
 
+- video, audio and captions reach the device but nothing plays them yet: no `videoPlayer` runtime is ported on either platform
 - strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`sensitive_sinks.rs`, the 42 `library-sensitive/` fixtures) and sensitive platform modules (`platform.rs`, the 7 `library-modules/` fixtures) are too, the request action rules (`request_checks.rs`: URLs, forbidden and line-broken headers, bodies, `into`, `append`, keyed writes, data actions, generated values, reserved names) and the `storage.keys` cross references are ported, and the rest of `strict-*` (style polish, motion) belongs to the groups below
 - the capability gate table is ported (`gates.rs`, `platform_gates.rs`: AutoMobile's 73 gates in its order, then the 40 it generates from `platformModules`; the refusal names the gate capabilities sorted, then the declared ones; 138 fixtures: 115 `strict-gate-*`, 12 `realtime-*`, 4 `routes-*`, 2 `request-upload-*`, 2 `glass-*`, `share-no-capability`, `adaptive-unsupported` and `custom-shader-without-capability`); the preflight-only capabilities (anchors, chromeless fullscreen, dead taps, the large budget) are not gates and are not computed
 - platform calls are ported (`platform.rs`: the call table, declared modules, permissions and background modes, arguments, the share, `links.open` and `permissions.request` argument rules, `into`, user gestures, and the strict policy's share and map marker asset inventory; 217 fixtures: 93 `platform-*`, 43 `share-*`, 27 `notify-*`, 18 `open-*`, 12 `gesture-*` and 24 others); the platform root blocks are ported too (`platform_blocks.rs`, in AutoMobile's `ROOT_BLOCK_CHECKS` order: realtime channels with their URL, header, protocol, callback, `statusKey`, reconnect and route rules, the auth, commerce, location, sensors and notifications blocks, media players and queues, `videoPlayer`, `map`, `webView`, captions, `castButton`, `cameraPreview` and `requires`; 126 fixtures: 54 `realtime-*`, 32 `media-*`, 13 `webview-*`, 7 `camera-*`, 5 `map-*` and 15 others); so are the other platform uses (`platform.rs`, AutoMobile's `useError` in scan order: `platform.on` handlers against the module's events and the sensors block, `{platform}` reads and `{platform:/...}` placeholders against each module's state keys (realtime channels, media players, notification channels), `equals`/`notEquals` against the union of a key's per-platform values, `{event}` scope, the commerce catalog, camera preview and webView call rules, and reserved emit names; 53 fixtures: 32 `platform-*`, 5 `notify-*`, 3 `media-*`, 3 `sensors-*`, 2 `commerce-*`, 2 `realtime-*`, 2 `webview-*` and 4 others); the realtime, notifications and media call rules are too (`realtime.rs`, `notify.rs`, `media.rs`, slotted into `module_call_error`; the timer and chat scroll rules are `timers.rs` and `chat_scroll.rs`); the auth call rules are not

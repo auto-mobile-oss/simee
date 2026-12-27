@@ -1277,6 +1277,27 @@ pub(crate) const MENUS: Gate = Gate {
     },
 };
 
+/// simee's own (#4073): a long-press menu, and a popover that is a sheet where the window is narrow.
+pub(crate) const CONTEXT_MENU: Gate = Gate {
+    capability: "prototype_context_menu_v1",
+    fields: |spec, _| {
+        node_fields(spec, |node, path, out| {
+            if is_type(node, "contextMenu") || is_type(node, "popover") {
+                out.push(path.to_owned());
+            }
+        })
+    },
+    message: |fields, r| {
+        feature_message(
+            fields,
+            r,
+            "prototype_context_menu_v1",
+            "render the contextMenu or popover",
+            "or use onLongPress with a menu, and a dialog or bottomSheet",
+        )
+    },
+};
+
 // prototypeLazyList.ts
 pub(crate) const LAZY_LIST: Gate = Gate {
     capability: "prototype_lazy_list_v1",
