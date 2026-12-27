@@ -243,7 +243,7 @@ the answer is bad.
   machine, median of 3, under the quiet-host protocol.
 - **M3, Activities (size L, needs a decision, #4487).** In-process fake services, `ActivityThread` bring-up
   without zygote, an Activity laid out and drawn to a bitmap with CPU Skia, observe and gestures
-  over it. Decision before starting: is this worth it next to snapshot-restored `emu`?
+  over it. Proved on 2026-12-26 (section 12); whether to build the tier is still to be decided.
 - **M4, mek (size S, #4488).** A mek function that runs `host_test` on Fly machines, the runtime cached in
   the fetch phase.
 
@@ -475,3 +475,63 @@ A process past the physical cores gained nothing there, so `host_test`'s `jobs` 
 - **A dex is not a class file.** ART loads dex, so a JUnit engine finds its services only if the
   jars' `META-INF/services` files travel with the dex (D8 drops them); `test-dex.py` merges them.
 
+## 12. M3 proof: an Activity on host ART (#4487)
+
+It works, on Linux x86_64 and on a Mac. The playground app's unmodified debug APK starts, draws and
+takes taps in one host process: no emulator, no hypervisor, no device. Measured 2026-12-26;
+everything here is **[verified]** unless tagged.
+
+| | Linux x86_64 | Mac, Apple silicon |
+|---|---|---|
+| Runtime | ART 15, API 35 framework, layoutlib 15.0.1 | ART 16, API 36 framework, layoutlib 16.0.1 |
+| `AppCompatProbeActivity` | draws, counts each tap | draws, counts each tap |
+| `MainActivity` (Compose) | draws; Next, Skip and "Continue as Guest" lead to the main screen | the same |
+| Screens dumped as `uiautomator` does | simee's own reader reads them | simee's own reader reads them |
+| `Application` created | 1.8 s | 1.1 s |
+| Activity resumed | 1.9 s | 1.2 s |
+| Whole process, one tap | 4.7 s | 3.8 s |
+| Peak memory | 349 MB | 462 MB |
+
+Smoke times, median of 3, on a Fly machine with 2 CPUs and no `/dev/kvm` and on a busy Mac: not
+benchmark rows, and not comparable with each other. 0.7 to 1 s of each start goes to finding and stubbing
+natives, which a real tier would do once, and 1.5 s before the first picture and 0.5 s per tap is a
+fixed wait.
+
+**How it works.** One Kotlin file and one small C library, on the runtime and natives `host_test`
+already uses:
+
+- **Services.** Proxies in `ServiceManager`'s cache answer for the system's AIDL services, put there before
+  the APK's manifest is parsed. Few answers had to be written, mostly for packages, displays and windows.
+  A call without one gets a default (0, null, an empty list) and is logged: 38 methods on the longest path.
+- **Natives.** 3,300 framework natives that nothing registers (3,866 on the Mac) are found by their entry
+  point and given a function that does nothing.
+- **Start.** `ActivityThread.attach`, `handleBindApplication`, then launch, start and resume, called by
+  reflection as an activity manager's transaction would.
+- **Drawing.** Android's own `HardwareRenderer` into an `ImageReader`. A software canvas also works, but
+  not for an app that uses `RuntimeShader`.
+- **Input.** A `MotionEvent` through the window's own input stages.
+
+**What broke on the way**, for whoever builds the real thing:
+
+- `Choreographer` compares `SystemClock` with `System.nanoTime()`. On the Mac the two were 54 days apart,
+  so no frame ever came due. Both must read one clock.
+- layoutlib 15.0.1 ends the process in `SystemProperties.find()` and in `ApkAssets.nativeIsUpToDate`. Both need
+  a native of their own.
+- Framework classes load JNI libraries by name (`stats_jni`, `media_jni`, two of connectivity's). The
+  loader finds stand-ins on `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`, never through `java.library.path`.
+- Destroying a `HardwareRenderer` while a ripple runs crashes layoutlib 16.0.1. Keep one for the process.
+
+**What it doesn't show.** One app, of simee's own. No second Activity, dialog, keyboard, service,
+broadcast, WebView, video, camera or app with native libraries was tried, and nothing compared its
+pictures with a device's. A stubbed native can hide a failure: the app is told that something worked.
+The fakes follow private framework classes, so each Android release needs its own check.
+
+**What a real tier needs** **[inferred]**: the fakes as a maintained module with a test per API level;
+an error, not a default, where an app depends on an answer nobody wrote; `observe`, taps and
+screenshots behind simee's methods; frame timing ([#4517](https://github.com/auto-mobile-oss/simee/issues/4517));
+and the same screens compared with an emulator's. Robolectric's tests ([#4692](https://github.com/auto-mobile-oss/simee/issues/4692))
+need the same services and natives.
+
+The code is on the research branch
+[`bench/host-activity`](https://github.com/auto-mobile-oss/simee/tree/bench/host-activity/scripts/host-art/activity),
+which is never merged.

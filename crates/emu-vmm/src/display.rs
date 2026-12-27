@@ -303,6 +303,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The shortest time between two frames of a display at `hz`, in whole milliseconds so that none waits for the next: 16 ms, a 60 Hz
+/// frame, up to 60 Hz.
+pub fn frame_interval(hz: f64) -> Duration {
+    Duration::from_millis(if hz > 60.0 { ((1000.0 / hz) as u64).max(1) } else { 16 })
+}
+
 impl FrameStore {
     /// A store that frees its buffers after `idle` without a reader.
     pub fn with_idle(idle: Duration) -> FrameStore {
@@ -335,6 +341,11 @@ impl FrameStore {
     /// Long frames are judged against a display refreshing at `hz` (the AVD's `hw.lcd.vsync`).
     pub fn set_vsync_hz(&self, hz: f64) {
         lock(&self.monitor).set_vsync_hz(hz);
+    }
+
+    /// The display's refresh rate, [`FrameStore::set_vsync_hz`]'s.
+    pub fn vsync_hz(&self) -> f64 {
+        lock(&self.monitor).vsync_hz()
     }
 
     /// The frames presented over the last `window_s` seconds (#665): rate, intervals, long frames
@@ -1307,6 +1318,12 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn frames_go_out_as_often_as_the_display_refreshes() {
+        let ms = |hz| frame_interval(hz).as_millis();
+        assert_eq!((ms(30.0), ms(60.0), ms(90.0), ms(120.0), ms(240.0)), (16, 16, 11, 8, 4));
     }
 
     #[test]
