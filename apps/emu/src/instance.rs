@@ -292,7 +292,9 @@ fn unmodified_with(avd: &Avd, opts: &Opts, timeouts: Option<&str>) -> anyhow::Re
 /// Whether Android may sleep on this boot (`emu_avd::suspend`): on Hypervisor.framework, whose backend answers the guest's suspend, and on
 /// simee's own x86 board on Linux ([`Instance::prepare`] refuses QEMU's).
 fn may_suspend(avd: &Avd, opts: &Opts) -> std::result::Result<bool, String> {
-    let can = if avd.is_x86_64() { cfg!(all(target_os = "linux", target_arch = "x86_64")) } else { cfg!(target_os = "macos") };
+    const X86_64: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    const ARM64: bool = cfg!(target_os = "macos");
+    let can = if avd.is_x86_64() { X86_64 } else { ARM64 };
     emu_avd::suspend::asked(opts.allow_suspend, avd.get(emu_avd::suspend::CONFIG_KEY), can)
 }
 
