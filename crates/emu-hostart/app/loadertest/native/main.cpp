@@ -311,7 +311,7 @@ static void exceptions(bool shared) {
   try { part_throw(5); } catch (int i) { say("across %d", i); }
   say("the other way %d %d %d", part_catch([] { throw Odd(9); }), part_catch([] { throw std::out_of_range("x"); }), part_catch([] { throw 11; }));
   std::unique_ptr<Shape> s(part_shape());
-  say("dynamic_cast %d sides %d same type %d", dynamic_cast<Square *>(s.get()) != nullptr, s->sides(), typeid(*s) == typeid(Square));
+  say("dynamic_cast %d sides %d same type %d", dynamic_cast<Square *>(s.get()) != nullptr, s->sides(), typeid(static_cast<const Shape &>(*s.get())) == typeid(Square));
 }
 
 // --- Text.
@@ -639,6 +639,7 @@ static jstring run(JNIEnv *e, jclass, jstring group, jstring dir) {
   else if (g == "uncaught thread") std::thread([] { throw Odd(3); }).join();
   else if (g == "smash") say("smashed %d", smashed(48));
   else if (g == "native throw") { e->ThrowNew(e->FindClass("java/lang/RuntimeException"), "from C++"); return nullptr; }
+  else if (g == "missing") say("page %d", getpagesize() >= 4096); // one that the host layer doesn't have
   else say("no group %s", g.c_str());
   // Text outside UTF-8 or plain characters would end the run on Android.
   jbyteArray raw = e->NewByteArray((jsize)text.size());
