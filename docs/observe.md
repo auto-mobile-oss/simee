@@ -141,6 +141,19 @@ the main display, best first.
 The suggestions come from the whole frame, so a `scope` can cut the tree beside them:
 `simee observe <device> --suggest 5 --overview`. AutoMobile's predictions from its navigation graph have no counterpart here.
 
+## A picture of the frame
+
+`observe {screenshot: true}` adds `screenshot`: `{png, width, height, captured_ns, seq, skew_ms}`, the main
+display as `screenshot` gives it, taken as soon as the read has ended. No platform hands over the tree and
+the pixels in one capture, so the two are not the same instant: `captured_ns` is when simee had the pixels, on
+the clock of the frame's own `captured_ns`, `skew_ms` is the time between the two, rounded up, and `seq` is the frame's.
+A screen that changes within `skew_ms` can differ between the tree and the picture. `supplement` reads its
+dump first, so the picture is 1 to 2 s later. Over MCP the picture is an image block and a `uri`
+([mcp.md](mcp.md#large-results-and-host-files)).
+
+`watch {screenshot: true}` adds the same to each answer that has a frame, of its last one. A `display` other than 0
+is refused with `screenshot`: call `screenshot` for that display.
+
 ## Actions
 
 `act`, `global_action` and `hit_test` (#2115) go through the device's reader and the connection

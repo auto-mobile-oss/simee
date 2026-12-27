@@ -20,7 +20,7 @@
     },
     {
       "deprecated": null,
-      "description": "This process's build, executable and environment (hashed): the CLI forwards a command to a server only when they match its own",
+      "description": "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window) and state_dir. The CLI forwards a command to a server only when they all match its own",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -91,7 +91,7 @@
     },
     {
       "deprecated": null,
-      "description": "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status. `simee doctor` renders it",
+      "description": "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -337,7 +337,10 @@
             "type": "boolean"
           },
           "api": {
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
           "channel": {
             "enum": [
@@ -758,7 +761,10 @@
       "input_schema": {
         "properties": {
           "api": {
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
           "platform": {
             "enum": [
@@ -843,7 +849,10 @@
             "type": "boolean"
           },
           "api": {
-            "type": "string"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
           "plan_token": {
             "type": "string"
@@ -4108,7 +4117,7 @@
     },
     {
       "deprecated": null,
-      "description": "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start; <key>: a display `observe` lists (Android). For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision or low acuity (blur) sees it, computed on the host, the same on both platforms; severity 0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read just before the picture; padding (0-1000) widens it on every side. The image, width and height are then the part's, before any scaling, and `crop` says requested, shown (the part on the screen), clipped, pixels (its box in the whole screenshot), screen, scale (screenshot pixels per unit) and the element found. A part outside the screen is an error. backend: native (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
+      "description": "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start; <key>: a display `observe` lists (Android). For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable). captured_ns is when simee had the pixels, on the clock of an observe frame's. simulate shows the screen as a viewer with that color vision or low acuity (blur) sees it, computed on the host, the same on both platforms; severity 0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read just before the picture; padding (0-1000) widens it on every side. The image, width and height are then the part's, before any scaling, and `crop` says requested, shown (the part on the screen), clipped, pixels (its box in the whole screenshot), screen, scale (screenshot pixels per unit) and the element found. A part outside the screen is an error. backend: native (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
       "input_schema": {
         "properties": {
           "backend": {
@@ -7034,9 +7043,17 @@
     },
     {
       "deprecated": null,
-      "description": "Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
+      "description": "Two-finger pinch about pixel (x, y) (or coordinate_space, as tap's; default: screen center) from distance_start to distance_end pixels apart (or scale times the start; direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
       "input_schema": {
         "properties": {
+          "coordinate_space": {
+            "enum": [
+              "absolute",
+              "normalized",
+              "percent"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -7118,7 +7135,7 @@
         "type": "object"
       },
       "name": "pinch",
-      "parameters": "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, x?, y?, coordinate_space?(absolute|normalized|percent), direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7126,7 +7143,7 @@
     },
     {
       "deprecated": null,
-      "description": "2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
+      "description": "2-5 fingers (default 2) in a row about (x, y) (pixels, or coordinate_space, as tap's) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction. finger_spacing and distance are always pixels",
       "input_schema": {
         "properties": {
           "action": {
@@ -7134,6 +7151,14 @@
               "tap",
               "long_press",
               "swipe"
+            ],
+            "type": "string"
+          },
+          "coordinate_space": {
+            "enum": [
+              "absolute",
+              "normalized",
+              "percent"
             ],
             "type": "string"
           },
@@ -7218,7 +7243,7 @@
         "type": "object"
       },
       "name": "multi_touch",
-      "parameters": "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, action(tap|long_press|swipe), x?, y?, coordinate_space?(absolute|normalized|percent), fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7226,9 +7251,17 @@
     },
     {
       "deprecated": null,
-      "description": "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
+      "description": "One finger along points [{x, y, duration_ms?}] (pixels, or coordinate_space, as tap's; 2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
       "input_schema": {
         "properties": {
+          "coordinate_space": {
+            "enum": [
+              "absolute",
+              "normalized",
+              "percent"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -7293,7 +7326,7 @@
         "type": "object"
       },
       "name": "drag_path",
-      "parameters": "device, points, hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+      "parameters": "device, points, coordinate_space?(absolute|normalized|percent), hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7301,9 +7334,17 @@
     },
     {
       "deprecated": null,
-      "description": "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting SpringBoard once, until false or shutdown)",
+      "description": "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} (pixels, or coordinate_space, as tap's) or a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting SpringBoard once, until false or shutdown)",
       "input_schema": {
         "properties": {
+          "coordinate_space": {
+            "enum": [
+              "absolute",
+              "normalized",
+              "percent"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -7381,7 +7422,7 @@
         "type": "object"
       },
       "name": "drag_and_drop",
-      "parameters": "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+      "parameters": "device, from, to, coordinate_space?(absolute|normalized|percent), search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
       "platforms": [
         "Android",
         "iOS"
@@ -13536,7 +13577,7 @@
     },
     {
       "deprecated": null,
-      "description": "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input focus), window_state (the last window-state event), foreground_activity (package/class of the activity in front, null until the reader has seen one), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). Both platforms' frames and diffs say screen_identity, AutoMobile's screenIdentity {platform: android|ios, source: heuristic|sdk, confidence: high|medium|low, key, components}, read from the tree already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. In observe, an app whose AutoMobile SDK is connected names its own screen: source sdk, high, components.navigation_route. Android's stock uiautomator read always has null: a dump carries no pane title, so it can't know the app set one. hidden_regions (Android frames and diffs, left out when there is none): [{window, bounds, reason, area_percent}], the parts of a Compose screen, over 25% of the display each, whose content the tree likely lacks (an AndroidView that hides its descendants), so an element not found may still be there. display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or active window, else the first display with one), all and none are every display, as before. view: raw (the default) is the frame as the reader read it; view: automobile (Android) is AutoMobile's tree of one display (display, active by default, plus the keyboard and SystemUI windows of the others; all answers the active one's with every other display's frame in other_displays, for observe only and without scope; supplement fills the active one's only): each window pruned and occlusion-marked as its CtrlProxy extractor does (a node 95% covered goes; one covered in part has native.occlusion_state partial, occluded_by and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it, at most 64, with covered_omitted counting the rest) and, when a window it read has no tree, incomplete (active_window_null_root, app_window_null_root or no_app_window_root). view: automobile on iOS is AutoMobile's iOS hierarchy of the app in front (its windows, its keyboard and a system alert over it, back to front), pruned as AutoMobile's converter does, from the same read: each node keeps its key and fields and adds $, AutoMobile's attributes (text, value, resource-id, class, role, bounds in points, view-id, string booleans), and extras; primary_window is the app in front. supplement: true (observe, Android, not backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s more. scope: part of the frame, cut in this order: {focus: true (the app in front: no status bar, keyboard or system window) or an element's selector (it and what is below it), region: true (the main display without its system bars), {x, y, width, height} in pixels or {x1, y1, x2, y2} from 0 to 1 (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; the answer's scope says applied, nodes_before, nodes_after, app and region. suggest: N adds suggestions, the N likeliest things to do on the main display, best first: {type: input|toggle|scroll|navigation|action, label, confidence, method, params, window, key}, where method with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. Android: simee's UiAutomation server (app_process, no APK), started by the first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation (width and height as turned, rotation in clockwise quarter turns from portrait) and errors (one {pid, app, error} per process whose read failed, the others' windows still in the frame). iOS turns it on (without it, no windows) until observe_stop or a one-shot call's end puts it back (if simee and the helper are killed, the next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock path\"), which auto reads when the reader can't start on the device (unsupported, not_built); uiautomator waits for a still screen, so a moving one fails after about 34 s, or after stock_timeout_ms (at most 90000; the supplement's dump too) when given; while simee's reader holds UiAutomation it stops the reader for the dump and starts it again after (#2114), and a watch feed of this process resets to the restarted reader's frame instead of ending. iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: Android's dex, iOS's helper), unsupported or extract",
+      "description": "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input focus), window_state (the last window-state event), foreground_activity (package/class of the activity in front, null until the reader has seen one), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). Both platforms' frames and diffs say screen_identity, AutoMobile's screenIdentity {platform: android|ios, source: heuristic|sdk, confidence: high|medium|low, key, components}, read from the tree already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. In observe, an app whose AutoMobile SDK is connected names its own screen: source sdk, high, components.navigation_route. Android's stock uiautomator read always has null: a dump carries no pane title, so it can't know the app set one. hidden_regions (Android frames and diffs, left out when there is none): [{window, bounds, reason, area_percent}], the parts of a Compose screen, over 25% of the display each, whose content the tree likely lacks (an AndroidView that hides its descendants), so an element not found may still be there. display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or active window, else the first display with one), all and none are every display, as before. view: raw (the default) is the frame as the reader read it; view: automobile (Android) is AutoMobile's tree of one display (display, active by default, plus the keyboard and SystemUI windows of the others; all answers the active one's with every other display's frame in other_displays, for observe only and without scope; supplement fills the active one's only): each window pruned and occlusion-marked as its CtrlProxy extractor does (a node 95% covered goes; one covered in part has native.occlusion_state partial, occluded_by and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it, at most 64, with covered_omitted counting the rest) and, when a window it read has no tree, incomplete (active_window_null_root, app_window_null_root or no_app_window_root). view: automobile on iOS is AutoMobile's iOS hierarchy of the app in front (its windows, its keyboard and a system alert over it, back to front), pruned as AutoMobile's converter does, from the same read: each node keeps its key and fields and adds $, AutoMobile's attributes (text, value, resource-id, class, role, bounds in points, view-id, string booleans), and extras; primary_window is the app in front. supplement: true (observe, Android, not backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s more. scope: part of the frame, cut in this order: {focus: true (the app in front: no status bar, keyboard or system window) or an element's selector (it and what is below it), region: true (the main display without its system bars), {x, y, width, height} in pixels or {x1, y1, x2, y2} from 0 to 1 (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; the answer's scope says applied, nodes_before, nodes_after, app and region. suggest: N adds suggestions, the N likeliest things to do on the main display, best first: {type: input|toggle|scroll|navigation|action, label, confidence, method, params, window, key}, where method with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. screenshot: true adds screenshot, the main display's PNG taken right after the read: {png, width, height, captured_ns, seq (the frame's), skew_ms (how long after the frame's captured_ns)}. Android: simee's UiAutomation server (app_process, no APK), started by the first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation (width and height as turned, rotation in clockwise quarter turns from portrait) and errors (one {pid, app, error} per process whose read failed, the others' windows still in the frame). iOS turns it on (without it, no windows) until observe_stop or a one-shot call's end puts it back (if simee and the helper are killed, the next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock path\"), which auto reads when the reader can't start on the device (unsupported, not_built); uiautomator waits for a still screen, so a moving one fails after about 34 s, or after stock_timeout_ms (at most 90000; the supplement's dump too) when given; while simee's reader holds UiAutomation it stops the reader for the dump and starts it again after (#2114), and a watch feed of this process resets to the restarted reader's frame instead of ending. iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: Android's dex, iOS's helper), unsupported or extract",
       "input_schema": {
         "properties": {
           "automation": {
@@ -13581,6 +13622,10 @@
           "scope": {
             "type": "object"
           },
+          "screenshot": {
+            "default": false,
+            "type": "boolean"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -13611,7 +13656,7 @@
         "type": "object"
       },
       "name": "observe",
-      "parameters": "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+      "parameters": "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50), screenshot?(false); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
       "platforms": [
         "Android",
         "iOS"
@@ -13619,7 +13664,7 @@
     },
     {
       "deprecated": null,
-      "description": "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: true with a whole observe frame when the cursor's diffs are gone: replace what you hold; ended: the feed ended, with error saying why when the reader failed, or nobody read it for 5 minutes, answered to its cursor from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process runs). Every answer also carries events: the transient UI after the cursor that frames miss (docs/observe.md \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications; iOS: announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as observe's",
+      "description": "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: true with a whole observe frame when the cursor's diffs are gone: replace what you hold; ended: the feed ended, with error saying why when the reader failed, or nobody read it for 5 minutes, answered to its cursor from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process runs). Every answer also carries events: the transient UI after the cursor that frames miss (docs/observe.md \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications; iOS: announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). screenshot: true adds observe's screenshot, of the last frame, to an answer that has one. Errors as observe's",
       "input_schema": {
         "properties": {
           "automation": {
@@ -13669,6 +13714,10 @@
             ],
             "type": "string"
           },
+          "screenshot": {
+            "default": false,
+            "type": "boolean"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -13694,7 +13743,7 @@
         "type": "object"
       },
       "name": "watch",
-      "parameters": "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+      "parameters": "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?, screenshot?(false); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
       "platforms": [
         "Android",
         "iOS"
@@ -14590,7 +14639,7 @@
     },
     {
       "deprecated": null,
-      "description": "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap`, `swipe`, `type`, `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any language) on an alert whose title or message contains the text (any alert without it); a match entry wins over the mode, and an ANR of a system process is still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
+      "description": "The device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap`, `swipe`, `type`, `key`, `button`, `drag_and_drop`, `drag_path`, `pinch` and `multi_touch` (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any language) on an alert whose title or message contains the text (any alert without it), or {text_contains?, leave: true}, which leaves that alert showing for a test of the undecided state while the mode answers the others: a phase that ends on it says left: true and alert {kind, title, message}, with no warning; a match entry wins over the mode, and an ANR of a system process is still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
       "input_schema": {
         "properties": {
           "device": {
