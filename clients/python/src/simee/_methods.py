@@ -63,7 +63,7 @@ class Methods:
         return self.call("form_factors", {k: v for k, v in params.items() if v is not None})
 
     def devices(self, *, booted: Optional[bool] = None, brief: Optional[bool] = None, form_factor: Optional[str] = None, platform: Optional[Literal["android", "ios"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups Platforms: Android, iOS."""
+        """List devices (platform, form factor, sub-platform, links, `lease`: who holds it, or null); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups Platforms: Android, iOS."""
         params: Dict[str, Any] = {"booted": booted, "brief": brief, "form_factor": form_factor, "platform": platform, "set": set}
         params.update(extra)
         return self.call("devices", {k: v for k, v in params.items() if v is not None})
@@ -273,7 +273,7 @@ class Methods:
         return self.call("scene_tap", {k: v for k, v in params.items() if v is not None})
 
     def farm_status(self, *, set: Optional[str] = None, **extra: Any) -> Any:
-        """The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host admits now, ceiling included, and the verdict and reasons for one more) Platforms: Android, iOS."""
+        """The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host admits now, ceiling included, the verdict and reasons for one more, and the devices already `booted`, how many of them are `held`, and how many are `reusable`: free, so a `session_open` takes one without a boot; other form factors are listed when one is booted). Each device has its `lease`: {owner, session?, expires_in_s, persist}, or null Platforms: Android, iOS."""
         params: Dict[str, Any] = {"set": set}
         params.update(extra)
         return self.call("farm_status", {k: v for k, v in params.items() if v is not None})
