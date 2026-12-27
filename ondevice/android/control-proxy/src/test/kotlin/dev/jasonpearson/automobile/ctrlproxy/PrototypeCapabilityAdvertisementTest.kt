@@ -108,6 +108,7 @@ class PrototypeCapabilityAdvertisementTest {
         "prototype_platform_power_v1",
         "prototype_platform_sensors_v1",
         "prototype_platform_settings_v1",
+        "prototype_platform_share_v1",
         "prototype_platform_sound_v1",
         "prototype_platform_test_v1",
       ),

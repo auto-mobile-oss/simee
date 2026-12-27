@@ -103,6 +103,11 @@ class ManifestTest {
     }
     paths.close()
     assertEquals(1, cachePaths)
+    // share.open's provider comes with the renderer and merges beside this app's own.
+    val shareProvider =
+      context.packageManager.resolveContentProvider("${context.packageName}.prototype.share", 0)!!
+    assertFalse(shareProvider.exported)
+    assertTrue(shareProvider.grantUriPermissions)
     val mcp =
       context.packageManager.getActivityInfo(ComponentName(context, McpActivity::class.java), 0)
     val mcpProvider =

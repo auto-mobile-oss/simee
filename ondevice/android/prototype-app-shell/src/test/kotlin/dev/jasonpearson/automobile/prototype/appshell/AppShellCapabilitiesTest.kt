@@ -37,6 +37,7 @@ class AppShellCapabilitiesTest {
     assertTrue("prototype_storage_v1" in advertised)
     assertTrue(advertised.containsAll(platform.registry.capabilities))
     assertTrue("prototype_platform_location_v1" in advertised)
+    assertTrue("prototype_platform_share_v1" in advertised)
   }
 
   @Test
