@@ -127,8 +127,10 @@ fn quarantine(dir: &Path, now: u64, why: &str) {
     let from = dir.join(FILE);
     let to = dir.join(format!("{FILE}.corrupt-{now}"));
     match std::fs::rename(&from, &to) {
-        Ok(()) => eprintln!("simee: {why}; kept as {} and starting an empty registry", to.display()),
-        Err(e) => eprintln!("simee: {why}; couldn't keep it aside ({e})"),
+        Ok(()) => {
+            sim_core::serve_log::warn("sim_api_tooling", &format!("simee: {why}; kept as {} and starting an empty registry", to.display()))
+        }
+        Err(e) => sim_core::serve_log::warn("sim_api_tooling", &format!("simee: {why}; couldn't keep it aside ({e})")),
     }
 }
 
