@@ -956,14 +956,14 @@ state_dir = "/var/lib/simee"        # and socket, namespace, [ports] emu = "6000
 goldens = ["android-36"]            # `ready` is false while one is missing
 
 [ceilings]                          # farm_ceiling
-total = 8
+total = 8                           # also android, ios, android_vcpus, android_boots, ios_boots
 
 [[pools]]                           # pool_set; `max` is required
 name = "ci"
 platform = "android"
 candidates = ["ci-1", "ci-2"]
 warm_min = 2
-max = 2
+max = 2                             # also reset, and [pools.requirements] for devices the pool creates
 
 [mcp]                               # simee mcp only; also toolsets, read_only
 http = "127.0.0.1:8377"
