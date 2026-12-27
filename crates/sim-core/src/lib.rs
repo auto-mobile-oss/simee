@@ -127,6 +127,7 @@ pub mod devtools_store;
 pub mod dex_classes;
 pub mod dex_critical;
 pub mod diff;
+pub mod dirs;
 pub mod display_inventory;
 pub mod display_profile;
 pub mod dns;
@@ -346,6 +347,7 @@ pub mod ui_events;
 #[cfg(not(target_family = "wasm"))]
 pub mod uikit_updates;
 pub mod vad;
+pub mod vdex;
 pub mod vendor_fix;
 pub mod vision;
 #[cfg(not(target_family = "wasm"))]

@@ -1,6 +1,6 @@
 //! From a device a session leased to one it can use (#2465): created if nothing matched, booted,
-//! answering, its baseline recorded when the broker made it (or the requirement's `state` restored
-//! on one it didn't), the requirement's apps on it. Every
+//! answering, the requirement's `state` restored, a `reset` baseline recorded when it has none, the
+//! requirement's apps on it. Every
 //! step gets what is left of one [`Deadline`], and an open that passes it is refused, never
 //! finished late. A device that can't be made ready is given back as it was found.
 
@@ -11,7 +11,7 @@ use serde_json::json;
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
 use sim_core::broker::disposition::Outcome;
-use sim_core::broker::receipt::{AcquisitionPhases, Baseline};
+use sim_core::broker::receipt::{AcquisitionPhases, Baseline, ResetBaseline, ResetBaselineKind};
 use sim_core::broker::requirement::{self, Requirement};
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
 use sim_core::form_factor::FormFactor;
@@ -82,7 +82,7 @@ pub(super) struct Target<'a> {
     pub booted: bool,
     /// The broker made it for this session.
     pub created: bool,
-    /// The state directory whose pools may have it; `None` for a hosted device.
+    /// The state directory its pool and baseline are in; `None` for a hosted device.
     pub pools: Option<&'a Path>,
 }
 
@@ -92,6 +92,8 @@ pub(super) struct Ready {
     pub phases: AcquisitionPhases,
     /// What the device is put at first; a device made for the session is at it already.
     pub baseline: Option<Baseline>,
+    /// What the session's end puts the device back to.
+    pub reset_baseline: Option<ResetBaseline>,
     /// The apps on the device that weren't before: removed when the session ends.
     pub installed: Vec<String>,
 }
@@ -157,8 +159,32 @@ fn apps(t: &mut dyn Methods, id: &str) -> Result<Vec<String>, String> {
     Ok(v.as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect())
 }
 
-/// Boots the device if it is off, waits until it answers, records a new device's baseline or puts
-/// another at the requirement's, and puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
+/// The `reset` baseline the session ends at (#5570): the one the device has, else one taken now,
+/// before any app of the session's. An existing device that can't be captured is admitted with
+/// none, since it can still be used; a device just made that can't be is a broken one.
+fn reset_baseline(
+    t: &mut dyn Methods,
+    target: &Target<'_>,
+    state: &Path,
+    restored: bool,
+    deadline: &Deadline<'_>,
+) -> Result<ResetBaseline, Fail> {
+    let is = |kind| ResetBaseline { kind, unverified: false, error: None };
+    if !target.created && crate::device_reset::recorded(state, target.platform.as_str(), target.id) {
+        return Ok(is(ResetBaselineKind::Recorded));
+    }
+    let taken = t.call("reset", &json!({"device": target.id, "action": "capture", "owner": target.owner}));
+    deadline.check("recording the device's baseline")?;
+    match taken {
+        Ok(_) if target.created => Ok(is(ResetBaselineKind::Created)),
+        Ok(_) => Ok(ResetBaseline { unverified: !restored, ..is(ResetBaselineKind::Admission) }),
+        Err(e) if target.created => Err(Fail::Device(format!("recording its baseline: {e}"))),
+        Err(e) => Ok(ResetBaseline { error: Some(e), ..is(ResetBaselineKind::NoBaseline) }),
+    }
+}
+
+/// Boots the device if it is off, waits until it answers, puts it at the requirement's `state`,
+/// records its `reset` baseline when it has none, and puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
 pub(super) fn prepare(
     t: &mut dyn Methods,
     target: &Target<'_>,
@@ -200,17 +226,17 @@ pub(super) fn prepare(
         }
     };
     ready.phases.ready_ms = Some(deadline.now().saturating_sub(started));
-    if target.created {
-        // Before any app, so the close's `reset` has the new device to go back to.
-        t.call("reset", &json!({"device": id, "action": "capture", "owner": owner}))
-            .map_err(|e| Fail::Device(format!("recording its baseline: {e}")))?;
-        deadline.check("recording the device's baseline")?;
-    } else if let Some(baseline) = &ready.baseline {
+    // A device made for the session is at its `state` already.
+    if let Some(baseline) = ready.baseline.as_ref().filter(|_| !target.created) {
         let started = deadline.now();
         state::restore(t, id, owner, baseline, deadline)?;
         ready.phases.restore_ms = Some(deadline.now().saturating_sub(started));
         // The restore may have brought apps back: they aren't the session's.
         before = apps(t, id).map_err(|e| Fail::Device(format!("apps: {e}")))?;
+    }
+    // A hosted device isn't reset: its provider takes it back.
+    if let Some(state) = target.pools {
+        ready.reset_baseline = Some(reset_baseline(t, target, state, ready.baseline.is_some(), deadline)?);
     }
     if wanted.is_empty() {
         return deadline.check("the last step");

@@ -153,12 +153,16 @@ The first value doesn't wake the watch: 5 s after each time the screen went off 
 
 **The graphics driver's waits, for less CPU (#5470).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. On x86_64 Linux
-with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 36 sleep after 20,000 looks: one number at nine places
-(eight before API 36) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second. Those sleeps are shorter than the time KVM itself looks for work before it lets a halted
+with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 36 sleep after 20,000 looks: the limit, at nine places
+(eight before API 36) in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second.
+The driver's own sleeps are 1 µs and then 2, and setting timers that short took about 20% of the guest's busy CPU, so emu makes them 50 and then 100 µs
+(#5582): the first length, at five places in each library (six before API 36). Those sleeps are still shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
-To turn off both, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, all CPU falls by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
+To turn all of it off, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
 on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
+The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Settings scroll on three of the five images measured, with no clear change on `default` of API 35 and 34
+([benchmarks](benchmarks.md#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582)).
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
@@ -1293,9 +1297,41 @@ twice in a row on one AVD, and each boot reached `sys.boot_completed`. That is t
 | Automotive, API 34 and 35 | yes | on a slow host (above) |
 | Android XR headset, API 34 (`google-xr`) | yes | none in 4 boots. On KVM, System UI crashed twice in 1 of 2 boots and Android restarted each time; not explained yet |
 
+The other x86_64 images of Google's lists from API 34 on, 2026-12-27, on the same kind of runners with 4 GB: 42 of these 45 booted, each
+twice in a row on one AVD, and `emu` refuses 3. First boots took 43 to 250 seconds (median 117), second boots 28 to 145 (median 48).
+
+| Image | Draws | Crashes |
+| --- | --- | --- |
+| API 35 extension 15 `google_apis`, `google_apis_playstore` | yes | none |
+| API 35 `google_apis_tablet`, `google_apis_playstore_tablet`; API 36 the same two | yes | `com.android.hotwordenrollment.okgoogle` in every boot: a class is missing from the image |
+| API 35 `google_apis_playstore_ps16k` | yes | Google Play services in both boots, in Android's runtime and with a missing field; like `google_apis_ps16k` above |
+| API 36 extension 19 `google_apis`, `google_apis_playstore`; API 36 `google_apis_playstore_ps16k` | yes | none |
+| API 36.1 `google_apis`, `google_apis_playstore`, `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes | none |
+| API 37.0 `google_apis`, `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes | none |
+| API 37.0 `google_apis_playstore` | yes | the launcher in 1 of 2 boots ("synchronization barrier token has not been posted"); not explained, not compared with KVM |
+| API 37.1 `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes (black at first, below) | none |
+| API 37.1 `android-desktop` | yes | Google Play services in 1 of 2 boots: a time limit of its own ran out |
+| API 37.2 `google_apis_playstore_ps16k` | yes | none |
+| API 38.0 beta 2 `google_apis_ps16k`, `google_apis_playstore_ps16k`; canary 20261209 `google_apis_ps16k` | yes (black at first, below) | none |
+| `aosp_atd`, API 35, 36, 37.0 and 37.2; `google_atd`, API 35, 37.0 and 37.2 | nothing: they are test images | none |
+| Google TV, API 36 (`google-tv-ps16k`) | yes | `com.google.android.apps.mediashell` in every boot: its library is made for 4 KB pages |
+| Wear OS, API 35 and 35 extension 15 (`android-wear`), API 36.1 and 37.0 (`android-wear-signed`) | yes | none, but on API 35 `screencap` aborts as it ends, after it wrote its picture |
+| Automotive, API 36.1 (`android-automotive-playstore`, `android-automotive-ps16k`) | yes | none |
+| Automotive, API 35 extension 15 (`android-automotive-playstore`) | yes, until the crash in 1 of 2 boots | the car service in both boots ("Not registered power policy ID"), and the audio service in one, as on a slow host (above) |
+| Android XR headset, API 34 (`android-xr-v3-playstore`, `android-xr-preview-playstore`) | yes | Bluetooth in the first boot of each, when its start took longer than its limit, and Settings in 1 of 2 boots of each |
+| Automotive, API 34 extension 9 (`android-automotive-playstore`), and API 34 `android-desktop` | refused | they draw with the host's GL, which simee has none of on Linux ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)) |
+| AI glasses, API 36 (`ai-glasses`) | refused | the same |
+
+In 1 of 2 boots of three images with 16 KB pages (API 37.1 `google_apis_ps16k`, API 38.0 beta 2 `google_apis_playstore_ps16k` and the
+canary), a screenshot taken as soon as Android called Settings displayed, 10 to 22 seconds after it was started, was black. One taken later in the same boot was
+not. The first boots of the two XR images had a black one too. None of these images was compared with KVM in this run.
+
 Android starts the two Wear OS services again after each crash, and nothing else went down with them. Runs:
-[most images](https://github.com/auto-mobile-oss/simee/actions/runs/51957724935), [the other phones](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818), and
-[Wear OS, TV, XR and the API 37.2 Play Store image beside KVM](https://github.com/auto-mobile-oss/simee/actions/runs/51991870223).
+[most images](https://github.com/auto-mobile-oss/simee/actions/runs/51957724935), [the other phones](https://github.com/auto-mobile-oss/simee/actions/runs/51962252818),
+[Wear OS, TV, XR and the API 37.2 Play Store image beside KVM](https://github.com/auto-mobile-oss/simee/actions/runs/51991870223),
+[the second table](https://github.com/auto-mobile-oss/simee/actions/runs/52103262213), and of that
+[`android-automotive-ps16k`](https://github.com/auto-mobile-oss/simee/actions/runs/52114149810) and
+[`ai-glasses`](https://github.com/auto-mobile-oss/simee/actions/runs/52111338663).
 
 **Slower than QEMU with simee's patches**, on both hosts compared:
 

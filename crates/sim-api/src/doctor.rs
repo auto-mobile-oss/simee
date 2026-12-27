@@ -283,6 +283,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         "encoder": core::encoder_report(os, sim_encode::available()),
         "features": support::evaluate(&host),
         "floors": support::FLOORS,
+        "directories": sim_core::dirs::report(),
         "findings": findings,
         "summary": core::summary(&findings),
     }))
