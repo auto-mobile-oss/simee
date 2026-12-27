@@ -204,6 +204,7 @@ pub fn no_sockets(dir: &Path) -> bool {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const NETWORK: [&str; 8] = ["nfs", "nfs4", "smbfs", "cifs", "afpfs", "9p", "ceph", "webdav"];
 
 #[cfg(target_os = "macos")]
