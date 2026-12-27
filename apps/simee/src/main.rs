@@ -1459,6 +1459,14 @@ enum Cmd {
         #[arg(long, conflicts_with = "session")]
         request_id: Option<String>,
     },
+    /// What happens to broker sessions (opened, closed, lapsed, device_lost, recovered), one JSON object a line, until interrupted.
+    SessionWatch {
+        /// Only this session's, until it ends.
+        session: Option<String>,
+        /// Go on from the cursor of an earlier `session_watch` answer.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// The emulators simee booted that went away without being stopped, newest first, as JSON.
     DeviceIncidents {
         /// Only this device's.
@@ -2786,6 +2794,9 @@ enum Cmd {
         /// A host config (docs/farm.md "A host service"): its settings, under the flags here and the environment, its pools and ceilings applied now and at each SIGHUP.
         #[arg(long, value_name = "PATH")]
         config: Option<std::path::PathBuf>,
+        /// When broker sessions are released, in seconds, e.g. `idle_s=60,owner_gone_s=20` (docs/farm.md "Session windows").
+        #[arg(long, value_name = "KEY=S,...", env = sim_core::broker::liveness::WINDOWS_ENV)]
+        session_windows: Option<String>,
         #[command(flatten)]
         log: log_cli::LogArgs,
         /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
@@ -2823,6 +2834,9 @@ enum Cmd {
         /// A host config (docs/farm.md "A host service"): its settings, under the flags here and the environment, its pools and ceilings applied now and at each SIGHUP.
         #[arg(long, value_name = "PATH")]
         config: Option<std::path::PathBuf>,
+        /// When broker sessions are released, in seconds, e.g. `idle_s=60,owner_gone_s=20` (docs/farm.md "Session windows").
+        #[arg(long, value_name = "KEY=S,...", env = sim_core::broker::liveness::WINDOWS_ENV)]
+        session_windows: Option<String>,
         /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377; HOST:FIRST-LAST binds the first free port). Every request needs a bearer
         /// token (see `--token-file`); a non-loopback ADDR also needs TLS (`--tls-cert` and
         /// `--tls-key`, or `--tls-self-signed`) or `--insecure-remote`.
@@ -3376,6 +3390,14 @@ fn real_main() -> Result<()> {
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
+    }
+    // The whole process has the flag's windows: the broker reads the variable.
+    if let Cmd::Serve { session_windows: Some(w), .. } | Cmd::Mcp { action: None, session_windows: Some(w), .. } = &cli.command {
+        use sim_core::broker::liveness::{WINDOWS_ENV, Windows};
+        Windows::parse(w).map_err(|e| anyhow::anyhow!("--session-windows ({WINDOWS_ENV}): {e}"))?;
+        if std::env::var(WINDOWS_ENV).ok().as_ref() != Some(w) {
+            match namespace::rerun_with(vec![(WINDOWS_ENV, w.into())], "with --session-windows")? {}
+        }
     }
     let host = match &cli.command {
         Cmd::Serve { config: Some(path), .. } | Cmd::Mcp { action: None, config: Some(path), .. } => {
@@ -5116,6 +5138,23 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = json!({"session": session, "request_id": request_id});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("session_status", params)?)?)?
         }
+        Cmd::SessionWatch { session, mut cursor } => loop {
+            let params = json!({"session": session, "cursor": cursor, "wait_ms": 30_000});
+            let answer = call("session_watch", params)?;
+            cursor = answer["cursor"].as_str().map(str::to_owned);
+            if answer["missed_possible"] == true {
+                writeln!(err, "simee: the cursor is older than what is kept: events may be missing")?;
+            }
+            let mut over = false;
+            for event in answer["events"].as_array().into_iter().flatten() {
+                writeln!(out, "{event}")?;
+                over |= session.is_some() && !matches!(event["event"].as_str(), Some("opened" | "recovered"));
+            }
+            out.flush()?;
+            if over {
+                return Ok(());
+            }
+        },
         Cmd::DeviceIncidents { device, limit } => {
             let params = json!({"device": device, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("device_incidents", params)?)?)?
@@ -9247,6 +9286,7 @@ mod tests {
         let mut transport = Transport::local();
         let stdio = Cmd::Mcp {
             action: None,
+            session_windows: None,
             config: None,
             http: None,
             token_file: None,

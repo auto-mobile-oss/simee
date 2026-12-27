@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 use sim_core::broker::admission::Code;
 use sim_core::broker::artifacts;
-use sim_core::broker::liveness::Rules;
+use sim_core::broker::liveness::{Rules, WINDOWS_ENV, Windows};
 
 use super::request::Request;
 use super::{OWNER, Record, State, refuse};
@@ -20,6 +20,7 @@ const MAX_NAME: usize = 128;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Asked {
     pub rules: Rules,
+    pub heartbeat_s: u64,
     pub owner: Option<String>,
     pub label: Option<String>,
     pub artifacts: Option<artifacts::Config>,
@@ -45,6 +46,12 @@ fn name(p: &Value, key: &str) -> Result<Option<String>, String> {
     Ok(name)
 }
 
+/// The windows this process gives the sessions it opens (#5462).
+pub(super) fn windows() -> Result<Windows, String> {
+    let set = std::env::var(WINDOWS_ENV).unwrap_or_default();
+    Windows::parse(&set).map_err(|e| format!("{WINDOWS_ENV}: {e}"))
+}
+
 impl Asked {
     /// Refused with its code: `invalid_request_id`, or `invalid_requirement` for the rest.
     pub fn read(p: &Value) -> Result<Asked, String> {
@@ -58,12 +65,14 @@ impl Asked {
             return Err("`reissue` needs the `request_id` its session was opened with".into());
         }
         let one_shot = p.get("one_shot").and_then(Value::as_bool).unwrap_or(false);
-        let idle_s = match p.get("idle_s") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(v.as_u64().ok_or("idle_s must be a whole number of seconds")?),
+        let windows = windows()?;
+        let seconds = |key: &str| match p.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("{key} must be a whole number of seconds")),
         };
         Ok(Asked {
-            rules: Rules::new(one_shot, idle_s)?,
+            heartbeat_s: windows.heartbeat_s,
+            rules: windows.rules(one_shot, seconds("idle_s")?, seconds("owner_gone_s")?)?,
             owner: name(p, "owner")?.filter(|o| !o.starts_with(OWNER)),
             label: name(p, "label")?,
             artifacts: p.get("artifacts").filter(|v| !v.is_null()).map(artifacts::Config::from_json).transpose()?,

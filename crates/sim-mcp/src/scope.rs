@@ -389,7 +389,7 @@ impl Scoping {
         match minted {
             Ok((scope, file)) => {
                 let (scopes, session) = (self.scopes.clone(), scope.session.clone());
-                self.keeper.hold(&scope.session, move || drop(scopes.revoke(&session)));
+                self.keeper.hold(&scope.session, &opened, move || drop(scopes.revoke(&session)));
                 let file = file.map(|f| f.display().to_string());
                 opened["mcp"] = json!({"url": self.url, "token_file": file});
                 if ask.inline_token {

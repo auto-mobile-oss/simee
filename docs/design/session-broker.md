@@ -299,13 +299,18 @@ AutoMobile has (`sim_core::broker::liveness`).
 
 - **A call in the session** is one that carries its `owner` (`session:<id>`), whatever it answers. Reads
   count too, so a client that only looks sends `owner` as well. A subscription's own reads don't.
+- **The windows are settings** (#5462). A server's are set by `simee serve` or `simee mcp` `--session-windows
+  idle_s=60,owner_gone_s=20`, `SIMEE_SESSION_WINDOWS` or the host config's `[sessions]` (docs/farm.md "Session
+  windows"), and go into each session it opens: another process that releases the session uses those. A session may ask for
+  less with `idle_s` and `owner_gone_s`, down to the server's `min_idle_s` (10) and `min_owner_gone_s` (4), never for more; only a
+  one-shot CLI's `idle_s` may be longer, up to `max_idle_s`. A scan comes every 2 s whatever the windows are.
 - **Who heartbeats.** `simee mcp` for the sessions opened through it, while the client's connection (its MCP
   session over HTTP) lasts, and for a session with a scoped token as long as the server runs. The Python
   client, from `session_open` to `session_close` or the client's `close()`, and the Android JUnit runner. Any
   other client of the socket sends its own.
 - **The one-shot CLI.** `session_open {one_shot: true}` says that the client exits after each call; `simee
-  session-open` and `simee call session_open` say it. `idle_s` (120-3600) is refused without it, and `simee mcp`
-  and the Python client refuse both. It is the client's word, as an owner's name is: the server can't
+  session-open` and `simee call session_open` say it. `simee mcp` and the Python client
+  refuse it. It is the client's word, as an owner's name is: the server can't
   tell the CLI from another program on its socket.
 - **State.** `<state dir>/broker/live/<session>/` holds small files whose modification times are the dates: `calls`
   (the last start or end of a call) and `heartbeat`. A call in flight holds a shared lock on `calls`, which the
@@ -579,6 +584,18 @@ As built (#5467, #5516, #5517): ends and names.
 - **`label` and `owner`** are the client's names for a session, for `sessions` to filter on. The lease's owner is
   still `session:<id>` (`lease.owner`), which the calls in the session carry: a name others can read in
   `sessions` gives no right to the device.
+
+As built (#5461): `session_watch {cursor?, session?, wait_ms?}`, and the MCP resources `simee://sessions` and
+`simee://sessions/{session}`.
+
+- An event (`opened`, `closed`, `lapsed`, `device_lost`, `recovered`) is written with the change of the session's
+  record that it is, so a restart loses none and they are kept as long as the session is. Its number is its time, or one more
+  than the last event's; the cursor is the last number read.
+- An end is told when it is over: the device is free by then.
+- A session's device is lost when it is deleted, or off with an incident (#2469) since the session opened, which only an
+  emulator that went away without being stopped leaves. One that was shut down may boot again. A simulator leaves no such
+  evidence: its session ends at its idle window. `simee serve` alone doesn't look for this between calls: a waiting `session_watch` does,
+  every 2 s, as does each `session_*` call.
 
 As built (#5478): `request_id`, `reissue` and `session_status`.
 

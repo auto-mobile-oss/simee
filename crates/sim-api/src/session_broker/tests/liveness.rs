@@ -64,7 +64,7 @@ fn an_open_says_what_keeps_the_session_and_takes_no_ttl() {
     let mut t = Fake::new(&[("a", "Booted"), ("b", "Booted")]);
     let out = open(&mut t, &dir, &want(), T).expect("opens");
     assert_eq!(out["lease"], json!({"owner": out["owner"]}));
-    assert_eq!(out["liveness"], json!({"one_shot": false, "idle_s": 120, "heartbeat_s": 2}));
+    assert_eq!(out["liveness"], json!({"one_shot": false, "idle_s": 120, "heartbeat_s": 2, "owner_gone_s": 8}));
     let mut p = want();
     (p["one_shot"], p["idle_s"]) = (json!(true), json!(3_600));
     let out = open(&mut t, &dir, &p, T).expect("opens");
@@ -73,7 +73,7 @@ fn an_open_says_what_keeps_the_session_and_takes_no_ttl() {
     let taken = t.leases.len();
     for (key, value, says) in [
         ("ttl_s", json!(600), "a session has no `ttl_s`"),
-        ("idle_s", json!(600), "only for a one-shot CLI session"),
+        ("idle_s", json!(600), "only a one-shot CLI session"),
         ("idle_s", json!("600"), "whole number of seconds"),
     ] {
         let mut p = want();
@@ -83,7 +83,7 @@ fn an_open_says_what_keeps_the_session_and_takes_no_ttl() {
     }
     let mut p = want();
     (p["one_shot"], p["idle_s"]) = (json!(true), json!(3_601));
-    assert!(open(&mut t, &dir, &p, T).expect_err("over an hour").contains("idle_s must be 120-3600"));
+    assert!(open(&mut t, &dir, &p, T).expect_err("over an hour").contains("idle_s must be 10-3600"));
     assert_eq!(t.leases.len(), taken, "nothing was taken");
 }
 
@@ -252,7 +252,7 @@ fn a_call_extends_the_device_lease_when_it_would_not_outlast_the_window() {
     live.tend_calls(clock.get(), &keep);
     assert_eq!(extended.borrow().len(), 1);
     // The table keys a simulator by its lowercase UDID; an hour is the most a lease can have.
-    let rules = Rules { one_shot: true, idle_ms: HOUR };
+    let rules = Rules { one_shot: true, idle_ms: HOUR, ..Rules::HEARTBEAT };
     let l = Lease::new("9A3C5F0E-1B2D-4C6E-8F70-123456789ABC", "o", rules);
     assert_eq!((l.device.as_str(), l.ttl_ms, l.keep_ms), ("9a3c5f0e-1b2d-4c6e-8f70-123456789abc", HOUR, HOUR - 60_000));
 }
@@ -354,4 +354,23 @@ fn a_process_killed_during_a_call_leaves_none_in_flight() {
     // The window runs from the last date the dead process gave its call.
     assert!(is_open(&mut t, &dir, &id, T + 60_000 + IDLE_MS - 1));
     assert_eq!(state(&mut t, &dir, &id, T + 60_000 + IDLE_MS), ended("idle_timeout"));
+}
+
+/// #5462: a client that asked for a short grace gives its device back in seconds when it is killed.
+#[test]
+fn a_session_with_a_short_grace_is_freed_soon_after_its_last_heartbeat() {
+    let dir = state_dir("short-grace");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let id = opened(&mut t, &dir, json!({"owner_gone_s": 4, "idle_s": 60}));
+    let mut scans = Scans::new(T);
+    let due = scan_until_due(&dir, &mut scans, T, T + HOUR, |now| {
+        if now <= T + 20_000 {
+            heartbeat(&dir, &json!({"session": id}), now).expect("beats");
+        }
+    });
+    assert_eq!(due, Some(T + 20_000 + 6_000));
+    assert_eq!(state(&mut t, &dir, &id, T + 26_000), ended("owner_lapsed"));
+    // The lease under a very short idle window still outlives the pace it is extended at.
+    let l = Lease::new("a", "o", Rules { idle_ms: 5_000, ..Rules::HEARTBEAT });
+    assert_eq!((l.ttl_ms, l.keep_ms), (120_000, 60_000));
 }

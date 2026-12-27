@@ -190,3 +190,17 @@ form_factor = "phone"
     let bad = parse(&text.replace("\"phone\"", "\"toaster\"")).unwrap_err();
     assert!(bad.contains("pools[0]"), "{bad}");
 }
+
+/// #5462: the sessions' windows are one variable, which a flag or the environment replaces.
+#[test]
+fn the_sessions_windows_are_checked_and_set() {
+    let c = parse("[sessions]\nidle_s = 60\nowner_gone_s = 20").expect("reads");
+    let want = (crate::broker::liveness::WINDOWS_ENV, OsString::from("idle_s=60,owner_gone_s=20"));
+    assert!(c.env(|_| false).contains(&want));
+    assert!(!c.env(|k| k == want.0).contains(&want));
+    assert_eq!(c.restart_changes(&HostConfig::default()), ["sessions"]);
+    for (bad, says) in [("idle_s = 1", "idle_s must be 5-3600"), ("idel_s = 60", "sessions.idel_s"), ("idle_s = \"60\"", "whole number")] {
+        let e = parse(&format!("[sessions]\n{bad}")).expect_err(bad);
+        assert!(e.contains(says), "{bad}: {e}");
+    }
+}
