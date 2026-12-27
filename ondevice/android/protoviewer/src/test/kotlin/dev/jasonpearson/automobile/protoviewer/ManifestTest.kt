@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.FeatureInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
@@ -41,6 +42,23 @@ class ManifestTest {
     val mcp =
       context.packageManager.getActivityInfo(ComponentName(context, McpActivity::class.java), 0)
     assertEquals("dev.jasonpearson.automobile.protoviewer.McpActivity", mcp.name)
+  }
+
+  @Test
+  fun aDeviceWithoutVulkanCanStillInstallTheApp() {
+    // MapLibre's manifest requires Vulkan 1.0; without it only the map nodes are missing (#4098).
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val features =
+      context.packageManager
+        .getPackageInfo(context.packageName, PackageManager.GET_CONFIGURATIONS)
+        .reqFeatures
+        .orEmpty()
+    assertEquals(
+      emptyList<String>(),
+      features
+        .filter { it.flags and FeatureInfo.FLAG_REQUIRED != 0 && it.name != null }
+        .map { it.name },
+    )
   }
 
   @Test
@@ -111,6 +129,9 @@ class ManifestTest {
 private val EXPECTED_PERMISSIONS =
   setOf(
     "android.permission.INTERNET",
+    // MapLibre's connectivity receiver reads the active network on every broadcast (#4098); a
+    // normal, install-time permission.
+    "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.ACCESS_LOCAL_NETWORK",
     "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.ACCESS_FINE_LOCATION",
