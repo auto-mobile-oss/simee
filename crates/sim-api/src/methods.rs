@@ -1515,33 +1515,42 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "pools",
         "name?",
         "Each device pool (#3435, docs/design/session-broker.md \"Pool\"): its settings from `<state dir>/broker/pools/<name>.json`, its members and their states \
-         (`creating`, `warming`, `idle`, `assigned`, `resetting`, `quarantined`, `destroying`, with `uses`, `idle_since_s`, `parked`, `lost` and the boots that \
-         `failures` in a row), the host `verdict` (`held_by` says when the farm's ceiling or an unreadable farm made it a hold) and `next`, the actions the policy \
-         plans on the next pass. Reads files and `farm_status`; boots nothing. `pool_set` writes the file and `pool_delete` removes it. Needs no device",
+         (`creating`, `warming`, `idle`, `assigned`, `resetting`, `quarantined`, `destroying`, with `uses`, `idle_since_s`, `parked`, `lost`, the \
+         `failures` in a row and whether the pool `created` the device), the host `verdict` (`held_by` says when the farm's ceiling or an unreadable farm made it a hold) and `next`, the actions the policy \
+         plans on the next pass. Reads files and `farm_status`; boots nothing. `pool_set` writes the file, `pool_drain` empties the pool (`draining`) and `pool_delete` removes it. Needs no device",
     ),
     (
         "pool_run",
         "name?",
         "One pass of the pool runner over each pool (or `name`), #3435: refreshes the members from `devices`, asks the policy (`sim_core::broker::pool`) what to do and \
          carries it out through `boot_many` (admission refuse), `park`, `unpark` and `shutdown`: boots to `warm_min` without passing `max`, shuts down members idle \
-         past `idle_ttl_s`, replaces a member the host no longer lists, retires one at `max_uses`, quarantines a device whose boot failed `quarantine_after` times \
-         in a row. A hold or backoff verdict, or a farm at its ceiling, boots nothing. Returns per pool `{verdict, held_by?, actions, booted, failed, quarantined, \
+         past `idle_ttl_s`, replaces a member the host no longer lists, retires one at `max_uses`, boots one again that stopped by itself, and quarantines one that failed `quarantine_after` times \
+         with neither a clean session nor 15 minutes up in between. A pool with `requirements` creates a device (`created_by: pool`) when no candidate is free, records its baseline (`reset` with `capture`) \
+         and deletes it when the member goes; a candidate is only ever shut down. A member a session's lease holds is `assigned`; one whose session ended without a release is erased if the pool created it. A hold or backoff verdict, or a farm at its ceiling, boots nothing. Returns per pool `{verdict, held_by?, actions, created, booted, failed, quarantined, \
          removed, errors}`. A second `pool_run` on a pool mid-pass answers busy; a device another owner leases is never booted, parked or shut down. Needs no device",
     ),
     (
         "pool_set",
-        "name, platform(android|ios), candidates?, warm_min?, max?, idle_ttl_s?, max_uses?, park?, quarantine_after?",
+        "name, platform?(android|ios; default requirements' own), candidates?, requirements?, warm_min?, max?, idle_ttl_s?, reset?(journal|clean_apps|baseline|destroy; default clean_apps), max_uses?, park?, quarantine_after?",
         "Make or replace a device pool (#2466): checks the settings as the runner reads them (a name of lowercase letters, digits, `_` and `-`; `candidates` the devices the pool may \
-         boot, taken in order, none twice; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
+         boot, taken in order, none twice; `requirements` {platform, form_factor?, sub_platform?, hardware?, os?}, as `session_open`'s without `apps` and `state`: the pool creates devices that meet them once no candidate is free; \
+         `reset` how far a created member goes after a session, whose own close is `clean_apps`: `baseline` erases it every time, `destroy` replaces it, and whatever the setting one left dirty is erased, one whose erase fails twice quarantined; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
          `max_uses` default 20; `park` default true) and writes `<state dir>/broker/pools/<name>.json` atomically, every default filled in. A pool of that name is replaced; \
-         its members stay as the book has them. Answers {name, created, path, pool}. Needs no device",
+         its members stay as the book has them, and a drained pool runs again. New `requirements` are refused while the pool has devices made to the old ones: `pool_drain` it first. Answers {name, created, path, pool}. Needs no device",
+    ),
+    (
+        "pool_drain",
+        "name, confirm",
+        "Empty a device pool and keep it empty (#2466): refused without `confirm: true`. Every member no session holds is let go, whatever the host verdict (a device the pool created is deleted, a candidate shut down), \
+         a member in use goes on the first `pool_run` after its session ends, and the pool boots nothing until `pool_set` sets it again. Answers {name, draining, drained, assigned, quarantined (left as they are), \
+         cleanup_pending (not let go yet: each `pool_run` tries again), errors}. A pool mid-pass answers busy. Needs no device",
     ),
     (
         "pool_delete",
         "name, confirm",
         "Delete a device pool (#2466): refused without `confirm: true`, and while any member is assigned to a session (nothing is shut down then). Otherwise it shuts down the idle and \
-         warming members through `shutdown` and removes `<state dir>/broker/pools/<name>.json` and the pool's member book. It holds the pool's pass lock, so a running `pool_run` answers \
-         busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, removed}. Needs no device",
+         warming members through `shutdown`, deletes the devices the pool created, quarantined ones too, and removes `<state dir>/broker/pools/<name>.json` and the pool's member book. It holds the pool's pass lock, so a running `pool_run` answers \
+         busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, deleted, removed}. Needs no device",
     ),
     (
         "session_open",
@@ -1551,7 +1560,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
          `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
          open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects; its `reset` baseline is recorded first): \
-         the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `apps` are ids that must be installed, or absolute paths of apps to install \
+         the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). \
+         `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id. `apps` are ids that must be installed, or absolute paths of apps to install \
          (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
          (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} \
          and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
@@ -2304,7 +2314,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call \
          answers: {result} or {error: {code, message?}}). battery, power, audio and connectivity.changed take the values \
          to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, \
-         and location.request answers with it. auth.sessionExpired (data {}) ends a fake sign-in, and an auth.signIn outcome {result: {userId}} signs that account in. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
+         and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: \
+         [{uuid, characteristics?: [{uuid, properties, value? (hex)}]}]}]}) that ble.* calls then answer from, ble.notification {device, characteristic, value (hex)} sends a value and ble.connection {device, connection: disconnected} drops a link. auth.sessionExpired (data {}) ends a fake sign-in, and an auth.signIn outcome {result: {userId}} signs that account in. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
          carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an \
          asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
          list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images \
@@ -4464,6 +4475,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "pools",
     "pool_run",
     "pool_set",
+    "pool_drain",
     "pool_delete",
     // Through CtrlProxy on Android and the prototype agent on iOS (#2529).
     "prototype",
