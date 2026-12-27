@@ -349,7 +349,7 @@ const fn looks<const N: usize>(at: [u64; N]) -> [Edit; N] {
 /// sleep, so they spin for the whole wait: 47% of the guest's CPU in a scroll on API 36 (#5470). With these they sleep after
 /// 20,000 looks. Each place is the immediate of a `cmp r64, 50000001`.
 ///
-/// API 34 isn't here: on Linux it draws only with `EMU_GUEST_EGL=angle` (#2239), so it wasn't measured.
+/// Only images that were measured are here; API 34 wasn't yet.
 ///
 /// Not in [`FIXES`]: nothing is broken without them, and they were only measured on KVM, so a boot asks for them by itself
 /// (`emu_avd::vendor_fix::sleeping_waits`).
