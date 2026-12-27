@@ -619,20 +619,17 @@ guest_cpu() {
   sed -n -E 's/^emu: (.*, )?(guest CPU (on|is) .*)/\2/p' "$1" 2>/dev/null | head -1
 }
 
-# android_boot ARM AVD PORT LOG [emulator args]: starts emu or the SDK emulator and waits for
-# sys.boot_completed (BOOT_TIMEOUT s, default 600). ARM is one of arm_tool's (stock-gpu adds -gpu
-# host). Always -no-window -no-audio -no-boot-anim, and -no-snapshot-save unless SNAPSHOT_SAVE=1.
-# Sets BOOT_PID, BOOT_IDENT (its identity, recorded at launch: bench_pid_is), BOOT_S (launch to
-# sys.boot_completed), ADB_S (launch to adb listing the device), PEAK_RSS_MB; returns 1 when it
-# didn't boot. The identity is the start time and, for emu (which never re-execs), its command;
-# the stock launcher may exec the real emulator, so it is identified by start time alone. The
-# environment is stripped as scripts/android-bench.sh strips it (no Java on PATH), but for
-# SIMEE_RENDERER_SOURCE, EMU_X86_BOARD and EMU_QEMU (EMU_X86_BOARD=qemu runs an x86_64 guest in QEMU; an arm's own
-# settings win). BENCH_RENDERER=LIB64 has every emu arm load that lib64 (-renderer: a release that isn't
-# installed). Ends the run when emu used Google's renderer in place of simee's own, or stock-gpu didn't
-# draw on the host GPU.
-android_boot() {
-  local arm=$1 avd=$2 port=$3 log=$4 bin t0 deadline serial="emulator-$3" tick=0 r track_cmd=""
+# android_launch ARM AVD PORT LOG [emulator args]: starts emu or the SDK emulator and returns at once.
+# ARM is one of arm_tool's (stock-gpu adds -gpu host). Always -no-window -no-audio -no-boot-anim,
+# and -no-snapshot-save unless SNAPSHOT_SAVE=1. Sets BOOT_T0 (when it was launched), BOOT_PID and
+# BOOT_IDENT (its identity, recorded at launch: bench_pid_is). The identity is the start time and,
+# for emu (which never re-execs), its command; the stock launcher may exec the real emulator, so it
+# is identified by start time alone. The environment is stripped as scripts/android-bench.sh strips
+# it (no Java on PATH), but for SIMEE_RENDERER_SOURCE, EMU_X86_BOARD and EMU_QEMU (EMU_X86_BOARD=qemu runs an
+# x86_64 guest in QEMU; an arm's own settings win). BENCH_RENDERER=LIB64 has every emu arm load that lib64
+# (-renderer: a release that isn't installed).
+android_launch() {
+  local arm=$1 avd=$2 port=$3 log=$4 bin track_cmd=""
   shift 4
   local envs=() own=()
   case ${arm%%:*} in
@@ -652,7 +649,7 @@ android_boot() {
   # The SDK emulator saves a quickboot snapshot on exit unless told not to; SNAPSHOT_SAVE=1 lets it.
   [ "${SNAPSHOT_SAVE:-0}" = 1 ] || own+=(-no-snapshot-save)
   case $arm in *:*) IFS=, read -r -a envs <<<"${arm#*:}" ;; *) ;; esac
-  t0=$(now)
+  BOOT_T0=$(now)
   env -i HOME="$HOME" USER="${USER:-$(id -un)}" TMPDIR="${TMPDIR:-/tmp}" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
     ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
     ${SIMEE_RENDERER_SOURCE:+SIMEE_RENDERER_SOURCE="$SIMEE_RENDERER_SOURCE"} \
@@ -662,6 +659,14 @@ android_boot() {
   BOOT_PID=$!
   bench_track "$BOOT_PID" "$track_cmd"
   BOOT_IDENT=$(bench_identity "$BOOT_PID")
+}
+# android_boot ARM AVD PORT LOG [emulator args]: android_launch, then waits for sys.boot_completed
+# (BOOT_TIMEOUT s, default 600). Also sets BOOT_S (launch to sys.boot_completed), ADB_S (launch to
+# adb listing the device), PEAK_RSS_MB; returns 1 when it didn't boot. Ends the run when emu used
+# Google's renderer in place of simee's own, or stock-gpu didn't draw on the host GPU.
+android_boot() {
+  local arm=$1 port=$3 log=$4 deadline serial="emulator-$3" tick=0 r
+  android_launch "$@"
   BOOT_S=""
   ADB_S=""
   PEAK_RSS_MB=0
@@ -677,9 +682,9 @@ android_boot() {
       r=$(rss_mb "$BOOT_PID")
       [ "${r:-0}" -gt "$PEAK_RSS_MB" ] && PEAK_RSS_MB=$r
     fi
-    [ -z "$ADB_S" ] && grep -q device < <("$BENCH_ADB" -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$t0")
+    [ -z "$ADB_S" ] && grep -q device < <("$BENCH_ADB" -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$BOOT_T0")
     if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
-      BOOT_S=$(since "$t0")
+      BOOT_S=$(since "$BOOT_T0")
       r=$(emu_not_simees_renderer "$log") && bench_die "$arm didn't run simee's renderer: $r"
       [ "${arm%%:*}" != emu ] || [ -z "${BENCH_RENDERER:-}" ] || ! r=$(emu_not_renderer "$log" "$BENCH_RENDERER") || bench_die "$arm didn't load $BENCH_RENDERER: $r"
       [ "${arm%%:*}" != stock-gpu ] || ! r=$(stock_gpu_wrong "$log") || bench_die "$arm didn't draw on the host GPU: $r"

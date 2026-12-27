@@ -1,5 +1,6 @@
 Found by: x86run/run an_address_goes_from_whichever_place_it_has
 Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
+Found by: pressure with_too_little_memory_every_page_is_its_own
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
