@@ -147,7 +147,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "if_changed" if method == "install" => Bool,
         "if_changed" => Str,
         "params" if method.starts_with("db_") => Obj,
-        "snapshot" | "stop_app" => Bool,
+        "snapshot" | "stop_app" | "core_data" => Bool,
         // mem_* (and launch's stack logging for them)
         "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
@@ -1163,7 +1163,7 @@ fn scene_output() -> Value {
         "properties": {
             "path": {"type": "string", "description": "the video file: .mp4 for h264 and hevc_main10, .mov for the ProRes codecs"},
             "frames_dir": {"type": "string", "description": "a directory for a PNG sequence (frame-000001.png, ...)"},
-            "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
+            "fps": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 1280},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 800},
             "renderer": {"type": "string", "enum": ["auto", "gpu", "software"], "default": "auto"},
