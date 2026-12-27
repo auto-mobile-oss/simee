@@ -1146,7 +1146,7 @@ says what an agent needs to choose and call it. The rest is here.
   16 ms apart, 8 still changes, ended), each event an `IOHIDEvent` scroll turned into Simulator.app's message by SimulatorKit's
   `IndigoHIDMessageForScrollEventFromHIDEventRef`. The content moves about one point per point of delta, less about 13 points of
   slop; ending while still moving would fling, so it rests first. An iPhone takes the same message (mouse or pointer service) and
-  scrolls nothing, so it drags; so does an iPad while `pointer` holds a button (`down`, on any simee process: the pointer mark says so, #2192; a `click` or a drag elsewhere only makes it wait), with `panel` or another `display`, or on a runtime
+  scrolls nothing, so it drags; so does an iPad while `pointer` holds a button (`down`, on any simee process: the pointer mark says so, #2192; a `click` or a drag elsewhere only makes it wait), with another `display`, or on a runtime
   without the builder or IOKit's scroll events (checked before the pointer moves, so such a device never homes the pointer for a
   scroll). A failure after the scroll began still sends its end, so the scroll view isn't left tracking. The pointer's place is
   shared between simee processes as `pointer`'s is (below): a scroll from the desktop between two of a server's homes the next one
