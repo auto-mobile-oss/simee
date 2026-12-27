@@ -1699,7 +1699,7 @@ class DeviceSnapshotResultSnapshotsItem(_DeviceSnapshotResultSnapshotsItem, tota
     time_ms: float
 
 
-class DeviceTypesResultItem(TypedDict):
+class _DeviceTypesResultItem(TypedDict):
     form_factor: Optional[str]
     identifier: str
     model: str
@@ -1709,6 +1709,10 @@ class DeviceTypesResultItem(TypedDict):
     screen_height: float
     screen_scale: float
     screen_width: float
+
+
+class DeviceTypesResultItem(_DeviceTypesResultItem, total=False):
+    families: List[str]
 
 
 class _DevicesResultItem(TypedDict):
@@ -5936,6 +5940,48 @@ class RepairInputResultAfter(TypedDict):
 class RepairInputResultBefore(TypedDict):
     dtuhidd_active: Optional[bool]
     path: Literal["legacy", "dtuhidd", "unknown"]
+
+
+class _RequirementResolveResult(TypedDict):
+    matches: List[RequirementResolveResultMatchesItem]
+
+
+class RequirementResolveResult(_RequirementResolveResult, total=False):
+    create: RequirementResolveResultCreate
+    device: str
+    refusal: RequirementResolveResultRefusal
+    requirement: Dict[str, Any]
+
+
+class RequirementResolveResultCreate(TypedDict, total=False):
+    api_level: float
+    clone_of: str
+    form_factor: str
+    hardware: str
+    runtime: str
+
+
+class _RequirementResolveResultMatchesItem(TypedDict):
+    booted: bool
+    device: str
+    held: bool
+
+
+class RequirementResolveResultMatchesItem(_RequirementResolveResultMatchesItem, total=False):
+    api_level: float
+    form_factor: str
+    hardware: str
+    runtime: str
+
+
+class _RequirementResolveResultRefusal(TypedDict):
+    code: str
+    message: str
+    retryable: bool
+
+
+class RequirementResolveResultRefusal(_RequirementResolveResultRefusal, total=False):
+    retry_after_ms: float
 
 
 class _ResetResult(TypedDict):
