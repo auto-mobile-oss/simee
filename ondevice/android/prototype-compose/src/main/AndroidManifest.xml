@@ -18,5 +18,26 @@
             android:exported="false"
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
+        <!-- share.open: opens the system share sheet and waits for it. Its theme is translucent, not
+             NoDisplay, because it stays until the sheet closes. -->
+        <activity
+            android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareActivity"
+            android:configChanges="colorMode|density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <receiver
+            android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareReceiver"
+            android:exported="false" />
+        <provider
+            android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareFileProvider"
+            android:authorities="${applicationId}.prototype.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/prototype_share_paths" />
+        </provider>
     </application>
 </manifest>

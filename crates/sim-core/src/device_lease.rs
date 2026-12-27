@@ -134,6 +134,11 @@ impl Leases {
         self.devices.is_empty()
     }
 
+    /// How many devices have a holder whose lease hasn't expired.
+    pub fn active(&self, now: u64) -> usize {
+        self.devices.values().filter(|e| e.holder.as_ref().is_some_and(|h| h.expires_ms > now)).count()
+    }
+
     /// Drops every expired holder, and the entries left with no holder and no observer, so a
     /// stale lease stops costing every call a device lookup.
     pub fn sweep(&mut self, now: u64) {

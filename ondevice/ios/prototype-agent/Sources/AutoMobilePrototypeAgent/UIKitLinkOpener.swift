@@ -37,7 +37,8 @@
             presentedBrowser = nil
         }
 
-        private static func topViewController() -> UIViewController? {
+        /// What a system controller is presented over; the share sheet uses it too.
+        static func topViewController() -> UIViewController? {
             let windows = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .filter { $0.activationState == .foregroundActive }

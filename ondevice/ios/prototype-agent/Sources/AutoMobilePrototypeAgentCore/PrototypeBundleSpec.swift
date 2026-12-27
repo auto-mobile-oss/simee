@@ -3,6 +3,7 @@ import Foundation
 struct PrototypeBundleReferences {
     var images: [PrototypeBundleID] = []
     var fonts: [PrototypeBundleID] = []
+    var media: [PrototypeBundleID] = []
 
     init(_ bytes: Data) throws {
         let json = try PrototypeBundleJSON(bytes, code: .specInvalidJSON, path: "spec.json", valueFailure: .specInvalid)
@@ -11,8 +12,12 @@ struct PrototypeBundleReferences {
         }
         let context: PrototypeContractValidator
         do {
-            context = try PrototypeContractValidator.inspect(data: json.data).1
-            _ = try JSONDecoder().decode(PrototypeSpec.self, from: json.data)
+            // The format takes the largest runtime budget; the runtime that opens it applies its own.
+            context = try PrototypeLimits.withLargeBudget {
+                let context = try PrototypeContractValidator.inspect(data: json.data).1
+                _ = try JSONDecoder().decode(PrototypeSpec.self, from: json.data)
+                return context
+            }
         } catch { throw PrototypeBundleFailure(.specInvalid, "spec.json") }
         // SavedLayout's collectors combine fonts/images, use canonically comparing Set<String>,
         // and visit the renderer's expanded repeat tree. Transport needs separate exact IDs and
@@ -47,7 +52,10 @@ struct PrototypeBundleReferences {
         for action in context.actions where action.value["type"]?.stringValue == "request" {
             uploadAssets(action.value["body"])
         }
+        players(json.value, order: json.objectKeys["$.media.players"] ?? [])
         var imageIDs = Set<PrototypeBundleID>()
+        var mediaIDs = Set<PrototypeBundleID>()
+        media = media.filter { mediaIDs.insert($0).inserted }
         var fontIDs = Set<PrototypeBundleID>()
         images = images.filter { imageIDs.insert($0).inserted }
         fonts = fonts.filter { fontIDs.insert($0).inserted }
@@ -61,13 +69,40 @@ struct PrototypeBundleReferences {
         }
     }
 
-    private mutating func image(_ value: JSONValue?) {
-        // A `media:` id is minted on the device and a placeholder is a template (#14192): neither is an
-        // asset the bundle carries.
-        if let id = value?.stringValue {
-            if !PrototypeMediaItems.isMediaId(id), id.range(of: #"\{[^{}]+\}"#, options: .regularExpression) == nil {
-                images.append(PrototypeBundleID(id))
+    /// A `media:` id is minted on the device and a placeholder is a template (#14192): neither is an
+    /// asset the bundle carries.
+    private static func supplied(_ id: String) -> Bool {
+        !PrototypeMediaItems.isMediaId(id) && id.range(of: #"\{[^{}]+\}"#, options: .regularExpression) == nil
+    }
+
+    /// A media source's `asset`; a `url`, a `sample` or a `data` pointer names no file.
+    private mutating func source(_ value: JSONValue?) {
+        if let id = value?.objectFields?["asset"]?.stringValue, Self.supplied(id) {
+            media.append(PrototypeBundleID(id))
+        }
+    }
+
+    /// `media.players`: each player's `source`, or its `queue`'s items in `/data`.
+    private mutating func players(_ spec: JSONValue, order: [String]) {
+        guard let fields = spec.objectFields, let players = fields["media"]?.objectFields?["players"]?.objectFields
+        else { return }
+        for id in order {
+            guard let player = players[id]?.objectFields else { continue }
+            source(player["source"])
+            guard let queue = player["queue"]?.stringValue, let pointer = PrototypeDataWrite.pointer(ofPath: queue),
+                  case let .array(items)? = PrototypeDataPointer
+                  .resolve(fields["data"]?.objectFields, pointer: pointer)
+            else { continue }
+            for item in items {
+                source(item.objectFields?["source"])
+                image(item.objectFields?["artwork"])
             }
+        }
+    }
+
+    private mutating func image(_ value: JSONValue?) {
+        if let id = value?.stringValue {
+            if Self.supplied(id) { images.append(PrototypeBundleID(id)) }
         } else if let fields = value?.objectFields {
             image(fields["light"])
             image(fields["dark"])
@@ -82,7 +117,19 @@ struct PrototypeBundleReferences {
 
     private mutating func collect(_ node: JSONValue, path: String, keys: [String: [String]]) {
         guard let fields = node.objectFields else { return }
-        if fields["type"]?.stringValue == "image" { image(fields["asset"]) }
+        switch fields["type"]?.stringValue {
+        case "image":
+            image(fields["asset"])
+            image(fields["placeholder"]?.objectFields?["asset"])
+            image(fields["error"]?.objectFields?["asset"])
+        case "videoPlayer":
+            image(fields["poster"])
+            source(fields["source"])
+            for caption in PrototypeStrictBindings.array(fields["captions"]) {
+                source(caption.objectFields?["source"])
+            }
+        default: break
+        }
         if let id = PrototypeMapMarkerAssets.asset(fields) { images.append(PrototypeBundleID(id)) }
         if case let .array(items) = fields["items"] { for item in items { image(item.objectFields?["image"]) } }
         font(fields["style"])

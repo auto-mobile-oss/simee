@@ -176,7 +176,14 @@ class ValidatedLibraryImporter(
   }
 }
 
-/** Reads at most the bundle cap (zip) or the spec cap (bare JSON); null when over the cap. */
+/**
+ * The largest bundle this app reads: one without media. Another app or a link supplies the bytes
+ * and they are held on the heap, so the format's whole 148 MiB could end the process. A prototype
+ * with media is refused here whatever its size, as [protoViewerCapabilities] has no `media` module.
+ */
+internal val MAX_IMPORT_BYTES = PrototypeBundleLimits.MAX_PLAIN_BYTES
+
+/** Reads at most [MAX_IMPORT_BYTES] (zip) or the spec cap (bare JSON); null when over the cap. */
 internal fun readImportLimited(stream: InputStream): ByteArray? {
   val input = PushbackInputStream(stream, 2)
   val first = input.read()
@@ -184,9 +191,7 @@ internal fun readImportLimited(stream: InputStream): ByteArray? {
   if (second >= 0) input.unread(second)
   if (first >= 0) input.unread(first)
   val signature = byteArrayOf(first.toByte(), second.toByte())
-  val limit =
-    if (zip(signature)) PrototypeBundleLimits.MAX_COMPRESSED_BYTES
-    else PrototypeBundleLimits.MAX_SPEC_BYTES
+  val limit = if (zip(signature)) MAX_IMPORT_BYTES else PrototypeBundleLimits.MAX_SPEC_BYTES
   val output = ByteArrayOutputStream()
   val buffer = ByteArray(8192)
   while (true) {
