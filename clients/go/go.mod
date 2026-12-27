@@ -1,3 +1,3 @@
-module github.com/auto-mobile-oss/simee/clients/go
+module simee.dev/go
 
 go 1.24

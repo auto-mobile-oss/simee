@@ -1,7 +1,9 @@
 # simee (Go client)
 
 A typed client for simee's JSON-lines API. It needs only the standard library and Go 1.24 or newer. The
-module is `github.com/auto-mobile-oss/simee/clients/go`, package `simee`; no version of it is tagged yet.
+module is `simee.dev/go`, package `simee`; no version of it is tagged yet. Once one is, `go get simee.dev/go` needs
+Go 1.25 or newer when it reads the repository itself: an older `go` doesn't know a module can be in a subdirectory
+of one. Versions are tagged `clients/go/v1.2.3`.
 
 ```go
 client, err := simee.Connect(ctx, simee.Options{Start: "simee"})
