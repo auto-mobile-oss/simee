@@ -57,22 +57,32 @@ pub fn kind(name: &str, bytes: &[u8]) -> Option<Kind> {
     })
 }
 
+/// Whether `id` is one the device makes for its own media items.
+pub(crate) fn is_device_id(id: &str) -> bool {
+    id.starts_with(DEVICE_PREFIX)
+}
+
 /// The kind of the asset `id` holding `bytes`, or why it can't be one.
 pub fn check(id: &str, name: &str, bytes: &[u8]) -> Result<Kind, String> {
+    check_sized(id, name, bytes, bytes.len() as u64)
+}
+
+/// [`check`] for a file of `size` bytes that starts with `bytes`: a media file is known by its first few.
+pub fn check_sized(id: &str, name: &str, bytes: &[u8], size: u64) -> Result<Kind, String> {
     if id.is_empty() || id.encode_utf16().count() > MAX_ID_CHARS {
         return Err(format!("an asset's `id` is 1 to {MAX_ID_CHARS} characters"));
     }
-    if id.starts_with(DEVICE_PREFIX) {
+    if is_device_id(id) {
         return Err(format!("asset `{id}`: ids that start with {DEVICE_PREFIX} are the device's own"));
     }
-    if bytes.is_empty() {
+    if size == 0 {
         return Err(format!("asset `{id}`: {name} is empty"));
     }
     let kind = kind(name, bytes).ok_or_else(|| {
         format!("asset `{id}`: {name} isn't a PNG, JPEG or WebP image, a TTF or OTF font, an .agsl shader, or an MP4, WebM, MP3, M4A, Ogg or WebVTT file")
     })?;
-    if bytes.len() > kind.max_bytes {
-        return Err(format!("asset `{id}`: {name} is {} bytes; {} takes at most {}", bytes.len(), kind.mime, kind.max_bytes));
+    if size > kind.max_bytes as u64 {
+        return Err(format!("asset `{id}`: {name} is {size} bytes; {} takes at most {}", kind.mime, kind.max_bytes));
     }
     Ok(kind)
 }
