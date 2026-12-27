@@ -4778,7 +4778,7 @@ pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Res
     let (platform, udid) = resolve(s, &named)?;
     if platform == Platform::Ios {
         // `resolve` hands an iOS query back as written: `booted` and names are the iOS backend's to select.
-        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query);
+        return pick_simulator(&simulators(s)?, query);
     }
     let mut listing = json!({});
     if let Some(only) = p.get("platform") {
@@ -5262,13 +5262,13 @@ fn gate(mode: Mode, a: &Admission) -> Result<(), String> {
     Ok(())
 }
 
-/// The error code of an admission that isn't `admit`: the farm's ceiling alone is `device_cap`, else
-/// the host's verdict is what holds it.
+/// The error code of an admission that isn't `admit`: the host's backoff, else `device_cap` when the
+/// farm's ceiling refused it (`apply_ceiling` puts that reason first), else the host's hold.
 fn refusal_code(a: &Admission) -> &'static str {
-    if !a.reasons.is_empty() && a.reasons.iter().all(|r| r.starts_with("ceiling: ")) {
-        "device_cap"
-    } else if a.verdict == Verdict::Backoff {
+    if a.verdict == Verdict::Backoff {
         "host_backoff"
+    } else if a.reasons.first().is_some_and(|r| r.starts_with("ceiling: ")) {
+        "device_cap"
     } else {
         "host_hold"
     }
@@ -6880,6 +6880,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::sdk_events::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let udid = ios_state_id(s, platform, &udid)?;
             crate::sdk_events::call(platform, &udid, p)
         }
         m if crate::prefs::is_method(m) => {

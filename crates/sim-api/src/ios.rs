@@ -6290,7 +6290,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// earlier call found it booted, else `device_not_booted`.
 fn explain_gone(s: &mut Session, method: &str, p: &Value, error: String) -> String {
     use sim_core::error_detail::{Class, classify, coded, lost};
-    if classify(&error).class == Class::Request {
+    // Refused before any device was asked: nothing to look up, and no service to connect to for it.
+    let asked = s.set.as_ref().is_ok_and(|set| s.ctxs.has(set));
+    if !asked || matches!(classify(&error).class, Class::Request | Class::Unsupported) {
         return error;
     }
     let off = |d: &Device| matches!(d.state(), DeviceState::Shutdown | DeviceState::ShuttingDown);

@@ -444,7 +444,7 @@ The code is the one the source wrote at the start of the error text (`device_own
 app_install_failed: ...`). Text no source tagged is matched by the phrases the backends use
 (`crates/sim-core/src/error_detail.rs`, `classify`), and what nothing matches is `failed` in class
 `internal`. Code that knows its failure starts it with `error_detail::coded`. On both platforms a
-lease or admission refusal (the farm's ceiling alone is `device_cap`), a lost device, a dead control
+lease or admission refusal (past the farm's ceiling is `device_cap`), a lost device, a dead control
 connection and a failed app install or launch are tagged where they happen. When the emulator a call
 began with has exited, or a simulator an earlier call found booted no longer is, the error starts
 `device_lost: <device> exited during <method>:`.

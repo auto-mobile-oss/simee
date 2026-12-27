@@ -9,7 +9,21 @@ use crate::methods::call;
 use crate::methods::tests::{dummy, short_android_session};
 
 /// Methods that answer a call naming a device that doesn't exist, and why.
-const ANSWERS_AN_UNKNOWN_DEVICE: &[(&str, &str)] = &[];
+const ANSWERS_AN_UNKNOWN_DEVICE: &[(&str, &str)] = &[
+    ("perf_series", HISTORY),
+    ("perf_metrics", HISTORY),
+    ("perf_records", HISTORY),
+    ("perf_baselines", HISTORY),
+    ("mem_artifacts", HISTORY),
+    ("recordings", HISTORY),
+    ("record_status", HISTORY),
+    ("plan_runs", HISTORY),
+    ("record_stop", "stopping what doesn't run is `already`, also once the device is deleted"),
+];
+const HISTORY: &str = "filters what is kept on disk, which outlives its device";
+
+/// What a method needs beside its required parameters to act on its `device`.
+const ACTS_WITH: &[(&str, &str, bool)] = &[("scene_set", "flip", true)];
 
 /// Why `result`, of a call that has to fail, isn't a failure a client can act on.
 fn uncoded(result: Result<Value, String>) -> Option<String> {
@@ -23,6 +37,7 @@ fn uncoded(result: Result<Value, String>) -> Option<String> {
 #[test]
 fn every_methods_failure_has_a_code() {
     let (mut s, _root) = short_android_session("codes");
+    s.fake_simulators = Some(Vec::new());
     let mut wrong = Vec::new();
     for (method, ..) in METHODS {
         let error = call(&mut s, method, &json!({"no_such_parameter": 1})).expect_err("a parameter it doesn't take");
@@ -37,6 +52,9 @@ fn every_methods_failure_has_a_code() {
         let takes_device = schema["properties"].get("device").is_some();
         if takes_device {
             params["device"] = json!("no-such-device");
+        }
+        for (_, name, value) in ACTS_WITH.iter().filter(|(m, ..)| m == method) {
+            params[*name] = json!(value);
         }
         for name in required.iter().filter(|n| **n != "device") {
             let mut without = params.clone();

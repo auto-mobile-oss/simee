@@ -186,8 +186,13 @@ pub fn lost(device: &str, method: &str, error: String) -> String {
 /// The codes `observe`, `watch` and `act` start their errors with (docs/observe.md "Errors") that
 /// aren't the table's own. `ambiguous` (the action may have run) must not be sent again, so it is
 /// never the retryable code its text would match.
-const ALIASES: &[(&str, &str)] =
-    &[("not_booted", "device_not_booted"), ("busy", "device_busy"), ("not_built", "tool_missing"), ("ambiguous", "failed")];
+const ALIASES: &[(&str, &str)] = &[
+    ("not_booted", "device_not_booted"),
+    ("busy", "device_busy"),
+    ("not_built", "tool_missing"),
+    ("ambiguous", "failed"),
+    ("not_connected", "control_connection_lost"),
+];
 
 /// The code a source wrote at the start of `message`.
 fn tagged(message: &str) -> Option<&'static Code> {
@@ -213,7 +218,10 @@ fn request_mistake(lower: &str) -> bool {
         || lower.contains(" has no parameter ")
         || lower.contains("missing field `")
         || lower.starts_with("nothing is held as ")
-        || (lower.starts_with('`') && lower.contains("` must be "))
+        || (lower.starts_with('`') && ["` must be ", "` needs `", "` has no string `"].iter().any(|p| lower.contains(p)))
+        || lower.starts_with("give ")
+        || lower.contains(": give an absolute path")
+        || lower.starts_with("no device type `")
         || lower.contains("` matches several devices")
 }
 
@@ -231,7 +239,16 @@ fn app_missing(lower: &str) -> bool {
 const PHRASES: &[(&str, &str)] = &[
     ("unknown method", "unknown_method"),
     ("no device matches", "device_not_found"),
+    ("` a simulator of ", "device_not_found"),
     ("bad request", "bad_request"),
+    ("name the element to focus", "bad_request"),
+    ("runs only a reviewed plan", "bad_request"),
+    ("no host audio device has the uid", "bad_request"),
+    ("no recording is running and no ring", "bad_request"),
+    ("nothing to make a baseline of", "bad_request"),
+    ("isn't available on", "unsupported"),
+    ("not yet available on ios", "unsupported"),
+    ("need a macos host", "unsupported"),
     ("is leased by", "device_owned_by_other"),
     ("exited during", "device_lost"),
     ("ctrlproxy connection", "control_connection_lost"),
@@ -391,6 +408,14 @@ mod tests {
             ("`tap` isn't supported on Apple TV, which has no touch screen: use `button`", "unsupported"),
             ("tv has no touch screen (hw.screen=no-touch); use button up|down|left|right|select", "unsupported"),
             ("the back button doesn't exist on an Apple phone", "unsupported"),
+            ("`tap` needs `x`, `y` in pixels, or `selector`, the element to tap", "bad_request"),
+            ("give `link` (an id `links` lists) or `device`", "bad_request"),
+            ("a.png: give an absolute path", "bad_request"),
+            ("`ops[0]` has no string `key`", "bad_request"),
+            ("`getprop` isn't available on iOS devices (it works on Android)", "unsupported"),
+            ("cannot create an iOS device: iOS simulator devices need a macOS host with Xcode", "unsupported"),
+            ("/d/nope/data doesn't exist: is `nope` a simulator of the default device set?", "device_not_found"),
+            ("not_connected: `com.example` has no connection to the SDK channel", "control_connection_lost"),
         ] {
             assert_eq!(classify(text).code, code, "{text}");
         }
