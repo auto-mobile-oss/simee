@@ -1,0 +1,47 @@
+{
+  "spec": {
+    "id": "b",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "requires": {
+      "platform": ["ble"],
+      "permissions": [
+        {
+          "name": "bluetooth",
+          "purpose": "Find your heart rate strap"
+        }
+      ]
+    },
+    "root": {
+      "type": "button",
+      "label": "Go",
+      "onTap": [
+        {
+          "type": "platform",
+          "call": "ble.write",
+          "args": {
+            "device": {
+              "value": "hr-1"
+            },
+            "service": {
+              "value": "180D"
+            },
+            "characteristic": {
+              "value": "2A39"
+            },
+            "value": {
+              "value": 1
+            },
+            "encode": {
+              "value": "gatt.battery_level"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "expectedPath": "root.onTap[0].args.encode.value"
+}

@@ -22,7 +22,7 @@ bad() {
 }
 check() { if [[ $2 == ok ]]; then ok "$1"; else bad "$1: $2"; fi; }
 
-jobs=(linux linux-lint linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm)
+jobs=(linux linux-host linux-lint linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm)
 
 # 1. The table: name, then the paths a pull request changed.
 table=(
@@ -56,7 +56,7 @@ job = sys.argv[1]
 s = dict(l.rstrip("\n").split("=", 1) for l in open(sys.argv[2]) if "=" in l)
 t = s.get("tests", "")
 old = {  # the conditions the jobs carried while they needed `plan`
-    "linux": s["linux"] == "true", "linux-lint": s["linux"] == "true", "linux-tls-off": s["linux"] == "true", "linux-coverage": s["linux"] == "true",
+    "linux": s["linux"] == "true", "linux-host": s["linux"] == "true", "linux-lint": s["linux"] == "true", "linux-tls-off": s["linux"] == "true", "linux-coverage": s["linux"] == "true",
     "ondevice-android": s["ondevice"] == "true", "kvm-arm64-smoke": s["arm64"] == "true",
     "mac-cross-lint": s["lint"] == "true" or s["desktop"] == "true",
     "windows-cross-lint": s["lint"] == "true",
@@ -80,7 +80,7 @@ got=$(echo linux=true | GITHUB_EVENT_NAME=push bash "$script" --decide linux-cov
 check "a push runs linux-coverage" "$([[ $got == run=true ]] && echo ok || echo "$got")"
 # A job mek owns (MEK_JOBS) skips its steps on a pull request, and only there; a name that only
 # contains another job's doesn't count.
-got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=wasm,linux bash "$script" --decide linux)
+got=$(echo arm64=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=wasm,kvm-arm64-smoke bash "$script" --decide kvm-arm64-smoke)
 check "a pull request skips a job mek owns" "$([[ $got == run=false ]] && echo ok || echo "$got")"
 for event in push merge_group; do
   got=$(echo linux=true | GITHUB_EVENT_NAME=$event MEK_JOBS=linux-lint bash "$script" --decide linux-lint)
@@ -92,7 +92,7 @@ got=$(echo linux=false | GITHUB_EVENT_NAME=pull_request MEK_JOBS=linux-lint bash
 check "and is still scoped" "$([[ $got == run=false ]] && echo ok || echo "$got")"
 got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=linux-lint bash "$script" --decide linux)
 check "mek owning linux-lint leaves linux alone" "$([[ $got == run=true ]] && echo ok || echo "$got")"
-got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=all bash "$script" --decide linux)
+got=$(echo arm64=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=all bash "$script" --decide kvm-arm64-smoke)
 check "MEK_JOBS=all hands every job to mek" "$([[ $got == run=false ]] && echo ok || echo "$got")"
 # The table has to tell jobs apart: some job runs and some is skipped for at least one change.
 runs=$(cat "$work"/scopes.* | grep -c '^linux=true' || true)
@@ -156,8 +156,8 @@ done
 verdict() { MEK_JOBS=$1 bash "$script" --mek-verdict; }
 check "no verdict for MEK_JOBS unset" "$([[ $(verdict '') == false ]] && echo ok)"
 check "no verdict when every job has its own check" "$([[ $(verdict ondevice-android) == false ]] && echo ok)"
-check "no verdict for the jobs mek-route waits for" "$([[ $(verdict linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,ondevice-android) == false ]] && echo ok)"
-check "the verdict stands for a job with no check of its own" "$([[ $(verdict ondevice-android,linux) == true ]] && echo ok)"
+check "no verdict for the jobs mek-route waits for" "$([[ $(verdict linux,linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,ondevice-android) == false ]] && echo ok)"
+check "the verdict stands for a job with no check of its own" "$([[ $(verdict ondevice-android,kvm-arm64-smoke) == true ]] && echo ok)"
 check "the verdict stands for MEK_JOBS=all" "$([[ $(verdict all) == true ]] && echo ok)"
 cd "$root"
 

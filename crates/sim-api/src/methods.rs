@@ -1560,7 +1560,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
          `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
          open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects; its `reset` baseline is recorded first): \
-         the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `apps` are ids that must be installed, or absolute paths of apps to install \
+         the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). \
+         `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id. `apps` are ids that must be installed, or absolute paths of apps to install \
          (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
          (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} \
          and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
@@ -2313,7 +2314,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call \
          answers: {result} or {error: {code, message?}}). battery, power, audio and connectivity.changed take the values \
          to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, \
-         and location.request answers with it. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
+         and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: \
+         [{uuid, characteristics?: [{uuid, properties, value? (hex)}]}]}]}) that ble.* calls then answer from, ble.notification {device, characteristic, value (hex)} sends a value and ble.connection {device, connection: disconnected} drops a link. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
          carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an \
          asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
          list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images \
@@ -3529,13 +3531,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "notification_post",
-        "device, text, title?, tag?, picture?, backend?(auto|native|stock)",
-        "Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
+        "device, text, title?, backend?(auto|native|stock); iOS: bundle_id, set?; Android: tag?, picture?, channel?, importance?(min|low|default|high), actions?",
+        "Posts a notification (#2471). Android, a local one: `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
          `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
          `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. picture: a PNG, JPEG, GIF or WebP file on the host \
-         (16 MiB at most), shown as the big picture and read back as `picture: true`. The shell command has no option for a channel (its posts are in `shell_cmd`) or for action buttons. Posting needs the \
+         (16 MiB at most), shown as the big picture and read back as `picture: true`. channel (an id: letters, digits, `.`, `_`, `-`) is made when it isn't there, with importance (default `default`; one that is there can be lowered, never raised, \
+         which is an error with nothing posted); without it the post is in `shell_cmd`. actions are up to 3 buttons, [{label, intent}], intent an object with \
+         `intent`'s action, data, type, categories, component, bundle_id, extras, flags and kind. Both are read back, and go by the native path only, since the shell \
+         command has no option for them. Posting needs the \
          notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; \
-         native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS",
+         native (API 30+) is simee's guest agent running the same command through the service's binder. iOS: a push, not a local notification, since \
+         no host tool posts one: an APNs payload with the title and text delivered to bundle_id (required) by `push`'s two paths, answering {via: `push`, bundle_id, note}; the app has to be allowed to \
+         show notifications, and one in front decides whether it is shown. `push` sends a payload of your own",
     ),
     (
         "app_compat",
@@ -4440,6 +4447,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "push",
     "notify",
     "biometric",
+    // A local one on Android, a push on iOS (#2471).
+    "notification_post",
     // Android: the guest's media stream, over adb, and emu's playback tap (#417).
     "audio_state",
     "audio_volume",
@@ -4534,8 +4543,6 @@ const ANDROID_ONLY: &[&str] = &[
     // App ops and the notification policy (#2472).
     "app_ops",
     "notification_policy",
-    // Posting a notification (#2471).
-    "notification_post",
     // Users and system properties (#2474).
     "users",
     "getprop",
