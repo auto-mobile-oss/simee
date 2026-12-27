@@ -3371,7 +3371,7 @@ fn real_main() -> Result<()> {
             let params = one_shot(method, params);
             // `--in-process` runs the method here, with no server (#4204); `--socket` names the one to ask.
             let result = if in_process {
-                sim_api::call_method(&mut sim_api::Session::default(), method, &params)
+                call_here(method, &params)
             } else {
                 let socket = socket.clone().unwrap_or_else(sim_api::default_socket);
                 namespace::guard(&socket, namespace.as_deref(), allow_shared, false)?;
@@ -3730,6 +3730,17 @@ impl Transport {
             eprintln!("simee: input was still being sent after {} ms", FLUSH_TIMEOUT.as_millis());
         }
     }
+}
+
+/// `simee call` with no server: the method in this process, then the wait [`Transport::flush`] has,
+/// with the session (and its HID client) still open. Without it a loaded host could exit before the
+/// last message left: a lost lift kept the finger down until the next touch.
+fn call_here(method: &str, params: &Value) -> Result<Value, String> {
+    sim_api::track_input();
+    let mut session = sim_api::Session::default();
+    let result = sim_api::call_method(&mut session, method, params);
+    sim_api::flush_input(FLUSH_TIMEOUT);
+    result
 }
 
 /// A deprecated method's notice, on stderr so the output a script parses stays the same.
