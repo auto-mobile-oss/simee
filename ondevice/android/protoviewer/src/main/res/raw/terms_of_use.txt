@@ -41,7 +41,7 @@ If someone sends you a prototype that breaks these terms:
 - on Android, choose **Block** on a prototype opened from a link to delete everything received from
   that link's host and refuse its prototypes later.
 
-Reports are read by the AutoMobile maintainers. Because ProtoViewer has no server, we cannot delete a
+Reports are read by the simee maintainers. Because ProtoViewer has no server, we cannot delete a
 prototype from someone else's device. We can act on links we host, and we can report illegal content
 to the authorities.
 
