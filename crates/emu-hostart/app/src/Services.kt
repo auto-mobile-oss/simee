@@ -169,7 +169,7 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
         },
         // The app was installed a moment ago: this is its first process.
         "getHistoricalProcessExitReasons" to { _ -> ParceledListSlice.emptyList<android.os.Parcelable>() },
-      ) + Running(app, stack).answers + permissions.process,
+      ) + Running(app, stack, permissions).answers + permissions.process,
     "permissionmgr" to permissions.answers,
     "activity_task" to stack.answers,
     "content" to Observers().answers,

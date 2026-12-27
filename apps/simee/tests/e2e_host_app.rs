@@ -1,12 +1,13 @@
 //! `simee host-app` end to end (#4487): simee's own Playground app started on host ART, 18 steps through its screens.
-//! Skipped unless `SIMEE_E2E_HOST_APP` names its APK (`ondevice/android`'s playground, debug build). Needs what
+//! Skipped unless `SIMEE_E2E_HOST_APP` names its APK (`ondevice/android`'s playground, debug build). A fixture app built
+//! here (`crates/emu-hostart/app/fixture`) shows what its broadcasts came to. Needs what
 //! `host_app` needs (docs/host-app.md): the runtime and layoutlib installed, a system image, a C compiler.
 //!
 //! ```text
 //! SIMEE_E2E_HOST_APP=/path/to/playground-app-debug.apk cargo nextest run -p simee --test e2e_host_app --run-ignored all
 //! ```
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
@@ -76,6 +77,82 @@ fn the_playgrounds_screens_are_walked() {
     let picture = std::fs::read(&png).expect("the picture");
     assert!(picture.starts_with(b"\x89PNG") && picture.len() > 20_000, "a drawn screen: {} bytes", picture.len());
     assert!(!v["steps"][19]["elements"].as_array().expect("elements").is_empty());
+}
+
+/// The fixture that broadcasts to itself, packed with the SDK's `aapt2`; none without one.
+fn broadcasts(to: &Path) -> Option<()> {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/emu-hostart/app/fixture");
+    let sdk = sdk_root()?;
+    let aapt2 = std::fs::read_dir(sdk.join("build-tools")).ok()?.flatten().map(|d| d.path().join("aapt2")).filter(|p| p.is_file()).max()?;
+    let platform =
+        std::fs::read_dir(sdk.join("platforms")).ok()?.flatten().map(|d| d.path().join("android.jar")).filter(|p| p.is_file()).max()?;
+    let out = Command::new(aapt2)
+        .arg("link")
+        .arg("--manifest")
+        .arg(here.join("AndroidManifest.xml"))
+        .arg("-I")
+        .arg(platform)
+        .arg("-o")
+        .arg(to)
+        .output();
+    let out = out.expect("aapt2 runs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let apk = std::fs::OpenOptions::new().read(true).write(true).open(to).expect("the APK");
+    let mut apk = zip::ZipWriter::new_append(apk).expect("a zip");
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    apk.start_file("classes.dex", stored).expect("an entry");
+    std::io::copy(&mut std::fs::File::open(here.join("Broadcasts.dex")).expect("the dex"), &mut apk).expect("copied");
+    apk.finish().expect("written");
+    Some(())
+}
+
+fn sdk_root() -> Option<PathBuf> {
+    let named = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().find_map(|n| std::env::var_os(n)).map(PathBuf::from);
+    let home = || {
+        std::env::var_os("HOME").map(|h| Path::new(&h).join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }))
+    };
+    named.or_else(home).filter(|d| d.is_dir())
+}
+
+/// Order, results, aborts, permissions and sticky ones are as on a phone, and the sender whose answer another app might
+/// have changed is on the list, unreviewed.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn broadcasts_go_as_on_a_phone() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-broadcasts");
+    let apk = dir.join("broadcasts.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    let mut texts: Vec<&str> = v["steps"][0]["texts"].as_array().expect("texts").iter().filter_map(Value::as_str).collect();
+    texts.sort_unstable();
+    let want = [
+        "ABORTED: 2 start high",
+        "HELD: received",
+        "NOBODY: 1 start",
+        "ORDERED: 4 start high named low",
+        "STICKY: kept",
+        "STICKY: null once removed",
+        "STICKY: received kept, sticky true",
+    ];
+    assert_eq!(texts, want, "{v:#}");
+    let lists = [&v["stood_in"], &v["steps"][0]["stood_in"]];
+    let mut of: Vec<(&str, bool)> = lists
+        .iter()
+        .filter_map(|l| l.as_array())
+        .flatten()
+        .filter_map(|s| Some((s["name"].as_str()?.strip_prefix("a broadcast nothing here ")?, s["harmless"].is_string())))
+        .collect();
+    of.sort_unstable();
+    let want = [
+        ("answers: simee.fixture.NOBODY", false),
+        ("receives: simee.fixture.GUARDED", true),
+        ("receives: simee.fixture.LACKED", true),
+        ("receives: simee.fixture.STICKY", true),
+    ];
+    assert_eq!(of, want, "{v:#}");
 }
 
 /// Nothing a start needs is left to a stand-in nobody has read: strict lets it through.

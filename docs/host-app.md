@@ -48,7 +48,7 @@ window's texts are, which activity is on top and whether the app went `home`.
 | `service` | a call to a system service that simee has no answer of its own for |
 | `native` | a framework function in C++ that isn't there |
 | `library` | a native library in the APK: host ART loads none yet (#5573) |
-| `outside` | another app, a dialog, a share sheet, the on-screen keyboard, the network, a broadcast nothing receives |
+| `outside` | another app, a dialog, a share sheet, the on-screen keyboard, the network, a broadcast nothing here receives or answers |
 
 `from` is the app's own line that asked, when there is one. An entry has `harmless`, with the reason, when it is on
 the reviewed list (`sim_core::host_app`): someone read what the framework does with the answer, and it can't
@@ -77,6 +77,10 @@ on the network and an app's own native library always make a run inexact.
 - A permission the user decides on is denied until the app asks for it, and then granted with no dialog shown (listed as
   `outside`). It is never refused.
 - Other apps don't exist: a share sheet or a browser is listed as `outside` and nothing opens.
+- A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
+  before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
+  for a result, which another app might have changed. The system's own broadcasts, the battery's level among them, aren't
+  sent, and that isn't listed.
 - A `native` entry never has a `from`, and under `--strict` the run ends after the piece of work that called it, not
   inside it.
 - A native library is listed because the APK has it, whether or not the app loads it.
