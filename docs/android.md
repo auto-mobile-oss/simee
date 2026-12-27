@@ -1187,8 +1187,10 @@ kill` work as on a Mac.
 
 This is new after v0.5.1 (#4841). Until then the guest's CPU ran in QEMU, which stays for one release behind
 `EMU_X86_BOARD=qemu` ([In QEMU](#in-qemu)). The software-mode numbers in
-[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm) were all measured in QEMU; simee's own CPU has
-none yet ([what is owed](benchmarks-pending.md)).
+[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm) were all measured in QEMU. Those of simee's own CPU
+against it are from [shared hosted machines](benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841): boots, app starts,
+file transfers and most else are faster, and memory and idle CPU lower; starting programs from `adb shell`, random loads in a large area of
+memory and some interpreters are slower. A quiet host's are [owed](benchmarks-pending.md).
 
 ```bash
 emu -provision 36 -tag default -abi x86_64 -create-avd phone
