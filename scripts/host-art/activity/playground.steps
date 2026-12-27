@@ -1,0 +1,14 @@
+tap Skip
+tap Continue as Guest
+tap Settings
+tap you@somewhere.net
+back
+tap Demos
+tap Discover
+swipe 540,1900,540,500,1500
+swipe 540,1900,540,600,1500
+hold Long press for options
+tap Share
+tap Text
+tap Basic Text Field
+text hello

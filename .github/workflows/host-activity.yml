@@ -12,7 +12,7 @@ env:
 jobs:
   proof:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,35 +29,39 @@ jobs:
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
           bins/emu -provision 35 -tag default -abi x86_64
           find "$RUNNER_TEMP/sdk" -name system.img
-      - name: Run
+      - name: On host ART
         run: |
           mkdir -p out
           img=$(find "$RUNNER_TEMP/sdk" -name system.img | head -1)
           P=dev.jasonpearson.automobile.playground
-          one() { # ACTIVITY [--tap TEXT]...
-            local a=$1; shift
-            ANDROID_LOG_TAGS='*:w' scripts/host-art/activity/run.sh "$img" apks/playground-app-debug.apk "$P.$a" "out/$a" "$@" \
-              > "out/$a.log" 2> "out/$a.err" || true
-            tail -c 6000 "out/$a.log"
-            echo "--- stderr"
-            grep -vE "oat_file_manager|mmap dex" "out/$a.err" | tail -c 5000
-          }
-          one AppCompatProbeActivity --tap "AppCompat tap" --tap "AppCompat tap"
-          one MainActivity --tap Next --tap Skip --tap "Continue as Guest"
-      - name: Where a crash was
-        if: always()
-        run: |
-          so=$(find ~/.cache/simee/host-art/layoutlib-15.0.1 -name libandroid_runtime.so)
-          { file "$so"; readelf -lW "$so" | grep LOAD
-          for at in $(grep -hoE '#0[0-9] pc [0-9a-f]+  [^ ]*libandroid_runtime' out/*.err | awk '{print $3}' | sort -u) 005c8378 005c7504; do
-            echo "== $at"; objdump -dC --no-show-raw-insn --start-address=$((0x$at - 160)) --stop-address=$((0x$at + 24)) "$so" | tail -50
-            nm -DC --defined-only "$so" | sort | awk -v a="$(printf %016x $((0x$at)))" '$1 <= a {l=$0} END {print "nearest export: " l}'
-          done
-          objdump -s --start-address=0x2ad880 --stop-address=0x2ad8c0 "$so" | tail -5; objdump -s --start-address=0x2b6124 --stop-address=0x2b6160 "$so" | tail -5; } | tee out/crash.txt
+          run="scripts/host-art/activity/run.sh $img apks/playground-app-debug.apk"
+          export ANDROID_LOG_TAGS='*:w'
+          # Fetches and sets up; fails the job when no picture comes out.
+          $run $P.ShareSourceActivity out/share --tap "Share text" --back > out/share.log 2> out/share.err || { tail -c 5000 out/share.err; exit 1; }
+          tail -c 4000 out/share.log
+          test -s out/share/screen2.png
+          python3 -I scripts/host-art/activity/drive.py host out/host scripts/host-art/activity/playground.steps -- $run $P.MainActivity out/main \
+            || { tail -c 5000 out/host/stderr.txt; exit 1; }
       - name: simee's reader over the dumps
         run: |
-          HOST_ART_DUMPS=$(ls "$PWD"/out/*/screen*.xml | paste -sd: -) cargo test -q -p simee-a11y --test host_art_dump -- --nocapture 2>&1 | tee out/observe.txt
-          exit "${PIPESTATUS[0]}"
+          HOST_ART_DUMPS=$(ls "$PWD"/out/host/*.xml | paste -sd: -) cargo test -q -p simee-a11y --test host_art_dump -- --nocapture > out/observe.txt 2>&1 || { tail -40 out/observe.txt; exit 1; }
+      - uses: ./.github/actions/enable-kvm
+      - name: The same on an emulator
+        run: |
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk ANDROID_AVD_HOME=$RUNNER_TEMP/avd
+          bins/emu -create-avd proof -sysdir system-images/android-35/default/x86_64 -no-golden -cores 4 -memory 3072 -lcd 1080x2400@420
+          bins/emu -provision-renderer
+          bins/emu -avd proof -no-window -port 5554 > out/emu.log 2>&1 &
+          emu=$!
+          adb=$ANDROID_HOME/platform-tools/adb
+          timeout 300 "$adb" -s emulator-5554 wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' || { tail -40 out/emu.log; exit 1; }
+          sleep 20
+          "$adb" -s emulator-5554 install -r -g apks/playground-app-debug.apk
+          "$adb" -s emulator-5554 shell am start -W -n dev.jasonpearson.automobile.playground/.MainActivity
+          sleep 8
+          python3 -I scripts/host-art/activity/drive.py device out/device scripts/host-art/activity/playground.steps -- "$adb" -s emulator-5554 || true
+          kill -INT "$emu"
+          python3 -I scripts/host-art/activity/drive.py compare out/host out/device | tee out/compare.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
