@@ -326,6 +326,10 @@ impl ForceExit for Hypervisor {
         if let Some(gate) = self.gate.get() {
             gate.stop();
         }
+        // One that waits out the guest's sleep isn't in the guest.
+        if let Some(clock) = self.clock.get() {
+            clock.tell_sleeper();
+        }
         self.kicks.kick_running();
     }
 }
