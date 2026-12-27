@@ -6897,7 +6897,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                         add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), &bundle), || app_shim(&d))?;
                         let out =
                             prototype::launch(ready, &mut env, prototype::CONNECT_WITHIN, |env| launch_app(&d, &bundle, &args, env, true))?;
-                        prototype::remember(&d.info().udid, &bundle, &out);
+                        prototype::remember(&d.info().udid, Path::new(&d.data_path()), &bundle, &out);
                         Ok(out)
                     },
                 ),

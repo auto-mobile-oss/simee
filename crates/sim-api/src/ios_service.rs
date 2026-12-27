@@ -121,7 +121,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
 /// names a device (`scene_set` resolves its `device` and `devices`): either way is right, as long as
 /// a connection is on the call's set.
 pub(crate) const WHEN_SIMULATORS_RUN: &[&str] =
-    &["devices_usage", "scene_set", "farm_status", "screenshot_compare", "screen_compare", "gym_check"];
+    &["devices_usage", "scene_set", "farm_status", "ready", "screenshot_compare", "screen_compare", "gym_check"];
 
 /// The iOS methods in `METHODS`' order: the order `ios.rs`'s tests meet them in.
 fn ios_methods() -> Vec<&'static str> {

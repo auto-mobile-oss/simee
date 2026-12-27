@@ -27,7 +27,6 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sim_android::ctrlproxy::{Client, Reply, Timeouts};
 use sim_android::{Android, Device};
@@ -35,6 +34,7 @@ use sim_core::ctrlproxy::{Incoming, Request};
 use sim_core::platform::Platform;
 use sim_prototype::conflict::parse_patch_reply;
 use sim_prototype::events::{EventFilter, EventKey, PrototypeEvent};
+use sim_prototype::media_upload::Refusal;
 use sim_prototype::mock::MockBackendDefinition;
 use sim_prototype::patch::{PatchOptions, apply_patch, patch_touches_state};
 use sim_prototype::revisions::{Operation, Patched, Platform as ShownOn, Revision, Shown};
@@ -42,9 +42,11 @@ use sim_prototype::{ValidationOptions, validate_spec, validate_value};
 
 use crate::params::{need_str, str_param};
 
+mod assets;
 mod host;
 mod link;
 
+use assets::{Asset, assets, upload};
 use host::Host;
 use host::mocks::{self, Mocks};
 use link::{Link, LinkError};
@@ -109,14 +111,6 @@ const ACTIONS: [(&str, Action); 15] = [
     ("backend_log", Action::BackendLog),
     ("publish", Action::Publish),
 ];
-
-/// One file for the device, read and checked.
-#[derive(Clone, Debug)]
-struct Asset {
-    id: String,
-    kind: sim_prototype::asset::Kind,
-    bytes: Vec<u8>,
-}
 
 /// What `simulate` sends.
 #[derive(Clone, Debug, PartialEq)]
@@ -248,6 +242,8 @@ pub(crate) struct Launched {
     pub bundle: String,
     pub port: u16,
     pub token: String,
+    /// The app's data container on this Mac, when it was found.
+    pub container: Option<std::path::PathBuf>,
 }
 
 /// Records that `app` runs on simulator `udid` with the agent in it: `prototype` talks to it from now on.
@@ -302,12 +298,13 @@ fn connect_agent(udid: &str) -> Result<Link, String> {
          (`simee serve` or `simee mcp`)",
     )?;
     let t = Timeouts::default();
-    link::Agent::connect(app.port, &app.token, t.connect, t.call).map(Link::Agent).map_err(|e| {
+    let agent = link::Agent::connect(app.port, &app.token, t.connect, t.call).map_err(|e| {
         format!(
             "prototype: the prototype agent in {} doesn't answer ({e}): if the app has quit, start it with `prototype_launch` again",
             app.bundle
         )
-    })
+    })?;
+    Ok(Link::Agent(agent.in_container(app.container.as_deref())))
 }
 
 fn parse(p: &Value) -> Result<Plan, String> {
@@ -494,34 +491,6 @@ fn injection(p: &Value) -> Result<Injection, String> {
         }
     };
     out.map_err(|e| format!("prototype: {e}"))
-}
-
-/// The files of `assets`, `[{id, path}]`, read and checked against AutoMobile's limits.
-fn assets(v: Option<&Value>) -> Result<Vec<Asset>, String> {
-    use sim_prototype::asset::{MAX_FILES, MAX_TOTAL_BYTES, check};
-    const SHAPE: &str = "prototype: `assets` is an array of {id, path}, each path absolute";
-    let list = match v {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(v) => v.as_array().ok_or(SHAPE)?,
-    };
-    if list.len() > MAX_FILES {
-        return Err(format!("prototype: `assets` takes at most {MAX_FILES} files"));
-    }
-    let mut out: Vec<Asset> = Vec::new();
-    for item in list {
-        let text = |key: &str| item.get(key).and_then(Value::as_str);
-        let (id, path) = text("id").zip(text("path")).filter(|(_, p)| std::path::Path::new(p).is_absolute()).ok_or(SHAPE)?;
-        if out.iter().any(|a| a.id == id) {
-            return Err(format!("prototype: `assets` names `{id}` twice"));
-        }
-        let bytes = std::fs::read(path).map_err(|e| format!("prototype: can't read asset `{id}` ({path}): {e}"))?;
-        let kind = check(id, path, &bytes).map_err(|e| format!("prototype: {e}"))?;
-        out.push(Asset { id: id.to_owned(), kind, bytes });
-    }
-    if out.iter().filter(|a| !a.kind.chunked).map(|a| a.bytes.len()).sum::<usize>() > MAX_TOTAL_BYTES {
-        return Err(format!("prototype: the images, fonts and shaders are over {MAX_TOTAL_BYTES} bytes together"));
-    }
-    Ok(out)
 }
 
 /// A whole-number parameter: absent or null is `None`, anything else that isn't one is refused.
@@ -755,39 +724,6 @@ fn simulate(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() 
     }
 }
 
-/// Puts `files` on the device, one after another: small ones whole, media in checked chunks. A media
-/// upload that fails part way is ended on the device too.
-fn upload(
-    state: &mut State,
-    device: &str,
-    files: &[Asset],
-    connect: &mut impl FnMut() -> Result<Link, String>,
-) -> Result<Vec<String>, String> {
-    let encode = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
-    for a in files {
-        let named = |e: String| format!("{e} (while sending asset `{}`; the prototype was not sent)", a.id);
-        if !a.kind.chunked {
-            let fields = json!({"id": a.id, "mimeType": a.kind.mime, "dataBase64": encode(&a.bytes)});
-            send(state, device, &mut *connect, "put_prototype_asset", fields).map_err(named)?;
-            continue;
-        }
-        let sha256 = sim_core::desktop_fetch::sha256_hex(&mut &a.bytes[..]).map_err(|e| e.to_string())?;
-        let begin = json!({"id": a.id, "mimeType": a.kind.mime, "size": a.bytes.len(), "sha256": sha256});
-        send(state, device, &mut *connect, "put_prototype_asset_begin", begin).map_err(named)?;
-        let parts = a.bytes.chunks(sim_prototype::asset::CHUNK_BYTES).enumerate().try_for_each(|(i, part)| {
-            let fields = json!({"id": a.id, "offset": i * sim_prototype::asset::CHUNK_BYTES, "dataBase64": encode(part)});
-            send(state, device, &mut *connect, "put_prototype_asset_chunk", fields).map(drop)
-        });
-        let done = parts.and_then(|()| send(state, device, &mut *connect, "put_prototype_asset_commit", json!({"id": a.id})).map(drop));
-        if let Err(e) = done {
-            // Best effort: the device drops an unfinished upload itself when the connection goes.
-            let _ = send(state, device, &mut *connect, "put_prototype_asset_abort", json!({"id": a.id}));
-            return Err(named(e));
-        }
-    }
-    Ok(files.iter().map(|a| a.id.clone()).collect())
-}
-
 /// Saves a spec on the device, with a home-screen shortcut when `pin` asks for one.
 fn save(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut() -> Result<Link, String>) -> Result<Value, String> {
     let spec = plan.spec.ok_or("prototype: `save` needs `spec`")?;
@@ -798,7 +734,8 @@ fn save(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut() -
         fields["icon"] = json!(icon);
     }
     let body = send(state, device, &mut connect, "save_prototype", fields)?;
-    let mut out = json!({"id": id, "saved": body.get("saved"), "uploaded": uploaded});
+    let mut out = json!({"id": id, "saved": body.get("saved"), "uploaded": uploaded.ids});
+    uploaded.note(&mut out);
     if plan.pin {
         let saved = body.get("saved").and_then(|s| s.get("id")).and_then(Value::as_str).unwrap_or(&id);
         let mut fields = json!({"id": saved});
@@ -925,8 +862,9 @@ fn show(
     state.note_host(device, &id, &spec);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     let mut out = json!({"id": id, "revision": revision, "device": Value::Object(reply.body)});
-    if !uploaded.is_empty() {
-        out["uploaded"] = json!(uploaded);
+    if !uploaded.ids.is_empty() {
+        out["uploaded"] = json!(uploaded.ids);
+        uploaded.note(&mut out);
     }
     Ok(out)
 }
@@ -1192,7 +1130,12 @@ fn shown_on(state: &State, device: &str) -> Option<ShownOn> {
 fn exchange(state: &mut State, device: &str, connect: impl FnOnce() -> Result<Link, String>, request: Request) -> Result<Reply, String> {
     let reply = answer(state, device, connect, request)?;
     match reply.refusal() {
-        Some(why) => Err(format!("prototype: {}: {why}", peer(state, device))),
+        Some(why) => {
+            // A refused media file names its reason in the shared vocabulary too.
+            let code = reply.body.get("mediaCode").and_then(Value::as_str).and_then(Refusal::from_code);
+            let code = code.map(|c| format!(" ({})", c.code())).unwrap_or_default();
+            Err(format!("prototype: {}: {why}{code}", peer(state, device)))
+        }
         None => Ok(reply),
     }
 }

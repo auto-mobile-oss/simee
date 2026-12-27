@@ -389,6 +389,9 @@ and the desktop window call the same table.
 
 ```bash
 simee serve                                   # $SIMEE_SOCKET, else $SIMEE_STATE_DIR/simee.sock, else $TMPDIR/simee.sock (Windows: \\.\pipe\simee-<sid>)
+simee serve --config /etc/simee/host.toml     # a host's pools, ceilings and settings from one file (docs/farm.md "A host service")
+simee config check|apply [PATH]               # what is wrong with that file; make its pools and ceilings the host's
+simee service install --launchd|--systemd     # run it at boot and again when it dies (--dry-run prints the unit); uninstall removes it
 simee call help                               # every method, with the platforms it supports
 simee call devices '{"platform":"android"}'
 simee call fold '{"device":"Fold","posture":"half-opened"}'
