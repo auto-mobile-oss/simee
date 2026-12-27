@@ -35,11 +35,14 @@
 //!   provider reports lost fails the session; however the session ends, it is released. No
 //!   `provider` and no file: nothing here runs.
 //!
-//! Not yet: `state` of a requirement is recorded and not restored; `admission: wait` queues
-//! nothing (a refusal says when to retry); there is no catalog or defaults source, so a
+//! - `admission: "wait"` queues instead of refusing with a capacity code ([`queue`], #5455), and the
+//!   requirement's `state` is restored before the session is returned ([`state`]).
+//!
+//! Not yet: there is no catalog or defaults source, so a
 //! requirement matches the device rows as `devices` lists them (hardware by device type or name,
 //! `os` against the release of the row's runtime).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -67,6 +70,7 @@ use crate::params::str_param;
 pub(crate) use live::Lease;
 use live::{Ending, InCall, Live};
 use prepare::{Deadline, Fail, Ready, Target};
+use queue::{Halt, Turn};
 
 pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "session_heartbeat", "sessions"];
 
@@ -146,6 +150,13 @@ struct Remote {
 
 fn yes() -> bool {
     true
+}
+
+/// How many sessions the store in `state` has on record in each state.
+pub(crate) fn counts(state: &Path) -> Result<[(&'static str, usize); 3], String> {
+    let records = Store::new(state).read()?;
+    let n = |s: State| records.iter().filter(|r| r.state == s).count();
+    Ok([("open", n(State::Open)), ("closed", n(State::Closed)), ("failed", n(State::Failed))])
 }
 
 /// The sessions file, under a lock for each change.
@@ -395,14 +406,87 @@ fn open_session(
     let rules = rules(p).map_err(|e| refuse(Code::InvalidRequirement, e))?;
     let limit_s = seconds("timeout_s", DEFAULT_TIMEOUT_S)?;
     prepare::check_apps(&req)?;
+    if req.state.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(refuse(Code::InvalidRequirement, "state must name a baseline: a `device_snapshot`, or on iOS a golden"));
+    }
     let deadline = &Deadline { clock, at_ms: now_ms + limit_s * 1000, limit_s };
     // The lease outlasts the open, whose end sets it to the session's own ([`Lease`]).
     let opening_ttl_s = (limit_s + 60).min(MAX_S);
     if let Some(name) = str_param(p, "provider") {
+        if req.state.is_some() {
+            return Err(refuse(Code::StateUnavailable, "a provider's device has no snapshot or golden here to restore `state` from"));
+        }
+        if str_param(p, "admission") == Some("wait") {
+            return Err(refuse(Code::InvalidRequirement, "`admission: wait` queues for this host's devices, and a provider's aren't"));
+        }
         return open_remote(t, store, providers, name, &req, (rules, opening_ttl_s), now_ms, deadline);
     }
-    let devices = list_devices(t, req.platform)?;
-    let open_devices: Vec<String> = store.read()?.into_iter().filter(|r| r.state == State::Open).map(|r| r.device).collect();
+    let mut turn = Turn::join(state, p, &req)?;
+    let session = new_session_id(now_ms);
+    let owner = owner_of(&session);
+    let opening = Opening {
+        store,
+        req: &req,
+        session: &session,
+        owner: &owner,
+        rules,
+        lease_ttl_s: opening_ttl_s,
+        started_at_ms: now_ms,
+        deadline,
+        remote: None,
+    };
+    let mut tried = Vec::new();
+    loop {
+        let (code, why, devices) = match attempt(t, &opening, &mut turn, &mut tried) {
+            Ok(opened) => return Ok(opened),
+            Err(Halt::Refused(refusal)) => return Err(refusal),
+            Err(Halt::Busy { code, why, devices }) => (code, why, devices),
+        };
+        if !turn.waits() {
+            return Err(refuse(code, why));
+        }
+        turn.waiting(code, devices);
+        crate::progress::call_progress(&format!("waiting for a device: {why}"));
+        std::thread::sleep(queue::LOOK_AGAIN.min(std::time::Duration::from_millis(deadline.left_ms())));
+        if crate::progress::call_canceled() {
+            return Err(refuse(Code::NotReady, "canceled"));
+        }
+        if deadline.left_ms() == 0 {
+            return Err(queue::timed_out(code, &why, limit_s));
+        }
+        // What ended meanwhile frees its device.
+        recover(t, store, providers, deadline.now())?;
+    }
+}
+
+/// A device this open had and gave back: it isn't tried again.
+struct Tried {
+    id: String,
+    why: String,
+    /// The app it lacked.
+    app: Option<String>,
+}
+
+/// One look for a device: the session, or why there is none now.
+fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut Vec<Tried>) -> Result<Value, Halt> {
+    let (req, deadline, owner) = (open.req, open.deadline, open.owner);
+    let ahead = turn.ahead()?;
+    if ahead.choosing {
+        return Err(Halt::Busy { code: Code::DeviceCap, why: "a session ahead is choosing its device".into(), devices: Vec::new() });
+    }
+    let host = |t: &mut dyn Methods| match &ahead.boots {
+        Some(why) => crate::pool_runner::Host { verdict: Verdict::Hold, held_by: Some(why.clone()), room: None },
+        None => crate::pool_runner::host(t, pool_platform(req.platform)),
+    };
+    let wait_ms = |turn: &Turn| turn.waits().then(|| deadline.now().saturating_sub(open.started_at_ms));
+    let goldens = match state::goldens(t, req.platform) {
+        Err(e) if req.state.is_some() => return Err(e.into()),
+        listed => listed.unwrap_or_default(),
+    };
+    let (kept, devices): (Vec<Listed>, Vec<Listed>) =
+        list_devices(t, req.platform)?.into_iter().partition(|d| goldens.iter().any(|g| g["udid"] == d.id.as_str()));
+    let records = open.store.read()?;
+    let open_devices: Vec<&str> = records.iter().filter(|r| r.state == State::Open).map(|r| r.device.as_str()).collect();
     // The rows name a runtime, not its release: that is read only when the requirement asks for one.
     let runtimes = if req.os.is_some() { prepare::runtimes(t, req.platform)? } else { Vec::new() };
     let mut want = req.clone();
@@ -420,92 +504,123 @@ fn open_session(
             _ => Some(Hardware::Exact(ty.identifier)),
         };
     }
-    let mut candidates: Vec<&Listed> = devices.iter().filter(|d| satisfies(&want, d, &runtimes)).collect();
-    let none_matches = candidates.is_empty();
-    candidates.retain(|d| !open_devices.contains(&d.id));
-    // Booted devices first: a reuse costs no boot.
-    candidates.sort_by_key(|d| !d.booted);
-    let session = new_session_id(now_ms);
-    let owner = owner_of(&session);
-    let opening = Opening { store, req: &req, session: &session, rules, started_at_ms: now_ms, deadline, remote: None };
-    let mut verdict = Verdict::Admit;
-    let mut reasons = Vec::new();
-    let mut missing_app = None;
-    if none_matches {
-        let host = crate::pool_runner::host(t, pool_platform(req.platform));
+    let mut matches: Vec<&Listed> = devices.iter().filter(|d| satisfies(&want, d, &runtimes)).collect();
+    // Only a device that can be put at the state the requirement names will do.
+    let mut golden = None;
+    let mut baselines = BTreeMap::new();
+    if let Some(name) = &req.state {
+        golden = state::golden(&goldens, name)?
+            .filter(|g| kept.iter().any(|d| g.golden.as_ref() == Some(&d.id) && satisfies(&want, d, &runtimes)));
+        let mut notes = Vec::new();
+        for d in &matches {
+            match state::on_device(t, &d.id, name, golden.as_ref(), &records) {
+                Ok(baseline) => baselines.extend(baseline.map(|b| (d.id.clone(), b))),
+                Err(e) => notes.push(format!("{}: {e}", d.id)),
+            }
+        }
+        matches.retain(|d| baselines.contains_key(&d.id));
+        if matches.is_empty() && golden.is_none() {
+            return Err(state::unavailable(req, name, &join_reasons(&notes)).into());
+        }
+    }
+    if matches.is_empty() {
+        let host = host(t);
         if host.verdict != Verdict::Admit {
-            return Err(host_refusal(host.verdict, &host.held_by.into_iter().collect::<Vec<_>>()));
+            return Err(host_busy(host.verdict, &host.held_by.into_iter().collect::<Vec<_>>(), Vec::new()));
         }
+        let mut ready = Ready::default();
+        ready.phases.admission_wait_ms = wait_ms(turn);
+        turn.took(None, true);
         let started = deadline.now();
-        let made = prepare::create(t, &want, &session)?;
-        let create_ms = deadline.now().saturating_sub(started);
-        let target = target_of(&made, &req, &owner, true);
-        if lease(t, &made.id, "acquire", &owner, opening_ttl_s).is_err() {
-            return Err(refuse(Code::DeviceCap, format!("{} was created for this session and another took it first", made.id)));
+        let made = match golden.as_ref().and_then(|g| g.golden.as_deref()) {
+            Some(golden) => state::clone(t, golden, open.session)?,
+            None => prepare::create(t, &want, open.session)?,
+        };
+        ready.baseline = golden;
+        ready.phases.create_ms = Some(deadline.now().saturating_sub(started));
+        let target = target_of(&made, req, owner, true);
+        if lease(t, &made.id, "acquire", owner, open.lease_ttl_s).is_err() {
+            return Err(refuse(Code::DeviceCap, format!("{} was created for this session and another took it first", made.id)).into());
         }
-        let mut ready = prepare::Ready::default();
-        ready.phases.create_ms = Some(create_ms);
         let done = if satisfies(&want, &made, &runtimes) {
             prepare::prepare(t, &target, &req.apps, deadline, &mut ready)
         } else {
             Err(Fail::Device(format!("`create` made a device that doesn't meet the requirement: {}", made.row)))
         };
         return match done {
-            Ok(()) => commit(t, &opening, &target, ready),
+            Ok(()) => Ok(commit(t, open, &target, ready)?),
             Err(fail) => {
                 let left = prepare::give_back(t, &target, &ready.installed);
-                Err(fail_refusal(fail, deadline, &left))
+                Err(fail_refusal(fail, deadline, &left).into())
             }
         };
     }
+    let mut candidates: Vec<&Listed> = matches
+        .iter()
+        .copied()
+        .filter(|d| !open_devices.contains(&d.id.as_str()) && !ahead.devices.contains(&d.id) && !tried.iter().any(|x| x.id == d.id))
+        .collect();
+    // Booted devices first: a reuse costs no boot.
+    candidates.sort_by_key(|d| !d.booted);
+    let mut verdict = Verdict::Admit;
+    let mut reasons: Vec<String> = tried.iter().map(|x| x.why.clone()).collect();
     for d in candidates {
         if crate::progress::call_canceled() {
-            return Err(refuse(Code::NotReady, "canceled"));
+            return Err(refuse(Code::NotReady, "canceled").into());
         }
         if held(t, &d.id) {
             continue;
         }
         if !d.booted {
-            let host = crate::pool_runner::host(t, pool_platform(req.platform));
+            let host = host(t);
             verdict = host.verdict;
             if verdict != Verdict::Admit {
                 reasons.extend(host.held_by);
                 continue;
             }
         }
-        if lease(t, &d.id, "acquire", &owner, opening_ttl_s).is_err() {
+        if lease(t, &d.id, "acquire", owner, open.lease_ttl_s).is_err() {
             continue;
         }
-        let target = target_of(d, &req, &owner, false);
-        let mut ready = prepare::Ready::default();
+        let target = target_of(d, req, owner, false);
+        let mut ready = Ready { baseline: baselines.remove(&d.id), ..Ready::default() };
+        ready.phases.admission_wait_ms = wait_ms(turn);
+        turn.took(Some(&d.id), !d.booted);
         match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
-            Ok(()) => return commit(t, &opening, &target, ready),
+            Ok(()) => return Ok(commit(t, open, &target, ready)?),
             Err(fail) => {
                 let left = prepare::give_back(t, &target, &ready.installed);
-                match fail {
-                    Fail::Device(why) => reasons.push(format!("{}: {why}", d.id)),
-                    Fail::MissingApp(app) => {
-                        reasons.push(format!("{} doesn't have {app}", d.id));
-                        missing_app = Some(app);
-                    }
-                    fail => return Err(fail_refusal(fail, deadline, &left)),
-                }
+                let (why, app) = match fail {
+                    Fail::Device(why) => (format!("{}: {why}", d.id), None),
+                    Fail::MissingApp(app) => (format!("{} doesn't have {app}", d.id), Some(app)),
+                    fail => return Err(fail_refusal(fail, deadline, &left).into()),
+                };
+                reasons.push(why.clone());
                 reasons.extend(left);
+                tried.push(Tried { id: d.id.clone(), why, app });
             }
         }
     }
+    // Those a wait may still get.
+    let left: Vec<String> = matches.iter().map(|d| d.id.clone()).filter(|id| !tried.iter().any(|x| x.id == *id)).collect();
     if verdict != Verdict::Admit {
-        return Err(host_refusal(verdict, &reasons));
+        return Err(host_busy(verdict, &reasons, left));
     }
-    if let Some(app) = missing_app {
-        return Err(fail_refusal(Fail::MissingApp(app), deadline, &reasons));
+    let waits = turn.waits() && !left.is_empty();
+    if !waits && let Some(app) = tried.iter().rev().find_map(|x| x.app.clone()) {
+        return Err(fail_refusal(Fail::MissingApp(app), deadline, &reasons).into());
     }
-    Err(refuse(Code::DeviceCap, format!("every matching device is held{}", join_reasons(&reasons))))
+    let why = format!("every matching device is held{}", join_reasons(&reasons));
+    if turn.waits() && !waits {
+        return Err(refuse(Code::DeviceCap, why).into());
+    }
+    Err(Halt::Busy { code: Code::DeviceCap, why, devices: left })
 }
 
-fn host_refusal(verdict: Verdict, reasons: &[String]) -> String {
+/// The host doesn't admit a boot now.
+fn host_busy(verdict: Verdict, reasons: &[String], devices: Vec<String>) -> Halt {
     let code = if verdict == Verdict::Backoff { Code::HostBackoff } else { Code::HostHold };
-    refuse(code, format!("the host verdict is {verdict:?}{}", join_reasons(reasons)))
+    Halt::Busy { code, why: format!("the host verdict is {verdict:?}{}", join_reasons(reasons)), devices }
 }
 
 /// The refusal of an open that ends on `fail`; `notes` are what an undo left and other devices' reasons.
@@ -519,6 +634,7 @@ fn fail_refusal(fail: Fail, deadline: &Deadline<'_>, notes: &[String]) -> String
             format!("{app} isn't installed on a matching device: name the app's file (an absolute path) in `apps` to install it{notes}"),
         ),
         Fail::Install(why) => refuse(Code::AppUnavailable, format!("install {why}{notes}")),
+        Fail::State(why) => refuse(Code::StateUnavailable, format!("{why}{notes}")),
     }
 }
 
@@ -532,7 +648,10 @@ struct Opening<'a> {
     store: &'a Store,
     req: &'a Requirement,
     session: &'a str,
+    owner: &'a str,
     rules: Rules,
+    /// The lease's while the open runs.
+    lease_ttl_s: u64,
     started_at_ms: u64,
     deadline: &'a Deadline<'a>,
     remote: Option<Remote>,
@@ -568,6 +687,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
                 started_at_ms: open.started_at_ms,
                 completed_at_ms: Some(done),
                 phases: ready.phases,
+                baseline: ready.baseline,
             }),
             release: None,
         },
@@ -629,7 +749,22 @@ fn open_remote(
     let opened = match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
         Ok(()) => {
             let remote = Some(Remote { provider: name.to_owned(), reservation: reservation.clone(), available: true });
-            commit(t, &Opening { store, req, session: &session, rules, started_at_ms: now_ms, deadline, remote }, &target, ready)
+            commit(
+                t,
+                &Opening {
+                    store,
+                    req,
+                    session: &session,
+                    owner: &owner,
+                    rules,
+                    lease_ttl_s: opening_ttl_s,
+                    started_at_ms: now_ms,
+                    deadline,
+                    remote,
+                },
+                &target,
+                ready,
+            )
         }
         Err(fail) => Err(fail_refusal(fail, deadline, &prepare::give_back(t, &target, &ready.installed))),
     };
@@ -1058,6 +1193,8 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 mod host;
 mod live;
 mod prepare;
+mod queue;
+mod state;
 #[cfg(test)]
 mod tests;
 mod watch;

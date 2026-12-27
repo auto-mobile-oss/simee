@@ -1,5 +1,5 @@
 //! Parsers for what the kernel reports, on fixtures: `/proc/loadavg`, `/proc/meminfo`,
-//! `/proc/pressure/*` and the raw structs behind macOS's `vm.loadavg` and `vm.swapusage` sysctls.
+//! `/proc/pressure/*`, `/proc/stat` and the raw structs behind macOS's `vm.loadavg` and `vm.swapusage` sysctls.
 //! Pure functions of bytes, so every platform's format is tested on every host.
 //!
 //! The meminfo and PSI parsing follows spectra's `internal/memstate/linux.go` (`ParseMeminfo`) and
@@ -31,6 +31,25 @@ pub fn swapusage_struct(b: &[u8]) -> Option<(u64, u64)> {
     let total = u64::from_ne_bytes(b.get(0..8)?.try_into().ok()?);
     let used = u64::from_ne_bytes(b.get(16..24)?.try_into().ok()?);
     Some((total, used))
+}
+
+/// The host's CPU ticks (user, system, idle, nice) from `/proc/stat`'s first line, as 32-bit
+/// counters that wrap, the way macOS counts them. Interrupts and steal are system time, waiting
+/// on I/O is idle.
+pub fn stat_ticks(text: &str) -> Option<[u32; 4]> {
+    let mut f = text.lines().next()?.strip_prefix("cpu ")?.split_whitespace().map_while(|v| v.parse::<u64>().ok());
+    let mut next = || f.next();
+    let (user, nice, system, idle) = (next()?, next()?, next()?, next()?);
+    let (iowait, irq, softirq, steal) = (next().unwrap_or(0), next().unwrap_or(0), next().unwrap_or(0), next().unwrap_or(0));
+    Some([user, system + irq + softirq + steal, idle + iowait, nice].map(|v| v as u32))
+}
+
+/// The share of the host's CPU time spent busy, 0 to 1, between two readings of its ticks (user,
+/// system, idle, nice). `None` when no tick passed.
+pub fn busy(before: [u32; 4], after: [u32; 4]) -> Option<f64> {
+    let d: Vec<u64> = after.iter().zip(before).map(|(a, b)| u64::from(a.wrapping_sub(b))).collect();
+    let total: u64 = d.iter().sum();
+    (total > 0).then(|| (total - d[2]) as f64 / total as f64)
 }
 
 /// The `/proc/meminfo` fields the sampler uses, in bytes.
@@ -147,6 +166,18 @@ mod tests {
         let m = meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nBuffers: 20 kB\nCached: 30 kB\n").expect("parses");
         assert_eq!(m.available, 150 * 1024);
         assert_eq!((m.swap_total, m.zswap), (0, 0));
+    }
+
+    #[test]
+    fn cpu_ticks_and_the_busy_share_between_two_readings() {
+        let a = stat_ticks("cpu  100 20 50 800 30 1 2 3 0 0\ncpu0 1 2 3 4\n").expect("parses");
+        assert_eq!(a, [100, 56, 830, 20]);
+        assert_eq!(stat_ticks("cpu 1 2 3 4\n"), Some([1, 3, 4, 2]), "an old kernel's four");
+        assert_eq!(stat_ticks("cpu0 1 2 3 4\n"), None);
+        assert_eq!(stat_ticks(""), None);
+        assert_eq!(busy(a, [130, 66, 880, 30]), Some(0.5));
+        assert_eq!(busy(a, a), None);
+        assert_eq!(busy([u32::MAX, 0, 0, 0], [24, 0, 75, 0]), Some(0.25), "a counter that wrapped");
     }
 
     #[test]

@@ -73,6 +73,19 @@ object PrototypeMediaContract {
       else -> false
     }
 
+  /**
+   * Whether [content] is what [mimeType] says: its signature, and for captions UTF-8 throughout.
+   */
+  fun matches(mimeType: String, content: PrototypeContent): Boolean {
+    if (!signatureMatches(mimeType, content.head(SIGNATURE_PROBE_BYTES))) return false
+    if (mimeType != VTT_MIME_TYPE) return true
+    val utf8 = Utf8Validator()
+    content.forEachChunk { buffer, count ->
+      if (!utf8.accept(buffer.copyOf(count))) return false
+    }
+    return utf8.finish()
+  }
+
   private val FTYP = bytes(0x66, 0x74, 0x79, 0x70)
   private val EBML = bytes(0x1a, 0x45, 0xdf, 0xa3)
   private val ID3 = bytes(0x49, 0x44, 0x33)

@@ -72,7 +72,11 @@ class ProtoViewerApplication : Application() {
       CanonicalLibrarySharer(repository, DirectoryLibraryExports(File(app.cacheDir, "export")), ids)
     val importer =
       ValidatedLibraryImporter(
-        setOf(app.packageName, "${app.packageName}.exports"),
+        setOf(
+          app.packageName,
+          "${app.packageName}.exports",
+          "${app.packageName}.prototype.share",
+        ),
         ImportContent { uri ->
           app.contentResolver.openInputStream(uri.toUri())
             ?: throw IOException("Content unavailable")
@@ -306,9 +310,10 @@ internal fun protoViewerMcpAbout(versionCode: Long, versionName: String?): McpAb
   McpAbout(versionCode, versionName, protoViewerCapabilities)
 
 /**
- * Capabilities of the renderer and the app-owned modules registered by ViewerActivity. A module
- * that captures, plays or sends anything new may break a promise in `docs/protoviewer/privacy.md`:
- * change that page with it.
+ * Capabilities of the renderer and the app-owned modules registered by ViewerActivity. `share` is
+ * not one: every spec here is a library spec, whose validation refuses the sensitive `share.open`.
+ * A module that captures, plays or sends anything new may break a promise in
+ * `docs/protoviewer/privacy.md`: change that page with it.
  */
 internal val protoViewerCapabilities: Set<String>
   get() =

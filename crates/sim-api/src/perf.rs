@@ -29,6 +29,7 @@ use crate::params::{err, need_str, str_param, strings};
 
 pub const METHODS: &[&str] = &[
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -205,7 +206,11 @@ fn start_sampler_every(every: std::time::Duration) {
 
 /// Runs `method` on the host's store.
 pub fn call(method: &str, p: &Value) -> Result<Value, String> {
-    call_with_load(&host_store()?, method, p, now_ms(), &mut open_with_host, &host_load)
+    let store = host_store()?;
+    if method == "perf_watch" {
+        return crate::perf_watch::call(&store, p);
+    }
+    call_with_load(&store, method, p, now_ms(), &mut open_with_host, &host_load)
 }
 
 /// `p` with its `device` replaced by what `resolve` makes of it (a name, UDID, AVD name or adb

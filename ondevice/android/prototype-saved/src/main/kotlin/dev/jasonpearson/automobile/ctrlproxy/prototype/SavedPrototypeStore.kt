@@ -1,16 +1,21 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeBundleLimits
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
+import dev.jasonpearson.automobile.protocol.PrototypeMediaLimits
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
-import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
 import java.io.File
 
+/** The manifest version of a prototype without media, and of one with a `media` list. */
 const val SAVED_PROTOTYPE_FORMAT_VERSION = 1
+const val SAVED_PROTOTYPE_MEDIA_FORMAT_VERSION = 2
 
 data class SavedPrototypeLimits(
   val assets: PrototypeAssetLimits = PrototypeAssetLimits(),
   val maxSavedPrototypes: Int = 50,
   val maxLabelLength: Int = 120,
-  val maxSpecBytes: Int = PrototypeSpecValidator.MAX_PROTOTYPE_SPEC_BYTES,
+  val maxSpecBytes: Int = PrototypeBundleLimits.MAX_SPEC_BYTES,
+  val media: PrototypeMediaLimits = PrototypeMediaLimits(),
 )
 
 data class SavedPrototypeAsset(val id: String, val mediaType: String, val bytes: ByteArray)
@@ -20,6 +25,8 @@ data class SavedPrototypeSaveRequest(
   val label: String,
   val specJson: String,
   val assets: List<SavedPrototypeAsset>,
+  /** Video, audio and captions by asset id, copied into the store without loading them whole. */
+  val media: Map<String, PrototypeMediaAsset> = emptyMap(),
 )
 
 data class SavedPrototypeSummary(
@@ -56,7 +63,10 @@ sealed interface SavedPrototypeSaveResult {
 }
 
 sealed interface SavedPrototypeLoadResult {
-  /** Bytes are a verified snapshot; file paths are valid until this id is replaced or deleted. */
+  /**
+   * Bytes are a verified snapshot; file paths, and [media]'s content, are valid until this id is
+   * replaced or deleted.
+   */
   class Loaded(
     val id: String,
     val label: String,
@@ -67,6 +77,7 @@ sealed interface SavedPrototypeLoadResult {
     private val bytes: Map<String, ByteArray>,
     private val files: Map<String, File> = emptyMap(),
     private val fonts: Set<String> = emptySet(),
+    val media: Map<String, PrototypeMediaAsset> = emptyMap(),
   ) : SavedPrototypeLoadResult {
     fun assetBytes(id: String): ByteArray? = bytes[id]?.copyOf()
 
@@ -79,7 +90,8 @@ sealed interface SavedPrototypeLoadResult {
 
   data class UnsupportedFormat(val version: Int) : SavedPrototypeLoadResult {
     val message: String =
-      "Unsupported saved prototype format $version; expected $SAVED_PROTOTYPE_FORMAT_VERSION."
+      "Unsupported saved prototype format $version; expected $SAVED_PROTOTYPE_FORMAT_VERSION " +
+        "or $SAVED_PROTOTYPE_MEDIA_FORMAT_VERSION."
   }
 
   data class Corrupt(val message: String) : SavedPrototypeLoadResult
