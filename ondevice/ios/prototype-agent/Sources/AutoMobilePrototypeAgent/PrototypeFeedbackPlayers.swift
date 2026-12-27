@@ -78,7 +78,8 @@
         /// fake ones: nothing plays, and `prototype simulate` moves their clock.
         static func feedbackModules(
             secureStorage: (any PrototypeSecureValueStore)? = nil,
-            includePermissions: Bool = true
+            includePermissions: Bool = true,
+            deviceMedia: PrototypeDeviceMedia? = nil
         )
             -> PrototypePlatformRegistry
         {
@@ -100,7 +101,8 @@
                     .hostAuthorities() : [:],
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: secureStorage,
-                fakeMedia: true
+                fakeMedia: true,
+                deviceMedia: deviceMedia
             )
         }
     }

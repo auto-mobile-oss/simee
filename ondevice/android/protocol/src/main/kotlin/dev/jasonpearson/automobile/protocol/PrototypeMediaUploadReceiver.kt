@@ -125,6 +125,9 @@ data class PrototypeMediaInfo(
   val fileName: String,
 )
 
+/** What [PrototypeMediaUploadReceiver.take] gave away. */
+class PrototypeTakenMedia(val info: PrototypeMediaInfo, val file: File)
+
 sealed interface PrototypeMediaResult {
   /** A begin or chunk was accepted; [received] bytes are on disk so far. */
   data class Accepted(val received: Long) : PrototypeMediaResult
@@ -215,7 +218,7 @@ class PrototypeMediaUploadReceiver(
 
     private fun signatureProblem(): Problem? {
       signatureChecked = true
-      return if (PrototypeMediaContract.signatureMatches(mimeType, head.toByteArray())) null
+      return if (PrototypeMediaItemRules.signatureMatches(mimeType, head.toByteArray())) null
       else PrototypeMediaRejection.CONTENT_MISMATCH to "Media bytes are not $mimeType."
     }
   }
@@ -228,8 +231,14 @@ class PrototypeMediaUploadReceiver(
   @Synchronized fun file(id: String): File? = stored[id]?.let { files.file(it.fileName) }
 
   @Synchronized
-  fun begin(id: String, mimeType: String, size: Long, sha256: String): PrototypeMediaResult {
-    beginProblem(limits, id, mimeType, size, sha256)?.let {
+  fun begin(
+    id: String,
+    mimeType: String,
+    size: Long,
+    sha256: String,
+    item: Boolean = false,
+  ): PrototypeMediaResult {
+    beginProblem(limits, id, mimeType, size, sha256, item)?.let {
       return reject(it.first, it.second)
     }
     // A new begin for an id restarts its upload; the earlier partial file is dropped first.
@@ -315,6 +324,18 @@ class PrototypeMediaUploadReceiver(
     return PrototypeMediaResult.Stored(info, replaced = previous != null)
   }
 
+  /**
+   * Hands the committed asset [id] and its file to the caller, who now owns the file: no later
+   * [clear] or dismissal deletes it. Null when there is none, or it has no file.
+   */
+  @Synchronized
+  fun take(id: String): PrototypeTakenMedia? {
+    val info = lookup(id) ?: return null
+    val file = file(id) ?: return null
+    stored.remove(id)
+    return PrototypeTakenMedia(info, file)
+  }
+
   /** Drops an in-flight upload and its partial file. Idempotent. */
   @Synchronized
   fun abort(id: String) {
@@ -369,6 +390,11 @@ private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
 private fun reject(reason: PrototypeMediaRejection, message: String) =
   PrototypeMediaResult.Rejected(reason, message)
 
+private fun maxBytes(limits: PrototypeMediaLimits, mimeType: String): Long =
+  if (mimeType in PrototypeMediaItemRules.IMAGE_MIME_TYPES)
+    minOf(limits.maxAssetBytes, PrototypeSpecValidator.MAX_PROTOTYPE_MEDIA_IMAGE_BYTES.toLong())
+  else limits.maxBytes(mimeType)
+
 /** Begin rules that need no store state; the receiver adds the capacity check. */
 private fun beginProblem(
   limits: PrototypeMediaLimits,
@@ -376,6 +402,7 @@ private fun beginProblem(
   mimeType: String,
   size: Long,
   sha256: String,
+  item: Boolean,
 ): Problem? =
   when {
     PrototypeAssetContract.isMediaId(id) ->
@@ -384,12 +411,13 @@ private fun beginProblem(
     id.isEmpty() || id.length > limits.maxIdLength ->
       PrototypeMediaRejection.INVALID_ID to
         "Media asset id must be 1 to ${limits.maxIdLength} characters."
-    mimeType !in PrototypeMediaContract.MIME_TYPES ->
+    mimeType !in PrototypeMediaContract.MIME_TYPES &&
+      !(item && mimeType in PrototypeMediaItemRules.IMAGE_MIME_TYPES) ->
       PrototypeMediaRejection.UNSUPPORTED_MIME_TYPE to "Unsupported media MIME type."
     size <= 0 -> PrototypeMediaRejection.EMPTY to "Media asset has no data."
-    size > limits.maxBytes(mimeType) ->
+    size > maxBytes(limits, mimeType) ->
       PrototypeMediaRejection.TOO_LARGE to
-        "Media asset is $size bytes; the limit for $mimeType is ${limits.maxBytes(mimeType)}."
+        "Media asset is $size bytes; the limit for $mimeType is ${maxBytes(limits, mimeType)}."
     !SHA256_HEX.matches(sha256) ->
       PrototypeMediaRejection.INVALID_SHA256 to "sha256 must be 64 lowercase hex characters."
     else -> null

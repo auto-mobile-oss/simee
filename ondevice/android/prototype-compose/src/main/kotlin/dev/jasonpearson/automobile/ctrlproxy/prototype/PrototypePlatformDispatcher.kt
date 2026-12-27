@@ -97,6 +97,9 @@ internal class PrototypePlatformDispatcher(
     require(module.supportsSimulation) {
       "unsupported: platform module does not support simulation"
     }
+    if (module is PrototypeScriptedResultModule) {
+      outcome["result"]?.let { module.checkScripted(call, it) }
+    }
     synchronized(pending) {
       check(!closed) { "Prototype is inactive" }
       outcomes.enqueue(call, outcome)
@@ -141,7 +144,10 @@ internal class PrototypePlatformDispatcher(
           call.simulated = scripted != null
           call.job =
             scope.launch(start = CoroutineStart.LAZY) {
-              if (scripted != null) exclusively { settle(call, scripted) }
+              if (scripted != null) {
+                val result = scriptedResult(call, scripted, checkNotNull(args))
+                exclusively { settle(call, result) }
+              }
               else runCall(call, action, checkNotNull(args))
             }
           pending[call.id] = call
@@ -149,6 +155,17 @@ internal class PrototypePlatformDispatcher(
         }
       }
     if (registered) call.job.start() else limiter.release()
+  }
+
+  /** A queued result as the call gets it; a module may build it from the call's arguments. */
+  private fun scriptedResult(
+    call: Pending,
+    scripted: PlatformCallResult,
+    args: JsonObject,
+  ): PlatformCallResult {
+    val module = registry.module(call.action.call) as? PrototypeScriptedResultModule
+    if (module == null || scripted !is PlatformCallResult.Success) return scripted
+    return module.scripted(PlatformCall(call.id, call.action.call, args), scripted.value)
   }
 
   /** Why a call cannot start, or null once it holds a limiter slot. */

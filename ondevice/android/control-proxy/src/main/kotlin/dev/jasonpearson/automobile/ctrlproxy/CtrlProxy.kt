@@ -27,6 +27,7 @@ import dev.jasonpearson.automobile.ctrlproxy.perf.SystemTimeProvider
 import dev.jasonpearson.automobile.ctrlproxy.perf.TimeProvider
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPinnedShortcutPlatform
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeDisplays
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeMediaProbe
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeScreenShapeSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidSavedPrototypeShortcuts
 import dev.jasonpearson.automobile.ctrlproxy.prototype.BitmapPrototypeImageDecoder
@@ -41,6 +42,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetStore
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBase64Decoder
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeChannelHostLink
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeController
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeDeviceMedia
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeFontCache
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeForegroundTracker
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeForegroundWindow
@@ -48,6 +50,8 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHiddenCapture
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHostLink
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImageCache
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImeWindow
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaAssetSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaItemController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUploadController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRefreshCoalescer
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureValueStores
@@ -239,14 +243,16 @@ class CtrlProxy : AccessibilityService() {
 
   // Kept as a Lazy so teardown closes the service-owned modules only if they were ever created.
   private val prototypePlatformDelegate = lazy {
-    dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeRuntimePlatform(
-      this,
-      dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard(
+    withInjectedMedia(
+      dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeRuntimePlatform(
         this,
-        object : dev.jasonpearson.automobile.prototype.PrototypeClipboardFocus {
-          override suspend fun <T> read(block: () -> T): T =
-            prototypeController.readClipboard(block)
-        },
+        dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard(
+          this,
+          object : dev.jasonpearson.automobile.prototype.PrototypeClipboardFocus {
+            override suspend fun <T> read(block: () -> T): T =
+              prototypeController.readClipboard(block)
+          },
+        ),
       ),
     )
   }
@@ -480,7 +486,8 @@ class CtrlProxy : AccessibilityService() {
   }
   // Decoded bitmaps of stored assets, dropped as soon as the store replaces, removes or clears one.
   internal val prototypeImages by lazy {
-    PrototypeImageCache(prototypeAssets, BitmapPrototypeImageDecoder()).also { images ->
+    val source = PrototypeMediaAssetSource(prototypeAssets, prototypeMediaItems)
+    PrototypeImageCache(source, BitmapPrototypeImageDecoder()).also { images ->
       // The store has one listener slot, so fan a change out to both caches.
       prototypeAssets.setChangeListener { ids ->
         images.invalidate(ids)
@@ -540,6 +547,23 @@ class CtrlProxy : AccessibilityService() {
       ),
       prototypeResultSink,
       session = { webSocketObserverGeneration() },
+    )
+  }
+  // Device media items (#4055), in a cache directory of their own so that no upload cleanup
+  // reaches them.
+  internal val prototypeMediaItems by lazy { prototypeMediaItemStore(cacheDir) }
+  internal val prototypeDeviceMedia by lazy {
+    PrototypeDeviceMedia(prototypeMediaItems, AndroidPrototypeMediaProbe()) {
+      prototypeImages.invalidate(it)
+    }
+  }
+  internal val prototypeMediaItemController by lazy {
+    PrototypeMediaItemController(
+      prototypeDeviceMedia,
+      takeUpload = prototypeMediaUploadController::take,
+      shown = { id, block -> prototypeController.whileShown(id, block) },
+      prototypeResultSink,
+      encodeBase64 = { Base64.encodeToString(it, Base64.NO_WRAP) },
     )
   }
   internal lateinit var overlayManager: OverlayManager
@@ -1051,6 +1075,7 @@ class CtrlProxy : AccessibilityService() {
         prototypeController = createPrototypeController()
         // Service start: drop anything a previous process left in the cache directory.
         prototypeAssets.purgeLeftovers()
+        prototypeDeviceMedia.purgeLeftovers()
       }
       overlayManager.setPrototypeAttached(prototypeController.isShowing)
 

@@ -110,11 +110,60 @@ device. It works the same way on Android and on iOS simulators:
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
+| `call: mediaLibrary.pick` or `camera.capture` with `outcome: {result: {files: [...]}}` | the next one gets those host files, as device media items (below) |
 
 A simulated value holds over later readings of the device, in that prototype alone, until `{}` or the
 next `show`. `status` reports the module's mode as `simulated`, and events and call results made
 this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
 changes nothing.
+
+### Pictures and videos from the host
+
+A pick or a capture gives a prototype *device media items* (#4055). An item is an object in `/data`:
+`{asset, kind, mimeType, width, height, bytes, durationMs, name, source, createdAt, thumbnail}`, without
+the fields it has no value for. `asset` is its id, `media:` and a UUID the device mints, and `thumbnail`
+that id with `/thumb`: a JPEG of at most 512 pixels. A spec shows one with `{"type": "image", "asset":
+{"data": "/photo/asset"}}`, a tab with `"image": {"data": "/photo/thumbnail"}`, a repeat row with
+`"asset": "{item.thumbnail}"`. simee refuses a spec or a patch that names a `media:` id itself.
+
+Answer the next call with host files:
+
+```json
+{"action": "simulate", "id": "draft", "call": "mediaLibrary.pick",
+ "outcome": {"result": {"files": ["/Users/me/one.jpg", "/Users/me/two.png"]}}}
+```
+
+A pick takes 1 to 64 absolute paths, a capture exactly one: `.png`, `.jpg`, `.jpeg`, `.webp`, `.mp4` or
+`.webm`, and the bytes must be what the name says. `mediaLibrary.pick` writes the item itself, or a list of
+them when its `maxItems` is over 1. A call that asked for images and is answered with a video, or for fewer files
+than it is given, fails with `platform_error`. `{"error": {"code": "cancelled"}}` is a cancel. A call
+nobody answered is `unavailable`: there is no system picker and no camera behind these yet (#4076, #4077), so
+a spec with a `cameraPreview` is refused.
+
+`prototype {action: media}` works on the items of the prototype `id` that is shown:
+
+| `op` | |
+| --- | --- |
+| `list` | `items`, oldest first |
+| `pull` with `item` and `path` | writes the item's bytes, or its thumbnail's, to an absolute host path; returns `bytes` and `sha256` |
+| `inject` with `files` | makes items without a call; `into: "/data/photo"` writes the item there, or the list of several |
+| `remove` with `item` | deletes one |
+
+The files travel as [video and audio](#video-audio-and-captions) do, with `item: true` in the `begin`, which
+also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, name}` then moves the upload into
+the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
+An image is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
+full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM: such an
+item has no size, duration or thumbnail there. No node plays a video item yet.
+
+Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
+left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
+kept by `storage` can outlive its item, and then draws the placeholder.
+
+CtrlProxy and the prototype agent of `prototype_launch` take items and advertise
+`prototype_platform_mediaLibrary_v1`, `_camera_v1`, `_camera_capture_v1` and `_media_items_v1`. ProtoViewer, the iOS
+Viewer, saved prototypes and stamped apps don't: no host hands those files, and they have no other way to
+get a picture.
 
 ## Input and errors
 

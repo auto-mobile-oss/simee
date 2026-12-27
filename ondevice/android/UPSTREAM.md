@@ -60,3 +60,6 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
 - #4056: `PrototypeSpecModels.generated.kt` (and the iOS agent's `.swift`) is written by simee's
   `cargo xtask prototype-models`, a port of upstream's TypeScript generator.
+- #4055: CtrlProxy keeps device media items a host puts there (`put_prototype_media_item`, `list_`, `read_` and
+  `remove_prototype_media`; `item` on the upload's begin), answers a queued pick or capture with them, and
+  image nodes resolve `{data}` bindings to them. The message types are simee's own; the iOS agent has them too.

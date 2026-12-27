@@ -55,6 +55,17 @@ class ProtoViewerCapabilitiesTest {
     )
   }
 
+  /** The privacy policy says ProtoViewer has no code that takes pictures or records sound. */
+  @Test
+  fun nothingThatTakesOrPicksMediaIsAdvertised() {
+    val capabilities = protoViewerMcpAbout(42, "test").capabilities
+    val media = listOf("camera", "mediaLibrary", "media_items", "audioRecorder")
+    assertEquals(
+      emptyList<String>(),
+      capabilities.filter { name -> media.any { name.startsWith("prototype_platform_$it") } },
+    )
+  }
+
   @Test
   fun reportedCapabilitiesAcceptPermissionsAndAdvertiseNotifications() {
     val capabilities = protoViewerMcpAbout(42, "test").capabilities

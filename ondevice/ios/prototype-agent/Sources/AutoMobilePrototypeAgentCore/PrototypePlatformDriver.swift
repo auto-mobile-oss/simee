@@ -43,7 +43,15 @@ final class PrototypePlatformDriver {
         ) {
             return refusal
         }
+        if let result = outcome.objectFields?["result"], let refusal = scripting(call)?.refusal(
+            call: call, result: result
+        ) { return refusal }
         return outcomes.enqueue(call: call, outcome: outcome)
+    }
+
+    /// The module that reads a result the host queued for `call`, when it isn't the result itself.
+    private func scripting(_ call: String) -> (any PrototypeScriptedResultModule)? {
+        registry.modules[String(call.prefix(while: { $0 != "." }))] as? any PrototypeScriptedResultModule
     }
 
     /// A write changed `/data`: a queued player's items follow it.
@@ -156,7 +164,10 @@ final class PrototypePlatformDriver {
         }
         let registry = registry
         let scriptedResult = outcomes.hasQueued(call: job.call.call)
-            ? Self.invalidArguments(job.call) ?? outcomes.consume(call: job.call.call)
+            ? Self.invalidArguments(job.call) ?? outcomes.consume(call: job.call.call).map { queued in
+                guard case let .success(value) = queued, let module = scripting(job.call.call) else { return queued }
+                return module.scripted(job.call, result: value)
+            }
             : nil
         let realtime = realtime
         calls[id] = Task { [weak self] in

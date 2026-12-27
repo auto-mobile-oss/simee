@@ -726,6 +726,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `show_prototype / dismiss_prototype / inspect_prototypes / patch_prototype` (Android WebSocketRequest.kt:485) | Prototype window: show, dismiss, inspect, patch | `prototype` | covered | #2529 |
 | `save_prototype / pin_saved_prototype / list_saved_prototypes / delete_saved_prototype / clear_prototype_storage` (Android WebSocketRequest.kt:537) | Saved prototypes | `prototype` | covered | #2530 |
 | `put_prototype_asset / put_prototype_asset_begin / put_prototype_asset_chunk / put_prototype_asset_commit / put_prototype_asset_abort / remove_prototype_asset` (Android WebSocketRequest.kt:578) | Prototype assets, whole or chunked | `prototype` | covered | #2530 |
+| `put_prototype_media_item / list_prototype_media / read_prototype_media / remove_prototype_media` (simee's own, Android WebSocketRequest.kt) | Device media items: put, list, read, remove | `prototype` (`media`, and `simulate` of a pick or a capture) | covered | #4055 |
 | `advance_prototype_clock` (Android WebSocketRequest.kt:902) | Advance a prototype's clock | `prototype` | covered | #2530 |
 | `simulate_prototype_platform / queue_prototype_call_outcome` (Android WebSocketRequest.kt:911) | Prototype test-session platform and call-outcome control | `prototype` | covered | #2531 |
 

@@ -11,6 +11,7 @@ use tungstenite::Message;
 
 use super::*;
 
+mod items;
 mod media;
 
 /// The requests the fake received, in order, once the client hung up.

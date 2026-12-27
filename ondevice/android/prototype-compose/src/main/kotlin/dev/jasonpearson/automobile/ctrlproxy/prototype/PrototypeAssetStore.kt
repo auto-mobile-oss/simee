@@ -17,6 +17,13 @@ interface PrototypeAssetFiles {
 
   @Throws(IOException::class) fun read(name: String): ByteArray?
 
+  /** Moves [source] in under [name]. A directory renames it, so a video never crosses the heap. */
+  @Throws(IOException::class)
+  fun adopt(name: String, source: File) {
+    write(name, source.readBytes())
+    source.delete()
+  }
+
   fun delete(name: String)
 
   fun deleteAll()
