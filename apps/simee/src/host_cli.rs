@@ -49,7 +49,14 @@ pub fn load(path: &Path) -> Result<HostConfig> {
 
 fn checked(text: &str) -> Result<HostConfig, String> {
     let c = parse(text)?;
-    for (key, p) in [("state_dir", &c.state_dir), ("socket", &c.socket), ("logging.file", &c.log_file)] {
+    for (key, p) in [
+        ("state_dir", &c.state_dir),
+        ("cache_dir", &c.cache_dir),
+        ("download_dir", &c.download_dir),
+        ("run_dir", &c.run_dir),
+        ("socket", &c.socket),
+        ("logging.file", &c.log_file),
+    ] {
         if let Some(p) = p.as_ref().filter(|p| !p.is_absolute()) {
             return Err(format!("`{key}` is {}; use an absolute path", p.display()));
         }
@@ -321,6 +328,7 @@ mod tests {
     fn a_value_the_server_would_refuse_is_refused_when_the_file_is_read() {
         for (text, what) in [
             ("state_dir = \"var/simee\"", "state_dir"),
+            ("run_dir = \"run\"", "run_dir"),
             ("[mcp]\ntoolsets = [\"nope\"]", "mcp.toolsets"),
             ("[mcp]\nhttp = \"nowhere\"", "mcp.http"),
         ] {

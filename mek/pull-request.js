@@ -10,6 +10,10 @@
 // mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules need no
 // machine: they read the files from mek's git mirror of simee.
 
+// Files outside the crates that no rule below would cover, and an uncovered path runs everything. The Rust and desktop
+// jobs keep running for them (tests read docs/api.md and clients/methods.json); `ondevice-android` reads none.
+const shared = [".github/**", "*.md", "clients/**", "docs/*.md", "scripts/**"];
+
 const { rust, desktop, ondevice, reach } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
@@ -33,11 +37,12 @@ const { rust, desktop, ondevice, reach } = await plan({
         "crates/**",
         "rust-toolchain.toml",
         "xtask/**",
+        ...shared,
       ],
     },
     // The desktop workspace and the root crates it links: mac-cross-lint's desktop clippy.
     desktop: {
-      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml"],
+      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml", ...shared],
     },
     // scripts/ci/windows-scope.sh: the Windows test jobs run for a Windows-only file (sim-winpipe, emu-whpx, or a
     // path naming windows outside docs, website and desktop). No job here reads it; it stays because
