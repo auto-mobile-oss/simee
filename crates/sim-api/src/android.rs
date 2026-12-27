@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::Android;
+use sim_core::error_detail::app_failure;
 use sim_core::fold::StockPosture;
 use sim_core::form_factor::Posture;
 use sim_core::hid::Direction;
@@ -295,6 +296,7 @@ fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, andr
                     None => adb.install_native(&plan.files, &plan.options),
                 }
                 .map(|()| plan.answer())
+                .map_err(|e| app_failure("app_install_failed", e))
             },
         ),
         (
@@ -308,6 +310,7 @@ fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, andr
                     },
                 }
                 .map(|()| plan.answer())
+                .map_err(|e| app_failure("app_install_failed", e))
             },
         ),
     )
@@ -369,7 +372,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
                 return launch_intent(android, d, package, restart, plan, p);
             }
             if backtraces {
-                let b = d.adb(android)?.launch_with_backtraces(package)?;
+                let b = d.adb(android)?.launch_with_backtraces(package).map_err(launch_failed)?;
                 let mut answer = json!({"pid": b.launched.pid, "activity": b.launched.activity, "malloc_stack_logging": b.verified});
                 if !b.verified {
                     answer["warnings"] = json!([
@@ -381,7 +384,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             }
             // A wrap property a dead malloc_stack_logging launch left behind would slow this start too.
             let warning = d.adb(android)?.clear_stale_wrap(package)?;
-            let l = d.adb(android)?.launch(package, restart)?;
+            let l = d.adb(android)?.launch(package, restart).map_err(launch_failed)?;
             let mut answer = json!({"pid": l.pid, "activity": l.activity});
             let warnings: Vec<String> = warning.into_iter().chain(no_process(package, l.pid)).collect();
             if !warnings.is_empty() {
@@ -392,7 +395,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         "startup_time" => {
             let (package, kind, runs) = startup_request(p)?;
             let setup = crate::startup::android_setup(p, kind)?;
-            let t = d.adb(android)?.startup_time(package, kind, runs, setup)?;
+            let t = d.adb(android)?.startup_time(package, kind, runs, setup).map_err(launch_failed)?;
             let samples: Vec<f64> = t.runs.iter().map(|ms| *ms as f64).collect();
             let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
             answer["activity"] = json!(t.activity);
@@ -523,7 +526,7 @@ fn launch_intent(
                  send: &dyn Fn(&sim_android::apps::Adb, &sim_core::intent::Intent) -> Result<Value, String>| {
         let (component, leanback) = match &named {
             Some(c) => (c.clone(), false),
-            None => adb.launcher(package, user.as_ref()).map(|l| (l.component, l.leanback))?,
+            None => adb.launcher(package, user.as_ref()).map(|l| (l.component, l.leanback)).map_err(launch_failed)?,
         };
         let mut params = sim_core::launch::intent_params(&component, p);
         if leanback {
@@ -535,9 +538,9 @@ fn launch_intent(
         }
         let since = std::time::Instant::now();
         send(adb, &intent)?;
-        let pid = adb.started_pid(&component, since)?;
+        let pid = adb.started_pid(&component, since).map_err(launch_failed)?;
         if wait {
-            adb.wait_foreground(package, adb.deadlines.start)?;
+            adb.wait_foreground(package, adb.deadlines.start).map_err(launch_failed)?;
         }
         let mut answer = json!({"pid": pid, "activity": component});
         if let Some(w) = no_process(package, pid) {
@@ -560,13 +563,18 @@ fn launch_intent(
             |_: &mut (), adb| {
                 // An agent that never came up started nothing: the refusal lets `auto` run stock.
                 start(&adb, &|adb, i| {
-                    crate::android_intent::send_native(adb, android, i)
-                        .map_err(|e| if sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(e) } else { e })
+                    crate::android_intent::send_native(adb, android, i).map_err(|e| {
+                        if sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(e) } else { launch_failed(e) }
+                    })
                 })
             },
         ),
-        (|_: &mut ()| d.adb(android), |_: &mut (), adb| start(&adb, &|adb, i| crate::android_intent::send(adb, i))),
+        (|_: &mut ()| d.adb(android), |_: &mut (), adb| start(&adb, &|adb, i| crate::android_intent::send(adb, i).map_err(launch_failed))),
     )
+}
+
+fn launch_failed(e: String) -> String {
+    app_failure("app_launch_failed", e)
 }
 
 /// The longest `exec` `timeout_s`: a day.
@@ -1798,6 +1806,15 @@ pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
 fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let android = s.backend().clone();
     let d = android.device(udid)?;
+    let running = d.running.clone();
+    on_device(s, method, p, udid, android, d).map_err(|e| match running {
+        // The emulator that ran when the call began has exited, and not because the call asked.
+        Some(r) if !matches!(method, "shutdown" | "delete" | "erase") && !r.alive() => sim_core::error_detail::lost(&r.serial(), method, e),
+        _ => e,
+    })
+}
+
+fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Android, d: sim_android::Device) -> Result<Value, String> {
     if let Some(name) = crate::android_displays::named(p) {
         return crate::android_displays::call(&android, &d, method, p, name);
     }
