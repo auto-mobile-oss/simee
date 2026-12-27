@@ -6,12 +6,14 @@ import androidx.activity.ComponentActivity
 import dev.jasonpearson.automobile.prototype.*
 
 /**
- * Haptics, sound, the clipboard, connectivity, outbound links and settings deep links need no
- * runtime permission the overlay would have to request.
+ * Haptics, sound, the clipboard, connectivity, outbound links, settings deep links and the share
+ * sheet need no runtime permission the overlay would have to request.
  */
 internal fun prototypeRuntimePlatform(
   context: Context,
   clipboard: PrototypeClipboard? = null,
+  /** What moves the overlay off the share sheet; an activity host is under the sheet already. */
+  sheetGate: PrototypeSystemSheetGate = NoPrototypeSystemSheetGate,
 ): PrototypePlatform =
   PrototypePlatform(
     PrototypeCaptureModules.retain(
@@ -33,7 +35,8 @@ internal fun prototypeRuntimePlatform(
         PrototypeDeviceStatusModule(DeviceStatusKind.POWER, AndroidPowerStatusSource(context)) +
         PrototypeDeviceStatusModule(DeviceStatusKind.AUDIO, AndroidAudioStatusSource(context)) +
         PrototypeLinksModule(AndroidUrlOpener(SystemLinkGateway(context))) +
-        PrototypeSettingsModule(AndroidSettingsOpener(SystemSettingsGateway(context))),
+        PrototypeSettingsModule(AndroidSettingsOpener(SystemSettingsGateway(context))) +
+        PrototypeShareModule(AndroidShareSheet(context, sheetGate)),
       AndroidPrototypeCaptureSupport(context),
     ),
   )

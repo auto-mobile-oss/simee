@@ -1025,12 +1025,34 @@ private fun PrototypeRequestAction.boundRequest(instance: RepeatInstance): Proto
 private fun PrototypePlatformAction.boundPlatform(instance: RepeatInstance) =
   copy(
     args =
-      args?.mapValues { (_, value) -> (value as? JsonObject)?.let(instance::dataValue) ?: value },
+      args?.mapValues { (_, value) ->
+        (value as? JsonObject)?.let { instance.platformArgument(call, it) } ?: value
+      },
     into = into?.let(instance::dataPath),
     statusKey = statusKey?.let(instance::interpolate),
     onSuccess = onSuccess?.map { it.bound(instance) },
     onError = onError?.map { it.bound(instance) },
   )
+
+/**
+ * `share.open` is the one call whose literal text takes placeholders, so its `{item.field}` and
+ * `{index}` are filled in here, where the row is known; the tap fills in the rest.
+ */
+private fun RepeatInstance.platformArgument(
+  call: String,
+  binding: EmitContextBinding,
+): EmitContextBinding {
+  val literal = binding["value"]
+  if (call != "share.open" || literal == null) return dataValue(binding)
+  fun bind(value: JsonElement): JsonElement =
+    when {
+      value is JsonObject -> JsonObject(value.mapValues { bind(it.value) })
+      value is JsonArray -> JsonArray(value.map(::bind))
+      value is JsonPrimitive && value.isString -> JsonPrimitive(interpolate(value.content))
+      else -> value
+    }
+  return JsonObject(binding + ("value" to bind(literal)))
+}
 
 /** This object with the text at [key] interpolated; anything else there stays. */
 private fun JsonObject.boundText(key: String, instance: RepeatInstance): JsonObject {

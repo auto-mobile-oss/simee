@@ -21,20 +21,36 @@ enum PrototypeLimits {
     static let maxTextSpans = 64
     static let maxRepeatItems = 128
     static let maxInnerRepeatItems = PrototypeContractValidator.limit("MAX_PROTOTYPE_INNER_REPEAT_ITEMS")
-    static let maxListItems = PrototypeContractValidator.limit("MAX_PROTOTYPE_LIST_ITEMS")
+    static var maxListItems: Int { budgeted("MAX_PROTOTYPE_LIST_ITEMS") }
     static let maxRepeatPathCells = 65536
     static let maxSubstitutedTextLength = 16384
     static let maxSubstitutedTextTotal = 4_194_304
     /// `MAX_PROTOTYPE_SPEC_BYTES`: the UTF-8 size of the whole spec, current state included. Android
     /// re-checks it on every state write; see `PrototypeStateValidator.specBytes`.
-    static let maxSpecBytes = 1_048_576
+    static var maxSpecBytes: Int { largeBudget ? largeSpecBytes : 1_048_576 }
+
+    /// The largest spec a bundle or a saved prototype holds: `prototype_large_budget_v1`'s, which
+    /// Android's activity-hosted runtimes show. This renderer keeps the base budget.
+    static let largeSpecBytes = 4_194_304
+
+    /// Set while a document is checked for the bundle and saved formats rather than for this renderer.
+    @TaskLocal private static var largeBudget = false
+
+    /// Runs `body` with the formats' spec, data and list limits in place of the renderer's.
+    static func withLargeBudget<Result>(_ body: () throws -> Result) rethrows -> Result {
+        try $largeBudget.withValue(true, operation: body)
+    }
+
+    private static func budgeted(_ name: String) -> Int {
+        largeBudget ? PrototypeContractValidator.largeLimit(name) : PrototypeContractValidator.limit(name)
+    }
 
     static let maxUploadBytes = PrototypeContractValidator.limit("MAX_PROTOTYPE_UPLOAD_BYTES")
 
     static let maxDataDepth = 8
-    static let maxDataArrayItems = PrototypeContractValidator.limit("MAX_PROTOTYPE_DATA_ARRAY_ITEMS")
+    static var maxDataArrayItems: Int { budgeted("MAX_PROTOTYPE_DATA_ARRAY_ITEMS") }
     static let maxDataPointerLength = 256
-    static let maxDataBytes = PrototypeContractValidator.limit("MAX_PROTOTYPE_DATA_BYTES")
+    static var maxDataBytes: Int { budgeted("MAX_PROTOTYPE_DATA_BYTES") }
     /// `MAX_PROTOTYPE_STORAGE_BYTES` (#12522): stored bytes per prototype id, summed over entries as
     /// the UTF-8 length of the storage key plus the compact JSON of the value.
     static let maxStorageBytes = 262_144
@@ -42,11 +58,11 @@ enum PrototypeLimits {
     static let maxStorageKeys = 64
     /// `MAX_PROTOTYPE_DATA_WRITE_BYTES`: the host validator's byte cost of `data` after a device
     /// `setData`, `appendData`, `prependData` or `removeData` write.
-    static let maxDataWriteBytes = PrototypeContractValidator.limit("MAX_PROTOTYPE_DATA_WRITE_BYTES")
+    static var maxDataWriteBytes: Int { budgeted("MAX_PROTOTYPE_DATA_WRITE_BYTES") }
 
     /// Agent-side depth/array backstop, in the host's sorted UTF-16 member order. Data is depth 1.
     /// The host's byte-cost rule is not duplicated: there is no Swift validator twin, and the
-    /// existing 1 MiB whole-spec byte cap still bounds the input.
+    /// whole-spec byte cap still bounds the input.
     static func guardData(_ data: [String: JSONValue]) throws {
         try visitData(.object(data), path: "data", depth: 1)
     }

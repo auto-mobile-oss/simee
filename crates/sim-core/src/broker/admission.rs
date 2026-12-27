@@ -127,9 +127,25 @@ pub enum Code {
     AppUnavailable,
     /// The device wasn't ready before the open's one deadline.
     NotReady,
+    /// No matching device can be put at the state the requirement names, or restoring it failed.
+    StateUnavailable,
 }
 
 impl Code {
+    /// Every code: a new one goes here and in `error_detail::CODES`.
+    pub const ALL: [Code; 10] = [
+        Code::InvalidRequirement,
+        Code::UnsupportedHardware,
+        Code::MissingRuntime,
+        Code::RuntimeIncompatible,
+        Code::SessionCap,
+        Code::DeviceCap,
+        Code::HostHold,
+        Code::HostBackoff,
+        Code::AppUnavailable,
+        Code::NotReady,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Code::InvalidRequirement => "invalid_requirement",
@@ -142,6 +158,7 @@ impl Code {
             Code::HostBackoff => "host_backoff",
             Code::AppUnavailable => "app_unavailable",
             Code::NotReady => "not_ready",
+            Code::StateUnavailable => "state_unavailable",
         }
     }
 

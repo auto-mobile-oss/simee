@@ -12,6 +12,10 @@ pub const CONTENT_TYPE: &str = "application/openmetrics-text; version=1.0.0; cha
 /// Bucket upper bounds, in seconds, for a call's time.
 pub const CALL_SECONDS: &[f64] = &[0.005, 0.025, 0.1, 0.5, 1.0, 2.5, 10.0, 30.0, 120.0];
 
+/// Bucket upper bounds, in seconds, for a boot's time: an unpark takes tenths of a second, a warm
+/// boot seconds, a first boot in software mode minutes.
+pub const BOOT_SECONDS: &[f64] = &[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 90.0, 180.0, 600.0];
+
 type Labels = Vec<(String, String)>;
 
 #[derive(Clone, Debug)]

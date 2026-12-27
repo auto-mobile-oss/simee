@@ -1065,6 +1065,11 @@ mod sys {
 mod tests {
     use super::*;
 
+    /// Held by the tests that fill tens of MiB: one of them measures the whole process, and
+    /// `cargo test` runs them all in one.
+    #[cfg(unix)]
+    static FILLS_RAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     const LOW: u64 = 0x8000;
     const HIGH_BASE: u64 = 0x1_0000_0000;
     const HIGH: u64 = 0x1_0000;
@@ -1294,6 +1299,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn discarding_runs_leaves_the_memory_one_mapping() {
+        let _alone = FILLS_RAM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for ram in [GuestRam::new(0, 64 << 20), GuestRam::sparse(0, 64 << 20)] {
             let ram = ram.expect("alloc");
             ram.write(0, &vec![0x5a; 64 << 20]).expect("fill");
@@ -1408,6 +1414,7 @@ mod tests {
     fn discard_returns_pages_to_the_host() {
         const B: u64 = 0x4000_0000;
         const LEN: u64 = 64 << 20;
+        let _alone = FILLS_RAM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let ram = GuestRam::new(B, LEN).expect("alloc");
         let before = phys_footprint().expect("footprint");
         ram.write(B, &vec![1u8; LEN as usize]).expect("touch");

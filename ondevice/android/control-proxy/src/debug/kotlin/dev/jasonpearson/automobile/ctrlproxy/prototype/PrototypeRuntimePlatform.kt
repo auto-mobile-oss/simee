@@ -6,12 +6,14 @@ import androidx.activity.ComponentActivity
 import dev.jasonpearson.automobile.prototype.*
 
 /**
- * The haptics, sound, connectivity, links and settings modules, the clipboard, and the contract
- * test module and fake media player module (#14257) debug builds carry.
+ * The haptics, sound, connectivity, links, settings and share modules, the clipboard, and the
+ * contract test module and fake media player module (#14257) debug builds carry.
  */
 internal fun prototypeRuntimePlatform(
   context: Context,
   clipboard: PrototypeClipboard? = null,
+  /** What moves the overlay off the share sheet; an activity host is under the sheet already. */
+  sheetGate: PrototypeSystemSheetGate = NoPrototypeSystemSheetGate,
 ): PrototypePlatform =
   PrototypePlatform(
     PrototypeCaptureModules.retain(
@@ -37,7 +39,8 @@ internal fun prototypeRuntimePlatform(
         PrototypeDeviceStatusModule(DeviceStatusKind.POWER, AndroidPowerStatusSource(context)) +
         PrototypeDeviceStatusModule(DeviceStatusKind.AUDIO, AndroidAudioStatusSource(context)) +
         PrototypeLinksModule(AndroidUrlOpener(SystemLinkGateway(context))) +
-        PrototypeSettingsModule(AndroidSettingsOpener(SystemSettingsGateway(context))),
+        PrototypeSettingsModule(AndroidSettingsOpener(SystemSettingsGateway(context))) +
+        PrototypeShareModule(AndroidShareSheet(context, sheetGate)),
       AndroidPrototypeCaptureSupport(context),
     ),
   )

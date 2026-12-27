@@ -889,6 +889,11 @@ simee call farm_status                     # the ceiling, devices running, the q
   one's storm already on the host. Inside its turn `boot_many` still boots K at once (above): the
   queue orders callers, it doesn't change K. `admission_timeout_s` counts the time spent behind
   others too. `ignore` and `refuse` don't queue.
+- **Sessions in the queue.** `session_open {admission: "wait"}` (#5455) takes a ticket too. One that needs
+  the host's room to boot a device waits as a boot does, and the boots behind it wait for it. One whose
+  matching devices are all held waits for those devices only: `devices` names them, later sessions leave
+  them alone, and no boot waits for it. A free booted device costs the host nothing, so a session gets one
+  without waiting for the boots ahead, only for the sessions ahead that wait for the same device.
 - **A stuck head.** Only the head's process ending frees its place; there is no age limit. A
   caller that is alive but stuck (a stopped CLI, a wedged boot) holds the queue for as long as its
   call lasts, and the boots behind it time out after `admission_timeout_s`. `farm_status` shows the
@@ -1005,14 +1010,27 @@ the error code, never a device or app id; a method name the table doesn't have i
 | `simee_up` | gauge | none | served |
 | `simee_calls_total` | counter | `method`, `code` (`ok`, or the `error_detail` code, #4279) | served |
 | `simee_call_seconds` | histogram | `method` | served |
-| `simee_devices` | gauge | `platform`, `state` | not yet |
-| `simee_boot_seconds` | histogram | `platform`, `kind` (cold, warm, clone, unpark) | not yet |
-| `simee_leases_active`, `simee_sessions`, `simee_pool_warm` | gauge | `state`, `pool` | not yet |
-| `simee_ceiling`, `simee_admission_refusals_total` | gauge, counter | `platform`, `code` | not yet |
-| `simee_host_cpu_busy`, `simee_host_mem_free_bytes` | gauge | none | not yet |
+| `simee_devices` | gauge | `platform`, `state` (`booted`, `parked`, `shutdown`; a device still booting is `booted`) | served |
+| `simee_boot_seconds` | histogram | `platform`, `kind` (`cold`, `warm`, `clone`, `unpark`) | served |
+| `simee_leases_active` | gauge | none | served |
+| `simee_sessions` | gauge | `state` (`open`, `closed`, `failed`: the sessions on record) | served |
+| `simee_pool_warm` | gauge | `pool` (members warm and unassigned) | served |
+| `simee_ceiling` | gauge | `platform` (`all`, the host-wide ceiling, `android` or `ios`, its cap); absent while unset | served |
+| `simee_admission_refusals_total` | counter | `code` (the `error_detail` codes of class `capacity`) | served |
+| `simee_host_cpu_busy` | gauge | none; 0 to 1 over the time since the last scrape (macOS, Linux) | served |
+| `simee_host_mem_free_bytes` | gauge | none (macOS: the kernel's free percentage of the total) | served |
 
 Calls are counted from the moment the endpoint starts, in the process that runs them: a `simee call`
 that forwards to `simee serve` counts in the server.
+
+Gauges are read as a scrape comes, from simee's state files, the AVD home, the iOS device set a call
+without `set` uses, the process table and the host's counters: a scrape starts no process and asks no
+device. What can't be read is left out.
+
+A boot counts once it worked, without its wait for admission: `clone` in a `boot_many` with
+`clone_from`, `cold` for a device's first boot (or one with `wipe_data`), else `warm`. `unpark` is the
+time to resume a parked device, by `unpark` or by a call that needed it. A device `boot_many` gave up
+on while it waited for admission is in that call's result, not in `simee_admission_refusals_total`.
 
 ## Mapping AutoMobile's daemon settings
 

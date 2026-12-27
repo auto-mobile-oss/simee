@@ -26,6 +26,18 @@ struct Fake {
     clock: Rc<Cell<u64>>,
     boot_ms: u64,
     install_ms: u64,
+    /// What each `devices` call takes.
+    look_ms: u64,
+    /// The time from which nobody holds this device.
+    free_at: Option<(u64, String)>,
+    /// The time from which the host admits.
+    admits_at: Option<u64>,
+    /// Device id to its snapshots' names.
+    snapshots: BTreeMap<String, Vec<String>>,
+    /// What `device_snapshot {restore}` answers.
+    restore_answer: Value,
+    platform: &'static str,
+    goldens: Value,
     calls: Vec<(String, Value)>,
 }
 
@@ -41,6 +53,13 @@ impl Fake {
             clock: Rc::new(Cell::new(1_000)),
             boot_ms: 0,
             install_ms: 0,
+            look_ms: 0,
+            free_at: None,
+            admits_at: None,
+            snapshots: BTreeMap::new(),
+            restore_answer: json!({"clean": true, "failed": []}),
+            platform: "android",
+            goldens: json!([]),
             calls: Vec::new(),
         }
     }
@@ -70,12 +89,36 @@ impl Methods for Fake {
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         self.calls.push((method.to_owned(), params.clone()));
         let device = params["device"].as_str().unwrap_or_default().to_owned();
+        if method == "devices" {
+            self.clock.set(self.clock.get() + self.look_ms);
+        }
+        if self.free_at.as_ref().is_some_and(|(at, _)| self.clock.get() >= *at)
+            && let Some((_, id)) = self.free_at.take()
+        {
+            self.leases.remove(&id);
+        }
+        if self.admits_at.is_some_and(|at| self.clock.get() >= at) {
+            self.verdict = "admit";
+        }
         match method {
+            "golden_list" => Ok(self.goldens.clone()),
+            "clone" => {
+                let name = params["name"].as_str().expect("name").to_owned();
+                self.devices.insert(name.clone(), "Shutdown");
+                Ok(
+                    json!({"udid": name, "name": name, "state": "Shutdown", "platform": self.platform, "form_factor": "phone", "available": true}),
+                )
+            }
+            "device_snapshot" if params["action"] == "restore" => Ok(self.restore_answer.clone()),
+            "device_snapshot" => {
+                let names = self.snapshots.get(&device).cloned().unwrap_or_default();
+                Ok(json!({"snapshots": names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()}))
+            }
             "devices" => Ok(Value::Array(
                 self.devices
                     .iter()
                     .map(|(id, st)| {
-                        json!({"udid": id, "name": id, "state": st, "platform": "android", "form_factor": "phone",
+                        json!({"udid": id, "name": id, "state": st, "platform": self.platform, "form_factor": "phone",
                         "sub_platform": "android", "device_type_id": "pixel_8", "available": true,
                         "runtime_id": "system-images;android-35;google_apis;arm64-v8a"})
                     })
@@ -728,4 +771,173 @@ fn a_hosted_device_row_is_a_full_device_info_marked_remote() {
     assert_eq!(remote_device_rows(&dir)[0]["available"], false);
     list_with(&mut t, &dir, &mut providers, &json!({}), 3_000).expect("lists");
     assert_eq!(remote_device_rows(&dir)[0]["available"], true);
+}
+
+/// Joins the farm's queue of the state directory as another process would.
+fn queued_ahead(dir: &Path, method: &str) -> sim_host::farm::Ticket {
+    let entry = sim_host::farm::Entry { pid: 4242, method: method.into(), subject: "a test".into(), devices: vec!["X".into()] };
+    sim_host::farm::Farm::at(dir.join("farm")).join(entry).expect("joins")
+}
+
+fn waiting(timeout_s: u64) -> Value {
+    json!({"requirements": {"platform": "android", "form_factor": "phone"}, "admission": "wait", "timeout_s": timeout_s, "one_shot": true})
+}
+
+#[test]
+fn an_open_that_waits_gets_the_device_when_it_is_freed_and_says_how_long_it_waited() {
+    let dir = state_dir("wait-freed");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    t.leases.insert("a".into(), "someone".into());
+    // Each look takes a second; the holder lets go during the fourth.
+    t.look_ms = 1_000;
+    t.free_at = Some((5_000, "a".into()));
+    let out = t.open(&dir, &waiting(60)).expect("opens");
+    assert_eq!((&out["device"], &out["admission"]), (&json!("a"), &json!("reuse")));
+    let waited = out["receipt"]["acquisition"]["admission_wait_ms"].as_u64().expect("measured");
+    assert!((3_000..=5_000).contains(&waited), "{out}");
+    let acquires = t.called("device_lease").iter().filter(|p| p["action"] == "acquire").count();
+    assert_eq!(acquires, 1, "no lease is asked for while it waits");
+    assert!(sim_host::farm::Farm::at(dir.join("farm")).queue().expect("queue").is_empty(), "it left the queue");
+    // An open that doesn't ask to wait measures nothing.
+    let plain = t.open(&state_dir("wait-plain"), &want());
+    assert!(plain.expect_err("held").starts_with("device_cap:"));
+}
+
+#[test]
+fn an_open_that_waits_on_the_host_boots_when_it_admits_or_times_out_retryable() {
+    let dir = state_dir("wait-host");
+    let mut t = Fake::new(&[("Pixel", "Shutdown")]);
+    (t.look_ms, t.verdict, t.admits_at) = (1_000, "hold", Some(4_000));
+    let out = t.open(&dir, &waiting(60)).expect("opens");
+    assert_eq!((&out["admission"], t.called("boot").len()), (&json!("create"), 1));
+
+    let dir = state_dir("wait-timeout");
+    let mut t = Fake::new(&[("Pixel", "Shutdown")]);
+    (t.look_ms, t.verdict) = (1_000, "backoff");
+    let err = t.open(&dir, &waiting(5)).expect_err("never admitted");
+    assert!(err.starts_with("host_backoff: no device was admitted within timeout_s 5") && err.contains("retry_after_ms 30000"), "{err}");
+    let detail = sim_core::error_detail::classify(&err);
+    assert_eq!((detail.retryable, detail.retry_after_ms), (true, Some(30_000)));
+    assert!(t.leases.is_empty() && t.called("boot").is_empty());
+    assert!(sim_host::farm::Farm::at(dir.join("farm")).queue().expect("queue").is_empty());
+
+    let mut bad = want();
+    bad["admission"] = json!("ignore");
+    assert!(t.open(&dir, &bad).expect_err("no such mode").starts_with("invalid_requirement: admission is wait or refuse"));
+}
+
+/// Arrival order: a device an earlier open waits for is left to it, and a boot queued earlier goes first.
+#[test]
+fn an_open_that_waits_leaves_the_ones_ahead_their_turn() {
+    let dir = state_dir("wait-order");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Booted")]);
+    t.look_ms = 1_000;
+    let mut first = queued_ahead(&dir, "session_open");
+    first.wait_for_devices(vec!["a".into()]).expect("says so");
+    let second = t.open(&dir, &waiting(5)).expect("the other device is free");
+    assert_eq!(second["device"], "b");
+    let err = t.open(&dir, &waiting(5)).expect_err("a is the first one's");
+    assert!(err.starts_with("device_cap: no device was admitted within timeout_s 5"), "{err}");
+    // One that hasn't said what it waits for may want any of them.
+    first.wait_for_devices(Vec::new()).expect("says so");
+    assert!(t.open(&dir, &waiting(5)).expect_err("choosing").contains("a session ahead is choosing its device"));
+    drop(first);
+    assert_eq!(t.open(&dir, &waiting(5)).expect("its turn")["device"], "a");
+
+    // A boot ahead holds back an open that has to boot, not one that finds a device running.
+    let dir = state_dir("wait-boots");
+    let mut t = Fake::new(&[("on", "Booted"), ("off", "Shutdown")]);
+    t.look_ms = 1_000;
+    let boot = queued_ahead(&dir, "boot");
+    assert_eq!(t.open(&dir, &waiting(5)).expect("reuses")["device"], "on");
+    let err = t.open(&dir, &waiting(5)).expect_err("behind the boot");
+    assert!(err.starts_with("host_hold:") && err.contains("queue: 1 ahead of this one (first: pid 4242's boot of X, waiting)"), "{err}");
+    drop(boot);
+    assert_eq!(t.open(&dir, &waiting(5)).expect("its turn")["device"], "off");
+}
+
+/// A device that can't be made ready isn't tried again and again while others are waited for.
+#[test]
+fn an_open_that_waits_tries_a_failing_device_once() {
+    let dir = state_dir("wait-app");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    t.look_ms = 1_000;
+    let mut p = waiting(60);
+    p["requirements"]["apps"] = json!(["com.gone"]);
+    assert!(t.open(&dir, &p).expect_err("no app").starts_with("app_unavailable:"));
+    t.devices.insert("b".into(), "Booted");
+    t.apps.insert("b".into(), vec!["com.gone".into()]);
+    t.leases.insert("b".into(), "someone".into());
+    t.calls.clear();
+    t.free_at = Some((t.clock.get() + 4_000, "b".into()));
+    assert_eq!(t.open(&dir, &p).expect("the other has it")["device"], "b");
+    let tries = t.called("device_lease").iter().filter(|p| p["action"] == "acquire" && p["device"] == "a").count();
+    assert_eq!(tries, 1);
+}
+
+fn at_state(name: &str) -> Value {
+    json!({"requirements": {"platform": "android", "state": name}})
+}
+
+#[test]
+fn session_open_restores_the_snapshot_its_requirement_names() {
+    let dir = state_dir("state-snapshot");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Shutdown")]);
+    t.snapshots.insert("b".into(), vec!["signed-in".into()]);
+    t.apps.insert("b".into(), vec!["com.example".into()]);
+    let mut p = at_state("signed-in");
+    p["requirements"]["apps"] = json!(["com.example"]);
+    let out = t.open(&dir, &p).expect("opens");
+    assert_eq!(out["device"], "b", "the booted one doesn't have it");
+    assert_eq!(out["receipt"]["acquisition"]["baseline"], json!({"name": "signed-in", "kind": "snapshot"}));
+    assert!(out["receipt"]["acquisition"]["restore_ms"].is_u64());
+    let restore = t.called("device_snapshot").into_iter().find(|p| p["action"] == "restore").expect("restored");
+    assert_eq!((&restore["device"], &restore["name"], &restore["owner"]), (&json!("b"), &json!("signed-in"), &out["owner"]));
+    // Held, it is waited for or refused as any other device; a state nobody has never comes.
+    assert!(t.open(&dir, &p).expect_err("held").starts_with("device_cap:"));
+    let err = t.open(&dir, &at_state("nope")).expect_err("no such state");
+    assert!(err.starts_with("state_unavailable: no matching device has a snapshot `nope`"), "{err}");
+    assert!(!sim_core::error_detail::classify(&err).retryable);
+    assert!(t.open(&dir, &at_state(" ")).expect_err("blank").starts_with("invalid_requirement:"));
+}
+
+#[test]
+fn a_state_that_was_not_restored_fails_the_open_and_gives_the_device_back() {
+    for answer in [json!({"clean": false, "failed": [{"step": "app"}]}), json!({"clean": true, "missing": ["com.gone"]}), Value::Null] {
+        let dir = state_dir("state-unclean");
+        let mut t = Fake::new(&[("a", "Shutdown")]);
+        t.snapshots.insert("a".into(), vec!["s".into()]);
+        t.restore_answer = answer.clone();
+        let err = t.open(&dir, &at_state("s")).expect_err("not restored");
+        assert!(err.starts_with("state_unavailable: a: device_snapshot couldn't put all of `s` back"), "{answer}: {err}");
+        assert!(t.leases.is_empty() && t.devices["a"] == "Shutdown", "{answer}: off again, and free");
+        assert!(Store::new(&dir).read().expect("store").is_empty());
+    }
+}
+
+#[test]
+fn a_golden_is_cloned_once_and_reset_after() {
+    let dir = state_dir("state-golden");
+    let mut t = Fake::new(&[("GOLD", "Shutdown"), ("other", "Booted")]);
+    t.platform = "ios";
+    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true}]);
+    let p = json!({"requirements": {"platform": "ios", "state": "golden-17"}});
+    let first = t.open(&dir, &p).expect("opens");
+    assert_eq!((&t.called("clone")[0]["device"], &first["created"]), (&json!("GOLD"), &json!(true)));
+    let baseline = json!({"name": "golden-17", "kind": "golden", "golden": "GOLD"});
+    assert_eq!(first["receipt"]["acquisition"]["baseline"], baseline);
+    assert_eq!(t.called("reset")[0]["action"], "capture", "the clone's own baseline is the golden's state");
+    let now = t.clock.get();
+    close(&mut t, &dir, &json!({"session": first["session"]}), now).expect("closes");
+    t.calls.clear();
+    let second = t.open(&dir, &p).expect("opens again");
+    assert_eq!((&second["device"], &second["receipt"]["acquisition"]["baseline"]), (&first["device"], &baseline));
+    assert_eq!((t.called("clone").len(), &t.called("reset")[0]["action"]), (0, &json!("apply")));
+    // The golden itself is never handed out, whatever the requirement.
+    let plain = json!({"requirements": {"platform": "ios"}});
+    assert_eq!(t.open(&dir, &plain).expect("the other")["device"], "other");
+    assert!(t.open(&dir, &plain).expect_err("nothing left but the golden").starts_with("device_cap:"));
+    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": false, "stale_reason": "its runtime changed"}]);
+    let err = t.open(&dir, &p).expect_err("stale");
+    assert!(err.starts_with("state_unavailable: the golden `golden-17` is stale (its runtime changed)"), "{err}");
 }

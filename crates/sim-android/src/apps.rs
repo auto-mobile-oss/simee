@@ -1103,14 +1103,23 @@ fn install_result(ok: bool, text: &str) -> Result<(), String> {
     Err(failure("adb", if reason.is_empty() { text } else { reason }))
 }
 
-/// An error from a command's output, its last line if it printed any.
+/// An error from a command's output, its last line if it printed any. `device_lost` when it is adb
+/// saying the device went away.
 pub(crate) fn failure(what: &str, text: &str) -> String {
     let text = text.trim();
+    let what = if adb_lost(text) { format!("device_lost: {what}") } else { what.to_owned() };
     if let Some(cause) = sim_core::shell_error::cause(text) {
         return format!("{what} failed: {cause}");
     }
     let line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output");
     format!("{what} failed: {}", line.trim())
+}
+
+/// Whether adb's own error, not the command's output, says the device is gone.
+fn adb_lost(text: &str) -> bool {
+    text.lines()
+        .map(|l| l.trim().trim_start_matches("adb: ").trim_start_matches("error: "))
+        .any(|l| l == "device offline" || l == "no devices/emulators found" || (l.starts_with("device '") && l.ends_with("' not found")))
 }
 
 /// `package`'s first launcher component (`com.example.app/.MainActivity`) in `cmd package
@@ -1272,7 +1281,11 @@ mod tests {
             Err("adb failed: adb: failed to install a.apk: Failure [INSTALL_PARSE_FAILED_NOT_APK]".into())
         );
         assert!(install_result(true, "").expect_err("silence isn't success").contains("no `Success`"));
-        assert!(install_result(false, "error: device offline").expect_err("offline").contains("device offline"));
+        for gone in ["error: device offline", "adb: device 'emulator-5554' not found", "error: no devices/emulators found"] {
+            let e = install_result(false, gone).expect_err("gone");
+            assert_eq!(e, format!("device_lost: adb failed: {gone}"));
+        }
+        assert!(failure("app", "opened device 'x' not found\nodd").starts_with("app failed: "));
     }
 
     #[test]

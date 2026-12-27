@@ -97,7 +97,7 @@
     {"name": "prototype_platform_secureStorage_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_sensors_v1", "spec": true, "on": []},
     {"name": "prototype_platform_settings_v1", "spec": true, "on": []},
-    {"name": "prototype_platform_share_v1", "spec": true, "on": []},
+    {"name": "prototype_platform_share_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_simulation_v1", "spec": false, "on": ["ctrlproxy"]},
     {"name": "prototype_platform_sound_v1", "spec": true, "on": []},
     {"name": "prototype_platform_test_v1", "spec": true, "on": []},

@@ -67,7 +67,8 @@ struct PrototypeViewerLayoutLoader {
         var fonts: [String: String] = [:]
         var problems = saved.problems
         for id in saved.assets.keys.sorted() {
-            guard let asset = saved.assets[id] else { continue }
+            // No renderer here plays a saved video or sound yet, so media has nothing to register with.
+            guard let asset = saved.assets[id], !asset.isMedia else { continue }
             let registered: Bool
             if asset.isFont {
                 let face = registrar.registerFont(id: asset.id, data: asset.data)

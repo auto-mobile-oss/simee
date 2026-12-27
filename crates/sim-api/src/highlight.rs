@@ -115,6 +115,7 @@ fn no_stock_path(platform: Platform) -> String {
 
 pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (platform, device) = crate::methods::resolve(s, p)?;
+    let device = crate::methods::ios_state_id(s, platform, &device)?;
     let store = store()?;
     run(&store, platform, &device, p, now_ms())
 }

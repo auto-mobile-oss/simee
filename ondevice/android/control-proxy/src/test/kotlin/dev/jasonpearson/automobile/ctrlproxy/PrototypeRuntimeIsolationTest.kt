@@ -233,6 +233,7 @@ class PrototypeRuntimeIsolationTest {
         "audio",
         "links",
         "settings",
+        "share",
       )
     private val ACTIVITY_IDENTITY_MODULES = setOf("biometric", "secureStorage")
     private val ACTIVITY_MODULES = SERVICE_MODULES + ACTIVITY_IDENTITY_MODULES + "permissions"

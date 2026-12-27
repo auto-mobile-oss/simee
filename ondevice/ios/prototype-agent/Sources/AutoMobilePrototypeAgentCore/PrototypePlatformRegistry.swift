@@ -180,6 +180,11 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        if let share = modules["share"] as? PrototypeShareModule {
+            let module = share.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
         if let media = modules["media"] as? PrototypeFakeMediaModule {
             let module = media.forPresentation()
             scoped[module.name] = module
@@ -228,6 +233,11 @@ public final class PrototypePlatformRegistry {
     func configureMedia(for spec: PrototypeSpec?) -> Bool {
         (modules["media"] as? PrototypeFakeMediaModule)?
             .configure(prototypeId: spec?.id, media: spec?.media, data: spec?.data) ?? false
+    }
+
+    /// Where `share.open` reads the presented prototype's images and files.
+    func useShareAssets(_ assets: @escaping () -> (any PrototypeUploadAssetSource)?) {
+        (modules["share"] as? PrototypeShareModule)?.assets = assets
     }
 
     func notificationRefusal(for spec: PrototypeSpec) -> String? {
@@ -282,6 +292,7 @@ public final class PrototypePlatformRegistry {
         permissionAuthorities: [String: any PrototypePermissionAuthority] = [:],
         biometric: (any PrototypeBiometricSource)? = nil,
         secureStorage: (any PrototypeSecureValueStore)? = nil,
+        share: (any PrototypeShareSheet)? = nil,
         fakeMedia: Bool = false
     )
         -> PrototypePlatformRegistry
@@ -299,6 +310,7 @@ public final class PrototypePlatformRegistry {
         if let biometric { modules.append(PrototypeBiometricModule(source: biometric, bundle: bundle)) }
         if let sensors { modules.append(PrototypeSensorsModule(source: sensors, bundle: bundle)) }
         if let secureStorage { modules.append(PrototypeSecureStorageModule(store: secureStorage)) }
+        if let share { modules.append(PrototypeShareModule(sheet: share)) }
         if let permissions {
             modules.append(PrototypePermissionsModule(
                 source: permissions,
@@ -322,6 +334,7 @@ public final class PrototypePlatformRegistry {
         permissionAuthorities: [String: any PrototypePermissionAuthority] = [:],
         biometric: (any PrototypeBiometricSource)? = nil,
         secureStorage: (any PrototypeSecureValueStore)? = nil,
+        share: (any PrototypeShareSheet)? = nil,
         notifications: (any NotificationCenterClient)? = nil,
         webView: PrototypeWebViewModule? = nil
     )
@@ -337,6 +350,7 @@ public final class PrototypePlatformRegistry {
         if let biometric { modules.append(PrototypeBiometricModule(source: biometric, bundle: bundle)) }
         if let sensors { modules.append(PrototypeSensorsModule(source: sensors, bundle: bundle)) }
         if let secureStorage { modules.append(PrototypeSecureStorageModule(store: secureStorage)) }
+        if let share { modules.append(PrototypeShareModule(sheet: share)) }
         if let permissions {
             modules.append(PrototypePermissionsModule(
                 source: permissions,
@@ -384,6 +398,8 @@ public final class PrototypePlatformRegistry {
 struct PrototypePlatformJob: Sendable {
     let call: PlatformCall
     let timeoutMs: Int
+    /// Whether the call may wait for the user without a deadline; see `runPlatform`.
+    var waitsForUser = false
 }
 
 enum PrototypePlatformCommand {
