@@ -64,3 +64,6 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
 - #4056: `PrototypeSpecModels.generated.kt` (and the iOS agent's `.swift`) is written by simee's
   `cargo xtask prototype-models`, a port of upstream's TypeScript generator.
+- #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in CtrlProxy and the app shell.
+  `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.
+- #4074: a scroll's `edgeEffect` is drawn as a gradient fade and `prototype_scroll_edge_effect_v1` is advertised.

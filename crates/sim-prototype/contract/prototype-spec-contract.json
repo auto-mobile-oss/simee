@@ -27984,23 +27984,25 @@
       "android": "material"
     },
     "switch": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "checkbox": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "iOS has no checkbox control. The node is a circle that fills with a checkmark, as when choosing several rows of a system list."
     },
     "button": {
       "ios": "native",
       "android": "material"
     },
     "radioGroup": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "iOS has no radio button. The options are rows with a checkmark after the chosen one, as in a Settings list."
     },
     "select": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "listItem": {
@@ -28028,7 +28030,7 @@
       "android": "material"
     },
     "segmentedButton": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "topAppBar": {

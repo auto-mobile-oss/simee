@@ -133,6 +133,8 @@ pub enum Refusal {
     Invalid(String),
     /// A good token without the scopes this server needs: 403 `insufficient_scope`.
     Scope(Vec<String>),
+    /// A session-scoped token whose session ended, as the `session_ended:` error that says why (#5465).
+    Ended(String),
 }
 
 impl Refusal {
@@ -140,12 +142,17 @@ impl Refusal {
         if matches!(self, Refusal::Scope(_)) { 403 } else { 401 }
     }
 
-    /// The `WWW-Authenticate` value, pointing at the metadata.
-    pub fn challenge(&self, metadata_url: &str) -> String {
-        let base = format!("Bearer realm=\"simee\", resource_metadata=\"{metadata_url}\"");
+    /// The `WWW-Authenticate` value, pointing at the metadata where there is some. Without it, only an
+    /// ended session is told from a token that never was.
+    pub fn challenge(&self, metadata_url: Option<&str>) -> String {
+        let realm = "Bearer realm=\"simee\"";
+        let base = metadata_url.map_or_else(|| realm.to_owned(), |url| format!("{realm}, resource_metadata=\"{url}\""));
         match self {
             Refusal::Missing => base,
-            Refusal::Invalid(why) => format!("{base}, error=\"invalid_token\", error_description=\"{}\"", quoted(why)),
+            Refusal::Invalid(_) | Refusal::Scope(_) if metadata_url.is_none() => base,
+            Refusal::Invalid(why) | Refusal::Ended(why) => {
+                format!("{base}, error=\"invalid_token\", error_description=\"{}\"", quoted(why))
+            }
             Refusal::Scope(scopes) => format!("{base}, error=\"insufficient_scope\", scope=\"{}\"", quoted(&scopes.join(" "))),
         }
     }
@@ -154,6 +161,7 @@ impl Refusal {
         match self {
             Refusal::Missing => "a bearer token is required".into(),
             Refusal::Invalid(why) => format!("the access token is not accepted: {why}"),
+            Refusal::Ended(why) => why.clone(),
             Refusal::Scope(scopes) => format!("the access token needs the scope {}", scopes.join(" ")),
         }
     }

@@ -557,14 +557,19 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 - **Created**: only when no device matches at all (every match held stays `device_cap`), under the
   host's verdict. `sim_core::broker::requirement::provision` picks the device type and runtime from
   what is installed. Without a defaults source an omitted `os` is the newest installed release that
-  fits, not "never the newest" as above. The device is tagged `created_by: broker` and its `reset`
-  baseline is captured before anything is installed. It isn't deleted at close: the next open of the
+  fits, not "never the newest" as above. The device is tagged `created_by: broker`. It isn't deleted at close: the next open of the
   requirement reuses it, and `reclaim {created_by: "broker"}` removes the ones left.
 - **`hardware.exact`** is compared to a device's type (`device_type_id`: the simulator device type, or the AVD's
   `hw.device.name`), never to its name or UDID (#5567): a simulator somebody named `iPhone 16` isn't one for
   that. A product model or display name is turned into the type first (`find_type`).
 - **A namespace's first open** makes the namespace's iOS device set, `<state dir>/ios-set` (#5505). A set named
   any other way must exist, as for every method but `create`.
+- **Baseline** (#5570): a device with no `reset` record has one captured after the boot (and `state`) and before
+  anything is installed, whether the open made it, booted it or found it running, so the close has something to
+  go back to. The receipt's `reset_baseline` says whose it is. simee can't tell whether a device that was here
+  already is clean, so such a capture is `unverified`, unless a `state` was just restored. A failed capture
+  admits an existing device with `no_baseline`: a form factor or physical device `reset` can't read is still
+  usable, and refusing would shut it out. For a device the open just made it fails the open, and the device goes.
 - **`apps`**: an entry with a path separator is a file to install (absolute, `if_changed`), any other
   an id that must be there. They stay out of the profile key. What the open added is in the session's
   record, so the session's end removes it even where the device has no baseline.

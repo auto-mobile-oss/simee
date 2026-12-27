@@ -288,8 +288,7 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
 /// the orphan watchdog start there (`daemon.rs`). Its error ends the server.
 pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnOnce(&Running) -> io::Result<()>) -> io::Result<()> {
     let running = start(backend, config)?;
-    let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
-    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr()));
+    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {}", running.url()));
     match running.tls_fingerprint() {
         Some(fingerprint) => {
             sim_core::serve_log::info(
@@ -381,6 +380,12 @@ impl Running {
     /// The address bound (with the port the OS chose for port 0).
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The endpoint at that address, such as `http://127.0.0.1:8379/mcp`: `https` with TLS.
+    pub fn url(&self) -> String {
+        let scheme = if self.shared.tls.is_some() { "https" } else { "http" };
+        format!("{scheme}://{}{ENDPOINT}", self.addr)
     }
 
     /// Blocks while the server accepts connections.
@@ -1130,6 +1135,9 @@ impl Shared {
         if let Some(scope) = self.scopes.check(authorization) {
             return Ok((scope.token().to_owned(), Some(scope)));
         }
+        if let Some(why) = self.scopes.why_ended(authorization) {
+            return Err(oauth::Refusal::Ended(why));
+        }
         let by_token = self.tokens.as_ref().and_then(|t| t.check(authorization));
         match (by_token, &self.oauth) {
             (Some(token), _) => Ok((token, None)),
@@ -1786,15 +1794,21 @@ impl Exchange<'_> {
                     self.slot.release_peer();
                 }
                 Err(refusal) => {
-                    let challenge = match &self.shared.oauth {
-                        Some(oauth) => refusal.challenge(oauth.metadata_url()),
-                        None => "Bearer realm=\"simee\"".to_owned(),
-                    };
+                    let challenge = refusal.challenge(self.shared.oauth.as_ref().map(oauth::Validator::metadata_url));
+                    let headers = [("WWW-Authenticate", challenge)];
+                    if let oauth::Refusal::Ended(why) = &refusal {
+                        // The client can tell its session's end from a wrong token (#5465).
+                        let detail = sim_core::error_detail::classify(why).to_json(None);
+                        let error = json!({"code": INVALID_REQUEST, "message": why, "data": {"error_detail": detail}});
+                        let body = json!({"jsonrpc": "2.0", "id": null, "error": error}).to_string();
+                        let _ = write_response(self.stream(), refusal.status(), &headers, body.as_bytes(), true);
+                        return false;
+                    }
                     let message = match &self.shared.oauth {
                         Some(_) => refusal.message(),
                         None => "a valid bearer token is required".to_owned(),
                     };
-                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &[("WWW-Authenticate", challenge)]);
+                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &headers);
                 }
             }
         }

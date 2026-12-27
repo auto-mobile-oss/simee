@@ -1821,7 +1821,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `ondevice-android` (cut from the pipeline for now, as below): mek's `bazel` job carries `report: "ondevice-android"`
+- `ondevice-android` (a trial since 2026-12-27: mek runs it beside `ci.yml`'s job, and `MEK_JOBS` doesn't name it): mek's `bazel` job carries `report: "ondevice-android"`
   (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
   (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
@@ -1848,7 +1848,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   safe while runs are queued or running: on every pull request `ci-ok` wants each of these jobs passed on GitHub or
   listed by `mek-route` as answered, whatever the variable says by then. A push to main, the nightly run and a dispatch run every job on GitHub.
 
-The pipeline runs `ci.yml`'s Linux Rust jobs, each cargo command on a warm slot of its own, and no other machine job.
+The pipeline runs `ci.yml`'s Linux Rust jobs, each cargo command on a warm slot of its own, and `ondevice-android`, and no other machine job.
 The jobs, for the `MEK_JOBS` switch:
 
 - `linux-lint`: `lint` and `rustdoc` with profile `ci`, and `lint` with the codec features. `rustdoc` checks private
@@ -1863,11 +1863,10 @@ The jobs, for the `MEK_JOBS` switch:
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
 
 Cut, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
-website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `ondevice-android` (`bazel`), `kvm-arm64-smoke`, and
+website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
 (owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor
-`all`:** `ci.yml` would skip the job, and `ci-ok` would take a verdict that never ran it. Only `ondevice-android` is safe:
-with no check of its name it runs on GitHub once mek's verdict is in.
+`all`:** `ci.yml` would skip the job, and `ci-ok` would take a verdict that never ran it.
 
 ## Fly runners
 
