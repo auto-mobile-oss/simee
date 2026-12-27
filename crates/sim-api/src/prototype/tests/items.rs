@@ -141,6 +141,37 @@ fn a_pick_is_answered_with_items_made_of_the_files() {
 }
 
 #[test]
+fn a_voice_note_is_answered_with_an_audio_file() {
+    let dir = Scratch::new("simee-items");
+    let note = file(&dir, "note.m4a", b"\0\0\0\x20ftypM4A and sound");
+    let (client, seen) = fake(vec![], keeper(|_| None));
+    let mut state = state_with(client);
+    let queued = call(&mut state, simulate("audioRecorder.stop", &[&note])).unwrap();
+    assert_eq!((&queued["queued"], &queued["items"][0]["name"]), (&json!("audioRecorder.stop"), &json!("note.m4a")), "{queued}");
+    call(&mut state, media("inject", json!({"files": [note]}))).unwrap();
+    drop(state);
+    let seen = seen.join().unwrap();
+    assert_eq!(seen[1]["mimeType"], "audio/mp4");
+    let outcome = seen.iter().find(|r| r["type"] == "queue_prototype_call_outcome").unwrap();
+    assert_eq!(outcome["outcome"], json!({"result": {"media": ["media:1"]}}));
+
+    let bad = |call: &str, path: &PathBuf| parse(&simulate(call, &[path])).unwrap_err();
+    let picture = file(&dir, "a.png", PNG);
+    let fake = file(&dir, "fake.mp3", PNG);
+    let big = file(&dir, "big.m4a", b"\0\0\0\x20ftypM4A ");
+    std::fs::OpenOptions::new().write(true).open(&big).unwrap().set_len(33_554_433).unwrap();
+    for (e, want) in [
+        (bad("audioRecorder.stop", &picture), "to .m4a, .mp3 or .ogg files"),
+        (bad("audioRecorder.stop", &fake), "aren't audio/mpeg"),
+        (bad("audioRecorder.stop", &big), "at most 33554432"),
+        (bad("mediaLibrary.pick", &note), ".mp4 or .webm files"),
+        (bad("camera.capture", &note), ".mp4 or .webm files"),
+    ] {
+        assert!(e.contains(want), "{e}");
+    }
+}
+
+#[test]
 fn what_is_injected_can_be_written_where_a_spec_reads_it() {
     let dir = Scratch::new("simee-items");
     let one = file(&dir, "a.png", PNG);
