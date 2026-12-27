@@ -1,0 +1,25 @@
+{
+  "spec": {
+    "id": "b",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "requires": {
+      "platform": ["ble"],
+      "permissions": [
+        {
+          "name": "bluetooth",
+          "purpose": "Find your heart rate strap"
+        }
+      ]
+    },
+    "root": {
+      "type": "text",
+      "text": "{platform:/ble/devices}"
+    }
+  },
+  "expectedPath": "root.text",
+  "expectedMessage": "Unknown platform state /ble/devices"
+}
