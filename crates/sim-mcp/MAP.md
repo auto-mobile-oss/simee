@@ -9,7 +9,7 @@ the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no F
 - `docs/mcp-clients.md` (`simee mcp install`).
 - `client_gen.rs` (the generated half of the official clients, #4126: `clients/methods.json` and the Python wrappers and result types in `clients/python/src/simee/`, printed from `METHODS`, the input and output schemas and the error codes; `cargo xtask docs` rewrites them and a test fails when one is stale)
 - `client_types.rs` (the clients' result types, read from the output schemas: records, their names and the shared types)
-- `daemon.rs` (`--pid-file` and the orphan watchdog of `simee mcp --http` as a harness-private daemon, #3537)
+- `daemon.rs` (`--pid-file` and the orphan watchdog of `simee mcp --http` and `simee serve` as a harness-private daemon, #3537, #5463)
 - `docs_gen.rs` (the generated blocks of `docs/api.md` and `docs/mcp.md`, #1764: the method table, the toolsets and the tasks, printed from `METHODS`, the catalog and `tools::LONG_RUNNING`; `cargo xtask docs` rewrites them and a test fails when one is stale)
 - `drain.rs` (stop taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. `tests/conformance.rs` pins the protocol revisions and checks negotiation on both transports (the `MCP conformance` workflow; docs/mcp.md "Conformance"). Docs: `docs/mcp.md`
 - `keeper.rs` (`Keeper`, #5119: `session_heartbeat` every 2 s for the broker sessions opened through a server, until `session_close`, the session's end or the server's; it refuses the one-shot CLI's `one_shot` and `idle_s`)

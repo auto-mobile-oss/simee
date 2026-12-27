@@ -3,7 +3,7 @@
 `crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
 (`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
 process. It has no device code and no FFI; `sim-api`'s `prototype` method shows what it accepts on a
-device, and `prototype_export` writes it as Compose or SwiftUI code.
+device, and `prototype_export` writes it as Compose or SwiftUI code, or as a web page.
 
 | Piece | Module | What it does |
 | --- | --- | --- |
@@ -58,6 +58,34 @@ What this doesn't do:
 - Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
 - The node, image and depth limits are unchanged. Nobody has measured a renderer at ten times them
   (#4054).
+
+## As a web page
+
+`simee prototype-export spec.json --format web -o page.html` writes one HTML file. It opens from disk in a
+current browser, draws the spec in a device frame, and asks the network for nothing: its policy allows the
+script it holds, by hash, and `data:` images. The controls turn the frame, zoom it, pick a screen of the
+outermost stack, and set a foldable's posture; a tap on the prototype does nothing.
+
+The script is AutoMobile's own page renderer, minified (`crates/sim-prototype/src/web_page/page.js`; NOTICE.md
+beside the crate says which commit). It is carried as a file, so building or running simee needs no JavaScript
+tools. The Rust around it (`web_page`) writes the document, the spec as JSON and the images.
+
+| What | Rule |
+| --- | --- |
+| The page | At most 2 MiB (2,097,152 bytes), of which the script is 221,309 |
+| Images | The ones given as `assets`, in that order, each while it fits. One that doesn't is drawn as an empty box and listed in `images_missing`. They aren't scaled down or compressed again |
+| An image with no size of its own | One point a pixel, on every frame |
+| Frames | `--frame`: `pixel-9` (default), `iphone-16` and 12 more; an unknown name lists them |
+
+What the page doesn't do yet:
+
+- Icons are a box with the first letter of the name (`icons_missing` lists them): the shapes aren't in simee.
+- `webView`, `loadingIndicator`, `contextMenu` and `popover` are a box with the type's name.
+- A node's `testTag` is its element's `data-testid`; a node's `id` isn't in the document.
+- The script draws everything, so a browser with scripts off shows a sentence, and a tool that doesn't run
+  them sees no screen.
+- A JPEG's rotation tag is applied on every frame, though Android ignores it.
+- A page holds one revision of one prototype.
 
 ## Showing one on a device
 
@@ -215,6 +243,30 @@ so `connection` is never `connecting`, and a link the host turns off with the ad
 `ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
 `prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
 
+## Asking for location
+
+- **What asks.** A call the prototype makes, never opening or importing one: `permissions.request` with the name
+  `location`, or `location.request`. A `location` block on its own doesn't ask, on Android as on iOS. Its updates
+  start with the grant, without opening the prototype again. A `map`'s `showUserLocation` doesn't ask either.
+- **Where on Android** (#5556). ProtoViewer asks through `permissions.request` only: its import refuses
+  `location.request`, which is a sensitive call. An imported prototype can draw the position with a `map`'s
+  `showUserLocation` but can't read it: `location.updated` is refused too, and the position can't be copied into
+  its data. A prototype saved on CtrlProxy's launcher can use both calls. CtrlProxy's overlay has no activity to
+  show a prompt over, and the app shell's manifest declares no location permission: there nothing asks, and a
+  missing grant is `permission_denied` at once.
+- **The prompt.** `permissions.request` asks for fine and coarse together. So does `location.request` with
+  `accuracy: "precise"`, the default; `"approximate"` asks for coarse alone. An approximate location is a grant:
+  `/platform/permissions/location` is `granted`, as on iOS, positions say `approximate: true`, and nothing asks again.
+  After a refusal the state is `denied` and the next call asks again; after a refusal for good it is `blocked` and
+  no prompt shows. Android doesn't tell a new process about a refusal for good, so there the state reads
+  `notDetermined`, though still no prompt shows.
+- **`location.request` alone.** A refusal is `permission_denied`. With location services off the call is
+  `unavailable` (`disabled`) without a prompt. On Android `timeoutMs` (10 seconds by default) starts after the
+  prompt is answered; on iOS it includes the time in the prompt.
+- **One prompt at a time**, for every permission of the activity: while another is open the call ends with
+  `too_many_in_flight` in its event, which a location's `__meta` shows as `platform_error`. Calls to
+  `location.request` made while its prompt is open share the answer. Closing the prototype cancels it.
+
 ## ProtoViewer
 
 ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a
@@ -337,8 +389,9 @@ offline style; no bundled tile source or key; the APK size recorded (below).
   the last one applied from the spec or written is skipped, so the authored camera is never written
   back; where a `fit` left the map is written, as on iOS.
 - **`showUserLocation`** (#4683). A dot at the location module's position, tagged `<node id>/user`,
-  while the app is in the foreground and already holds the location permission. The map never asks
-  for it, and reading the position changes neither `/platform/location` nor its events.
+  while the app is in the foreground and holds the location permission, one granted while the prototype
+  is open included. The map never asks for it, and reading the position changes neither
+  `/platform/location` nor its events.
 - **In a `repeat`.** The row binds `camera.data`, `markers.path`, each `polylines[].path` and
   `onMarkerTap`; the marker's own placeholders wait for the marker's row. A marker alias with the
   repeat's name shadows it in `onMarkerTap`.

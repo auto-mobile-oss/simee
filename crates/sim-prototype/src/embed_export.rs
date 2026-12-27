@@ -18,7 +18,7 @@
 //! Object members come out in sorted order (`serde_json` sorts them), where AutoMobile keeps
 //! the authored order; the envelope's own members keep AutoMobile's order. The output is
 //! deterministic. [`embed_snippet`] also writes the page fragment that mounts an envelope with
-//! `@kaeawc/auto-mobile-prototype-web`; the page bundle itself is an input, as in `web_export`.
+//! `@kaeawc/auto-mobile-prototype-web`; that package is an input.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -191,7 +191,7 @@ fn reachable_names(value: &Value, names: &mut BTreeSet<String>, depth: usize) {
 /// The `<variant>/<name>` keys a spec can draw, sorted: every contract `iconName` slot in its own
 /// variant, each glyph a node draws implicitly, and each iconName-valid string in `state` or
 /// `data` in `filled` and in every variant an icon uses. The flag says the depth cap was hit.
-fn glyph_keys(spec: &Value) -> (Vec<String>, bool) {
+pub(crate) fn glyph_keys(spec: &Value) -> (Vec<String>, bool) {
     let mut found = Found { keys: BTreeSet::new(), variants: BTreeSet::from(["filled"]), too_deep: false };
     if let Some(rule) = contract().definition("spec") {
         walk(spec, rule, &mut found, 0);

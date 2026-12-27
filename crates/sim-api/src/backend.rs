@@ -122,6 +122,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `cmd package` install session (#4387; pushed and `pm` on Android 6 and older; simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
+    // `host_app` (#4487), no device. Native: an APK's activity on host ART. Stock, the same steps on a booted device, is to come.
+    ("host_app", Platform::Android, Support::All, Support::Missing),
     // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host or an Apple silicon Mac, the pinned prebuilt
     // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
     // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
@@ -218,12 +220,14 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `notifications` and `notification_post` (#2471) on Android: the same guest agent and `adb`
     // paths, `dumpsys notification --noredact` read the same way and `cmd notification post`.
     // iOS's `notifications` reads Notification Center by `observe`, and `notification` acts on
-    // either by `observe`, `act` and simee's input.
+    // either by `observe`, `act` and simee's input. iOS's `notification_post` is a push, by `push`'s
+    // two paths. On Android a channel and buttons are native only: `cmd` has no option for them.
     ("notifications", Platform::Android, Support::Since(30), Support::All),
     ("notifications", Platform::Ios, Support::All, Support::Missing),
     ("notification", Platform::Android, Support::All, Support::All),
     ("notification", Platform::Ios, Support::All, Support::Missing),
     ("notification_post", Platform::Android, Support::Since(30), Support::All),
+    ("notification_post", Platform::Ios, Support::All, Support::All),
     // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
     // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
     // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl
@@ -488,7 +492,7 @@ pub fn run<C, N, S>(
 /// of `foreground` reads.
 pub fn parity_ignored(method: &str) -> &'static [&'static str] {
     match method {
-        "screenshot" => &["png", "jpeg", "raw", "hash", "path"],
+        "screenshot" => &["png", "jpeg", "raw", "hash", "path", "captured_ns"],
         // How long each waited and how many changes it saw: the paths poll at different rates and
         // count different frames (every window vs the app's). Which app stock counted is its own.
         "wait_idle" => &["waited_ms", "frames", "polls", "bundle_id", "first_frame_ms", "ignored"],
@@ -645,6 +649,7 @@ mod tests {
                         include_str!("content_seed.rs"),
                         include_str!("android_resources.rs"),
                         include_str!("android_widgets.rs"),
+                        include_str!("host_app.rs"),
                         include_str!("host_test.rs"),
                         include_str!("android_car_prepare.rs"),
                         include_str!("system_alert.rs"),
