@@ -10,7 +10,7 @@ back
 tap Discover
 swipe 540,1900,540,500,1500
 swipe 540,1900,540,600,1500
-swipe 540,1900,540,1500,1500
+swipe 540,1900,540,1250,1500
 hold Long press for options
 tap Share
 tap Text

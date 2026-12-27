@@ -62,6 +62,8 @@ jobs:
           python3 -I scripts/host-art/activity/drive.py device out/device scripts/host-art/activity/playground.steps -- "$adb" -s emulator-5554 || true
           kill -INT "$emu"
           python3 -I scripts/host-art/activity/drive.py compare out/host out/device | tee out/compare.txt
+          python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" -q install pillow==11.3.0
+          "$RUNNER_TEMP/v/bin/python" scripts/host-art/activity/pictures.py out/host out/device | tee out/pictures.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
