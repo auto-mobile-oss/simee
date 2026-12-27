@@ -2,7 +2,7 @@
 //! the process's.
 
 use serde_json::Value;
-use sim_core::serve_log::{self, Flags, Settings};
+use simee_core::serve_log::{self, Flags, Settings};
 
 #[test]
 fn a_panic_is_one_json_line_in_the_log() {

@@ -978,7 +978,7 @@ mod device {
                 Kqueue(watch),
                 move || super::booted(&device_dir),
                 observer,
-                |line| sim_core::serve_log::warn("sim_prefs_links", line),
+                |line| sim_core::serve_log::warn("sim_prefs_links", &line),
             )
         }
     }
