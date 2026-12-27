@@ -227,7 +227,7 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
   [android.md](android.md#rendering-modes).
 - With no display, `CI` set or `-no-window`, a phone boots at 540x960 and 30 Hz, as in software mode;
   `emu -avd NAME -profile full` keeps the AVD's own screen.
-- Images need API 34 or newer. Of API 34's, `emu` refuses Wear OS and Automotive with the Play Store, and says
+- Images need API 34 or newer. Of API 34's, `emu` refuses Automotive with the Play Store and older phone images, and says
   why ([android.md](android.md#api-34-on-x86-64-linux)). arm64 images are refused.
 - arm64 Linux with KVM is a different board that no Android image has been booted on yet
   ([android.md](android.md#linux-hosts-with-kvm)).
