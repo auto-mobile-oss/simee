@@ -200,8 +200,11 @@ class PrototypeAuthModuleTest {
     shown.call("auth.signIn")
     assertEquals(listOf("success", "too_many_in_flight"), shown.outcomes())
     // Back answers the sheet, not the prototype.
+    assertTrue(shown.runtime.hasPoppableStack())
+    assertEquals(null, shown.runtime.backPreview())
     shown.runtime.handle(PrototypeInteraction.Back)
     runCurrent()
+    assertFalse(shown.runtime.hasPoppableStack())
     assertEquals("cancelled", shown.outcomes().last())
     assertTrue(shown.runtime.current.active)
     assertEquals(signedIn("u1"), shown.platform)

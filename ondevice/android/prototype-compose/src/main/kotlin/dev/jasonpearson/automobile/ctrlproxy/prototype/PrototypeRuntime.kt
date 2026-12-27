@@ -20,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -589,6 +590,8 @@ class PrototypeRuntime(
     }
   }
 
+  private var chooserWatch: Job? = null
+
   private val authModule: PrototypeAuthModule?
     get() = platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeAuthModule }
 
@@ -607,11 +610,21 @@ class PrototypeRuntime(
     platformDispatcher.subscribe()
     platformModulesStarted = true
     startPlatformUpdates()
+    watchSignInChooser()
+  }
+
+  /** Has the host look again at what Back does whenever the account chooser opens or closes. */
+  private fun watchSignInChooser() {
+    chooserWatch?.cancel()
+    chooserWatch = signInChooser?.let { chooser ->
+      requestScope.launch { chooser.drop(1).collect { exclusively {} } }
+    }
   }
 
   /** Hosts call this under their lock before replacement, reset or dismissal. */
   suspend fun cancelPlatformCalls() {
     platformModulesStarted = false
+    chooserWatch?.cancel()
     stopPlatformUpdates()
     platformDispatcher.cancel()
   }
@@ -779,6 +792,7 @@ class PrototypeRuntime(
   private fun allocateRevision(): Long = nextRevision?.invoke() ?: (current.revision + 1L)
 
   fun close() {
+    chooserWatch?.cancel()
     platformRegistry.modules.filterIsInstance<PrototypePermissionsModule>().forEach { it.detach() }
     locationModules().forEach { it.detach() }
     sensorsModules().forEach { it.detach() }
@@ -907,8 +921,7 @@ class PrototypeRuntime(
       // Hidden screens retain their paths but cannot take stack Back focus. If none is visible and
       // eligible, preserve the existing Back dismissal rather than changing a hidden screen.
       PrototypeInteraction.Back -> {
-        val chooser = signInChooser?.value
-        if (chooser != null) chooser.cancel() else if (!popTopmostStack()) dismiss()
+        if (!popTopmostStack()) dismiss()
       }
       is PrototypeInteraction.Tap -> control(emptyMap(), interaction.actions)
       is PrototypeInteraction.WebNavigation -> control(interaction.writes, interaction.actions)
@@ -1211,6 +1224,11 @@ class PrototypeRuntime(
   /** Framework-free Back policy; the controller serializes this with other interactions. */
   suspend fun popTopmostStack(): Boolean {
     if (!current.active) return false
+    // The account chooser covers the page, so it is what Back closes (#4094).
+    signInChooser?.value?.let {
+      it.cancel()
+      return true
+    }
     val root = renderModel().root
     val drawer = modalPrototypeSheets(root).lastOrNull { it.role == "drawer" }
     if (drawer != null) {
@@ -1231,7 +1249,8 @@ class PrototypeRuntime(
   /** Focus and Back dispatch use exactly the same visible target selection. */
   fun hasPoppableStack(model: PrototypeRenderModel = renderModel()): Boolean =
     current.active &&
-      (runtimeAdaptiveBack(model.root) != null ||
+      (signInChooser?.value != null ||
+        runtimeAdaptiveBack(model.root) != null ||
         modalPrototypeSheets(model.root).any { it.role == "drawer" } ||
         stackPopTarget(model.root, current.stacks) != null)
 
@@ -1245,6 +1264,7 @@ class PrototypeRuntime(
   }
 
   internal fun backPreview(): PrototypeRuntimeSnapshot? {
+    if (signInChooser?.value != null) return null
     if (runtimeAdaptiveBack(renderModel().root) != null) return null
     if (modalPrototypeSheets(renderModel().root).any { it.role == "drawer" }) return null
     val id = stackPopTarget(renderModel().root, current.stacks) ?: return null
