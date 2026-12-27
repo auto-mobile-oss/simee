@@ -3,7 +3,7 @@
 // and ci.yml's `mek-route` job takes those for the jobs the MEK_JOBS variable names: scripts/ci/mek-route.sh maps
 // each ci.yml job to its reports, so change both together. Without an answer the job runs on GitHub's runners.
 //
-// It runs ci.yml's Linux Rust jobs and nothing else on mek's machines. What was cut (the rest of `checks`, `ondevice-android`, the Windows and KVM runs mek started on GitHub's
+// It runs ci.yml's Linux Rust jobs on mek's machines and, as a trial beside ci.yml's job, `ondevice-android`. What was cut (the rest of `checks`, the Windows and KVM runs mek started on GitHub's
 // runners) is in this file's history and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
 // verdict would pass without it.
 //
@@ -40,7 +40,7 @@ const { rust, desktop, reach } = await plan({
       paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml"],
     },
     // scripts/ci/windows-scope.sh: the Windows test jobs run for a Windows-only file (sim-winpipe, emu-whpx, or a
-    // path naming windows outside docs, website and desktop). No job here reads it or `ondevice`; they stay because
+    // path naming windows outside docs, website and desktop). No job here reads it; it stays because
     // a path no rule covers runs everything.
     windows: {
       paths: ["crates/sim-winpipe/**", "crates/emu-whpx/**", "**/*windows*", "**/*Windows*"],
@@ -54,6 +54,8 @@ const { rust, desktop, reach } = await plan({
         "BUILD.bazel",
         "MODULE.bazel",
         "bazel/**",
+        "crates/sim-prototype/contract/**",
+        "crates/sim-prototype/testdata/prototype-spec/**",
         "ondevice/**",
         "scripts/ondevice-bazel-pin.py",
         "scripts/ondevice-build.sh",
@@ -139,4 +141,28 @@ await Promise.all([
     stale: "desktop/Cargo.lock",
   }),
   ...jobs,
+  // ondevice-android, a trial since 2026-12-27: nothing waits for its check until MEK_JOBS names the job, and ci.yml
+  // runs it too. The targets are the ones scripts/ondevice-build.sh --test builds (scripts/ci/test-mek-check.sh compares
+  // them). mek fetches with the network and builds offline on a warm slot, reading grotz through mek job's proxy.
+  bazel({
+    report: "ondevice-android", // the name scripts/ci/job-scope.sh maps the job to
+    command: "test",
+    configs: ["android", "ci"],
+    targets: [
+      "//ondevice/android:apks",
+      "//ondevice/android:dependency_boundaries",
+      "//bazel/android/testing:runner_test",
+      "//bazel/android/testing:host_art_dexer_test",
+      "//ondevice/android/protocol:tests",
+      "//ondevice/android/test-plan-validation:tests",
+      "//ondevice/android/junit-runner:tests",
+      "//ondevice/android/prototype-compose:tests",
+      "//ondevice/android/prototype-map-maplibre:tests",
+      "//ondevice/android/prototype-saved:tests",
+      "//ondevice/android/prototype-app-shell:tests",
+      "//ondevice/android/protoviewer:tests",
+      "//ondevice/android/auto-mobile-sdk:tests",
+      "//ondevice/android/control-proxy:tests",
+    ],
+  }),
 ]);
