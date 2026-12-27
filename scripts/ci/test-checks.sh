@@ -43,6 +43,7 @@ before=(
   'bash scripts/script-tests.sh'
   # Added since.
   'scripts/x86-coherence-mistakes.sh --check'
+  'python3 -I scripts/check-package-files.py'
 )
 listed=$(bash "$script" --list | cut -f3)
 missing=""

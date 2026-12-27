@@ -1377,19 +1377,29 @@ class DbQueryResult2(TypedDict):
     unchanged: bool
 
 
-class DbTablesResultItem(TypedDict):
+class _DbTablesResultItem(TypedDict):
     columns: List[DbTablesResultItemColumnsItem]
     name: Optional[str]
     sql: Optional[str]
     type: Optional[str]
 
 
-class DbTablesResultItemColumnsItem(TypedDict):
+class DbTablesResultItem(_DbTablesResultItem, total=False):
+    entities: List[str]
+
+
+class _DbTablesResultItemColumnsItem(TypedDict):
     default: Any
     name: Any
     not_null: bool
     pk: float
     type: Any
+
+
+class DbTablesResultItemColumnsItem(_DbTablesResultItemColumnsItem, total=False):
+    attribute: str
+    attribute_type: Optional[str]
+    relationship: str
 
 
 class DemoListResult(TypedDict):
@@ -2278,16 +2288,20 @@ class FrameStatsResult(TypedDict):
     age_ms: float
     deadline_missed: float
     device: str
+    fps_moving: Optional[float]
     high_input_latency: float
+    idle_gaps: float
     janky_frames: float
     janky_pct: Optional[float]
     missed_vsync: float
+    moving_s: float
     p50_ms: Optional[float]
     p90_ms: Optional[float]
     p95_ms: Optional[float]
     p99_ms: Optional[float]
     package: str
     platform: str
+    refresh_hz: Optional[float]
     reset: bool
     slow_bitmap_uploads: float
     slow_draw_commands: float
