@@ -58,7 +58,7 @@ the screen may differ from a device's; `exact: true` doesn't promise that it won
 `--strict` ends the run at the first entry that isn't on the list (`status: refused`), and refuses an APK with an
 unreviewed native library before it starts.
 
-The list has 52 entries: all that starting our Playground app uses, and most of what 18 steps through it do. A copy of
+The list has 57 entries: all that starting our Playground app uses on Android 15 and 16, and most of what 18 steps through it do. A copy of
 that app without its native library starts under `--strict` with `exact: true`. Expect other apps to reach calls that
 nobody has read yet; `stood_in` names them. A field that brings up the keyboard, a permission dialog, a name looked up
 on the network and an app's own native library always make a run inexact.
@@ -81,4 +81,5 @@ on the network and an app's own native library always make a run inexact.
   inside it.
 - A native library is listed because the APK has it, whether or not the app loads it.
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
-- The first version was tried with one app on an Apple silicon Mac. No run on Linux has been made.
+- `host_app` has been run with one app, our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64
+  (Android 15).

@@ -47,7 +47,7 @@ fn without_libraries(apk: &str, to: &Path) {
     let mut out = zip::ZipWriter::new(std::fs::File::create(to).expect("a copy"));
     for i in 0..from.len() {
         let entry = from.by_index_raw(i).expect("an entry");
-        if !entry.name().starts_with("lib/") {
+        if !entry.name().expect("a name").starts_with("lib/") {
             out.raw_copy_file(entry).expect("copied");
         }
     }
