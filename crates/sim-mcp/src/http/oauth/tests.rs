@@ -376,10 +376,10 @@ fn the_metadata_names_the_resource_its_servers_and_where_it_lives() {
 #[test]
 fn challenges_point_at_the_metadata_and_say_why() {
     let url = "https://h/.well-known/oauth-protected-resource/mcp";
-    assert_eq!(Refusal::Missing.challenge(url), format!("Bearer realm=\"simee\", resource_metadata=\"{url}\""));
-    let c = Refusal::Invalid("expired \"now\"\r\n".into()).challenge(url);
+    assert_eq!(Refusal::Missing.challenge(Some(url)), format!("Bearer realm=\"simee\", resource_metadata=\"{url}\""));
+    let c = Refusal::Invalid("expired \"now\"\r\n".into()).challenge(Some(url));
     assert!(c.ends_with("error=\"invalid_token\", error_description=\"expired now\""), "{c}");
-    let c = Refusal::Scope(vec!["a".into(), "b".into()]).challenge(url);
+    let c = Refusal::Scope(vec!["a".into(), "b".into()]).challenge(Some(url));
     assert!(c.ends_with("error=\"insufficient_scope\", scope=\"a b\""), "{c}");
     assert_eq!((Refusal::Missing.status(), Refusal::Scope(vec![]).status()), (401, 403));
 }

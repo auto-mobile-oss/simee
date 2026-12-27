@@ -299,6 +299,14 @@ jobs:
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           rm -r "$name"
+      # The method table for a client in any language, with the hash this build's `identity` answers (#4126,
+      # docs/clients.md): github-release attaches it with the archives.
+      - name: Add methods.json
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          scripts/release/methods-asset.sh "target/${{ matrix.target }}/dist/simee" dist/methods.json
+          cd dist
+          sha256sum methods.json > methods.json.sha256
       # The CLI alone. The desktop job replaces this zip with one that also carries
       # simee-desktop.exe (Scoop's Start menu shortcut, #2013); if that job fails, this one ships.
       - name: Package (Windows)

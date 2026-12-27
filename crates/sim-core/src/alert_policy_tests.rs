@@ -84,17 +84,18 @@ fn a_mode_never_answers_an_anr_or_a_crash_or_an_app_dialog() {
 
 #[test]
 fn a_match_entry_answers_what_the_mode_wont_and_beats_the_mode() {
-    let p = Policy { mode: Mode::Report, matches: vec![Match { text_contains: Some("NOT RESPONDING".into()), button: "wait".into() }] };
+    let p =
+        Policy { mode: Mode::Report, matches: vec![Match { text_contains: Some("NOT RESPONDING".into()), button: Some("wait".into()) }] };
     assert_eq!(pressed(&decide(&anr(false), &p)), Some("Wait"));
-    let p = Policy { mode: Mode::Allow, matches: vec![Match { text_contains: None, button: "don't allow".into() }] };
+    let p = Policy { mode: Mode::Allow, matches: vec![Match { text_contains: None, button: Some("don't allow".into()) }] };
     assert_eq!(pressed(&decide(&permission(0), &p)), Some("Don't allow"), "a match with no text fits every alert");
-    let p = Policy { mode: Mode::Allow, matches: vec![Match { text_contains: Some("camera".into()), button: "Don't allow".into() }] };
+    let p = Policy { mode: Mode::Allow, matches: vec![Match { text_contains: Some("camera".into()), button: Some("Don't allow".into()) }] };
     assert_eq!(pressed(&decide(&permission(0), &p)), Some("While using the app"), "its text isn't in this alert");
 }
 
 #[test]
 fn a_match_entry_cant_close_a_system_process() {
-    let p = Policy { mode: Mode::Report, matches: vec![Match { text_contains: None, button: "Close app".into() }] };
+    let p = Policy { mode: Mode::Report, matches: vec![Match { text_contains: None, button: Some("Close app".into()) }] };
     assert_eq!(decide(&anr(true), &p), Decision::Report);
     assert_eq!(pressed(&decide(&anr(false), &p)), Some("Close app"), "an app's own ANR may be closed by a named match");
 }
@@ -113,11 +114,58 @@ fn matches_parse_and_refuse_what_isnt_one() {
         json!([{"button": ""}]),
         json!([{"button": "x", "extra": 1}]),
         json!([{"button": "x", "text_contains": 3}]),
+        json!([{"button": "x", "leave": true}]),
+        json!([{"button": null}]),
+        json!([{"leave": false}]),
+        json!([{"leave": "yes"}]),
     ] {
         assert!(Policy::matches_from(Some(&bad)).is_err(), "{bad}");
     }
     let many: Vec<_> = (0..=MAX_MATCHES).map(|_| json!({"button": "x"})).collect();
     assert!(Policy::matches_from(Some(&json!(many))).is_err());
+}
+
+/// #5480: `leave` on a location prompt while the mode allows the rest.
+#[test]
+fn a_leave_entry_keeps_its_alert_showing_and_the_mode_answers_the_others() {
+    let p = Policy::parse(&json!({"mode": "allow", "match": [{"text_contains": "location", "leave": true}]})).expect("ok").expect("on");
+    let mut camera = permission(0);
+    camera.kind = Kind::Permission;
+    camera.title = Some("Allow Maps to take pictures?".into());
+    // The camera prompt is answered, then the location one is up: left at its first read, with no warning.
+    let mut io = Script::new(vec![Ok(Some(camera.clone())), Ok(Some(camera)), Ok(Some(permission(0)))]);
+    let r = run(Phase::After, &p, &mut io);
+    assert_eq!(io.pressed.len(), 1);
+    assert_eq!((r.answered.len(), r.reads), (1, 3));
+    assert!(r.warnings.is_empty() && !r.is_quiet(), "{r:?}");
+    let j = r.to_json();
+    assert_eq!((&j["left"], &j["alert"]["kind"]), (&json!(true), &json!("location")));
+    // Nothing left, nothing said.
+    assert!(run(Phase::After, &p, &mut Script::new(Vec::new())).to_json().get("left").is_none());
+}
+
+#[test]
+fn a_left_alert_is_not_over_the_answer_limit() {
+    let p = Policy::parse(&json!({"mode": "allow", "match": [{"text_contains": "location", "leave": true}]})).expect("ok").expect("on");
+    let mut reads = Vec::new();
+    for i in 0..MAX_ANSWERS_PER_ACTION {
+        let mut a = permission(0);
+        a.title = Some(format!("Allow number {i}?"));
+        reads.extend([Ok(Some(a.clone())), Ok(Some(a))]);
+    }
+    reads.push(Ok(Some(permission(0))));
+    let r = run(Phase::Before, &p, &mut Script::new(reads));
+    assert_eq!(r.answered.len(), MAX_ANSWERS_PER_ACTION as usize);
+    assert!(r.left.is_some() && r.warnings.is_empty(), "{r:?}");
+}
+
+#[test]
+fn a_policy_reads_back_what_it_writes() {
+    let p = json!({"mode": "allow_once", "match": [{"text_contains": "location", "leave": true}, {"button": "OK"}]});
+    let policy = Policy::parse(&p).expect("ok").expect("on");
+    assert_eq!(Policy::to_json(Some(&policy)), p);
+    assert_eq!(Policy::parse(&Policy::to_json(None)), Ok(None));
+    assert!(Policy::parse(&json!({})).is_err());
 }
 
 #[test]

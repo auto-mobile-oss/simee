@@ -283,8 +283,9 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         "encoder": core::encoder_report(os, sim_encode::available()),
         "features": support::evaluate(&host),
         "floors": support::FLOORS,
+        "directories": sim_core::dirs::report(),
         "findings": findings,
-        "summary": core::counts(&findings),
+        "summary": core::summary(&findings),
     }))
 }
 
@@ -311,6 +312,39 @@ mod tests {
         let found = images(&dir);
         assert_eq!(found, [core::Image { id: "system-images;android-36;google_apis;arm64-v8a".into(), abi: "arm64-v8a".into() }]);
         assert!(images(&dir.join("none")).is_empty());
+    }
+
+    /// Every API call `doctor` can print as a fix runs as printed (#5485): on each host with nothing
+    /// set up, with only another ABI's image, and with an adb that doesn't answer.
+    #[test]
+    fn every_method_fix_passes_the_methods_own_type_check() {
+        let mut calls = Vec::new();
+        for (os, arch) in [(HostOs::MacOs, "aarch64"), (HostOs::Linux, "x86_64"), (HostOs::Linux, "aarch64"), (HostOs::Windows, "x86_64")] {
+            let other_abi = core::Android {
+                adb: Some(core::Tool { path: "adb".into(), version: None }),
+                images: vec![core::Image { id: "system-images;android-36;google_apis;riscv64".into(), abi: "riscv64".into() }],
+                ..core::Android::default()
+            };
+            for android in [core::Android::default(), other_abi] {
+                let facts = Facts {
+                    host: Host { os: Some(os), ..Host::default() },
+                    arch: arch.into(),
+                    android,
+                    disk: vec![core::Disk { what: "AVDs", path: "/avd".into(), free_bytes: Some(1) }],
+                    ..Facts::default()
+                };
+                calls.extend(core::findings(&facts).into_iter().filter_map(|f| match f.fix {
+                    Some(core::Fix::Method { method, params }) => Some((method, params)),
+                    _ => None,
+                }));
+            }
+        }
+        assert!(calls.iter().any(|(_, p)| p["api"] == json!(36) && p["abi"].is_null()), "the fix for no image");
+        assert!(calls.iter().any(|(_, p)| p["api"] == json!(36) && p["abi"] == json!("x86_64")), "the fix for another ABI's image");
+        for (method, params) in calls {
+            assert!(crate::METHODS.iter().any(|(m, ..)| *m == method), "{method}");
+            assert_eq!(crate::schema::check_params(method, &params), Ok(()), "{method} {params}");
+        }
     }
 
     /// The method on this host: the report holds every part, and each warning or failure a fix.

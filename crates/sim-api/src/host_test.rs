@@ -31,7 +31,7 @@ use emu_hostart::run::{self, Job};
 use emu_hostart::{launch, runtime::Runtime};
 use emu_sdk::hostart::{self as provision, Pinned};
 use serde_json::{Value, json};
-use sim_core::host_art::{self, ApiProfile, Build};
+use sim_core::host_art::{self, ApiProfile, Build, Framework};
 use sim_core::host_test::{self, Ending, Run, Status, Test};
 use sim_core::platform::Platform;
 use sim_core::{bazel_test, gradle_test, junit_xml};
@@ -54,10 +54,10 @@ const DEFAULT_TIMEOUT_S: u64 = 900;
 /// The most processes one run may start.
 const MAX_JOBS: u64 = 16;
 /// The bytes of a process's output kept while it runs, and the part of them the answer carries.
-const OUTPUT_KEPT: usize = 64 << 10;
+pub(crate) const OUTPUT_KEPT: usize = 64 << 10;
 /// What is read of a Bazel query: a suite of many targets is some KB for each.
 const QUERY_KEPT: usize = 8 << 20;
-const OUTPUT_SHOWN: usize = 16 << 10;
+pub(crate) const OUTPUT_SHOWN: usize = 16 << 10;
 
 /// What the call asked for, checked.
 #[derive(Debug)]
@@ -93,7 +93,7 @@ fn paths(p: &Value, key: &str) -> Result<Vec<PathBuf>, String> {
     }
 }
 
-fn optional_path(p: &Value, key: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn optional_path(p: &Value, key: &str) -> Result<Option<PathBuf>, String> {
     match str_param(p, key) {
         None => Ok(None),
         Some("") => Err(format!("`{key}` is empty")),
@@ -172,22 +172,22 @@ pub(crate) fn options(p: &Value) -> Result<(u64, u32), String> {
 }
 
 /// Where things are on this host; a test points them at fakes.
-struct Host {
-    sdk_root: PathBuf,
-    runtime: Pinned,
-    layoutlib: Pinned,
+pub(crate) struct Host {
+    pub(crate) sdk_root: PathBuf,
+    pub(crate) runtime: Pinned,
+    pub(crate) layoutlib: Pinned,
     /// The directory a run's scratch files go in.
-    work_root: PathBuf,
+    pub(crate) work_root: PathBuf,
     /// `python3`; found on the PATH unless a test names one.
-    python: Option<PathBuf>,
+    pub(crate) python: Option<PathBuf>,
     /// `bazel`; the same.
-    bazel: Option<PathBuf>,
+    pub(crate) bazel: Option<PathBuf>,
     /// `os` and `arch` as host ART's gate sees them; real unless a test says otherwise.
-    gate: Option<(String, String)>,
+    pub(crate) gate: Option<(String, String)>,
 }
 
 impl Host {
-    fn real() -> Host {
+    pub(crate) fn real() -> Host {
         Host {
             sdk_root: emu_avd::Env::from_env().sdk_or_default(),
             runtime: *emu_hostart::support().map_or(&provision::RUNTIME, provision::runtime_pin),
@@ -199,7 +199,7 @@ impl Host {
         }
     }
 
-    fn support(&self) -> Result<&'static Build, String> {
+    pub(crate) fn support(&self) -> Result<&'static Build, String> {
         match &self.gate {
             None => emu_hostart::support().map_err(|e| e.to_string()),
             Some((os, arch)) => host_art::build_for(os, arch).map_err(|why| format!("unsupported: {why}")),
@@ -220,6 +220,76 @@ impl Host {
         sdk.hooks.progress = Some(std::sync::Arc::new(|m: &str| crate::progress::call_progress(m)));
         sdk.hooks.canceled = Some(std::sync::Arc::new(crate::progress::call_canceled));
         sdk
+    }
+
+    /// The runtime's directory when it is installed; `None` is one [`Host::open_runtime`] may fetch.
+    pub(crate) fn installed_runtime(&self, build: &'static Build, install: bool) -> Result<Option<PathBuf>, String> {
+        let runtime = self.sdk().installed_host_art(build);
+        if runtime.is_none() && !install {
+            return Err(format!(
+                "host ART isn't installed under {}: pass `install: true` to fetch the pinned runtime (a {} download, {} installed), checked against its pin",
+                self.sdk_root.display(),
+                emu_sdk::format_size(self.runtime.size),
+                build.installed
+            ));
+        }
+        Ok(runtime)
+    }
+
+    /// The system image to read the framework out of, once layoutlib is there or may be fetched.
+    pub(crate) fn image(&self, profile: &ApiProfile, named: Option<&Path>, install: bool) -> Result<PathBuf, String> {
+        if self.sdk().installed_layoutlib(profile).is_none() && !install {
+            return Err(format!(
+                "layoutlib's native runtime isn't installed under {}: pass `install: true` to fetch it ({} download, checked against its pin)",
+                self.sdk_root.display(),
+                emu_sdk::format_size(self.layoutlib.size)
+            ));
+        }
+        match named {
+            Some(img) if img.is_file() => Ok(img.to_owned()),
+            Some(img) => Err(format!("system_image {} isn't a file", img.display())),
+            None => find_image(&self.sdk_root, profile).ok_or_else(|| {
+                format!(
+                    "no API {} {} system image under {}: install one (`emu -provision {} -tag default -abi {}`) or name `system_image`",
+                    profile.api,
+                    profile.image_abi,
+                    self.sdk_root.display(),
+                    profile.api,
+                    profile.image_abi
+                )
+            }),
+        }
+    }
+
+    pub(crate) fn open_runtime(&self, build: &'static Build, installed: Option<PathBuf>) -> Result<Runtime, String> {
+        let dir = match installed {
+            Some(d) => d,
+            None => {
+                crate::progress::call_progress("installing the pinned host ART runtime");
+                self.install_into()?.install_host_art(&self.runtime, build).map_err(|e| e.to_string())?
+            }
+        };
+        let runtime = Runtime::at(dir, build).map_err(|e| e.to_string())?;
+        Ok(runtime.with_mapped_boot_jars(&self.sdk_root.join("simee/host-art/boot"), &crate::progress::call_canceled))
+    }
+
+    /// Where what is read out of system images is kept.
+    pub(crate) fn framework_cache(&self) -> PathBuf {
+        self.sdk_root.join("simee/host-art/framework")
+    }
+
+    pub(crate) fn open_framework(&self, image: &Path, profile: &ApiProfile) -> Result<Framework, String> {
+        let layoutlib = match self.sdk().installed_layoutlib(profile) {
+            Some(d) => d,
+            None => {
+                crate::progress::call_progress("installing layoutlib's native runtime");
+                self.install_into()?.install_layoutlib(&self.layoutlib, profile).map_err(|e| e.to_string())?
+            }
+        };
+        crate::progress::call_progress("reading the framework out of the system image");
+        let cache = self.framework_cache();
+        std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+        emu_hostart::framework::prepare(image, &layoutlib, &cache, profile, &crate::progress::call_canceled).map_err(|e| e.to_string())
     }
 }
 
@@ -280,10 +350,10 @@ struct MadeDex {
 }
 
 /// A scratch directory of one call, removed with everything in it when the call ends.
-struct WorkDir(PathBuf);
+pub(crate) struct WorkDir(pub(crate) PathBuf);
 
 impl WorkDir {
-    fn new(root: &Path) -> Result<WorkDir, String> {
+    pub(crate) fn new(root: &Path) -> Result<WorkDir, String> {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = root.join(format!("simee-host-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -421,47 +491,20 @@ impl Ctx<'_> {
         };
         let framework = req.framework.unwrap_or(make.as_ref().is_some_and(|m| m.android));
         let profile = if framework { Some(req.api.map_or(Ok(build.profile), |api| build.api_profile(api))?) } else { None };
-        let sdk = self.host.sdk();
-        let runtime = sdk.installed_host_art(build);
-        if runtime.is_none() && !req.install {
-            return Err(format!(
-                "host ART isn't installed under {}: pass `install: true` to fetch the pinned runtime (a {} download, {} installed), checked against its pin",
-                self.host.sdk_root.display(),
-                emu_sdk::format_size(self.host.runtime.size),
-                build.installed
-            ));
-        }
-        let image = if let Some(profile) = profile {
-            if sdk.installed_layoutlib(profile).is_none() && !req.install {
-                return Err(format!(
-                    "layoutlib's native runtime isn't installed under {}: pass `install: true` to fetch it ({} download, checked against its pin)",
-                    self.host.sdk_root.display(),
-                    emu_sdk::format_size(self.host.layoutlib.size)
-                ));
-            }
-            let image = match &req.system_image {
-                Some(img) if img.is_file() => img.clone(),
-                Some(img) => return Err(format!("system_image {} isn't a file", img.display())),
-                None => find_image(&self.host.sdk_root, profile).ok_or_else(|| {
-                    format!(
-                        "no API {} {} system image under {}: install one (`emu -provision {} -tag default -abi {}`) or name `system_image`",
-                        profile.api,
-                        profile.image_abi,
-                        self.host.sdk_root.display(),
-                        profile.api,
-                        profile.image_abi
-                    )
-                })?,
-            };
-            Some((image, profile))
-        } else {
-            None
+        let runtime = self.host.installed_runtime(build, req.install)?;
+        let image = match profile {
+            Some(profile) => Some((self.host.image(profile, req.system_image.as_deref(), req.install)?, profile)),
+            None => None,
         };
         let work = WorkDir::new(&self.host.work_root)?;
         let mut found = NativeFound { build, runtime, image, work, tests: req.tests.clone(), classpath: req.classpath.clone(), made: None };
         if let Some(module) = make {
             crate::progress::call_progress(&format!("building and dexing {}'s unit tests", module.path));
             let made = self.make_dex(&module, &found.work.0)?;
+            // Made by this call in its own directory, so ART needn't check every byte of them at each start.
+            for jar in std::iter::once(&made.tests).chain(&made.classpath) {
+                emu_hostart::mapped::trust(jar).map_err(|e| e.to_string())?;
+            }
             emu_hostart::inputs::check(std::slice::from_ref(&made.tests)).map_err(|e| e.to_string())?;
             found.tests = vec![made.tests.clone()];
             found.classpath.splice(0..0, made.classpath.iter().cloned());
@@ -605,34 +648,8 @@ impl Ctx<'_> {
 
     fn native_act(&mut self, found: NativeFound) -> Result<Value, String> {
         let req = self.req;
-        let sdk = self.host.sdk();
-        let runtime_dir = match found.runtime {
-            Some(d) => d,
-            None => {
-                crate::progress::call_progress("installing the pinned host ART runtime");
-                self.host.install_into()?.install_host_art(&self.host.runtime, found.build).map_err(|e| e.to_string())?
-            }
-        };
-        let runtime = Runtime::at(runtime_dir, found.build).map_err(|e| e.to_string())?;
-        let framework = match &found.image {
-            Some((image, profile)) => {
-                let layoutlib = match sdk.installed_layoutlib(profile) {
-                    Some(d) => d,
-                    None => {
-                        crate::progress::call_progress("installing layoutlib's native runtime");
-                        self.host.install_into()?.install_layoutlib(&self.host.layoutlib, profile).map_err(|e| e.to_string())?
-                    }
-                };
-                crate::progress::call_progress("reading the framework out of the system image");
-                let cache = self.host.sdk_root.join("simee/host-art/framework");
-                std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-                Some(
-                    emu_hostart::framework::prepare(image, &layoutlib, &cache, profile, &crate::progress::call_canceled)
-                        .map_err(|e| e.to_string())?,
-                )
-            }
-            None => None,
-        };
+        let runtime = self.host.open_runtime(found.build, found.runtime)?;
+        let framework = found.image.as_ref().map(|(image, profile)| self.host.open_framework(image, profile)).transpose()?;
         let dexed = [found.tests.as_slice(), &found.classpath].concat();
         let rejected = emu_hostart::inputs::rejected(&dexed).map_err(|e| e.to_string())?;
         let cwd = req.cwd.clone().or_else(|| module_dir(req.project.as_deref(), req.module.as_deref()));
@@ -913,7 +930,7 @@ fn unreadable_report(file: &Path, why: &str) -> Test {
 }
 
 /// The last [`OUTPUT_SHOWN`] bytes of a process's output as text (the cut lands on a character).
-fn tail_text(bytes: &[u8]) -> String {
+pub(crate) fn tail_text(bytes: &[u8]) -> String {
     let from = bytes.len().saturating_sub(OUTPUT_SHOWN);
     String::from_utf8_lossy(&bytes[from..]).trim_start_matches('\u{fffd}').to_owned()
 }

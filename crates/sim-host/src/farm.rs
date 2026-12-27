@@ -873,7 +873,8 @@ mod tests {
     fn calm() -> HostState {
         HostState {
             cpus: 16,
-            load1: Some(1.0),
+            load1: Some(crate::Steady::new(1.0)),
+            idle_pct: None,
             memory_total_bytes: Some(64 << 30),
             memory_available_bytes: None,
             memory_free_pct: Some(80.0),

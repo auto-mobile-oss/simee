@@ -73,7 +73,7 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 #[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 9);
+    assert_eq!(RULES, 10);
 }
 
 #[test]
@@ -225,6 +225,7 @@ fn text_a_person_typed_or_a_message_carries_never_reaches_the_log() {
         ("settings", "value"),
         ("notification_post", "text"),
         ("notification_post", "title"),
+        ("notification_post", "actions"),
         ("audio_synthesize", "text"),
         ("key", "usage"),
         ("key", "android_keycode"),

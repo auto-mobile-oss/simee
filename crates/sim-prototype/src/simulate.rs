@@ -37,15 +37,15 @@ pub fn check_event(event: &str, data: &Value) -> Result<(), String> {
             "unknown platform event `{event}`: use <module>.<event> of the prototype contract, for example location.updated"
         ));
     }
-    if !data.is_object() {
+    let Some(fields) = data.as_object() else {
         return Err("`data` must be a JSON object, the event's payload".into());
-    }
+    };
     let bytes = json!({"event": event, "data": data, "simulated": true}).to_string().len();
     let most = budget();
     if bytes > most {
         return Err(format!("the event is {bytes} bytes as the prototype gets it, over the {most}-byte limit; send less `data`"));
     }
-    Ok(())
+    crate::ble::check_event(event, fields).map_err(|e| format!("`data`: {e}"))
 }
 
 /// Whether `outcome` may answer the next `call`: `{result}` or `{error: {code, message?}}`.
@@ -91,6 +91,13 @@ fn result_error(call: &str, result: &Value) -> Option<String> {
                 "a share.open result is {outcome: \"shared\" or \"unknown\", target?}; for a cancel, give {error: {code: \"cancelled\"}}".into()
             })
         }
+        // The device looks the account up in the spec and signs it in, so a result says who and no more.
+        "auth.signIn" => {
+            let ok = |r: &Map<String, Value>| r.len() == 1 && r.get("userId").is_some_and(Value::is_string);
+            (!result.as_object().is_some_and(ok)).then(|| {
+                "an auth.signIn result is {userId: an id in the spec's auth.accounts}; for a cancel, give {error: {code: \"cancelled\"}}".into()
+            })
+        }
         _ => None,
     }
 }
@@ -109,6 +116,7 @@ mod tests {
             ("share.open", json!({}), "unknown platform event"),
             ("battery.changed", json!([1]), "JSON object"),
             ("battery.changed", json!({"x": "y".repeat(4096)}), "over the 4096-byte limit"),
+            ("ble.adapter", json!({"peripherals": [{"id": "x"}]}), "`data`: peripherals[0].name must be"),
         ] {
             let e = check_event(event, &data).unwrap_err();
             assert!(e.contains(want), "{event}: {e}");
@@ -122,6 +130,9 @@ mod tests {
             ("test.echo", json!({"result": null})),
             ("share.open", json!({"result": {"outcome": "shared", "target": "Mail"}})),
             ("camera.capture", json!({"error": {"code": "cancelled"}})),
+            ("auth.signIn", json!({"result": {"userId": "u2"}})),
+            ("auth.signIn", json!({"error": {"code": "unavailable"}})),
+            ("auth.signOut", json!({"result": {}})),
             ("biometric.authenticate", json!({"error": {"code": "permission_denied", "message": "no"}})),
         ] {
             check_outcome(call, &outcome).unwrap();
@@ -134,6 +145,8 @@ mod tests {
             ("test.echo", json!({"error": {"code": "timeout", "message": "m".repeat(201)}}), "200 characters"),
             ("test.echo", json!({"result": "r".repeat(4096)}), "over the 4096-byte limit"),
             ("share.open", json!({"result": {"outcome": "shared", "simulated": true}}), "share.open result"),
+            ("auth.signIn", json!({"result": {"userId": "u2", "token": "t"}}), "auth.signIn result"),
+            ("auth.signIn", json!({"result": {"userId": 2}}), "auth.signIn result"),
             ("mediaLibrary.pick", json!({"result": {"files": ["/a.png"]}}), "no runtime takes"),
         ] {
             let e = check_outcome(call, &outcome).unwrap_err();

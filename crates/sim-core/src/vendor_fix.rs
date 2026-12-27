@@ -340,12 +340,12 @@ const LOOKS_SOON: [u8; 4] = 20_001u32.to_le_bytes();
 const SLEEP_SHIPPED: [u8; 4] = 1u32.to_le_bytes();
 const SLEEP_LONGER: [u8; 4] = 50u32.to_le_bytes();
 
-/// The limit's change at each of `looks`, then the length's at each of `sleeps`: 14 in every build so far.
-const fn waits<const L: usize, const S: usize>(looks: [u64; L], sleeps: [u64; S]) -> [Edit; 14] {
-    assert!(L + S == 14);
-    let mut out = [Edit { at: 0, before: &LOOKS_SHIPPED, after: &LOOKS_SOON }; 14];
+/// The limit's change at each of `looks`, then the length's at each of `sleeps`.
+const fn waits<const L: usize, const S: usize, const N: usize>(looks: [u64; L], sleeps: [u64; S]) -> [Edit; N] {
+    assert!(L + S == N);
+    let mut out = [Edit { at: 0, before: &LOOKS_SHIPPED, after: &LOOKS_SOON }; N];
     let mut i = 0;
-    while i < 14 {
+    while i < N {
         out[i] = if i < L {
             Edit { at: looks[i], before: &LOOKS_SHIPPED, after: &LOOKS_SOON }
         } else {
@@ -356,7 +356,7 @@ const fn waits<const L: usize, const S: usize>(looks: [u64; L], sleeps: [u64; S]
     out
 }
 
-/// The x86_64 graphics libraries of API 36 (`default` and `google_apis` have the same) and of API 35 and 34 (each its own), whose
+/// The x86_64 graphics libraries of API 34 to 37 (many images share a build), whose
 /// waits for the host (`AddressSpaceStream::speculativeRead` and the ring's own) look 50,000,000 times before their first
 /// sleep, so they spin for the whole wait: 47% of the guest's CPU in a scroll on API 36 (#5470). With these they sleep after
 /// 20,000 looks. Each place is the immediate of a `cmp r64, 50000001`.
@@ -373,7 +373,7 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 36,
         path: "/lib64/hw/vulkan.ranchu.so",
         sha256: "85b07a0e50ca242965619808690af90e4a85e1459df879bf72d2de2441a4d797",
-        edits: &waits(
+        edits: &waits::<_, _, 14>(
             [0x12_c1b2, 0x12_c32c, 0x12_c740, 0x12_ca72, 0x12_cb43, 0x12_cc72, 0x12_cdc6, 0x12_cf82, 0x12_d0d6],
             [0x12_c080, 0x12_c830, 0x12_c9de, 0x12_ce82, 0x12_d18a],
         ),
@@ -383,7 +383,7 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 36,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "559a4a51929f46733fbed0ce12b43fc0e79cbffefe20be410dbf15955682fbe9",
-        edits: &waits(
+        edits: &waits::<_, _, 14>(
             [0xfbd2, 0xfd4c, 0x1_0160, 0x1_0492, 0x1_0563, 0x1_0692, 0x1_07e6, 0x1_09a2, 0x1_0af6],
             [0xfaa0, 0x1_0250, 0x1_03fe, 0x1_08a2, 0x1_0baa],
         ),
@@ -394,7 +394,7 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 35,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "94d4b3334edf8791b2d06f61b7cb414d8ebd366bd44b670a2c2e9e4ecff4f01a",
-        edits: &waits(
+        edits: &waits::<_, _, 14>(
             [0x1d_640c, 0x1d_6682, 0x1d_6cc4, 0x1d_70b3, 0x1d_7394, 0x1d_7713, 0x1d_79a4, 0x1d_7c38],
             [0x1d_60f4, 0x1d_6dc5, 0x1d_6ffe, 0x1d_7132, 0x1d_742d, 0x1d_7a35],
         ),
@@ -404,7 +404,7 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 35,
         path: "/lib64/hw/vulkan.ranchu.so",
         sha256: "10c0fd900ae942d34fe212a34d2bc8783ddf1f8b97e07a65aa592f0c9d703740",
-        edits: &waits(
+        edits: &waits::<_, _, 14>(
             [0x16_d6fc, 0x16_d972, 0x16_dfb4, 0x16_e3a3, 0x16_e684, 0x16_ea03, 0x16_ec94, 0x16_ef28],
             [0x16_d3e4, 0x16_e0b5, 0x16_e2ee, 0x16_e422, 0x16_e71d, 0x16_ed25],
         ),
@@ -415,7 +415,7 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 35,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "ee178a93fe529131c208c27c1df13fe4628b7342c249b11e71ca7dce015954a4",
-        edits: &waits(
+        edits: &waits::<_, _, 14>(
             [0x1d_5f1c, 0x1d_6192, 0x1d_67d4, 0x1d_6bc3, 0x1d_6ea4, 0x1d_7223, 0x1d_74b4, 0x1d_7748],
             [0x1d_5c04, 0x1d_68d5, 0x1d_6b0e, 0x1d_6c42, 0x1d_6f3d, 0x1d_7545],
         ),
@@ -425,7 +425,7 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 35,
         path: "/lib64/hw/vulkan.ranchu.so",
         sha256: "9e0092b738f1b0ef43d6a3860a72dc89fb11f5c5671148a2528ab84cbdf7de71",
-        edits: &waits(
+        edits: &waits::<_, _, 14>(
             [0x16_d2ec, 0x16_d562, 0x16_dba4, 0x16_df93, 0x16_e274, 0x16_e5f3, 0x16_e884, 0x16_eb18],
             [0x16_cfd4, 0x16_dca5, 0x16_dede, 0x16_e012, 0x16_e30d, 0x16_e915],
         ),
@@ -436,7 +436,7 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 34,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "fe838c41232531f25f2c316eba6791654c8beb5fc9b95d274dd0c80b2a712257",
-        edits: &waits(
+        edits: &waits::<_, _, 14>(
             [0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d],
             [0x1_2154, 0x1_2e4c, 0x1_3039, 0x1_31f2, 0x1_34f5, 0x1_3afd],
         ),
@@ -447,11 +447,96 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         api: 34,
         path: "/lib64/libOpenglSystemCommon.so",
         sha256: "4c43944afb4fb9b2975c243f37969fb9ad1e9ec14da563564ca1486c3499ac00",
-        edits: &waits(
+        edits: &waits::<_, _, 14>(
             [0x1_2471, 0x1_26e7, 0x1_2d58, 0x1_3168, 0x1_3468, 0x1_37d4, 0x1_3a78, 0x1_3d0d],
             [0x1_2154, 0x1_2e4c, 0x1_3039, 0x1_31f2, 0x1_34f5, 0x1_3afd],
         ),
         what: "the graphics transport sleeps while it waits for the host (#5470)",
+    },
+    // API 37.2: `default`, `google_apis` and `google_apis_ps16k`; Wear has this one too
+    VendorFix {
+        api: 37,
+        path: "/lib64/libOpenglSystemCommon.so",
+        sha256: "aa5d106ef578e823445ba4e610ad1d3061daa442dc29450795bcf4d841a72d6f",
+        edits: &waits::<_, _, 14>(
+            [0x4_7bdc, 0x4_7d42, 0x4_820a, 0x4_85b3, 0x4_87eb, 0x4_89c3, 0x4_8bab, 0x4_8dfd],
+            [0x4_79b4, 0x4_8300, 0x4_84ee, 0x4_8642, 0x4_88b5, 0x4_8c6d],
+        ),
+        what: "GLES sleeps while it waits for the host (#5470)",
+    },
+    VendorFix {
+        api: 37,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "773841b14a97b98adb5a041cf5c98bd5e0ad9af4c2c0973af42f155ecd3587f0",
+        edits: &waits::<_, _, 14>(
+            [0x28_1491, 0x28_15f7, 0x28_19af, 0x28_1d68, 0x28_1fa0, 0x28_2173, 0x28_2360, 0x28_25d2],
+            [0x28_1264, 0x28_1aa5, 0x28_1c9e, 0x28_1df2, 0x28_206a, 0x28_2422],
+        ),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
+    },
+    // API 37.2 Wear
+    VendorFix {
+        api: 37,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "129aa4d38918998e2803c43465a6724255be02208e160e73a1e1222ee3697e12",
+        edits: &waits::<_, _, 14>(
+            [0x28_1381, 0x28_14e7, 0x28_189f, 0x28_1c58, 0x28_1e90, 0x28_2063, 0x28_2250, 0x28_24c2],
+            [0x28_1154, 0x28_1995, 0x28_1b8e, 0x28_1ce2, 0x28_1f5a, 0x28_2312],
+        ),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
+    },
+    // API 37.0 `default` and `google_apis`
+    VendorFix {
+        api: 37,
+        path: "/lib64/libOpenglSystemCommon.so",
+        sha256: "ed27e02d37dd0d325ed8cfb0bd35ef45d3169d569b85e9cf0f909e6323ece4c5",
+        edits: &waits::<_, _, 14>(
+            [0x4_7b0c, 0x4_7c72, 0x4_813a, 0x4_84e3, 0x4_8718, 0x4_88f3, 0x4_8ad8, 0x4_8d2d],
+            [0x4_78e4, 0x4_8230, 0x4_841e, 0x4_8572, 0x4_87e2, 0x4_8b9a],
+        ),
+        what: "GLES sleeps while it waits for the host (#5470)",
+    },
+    VendorFix {
+        api: 37,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "dedc4bd3b36fe35084e8ee72787e22d1fbab9caccb14729f7825ce6d7e3133dc",
+        edits: &waits::<_, _, 14>(
+            [0x28_0501, 0x28_0667, 0x28_0a1f, 0x28_0dd8, 0x28_100d, 0x28_11e3, 0x28_13cd, 0x28_1632],
+            [0x28_02d4, 0x28_0b15, 0x28_0d0e, 0x28_0e62, 0x28_10d7, 0x28_148f],
+        ),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
+    },
+    // API 36.1 `google_apis`, `google_apis_ps16k` and Automotive
+    VendorFix {
+        api: 36,
+        path: "/lib64/libOpenglSystemCommon.so",
+        sha256: "7c8f81a3d32e0186f4353c968b0e4839edafe33ca88e06028d49fd83d48b3aaa",
+        edits: &waits::<_, _, 11>(
+            [0x1_3e6c, 0x1_3ff2, 0x1_4503, 0x1_48a3, 0x1_4abd, 0x1_4d9d],
+            [0x1_3c50, 0x1_4610, 0x1_47de, 0x1_4b9e, 0x1_4e76],
+        ),
+        what: "GLES sleeps while it waits for the host (#5470)",
+    },
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "1d9d5bd20314cb477703ede24ec0f3afe15907aba0bdb9db536a8ba5c200083a",
+        edits: &waits::<_, _, 11>(
+            [0x16_14cc, 0x16_1652, 0x16_1a43, 0x16_1de3, 0x16_1ffd, 0x16_22dd],
+            [0x16_12b0, 0x16_1b50, 0x16_1d1e, 0x16_20de, 0x16_23b6],
+        ),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
+    },
+    // API 36 TV and Wear, whose GLES library is that of `default`
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "63c56e45de8572178bf6669ff32080b0853bf11236e55ad0f4da4d14549a8a1a",
+        edits: &waits::<_, _, 14>(
+            [0x12_b4a2, 0x12_b61c, 0x12_ba30, 0x12_bd62, 0x12_be33, 0x12_bf62, 0x12_c0b6, 0x12_c272, 0x12_c3c6],
+            [0x12_b370, 0x12_bb20, 0x12_bcce, 0x12_c172, 0x12_c47a],
+        ),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
     },
 ];
 
@@ -834,8 +919,9 @@ mod tests {
         assert_eq!((LOOKS_SHIPPED, LOOKS_SOON), ([0x81, 0xf0, 0xfa, 0x02], [0x21, 0x4e, 0, 0]));
         assert_eq!((SLEEP_SHIPPED, SLEEP_LONGER), ([1, 0, 0, 0], [50, 0, 0, 0]));
         for fix in SLEEPING_WAITS {
-            let (looks, sleeps) = fix.edits.split_at(if fix.api == 36 { 9 } else { 8 });
-            assert_eq!(sleeps.len(), if fix.api == 36 { 5 } else { 6 }, "{} of {}", fix.path, fix.api);
+            let limits = fix.edits.iter().take_while(|e| e.before == LOOKS_SHIPPED).count();
+            let (looks, sleeps) = fix.edits.split_at(limits);
+            assert!(matches!((looks.len(), sleeps.len()), (9, 5) | (8, 6) | (6, 5)), "{} of {}", fix.path, fix.api);
             assert!(looks.iter().all(|e| e.before == LOOKS_SHIPPED && e.after == LOOKS_SOON));
             assert!(sleeps.iter().all(|e| e.before == SLEEP_SHIPPED && e.after == SLEEP_LONGER));
             let mut at: Vec<u64> = fix.edits.iter().map(|e| e.at).collect();

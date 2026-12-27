@@ -109,6 +109,8 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
 
 /// The other methods that reach Android: they work on a physical device.
 pub(crate) const SUPPORTED: &[&str] = &[
+    // Runs an APK's activity on the host; names no device (#4487).
+    "host_app",
     // Runs a module's tests on the host; names no device (#4486).
     "host_test",
     // Builds a project's app on the host; names no device (#4784).
@@ -511,6 +513,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("location_route", NEEDS_SIMCTL_OVERRIDE),
     ("privacy", NEEDS_SIMCTL_OVERRIDE),
     ("push", NEEDS_SIMCTL_OVERRIDE),
+    ("notification_post", NEEDS_SIMCTL_OVERRIDE),
     ("status_bar", NEEDS_SIMCTL_OVERRIDE),
     ("clear_status_bar", NEEDS_SIMCTL_OVERRIDE),
     ("content_size", NEEDS_SIMCTL_OVERRIDE),
