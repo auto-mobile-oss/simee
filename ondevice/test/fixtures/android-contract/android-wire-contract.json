@@ -406,6 +406,23 @@
       ]
     },
     {
+      "serialName": "list_prototype_media",
+      "fields": [
+        {
+          "name": "requestId",
+          "type": "string",
+          "nullable": true,
+          "hasDefault": true
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "hasDefault": false
+        }
+      ]
+    },
+    {
       "serialName": "list_saved_prototypes",
       "fields": [
         {
@@ -546,6 +563,12 @@
           "type": "string",
           "nullable": false,
           "hasDefault": false
+        },
+        {
+          "name": "item",
+          "type": "boolean",
+          "nullable": false,
+          "hasDefault": true
         }
       ]
     },
@@ -596,6 +619,35 @@
       ]
     },
     {
+      "serialName": "put_prototype_media_item",
+      "fields": [
+        {
+          "name": "requestId",
+          "type": "string",
+          "nullable": true,
+          "hasDefault": true
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "hasDefault": false
+        },
+        {
+          "name": "upload",
+          "type": "string",
+          "nullable": false,
+          "hasDefault": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "nullable": true,
+          "hasDefault": true
+        }
+      ]
+    },
+    {
       "serialName": "queue_prototype_call_outcome",
       "fields": [
         {
@@ -619,6 +671,35 @@
         {
           "name": "outcome",
           "type": "json",
+          "nullable": false,
+          "hasDefault": false
+        }
+      ]
+    },
+    {
+      "serialName": "read_prototype_media",
+      "fields": [
+        {
+          "name": "requestId",
+          "type": "string",
+          "nullable": true,
+          "hasDefault": true
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "hasDefault": false
+        },
+        {
+          "name": "item",
+          "type": "string",
+          "nullable": false,
+          "hasDefault": false
+        },
+        {
+          "name": "offset",
+          "type": "long",
           "nullable": false,
           "hasDefault": false
         }
@@ -688,6 +769,29 @@
         {
           "name": "id",
           "type": "string",
+          "nullable": false,
+          "hasDefault": false
+        }
+      ]
+    },
+    {
+      "serialName": "remove_prototype_media",
+      "fields": [
+        {
+          "name": "requestId",
+          "type": "string",
+          "nullable": true,
+          "hasDefault": true
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "nullable": false,
+          "hasDefault": false
+        },
+        {
+          "name": "items",
+          "type": "list",
           "nullable": false,
           "hasDefault": false
         }
@@ -4149,6 +4253,24 @@
         {
           "name": "mediaCode",
           "type": "string",
+          "nullable": true,
+          "hasDefault": true
+        },
+        {
+          "name": "mediaItems",
+          "type": "list",
+          "nullable": true,
+          "hasDefault": true
+        },
+        {
+          "name": "mediaData",
+          "type": "string",
+          "nullable": true,
+          "hasDefault": true
+        },
+        {
+          "name": "mediaSize",
+          "type": "long",
           "nullable": true,
           "hasDefault": true
         },
