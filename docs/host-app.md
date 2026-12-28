@@ -24,8 +24,8 @@ first run also builds a small C library, which needs a C compiler (`xcode-select
 ## The sandbox
 
 The app's code is confined before it starts. It can write only in its run's own folder, which is gone afterwards, and
-read that, the runtime and its APK. It has no network, can't start or signal another program, and gets none of your
-shell's environment. The answer has `sandboxed: true`.
+read that, the runtime, its APK and macOS's own system files. It has no network, can't start or signal another program,
+and gets none of your shell's environment. The answer has `sandboxed: true`.
 
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
   files and network. Use that only for an app of your own.
