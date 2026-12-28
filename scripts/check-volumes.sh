@@ -18,13 +18,22 @@ mounted=()
 exported=
 volumes=
 
+# Takes away the volume at $0. macOS says "Resource busy" now and then, also with -force, for a moment.
+# shellcheck disable=SC2016 # sh expands it
+detach='for _ in 1 2 3 4 5 6; do
+  hdiutil detach -force "$0" && exit 0
+  mount | grep -qF " on $0 (" || exit 0
+  sleep 2
+done
+exit 1'
+
 # Only what this run mounted and made. A mount that won't go keeps its directory.
 # shellcheck disable=SC2329 # the trap calls it
 cleanup() {
   local i left=0
   for ((i = ${#mounted[@]} - 1; i >= 0; i--)); do
     if [ "$(uname)" = Darwin ]; then
-      hdiutil detach -quiet -force "${mounted[$i]}" || left=1
+      sh -c "$detach" "${mounted[$i]}" || left=1
     else
       sudo umount "${mounted[$i]}" || left=1
       if [ "${mounted[$i]}" = "$work/nfs" ]; then sudo exportfs -u "$exported" || true; fi
@@ -113,7 +122,7 @@ SIMEE_TEST_FULL_DISK=$full cargo nextest run -p simee-emu-avd -p simee-emu-sdk -
 
 # Last: this one is gone afterwards, by force, as an unplugged drive is.
 if [ "$(uname)" = Darwin ]; then
-  lost=$work/apfs-case away="hdiutil detach -quiet -force $work/apfs-case"
+  lost=$work/apfs-case away="sh -c '$detach' $work/apfs-case"
 else
   lost=$work/xfs-plain away="sudo umount -l $work/xfs-plain"
 fi
