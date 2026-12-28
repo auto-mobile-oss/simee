@@ -1069,6 +1069,8 @@ What the numbers show, for each way of cutting the overflow that was considered:
   while another held all four places (runs 51446828904, 51476883860 and 51476905647), and in each a
   place came free 30, 80 and 70 s later. So when every place is taken and no job waits for one, the script now
   sends `linux` to Namespace, where it gets the next place. If a job already waits, `linux` goes hosted as before.
+  Undone on 2026-12-28: `linux` now also runs `scripts/check-volumes.sh`, which can't set up a loop device on
+  Namespace's machines (2 of the 2 jobs that reached it), so `linux` never goes there and the lint jobs have all the places.
 - **Lint jobs on a Fly runner (measured 2026-12-20, no).** `linux-lint` and `linux-tls-off` ran on the
   Fly runners from a scratch pull request (a `runs-on` change and the Fly steps of `linux`, not merged),
   each with its own `CARGO_TARGET_DIR` on the volume (`/work/_work/simee/<job>/target`) so it cannot
