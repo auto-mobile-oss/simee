@@ -146,21 +146,27 @@ fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, 
 }
 
 fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Result<Value, String> {
+    let ready = prepare(host, compiler, req, &found)?;
+    launch(host, req, found.build, found.libraries, &ready)
+}
+
+/// Installs and builds what a run needs.
+fn prepare(host: &Host, compiler: Compiler<'_>, req: &Request, found: &Found) -> Result<Ready, String> {
     let text = |e: emu_hostart::Error| e.to_string();
     let canceled = &crate::progress::call_canceled;
     let profile = found.build.profile;
-    let runtime = host.open_runtime(found.build, found.runtime)?;
+    let runtime = host.open_runtime(found.build, found.runtime.clone())?;
     let framework = host.open_framework(&found.image, profile)?;
     let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
     let cache = host.sdk_root.join("simee/host-art/host-app");
     let native = app::native(&cache, compiler, canceled).map_err(text)?;
-    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: PathBuf::new() };
+    let mut ready =
+        Ready { runtime, framework, resources, native, sandbox: found.sandbox.clone(), stubs: PathBuf::new(), apk: PathBuf::new() };
     ready.apk = app::mappable(&req.apk, &cache, canceled).map_err(text)?;
     let work = WorkDir::new(&host.work_root)?;
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     ready.stubs = app::stubs(&ready.host(), &dir, compiler).map_err(text)?;
-    drop(work);
-    launch(host, req, found.build, found.libraries, &ready)
+    Ok(ready)
 }
 
 /// Everything a run needs, installed and built.

@@ -12,9 +12,11 @@
 #include <time.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,6 +133,15 @@ EXPORT uint8_t Java_simee_host_Natives_othersReady(env e, object c) {
   closedir(threads);
 #endif
   return ready;
+}
+
+// Free memory the allocator keeps for later goes back to the system. A musl host's allocator has no such call.
+EXPORT void Java_simee_host_Natives_release(env e, object c) {
+#if defined(__APPLE__)
+  malloc_zone_pressure_relief(0, 0);
+#elif defined(__GLIBC__)
+  malloc_trim(0);
+#endif
 }
 
 static int64_t no_handle(env e, object c, object name) { return 0; }

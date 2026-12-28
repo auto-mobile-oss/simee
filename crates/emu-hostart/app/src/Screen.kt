@@ -100,6 +100,10 @@ class Screen {
 
   private val recording = android.graphics.RenderNode("frame")
 
+  /** When a window was first drawn, on System.nanoTime()'s clock. */
+  var firstFrame = 0L
+    private set
+
   /**
    * Runs the app for [ms], and draws what it marked dirty, as a frame does. With no surface ViewRootImpl
    * skips that, and Compose only finishes a scroll's layout when it draws. Recorded, not rendered.
@@ -114,6 +118,7 @@ class Screen {
       recording.setPosition(0, 0, w.view.width, w.view.height)
       w.view.draw(recording.beginRecording(w.view.width, w.view.height))
       recording.endRecording()
+      if (firstFrame == 0L) firstFrame = System.nanoTime()
     }
   }
 

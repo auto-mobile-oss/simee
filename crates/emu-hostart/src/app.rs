@@ -129,7 +129,7 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
     let list = work.join("missing.txt");
     let text = |p: &Path| p.display().to_string();
     let args = [text(&host.native.library), text(host.resources), "--missing-natives".into(), text(&list)];
-    let out = start(host, work, &args, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
+    let out = start(host, work, &args, None, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
     let failed = |why: &str| {
         let said = String::from_utf8_lossy(&out.output);
         Error::Setup(format!("host_app couldn't list the framework's missing natives: {why}: {}{}", out.results.trim(), said.trim()))
@@ -252,25 +252,82 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
 pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
-    let put = |name: &str, bytes: &[u8]| {
-        let path = req.work.join(name);
-        std::fs::write(&path, bytes).map_err(Error::io(&path)).map(|()| path)
-    };
     std::fs::create_dir_all(req.work).map_err(Error::io(req.work))?;
-    let steps: String =
-        req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
-    let steps = put("steps.jsonl", steps.as_bytes())?;
+    let steps = put(req.work, "steps.jsonl", lines(req.work, req.steps).as_bytes())?;
     let text = |p: &Path| p.display().to_string();
     let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);
     if let Some(reviewed) = req.strict {
-        args.push(text(&put("reviewed.txt", reviewed.as_bytes())?));
+        args.push(text(&put(req.work, "reviewed.txt", reviewed.as_bytes())?));
     }
-    start(&req.host, req.work, &args, Some(req.apk), &req.limits)
+    start(&req.host, req.work, &args, Some(req.apk), None, &req.limits)
+}
+
+/// The two ends of a process that waits for its app ([`Waiting::run`]), with the framework ready: a start from here
+/// leaves out what each start has in common.
+pub struct Waiting {
+    read: std::io::PipeReader,
+    write: std::io::PipeWriter,
+    work: PathBuf,
+}
+
+impl Waiting {
+    /// One that will use `work`, a folder of its own.
+    pub fn new(work: &Path) -> Result<Waiting> {
+        std::fs::create_dir_all(work).map_err(Error::io(work))?;
+        let (read, write) = std::io::pipe().map_err(Error::io(work))?;
+        Ok(Waiting { read, write, work: work.to_owned() })
+    }
+
+    /// Starts the process, and returns when it ends: after the app's run, or without one when `limits` or `host` says
+    /// so. The time in `limits` covers the wait too.
+    pub fn run(&self, host: &Host<'_>, stubs: &Path, limits: &Limits<'_>) -> Result<launch::Outcome> {
+        let text = |p: &Path| p.display().to_string();
+        let none = String::new;
+        let args = [text(&host.native.library), text(host.resources), "--wait".into(), none(), text(&self.work), none(), text(stubs)];
+        start(host, &self.work, &args, None, Some(&self.read), limits)
+    }
+
+    /// Whether the framework is ready.
+    pub fn ready(&self) -> bool {
+        std::fs::read_to_string(self.work.join("results.jsonl")).is_ok_and(|r| r.contains("\"event\":\"waiting\""))
+    }
+
+    /// Has it run `apk`, which it gets a copy of: what it may read was settled before it started.
+    pub fn hand(&self, apk: &Path, activity: Option<&str>, steps: &[Step], strict: Option<&str>) -> Result<()> {
+        use std::io::Write as _;
+        let own = self.work.join("app.apk");
+        // A clone where the file system has them: no bytes are copied.
+        std::fs::copy(apk, &own).map_err(Error::io(apk))?;
+        let reviewed = strict.map(|list| put(&self.work, "reviewed.txt", list.as_bytes())).transpose()?;
+        let asked = serde_json::json!({
+            "apk": own,
+            "activity": activity.unwrap_or_default(),
+            "steps": put(&self.work, "steps.jsonl", lines(&self.work, steps).as_bytes())?,
+            "reviewed": reviewed.unwrap_or_default(),
+        });
+        (&self.write).write_all(format!("{asked}\n").as_bytes()).map_err(Error::io(&self.work))
+    }
+}
+
+fn put(work: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let path = work.join(name);
+    std::fs::write(&path, bytes).map_err(Error::io(&path)).map(|()| path)
+}
+
+fn lines(work: &Path, steps: &[Step]) -> String {
+    steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(work, i).to_string_lossy()))).collect()
 }
 
 /// Starts the program in `work`, over the runner.
-fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limits: &Limits<'_>) -> Result<launch::Outcome> {
+fn start(
+    host: &Host<'_>,
+    work: &Path,
+    args: &[String],
+    apk: Option<&Path>,
+    stdin: Option<&std::io::PipeReader>,
+    limits: &Limits<'_>,
+) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
     let args = [&["--main".to_owned(), MAIN.to_owned()], args].concat();
@@ -287,6 +344,7 @@ fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limi
         libraries: Some(&host.native.dir),
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
+        stdin,
         timeout: limits.timeout,
         output_limit: limits.output,
         on_start: limits.on_start,

@@ -221,3 +221,70 @@ fn a_png_with_no_path_comes_inline() {
     let v = step_json(&root, 1, &req, &done).expect("json");
     assert!(v["screenshot"]["png"].is_string() && v["screenshot"]["width"] == json!(host_app::WIDTH), "{v}");
 }
+
+/// Starts of an app with a process of its own against starts from one that waited with the framework ready, by turns,
+/// for the first frame and the memory held while waiting. `SIMEE_BENCH_APK` names the app; nothing is installed.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "a measurement: needs an installed host ART and SIMEE_BENCH_APK"]
+fn starts_from_a_waiting_process() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Instant;
+
+    let apk = std::env::var("SIMEE_BENCH_APK").expect("SIMEE_BENCH_APK");
+    let rounds: usize = std::env::var("SIMEE_BENCH_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
+    let host = Host::real();
+    let req = Request::parse(&json!({"apk": apk, "steps": ["observe"]})).expect("parses");
+    let found = check(&host, &Sandbox::of_host, &req).expect("installed");
+    let ready = prepare(&host, &app::find_compiler, &req, &found).expect("prepared");
+    let started = |results: &str, key: &str| -> u64 {
+        let line = results.lines().find(|l| l.contains(&format!("\"event\":\"{key}\""))).unwrap_or_else(|| panic!("no {key}: {results}"));
+        let v: Value = serde_json::from_str(line).expect("JSON");
+        if key == "started" { v["first_frame_ms"].as_u64().expect("first_frame_ms") } else { v["ms"].as_u64().expect("ms") }
+    };
+    let footprint = |pid: u32| {
+        let out = std::process::Command::new("/usr/bin/footprint").arg(pid.to_string()).output().expect("footprint");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.lines().find_map(|l| l.split_once("Footprint: ").map(|(_, r)| r.to_owned())).unwrap_or(text)
+    };
+    let dir = |w: &WorkDir| std::fs::canonicalize(&w.0).expect("work");
+    for round in 0..rounds {
+        let work = WorkDir::new(&host.work_root).expect("work");
+        let begun = Instant::now();
+        let out = app::run(&app::Request {
+            host: ready.host(),
+            stubs: &ready.stubs,
+            work: &dir(&work),
+            apk: &ready.apk,
+            activity: None,
+            steps: &req.steps,
+            strict: None,
+            limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
+        })
+        .expect("runs");
+        println!("{round} own process: first frame {} ms, whole {} ms", started(&out.results, "started"), begun.elapsed().as_millis());
+
+        let work = WorkDir::new(&host.work_root).expect("work");
+        let waiting = app::Waiting::new(&dir(&work)).expect("a pipe");
+        let pid = AtomicU32::new(0);
+        let on_start = |p| pid.store(p, Ordering::SeqCst);
+        let limits = app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &on_start };
+        std::thread::scope(|s| {
+            let run = s.spawn(|| waiting.run(&ready.host(), &ready.stubs, &limits));
+            while !waiting.ready() && !run.is_finished() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let held = footprint(pid.load(Ordering::SeqCst));
+            let begun = Instant::now();
+            waiting.hand(&ready.apk, None, &req.steps, None).expect("handed");
+            let out = run.join().expect("no panic").expect("runs");
+            assert_eq!(host_app::parse(&out.results).status(&out.ending, 1), "done", "{}\n{}", out.results, tail_text(&out.output));
+            println!(
+                "{round} waiting ({held}, ready in {} ms): first frame {} ms, whole {} ms",
+                started(&out.results, "waiting"),
+                started(&out.results, "started"),
+                begun.elapsed().as_millis()
+            );
+        });
+    }
+}

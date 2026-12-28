@@ -39,6 +39,18 @@ object Natives {
   /** Whether one of them runs now or waits for a core: on a busy host a thread with work to do may get no time. */
   @JvmStatic external fun othersReady(): Boolean
 
+  /** Collects what nothing uses, and has the allocator give its free memory back to the system. */
+  fun giveBack() {
+    // The second one frees what the first one's finalizers held.
+    repeat(2) {
+      System.gc()
+      System.runFinalization()
+    }
+    release()
+  }
+
+  @JvmStatic private external fun release()
+
   /** SystemProperties.find() finds nothing: layoutlib 15 ends the process there ("supported only on device"). */
   @JvmStatic external fun noHandles(systemProperties: Class<*>): Boolean
 

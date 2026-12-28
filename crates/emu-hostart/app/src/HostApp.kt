@@ -6,7 +6,9 @@
 //
 // LIB is native/hostapp.c built for this host, RESOURCES the image's framework-res.apk, ACTIVITY a class name or empty
 // for the launcher's, STEPS a file of JSON lines (`sim_core::host_app::Step::to_json`), and REVIEWED, for a strict run,
-// a file of the stand-ins that may be used. RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
+// a file of the stand-ins that may be used. With --wait for APK and nothing for ACTIVITY and STEPS, it gets the framework
+// ready, gives back the memory that took, and waits for a line on its standard input: a JSON object with `apk`, `activity`,
+// `steps` and maybe `reviewed`. RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
 package simee.host
 
 import android.app.ActivityThread
@@ -30,7 +32,7 @@ fun <T : Any> T?.orStep(why: () -> String): T = this ?: throw StepError(why())
 
 object HostApp {
   private lateinit var results: FileOutputStream
-  private val began = System.nanoTime()
+  private var began = System.nanoTime()
 
   /** An exception on a thread other than the main one, which on a device ends the app. */
   @Volatile private var crash: String? = null
@@ -61,10 +63,22 @@ object HostApp {
 
   private fun run(args: List<String>) {
     val (lib, resources, apk, activity, work) = args
-    val steps = File(args[5]).readLines().filter { it.isNotBlank() }.map(::JSONObject)
     System.load(lib)
     prepareFramework(File(resources), File(work), File(args[6]))
-    args.getOrNull(7)?.let { reviewed ->
+    val permissions = Permissions(File(resources))
+    if (apk != "--wait") return start(lib, resources, permissions, apk, activity, work, args[5], args.getOrNull(7))
+    Preload.run()
+    Natives.giveBack()
+    write("waiting", JSONObject().put("ms", ms(began)))
+    // Nothing comes when whoever would have asked has ended.
+    val asked = JSONObject(System.`in`.bufferedReader().readLine() ?: return)
+    began = System.nanoTime()
+    start(lib, resources, permissions, asked.getString("apk"), asked.getString("activity"), work, asked.getString("steps"), asked.optString("reviewed").ifEmpty { null })
+  }
+
+  private fun start(lib: String, resources: String, permissions: Permissions, apk: String, activity: String, work: String, given: String, listed: String?) {
+    val steps = File(given).readLines().filter { it.isNotBlank() }.map(::JSONObject)
+    listed?.let { reviewed ->
       StoodIn.strict(File(reviewed).readLines().toSet()) {
         // From whichever thread asked, before it gets its answer.
         write("refused", JSONObject().put("stood_in", it))
@@ -80,7 +94,6 @@ object HostApp {
       { _ -> if (name.endsWith('2')) Fake.noService(Class.forName("android.os.Service")) else null }
     }
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
-    val permissions = Permissions(File(resources))
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
     val app = App(File(apk), File(work, "app").apply { mkdirs() }, permissions)
     permissions.app = app
@@ -99,7 +112,9 @@ object HostApp {
     val screen = Screen()
     screen.settle()
     crash?.let { error("the app crashed $it") }
-    write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("stood_in", StoodIn.take()))
+    // As ActivityThread does once the first screen is up: ART drops what only a start needs.
+    method(dalvik.system.VMRuntime::class.java, "notifyStartupCompleted", 0).on(dalvik.system.VMRuntime.getRuntime())
+    write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("first_frame_ms", (screen.firstFrame - began) / 1_000_000).put("stood_in", StoodIn.take()))
     val session = Session(screen)
     for (step in steps) if (!perform(step, session, stack, screen)) return
   }
