@@ -646,7 +646,7 @@ fn calls_on_other_threads_share_the_prototype_and_a_wait_lets_a_patch_in() {
     assert_eq!(got["event"]["name"], "tapped", "{got}");
     let gone = on(json!({"action": "dismiss", "id": "home"})).join().unwrap().expect("dismissed");
     assert_eq!(gone["dismissed"], json!(["home"]));
-    lock(&DEVICES).clear();
+    lock(&DEVICES).remove("emulator-4874");
     seen.join().unwrap();
 }
 

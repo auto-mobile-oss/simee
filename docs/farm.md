@@ -1057,7 +1057,8 @@ doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--ht
 
 A spot instance gets about two minutes' notice, a power cut none. No EC2 instance was measured for this
 section: what it says was tested on Linux machines with KVM, where the notice came from a stand-in for the
-metadata service and the power cut was a disk cut off from its machine.
+metadata service and the power cut was a disk cut off from its machine. Shutting everything down was tested with up to 8
+devices at once.
 
 ### Shut everything down in time
 

@@ -1,5 +1,5 @@
 //! `prototype_stamp` (#4050): a prototype spec as an Android app of its own, a signed APK for `install`,
-//! made on the host from the template app with no Android SDK, JDK or Gradle. `sim_prototype::stamp`
+//! made on the host from a template app with no Android SDK, JDK or Gradle. `sim_prototype::stamp`
 //! decides what the app is, `sim_core::apk_stamp` writes it and `apk_signer` signs it with simee's own
 //! key (`emu_avd::app_key`).
 
@@ -13,7 +13,7 @@ use sim_core::apk_stamp::{Stamp, Template};
 use sim_core::apk_zip::MAX_APK;
 use sim_core::app_icon::{self, Image, Layers};
 use sim_core::desktop_fetch::sha256_hex;
-use sim_core::prototype_template::{self, App};
+use sim_core::prototype_template::{self, Kind};
 use sim_prototype::stamp::{self as plan, Options};
 
 use crate::params::{need_str, opt_bool, str_param};
@@ -34,20 +34,20 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
     })
 }
 
-/// The template APK's path and bytes: `app`'s, unless the call or the environment names another.
-fn template(p: &Value, app: &App) -> Result<(PathBuf, Vec<u8>), String> {
+/// The template APK's path and bytes: `kind`'s, unless the call or the environment names another.
+fn template(p: &Value, kind: &Kind) -> Result<(PathBuf, Vec<u8>), String> {
     let given = str_param(p, "template").map(PathBuf::from);
     if given.as_deref().is_some_and(|t| !t.is_absolute()) {
         return Err("`template` must be absolute".into());
     }
     let explicit = given.or_else(|| std::env::var_os(prototype_template::TEMPLATE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from));
-    let looked = prototype_template::candidates(app, explicit, std::env::current_exe().ok().as_deref());
+    let looked = prototype_template::candidates(kind, explicit, std::env::current_exe().ok().as_deref());
     let found: Vec<_> = looked
         .iter()
         .filter_map(|c| std::fs::metadata(c).ok().filter(std::fs::Metadata::is_file).map(|m| (c, m)))
         .map(|(c, m)| (c.clone(), m.modified().unwrap_or(std::time::UNIX_EPOCH)))
         .collect();
-    let path = sim_core::prototype_agent::newest(&found).ok_or_else(|| prototype_template::not_built(app, &looked))?.to_owned();
+    let path = sim_core::prototype_agent::newest(&found).ok_or_else(|| prototype_template::not_built(kind, &looked))?.to_owned();
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
     let size = std::fs::metadata(&path).map_err(failed)?.len();
     if size > MAX_APK as u64 {
@@ -55,6 +55,28 @@ fn template(p: &Value, app: &App) -> Result<(PathBuf, Vec<u8>), String> {
     }
     let bytes = std::fs::read(&path).map_err(failed)?;
     Ok((path, bytes))
+}
+
+/// Refuses a spec that needs the template `wanted` when `path`, which the call or the environment named, is another.
+fn check_kind(path: &Path, given: &Template<'_>, wanted: &Kind, needs: &[String]) -> Result<(), String> {
+    let lacks: Vec<&str> = needs
+        .iter()
+        .map(String::as_str)
+        .filter(|n| wanted.capabilities.contains(n) && !given.capabilities.iter().any(|c| c == n))
+        .collect();
+    if lacks.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is the `{}` template, which can't show this spec: it lacks {}. The `{}` template ({}) has it: pass that one's path, or leave \
+         `template` and {} out. Nothing was written",
+        path.display(),
+        given.kind.name,
+        lacks.join(", "),
+        wanted.name,
+        wanted.apk,
+        prototype_template::TEMPLATE_ENV
+    ))
 }
 
 /// The icon's layers and what they were drawn from: the asset `icon`, else the label's first letter,
@@ -101,12 +123,15 @@ fn stamp(p: &Value, key: &dyn Fn() -> Result<AppKey, String>) -> Result<Value, S
     let assets_missing = plan::check_assets(&spec, &given)?;
 
     // Before any file is looked for: a spec no template can show is refused for that.
-    let (template_path, apk) = template(p, prototype_template::choose(&plan::needs(&spec))?)?;
+    let needs = plan::needs(&spec);
+    let wanted = prototype_template::choose(&needs)?;
+    let (template_path, apk) = template(p, wanted)?;
     if Path::new(path) == template_path {
         return Err("`path` is the template itself".into());
     }
     let not_one = |e: String| format!("{} can't be stamped: {e}", template_path.display());
     let template = Template::read(&apk).map_err(not_one)?;
+    check_kind(&template_path, &template, wanted, &needs)?;
     let options = Options { label: str_param(p, "label"), icon_background: str_param(p, "icon_background") };
     let app = plan::plan(&spec, &template.capabilities, options)?;
     // An icon and a splash screen have nothing behind them for a color to let through.

@@ -235,7 +235,7 @@ state directory, or `Config::scope_dir`) holds a bearer token that:
   confirmations and admission stay), and `session_open` is refused when that policy doesn't allow the device;
 - **ends** at `session_close` (revoked before the device is reset, so a failed reset can't leave it
   alive), when the session ends (the server heartbeats it, so that is 2 minutes after the token's last tool
-  call), or when the server stops. It then gets `401`, the MCP sessions it
+  call, or a few seconds after a call finds that the device exited or was deleted), or when the server stops. It then gets `401`, the MCP sessions it
   opened end, and the file is removed. For 10 minutes after the session's end that `401` says so: its
   JSON-RPC error has `data.error_detail` with `code: "session_ended"`, and `WWW-Authenticate` an
   `error_description` that says why (closed, `idle_timeout`, `owner_lapsed`, `device_lost`), so a client can

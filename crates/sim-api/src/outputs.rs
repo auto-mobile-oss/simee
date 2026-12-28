@@ -262,7 +262,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             volumes: [{uses: ["avd"|"sdk"|"state"|"cache"], path: string, kind: string|null, network: boolean|null, free_bytes: number|null,
                 clones: boolean|null, holes: boolean|null, punch: boolean|null, locks: "work"|"refused"|"shared"|null, sockets: boolean|null,
                 exec: boolean|null, modes: boolean|null, case_sensitive: boolean|null, rename: boolean|null, fsync: boolean|null,
-                problem: string|null}],
+                write_bytes_per_s: number|null, largest_device: {name: string, bytes: number}|null, problem: string|null}],
             summary: {ok: number, info: number, warn: number, fail: number, ready: boolean}}"#,
     ),
     (
@@ -691,14 +691,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "stream_start",
-        "{stream_id: string, whip_resource: string, lease_ttl_s: number, device: string, input?: boolean, input_note?: string}",
+        "{stream_id: string, whip_resource: string, whep_url?: string, lease_ttl_s: number, device: string, shared: boolean, reason?: string,
+            fps: number, max_size: number|null, bitrate: number, bitrate_note?: string, screen_note?: string, input?: boolean, input_note?: string}",
     ),
     ("stream_status", "{...@stream}"),
     ("stream_stop", "{...@stream, deleted: boolean, delete_error?: string}"),
     ("streams", "[{...@stream}]"),
     (
         "record_start",
-        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, max_duration_s: number|null, fps: number, max_size: number|null, dir: string, reason?: string, screen_note?: string}",
+        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, max_duration_s: number|null, fps: number, max_size: number|null, bitrate?: number, bitrate_note?: string, dir: string, reason?: string, screen_note?: string}",
     ),
     ("record_stop", "object"),
     ("record_status", "{...@take} | {ring: string|object, takes: [{...@take}]}"),
@@ -1352,11 +1353,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{stand_ins: [{app: string, feature: string, instead: string, evidence: string, at: string}],
             backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean}"),
+    ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean, rebooted?: boolean}"),
     (
         "failures_watch",
         "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\"|\"watchdog\", tag: string, process: string|null, pid: number|null,
-            package: string|null, summary: string|null, report: string, path?: string}], missed_possible?: boolean, incomplete?: string}",
+            package: string|null, summary: string|null, report: string, path?: string}], missed_possible?: boolean, rebooted?: boolean, incomplete?: string}",
     ),
     (
         "info",

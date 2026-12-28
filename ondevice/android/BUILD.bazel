@@ -19,6 +19,7 @@ filegroup(
         "//ondevice/android/playground/app",
         "//ondevice/android/protoviewer",
         "//ondevice/android/prototype-app-shell",
+        "//ondevice/android/prototype-app-shell/map",
         "//ondevice/android/tv-fixture",
         "//ondevice/android/wear-fixture",
     ],
@@ -30,6 +31,7 @@ test_suite(
     tests = [
         "//ondevice/android/control-proxy:dependency_boundary",
         "//ondevice/android/prototype-app-shell:dependency_boundary",
+        "//ondevice/android/prototype-app-shell/map:dependency_boundary",
         "//ondevice/android/prototype-compose:dependency_boundary",
         "//ondevice/android/prototype-saved:dependency_boundary",
         "//ondevice/android/prototype-video-media3:dependency_boundary",

@@ -288,7 +288,8 @@ under its lease), `state`.
   open that failed left no session, so its id may be tried again. A replay returns a fresh
   token ("Delivery on replay", above).
 - Ending: `session_close`, its idle window or its owner's silence (next section), or the device lost
-  (`device_lost`, with a `device_incident`, #2469). Every end runs the same release: journal revert,
+  (`device_lost`, with a `device_incident`, #2469). A loss is found by the session's next call that needs the
+  device, by a `session_watch` or by any session method that looks. Every end runs the same release: journal revert,
   then the disposition (below), then the receipt is final.
 - A session outlives the process that opened it: any process may heartbeat it and call in it.
 

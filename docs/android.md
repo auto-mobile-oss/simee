@@ -1323,7 +1323,7 @@ twice in a row on one AVD, and `emu` refuses 3. First boots took 43 to 250 secon
 | API 36 extension 19 `google_apis`, `google_apis_playstore`; API 36 `google_apis_playstore_ps16k` | yes | none |
 | API 36.1 `google_apis`, `google_apis_playstore`, `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes | none |
 | API 37.0 `google_apis`, `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes | none |
-| API 37.0 `google_apis_playstore` | yes | the launcher in 1 of 2 boots ("synchronization barrier token has not been posted"); not explained, not compared with KVM |
+| API 37.0 `google_apis_playstore` | yes | the launcher in 1 of 2 boots ("synchronization barrier token has not been posted"): a race in Android's own code, on KVM too when System UI is slow to start ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). It starts again by itself |
 | API 37.1 `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes (black at first, below) | none |
 | API 37.1 `android-desktop` | yes | Google Play services in 1 of 2 boots: a time limit of its own ran out |
 | API 37.2 `google_apis_playstore_ps16k` | yes | none |
