@@ -27,6 +27,9 @@ use sim_core::platform::Platform;
 
 use crate::params::{err, need_str, str_param, strings};
 
+pub(crate) use sim_api_core::perf_store::host_store;
+pub use sim_api_core::perf_store::use_perf_dir;
+
 pub const METHODS: &[&str] = &[
     "perf_series",
     "perf_watch",
@@ -63,30 +66,6 @@ pub fn is_method(method: &str) -> bool {
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
-
-/// The host's store: the folder [`use_perf_dir`] gave this process, else the default root
-/// ([`Store::default_root`]: `$SIMEE_PERF_DIR`, `$SIMEE_STATE_DIR/perf`, then the host's home).
-pub(crate) fn host_store() -> Result<Store, String> {
-    PERF_DIR.get().cloned().or_else(|| Store::default_root(|k| std::env::var(k).ok())).map(Store::new).ok_or_else(Store::no_default_root)
-}
-
-static PERF_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-/// Makes `dir` this process's performance store (and so where its recordings are), ahead of
-/// `$SIMEE_PERF_DIR` and the home directory, as [`crate::use_state_dir`] does for the state
-/// directory: for tests, sim-api's and a front end's, which must neither read nor write the
-/// user's store, nor need a `HOME` to run (#1580). The first call wins; a later one naming another
-/// directory is an error naming the one in use.
-pub fn use_perf_dir(dir: std::path::PathBuf) -> Result<(), std::path::PathBuf> {
-    match PERF_DIR.set(dir) {
-        Ok(()) => Ok(()),
-        Err(dir) => match PERF_DIR.get() {
-            Some(set) if *set == dir => Ok(()),
-            Some(set) => Err(set.clone()),
-            None => Err(dir),
-        },
-    }
 }
 
 /// The perf store as the frame passes' sink (`crate::frames::install_series_sink`): the samples of

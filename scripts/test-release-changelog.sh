@@ -156,6 +156,38 @@ bad "an entry that starts with a bullet" "1-a.md" '---\nkind: added\n---\n- x\n'
 bad "an extra front matter field" "1-a.md" '---\nkind: added\nfoo: 1\n---\nx\n'
 check "check accepts the fragments in the tree" "$(is lint "$here/../changelog.d")"
 
+# Release notes: whole when they fit, else the first sentence of each entry, never over the limit.
+# shellcheck disable=SC2016 # The backticks are Markdown.
+{
+  printf '# Changelog\n\n## [Unreleased]\n\n## [0.3.0] - 2026-12-01\n\n### Added\n\n'
+  printf -- '- A `tap. Twice` option (e.g. for tests). %s (#12).\n  - A detail.\n' "$(printf 'More about it. %.0s' {1..20})"
+  printf -- '- One sentence only (#13)\n\n### Fixed\n\n- It works. Before, it did not.\n\n## [0.2.0] - 2026-01-01\n\n- Old.\n'
+} >"$work/notes.md"
+notes() { python3 "$here/release-changelog.py" notes "$1" "$2" "$work/notes.md"; }
+whole=$(notes 0.3.0 5000)
+check "notes that fit are the whole section" "$(is test "$whole" = "$(sed -n '/^### Added/,/^- It works/p' "$work/notes.md")")"
+check "notes of a version with no section are empty" "$(is test -z "$(notes 9.9.9 5000)")"
+short=$(notes 0.3.0 300)
+# shellcheck disable=SC2016
+want='This list is shortened. [CHANGELOG.md](https://github.com/auto-mobile-oss/simee/blob/v0.3.0/CHANGELOG.md) has every change in full.
+
+### Added
+
+- A `tap. Twice` option (e.g. for tests) (#12).
+- One sentence only (#13)
+
+### Fixed
+
+- It works.'
+check "longer notes keep each entry's first sentence and its issue" "$(is test "$short" = "$want")"
+short=$(notes 0.3.0 230)
+check "notes that still don't fit lose their last entries, and a heading with none" "$(is test "$short" = "${want%%$'\n\n'### Fixed*}")"
+printf '## [0.4.0]\n\n### Fixed\n\n- One long sentence %s (#14)\n- The last one (#15)\n' "$(printf 'and more %.0s' {1..90})" >"$work/notes.md"
+short=$(notes 0.4.0 600)
+check "a long sentence is cut short, keeps its issue and leaves room for the next entry" \
+  "$(is grep -qzE 'and( more)?… \(#14\)'$'\n''- The last one \(#15\)' <<<"$short")"
+check "shortened notes stay within the limit" "$(is test "${#short}" -le 600)"
+
 # The pending list merges by union (#1767); the tables' file and the CHANGELOG must not.
 attr() { git -C "$here/.." check-attr merge -- "$1" | sed 's/.*: //'; }
 check "docs/benchmarks-pending.md merges by union" "$(is test "$(attr docs/benchmarks-pending.md)" = union)"

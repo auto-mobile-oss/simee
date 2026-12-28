@@ -4,7 +4,7 @@
 
 use emu_x86cpu::vector::{AC, DB, GP, PF, SS, UD};
 use emu_x86cpu::{cr0, rflags};
-use emu_x86dec::{Insn, Mode, Op, Operand, Reg};
+use emu_x86dec::{Insn, Mode, Op, Operand, Reg, Uses};
 
 use crate::accesses::{self, Access, accesses, prefixes};
 use crate::case::{Case, NAMES};
@@ -317,9 +317,10 @@ impl Seen<'_> {
     fn of_the_time(&self) -> Option<&'static str> {
         let (real, ours) = (self.real, self.ours);
         let read = self.insns.iter().position(|i| i.op() == Op::Rdmsr)?;
-        // A repeated `scas` changes RCX too, and so may others: what it was is known for the first instruction, or if it stayed.
+        // What RCX was is known if nothing wrote it before, or if it stayed: a repeated string instruction after it counts it down.
         let known = |ecx: u64| matches!(ecx as u32, 0x10 | 0x8b);
-        if !(if read == 0 { known(self.case.gpr[1]) } else { known(real.gpr[1]) && known(ours.gpr[1]) }) {
+        let kept = self.insns[..read].iter().all(|i| i.uses().writes & Uses::gpr(1) == 0);
+        if !(if kept { known(self.case.gpr[1]) } else { known(real.gpr[1]) && known(ours.gpr[1]) }) {
             return None;
         }
         let (mut gpr, mut flags, mut memory) = (1 << 0 | 1 << 2, 0, false);
@@ -709,6 +710,16 @@ mod tests {
         let count = |o: &mut Outcome| (o.gpr[0], o.gpr[1], o.gpr[7]) = (0x1234, 3, 0x401a);
         assert!(any("32 kernel code=0f32f266af rcx=10 rdi=4000", count) && !any("32 kernel code=0f32f266af rcx=1b rdi=4000", count));
         assert!(!any("32 kernel code=0f32f3ab rcx=10 rdi=4000", count));
+        // movss [rsp+rsi*8], xmm7, rdmsr and a repne stosd, which stores EAX and leaves 0 in RCX; with EFER; and with a mov ecx, 0 before
+        // the rdmsr, or an earlier repne stosd, after which it reads another MSR
+        let store = |o: &mut Outcome| {
+            (o.gpr[0], o.gpr[2]) = (0xccf_370e, 0x13);
+            o.writes = vec![(0x4000, 0xccf_370eu32.to_le_bytes().repeat(16))];
+        };
+        assert!(any("64 kernel code=f30f113cf40f32f2ab rcx=10 rdi=4000 rsp=4800", store));
+        assert!(!any("64 kernel code=f30f113cf40f32f2ab rcx=c0000080 rdi=4000 rsp=4800", store));
+        assert!(!any("64 kernel code=b9000000000f32f2ab rcx=10 rdi=4000 rsp=4800", store));
+        assert!(!any("64 kernel code=f2ab0f32f2ab rcx=10 rdi=4000 rsp=4800", store));
         // xchg ecx, eax in both encodings, then a repne lodsd from an address without a page: an EPYC 9V45's count wasn't 0
         let load = |o: &mut Outcome| (o.end, o.rip, o.gpr[1], o.gpr[2]) = (page(0, 0), o.rip - 3, 0xf835_4300, 0xc);
         assert!(any("32 kernel code=0f3291f2ad rcx=10 rsp=1", load) && !any("32 kernel code=0f3291f2ad rcx=c0000080 rsp=1", load));

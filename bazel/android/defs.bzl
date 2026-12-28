@@ -502,6 +502,8 @@ def android_app_module(
         serialization = False,
         build_config = False,
         opt_ins = [],
+        extra_srcs = [],
+        manifest = "src/main/AndroidManifest.xml",
         res = [],
         pseudo_locales = False,
         assets = [],
@@ -534,6 +536,8 @@ def android_app_module(
       serialization: whether the kotlinx.serialization compiler plugin applies.
       build_config: whether the app has a BuildConfig.
       opt_ins: the module's own opt-ins.
+      extra_srcs: sources outside src/main and src/debug (a sourceSets directory).
+      manifest: the app's manifest.
       res: resource files besides src/main/res (what a Gradle plugin generates), in a res directory.
       pseudo_locales: the en-XA and ar-XB pseudolocales (the debug build type's isPseudoLocalesEnabled).
       assets: asset files besides src/main/assets.
@@ -553,7 +557,7 @@ def android_app_module(
     opts = _kotlinc_options("lib_kotlinc_options", opt_ins)
     _main_files()
     full_id = application_id + application_id_suffix
-    srcs = _glob_srcs(["src/main", "src/debug"])
+    srcs = _glob_srcs(["src/main", "src/debug"]) + extra_srcs
     if build_config:
         srcs = srcs + [_build_config("build_config", package, {
             "APPLICATION_ID": full_id,
@@ -570,7 +574,7 @@ def android_app_module(
             tools = ["//bazel/android:pseudolocalize.py"],
         )
         res = res + [":pseudo_locales"]
-    # The app's code and resources; its manifest only declares minSdk, src/main's is the APK's.
+    # The app's code and resources; its manifest only declares minSdk, `manifest` is the APK's.
     write_file(name = "lib_manifest", out = "lib/AndroidManifest.xml", content = _manifest_for(package, min_sdk))
     debug = _debug_manifest_lib("debug_manifest", package, min_sdk, [])
     main_assets = native.glob(["src/main/assets/**"], allow_empty = True)
@@ -593,7 +597,7 @@ def android_app_module(
     # suffix (.dev) makes another package. The APK's manifest names the namespace as its package.
     native.genrule(
         name = "app_manifest",
-        srcs = ["src/main/AndroidManifest.xml"],
+        srcs = [manifest],
         outs = ["app/AndroidManifest.xml"],
         cmd = "sed '1,/<manifest/s|<manifest|<manifest package=\"%s\"|' $< > $@" % package,
     )

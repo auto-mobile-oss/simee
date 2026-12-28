@@ -1,8 +1,10 @@
 //! The lists of what each prototype renderer advertises, written from one file
 //! (`crates/sim-prototype/contract/prototype-capabilities.json`, #4056). CtrlProxy, the embedded
-//! Android renderer, the app shell's template and the iOS agent each used to keep their own, so one
+//! Android renderer, the app shell's templates and the iOS agent each used to keep their own, so one
 //! new capability was edited into six files. `cargo xtask prototype-models` writes these beside the
 //! spec models, and a test fails while a written file is stale.
+
+use std::collections::BTreeSet;
 
 use super::contract::Json;
 
@@ -11,16 +13,17 @@ pub const SOURCE: &str = "crates/sim-prototype/contract/prototype-capabilities.j
 
 const KOTLIN: &str = "ondevice/android/protocol/src/main/kotlin/dev/jasonpearson/automobile/protocol/PrototypeCapabilityLists.generated.kt";
 const SWIFT: &str = "ondevice/ios/prototype-agent/Sources/AutoMobilePrototypeAgentCore/PrototypeCapabilityLists.generated.swift";
-const TEMPLATE: &str = "ondevice/android/prototype-app-shell/src/base/assets/capabilities.json";
+const BASE_TEMPLATE: &str = "ondevice/android/prototype-app-shell/src/base/assets/capabilities.json";
+const MAP_TEMPLATE: &str = "ondevice/android/prototype-app-shell/map/src/main/assets/capabilities.json";
 
 /// Who a capability can be on.
-const RENDERERS: [&str; 4] = ["ctrlproxy", "renderer", "app_shell", "ios"];
+const RENDERERS: [&str; 5] = ["ctrlproxy", "renderer", "app_shell", "app_shell_map", "ios"];
 
 /// The written files: each one's path in the repository, and its text.
 pub fn render(source: &str) -> Result<Vec<(&'static str, String)>, String> {
     let source = Json::parse(source).map_err(|e| format!("{SOURCE}: {e}"))?;
     let rows = source.get("capabilities").and_then(Json::items).ok_or_else(|| format!("{SOURCE}: no `capabilities`"))?;
-    let mut lists: [Vec<&str>; 4] = Default::default();
+    let mut lists: [Vec<&str>; 5] = Default::default();
     let mut last = "";
     for row in rows {
         let name = row.get("name").and_then(Json::text).ok_or_else(|| format!("{SOURCE}: a capability has no `name`"))?;
@@ -38,7 +41,7 @@ pub fn render(source: &str) -> Result<Vec<(&'static str, String)>, String> {
             lists[at].push(name);
         }
     }
-    let [ctrlproxy, renderer, app_shell, ios] = &lists;
+    let [ctrlproxy, renderer, app_shell, app_shell_map, ios] = &lists;
     let header = format!("// Generated from {SOURCE}; do not edit.\n// Regenerate: cargo xtask prototype-models\n");
     let kotlin = format!(
         "{header}package dev.jasonpearson.automobile.protocol\n\n\
@@ -51,8 +54,11 @@ pub fn render(source: &str) -> Result<Vec<(&'static str, String)>, String> {
         "{header}\n/// The spec features this agent always advertises.\nenum PrototypeCapabilityLists {{\n    static let agent = [\n{}    ]\n}}\n",
         lines(ios, "        ", true)
     );
-    let template = format!("{{\n  \"template\": \"base\",\n  \"capabilities\": [\n{}  ]\n}}\n", lines(app_shell, "    ", false));
-    Ok(vec![(KOTLIN, kotlin), (SWIFT, swift), (TEMPLATE, template)])
+    // Sorted, each once.
+    let with_map: Vec<&str> = app_shell.iter().chain(app_shell_map).copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let template =
+        |name: &str, of: &[&str]| format!("{{\n  \"template\": \"{name}\",\n  \"capabilities\": [\n{}  ]\n}}\n", lines(of, "    ", false));
+    Ok(vec![(KOTLIN, kotlin), (SWIFT, swift), (BASE_TEMPLATE, template("base", app_shell)), (MAP_TEMPLATE, template("map", &with_map))])
 }
 
 fn kotlin_list(about: &str, name: &str, of: &[&str]) -> String {
@@ -77,7 +83,7 @@ mod tests {
     fn each_renderer_gets_the_names_it_is_on() {
         let source = r#"{"capabilities": [
             {"name": "a_v1", "spec": true, "on": ["ctrlproxy", "ios"]},
-            {"name": "b_v1", "spec": true, "on": []},
+            {"name": "b_v1", "spec": true, "on": ["app_shell_map"]},
             {"name": "c_v1", "spec": false, "on": ["renderer", "app_shell", "ctrlproxy"]}
         ]}"#;
         let out = render(source).expect("rendered");
@@ -90,6 +96,7 @@ mod tests {
             out[1].1
         );
         assert_eq!(out[2].1, "{\n  \"template\": \"base\",\n  \"capabilities\": [\n    \"c_v1\"\n  ]\n}\n");
+        assert_eq!(out[3].1, "{\n  \"template\": \"map\",\n  \"capabilities\": [\n    \"b_v1\",\n    \"c_v1\"\n  ]\n}\n");
     }
 
     #[test]

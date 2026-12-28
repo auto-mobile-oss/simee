@@ -92,6 +92,17 @@ fn a_step_that_fails_or_crashes_the_app_is_named() {
 }
 
 #[test]
+fn a_library_is_named_as_in_the_apk_and_the_loader_says_why_it_ended_a_run() {
+    let named = |file: &str| missing_library(&format!("DexPathList[...] couldn't find \"{file}\""));
+    assert_eq!([named("libx.so"), named("libx.dylib")].map(Option::unwrap_or_default), ["libx.so"; 2]);
+    assert_eq!(named("x.txt"), None);
+    let output = "loader: /a/libx.so: loaded, JNI version 0x10006\nloader: libx.so called function y, which the host doesn't have\nbye\n";
+    assert_eq!(loader_said(&Ending::Exited { code: 97 }, output), Some("libx.so called function y, which the host doesn't have"));
+    assert_eq!(loader_said(&Ending::Exited { code: 1 }, output), None, "something else ended it");
+    assert_eq!(loader_said(&Ending::Exited { code: 97 }, "bye"), None);
+}
+
+#[test]
 fn a_process_that_ended_some_other_way_is_never_done() {
     let steps = lines(&["tap Hi"]);
     let at = |results: &str, ending: Ending| {

@@ -30,7 +30,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "identity",
         "",
         "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment \
-         (hashed), app (`simee`, or `simee-desktop` for the window) and state_dir. The CLI forwards a command to a server only when \
+         (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path \
+         (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when \
          they all match its own",
     ),
     (
@@ -961,7 +962,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          those of `metrics` (default frames.fps, frames.long, frames.still, cpu.pct, mem.footprint, energy.w and host.load_per_cpu; with app: that \
          app's cpu.pct, mem.footprint and energy.w). The device is sampled once a second from the first call until 90 s after the last, with no \
          need for `SIMEE_PERF_SAMPLE`. At most 2000 times an answer (more: true says call again); missed_possible: true says the cursor is older \
-         than the raw samples kept (24 h by default). One path (the host's store), as perf_series",
+         than the raw samples kept (24 h by default). It reports no reboot: the host keeps the samples, so one loses none. One path (the host's store), as perf_series",
     ),
     ("perf_metrics", "device?", "Recorded metrics per device and the span of each tier"),
     ("perf_records", "device?, kind?, app?, from?, to?", "List performance records (traces, hangs, audits)"),
@@ -1170,7 +1171,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          to another host too, for a trusted network and never with a token; redirects are held to the same. The media server must be reachable by UDP; max_size caps the longest side (0: full size), \
          bitrate is in bit/s; input offers the `simee-input` data channel, whose touches, keys, text, buttons, rotations, folds \
          and scrolls reach the device (a server that refuses the data channel, as MediaMTX does, gets the stream without it: the result's input is false and input_note says why). One stream per device and URL, living in this process (`simee serve`) on a 30 s lease \
-         that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size) and, when not shared, the reason (and, with input, whether it is on). \
+         that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. A joined encoder keeps its bitrate: one asked for isn't used, and bitrate_note says so. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size), bitrate (what the encoder was opened with) and, when not shared, the reason (and, with input, whether it is on). \
          Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only); audio isn't streamed yet",
     ),
     (
@@ -1188,8 +1189,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
-         uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
-         and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
+         uses it, or record at what is in force); a bitrate asked for doesn't change a running encoder, and bitrate_note says so. Returns once \
+         the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force and bitrate, what the encoder was opened with. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
          renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
          of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through \
          a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each \
@@ -1500,16 +1501,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "prototype_stamp",
         "spec, path, template?, label?, icon?, icon_background?, assets?, overwrite?",
         "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a \
-         launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from the template app. The \
+         launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from a template app. The \
          package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another \
          package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, \
          by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or \
          #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images, \
          fonts, video, audio and captions the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path \
-         (absolute), by default the one beside simee or in the checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
+         (absolute), by default the smallest that can show the spec, `map` (#4684) for one with a map and `base` for any other, beside simee or in the \
+         checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
          simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
          template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
-         maps, which need a template of their own (#4684), https links, iOS",
+         https links, iOS",
     ),
     (
         "demo_list",
@@ -3009,7 +3011,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications; iOS: \
          announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
-         keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
+         keeps, or the feed ended with events after it unread. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
          automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it \
          (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
@@ -3361,7 +3363,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          failures: []} (where the feed stands now; `crash_reports` has the past); with the cursor, the failures \
          filed after it (Android: the crashes, ANRs and native crashes of the device's DropBox; iOS: the crash reports the host keeps for \
          the simulator, those `crash_reports` lists), oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each failure is \
-         {at, kind(crash|anr|native_crash; iOS: crash|watchdog), tag (iOS: the report's bug_type), process, pid, package, summary, report (its text), iOS: path}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, or every report the host does, so some may have rotated out unread; incomplete says a \
+         {at, kind(crash|anr|native_crash; iOS: crash|watchdog), tag (iOS: the report's bug_type), process, pid, package, summary, report (its text), iOS: path}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, or every report the host does, so some may have rotated out unread, or (Android) ahead of the device's clock, which was set back: the feed goes on from now; \
+         rebooted: true (Android) says the device booted since the cursor, which loses no failure (iOS reports no reboot: the host keeps the reports, so none is lost); incomplete says a \
          tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. One path on each platform, as crash_reports. macOS files a report seconds after the crash (20 s measured), so wait_ms \
          on iOS should allow for that",
     ),
@@ -3371,7 +3374,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The log as a feed, a long poll: without a cursor it answers {cursor, lines: []} (where the log stands now; `logs` has the past); \
          with the cursor, the lines logged after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (at \
          most 2000 lines an answer; more: true says call again). Android: logcat as `logs` prints it, filtered as `logs` is, over adb \
-         (`logcat -T`), keeping no state on the host; the cursor is the newest timestamp seen and how many lines carry it. iOS: the \
+         (`logcat -T`), keeping no state on the host; the cursor is the newest timestamp seen, how many lines carry it and the boot. \
+         After a reboot the answer is the new boot's log from its oldest line, with rebooted: true and missed: true (what the old boot logged last is gone); \
+         missed: true alone says the device's clock was set back behind the cursor, and the feed goes on from now. Lines that rotated out of logcat's buffer unread aren't reported. iOS: the \
          device's kept `log stream` (one path, CoreSimulator): lines are numbered as they arrive, so a cursor never skips a late one, and \
          it is of one stream: after that stream ended or idled out (5 minutes unread) the answer starts again with missed: true, which \
          also says lines were dropped unread. A read keeps the stream alive. A physical iPhone refuses it",
@@ -5113,6 +5118,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 }
 
 fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let result = call_in_session(s, method, p);
+    // The call is over for its session, so the session can end.
+    if let Err(e) = &result {
+        crate::session_broker::after_failed(s, p, e);
+    }
+    result
+}
+
+fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();

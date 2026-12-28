@@ -2499,6 +2499,7 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-record",
  "simee-api-stream",
  "simee-api-tooling",
  "simee-apple-tooling",
@@ -2546,12 +2547,36 @@ version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "rustix",
+ "serde",
  "serde_json",
  "signal-hook",
  "simee-core",
  "simee-emu-proto",
  "simee-netshape",
  "simee-winpipe",
+]
+
+[[package]]
+name = "simee-api-record"
+version = "0.5.1"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "simee-a11y",
+ "simee-android",
+ "simee-api-core",
+ "simee-api-stream",
+ "simee-audio",
+ "simee-camera",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-encode",
+ "simee-hostclock",
+ "simee-netshape",
+ "simee-recording",
+ "simee-trace",
 ]
 
 [[package]]
@@ -2762,6 +2787,18 @@ name = "simee-emu-blockmath"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-elfload"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-elfmath",
+ "simee-emu-libset",
+]
+
+[[package]]
+name = "simee-emu-elfmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-erofsmath"
 version = "0.5.1"
 
@@ -2786,6 +2823,7 @@ dependencies = [
  "sha2",
  "simee-core",
  "simee-emu-avd",
+ "simee-emu-elfload",
  "simee-emu-ext4",
  "thiserror",
  "zip",
@@ -2800,6 +2838,10 @@ dependencies = [
  "simee-emu-rammap",
  "thiserror",
 ]
+
+[[package]]
+name = "simee-emu-libset"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-proto"

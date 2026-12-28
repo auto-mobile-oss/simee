@@ -1825,20 +1825,28 @@ type DisplayProfileResultPrevious struct {
 
 // DoctorResult is part of a result.
 type DoctorResult struct {
-	Arch       string                     `json:"arch"`
-	Chip       map[string]any             `json:"chip"`
-	Encoder    DoctorResultEncoder        `json:"encoder"`
-	Features   []DoctorResultFeaturesItem `json:"features"`
-	Findings   []DoctorResultFindingsItem `json:"findings"`
-	Floors     []map[string]any           `json:"floors"`
-	Health     map[string]any             `json:"health"`
-	Hypervisor map[string]any             `json:"hypervisor"`
-	Macos      map[string]any             `json:"macos"`
+	Arch        string                        `json:"arch"`
+	Chip        map[string]any                `json:"chip"`
+	Directories []DoctorResultDirectoriesItem `json:"directories"`
+	Encoder     DoctorResultEncoder           `json:"encoder"`
+	Features    []DoctorResultFeaturesItem    `json:"features"`
+	Findings    []DoctorResultFindingsItem    `json:"findings"`
+	Floors      []map[string]any              `json:"floors"`
+	Health      map[string]any                `json:"health"`
+	Hypervisor  map[string]any                `json:"hypervisor"`
+	Macos       map[string]any                `json:"macos"`
 	// One of "mac_os", "linux", "windows".
 	Os      string                    `json:"os"`
 	Summary DoctorResultSummary       `json:"summary"`
 	Volumes []DoctorResultVolumesItem `json:"volumes"`
 	Xcode   map[string]any            `json:"xcode"`
+}
+
+// DoctorResultDirectoriesItem is part of a result.
+type DoctorResultDirectoriesItem struct {
+	Name  string  `json:"name"`
+	Path  *string `json:"path"`
+	SetBy string  `json:"set_by"`
 }
 
 // DoctorResultEncoder is part of a result.
@@ -2062,6 +2070,7 @@ type FailuresWatchResult struct {
 	Failures       []FailuresWatchResultFailuresItem `json:"failures"`
 	Incomplete     *string                           `json:"incomplete,omitzero"`
 	MissedPossible *bool                             `json:"missed_possible,omitzero"`
+	Rebooted       *bool                             `json:"rebooted,omitzero"`
 }
 
 // FailuresWatchResultFailuresItem is part of a result.
@@ -2927,12 +2936,20 @@ type HostTestResultRuntime struct {
 
 // IdentityResult is part of a result.
 type IdentityResult struct {
-	App      string  `json:"app"`
-	Build    string  `json:"build"`
-	Env      string  `json:"env"`
-	Exe      *string `json:"exe"`
-	StateDir *string `json:"state_dir"`
-	Version  string  `json:"version"`
+	App         string                          `json:"app"`
+	Build       string                          `json:"build"`
+	Directories []IdentityResultDirectoriesItem `json:"directories"`
+	Env         string                          `json:"env"`
+	Exe         *string                         `json:"exe"`
+	StateDir    *string                         `json:"state_dir"`
+	Version     string                          `json:"version"`
+}
+
+// IdentityResultDirectoriesItem is part of a result.
+type IdentityResultDirectoriesItem struct {
+	Name  string  `json:"name"`
+	Path  *string `json:"path"`
+	SetBy string  `json:"set_by"`
 }
 
 // ImeActionResult is part of a result.
@@ -3488,10 +3505,11 @@ type LogsResult2 struct {
 
 // LogsWatchResult is part of a result.
 type LogsWatchResult struct {
-	Cursor string   `json:"cursor"`
-	Lines  []string `json:"lines"`
-	Missed *bool    `json:"missed,omitzero"`
-	More   *bool    `json:"more,omitzero"`
+	Cursor   string   `json:"cursor"`
+	Lines    []string `json:"lines"`
+	Missed   *bool    `json:"missed,omitzero"`
+	More     *bool    `json:"more,omitzero"`
+	Rebooted *bool    `json:"rebooted,omitzero"`
 }
 
 // LsResultItem is part of a result.
@@ -5788,6 +5806,8 @@ type RecordSaveResultSpan struct {
 
 // RecordStartResult is part of a result.
 type RecordStartResult struct {
+	Bitrate       *float64 `json:"bitrate,omitzero"`
+	BitrateNote   *string  `json:"bitrate_note,omitzero"`
 	Device        string   `json:"device"`
 	Dir           string   `json:"dir"`
 	Fps           float64  `json:"fps"`
@@ -7361,12 +7381,20 @@ type Store struct {
 
 // StreamStartResult is part of a result.
 type StreamStartResult struct {
-	Device       string  `json:"device"`
-	Input        *bool   `json:"input,omitzero"`
-	InputNote    *string `json:"input_note,omitzero"`
-	LeaseTtlS    float64 `json:"lease_ttl_s"`
-	StreamId     string  `json:"stream_id"`
-	WhipResource string  `json:"whip_resource"`
+	Bitrate      float64  `json:"bitrate"`
+	BitrateNote  *string  `json:"bitrate_note,omitzero"`
+	Device       string   `json:"device"`
+	Fps          float64  `json:"fps"`
+	Input        *bool    `json:"input,omitzero"`
+	InputNote    *string  `json:"input_note,omitzero"`
+	LeaseTtlS    float64  `json:"lease_ttl_s"`
+	MaxSize      *float64 `json:"max_size"`
+	Reason       *string  `json:"reason,omitzero"`
+	ScreenNote   *string  `json:"screen_note,omitzero"`
+	Shared       bool     `json:"shared"`
+	StreamId     string   `json:"stream_id"`
+	WhepUrl      *string  `json:"whep_url,omitzero"`
+	WhipResource string   `json:"whip_resource"`
 }
 
 // StreamStatusResult is part of a result.

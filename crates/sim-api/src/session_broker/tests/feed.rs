@@ -125,6 +125,27 @@ fn a_device_that_exits_ends_its_session_and_one_that_was_shut_down_does_not() {
 }
 
 #[test]
+fn a_call_that_finds_its_device_gone_ends_the_session() {
+    let dir = state_dir("feed-call-lost");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let opened = t.open(&dir, &want()).expect("opens");
+    let store = Store::new(&dir);
+    let state = || store.read().expect("reads")[0].state;
+    let lost = "device_lost: emulator-5554 exited during tap: broken pipe";
+    look_after(&mut t, &store, lost);
+    assert_eq!(state(), State::Open, "the device is there: it was another failure");
+    t.devices.insert("a".into(), "Shutdown");
+    look_after(&mut t, &store, "device_not_booted: a isn't running; boot it first");
+    assert_eq!(state(), State::Open, "somebody shut it down: it may boot again");
+    incident(&dir, "a", 5_000);
+    look_after(&mut t, &store, "bad_request: `x` is off the screen");
+    assert_eq!(state(), State::Open, "that says nothing of the device");
+    look_after(&mut t, &store, lost);
+    let ended = store.read().expect("reads").remove(0);
+    assert_eq!((ended.session, ended.state, ended.close_reason.as_deref()), (id(&opened), State::Failed, Some("device_lost")));
+}
+
+#[test]
 fn a_lease_the_table_lost_is_recovered_and_said() {
     let dir = state_dir("feed-recovered");
     let mut t = Fake::new(&[("a", "Booted")]);

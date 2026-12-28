@@ -665,7 +665,7 @@ and on x86_64 with `OPENH264_NO_ASM=1`.
 
 - `stream_start` (`device, whip_url, token?, allow_plaintext?(false), fps?(30), max_size?(1280), bitrate?(2500000),
   audio?(false), input?(false), own_encoder?(false)`) → `{stream_id, whip_resource, lease_ttl_s,
-  device, shared, fps, max_size}` (`max_size` is null at full size, `reason` says why `shared` is
+  device, shared, fps, max_size, bitrate}` (`max_size` is null at full size, `bitrate` is what the encoder was opened with, `reason` says why `shared` is
   false), plus `input` (boolean) and, when the server refused the channel, `input_note`, when
   `input` was asked for.
 - `stream_status` (`stream_id`): the state, the stage timeline and the stats; renews the lease.
@@ -697,7 +697,8 @@ never holding the others back. The merge:
   the reason that nothing shared it yet.
 - **Keyframe interval**: the smallest any attached consumer asks; a viewer's PLI or FIR makes an
   IDR for every consumer.
-- **Bitrate**: the encoder follows the highest bandwidth estimate among the streams (never below
+- **Bitrate**: opened at the opener's. A stream that joins doesn't change it: its answer has the `bitrate` the
+  encoder was opened with, and a `bitrate_note` when it asked for another. From there the encoder follows the highest bandwidth estimate among the streams (never below
   the largest floor a consumer set, which streams don't). That is a regression against one
   encoder per stream when two viewers' links differ: the slower one is sent more than its own
   estimate allows, and `own_encoder: true` keeps a private, individually adapted encode for it.

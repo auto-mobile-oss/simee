@@ -130,7 +130,7 @@ pub fn parse_steps(lines: &[String]) -> Result<Vec<Step>, String> {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct StoodIn {
     /// `service` (a call of a system service, which got its type's default), `native` (a framework function that did
-    /// nothing), `library` (the app's own, which isn't loaded) or `outside` (another app, a dialog, the network).
+    /// nothing), `library` (the app's own, which doesn't load on this host) or `outside` (another app, a dialog, the network).
     pub kind: String,
     pub name: String,
     /// The app's innermost line in the call that asked first; none when the framework did, or for a `native`.
@@ -481,10 +481,21 @@ pub fn parse(results: &str) -> Report {
     r
 }
 
-/// The library a throwable's text says is missing: `... couldn't find "libx.so"`.
-pub fn missing_library(text: &str) -> Option<&str> {
+/// The library a throwable's text says is missing, by its name in the APK: `... couldn't find "libx.so"`, or
+/// `"libx.dylib"` on a Mac.
+pub fn missing_library(text: &str) -> Option<String> {
     let name = text.split_once("couldn't find \"")?.1.split('"').next()?;
-    name.ends_with(".so").then_some(name)
+    let name = name.strip_suffix(".so").or_else(|| name.strip_suffix(".dylib"))?;
+    Some(format!("{name}.so"))
+}
+
+/// The exit code of a process that the loader of the app's native libraries ended (`emu-elfload`).
+const LOADER_ENDED: i32 = 97;
+
+/// Why the loader ended the process, by the last thing it wrote: `libx.so called function y, which the host doesn't have`.
+pub fn loader_said<'a>(ending: &Ending, output: &'a str) -> Option<&'a str> {
+    let ended = matches!(ending, Ending::Exited { code: LOADER_ENDED });
+    ended.then(|| output.lines().rev().find_map(|l| l.strip_prefix("loader: ")))?
 }
 
 impl Report {
@@ -538,9 +549,9 @@ impl Report {
             _ => format!("the process ended {}", reached()),
         };
         let whole = [Some(text.as_str()), self.failed.as_ref().map(|f| f.1.as_str())];
-        let library = whole.into_iter().flatten().find_map(missing_library).map(str::to_owned);
+        let library = whole.into_iter().flatten().find_map(missing_library);
         Some(match library {
-            Some(l) => format!("the app needs its own native library {l}, which host ART doesn't load yet (issue 5573); {text}"),
+            Some(l) => format!("the app needs its own native library {l}, which doesn't load on this host (issue 5573); {text}"),
             None => text,
         })
     }
