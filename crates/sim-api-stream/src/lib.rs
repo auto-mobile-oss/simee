@@ -370,6 +370,11 @@ pub fn stop_all() {
     }
 }
 
+/// How many streams of this process run now.
+pub fn running() -> usize {
+    GLOBAL.get().map_or(0, |s| s.running())
+}
+
 /// The process's streams, on the host's encoder, `simee-rtc` and the method table, with the thread that
 /// stops streams whose lease lapsed.
 fn global<C: Ctx>() -> &'static Arc<Streams> {
@@ -393,6 +398,8 @@ fn global<C: Ctx>() -> &'static Arc<Streams> {
 pub struct Options {
     pub whip_url: String,
     pub token: Option<String>,
+    /// Plaintext `http` to a host that isn't loopback, which carries no token.
+    pub allow_plaintext: bool,
     pub settings: Settings,
     pub want: Want,
 }
@@ -402,6 +409,7 @@ impl std::fmt::Debug for Options {
         f.debug_struct("Options")
             .field("whip_url", &self.whip_url)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("allow_plaintext", &self.allow_plaintext)
             .field("settings", &self.settings)
             .field("want", &self.want)
             .finish()
@@ -460,15 +468,16 @@ fn want(p: &Value) -> Result<Want, String> {
 }
 
 /// `stream_start`'s parameters; the URL is checked as the publisher would check it (a scheme it
-/// speaks, plaintext only to loopback), before anything starts.
+/// speaks, plaintext elsewhere than loopback only when allowed and with no token), before anything starts.
 pub fn options(p: &Value) -> Result<Options, String> {
     let settings = settings(p)?;
     let whip_url = need_str(p, "whip_url")?.to_owned();
     let token = str_param(p, "token").filter(|t| !t.is_empty()).map(str::to_owned);
-    let whip = sim_rtc::WhipOptions { bearer_token: token.clone(), ..sim_rtc::WhipOptions::default() };
+    let allow_plaintext = opt_bool(p, "allow_plaintext")?.unwrap_or(false);
+    let whip = sim_rtc::WhipOptions { bearer_token: token.clone(), allow_plaintext, ..sim_rtc::WhipOptions::default() };
     let client = sim_rtc::WhipClient::new(&whip_url, whip).map_err(|e| format!("bad whip_url `{whip_url}`: {e}"))?;
     // One stream per destination: the URL as the client reads it.
-    Ok(Options { whip_url: client.endpoint().to_string(), token, settings, want: want(p)? })
+    Ok(Options { whip_url: client.endpoint().to_string(), token, allow_plaintext, settings, want: want(p)? })
 }
 
 fn encoder_config(s: &Settings) -> EncoderConfig {
@@ -888,6 +897,11 @@ impl Streams {
         }
     }
 
+    /// How many haven't ended.
+    pub fn running(&self) -> usize {
+        self.entries().values().filter(|e| !e.shared.lock().ended).count()
+    }
+
     /// The stream's status; renews its lease unless it has ended.
     fn status(&self, id: &str) -> Result<Value, String> {
         let now = self.clock.now();
@@ -1172,6 +1186,7 @@ fn connect(
         .ok_or("the encoder's first access unit has no SPS")?;
     let mut rtc = PublisherConfig::new(options.whip_url.clone());
     rtc.whip.bearer_token = options.token.clone();
+    rtc.whip.allow_plaintext = options.allow_plaintext;
     rtc.profile = profile;
     rtc.start_bitrate_bps = Some(u64::from(config.bitrate_bps));
     rtc.max_bitrate_bps = u64::from(config.max_bitrate_bps.unwrap_or(config.bitrate_bps));
@@ -2125,11 +2140,12 @@ mod tests {
         f.clock.advance(Duration::from_secs(25));
         f.streams.reap();
         assert_eq!(f.call("streams", json!({})).expect("streams").as_array().map(Vec::len), Some(1), "renewed: still running");
-        assert_eq!(f.whip.log(), [format!("POST {URL}")]);
+        assert_eq!((f.whip.log(), f.streams.running()), (vec![format!("POST {URL}")], 1));
         f.clock.advance(Duration::from_secs(6));
         // Any stream call reaps first; the lease thread does the same on its own.
         assert_eq!(f.call("streams", json!({})).expect("streams"), json!([]));
         assert_eq!(f.whip.log(), [format!("POST {URL}"), format!("DELETE {URL}/session-0")]);
+        assert_eq!(f.streams.running(), 0);
         let err = f.call("stream_status", json!({"stream_id": "stream-1"})).expect_err("gone");
         assert!(err.contains("no stream `stream-1`"), "{err}");
     }
@@ -2183,8 +2199,12 @@ mod tests {
         refused(json!({"whip_url": URL, "audio": true}), "#265");
         refused(json!({}), "whip_url");
         refused(json!({"whip_url": "ws://127.0.0.1/whip"}), "bad whip_url");
+        #[cfg(not(feature = "tls"))]
         refused(json!({"whip_url": "https://127.0.0.1/whip"}), "https");
-        refused(json!({"whip_url": "http://192.168.1.20:8889/sim/whip", "token": "s3cret"}), "plaintext");
+        let lan = "http://192.168.1.20:8889/sim/whip";
+        refused(json!({"whip_url": lan}), "allow_plaintext: true");
+        refused(json!({"whip_url": lan, "token": "s3cret"}), "never sent in the clear");
+        refused(json!({"whip_url": lan, "token": "s3cret", "allow_plaintext": true}), "never sent in the clear");
         refused(json!({"whip_url": URL, "fps": 0}), "fps");
         refused(json!({"whip_url": URL, "fps": "fast"}), "whole number");
         refused(json!({"whip_url": URL, "max_size": 8}), "max_size");
@@ -2202,6 +2222,16 @@ mod tests {
         let linux = fixture_with(FakeWhip::default(), FakeMedia { unavailable: true, ..FakeMedia::default() });
         assert!(linux.start(json!({"whip_url": URL})).expect_err("no encoder").starts_with("unsupported"));
         assert_eq!(linux.call("streams", json!({})).expect("streams"), json!([]));
+    }
+
+    #[test]
+    fn a_stream_leaves_the_host_over_plaintext_when_told_and_over_https() {
+        let f = fixture();
+        let lan = "http://192.168.1.20:8889/sim/whip";
+        f.start(json!({"whip_url": lan, "allow_plaintext": true})).expect("a LAN endpoint");
+        assert_eq!(f.whip.log(), [format!("POST {lan}")]);
+        #[cfg(feature = "tls")]
+        f.start(json!({"whip_url": "https://media.example.com/sim/whip", "token": "s3cret"})).expect("https");
     }
 
     const OTHER_URL: &str = "http://127.0.0.1:8889/other/whip";
@@ -2340,6 +2370,7 @@ mod tests {
         f.whip.session(0).fire(PublisherEvent::Disconnected);
         let ended = f.wait_for("stream-1", |s| s["state"] == "ended");
         assert_eq!(ended["reason"], "the WHIP peer disconnected");
+        assert_eq!(f.streams.running(), 0, "still listed, no longer running");
         assert_eq!(f.whip.log().last(), Some(&format!("DELETE {URL}/session-0")));
         f.clock.advance(Duration::from_secs(10));
         assert_eq!(f.status("stream-1")["lease_expires_in_s"], 20.0, "an ended stream's lease isn't renewed");

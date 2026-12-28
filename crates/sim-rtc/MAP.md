@@ -9,3 +9,4 @@ the WHIP publisher (no async runtime): `whip.rs` (RFC 9725 client), `http.rs`/`u
 - `publisher.rs` (str0m in RTP mode, one thread per publisher, the encoder callback). Docs: `docs/streaming.md`.
 - `rtp.rs` (RFC 6184, FU-A)
 - `sdp.rs` (what the publisher reads from SDP itself: the answer's H.264 `profile-level-id` and trickle ICE fragments (RFC 8840) for PATCH)
+- `tls.rs` (the `tls` feature: `https` endpoints over rustls, the certificate and name always checked)

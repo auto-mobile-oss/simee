@@ -4,21 +4,26 @@ use sim_core::scratch::Scratch;
 
 use super::*;
 
-/// The program's sources in the order `app/build.sh` reads them, and the shrinker's rules.
+/// The program's sources in the order `app/build.sh` reads them, the shrinker's rules and the test's app.
 const SOURCES: &[&str] = &[
     include_str!("../app/src/App.kt"),
+    include_str!("../app/src/Broadcasts.kt"),
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
     include_str!("../app/src/HostApp.kt"),
     include_str!("../app/src/Natives.kt"),
+    include_str!("../app/src/Permissions.kt"),
+    include_str!("../app/src/Properties.kt"),
     include_str!("../app/src/Reflect.kt"),
     include_str!("../app/src/Running.kt"),
     include_str!("../app/src/Screen.kt"),
     include_str!("../app/src/Services.kt"),
+    include_str!("../app/src/Shared.kt"),
     include_str!("../app/src/Stack.kt"),
     include_str!("../app/src/StoodIn.kt"),
     include_str!("../app/src/Windows.kt"),
     include_str!("../app/keep.txt"),
+    include_str!("../app/fixture/Broadcasts.kt"),
 ];
 
 #[test]
@@ -152,6 +157,7 @@ echo '{"event":"done"}' >> "$R"
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             strict: Some("service a.B.c\n"),
+            sandbox: None,
             timeout: Duration::from_secs(20),
             output_limit: 1024,
             on_start: &|_| {},

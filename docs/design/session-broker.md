@@ -105,11 +105,11 @@ journal entries for boot-volatile state carry the boot id they were made under.
 ### Requirement
 
 What a client needs, never which device: `{platform, form_factor?, sub_platform?, hardware?, os?,
-apps?, state?}`. `hardware` is `{exact: <device type or AVD profile>}`, `{archetype: phone |
+apps?, state?}`. `hardware` is `{exact: <device type or AVD profile>}`, `{family: "iPad mini"}`, `{archetype: phone |
 tablet | foldable | duo | watch | tv | ...}` (simee's form factors, validated with `Kind::new`) or
-omitted; `os` is `{exact | major | minimum: "<dotted version>"}` or omitted, compared
-numerically as AutoMobile does (`27.0` equals `27.0.0`; API levels and QPR labels are not
-versions). `apps` are installed after acquisition, `state` names a baseline (a golden or
+omitted; `os` is `{exact | major | minimum: "<dotted version>"}`, on Android `{api_level |
+api_level_min: 34}`, or omitted. Versions are compared numerically as AutoMobile does (`27.0` equals
+`27.0.0`; QPR labels are not versions). `apps` are installed after acquisition, `state` names a baseline (a golden or
 snapshot). Host defaults fill omitted fields (`broker_config`'s `defaults`: omitted hardware to an
 archetype to an exact model; omitted OS to a predicate), never "the newest installed".
 
@@ -130,8 +130,16 @@ As built (#3325, `sim_core::broker::requirement`):
 - The digest is SHA-256 of the canonical JSON (sorted keys) of platform, form factor, sub-platform,
   hardware, OS and `state`. Provenance is not in it (two spellings of one requirement share a pool),
   and neither are `apps`, which are installed after acquisition and must not split a pool.
-- `from_automobile_v1` refuses what simee has no spelling for instead of dropping it: `model-type`
-  hardware (`unsupported_hardware`; name the device type or an archetype), `watchos` specs, and
+- **Families** (#5566, `requirement/family.rs`) are read from a device type's identifier or a Pixel's profile
+  id, so a device row alone says which it is in, and a generation Xcode adds needs no table here. An iPad whose
+  type names its screen is in two: `iPad Pro 13-inch` and `iPad Pro`. `device_types` lists each type's
+  `families`. A new device is the newest of the family (by product model) that an installed runtime runs, before
+  the newest runtime.
+- **API levels** (#5466) are compared with the image's, never turned into a release: 31 and 32 are both Android
+  12. iOS refuses them (`invalid_requirement`). `api_level_min` creates the lowest installed image that
+  satisfies it, the one a `minSdk` test wants, where `minimum` creates the newest.
+- `from_automobile_v1` reads a `model-type` as a family (`iphone` `pro` is `iPhone Pro`), and refuses what simee
+  has no spelling for instead of dropping it: `watchos` specs and
   `deviceProfile` (a simulated OEM effect that never selects a device). AutoMobile's `duo`
   archetype is the foldable form factor. Per-profile `memoryMb` is not carried yet.
 - Refusals are `invalid_requirement`, `unsupported_hardware`, `missing_runtime` and
@@ -299,13 +307,18 @@ AutoMobile has (`sim_core::broker::liveness`).
 
 - **A call in the session** is one that carries its `owner` (`session:<id>`), whatever it answers. Reads
   count too, so a client that only looks sends `owner` as well. A subscription's own reads don't.
+- **The windows are settings** (#5462). A server's are set by `simee serve` or `simee mcp` `--session-windows
+  idle_s=60,owner_gone_s=20`, `SIMEE_SESSION_WINDOWS` or the host config's `[sessions]` (docs/farm.md "Session
+  windows"), and go into each session it opens: another process that releases the session uses those. A session may ask for
+  less with `idle_s` and `owner_gone_s`, down to the server's `min_idle_s` (10) and `min_owner_gone_s` (4), never for more; only a
+  one-shot CLI's `idle_s` may be longer, up to `max_idle_s`. A scan comes every 2 s whatever the windows are.
 - **Who heartbeats.** `simee mcp` for the sessions opened through it, while the client's connection (its MCP
   session over HTTP) lasts, and for a session with a scoped token as long as the server runs. The Python
   client, from `session_open` to `session_close` or the client's `close()`, and the Android JUnit runner. Any
   other client of the socket sends its own.
 - **The one-shot CLI.** `session_open {one_shot: true}` says that the client exits after each call; `simee
-  session-open` and `simee call session_open` say it. `idle_s` (120-3600) is refused without it, and `simee mcp`
-  and the Python client refuse both. It is the client's word, as an owner's name is: the server can't
+  session-open` and `simee call session_open` say it. `simee mcp` and the Python client
+  refuse it. It is the client's word, as an owner's name is: the server can't
   tell the CLI from another program on its socket.
 - **State.** `<state dir>/broker/live/<session>/` holds small files whose modification times are the dates: `calls`
   (the last start or end of a call) and `heartbeat`. A call in flight holds a shared lock on `calls`, which the
@@ -564,6 +577,9 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 - **`hardware.exact`** is compared to a device's type (`device_type_id`: the simulator device type, or the AVD's
   `hw.device.name`), never to its name or UDID (#5567): a simulator somebody named `iPhone 16` isn't one for
   that. A product model or display name is turned into the type first (`find_type`).
+- **`requirement_resolve`** (#5466) answers what an open would do, through the open's own `look`, `order` and
+  `prepare::plan`, and does none of it. It doesn't release sessions whose time is up first, as an open does.
+  `requirement::resolve`, which needs a defaults source, is still unused by both.
 - **A namespace's first open** makes the namespace's iOS device set, `<state dir>/ios-set` (#5505). A set named
   any other way must exist, as for every method but `create`.
 - **Baseline** (#5570): a device with no `reset` record has one captured after the boot (and `state`) and before
@@ -590,6 +606,23 @@ As built (#5467, #5516, #5517): ends and names.
 - **`label` and `owner`** are the client's names for a session, for `sessions` to filter on. The lease's owner is
   still `session:<id>` (`lease.owner`), which the calls in the session carry: a name others can read in
   `sessions` gives no right to the device.
+
+As built (#5512): `system_alert_policy` is a field of the session's record, as `system_alert_policy` answers it. The
+actions on a device look there first, so nothing has to be restored on a reattach or cleared at an end. While a session is open on
+a device, a policy set outside it (in a server's memory) doesn't apply, and one set with the session's `lease.owner` is
+the session's.
+
+As built (#5461): `session_watch {cursor?, session?, wait_ms?}`, and the MCP resources `simee://sessions` and
+`simee://sessions/{session}`.
+
+- An event (`opened`, `closed`, `lapsed`, `device_lost`, `recovered`) is written with the change of the session's
+  record that it is, so a restart loses none and they are kept as long as the session is. Its number is its time, or one more
+  than the last event's; the cursor is the last number read.
+- An end is told when it is over: the device is free by then.
+- A session's device is lost when it is deleted, or off with an incident (#2469) since the session opened, which only an
+  emulator that went away without being stopped leaves. One that was shut down may boot again. A simulator leaves no such
+  evidence: its session ends at its idle window. `simee serve` alone doesn't look for this between calls: a waiting `session_watch` does,
+  every 2 s, as does each `session_*` call.
 
 As built (#5478): `request_id`, `reissue` and `session_status`.
 

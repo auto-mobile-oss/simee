@@ -15,7 +15,7 @@ use crate::books::pack;
 /// Code goes nowhere: what is measured is the bookkeeping.
 struct Nowhere;
 impl Host for Nowhere {
-    fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
+    fn write(&self, _: NewCode<'_>) {}
     fn read(&self, _: u32, _: &mut [u8]) {}
     fn patch(&self, p: Patch) {
         black_box(p);
@@ -317,7 +317,7 @@ struct Memory {
 }
 
 impl Host for Memory {
-    fn write(&self, _: BlockId, at: u32, code: &[u8]) {
+    fn write(&self, NewCode { at, code, .. }: NewCode<'_>) {
         for (word, bytes) in self.code[at as usize / 8..].iter().zip(code.as_chunks().0) {
             word.store(u64::from_le_bytes(*bytes), Relaxed);
         }

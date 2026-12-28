@@ -83,6 +83,7 @@ pub fn is_fleet(tool: &str) -> bool {
         "devices_usage",
         "runtimes",
         "admission_check",
+        "requirement_resolve",
         "device_lease",
         "unlink",
     ];
@@ -719,7 +720,7 @@ impl Scoping {
         match minted {
             Ok((scope, file)) => {
                 let (scopes, session) = (self.scopes.clone(), scope.session.clone());
-                self.keeper.hold(&scope.session, move |why| drop(scopes.revoke(&session, why)));
+                self.keeper.hold(&scope.session, &opened, move |why| drop(scopes.revoke(&session, why)));
                 opened["mcp"] = self.endpoint(&scope, file, ask.inline_token);
                 Ok(opened)
             }

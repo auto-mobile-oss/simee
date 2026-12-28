@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 // The redactor lives in `sim_core::redact` (the recordings' export shares it); the audit log
 // keeps its names here.
-use sim_core::redact::clip;
 pub use sim_core::redact::{REDACTED, redact, scrub_string};
+use sim_core::redact::{clip, mask_secret_url};
 
 /// How many rotated files are kept next to the current one.
 pub const KEEP: usize = 3;
@@ -66,7 +66,7 @@ impl Entry {
         let mut line = json!({"ts_ms": at_ms, "client": self.client, "tool": self.tool, "args": redact(&self.tool, &self.args),
             "status": self.status, "duration_ms": self.duration_ms});
         if let Some(detail) = &self.detail {
-            line["detail"] = scrub_string(&clip(detail, DETAIL_CHARS)).into();
+            line["detail"] = scrub_string(&clip(&mask_secret_url(&self.tool, &self.args, detail), DETAIL_CHARS)).into();
         }
         if let Some(verdict) = &self.admission {
             line["admission"] = verdict.clone().into();
