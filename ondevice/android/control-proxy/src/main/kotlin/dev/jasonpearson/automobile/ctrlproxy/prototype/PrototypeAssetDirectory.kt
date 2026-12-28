@@ -27,6 +27,13 @@ class PrototypeAssetDirectory(private val directory: File) : PrototypeAssetFiles
     return if (file.isFile) file.readBytes() else null
   }
 
+  override fun adopt(name: String, source: File) {
+    val target = fileFor(name)
+    ensureDirectory()
+    // Both are cache directories of one app, so this is a rename and not a copy.
+    if (!source.renameTo(target)) throw IOException("Could not move asset into place")
+  }
+
   override fun delete(name: String) {
     fileFor(name).delete()
   }

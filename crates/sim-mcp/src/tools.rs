@@ -172,6 +172,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "carplay",
     "export",
     "import",
+    // Copies and compares a device's disks, across volumes (#5613).
+    "relocate",
     // Up to 512 MiB of one app's files cross adb or are hashed and compressed (#174).
     "app_export",
     "app_import",

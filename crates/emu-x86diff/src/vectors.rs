@@ -112,7 +112,9 @@ pub fn leeway(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome) ->
         return Some("an x87 or maskmovdqu operand that wraps around 64 KiB");
     }
     // "signaling of #AC is not guaranteed and may vary with implementation", and where it isn't there is #GP (SDM 2A, FXSAVE).
-    let checked = [&first.end, &second.end].into_iter().any(|end| is(end, &[AC]));
+    // Nor is there an order between that #GP and the #SS of an operand that also leaves the stack's segment: "exceptions within each
+    // class are implementation-dependent" (SDM 3A 6.9). A Xeon 6975P-C has the #SS first where its limit cuts the operand.
+    let checked = [&first.end, &second.end].into_iter().any(|end| is(end, &[AC, SS]));
     (checked && is_state(insn.op())).then_some("which fault of a misaligned operand of fxsave or fxrstor comes first")
 }
 
@@ -289,6 +291,9 @@ mod tests {
             let run = |rax: u64, flags: u64| why(&format!("64 user code={code} rax={rax:x} flags={flags:x}"), fault(AC), fault(GP), same);
             assert_eq!((run(0x4001, 0x40202), run(0x4001, 0x202), run(0x4010, 0x40202)), (ALL, NOBODY, NOBODY), "{code}");
         }
+        // fxrstor ss:[esp] in 16-bit code, over the segment's end: misaligned, and aligned
+        let stack = |rsp: u64| why(&format!("16 user code=670fae0ce4 rsp={rsp:x}"), fault(SS), fault(GP), same);
+        assert_eq!((stack(0xffff), stack(0xfff0)), (ALL, NOBODY));
         // movaps [rax], xmm0
         assert_eq!(why("64 user code=0f2900 rax=4001 flags=40202", fault(AC), fault(GP), same), AMD);
         assert_eq!(why("64 user code=0f2900 rax=4001", fault(AC), fault(GP), same), NOBODY);

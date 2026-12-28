@@ -286,9 +286,12 @@ main() {
   fi
   if [ -z "$from" ]; then
     say "downloading simee $version for $t"
-    curl -fSL --retry 3 --proto '=https,file' -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" ||
+    # Nothing saved is a failed download too: macOS 27.3.1's curl exits 0 after its last retry failed.
+    { curl -fSL --retry 3 --proto '=https,file' -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" &&
+      [ -s "$tmp/$name.tar.gz" ]; } ||
       err "couldn't download $base/$name.tar.gz"
-    curl -fsSL --retry 3 --proto '=https,file' -o "$tmp/$name.tar.gz.sha256" "$base/$name.tar.gz.sha256" ||
+    { curl -fsSL --retry 3 --proto '=https,file' -o "$tmp/$name.tar.gz.sha256" "$base/$name.tar.gz.sha256" &&
+      [ -s "$tmp/$name.tar.gz.sha256" ]; } ||
       err "couldn't download $base/$name.tar.gz.sha256"
     checked "$tmp" || err "$why, so nothing was installed"
     from=$tmp

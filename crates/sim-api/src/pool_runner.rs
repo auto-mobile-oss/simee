@@ -620,6 +620,10 @@ fn member_json(r: &Record) -> Value {
 pub(crate) fn pools(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u64) -> Result<Value, String> {
     let mut out = Vec::new();
     for name in names(state, only)? {
+        let path = pools_dir(state).join(format!("{name}.json"));
+        if only.is_some() && !path.exists() && !book_path(state, &name).exists() {
+            return Err(format!("{}{name}` ({} doesn't exist)", crate::NO_POOL, path.display()));
+        }
         let entry = load_config(state, &name).and_then(|mut config| {
             let book = load_book(state, &name)?;
             config.pool.draining = book.draining;
@@ -733,7 +737,7 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
     let config_path = pools_dir(state).join(format!("{name}.json"));
     // A book alone (its config already gone) is a pool left half deleted: deleting finishes it.
     if !config_path.exists() && !book_path(state, name).exists() {
-        return Err(format!("no pool `{name}` ({} doesn't exist)", config_path.display()));
+        return Err(format!("{}{name}` ({} doesn't exist)", crate::NO_POOL, config_path.display()));
     }
     let _held = lock_pool(state, name)?;
     let mut book = load_book(state, name)?;
