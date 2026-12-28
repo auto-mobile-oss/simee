@@ -105,6 +105,7 @@ pub mod coordinate_space;
 #[cfg(not(target_family = "wasm"))]
 pub mod core_data;
 pub mod coresim_leftovers;
+pub mod crash_drain;
 pub mod crop;
 pub mod ctrlproxy;
 #[cfg(not(target_family = "wasm"))]
