@@ -663,7 +663,7 @@ impl Renderer {
     }
 
     /// Whether the renderer tells an API 33 guest how large a blob of Vulkan memory is, which that
-    /// guest creates it with. The fork does since [`TELLS_BLOB_SIZE`]; Google's builds leave it at 0.
+    /// guest creates it with. The fork does since `TELLS_BLOB_SIZE`; Google's builds leave it at 0.
     pub fn tells_blob_size(&self) -> bool {
         self.fork_release.as_deref().is_some_and(|r| r.starts_with("simee-") && r >= TELLS_BLOB_SIZE)
     }
