@@ -140,6 +140,63 @@ record() {
   sudo rm -f "$d"
   [ "$(zcat "$t-samples.txt.gz" | wc -l)" -gt 1000 ] || problem "$name: few samples"
 }
+# Watches and TVs (#5623): the scenes their screens and input suit.
+case $IMAGE_TAG in *tv*) kind=tv lcd=1920x1080@320 ;; *wear*) kind=watch lcd=454x454@320 ;; *) kind=phone lcd=720x1280@320 ;; esac
+# On its charger a watch shows only its charging screen, and off it it soon sleeps.
+unplug() {
+  local c
+  sh_ settings put system screen_off_timeout 3600000
+  sh_ settings put global stay_on_while_plugged_in 0
+  for c in "power ac off" "power status discharging" "power capacity 90"; do
+    # shellcheck disable=SC2086
+    with_timeout "$BENCH_ADB" -s "$serial" emu $c >/dev/null || problem "console: $c"
+  done
+  sleep 3
+  home
+  sh_ dumpsys battery | grep -q 'AC powered: false' || problem "still on the charger"
+}
+home() { sh_ input keyevent WAKEUP; sleep 1; sh_ input keyevent HOME; sleep 3; }
+keys() { local i k; for i in 1 2 3 4 5 6; do for k in "$@"; do sh_ input keyevent "$k"; sleep 0.5; done; done; }
+# drag X0 Y0 X1 Y1, in percent of the watch's screen: there and back, 10 times.
+drag() {
+  local i a=$((454 * $1 / 100)) b=$((454 * $2 / 100)) c=$((454 * $3 / 100)) d=$((454 * $4 / 100))
+  for i in $(seq 10); do sh_ input swipe $a $b $c $d 250; sleep 1; sh_ input swipe $c $d $a $b 250; sleep 1; done
+}
+# app_scene LABEL PACKAGE COMMAND...: CPU over that input, and what the app drew.
+app_scene() {
+  local label=$1 app=$2 stats frames p
+  shift 2
+  sh_ dumpsys gfxinfo "$app" reset >/dev/null
+  mark
+  "$@"
+  stats=$(sh_ dumpsys gfxinfo "$app")
+  frames=$(printf '%s\n' "$stats" | sed -n 's/^Total frames rendered: //p' | head -1)
+  since_mark "$label" "${frames:-0}"
+  bench_sample "$ARM" "$label: frames" "${frames:-failed}"
+  [ "${frames:-0}" -gt 0 ] || problem "$label drew no frames"
+  for p in 50 90 99; do
+    bench_sample "$ARM" "$label: frame time p$p, ms" "$(printf '%s\n' "$stats" | sed -n "s/^${p}th percentile: \([0-9]*\)ms.*/\1/p" | awk 'NR == 1 { v = $0 } END { print (v == "" ? "failed" : v) }')"
+  done
+  with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-${label// /-}.png" >/dev/null 2>&1 || problem "screenshot failed"
+}
+resolve() { sh_ cmd package resolve-activity --brief "$@" | tail -1; }
+other_scenes() {
+  local h st
+  h=$(resolve -c android.intent.category.HOME -a android.intent.action.MAIN) st=$(resolve -a android.settings.SETTINGS)
+  if [ $kind = tv ]; then app_scene "home keys" "${h%%/*}" keys DPAD_RIGHT DPAD_RIGHT DPAD_LEFT DPAD_LEFT DPAD_DOWN DPAD_UP
+  else
+    app_scene "app list scroll" "${h%%/*}" drag 50 85 50 25
+    home
+    app_scene "side swipes" "${h%%/*}" drag 85 50 15 50
+    home
+  fi
+  sh_ am force-stop "${st%%/*}"
+  sh_ am start -W -n "$st" >"$evidence/$BENCH_ROUND-$ARM-start.txt"
+  bench_sample "$ARM" "Settings: start, ms" "$(sed -n 's/^TotalTime: //p' "$evidence/$BENCH_ROUND-$ARM-start.txt" | grep . || echo failed)"
+  sleep 10
+  if [ $kind = tv ]; then app_scene "Settings scroll" "${st%%/*}" keys DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_UP DPAD_UP DPAD_UP
+  else app_scene "Settings scroll" "${st%%/*}" drag 50 80 50 25; fi
+}
 settings_scene() {
   sh_ am force-stop com.android.settings
   sh_ am start -W -n com.android.settings/.Settings >/dev/null
@@ -169,7 +226,7 @@ measure() {
   fi
   bench_sample "$ARM" "warm boot, s" "$BOOT_S"
   bench_sample "$ARM" "vCPUs started, ms" "$(sed -n 's/^emu: vCPUs started \([0-9]*\) ms.*/\1/p' "$log" | head -1 | grep . || echo failed)"
-  bench_sample "$ARM" "launcher focused, s" "$(launcher_s "$serial" "$t0" 300)"
+  [ $kind != phone ] || bench_sample "$ARM" "launcher focused, s" "$(launcher_s "$serial" "$t0" 300)"
   bench_sample "$ARM" "boot: all CPU, s" "$(tree)"
   QEMU_PID=$(pgrep -P "$BOOT_PID" -f qemu-system | head -1)
   bench_sample "$ARM" "boot: emu CPU, s" "$(host)"
@@ -185,6 +242,7 @@ measure() {
   grep -m1 'guest CPU on' "$log" >>"$evidence/facts.txt"
   sha256sum "$(awk '/libvulkan_lvp/ { print $6; exit }' "/proc/$BOOT_PID/maps")" >>"$evidence/facts.txt"
   sleep "$settle"
+  [ $kind != watch ] || { unplug; sleep 20; }
   with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-launcher.png" >/dev/null 2>&1 || problem "screenshot failed"
   if [ "$profile" = 1 ]; then
     settings_scene
@@ -198,6 +256,7 @@ measure() {
   mark
   sleep "$window"
   since_mark idle
+  if [ $kind != phone ]; then other_scenes; else
   settings
   with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-settings.png" >/dev/null 2>&1 || problem "screenshot failed"
   mark
@@ -209,6 +268,7 @@ measure() {
   bench_sample "$ARM" "launcher swipes: frames" "$(jank_field frames "$out")"
   bench_sample "$ARM" "launcher swipes: frame time p50, ms" "$(jank_field p50 "$out")"
   bench_sample "$ARM" "launcher swipes: frame time p90, ms" "$(jank_field p90 "$out")"
+  fi
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
   with_timeout "$BENCH_ADB" -s "$serial" logcat -d -b crash >"$evidence/$BENCH_ROUND-$ARM-crash.txt" 2>/dev/null
   bench_sample "$ARM" "guest crashes logged" "$(grep -cE 'FATAL EXCEPTION|Fatal signal' "$evidence/$BENCH_ROUND-$ARM-crash.txt")"
@@ -226,7 +286,7 @@ n=${#order[@]}
 start=${ARM_OFFSET:-0}
 for ARM in "${order[@]}"; do
   BENCH_ROUND=0
-  avd_create "$avd_base-$ARM" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
+  avd_create "$avd_base-$ARM" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"
   arm_flags "$ARM"
   if BOOT_TIMEOUT=$((limit * 2)) android_boot "$mode" "$avd_base-$ARM" "$port" "$evidence/0-$ARM-emu.log" "${flags[@]}"; then
     bench_log "$ARM: first boot ${BOOT_S}s (not measured)"
