@@ -93,7 +93,10 @@ fn the_playgrounds_screens_are_walked() {
         let texts = v["steps"][i]["texts"].as_array().expect("texts");
         assert!(want.is_empty() || texts.iter().any(|t| t.as_str() == Some(want)), "after `{step}`, {want:?} isn't in {texts:?}");
     }
-    assert_eq!(v["sandboxed"], cfg!(target_os = "macos"));
+    // On Linux `host_app` above says what it did where the kernel can't confine, and CI's `SIMEE_REQUIRE_SANDBOX` makes that a failure.
+    if cfg!(target_os = "macos") {
+        assert_eq!(v["sandboxed"], true);
+    }
     let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
     assert_eq!(listed, !cfg!(target_os = "macos"), "its library would load on a Mac: Android 14 and newer never ask for it");
     let picture = std::fs::read(&png).expect("the picture");
