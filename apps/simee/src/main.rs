@@ -444,7 +444,7 @@ enum Cmd {
         #[arg(long)]
         shaped: bool,
         /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls
-        /// included (default 120; 900 for Android in software mode).
+        /// included (default 300; 900 for Android in software mode).
         #[arg(long)]
         timeout: Option<u64>,
         /// iOS: also wait until the device is quiet (its processes' foreground CPU under 10 % of a
@@ -4136,14 +4136,49 @@ fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Runs one device command and prints its result to `out` (and an in-device program's stderr to
-/// `err`).
-/// `boot`'s `timeout_s`: the flag when given; else 120 s, except in software mode, where nothing is sent
-/// and the API's 900 s default applies.
-fn boot_timeout(flag: Option<u64>, software: bool) -> Option<u64> {
-    flag.or(if software { None } else { Some(120) })
+/// How long `boot` stays silent before it says what it waits for, and how long between two such lines.
+const BOOT_SILENCE: Duration = Duration::from_secs(120);
+const BOOT_REMINDER: Duration = Duration::from_secs(60);
+
+/// Says on stderr that `boot` of `device` still waits, until dropped: a hang must not look silent (#5616).
+struct BootReminder {
+    /// The thread ends when this drops.
+    _stop: Option<std::sync::mpsc::Sender<()>>,
 }
 
+impl BootReminder {
+    fn start(device: &str) -> BootReminder {
+        let device = device.to_owned();
+        Self::with(BOOT_SILENCE, BOOT_REMINDER, move |waited| {
+            let what = sim_android::Android::from_env().boot_waits_for(&device);
+            eprintln!("{}", still_booting_line(&device, waited, what.as_deref()));
+        })
+    }
+
+    /// Calls `say` with the time waited, first after `silence` and then every `again`.
+    fn with(silence: Duration, again: Duration, say: impl Fn(Duration) + Send + 'static) -> BootReminder {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        let run = move || {
+            let mut next = silence;
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(next) {
+                say(started.elapsed());
+                next = again;
+            }
+        };
+        // No thread: a silent boot, as before.
+        BootReminder { _stop: std::thread::Builder::new().name("boot-reminder".into()).spawn(run).ok().map(|_| tx) }
+    }
+}
+
+/// What `boot` prints while it waits. `what`: what it waits for, when that is known.
+fn still_booting_line(device: &str, waited: Duration, what: Option<&str>) -> String {
+    let what = what.unwrap_or("the device to boot");
+    format!("simee: {device}: after {} s, still waiting for {what}; `--timeout` sets how long at most", waited.as_secs())
+}
+
+/// Runs one device command and prints its result to `out` (and an in-device program's stderr to
+/// `err`).
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     let set = transport.set.clone();
     let mut call = |method: &str, params: Value| transport.call(method, params);
@@ -4330,7 +4365,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
             let mut params = json!({"device": device, "env": env, "shaped": shaped});
-            if let Some(t) = boot_timeout(timeout, sim_android::software_mode()) {
+            if let Some(t) = timeout {
                 params["timeout_s"] = json!(t);
             }
             // Only when asked, so `boot` sends what it always has to an Android device (which
@@ -4370,7 +4405,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     params[key] = json!(camera_source(&source));
                 }
             }
-            let timed = call("boot", params)?;
+            let timed = {
+                let _reminder = BootReminder::start(&device);
+                call("boot", params)?
+            };
             // What the boot waited out on the way (an Android ANR dialog after boot, #2403).
             if let Some(note) = timed["note"].as_str() {
                 writeln!(err, "{note}")?;
@@ -7672,11 +7710,19 @@ mod tests {
     }
 
     #[test]
-    fn boot_waits_120_s_unless_given_or_in_software_mode() {
-        assert_eq!(super::boot_timeout(None, false), Some(120));
-        assert_eq!(super::boot_timeout(None, true), None, "the API's 900 s applies");
-        assert_eq!(super::boot_timeout(Some(30), false), Some(30));
-        assert_eq!(super::boot_timeout(Some(30), true), Some(30));
+    fn a_long_boot_says_that_it_still_waits_and_for_what() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ms = std::time::Duration::from_millis;
+        let reminder = super::BootReminder::with(ms(30), ms(10), move |waited| _ = tx.send(waited));
+        let first = rx.recv_timeout(ms(30_000)).expect("first line");
+        assert!(first >= ms(30), "{first:?}");
+        assert!(rx.recv_timeout(ms(30_000)).expect("again") > first);
+        drop(reminder);
+        while rx.recv_timeout(ms(30_000)).is_ok() {}
+        assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected), "it ends with the boot");
+        let line = super::still_booting_line("pixel", ms(120_400), Some("its emulator to start"));
+        assert_eq!(line, "simee: pixel: after 120 s, still waiting for its emulator to start; `--timeout` sets how long at most");
+        assert!(super::still_booting_line("iPhone", ms(180_000), None).contains("180 s, still waiting for the device to boot"));
     }
 
     #[test]

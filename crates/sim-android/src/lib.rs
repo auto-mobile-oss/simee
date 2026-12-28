@@ -565,6 +565,15 @@ impl Android {
         }
     }
 
+    /// What a boot of AVD `name` waits for, for a caller that says so while it waits; `None` when there is
+    /// no such AVD. Reads files only.
+    pub fn boot_waits_for(&self, name: &str) -> Option<String> {
+        if let Some(r) = self.running_of(name) {
+            return Some(format!("Android to finish booting ({}, `sys.boot_completed`)", r.serial()));
+        }
+        self.env.avd_home.join(format!("{name}.avd")).is_dir().then(|| "its emulator to start".to_owned())
+    }
+
     /// How much of AVD `name`'s guest RAM the host holds resident, as its emu measures it over
     /// its own mapping (console `memory resident`); `None` when it isn't running under simee's
     /// emu, the emu predates the command, or the host can't say (#1004). One console round trip.
@@ -5285,7 +5294,7 @@ esac
         TEST_ANR_POLL.set(Some(Duration::from_millis(20)));
         let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || adb_runs(&looks) >= 2);
         let e = d.boot_with(&f.android, crate::clock::LIMIT, sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
-        assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
+        assert!(e.starts_with("System UI ANR after boot: the host's CPU or disk was too slow for it;"), "{e}");
     }
 
     #[test]

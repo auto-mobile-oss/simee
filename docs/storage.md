@@ -273,6 +273,19 @@ Which file systems have what, tested by `scripts/check-volumes.sh`:
 
 Run the devices of a network drive from one machine only.
 
+## Slow disks
+
+simee works on spinning disks and throttled network volumes; boots and stops take longer there. `simee shutdown` waits while a device
+writes its disks out, for up to 10 minutes. A boot may take 300 s (`--timeout` sets another limit).
+
+Boot several devices at once (`simee boot-many`) on most disks, slow ones included: that finishes sooner than one after another.
+The exception is a disk that serves only about 120 requests a second, which is a single spinning disk or a small network volume.
+There, three devices at once took as long as one after another, and one of the three came up with Android's "System UI isn't
+responding" dialog. Use `--concurrency 1` on such a disk. simee doesn't measure the disk or lower the number itself. More than
+three devices at once weren't measured, and neither were iOS simulators on a slow disk.
+
+To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
+
 ## Not yet
 
 - `private_bytes` counts every file whose blocks are shared as shared, even when the clone it was shared with is gone (APFS keeps the flag), and doesn't group a clone family to count each shared block once.

@@ -73,7 +73,7 @@ jobs:
           df -h "$RUNNER_TEMP"
       - name: Boot and stop
         env:
-          SLOW_BOOT_TIMEOUT: ${{ inputs.boot_timeout || 900 }}
+          SLOW_BOOT_TIMEOUT: ${{ inputs.boot_timeout }}
         run: scripts/ci/slow-disk.sh target/release/simee slow ${{ matrix.delay }} ${{ matrix.mbps }} ${{ matrix.iops }}
       - name: Summary
         if: ${{ !cancelled() }}
