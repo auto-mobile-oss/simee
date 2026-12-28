@@ -1051,7 +1051,7 @@ At most 3600 each; a running server keeps the windows it started with.
   `capacity` counts neither the per-form-factor caps nor the host's load: `admission_check` does.
 
 `scripts/ci/service-host.sh` checks all of this on Linux: a unit and one file, `/readyz` while a golden is missing and while
-the ceiling is full, and a session that goes on after the server is killed. The macOS unit has not been checked that way.
+the ceiling is full, and a session that goes on after the server is killed. `service-host-mac.sh` checks the LaunchDaemon the same way, with a simulator.
 
 Set `mcp.http` in the file for `--command mcp`: without it `simee mcp` speaks on stdin, which a service
 doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--http` beside them.

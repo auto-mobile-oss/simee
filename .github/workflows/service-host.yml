@@ -1,12 +1,14 @@
 name: Service host
 
-# A Linux host from `simee service install` and one config file (#4280): scripts/ci/service-host.sh says what must hold.
+# A Linux host and a Mac from `simee service install` and one config file (#4280): scripts/ci/service-host.sh and
+# service-host-mac.sh say what must hold.
 
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - "scripts/ci/service-host.sh"
+      - "scripts/ci/service-host-mac.sh"
       - "apps/simee/src/service_cli.rs"
       - "crates/sim-core/src/host_config.rs"
       - "crates/sim-core/src/host_service.rs"
@@ -65,5 +67,35 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: service-host
+          path: host/
+          if-no-files-found: ignore
+
+  # Hosted Macs give root through sudo, and can run simulators but no emulator.
+  mac:
+    name: a Mac from one file
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: service-host-mac
+      - name: Build simee
+        run: cargo build --locked -p simee
+      - name: The host
+        timeout-minutes: 45
+        run: scripts/ci/service-host-mac.sh target/debug/simee host
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: service-host-mac
           path: host/
           if-no-files-found: ignore
