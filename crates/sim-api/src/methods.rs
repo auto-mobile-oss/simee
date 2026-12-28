@@ -360,7 +360,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "platform?; iOS: set?",
         "List device types. Android: the hardware a new AVD follows (phone and tablet, the foldables pixel_fold and surface_duo, \
          and the SDK definitions for Wear OS, TV, Automotive and Android XR's headset and glasses), each with its screen, the scale \
-         its dpi over 160; `create` takes its form factor, and a foldable's identifier as `device`",
+         its dpi over 160, and the `families` a requirement's `hardware: {family}` may name it by (the narrowest first; absent for hardware in none); `create` takes its form factor, and a foldable's identifier as `device`",
     ),
     (
         "create",
@@ -1600,6 +1600,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, deleted, removed}. Needs no device",
     ),
     (
+        "requirement_resolve",
+        "requirements",
+        "What `session_open` would do with `requirements` now (#5466), by its own matching, without doing it: nothing is booted, created, installed or leased. Returns requirement (as read, its hardware's name made the device type's id), \
+         matches [{device, booted, held, hardware, form_factor, runtime, api_level?}] in the order an open takes them (`held`: another session or lease has it), and one of `device` (the one it would take, booted first when it isn't), \
+         `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches; `clone_of` names the golden instead) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, \
+         `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
+    ),
+    (
         "session_open",
         "requirements?, timeout_s?, admission?(wait|refuse), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
@@ -1607,8 +1615,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
          `simee session-open` says: only the idle window ends its session, and `idle_s` (10-3600, default 120) may make it longer. Any other client may only ask for less: `idle_s` (10-120) and `owner_gone_s` (4-8, default 8: seconds without a heartbeat after which the client is gone). A server sets other windows and bounds with `SIMEE_SESSION_WINDOWS` (#5462), and `liveness` says those of the session. `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
          open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects): \
-         the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). \
-         `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id. `apps` are ids that must be installed, or absolute paths of apps to install \
+         the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, a release is that of the image's API level). \
+         `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id; `{family}` is any generation of one of the `families` `device_types` lists (`iPad mini`, `pixel_pro`, #5566), created as its newest type an installed runtime runs. \
+         `os` is `{exact}`, `{major}` or `{minimum}` of a release, or on Android `{api_level}` or `{api_level_min}`, which creates the lowest installed image that satisfies it (#5466). The receipt's `device_type` and `api_level` say what the device is. `apps` are ids that must be installed, or absolute paths of apps to install \
          (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
          (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. \
          What `session_close` resets the device to is its `reset` baseline: a device without one has it recorded here, after the boot and before `apps`, inside the deadline, and one that has a baseline keeps it. The receipt's `reset_baseline` {kind, unverified?, error?} \
@@ -4573,6 +4582,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "demo_render",
     // A project's app from Xcode, Gradle or Bazel, no device (`build_app.rs`, #4784).
     "build_app",
+    "requirement_resolve",
     "session_open",
     "session_close",
     "session_heartbeat",
@@ -7082,7 +7092,15 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             if platform != Some(Platform::Ios) {
                 list.extend(sim_android::device_types());
             }
-            serde_json::to_value(list).map_err(|e| e.to_string())
+            let row = |t: DeviceTypeInfo| {
+                let families = sim_core::broker::requirement::families(t.platform, &t.identifier);
+                let mut row = serde_json::to_value(t).map_err(|e| e.to_string())?;
+                if !families.is_empty() {
+                    row["families"] = json!(families);
+                }
+                Ok(row)
+            };
+            list.into_iter().map(row).collect()
         }
         // An Android capture's id names its AVD (emu keeps the capture); an iOS one is a counter.
         "audio_capture_stop" if str_param(p, "capture_id").is_some_and(|id| id.starts_with(sim_android::audio::CAPTURE_ID_PREFIX)) => {
@@ -11060,7 +11078,9 @@ pub(crate) mod tests {
             "plan_suite" | "plan_list" => vec![("dir", json!("/nonexistent/simee-plans"))],
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
             // A requirement no device matches, refused before the broker's store is written.
-            "session_open" => vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))],
+            "requirement_resolve" | "session_open" => {
+                vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))]
+            }
             "session_close" | "session_heartbeat" | "session_status" => vec![("session", json!("nosuchsession"))],
             // `bundle_id`, and `kind` for a request: no app is connected to the channel.
             "sdk_capabilities" => vec![("bundle_id", json!("com.example.app"))],
