@@ -38,6 +38,7 @@ var ErrorCodes = []ErrorCode{
 	{"missing_runtime", "host", false},
 	{"tool_missing", "host", false},
 	{"host_resource", "host", true},
+	{"volume_missing", "host", true},
 	{"app_not_installed", "app", false},
 	{"app_unavailable", "app", false},
 	{"app_install_failed", "app", false},

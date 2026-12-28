@@ -3609,6 +3609,11 @@ fn real_main() -> Result<()> {
             safety.set_read_only();
         }
     }
+    // Before anything is written: a directory option may name a drive that isn't mounted (#5615).
+    // `doctor` runs, to say so.
+    if !matches!(cli.command, Cmd::Doctor { .. }) {
+        sim_core::mounts::refuse(sim_core::mounts::OWN).map_err(anyhow::Error::msg)?;
+    }
     let log_file = host.as_ref().and_then(|(_, c)| c.log_file.as_deref());
     let keep_applied = |name| host.as_ref().map_or(Ok(()), |(path, config)| host_cli::keep_applied(name, path, config));
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");

@@ -2627,6 +2627,7 @@ ERROR_CODES: Dict[str, Tuple[str, bool]] = {
     "missing_runtime": ("host", False),
     "tool_missing": ("host", False),
     "host_resource": ("host", True),
+    "volume_missing": ("host", True),
     "app_not_installed": ("app", False),
     "app_unavailable": ("app", False),
     "app_install_failed": ("app", False),

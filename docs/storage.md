@@ -282,7 +282,21 @@ wait for the write look hung, and may crash if it takes minutes; Android itself 
 - `emu` says so once when it starts and once when it ends; `simee info` has `disk_full` meanwhile (the disk, its image file, how many
   writes wait and for how long), and so does the console's `disk status`.
 - Shutting the device down still works. The waiting writes fail then, and `emu` says how many.
-- Only "no space" and "over quota" wait. Any other write error, as from a drive that was unplugged, goes to the guest at once.
+- Only "no space" and "over quota" wait. Any other write error goes to the guest at once.
+
+## A drive that isn't there
+
+A directory option can name a place on an external drive or an attached volume. While that isn't mounted:
+
+- simee and `emu` refuse with the code `volume_missing` and name the drive. Nothing is written at its mount point, where it would fill
+  the system disk. An option for devices, images or tools stops only the calls that make or start devices or install something.
+- simee knows that a drive belongs there from `/Volumes/NAME` on a Mac, `/media` and `/run/media` on Linux, `/etc/fstab`, or from the
+  last time it used the directory (`mounts.json` in the state directory). Give a volume that holds the state directory itself an
+  `/etc/fstab` line: simee can't remember that one.
+- An Android device whose drive goes away while it runs stops within a few seconds, and `emu` says why. Other devices go on. With the
+  drive back, boot it again.
+
+An x86-64 device on QEMU (`-accel off` with that board) isn't stopped: QEMU handles its disks itself.
 
 ## Slow disks
 

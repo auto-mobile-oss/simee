@@ -539,6 +539,7 @@ began with has exited, or a simulator an earlier call found booted no longer is,
 | `missing_runtime` | host | no | yes | a runtime, SDK component or tool the call needs is missing |
 | `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
 | `host_resource` | host | yes | yes | the host is out of disk, memory or ports, or has no hypervisor |
+| `volume_missing` | host | yes | yes | the drive a directory option or a device is on isn't mounted; nothing was written there |
 | `app_not_installed` | app | no | yes | the app isn't installed on the device |
 | `app_unavailable` | app | no | yes | an app `session_open` asks for isn't on the device and couldn't be installed |
 | `app_install_failed` | app | no | yes | installing the app failed |

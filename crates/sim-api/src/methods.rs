@@ -5083,6 +5083,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     // A parameter the method doesn't take is refused with the nearest one it does (#4204), and one
     // of the wrong type with the type it takes (#4846).
     crate::schema::check_params(method, p)?;
+    // Nor does one that would write to a drive that isn't mounted (#5615).
+    crate::drives::check(method)?;
     // A method a physical Android device can't do is refused with its reason (#3347).
     crate::physical::refuse(s, method, p)?;
     // A call that carries a broker session's owner keeps the session while it runs, its wait for the
@@ -5112,8 +5114,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let prior = ensure_unparked(s, method, p, passive)?;
     // Under a lease, a journaled setter's prior is read first and recorded once it worked (#2462).
     let journaled = crate::journal::before(s, method, p);
-    let result =
-        routed_around(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
+    let result = routed_around(s, method, p)
+        .map_err(|e| crate::drives::explain(explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home()))));
     crate::journal::after(s, journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
