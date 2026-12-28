@@ -2902,7 +2902,9 @@ mod tests {
         assert_eq!((shader_cache(None), shader_cache(Some("".into()))), (None, None), "Mesa's own place");
         let cache = sim_core::scratch::Scratch::new("simee-shader-cache");
         let to_come = cache.join("a/b");
-        assert_eq!(shader_cache(Some(to_come.clone().into())), Some(("MESA_SHADER_CACHE_DIR", to_come.clone().into())));
+        // Compared as paths: Windows answers with its own separators.
+        let (name, at) = shader_cache(Some(to_come.clone().into())).expect("a cache directory");
+        assert_eq!((name, Path::new(&at)), ("MESA_SHADER_CACHE_DIR", to_come.as_path()));
         assert!(to_come.is_dir());
         assert_eq!(
             vars.iter().find(|(k, _)| *k == "ANGLE_DEFAULT_PLATFORM").map(|(_, v)| v.to_string_lossy().into_owned()),
