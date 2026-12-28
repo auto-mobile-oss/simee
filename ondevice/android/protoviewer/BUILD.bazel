@@ -58,8 +58,9 @@ third_party_notices(
     deps = _DEPS,
 )
 
-# A standalone app with no privileged code, host transport (Ktor) or media player (its privacy page
-# names what a prototype there may hold).
+# A standalone app with no privileged code, host transport (Ktor), media player or recorder (its privacy
+# page names what a prototype there may hold). `modules` is all of ondevice/ it may package, so linking
+# //ondevice/android/prototype-recorder fails here.
 dependency_boundary_test(
     name = "dependency_boundary",
     dep = ":lib",

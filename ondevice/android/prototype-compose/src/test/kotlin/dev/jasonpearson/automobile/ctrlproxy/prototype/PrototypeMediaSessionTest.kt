@@ -191,6 +191,34 @@ class PrototypeMediaSessionTest {
   }
 
   @Test
+  fun `a player follows the file its data names, and nothing else in data`() = runTest {
+    val session = session(players("main" to """{"data":"/data/note"}"""))
+    assertEquals("error", session.text("status"))
+    fun note(id: String, more: String = "") =
+      Json.parseToJsonElement("""{"note":{"asset":"$id","durationMs":40}$more}""")
+    session.useData(note("media:1"))
+    val first = engine.players.single()
+    assertEquals("file:///media:1.mp4", first.uri)
+    first.ready()
+    session.does("play")
+    session.useData(note("media:1", ""","other":1"""))
+    assertTrue("another value leaves it playing", first.playing)
+    session.useData(note("media:2"))
+    assertEquals(1, first.releases)
+    assertEquals("file:///media:2.mp4", engine.live.single().uri)
+    assertEquals(
+      listOf("false", "0", "-1"),
+      listOf("playing", "positionMs", "durationMs").map { session.text(it) },
+    )
+    // One failure: a player nothing changed for doesn't fail again.
+    session.useData(note("gone"))
+    session.useData(note("gone", ""","other":2"""))
+    assertEquals("source_not_found", session.text("error"))
+    assertEquals(2, events.count { it.name == "media.error" })
+    assertTrue(engine.live.isEmpty())
+  }
+
+  @Test
   fun `a data source names an upload, and never a URL`() = runTest {
     val session = session()
     val sources = players("main" to """{"data":"/data/a"}""", "far" to """{"data":"/data/b"}""")

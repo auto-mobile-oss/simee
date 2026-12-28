@@ -11,6 +11,7 @@ These modules were imported from AutoMobile (`auto-mobile-oss/auto-mobile`) at c
 | `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527). `prototype-app-shell/map` is simee's own (#4684): the `map` template |
 | `prototype-map-maplibre` | not imported: simee's own (#4098), the optional `map` node renderer on MapLibre Native; ProtoViewer links it, CtrlProxy never does |
 | `prototype-video-media3` | not imported: simee's own (#4078), the `videoPlayer` node's player on Media3 ExoPlayer; CtrlProxy and the app shell link it, ProtoViewer never does |
+| `prototype-recorder` | not imported: simee's own (#4055, #5704), the `audioRecorder` module and the media items its recordings become; CtrlProxy and the app shell link it, ProtoViewer never does |
 | `auto-mobile-sdk` | the in-app SDK CtrlProxy links for navigation events |
 | `junit-runner`, `test-plan-validation` | the JUnit runner CtrlProxy's tests use, and the plan validator under it |
 
@@ -69,8 +70,10 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
 - #4055: CtrlProxy keeps device media items a host puts there (`put_prototype_media_item`, `list_`, `read_` and
   `remove_prototype_media`; `item` on the upload's begin), answers a queued pick or capture with them, and
   image nodes resolve `{data}` bindings to them. The message types are simee's own; the iOS agent has them too.
-  `audioRecorder` records a voice note into the same items: `PrototypeAudioRecorderModule`, in CtrlProxy only.
-  ProtoViewer has no recorder, as its privacy policy says, nor has the app shell, whose manifest asks for no microphone.
+  `audioRecorder` records a voice note into the same items: `PrototypeAudioRecorderModule`, in `prototype-recorder`.
+  ProtoViewer has no recorder, as its privacy policy says.
+- #5704: the app shell records too, and asks with Android's dialog (`AppShellMedia` keeps the recordings). A media
+  player whose source is in `/data` loads again when a write there names another file (`PrototypeMediaSession.useData`).
 - #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in CtrlProxy and the app shell.
   `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.
 - #4094: `commerce.purchase` and `commerce.restore` run on a built-in fake store: `PrototypeStoreSession`, `PrototypeCommerceModule` and `PrototypePurchaseSheet`, registered in CtrlProxy and the app shell.
