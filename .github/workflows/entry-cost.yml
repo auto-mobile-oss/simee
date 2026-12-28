@@ -1,0 +1,56 @@
+name: x86 entry cost
+# Throwaway, never for main: what getting into a block costs before and after simee#5011, on one machine, by turns.
+on:
+  push:
+    branches: ["x86-entry-cost/**"]
+permissions:
+  contents: read
+jobs:
+  cost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - name: Build both
+        run: |
+          read -r BEFORE AFTER < .github/entry-cost.txt
+          for arm in before after; do
+            [ $arm = before ] && at=$BEFORE || at=$AFTER
+            git worktree add "$RUNNER_TEMP/$arm" "$at"
+            (cd "$RUNNER_TEMP/$arm" && cargo test --locked --release -p simee-emu-x86run --test speed --no-run --message-format=json |
+              jq -r 'select(.executable != null and .target.name == "speed") | .executable' | tail -1 > "$RUNNER_TEMP/$arm.path")
+            cat "$RUNNER_TEMP/$arm.path"
+          done
+      - name: By turns
+        run: |
+          lscpu | grep 'Model name'
+          mkdir out
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            [ $((i % 2)) = 0 ] && arms="before after" || arms="after before"
+            for arm in $arms; do
+              "$(cat "$RUNNER_TEMP/$arm.path")" --ignored --nocapture --test-threads=1 speed_of_the_runtime > "out/$arm-$i.txt"
+            done
+          done
+          python3 - <<'P'
+          import glob, re, statistics as s
+          rows = {}
+          for arm in ("before", "after"):
+              for f in sorted(glob.glob(f"out/{arm}-*.txt")):
+                  for line in open(f):
+                      m = re.match(r"([^\t]+)\t([\d.]+) cycles\t\(", line)
+                      if m: rows.setdefault(m[1], {}).setdefault(arm, []).append(float(m[2]))
+          for what, r in rows.items():
+              b, a = (sorted(r[x]) for x in ("before", "after"))
+              print(f"{what}: before {s.median(b):.1f} ({b[0]:.1f} to {b[-1]:.1f}), after {s.median(a):.1f} ({a[0]:.1f} to {a[-1]:.1f}), {len(b)}+{len(a)} runs")
+          P
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: entry-cost
+          path: out
