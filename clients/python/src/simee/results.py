@@ -2074,6 +2074,7 @@ class FarmCeilingResult(TypedDict):
     ceiling: Optional[float]
     ios: Optional[float]
     ios_boots: Optional[float]
+    sleep_hold: str
 
 
 class FarmCeilingResultByFormFactor(TypedDict):
@@ -2089,6 +2090,7 @@ class FarmStatusResult(TypedDict):
     queue: List[FarmStatusResultQueueItem]
     recordings: Optional[FarmStatusResultRecordings]
     running: float
+    sleep_hold: Optional[FarmStatusResultSleepHold]
 
 
 class FarmStatusResultHeadroomItem(TypedDict):
@@ -2136,6 +2138,17 @@ class FarmStatusResultRecordingsBacklog(TypedDict):
     bytes: float
     ceiling: float
     recordings: float
+
+
+class _FarmStatusResultSleepHold(TypedDict):
+    held: bool
+    setting: Literal["auto", "never"]
+
+
+class FarmStatusResultSleepHold(_FarmStatusResultSleepHold, total=False):
+    error: str
+    pid: float
+    since: float
 
 
 class _FaultResult(TypedDict):
@@ -6708,6 +6721,7 @@ class _SessionCloseResultLiveness(TypedDict):
 
 class SessionCloseResultLiveness(_SessionCloseResultLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class SessionHeartbeatResult(TypedDict):
@@ -6747,6 +6761,7 @@ class _SessionOpenResultLiveness(TypedDict):
 
 class SessionOpenResultLiveness(_SessionOpenResultLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class _SessionOpenResultMcp(TypedDict):
@@ -6807,6 +6822,33 @@ class _SessionStatusResultLiveness(TypedDict):
 
 class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
+
+
+class _SessionWatchResult(TypedDict):
+    cursor: str
+    events: List[SessionWatchResultEventsItem]
+
+
+class SessionWatchResult(_SessionWatchResult, total=False):
+    missed_possible: bool
+    more: bool
+
+
+class _SessionWatchResultEventsItem(TypedDict):
+    at_ms: float
+    device: str
+    event: Literal["opened", "closed", "lapsed", "device_lost", "recovered"]
+    owner: str
+    platform: Literal["android", "ios"]
+    session: str
+
+
+class SessionWatchResultEventsItem(_SessionWatchResultEventsItem, total=False):
+    clean: bool
+    label: str
+    reason: str
+    reset_reason: str
 
 
 class SessionsResult(TypedDict):
@@ -6848,6 +6890,7 @@ class _SessionsResultSessionsItemLiveness(TypedDict):
 
 class SessionsResultSessionsItemLiveness(_SessionsResultSessionsItemLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class _SetUiStateResult(TypedDict):

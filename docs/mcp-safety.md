@@ -185,6 +185,7 @@ How `devices` is applied:
 - `session_open` takes only the client's devices, and makes a new one only with `@created` (or `*`) in the
   list, since a session names what it makes itself. `provider` is refused: the provider picks the device.
   A `request_id` that finds a session on another device is refused, in `session_open` and `session_status`.
+  `session_watch` leaves out the events of other devices' sessions (`device_lost` too), and is refused for a `session` on one.
 - A performance record, a kept memory artifact, an item given to `storage_mark`, a golden and the devices a scene script or a
   comparison (`device:<name>`) names are judged the same way.
 - `farm_ceiling` and `perf_retention` hold for every device on the host: a client with a device list may read

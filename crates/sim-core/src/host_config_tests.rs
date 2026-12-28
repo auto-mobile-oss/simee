@@ -191,6 +191,20 @@ form_factor = "phone"
     assert!(bad.contains("pools[0]"), "{bad}");
 }
 
+/// #5462: the sessions' windows are one variable, which a flag or the environment replaces.
+#[test]
+fn the_sessions_windows_are_checked_and_set() {
+    let c = parse("[sessions]\nidle_s = 60\nowner_gone_s = 20").expect("reads");
+    let want = (crate::broker::liveness::WINDOWS_ENV, OsString::from("idle_s=60,owner_gone_s=20"));
+    assert!(c.env(|_| false).contains(&want));
+    assert!(!c.env(|k| k == want.0).contains(&want));
+    assert_eq!(c.restart_changes(&HostConfig::default()), ["sessions"]);
+    for (bad, says) in [("idle_s = 1", "idle_s must be 5-3600"), ("nap_s = 60", "sessions.nap_s"), ("idle_s = \"60\"", "whole number")] {
+        let e = parse(&format!("[sessions]\n{bad}")).expect_err(bad);
+        assert!(e.contains(says), "{bad}: {e}");
+    }
+}
+
 /// #5612: a variable of the platform's wins over the file, and the file sets those variables.
 #[test]
 fn device_directories_go_under_the_platforms_variables() {

@@ -19,7 +19,7 @@
 //!
 //! A device's failures and performance (`simee://devices/{device}/failures`, `…/perf`) and an app's
 //! SDK events are followed by the cursor of their own feed (`failures_watch`, `perf_watch`,
-//! `sdk_events`), never waiting, so nothing between two polls is missed. The first two keep their
+//! `sdk_events`), as the broker's sessions are (`session_watch`), never waiting, so nothing between two polls is missed. The first two keep their
 //! cursor through a poll that fails: what happened while the device couldn't be read is announced
 //! when it can.
 //!
@@ -96,7 +96,8 @@ impl Pace {
                 | Target::NetworkStats(_)
                 | Target::Db(_)
                 | Target::Tree(_)
-                | Target::Perf(_),
+                | Target::Perf(_)
+                | Target::Sessions(_),
             ) => self.logs,
             Some(Target::Devices) => self.state,
             _ => self.slow,
