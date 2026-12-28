@@ -1,0 +1,48 @@
+name: Lock conversations
+
+# Locks a pull request when it is opened and an issue when it is closed, and unlocks an issue that is
+# reopened, so that only collaborators can comment there (docs/development.md "Issues from outside").
+#
+# It checks nothing out and uses only the number, as an environment variable, never a title or body. An
+# issue's state is read when the job runs: closing and reopening one quickly ends in the right state
+# whichever run comes last.
+on:
+  issues:
+    types: [closed, reopened]
+  pull_request:
+    types: [opened]
+
+permissions: {}
+
+concurrency:
+  group: lock-conversations-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  lock:
+    # A pull request from a fork gets a read-only token. Only collaborators can open one.
+    if: github.event_name == 'issues' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # locks and unlocks
+      pull-requests: write # the same on a pull request
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          state=closed
+          if [[ $EVENT == issues ]]; then
+            state=$(gh api "repos/$REPO/issues/$NUMBER" --jq .state)
+          fi
+          if [[ $state == closed ]]; then
+            gh api -X PUT "repos/$REPO/issues/$NUMBER/lock" --silent
+            echo "#$NUMBER: locked"
+          else
+            gh api -X DELETE "repos/$REPO/issues/$NUMBER/lock" --silent
+            echo "#$NUMBER: unlocked"
+          fi

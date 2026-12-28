@@ -5,6 +5,15 @@
 #
 # It always exits 0: a hook that fails must not stop unrelated work, and exit 2 would block the call.
 input=$(cat)
+
+# Every call leaves a mark for its session, which `scripts/issues.py hook` reads: a hook that isn't loaded
+# is otherwise silent.
+marks=${XDG_CACHE_HOME:-$HOME/.cache}/simee/issue-hook
+session='"session_id": *"([A-Za-z0-9-]+)"'
+if [[ $input =~ $session ]]; then
+  { [[ -d $marks ]] || mkdir -p "$marks"; } 2>/dev/null && : 2>/dev/null >"$marks/${BASH_REMATCH[1]}"
+fi
+
 case $input in
   *"gh "*issue* | *"gh "*pull* | *"gh "*graphql* | *"gh "*"pr view"* | *"gh search "* | *github.com*simee* | *issues.py* | *'"mcp__'*github*) ;;
   *) exit 0 ;;
