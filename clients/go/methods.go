@@ -106,7 +106,7 @@ type DoctorParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Doctor calls `doctor`: This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it Platforms: Android, iOS.
+// Doctor calls `doctor`: This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it Platforms: Android, iOS.
 func (c *Client) Doctor(ctx context.Context, params DoctorParams) (result DoctorResult, err error) {
 	err = c.do(ctx, "doctor", params, params.Extra, false, &result)
 	return result, err
@@ -1161,6 +1161,24 @@ type RenameParams struct {
 // Rename calls `rename`: Rename a device, running or not (iOS: `simctl rename`; Android: the AVD's display name, its id staying). The name is trimmed, at most 100 characters, with no control, format or invisible character, not `booted`, a UDID's shape or any device's id, and unique among the platform's devices ignoring case Platforms: Android, iOS.
 func (c *Client) Rename(ctx context.Context, params RenameParams) (result RenameResult, err error) {
 	err = c.do(ctx, "rename", params, params.Extra, true, &result)
+	return result, err
+}
+
+// RelocateParams is what Client.Relocate takes.
+type RelocateParams struct {
+	Device    string  `json:"device"`
+	To        string  `json:"to"`
+	DryRun    *bool   `json:"dry_run,omitzero"`
+	PlanToken *string `json:"plan_token,omitzero"`
+	// One of "ios", "android".
+	Platform *string `json:"platform,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// Relocate calls `relocate`: Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call Platforms: Android.
+func (c *Client) Relocate(ctx context.Context, params RelocateParams) (result RelocateResult, err error) {
+	err = c.do(ctx, "relocate", params, params.Extra, true, &result)
 	return result, err
 }
 

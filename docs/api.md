@@ -111,6 +111,7 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
   `ANDROID_EMULATOR_HOME`, `ANDROID_USER_HOME`; `ANDROID_HOME`, `ANDROID_SDK_ROOT`), `host.toml`, the saved SDK location
   (`tooling_sdk`), the platform's default.
 - **Changing one moves nothing.** `doctor` says when the usual AVD directory still has devices.
+  `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`; Android only so far).
 - For other tools in your own shell, `doctor` prints the `export` line. `emu` reads simee's variables itself.
 - An SDK directory that doesn't exist yet is where installs go.
 - `identity` and `doctor` list these too: `avd`, `android_sdk` and, on a Mac, `ios_device_set` (`path` is null for the
