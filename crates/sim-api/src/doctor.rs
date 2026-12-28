@@ -270,7 +270,10 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
     let mut findings = core::findings(&facts);
     findings.retain(|f| !away.iter().any(|(_, m)| f.finding.contains(&m.dir.display().to_string())));
     findings.extend(away.iter().map(|(name, m)| sim_core::mounts::finding(name, m)));
-    let volumes = volumes();
+    let mut volumes = volumes();
+    for (_, v) in volumes.iter_mut().filter(|(uses, v)| uses.contains(&Use::Avd) && v.clones == Some(false)) {
+        v.largest_device = emu_avd::volume::largest_device(&emu_avd::Env::from_env().avd_home);
+    }
     findings.extend(volumes.iter().flat_map(|(uses, v)| uses.iter().flat_map(|u| sim_core::volume::findings(*u, v))));
     let health = sim_host::global().report(sim_host::Thresholds::default());
     let health = serde_json::to_value(health).ok();

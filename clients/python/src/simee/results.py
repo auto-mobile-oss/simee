@@ -1906,6 +1906,7 @@ class DoctorResultVolumesItem(TypedDict):
     fsync: Optional[bool]
     holes: Optional[bool]
     kind: Optional[str]
+    largest_device: Optional[DoctorResultVolumesItemLargestDevice]
     locks: Optional[Union[Literal["work"], Literal["refused"], Literal["shared"]]]
     modes: Optional[bool]
     network: Optional[bool]
@@ -1915,6 +1916,12 @@ class DoctorResultVolumesItem(TypedDict):
     rename: Optional[bool]
     sockets: Optional[bool]
     uses: List[Literal["avd", "sdk", "state", "cache"]]
+    write_bytes_per_s: Optional[float]
+
+
+class DoctorResultVolumesItemLargestDevice(TypedDict):
+    bytes: float
+    name: str
 
 
 class _DragAndDropResult(TypedDict):

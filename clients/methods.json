@@ -3363,6 +3363,24 @@
                     "null"
                   ]
                 },
+                "largest_device": {
+                  "properties": {
+                    "bytes": {
+                      "type": "number"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "bytes"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
                 "locks": {
                   "anyOf": [
                     {
@@ -3438,6 +3456,12 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "write_bytes_per_s": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -3456,6 +3480,8 @@
                 "case_sensitive",
                 "rename",
                 "fsync",
+                "write_bytes_per_s",
+                "largest_device",
                 "problem"
               ],
               "type": "object"

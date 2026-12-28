@@ -1908,23 +1908,31 @@ type DoctorResultSummary struct {
 
 // DoctorResultVolumesItem is part of a result.
 type DoctorResultVolumesItem struct {
-	CaseSensitive *bool    `json:"case_sensitive"`
-	Clones        *bool    `json:"clones"`
-	Exec          *bool    `json:"exec"`
-	FreeBytes     *float64 `json:"free_bytes"`
-	Fsync         *bool    `json:"fsync"`
-	Holes         *bool    `json:"holes"`
-	Kind          *string  `json:"kind"`
+	CaseSensitive *bool                                 `json:"case_sensitive"`
+	Clones        *bool                                 `json:"clones"`
+	Exec          *bool                                 `json:"exec"`
+	FreeBytes     *float64                              `json:"free_bytes"`
+	Fsync         *bool                                 `json:"fsync"`
+	Holes         *bool                                 `json:"holes"`
+	Kind          *string                               `json:"kind"`
+	LargestDevice *DoctorResultVolumesItemLargestDevice `json:"largest_device"`
 	// One of "work".One of "refused".One of "shared".
-	Locks   *string  `json:"locks"`
-	Modes   *bool    `json:"modes"`
-	Network *bool    `json:"network"`
-	Path    string   `json:"path"`
-	Problem *string  `json:"problem"`
-	Punch   *bool    `json:"punch"`
-	Rename  *bool    `json:"rename"`
-	Sockets *bool    `json:"sockets"`
-	Uses    []string `json:"uses"`
+	Locks          *string  `json:"locks"`
+	Modes          *bool    `json:"modes"`
+	Network        *bool    `json:"network"`
+	Path           string   `json:"path"`
+	Problem        *string  `json:"problem"`
+	Punch          *bool    `json:"punch"`
+	Rename         *bool    `json:"rename"`
+	Sockets        *bool    `json:"sockets"`
+	Uses           []string `json:"uses"`
+	WriteBytesPerS *float64 `json:"write_bytes_per_s"`
+}
+
+// DoctorResultVolumesItemLargestDevice is part of a result.
+type DoctorResultVolumesItemLargestDevice struct {
+	Bytes float64 `json:"bytes"`
+	Name  string  `json:"name"`
 }
 
 // DragAndDropResult is part of a result.
