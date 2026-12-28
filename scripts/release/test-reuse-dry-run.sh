@@ -12,17 +12,13 @@ mkdir -p "$work/bin" "$work/repo"
 cat >"$work/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  "run download"*) what=tree ;;
+  *"/compare/$FAKE_PARENT...$FAKE_HEAD "*) what=compare ;;
+  *"/git/commits/$FAKE_HEAD "*) what=commit ;;
   *"/pulls "*) what=pulls ;;
   *"/artifacts?"*) what=artifacts ;;
   *"/runs?"*) what=runs ;;
 esac
 [ "${FAKE_FAIL:-}" != "$what" ] || { echo "gh: HTTP 502" >&2; exit 1; }
-if [ "$what" = tree ]; then
-  while [ $# -gt 0 ]; do [ "$1" != --dir ] || dir=$2; shift; done
-  cp "$FAKE/tree" "$dir/tree"
-  exit
-fi
 filter=
 while [ $# -gt 0 ]; do [ "$1" != --jq ] || filter=$2; shift; done
 jq -r "$filter" "$FAKE/$what.json"
@@ -30,25 +26,26 @@ STUB
 chmod +x "$work/bin/gh"
 cd "$work/repo" || exit 1
 git init -q
-git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m one
+for m in one two; do git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m $m; done
 sha=$(git rev-parse HEAD)
 head=$(printf 'a%.0s' {1..40})
 
 good() {
-  git rev-parse 'HEAD^{tree}' >"$work/tree"
+  jq -n --arg t "$(git rev-parse 'HEAD^{tree}')" '{tree: {sha: $t}}' >"$work/commit.json"
+  jq -n '{status: "ahead", ahead_by: 4, behind_by: 0}' >"$work/compare.json"
   jq -n --arg s "$sha" --arg h "$head" '[{merged_at: "x", merge_commit_sha: $s, base: {ref: "main"},
     head: {ref: "release/v1.2.3", sha: $h, repo: {full_name: "o/r"}}}]' >"$work/pulls.json"
   jq -n '{workflow_runs: [{id: 7, status: "completed", conclusion: "success", event: "pull_request", head_branch: "release/v1.2.3",
     head_repository: {full_name: "o/r"}, path: ".github/workflows/release.yml"}]}' >"$work/runs.json"
-  jq -n '{artifacts: ([("dist", "desktop") as $k | ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu",
-    "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc") | {name: "\($k)-\(.)", expired: false}] + [{name: "built-tree", expired: false}])}' \
+  jq -n '{artifacts: [("dist", "desktop") as $k | ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc") | {name: "\($k)-\(.)", expired: false}]}' \
     >"$work/artifacts.json"
 }
 # expect <run or empty> <name> [env...]
 expect() {
   local want=$1 name=$2 out rc
   shift 2
-  out=$(env PATH="$work/bin:$PATH" FAKE="$work" GITHUB_REPOSITORY=o/r GITHUB_SHA="$sha" VERSION=1.2.3 "$@" bash "$here/reuse-dry-run.sh" 2>"$work/err")
+  out=$(env PATH="$work/bin:$PATH" FAKE="$work" FAKE_HEAD="$head" FAKE_PARENT="$(git rev-parse HEAD^)" GITHUB_REPOSITORY=o/r GITHUB_SHA="$sha" VERSION=1.2.3 "$@" bash "$here/reuse-dry-run.sh" 2>"$work/err")
   rc=$?
   if [ "$rc" = 0 ] && [ "$out" = "run=$want" ]; then echo "ok   $name"; else
     echo "FAIL $name: rc $rc, $out, $(cat "$work/err")"
@@ -62,11 +59,7 @@ good
 expect 7 "the same tree, a green run"
 change runs '.workflow_runs += [.workflow_runs[0] | .id = 9]'
 expect 9 "the newest of two"
-echo 0123 >"$work/tree"
-expect "" "main moved: another tree"
-: >"$work/tree"
-expect "" "a run that noted no tree"
-for what in pulls runs artifacts tree; do
+for what in pulls compare commit runs artifacts; do
   good
   expect "" "GitHub doesn't answer for $what" FAKE_FAIL=$what
 done
@@ -94,7 +87,10 @@ a fork's run|runs|.workflow_runs[0].head_repository.full_name = "x/r"
 another workflow|runs|.workflow_runs[0].path = ".github/workflows/x.yml"
 a run without one file|artifacts|.artifacts |= map(select(.name != "desktop-x86_64-pc-windows-msvc"))
 an expired file|artifacts|.artifacts[0].expired = true
-a run from before it noted the tree|artifacts|.artifacts |= map(select(.name != "built-tree"))
+main moved past the pull request|compare|.behind_by = 1
+no answer on that|compare|{}
+another tree|commit|.tree.sha = "0123"
+no tree|commit|{}
 CASES
 [ "$fails" = 0 ] || {
   echo "$fails failed"

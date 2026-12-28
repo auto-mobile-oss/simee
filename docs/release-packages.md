@@ -47,9 +47,10 @@ release.yml or `scripts/release/`, runs it too; no other does.
 
 A release pull request's dry run builds, starts and installs every file. The merge ships those files, and builds nothing, when
 its source tree is the one the dry run built (`scripts/release/reuse-dry-run.sh`, from the `version` job): the run is release.yml's, green,
-on the last commit of the pull request merged as this commit, from a `release/v<version>` branch of this repository, and its
-`built-tree` artifact names this commit's tree. A tree covers every tracked file, the workflow and the lockfiles too; no
-binary holds the commit's id. When main moved between the dry run and the merge, or anything can't be read, the release
+on the last commit of the pull request merged as this commit, from a `release/v<version>` branch of this repository. That last commit
+contains the main it was merged into and has this commit's tree, so its merge with any earlier main, which is what the run built,
+is this tree too: git shows it, not a note of the run. A tree covers every tracked file, the workflow and the lockfiles too; no
+binary holds the commit's id. When main moved past the release branch before the merge, or anything can't be read, the release
 builds as before, and the `version` job's log says why. Two things differ from a second build: signing secrets set after the dry run
 aren't used (rerun the dry run first), and the files are as old as the dry run. GitHub keeps them 90 days, the image 7.
 
