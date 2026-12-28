@@ -32,6 +32,14 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertTrue(try large(",\"ios\":{\"navigationTitle\":\"large\"}"))
     }
 
+    /// Its tag names the bar once; as a leaf it was copied onto the items and onto elements over them.
+    func testABarIsAContainerWhateverItsOnTap() {
+        for type in ["tabBar", "bottomNav", "topAppBar"] {
+            XCTAssertEqual(prototypeAccessibilityGrouping(type: type, tappable: true), .contain)
+            XCTAssertEqual(prototypeAccessibilityGrouping(type: type, tappable: false), .contain)
+        }
+    }
+
     func testSegmentsShareTheWidthAndMirrorInRightToLeft() {
         let size = CGSize(width: 300, height: 32)
         let ltr = PrototypeSegments(count: 3, size: size, rightToLeft: false)
