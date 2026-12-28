@@ -21,6 +21,7 @@ mkdir "$ANDROID_AVD_HOME"
 image=${ANDROID_HOME:?}/system-images/android-36/default/x86_64
 "$emu" -create-avd one -sysdir "$image" -require-golden -cores 4 -memory 2048 -lcd 720x1280@320 2>&1 | tee "$out/$label-build.log" | tail -8
 sleep "$wait"
+grep -E "^(Dirty|Writeback):" /proc/meminfo >"$out/$label-dirty.txt"
 sudo dmsetup suspend --nolockfs --noflush simee-golden
 cp --sparse=always "$work/disk.img" "$work/cut.img"
 sudo dmsetup resume simee-golden
