@@ -20,6 +20,13 @@ build --define=apple.experimental.tree_artifact_outputs=1
 common:ci --color=no
 common:ci --curses=no
 common:ci --noshow_progress
+# CI's machines have 16 GB. Bazel plans with two thirds of it and doesn't count its persistent workers, which took 31 GB in
+# a clean Android build on 8 CPUs (docs/bazel.md "Memory on a 16 GB machine"): plan with half, and close the largest
+# workers above 5 GB together (a busy one when it is done, so they can be above it for a while).
+build:ci --local_resources=memory=HOST_RAM*.5
+build:ci --experimental_total_worker_memory_limit_mb=5000
+build:ci --experimental_shrink_worker_pool
+build:ci --worker_max_multiplex_instances=KotlinCompile=4
 # --- On-device Android (docs/bazel.md "On-device Android") ------------------------------------
 # JDK 21 runs the tools and tests, and Java and Kotlin compile to Java 21 bytecode.
 common --java_runtime_version=remotejdk_21
