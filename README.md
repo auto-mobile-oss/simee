@@ -23,7 +23,6 @@ deletes its own devices.
 | Peak memory of the process tree, warm (Android: RSS; iOS: `footprint`) | **2.09 GB** / 2.99 GB | 3.78 GB | 3.11 GB | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Screenshot as a command, median | n/m / **36 ms** | n/m | 601 ms (`simctl io screenshot`) | [↗](docs/benchmarks.md#ios-simee-against-simctl "iOS: M3 Max, 2026-11-26, scripts/bench/ios-command.sh") |
 | Idle host CPU, of a core | **2.1%** / 13.6% (noisy) | 3.7% | **12.5%** (noisy) | [↗](docs/benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu "Android: M3 Max, 2026-11-26, scripts/bench/android-idle.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
-| Warm boot, Linux without KVM (emu's guest in QEMU) | **168 s** / n/a | 2302 s | n/a | [↗](docs/benchmarks.md#boot-to-sysboot_completed-with-emus-devices "Android: 4-vCPU Xeon VM, 2026-11-26, scripts/bench/software-mode.sh at tag v0.6.0") |
 
 Software graphics: the SDK emulator ran with no window and its default graphics. In 37.2.13.0 that
 is drawing on the CPU, while emu drew on the Mac's GPU. The runs kept no log of the renderer, so this
@@ -46,9 +45,7 @@ idle CPU was measured under high host load (1-minute load 28-60): read it as ind
 iOS screenshot is `simee screenshot` forwarded to `simee serve`; in its own process it takes
 173 ms, against 601 ms for `simctl io screenshot`.
 
-Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. The Linux row ran on a 4-vCPU
-Xeon VM with the stock emulator under `-accel off`, where 1 of 3 boots never finished in 40 minutes;
-emu ran its guest in QEMU then, which it no longer has. Every other row ran on an M3 Max: Android
+Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. Every row ran on an M3 Max: Android
 2026-11-24 to 26, iOS 2026-11-27. `scripts/bench/run-all.sh --list` names the scripted benchmarks behind
 the numbers on this page; the iOS boot, memory and idle rows have no script yet. The Android
 comparison below is from SDK emulator 37.2.13.0 and is due a rerun ([#3271](https://github.com/auto-mobile-oss/simee/issues/3271)).
@@ -103,7 +100,7 @@ Its numbers against QEMU are [from shared hosted machines](docs/benchmarks.md#li
 devices: the API 36 x86_64 image on a 4-vCPU Xeon VM with 8 GiB, 2026-11-26
 ([benchmarks](docs/benchmarks.md#android-software-mode-linux-without-kvm)).
 
-| | emu, guest in QEMU | SDK emulator, `-accel off` |
+| | v0.6.0's `emu`, guest in QEMU (since removed) | SDK emulator, `-accel off` |
 | --- | --- | --- |
 | Warm boot, until `sys.boot_completed`, median of 3 or more | **168 s** | 2302 s (1 of 3 never finished in 40 minutes) |
 | Host CPU once idle | **0.75 cores** | 1.09 cores |

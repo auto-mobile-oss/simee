@@ -13,7 +13,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 emu=$(realpath "${1:?emu}") simee=$(realpath "${2:?simee}") out=${3:?output dir}
 adb_bin=${ANDROID_HOME:?}/platform-tools/adb port=5554 avd=soft pid=
 mkdir -p "$out"
-unset EMU_X86_BOARD EMU_X86_CPU
+unset EMU_X86_BOARD EMU_X86_CPU EMU_QEMU
 fail() {
   echo "::error::$1"
   for log in "$out"/emu-*.log; do [ ! -s "$log" ] || tail -40 "$log"; done

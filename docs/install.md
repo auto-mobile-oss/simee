@@ -354,7 +354,7 @@ before it starts anything. Access to `/dev/kvm` is always a fix, and the fastest
 
 | What the host lacks | Without KVM, the fix |
 | --- | --- |
-| A CPU with SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT and CMPXCHG16B | In a virtual machine, another CPU type for it: `host` or `x86-64-v2-AES` in Proxmox, whose `kvm64` type lacks them, or `host-passthrough` in libvirt. A real CPU without them can't run it |
+| A CPU with SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT and CMPXCHG16B | In a virtual machine, another CPU type for it: `host` or `x86-64-v2-AES` in Proxmox, whose `kvm64` type lacks some of them, or `host-passthrough` in libvirt. A real CPU without them can't run it |
 | A system that lets a process run code from a memory file | `sysctl vm.memfd_noexec=0` (or 1), as root on the host. Nobody inside a container can set it. A security policy may refuse it too |
 
 A host with none of these fixes stays on v0.6.0, the last version with QEMU. That v0.6.0 runs a guest on a virtual machine

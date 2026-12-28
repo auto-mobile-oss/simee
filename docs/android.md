@@ -1251,7 +1251,7 @@ emu -avd phone -accel off   # simee's own CPU even where KVM is usable (-accel o
   missing or denied device), and it creates a VM (which fails with EBUSY on kernels before 6.12 while VirtualBox or
   VMware holds VT-x). KVM is much faster than a translator, so fix it where you can.
 - **`EMU_X86_CPU`** names the CPU of simee's own board. `soft` is simee's own even where KVM is usable.
-  `interpreter` is the same without translated code, for finding the translator's mistakes. It is much slower: a test
+  `interpreter` is the same without translated code, for finding the translator's mistakes. No Android boot was tried on it. It is much slower: a test
   kernel took about 47 s to its first program's line, against 1.0 s with translated code
   ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52342235497), a hosted runner). `-accel on`
   contradicts either, and ends the start. `kvm` is KVM or an error, like `-accel on`.
@@ -1271,7 +1271,8 @@ with extensions missing, also came up on a Mac's own CPU. If an app crashes here
 with KVM, or with v0.6.0 in [QEMU](#in-qemu-until-v060), and add what you saw to that issue.
 
 What is still not known there: on this CPU the guest's graphics driver refuses to give an image its memory (`vkBindImageMemory`) about 3.5
-times as often per try as on KVM (95% interval 2.0 to 5.8), and a mistake of ours in the order of memory accesses isn't ruled out. It
+times as often per try as on KVM (95% interval 2.0 to 5.8; one
+[run](https://github.com/auto-mobile-oss/simee/actions/runs/51986219276) on one hosted machine, an EPYC 9V45), and a mistake of ours in the order of memory accesses isn't ruled out. It
 isn't shown either that any of the three crashes came from the faults named here.
 
 **API 35 with 16 KB pages (`google_apis_ps16k`) crashes now and then, on KVM too.** Of 18 first boots on GitHub's hosted runners,

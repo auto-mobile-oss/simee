@@ -103,7 +103,7 @@ fn soft_name(engine: Engine) -> &'static str {
 fn no_own_cpu(own: &SoftError) -> String {
     let own = own.to_string();
     format!(
-        "simee's own x86-64 CPU can't run here: {}. {CPU_VAR}=interpreter runs the guest on it without translated code, on any host, but a boot then takes many times longer: a test kernel took about 47 s to its first line, against 1.0 s with it. v0.6.0 was the last release that could run the guest in QEMU instead",
+        "simee's own x86-64 CPU can't run here: {}. v0.6.0 was the last release that could run the guest in QEMU instead",
         own.trim_end_matches('.')
     )
 }
@@ -612,17 +612,18 @@ mod tests {
             assert!(!started, "something was started");
             got.expect_err("nothing can run the guest").to_string()
         };
-        let cpu: [&str; 4] = ["SSE4_1, SSE4_2", "this host's CPU lacks", "virtual machine", "host's own"];
+        let cpu: [&str; 4] = ["SSE4_1, SSE4_2", "this host's CPU lacks", "`kvm64`", "`x86-64-v2-AES`"];
         let memory: [&str; 4] = ["memfd", "vm.memfd_noexec", "root", "container"];
         for (own, reasons, others) in [(lacking as fn() -> SoftError, cpu, memory), (no_code, memory, cpu)] {
             let (auto, off) = (boot(None, own), boot(Some(false), own));
             assert!(auto.contains(denied.trim_end_matches('.')), "{auto}");
             assert!(off.contains("-accel off turns it off") && !off.contains("/dev/kvm"), "{off}");
             for why in [auto, off] {
-                for want in reasons.iter().chain(&["EMU_X86_CPU=interpreter", "47 s", "1.0 s", "v0.6.0 was the last release"]) {
+                for want in reasons.iter().chain(&["v0.6.0 was the last release"]) {
                     assert!(why.contains(want), "{want} missing from: {why}");
                 }
                 assert!(!others.iter().any(|other| why.contains(other)), "{why}");
+                assert!(!why.contains("interpreter"), "no Android boot was tried on it: {why}");
                 assert!(!why.contains('\n') && !why.contains(".."), "{why}");
             }
         }
