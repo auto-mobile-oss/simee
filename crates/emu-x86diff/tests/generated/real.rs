@@ -4,12 +4,13 @@ use emu_x86cpu::rflags;
 use emu_x86dec::{Insn, Mode};
 use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
-use simee_emu_x86diff::compare::compare as differences;
+use simee_emu_x86diff::compare::{Difference, compare as differences};
 use simee_emu_x86diff::engine::Engine;
 use simee_emu_x86diff::forms::forms;
 use simee_emu_x86diff::generate::never_made;
 use simee_emu_x86diff::interpreter::{Interpreter, as_amd};
 use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
+use simee_emu_x86diff::layout;
 use simee_emu_x86diff::leeway::{amd_cut, intel_cut, leeway, on_amd};
 use simee_emu_x86diff::outcome::{End, Outcome};
 use simee_emu_x86diff::rng::Rng;
@@ -429,19 +430,42 @@ fn near_each_other(rng: &mut Rng) -> Case {
     case
 }
 
+/// What differs between `own`, which ran in the first slot as all of generated code's do, and the CPU there.
+fn compared_in_the_first_slot(kvm: &mut Kvm, case: &Case, own: &Outcome) -> Vec<Difference> {
+    differences(case, &kvm.run_one(case), own)
+}
+
+/// A case that reads its own slot's CR3, off a pointer it found in memory: other answers in other slots, and all of them right.
+#[test]
+fn a_case_that_reads_its_slot_is_compared_in_the_first() {
+    let Some(mut kvm) = kvm() else { return };
+    // xadd [rbx + 10BH], rsp; pop rsp
+    let case: Case = "64 kernel code=480fc1a30b0100005c rbx=8010 rsp=4958".parse().unwrap();
+    let real = kvm.run(&vec![case.clone(); 20]);
+    let own = Generated::new().run_one(&case);
+    assert_eq!((real[0].gpr[4], real[19].gpr[4]), (layout::cr3(layout::slot(0)), layout::cr3(layout::slot(19))));
+    assert!(!differences(&case, &real[19], &own).is_empty());
+    assert_eq!(compared_in_the_first_slot(&mut kvm, &case, &own), []);
+}
+
 /// One check for several accesses: the CPU makes each by itself, and what every one read, wrote or faulted with has to be the same.
 #[test]
 fn accesses_with_one_check_agree_with_the_cpu() {
     let Some(mut kvm) = kvm() else { return };
     let mut generated = Generated::new();
     let (times, seed) = (cases_asked(), seed_asked());
-    let (mut faults, mut wrong) = (0, Vec::new());
+    let (mut faults, mut elsewhere, mut wrong) = (0, 0, Vec::new());
     for n in 0..times * 10 {
         let mut rng = Rng::new(Rng::derive(4839 + seed, n));
         let cases: Vec<Case> = (0..64).map(|_| near_each_other(&mut rng)).collect();
         for ((case, real), own) in cases.iter().zip(kvm.run(&cases)).zip(generated.run(&cases)) {
             faults += u64::from(matches!(real.end, End::Vector { vector, .. } if vector != 3));
-            let differences = differences(case, &real, &own);
+            let mut differences = differences(case, &real, &own);
+            if !differences.is_empty() {
+                // The CPU had it in one of 64 slots, generated code in the first: it may have read which.
+                differences = compared_in_the_first_slot(&mut kvm, case, &own);
+                elsewhere += u64::from(differences.is_empty());
+            }
             if !differences.is_empty() {
                 wrong.push(format!("{case}\n    {}", differences.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n    ")));
             }
@@ -449,7 +473,7 @@ fn accesses_with_one_check_agree_with_the_cpu() {
     }
     let (covered, alone) = (generated.counts.covered, generated.alone);
     println!(
-        "{}: {} cases, {faults} faults, {covered} accesses without a check, {alone} checks that failed for good",
+        "{}: {} cases, {faults} faults, {covered} accesses without a check, {alone} checks that failed for good, {elsewhere} that read their slot",
         host_cpu(),
         times * 640
     );
