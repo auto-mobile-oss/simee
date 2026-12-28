@@ -99,7 +99,7 @@ object HostApp {
     permissions.app = app
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling("libsimee_loader.dylib")
-    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, File(apk), File(app.info.nativeLibraryDir)) }
+    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir)) }
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }

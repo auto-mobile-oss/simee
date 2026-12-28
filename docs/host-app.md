@@ -22,6 +22,12 @@ An Apple silicon Mac or Linux x86_64, with the runtime, layoutlib and system ima
 [host_test](host-test.md)'s `framework` takes; `--install` fetches the first two, checked against their pins. The
 first run also builds a small C library, which needs a C compiler (`xcode-select --install`, or gcc or clang).
 
+## Bundles
+
+Many apps come as a base APK with splits. `host_app` takes an `.apkm`, an `.xapk`, an `.apks` or a directory with the
+APKs in it, and uses the base, every feature, and the splits for arm64, English and the density nearest to the
+screen's 420 dpi. It unpacks them once and keeps the last few. Parts of different apps or versions are refused.
+
 ## The sandbox
 
 The app's code is confined before it starts. It can write only in its run's own folder, which is gone afterwards, and

@@ -105,10 +105,164 @@ const APPS: usize = 4;
 const APP_KEPT: Duration = Duration::from_secs(24 * 3600);
 /// The most dex an APK may unpack to.
 const APP_DEX: u64 = 1 << 30;
+/// The extension of a directory [`app`] keeps a bundle's APKs in.
+const SET: &str = "set";
+
+/// An app as the runtime reads it: `apk` itself when that is one APK, or the APKs of a bundle (a directory of them, or a
+/// ZIP file such as an `.apkm`, `.xapk` or `.apks`) that fit this host's screen, in a directory of their own.
+pub fn app(from: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    match parts(from)? {
+        None => one(from, dir, canceled),
+        Some(parts) => bundle(from, &parts, dir, canceled),
+    }
+}
+
+/// The APKs in a bundle; none of one APK.
+fn parts(from: &Path) -> Result<Option<Vec<String>>> {
+    let is_apk = |n: &str| n.to_ascii_lowercase().ends_with(".apk");
+    let mut found: Vec<String> = if from.is_dir() {
+        let files = std::fs::read_dir(from).map_err(Error::io(from))?;
+        files.flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|n| is_apk(n) && !n.starts_with('.')).collect()
+    } else {
+        let zip = open(from)?;
+        let names: Vec<String> = zip.file_names().filter_map(|n| Some(n.ok()?.to_string())).collect();
+        // An APK may carry others, among its assets.
+        if names.iter().any(|n| n == "AndroidManifest.xml") || !names.iter().any(|n| is_apk(n)) {
+            return Ok(None);
+        }
+        names.into_iter().filter(|n| is_apk(n)).collect()
+    };
+    if found.is_empty() {
+        return Err(Error::Setup(format!("{}: no APK in this directory", from.display())));
+    }
+    found.sort();
+    Ok(Some(found))
+}
+
+pub(crate) fn open(path: &Path) -> Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>> {
+    let file = std::fs::File::open(path).map_err(Error::io(path))?;
+    zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| Error::Setup(format!("{}: not an APK: {e}", path.display())))
+}
+
+/// The most APKs a bundle may have, and the most they may unpack to.
+const PARTS: usize = 1000;
+const PARTS_SIZE: u64 = 4 << 30;
+
+/// The copies of a bundle's parts, by where the bundle is, its size and its time: hashing hundreds of megabytes at each
+/// start would take longer than the start.
+fn bundle(from: &Path, parts: &[String], dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    let bad = |what: String| Error::Setup(format!("{}: {what}", from.display()));
+    if parts.len() > PARTS {
+        return Err(bad(format!("{} APKs, more than {PARTS}", parts.len())));
+    }
+    let mut key = Sha256::new();
+    key.update(b"1\0");
+    let files = if from.is_dir() { parts.iter().map(|p| from.join(p)).collect() } else { vec![from.to_owned()] };
+    for file in files {
+        let meta = std::fs::metadata(&file).map_err(Error::io(&file))?;
+        let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+        let path = std::fs::canonicalize(&file).map_err(Error::io(&file))?;
+        key.update(format!("{}\0{}\0{}\0", path.display(), meta.len(), at.as_nanos()));
+    }
+    let name: String = key.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let out = dir.join(format!("{name}.{SET}"));
+    if out.is_dir() {
+        return Ok(out);
+    }
+    let _lock = lock::take(&dir.join(".lock"), COPY_WAIT, &|| {}, canceled)?;
+    if out.is_dir() {
+        return Ok(out);
+    }
+    // A run that was stopped left its own; nobody else writes here while this holds the lock.
+    let part = dir.join(".parts");
+    let _ = std::fs::remove_dir_all(&part);
+    std::fs::create_dir_all(&part).map_err(Error::io(&part))?;
+    let made = pick(from, parts, &part, canceled).and_then(|()| std::fs::rename(&part, &out).map_err(Error::io(&out)));
+    if made.is_err() {
+        let _ = std::fs::remove_dir_all(&part);
+    }
+    made?;
+    forget(dir);
+    Ok(out)
+}
+
+/// Unpacks a bundle into `to`, and leaves there the parts this host wants, as ART can map them.
+fn pick(from: &Path, parts: &[String], to: &Path, canceled: &dyn Fn() -> bool) -> Result<()> {
+    let bad = |what: String| Error::Setup(format!("{}: {what}", from.display()));
+    let mut zip = if from.is_dir() { None } else { Some(open(from)?) };
+    let mut left = PARTS_SIZE;
+    let mut found: Vec<(PathBuf, Option<String>)> = Vec::new();
+    let mut app: Option<(String, u64)> = None;
+    for (i, name) in parts.iter().enumerate() {
+        if canceled() {
+            return Err(bad("canceled".into()));
+        }
+        // Never a name from the bundle: it may hold `..`.
+        let path = to.join(format!("{i}.part"));
+        let mut file = std::fs::File::create(&path).map_err(Error::io(&path))?;
+        let from: Box<dyn Read> = match &mut zip {
+            Some(zip) => Box::new(zip.by_name(name).map_err(|e| bad(format!("{name}: {e}")))?),
+            None => Box::new(std::fs::File::open(from.join(name)).map_err(Error::io(&from.join(name)))?),
+        };
+        left -= std::io::copy(&mut from.take(left), &mut file).map_err(Error::io(&path))?;
+        if left == 0 {
+            return Err(bad(format!("over {} MB of APKs", PARTS_SIZE >> 20)));
+        }
+        let mut file = std::fs::File::open(&path).map_err(Error::io(&path))?;
+        let size = file.metadata().map_err(Error::io(&path))?.len();
+        let manifest =
+            sim_core::apk_check::read(name, &mut file, size).and_then(|a| a.manifest).map_err(|e| bad(format!("{name}: {e}")))?;
+        let id = (manifest.package, manifest.version_code);
+        match &app {
+            Some(first) if *first != id => {
+                return Err(bad(format!("{name} is of {} {}, and another part of {} {}", id.0, id.1, first.0, first.1)));
+            }
+            _ => app = Some(id),
+        }
+        if let Some(split) = &manifest.split
+            && !split.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(bad(format!("{name}: a split's name is letters, digits, `.`, `_` and `-`, not {split:?}")));
+        }
+        if found.iter().any(|(_, s)| *s == manifest.split) {
+            return Err(bad(format!("two parts are {}", manifest.split.as_deref().unwrap_or("the base APK"))));
+        }
+        found.push((path, manifest.split));
+    }
+    if !found.iter().any(|(_, s)| s.is_none()) {
+        return Err(bad("no base APK, only splits".into()));
+    }
+    let splits: Vec<&str> = found.iter().filter_map(|(_, s)| s.as_deref()).collect();
+    let fit = sim_core::apk_splits::fitting(&splits, "arm64-v8a", "en", sim_core::host_app::DPI);
+    for (path, split) in &found {
+        if split.as_deref().is_none_or(|s| fit.contains(&s)) {
+            let name = split.as_ref().map_or("base.apk".to_owned(), |s| format!("split_{s}.apk"));
+            let out = to.join(&name);
+            if mappable(&mut open(path)?) {
+                std::fs::rename(path, &out).map_err(Error::io(&out))?;
+                continue;
+            }
+            let bytes = std::fs::read(path).map_err(Error::io(path))?;
+            rewrite(&from.join(name), &bytes, &out)?;
+        }
+        std::fs::remove_file(path).map_err(Error::io(path))?;
+    }
+    Ok(())
+}
+
+/// The APKs of an app [`app`] gave: the file, or those in the directory, the base first.
+pub fn apks(app: &Path) -> Result<Vec<PathBuf>> {
+    if !app.is_dir() {
+        return Ok(vec![app.to_owned()]);
+    }
+    let mut all: Vec<PathBuf> = std::fs::read_dir(app).map_err(Error::io(app))?.flatten().map(|f| f.path()).collect();
+    all.sort();
+    Ok(all)
+}
 
 /// `apk` when ART can map its dex files, else a copy whose dex files it can, under `dir` by the hash of the APK. The
 /// other entries stay as they are, compressed ones too.
-pub fn app(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+fn one(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
     let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", apk.display()));
     let bytes = span("copy.read", || std::fs::read(apk)).map_err(Error::io(apk))?;
     let mut from = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(bad)?;
@@ -125,7 +279,17 @@ pub fn app(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBu
         return Ok(out);
     }
     let part = dir.join(".part");
-    let mut to = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(&part).map_err(Error::io(&part))?));
+    rewrite(apk, &bytes, &part)?;
+    std::fs::rename(&part, &out).map_err(Error::io(&out))?;
+    forget(dir);
+    Ok(out)
+}
+
+/// Writes the APK in `bytes` to `part` with its dex files as ART maps them; `apk` names it in errors.
+fn rewrite(apk: &Path, bytes: &[u8], part: &Path) -> Result<()> {
+    let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", apk.display()));
+    let mut from = zip::ZipArchive::new(Cursor::new(bytes)).map_err(bad)?;
+    let mut to = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(part).map_err(Error::io(part))?));
     let mut left = APP_DEX;
     for i in 0..from.len() {
         let entry = from.by_index(i).map_err(bad)?;
@@ -140,10 +304,7 @@ pub fn app(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBu
             return Err(Error::Setup(format!("{}: over {} MB of dex", apk.display(), APP_DEX >> 20)));
         }
     }
-    to.finish().map_err(bad)?.flush().map_err(Error::io(&part))?;
-    std::fs::rename(&part, &out).map_err(Error::io(&out))?;
-    forget(dir);
-    Ok(out)
+    to.finish().map_err(bad)?.flush().map_err(Error::io(part))
 }
 
 /// Removes the oldest copies in `dir` past the last [`APPS`], none younger than [`APP_KEPT`].
@@ -151,12 +312,12 @@ fn forget(dir: &Path) {
     let Ok(files) = std::fs::read_dir(dir) else { return };
     let mut copies: Vec<(Duration, PathBuf)> = files
         .flatten()
-        .filter(|f| f.path().extension().is_some_and(|e| e == "apk"))
+        .filter(|f| f.path().extension().is_some_and(|e| e == "apk" || e == SET))
         .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?.elapsed().unwrap_or_default(), f.path())))
         .collect();
     copies.sort();
     for (_, path) in copies.iter().skip(APPS).filter(|(age, _)| *age > APP_KEPT) {
-        let _ = std::fs::remove_file(path);
+        let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
     }
 }
 
@@ -235,6 +396,60 @@ mod tests {
         assert_eq!(std::fs::metadata(&out).and_then(|m| m.modified()).expect("a time"), made, "made once");
         std::fs::write(&packed, "no zip").expect("write");
         assert!(app(&packed, &kept, &|| false).is_err());
+    }
+
+    /// A part of `com.example.app`, version 7.
+    fn part(split: Option<&str>, files: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        use sim_core::axml::testing::Value::{Int, Text};
+        let mut attrs = vec![("package", Text("com.example.app")), ("android:versionCode", Int(7))];
+        attrs.extend(split.map(|s| ("split", Text(s))));
+        sim_core::apk_check::testing::apk(&[("manifest", &attrs), ("application", &[])], files, None)
+    }
+
+    #[test]
+    fn a_bundle_becomes_a_directory_of_the_parts_that_fit() {
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-bundle");
+        let code = dex(2, 4000);
+        let lib: (&str, &[u8], bool) = ("lib/arm64-v8a/libx.so", b"x", false);
+        let base = part(None, &[("classes.dex", &code, true)]);
+        let (arm, x86) = (part(Some("config.arm64_v8a"), &[lib]), part(Some("config.x86_64"), &[]));
+        let feature = part(Some("camera"), &[("classes.dex", &code, true)]);
+        // The names say nothing, one of them would leave the directory, and what else a bundle holds is passed over.
+        let entries: [(&str, &[u8]); 5] =
+            [("com.example.app.apk", &base), ("../a.apk", &arm), ("b.apk", &x86), ("c.APK", &feature), ("info.json", b"{}")];
+        let (file, kept) = (dir.join("app.apkm"), dir.join("apks"));
+        jar(&file, &entries, stored());
+        let out = app(&file, &kept, &|| false).expect("unpacked");
+        let names = |d: &Path| apks(d).expect("listed").iter().map(|p| p.file_name().expect("a name").to_owned()).collect::<Vec<_>>();
+        let want = ["base.apk", "split_camera.apk", "split_config.arm64_v8a.apk"];
+        assert_eq!(names(&out), want);
+        assert!(apks(&out).expect("listed").iter().all(|p| is_mappable(p)));
+        assert_eq!(app(&file, &kept, &|| panic!("it is there")).expect("kept"), out);
+
+        let folder = dir.join("folder");
+        std::fs::create_dir(&folder).expect("a directory");
+        for (name, bytes) in [("base.apk", &base), ("split_config.arm64_v8a.apk", &arm)] {
+            std::fs::write(folder.join(name), bytes).expect("written");
+        }
+        assert_eq!(names(&app(&folder, &kept, &|| false).expect("read")), ["base.apk", "split_config.arm64_v8a.apk"]);
+
+        // One made only in part is never taken for a whole one.
+        std::fs::create_dir_all(kept.join(".parts/x")).expect("left over");
+        let refused = |entries: &[(&str, &[u8])], why: &str| {
+            let bad = dir.join("bad.apkm");
+            jar(&bad, entries, stored());
+            let e = app(&bad, &kept, &|| false).expect_err("refused").to_string();
+            assert!(e.contains(why), "{e}");
+            assert!(!kept.join(".parts").exists());
+        };
+        refused(&[("a.apk", &arm)], "no base APK");
+        refused(&[("a.apk", &base), ("b.apk", &base)], "two parts are the base APK");
+        refused(&[("a.apk", &base), ("b.apk", b"no zip")], "b.apk");
+        refused(&[("a.apk", &base), ("b.apk", &part(Some("../x"), &[]))], "a split's name");
+        let other = sim_core::install_identity::testing::apk("com.other", "1");
+        refused(&[("a.apk", &base), ("b.apk", &other)], "com.other");
+        std::fs::create_dir(dir.join("none")).expect("a directory");
+        assert!(app(&dir.join("none"), &kept, &|| false).expect_err("empty").to_string().contains("no APK"));
     }
 
     #[test]

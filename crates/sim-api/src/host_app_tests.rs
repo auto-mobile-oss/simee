@@ -87,7 +87,7 @@ fn what_is_missing_is_said_with_how_to_get_it() {
     let cc: Compiler<'_> = &|| panic!("nothing is built");
     let go = |h: &Host, p: Value| run_with(h, cc, &here(&root), &p).expect_err("refused");
     let mut h = host(&root, "");
-    assert!(go(&h, json!({"apk": "/no/such.apk"})).contains("isn't a file"));
+    assert!(go(&h, json!({"apk": "/no/such.apk"})).contains("isn't there"));
     let e = go(&h, json!({"apk": app}));
     assert!(e.contains("layoutlib") && e.contains("install: true"), "{e}");
     assert!(go(&h, json!({"apk": app, "backend": "stock"})).contains("stock"));
