@@ -268,6 +268,7 @@ pub mod net_fail;
 pub mod netsim;
 pub mod network;
 pub mod node_text;
+pub mod notification_feed;
 pub mod notification_policy;
 pub mod notification_tray;
 pub mod notifications;

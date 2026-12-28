@@ -389,6 +389,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "app_ops",
     "notification_policy",
     "notifications",
+    "notifications_watch",
     "notification_post",
     "app_compat",
     "fault_state",

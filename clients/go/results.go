@@ -4264,10 +4264,12 @@ type NotificationPostResultNotification struct {
 	Lines             []string                                        `json:"lines"`
 	Ongoing           bool                                            `json:"ongoing"`
 	Picture           bool                                            `json:"picture"`
+	PostedMs          *float64                                        `json:"posted_ms"`
 	SubText           *string                                         `json:"sub_text"`
 	Tag               *string                                         `json:"tag"`
 	Text              *string                                         `json:"text"`
 	Title             *string                                         `json:"title"`
+	UpdatedMs         *float64                                        `json:"updated_ms"`
 }
 
 // NotificationPostResultNotificationEntriesItem is part of a result.
@@ -4278,12 +4280,14 @@ type NotificationPostResultNotificationEntriesItem struct {
 
 // NotificationResult is part of a result.
 type NotificationResult struct {
-	// One of "find", "tap", "dismiss", "reply", "clear_all".
+	Absent *bool `json:"absent,omitzero"`
+	// One of "find", "wait", "tap", "dismiss", "reply", "clear_all".
 	Action string `json:"action"`
 	// One of "native", "stock".
 	BackendUsed    *string          `json:"backend_used,omitzero"`
 	Button         *string          `json:"button,omitzero"`
 	Cleared        []map[string]any `json:"cleared,omitzero"`
+	Cursor         *string          `json:"cursor,omitzero"`
 	FallbackReason *string          `json:"fallback_reason,omitzero"`
 	Kept           *float64         `json:"kept,omitzero"`
 	Notification   map[string]any   `json:"notification,omitzero"`
@@ -4334,16 +4338,65 @@ type NotificationsResultNotificationsItem struct {
 	Lines             []string                                          `json:"lines"`
 	Ongoing           bool                                              `json:"ongoing"`
 	Picture           bool                                              `json:"picture"`
+	PostedMs          *float64                                          `json:"posted_ms"`
 	SubText           *string                                           `json:"sub_text"`
 	Tag               *string                                           `json:"tag"`
 	Text              *string                                           `json:"text"`
 	Title             *string                                           `json:"title"`
+	UpdatedMs         *float64                                          `json:"updated_ms"`
 }
 
 // NotificationsResultNotificationsItemEntriesItem is part of a result.
 type NotificationsResultNotificationsItemEntriesItem struct {
 	Sender *string `json:"sender"`
 	Text   *string `json:"text"`
+}
+
+// NotificationsWatchResult is part of a result.
+type NotificationsWatchResult struct {
+	Added []NotificationsWatchResultAddedItem `json:"added"`
+	// One of "native", "stock".
+	BackendUsed    string                                `json:"backend_used"`
+	Cursor         string                                `json:"cursor"`
+	FallbackReason *string                               `json:"fallback_reason,omitzero"`
+	Removed        []NotificationsWatchResultRemovedItem `json:"removed"`
+}
+
+// NotificationsWatchResultAddedItem is part of a result.
+type NotificationsWatchResultAddedItem struct {
+	Actions           []string                                       `json:"actions"`
+	Again             bool                                           `json:"again"`
+	BigText           *string                                        `json:"big_text"`
+	BundleId          string                                         `json:"bundle_id"`
+	Channel           *string                                        `json:"channel"`
+	Clearable         bool                                           `json:"clearable"`
+	ConversationTitle *string                                        `json:"conversation_title"`
+	Entries           []NotificationsWatchResultAddedItemEntriesItem `json:"entries"`
+	GroupSummary      bool                                           `json:"group_summary"`
+	Id                float64                                        `json:"id"`
+	Importance        *float64                                       `json:"importance"`
+	Key               string                                         `json:"key"`
+	Lines             []string                                       `json:"lines"`
+	Ongoing           bool                                           `json:"ongoing"`
+	Picture           bool                                           `json:"picture"`
+	PostedMs          *float64                                       `json:"posted_ms"`
+	SubText           *string                                        `json:"sub_text"`
+	Tag               *string                                        `json:"tag"`
+	Text              *string                                        `json:"text"`
+	Title             *string                                        `json:"title"`
+	UpdatedMs         *float64                                       `json:"updated_ms"`
+}
+
+// NotificationsWatchResultAddedItemEntriesItem is part of a result.
+type NotificationsWatchResultAddedItemEntriesItem struct {
+	Sender *string `json:"sender"`
+	Text   *string `json:"text"`
+}
+
+// NotificationsWatchResultRemovedItem is part of a result.
+type NotificationsWatchResultRemovedItem struct {
+	BundleId *string `json:"bundle_id"`
+	Key      string  `json:"key"`
 }
 
 // NotifyResult is part of a result.

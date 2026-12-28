@@ -3624,7 +3624,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
         "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
          importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, \
-         actions: [label]}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are \
+         actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are \
          what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's \
          guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
          stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: \
@@ -3633,15 +3633,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
     ),
     (
+        "notifications_watch",
+        "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock)",
+        "Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers \
+         {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for \
+         either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); \
+         removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or \
+         two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center",
+    ),
+    (
         "notification",
-        "device, action(find|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); iOS: set?",
-        "Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
+        "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); Android: cursor?, absent?; iOS: set?",
+        "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
          contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
-         timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply \
+         timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or \
+         an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. \
+         With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply \
          presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all \
          dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
-         unless it was open (iOS closes it with Home), and find on Android opens nothing. \
+         unless it was open (iOS closes it with Home), and find and wait on Android open nothing. \
          Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \
+         cursor?: where the list stands after a wait, absent?, \
          waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
          another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center \
          (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
@@ -4638,6 +4650,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // Android's list as a feed (#5630); iOS has no list outside Notification Center.
+    "notifications_watch",
     // A prototype spec as an APK, made on the host; no device (`prototype_stamp.rs`, #4050).
     "prototype_stamp",
     // An AVD to another AVD home (#5613).
@@ -11096,7 +11110,16 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "notifications" | "app_ops" | "users" | "widgets" | "system" | "clock" => {
+            "intent"
+            | "ime"
+            | "notification_policy"
+            | "notifications"
+            | "notifications_watch"
+            | "app_ops"
+            | "users"
+            | "widgets"
+            | "system"
+            | "clock" => {
                 vec![("backend", json!("stock"))]
             }
             // A URI the dummy string isn't.
