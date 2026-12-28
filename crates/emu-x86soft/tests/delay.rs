@@ -190,20 +190,36 @@ fn delays(engine: Engine, arm: &Arm, rounds: u32) -> Vec<Duration> {
         }
         let begun = Instant::now();
         let mut x = 0x7654_3211;
+        let mut before = g.machine.counters(0);
         for i in 0..u64::from(rounds) {
             let sent = Instant::now();
             // The first went out above. A guest that hangs is stopped by the watchdog; this must end too.
             if i > 0 && !g.machine.interrupt(message) {
                 return;
             }
+            let (mut last, mut gap) = (sent, Duration::ZERO);
             while g.peek(COUNT) as u32 as u64 <= i {
+                let now = Instant::now();
+                gap = gap.max(now - last);
+                last = now;
                 if begun.elapsed() > g.patience {
                     return;
                 }
                 std::hint::spin_loop();
             }
             if i > 0 {
-                took.push(sent.elapsed());
+                let waited = sent.elapsed();
+                took.push(waited);
+                let c = g.machine.counters(0);
+                if waited > Duration::from_micros(500) {
+                    let d = |f: fn(&simee_emu_x86soft::Counters) -> u64| f(&c) - f(&before);
+                    println!(
+                        "LONG {}: {i} waited {waited:.1?}, the sender away {gap:.1?}; blocks {} copied {} lookups {} entries {} interpreted {} invalidated {} watched {} retired {} evictions {} walks {}",
+                        arm.what, d(|c| c.blocks), d(|c| c.copied), d(|c| c.lookups), d(|c| c.entries), d(|c| c.interpreted), d(|c| c.invalidated),
+                        d(|c| c.watched_writes), d(|c| c.after_retired), d(|c| c.evictions), d(|c| c.walks)
+                    );
+                }
+                before = c;
             }
             // Long enough for the handler to be over, and never the same place of the page.
             let rest = Duration::from_nanos(5_000 + random(&mut x) % 45_000);
@@ -261,4 +277,23 @@ fn an_interrupt_waits_a_millisecond_at_most() {
         most > LIMIT || longest > LIMIT + longest_pause || (what == ARMS[0].what && median > USUAL)
     });
     assert!(late.is_empty(), "over the limit: {late:.2?}");
+}
+
+#[test]
+#[ignore = "throwaway"]
+fn soak() {
+    for round in 0..10 {
+        for what in ["a page of nop", "a page of nop, written each time"] {
+            let arm = ARMS.iter().find(|a| a.what == what).expect("an arm");
+            let all = delays(Engine::Translate, arm, 200_000);
+            let over = |us| all.iter().filter(|d| **d > Duration::from_micros(us)).count();
+            println!(
+                "SOAK {round} {what}: over 300 us {}, 500 us {}, 1 ms {}, longest {:.1?}",
+                over(300),
+                over(500),
+                over(1000),
+                all[all.len() - 1]
+            );
+        }
+    }
 }
