@@ -169,6 +169,7 @@ fn broadcasts_go_as_on_a_phone() {
     of.sort_unstable();
     let want = [
         ("nothing here answers: simee.fixture.NOBODY", false),
+        ("nothing here receives: simee.fixture.EARLY", true),
         ("nothing here receives: simee.fixture.GUARDED", true),
         ("nothing here receives: simee.fixture.LACKED", true),
         ("nothing here receives: simee.fixture.STICKY", true),
@@ -244,7 +245,7 @@ fn a_content_provider_is_found_by_name() {
         let (passed, v) = host_app(&args);
         assert!(passed, "{v:#}");
         let texts = v["steps"][0]["texts"].as_array().expect("texts");
-        assert!(texts.iter().any(|t| t == "PROVIDERS: [shared, shared, null], true, true, true"), "{v:#}");
+        assert!(texts.iter().any(|t| t == "PROVIDERS: [shared, shared, null], true, true, true, true"), "{v:#}");
         assert!(v["output"].as_str().is_some_and(|o| o.contains("toast: a word")), "{v:#}");
     }
 }

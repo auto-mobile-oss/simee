@@ -11,17 +11,19 @@ import android.content.pm.ParceledListSlice
 import android.content.pm.ProviderInfo
 import android.content.pm.ResolveInfo
 import android.content.pm.Signature
+import android.content.pm.SharedLibraryInfo
 import android.content.pm.SigningDetails
 import android.content.pm.SigningInfo
+import android.content.pm.VersionedPackage
 import android.content.pm.pkg.FrameworkPackageUserState
 import java.io.File
 
 /**
  * The installed app, as the package manager would describe it, from its own manifest. [from] is its APK, or a directory
  * with its base and splits, and [signers] whose certificates it is signed with; none of an unsigned one, or one signed
- * only the way Android 6 knows.
+ * only the way Android 6 knows. [framework] is where the image's shared libraries are.
  */
-class App(from: File, data: File, private val allowed: Permissions, private val signers: List<Signature>) {
+class App(from: File, data: File, private val framework: File, private val allowed: Permissions, private val signers: List<Signature>) {
   private val pkg = PackageParser().parsePackage(from, 0)
   private val splits: Array<String>? = pkg.splitCodePaths
 
@@ -42,7 +44,25 @@ class App(from: File, data: File, private val allowed: Permissions, private val 
       uid = android.os.Process.myUid()
       processName = processName ?: packageName
       flags = flags or ApplicationInfo.FLAG_INSTALLED
+      sharedLibraryInfos = libraries(targetSdkVersion).ifEmpty { null }
+      sharedLibraryFiles = sharedLibraryInfos?.map { it.path }?.toTypedArray()
     }
+
+  /**
+   * The image's shared libraries the manifest names, which are asked for a class before the app's own code, and those
+   * Android gives an app built for an older version unasked. The image's other JARs have no dot in their names.
+   */
+  private fun libraries(target: Int): List<SharedLibraryInfo> {
+    val names = LinkedHashSet<String>()
+    if (target < 28) names += "org.apache.http.legacy"
+    if (target < 30) names += "android.test.base"
+    names += pkg.usesLibraries.orEmpty() + pkg.usesOptionalLibraries.orEmpty()
+    if ("android.test.runner" in names) names += listOf("android.test.base", "android.test.mock")
+    return names.filter { '.' in it && '/' !in it }.map { it to File(framework, "$it.jar") }.filter { it.second.isFile }.map { (name, jar) ->
+      val undefined = SharedLibraryInfo.VERSION_UNDEFINED.toLong()
+      SharedLibraryInfo(jar.path, null, null, name, undefined, SharedLibraryInfo.TYPE_BUILTIN, VersionedPackage("android", 0L), null, null, false)
+    }
+  }
   val name: String = pkg.packageName
 
   /** The permissions the manifest asks for, and those it defines. */

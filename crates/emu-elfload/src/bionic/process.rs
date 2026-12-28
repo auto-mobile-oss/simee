@@ -415,3 +415,16 @@ pub unsafe extern "C" fn sysinfo(to: *mut SystemInfo) -> c_int {
     unsafe { to.write(SystemInfo { uptime: now.seconds, loads: [0; 3], memory, processes: 1, high: [0; 2], unit: 1 }) };
     0
 }
+
+/// Rounding, which the Mac numbers by the processor's bits: nearest, up, down, towards zero.
+pub extern "C" fn fegetround() -> c_int {
+    // SAFETY: it reads the processor's setting.
+    unsafe { sys::fegetround() >> 22 & 3 }
+}
+pub extern "C" fn fesetround(how: c_int) -> c_int {
+    if !(0..=3).contains(&how) {
+        return -1;
+    }
+    // SAFETY: one of the four, for this thread.
+    unsafe { sys::fesetround(how << 22) }
+}

@@ -119,7 +119,7 @@ object HostApp {
     val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
     val signers = File(work, "signers.txt").readLines().filter { it.isNotBlank() }.map(::Signature)
-    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, permissions, signers) }
+    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers) }
     permissions.app = app
     // What /proc says of the process, which some apps read their own name from.
     File(work, "cmdline").writeText("${app.info.processName}\u0000")
@@ -129,8 +129,7 @@ object HostApp {
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
-    val thread = Spans.of("bind_application") { bind(app, config) }
-    stack.thread = thread
+    val thread = Spans.of("bind_application") { bind(app, config) { stack.thread = it } }
     if (token != null) live?.attach(token)
     frames()
     val component = ComponentName(app.name, activity.ifEmpty { app.launcher() })
@@ -191,6 +190,7 @@ object HostApp {
       check(Natives.oneClock(SystemClock::class.java)) { "SystemClock was not put on System.nanoTime()'s clock" }
       Natives.clockAnswered = true
     }
+    check(Natives.processFacts(android.os.Process::class.java, SystemClock::class.java, android.os.Debug::class.java)) { "Process's natives were not replaced" }
     noMemoryReports()
     System.setProperty("java.io.tmpdir", work.path)
     if (Looper.myLooper() == null) @Suppress("DEPRECATION") Looper.prepareMainLooper()

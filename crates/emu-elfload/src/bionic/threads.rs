@@ -382,17 +382,42 @@ pub extern "C" fn thread_atexit(f: unsafe extern "C" fn(*mut c_void), argument: 
 pub extern "C" fn equal(a: *mut c_void, b: *mut c_void) -> c_int {
     c_int::from(a == b)
 }
-pub extern "C" fn gettid() -> c_int {
+/// The thread of the app's main Looper, as the Mac numbers it.
+static MAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn mac_id() -> u64 {
     let mut id = 0;
     // SAFETY: this thread's own, and a place for one.
     unsafe { sys::pthread_threadid_np(std::ptr::null_mut(), &mut id) };
-    id as c_int
+    id
+}
+pub(crate) fn this_is_main() {
+    MAIN.store(mac_id(), Ordering::Relaxed);
+}
+/// The main thread's is the process's, and every one is below Linux's 2^22, as apps rely on; a Mac's grow without end.
+/// Two alike would take 4 million threads between them.
+pub extern "C" fn gettid() -> c_int {
+    let id = mac_id();
+    // SAFETY: takes nothing.
+    let process = unsafe { sys::getpid() };
+    if id == MAIN.load(Ordering::Relaxed) {
+        return process;
+    }
+    let short = (id & 0x3f_ffff) as c_int;
+    if short == 0 || short == process { 1 } else { short }
+}
+/// For `android.os.Process.myTid`.
+#[cfg_attr(in_process, unsafe(no_mangle))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_simee_host_Natives_threadId(_e: crate::jni::Env, _class: crate::jni::Object) -> c_int {
+    gettid()
 }
 
-/// Who sleeps on a futex: a word's address, a number for the sleeper, and whether it was woken.
+/// Who sleeps on a futex: a word's address, a number for the sleeper, the bits it is woken for, and whether it was.
 struct Sleeper {
     word: usize,
     id: u64,
+    mask: u32,
     woken: bool,
 }
 #[derive(Default)]
@@ -404,24 +429,31 @@ struct Sleepers {
 struct Bed(Mutex<Sleepers>, Condvar);
 static BEDS: [Bed; 64] = [const { Bed(Mutex::new(Sleepers { all: Vec::new(), next: 0 }), Condvar::new()) }; 64];
 
-/// Linux's futex: waiting while a word has a value, and waking who waits.
+/// Linux's futex: waiting while a word has a value, and waking who waits. A wait with bits (9) lasts until a time, which
+/// is of the clock since the start or, with the operation's 256, of the wall's; the plain one (0) for a time.
 pub(super) fn futex(word: &AtomicU32, operation: c_int, value: u32, left: Option<TimeSpec>, mask: u32) -> i64 {
     let at = std::ptr::from_ref(word) as usize;
     let Bed(sleepers, changed) = &BEDS[at >> 2 & 63];
-    let kind = operation & 127;
+    let kind = operation & !(128 | 256);
+    // Only 9 may name the wall's clock here.
+    if !(matches!(kind, 0 | 1) && operation & 256 == 0 || matches!(kind, 9 | 10)) {
+        unsupported("futex", "the operation", i64::from(operation));
+    }
+    let mask = if kind >= 9 { mask } else { u32::MAX };
+    if mask == 0 {
+        set_errno(22);
+        return -1;
+    }
     let mut held = sleepers.lock().unwrap_or_else(PoisonError::into_inner);
-    if kind == 1 {
+    if matches!(kind, 1 | 10) {
         let most = usize::try_from(value as i32).unwrap_or(0);
         let mut woken = 0;
-        for s in held.all.iter_mut().filter(|s| s.word == at && !s.woken).take(most) {
+        for s in held.all.iter_mut().filter(|s| s.word == at && s.mask & mask != 0 && !s.woken).take(most) {
             s.woken = true;
             woken += 1;
         }
         changed.notify_all();
         return woken;
-    }
-    if kind != 0 && !(kind == 9 && mask == u32::MAX && left.is_none()) {
-        unsupported("futex", "the operation", i64::from(operation));
     }
     // Seen with the list held: who changes the word and then wakes finds this thread there.
     if word.load(Ordering::SeqCst) != value {
@@ -435,10 +467,20 @@ pub(super) fn futex(word: &AtomicU32, operation: c_int, value: u32, left: Option
         }
         left => left.flatten(),
     };
+    let left = match left {
+        Some(at) if kind == 9 => {
+            let mut now = TimeSpec::default();
+            // SAFETY: a place for one. Android's CLOCK_REALTIME is 0, and its CLOCK_MONOTONIC 1.
+            unsafe { clock_gettime(c_int::from(operation & 256 == 0), &mut now) };
+            let now = Duration::new(now.seconds.unsigned_abs(), u32::try_from(now.nanoseconds).unwrap_or(0));
+            Some(at.saturating_sub(now))
+        }
+        left => left,
+    };
     let until = left.and_then(|wait| Instant::now().checked_add(wait));
     let id = held.next;
     held.next += 1;
-    held.all.push(Sleeper { word: at, id, woken: false });
+    held.all.push(Sleeper { word: at, id, mask, woken: false });
     loop {
         let woken = held.all.iter().any(|s| s.id == id && s.woken);
         let rest = until.map(|u| u.saturating_duration_since(Instant::now()));

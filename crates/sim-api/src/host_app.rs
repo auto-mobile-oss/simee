@@ -232,11 +232,7 @@ impl Staying {
             steps: &[],
             strict: None,
             live: Some(live),
-            limits: app::Limits {
-                timeout: longest,
-                output: OUTPUT_KEPT,
-                on_start,
-            },
+            limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
         })
         .map_err(|e| e.to_string())?;
         if out.canceled {
@@ -288,11 +284,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         steps: &req.steps,
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
-        limits: app::Limits {
-            timeout: req.timeout,
-            output: OUTPUT_KEPT,
-            on_start: &|_| {},
-        },
+        limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
     })
     .map_err(|e| e.to_string())?;
     if out.canceled {

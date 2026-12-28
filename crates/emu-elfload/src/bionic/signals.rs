@@ -378,8 +378,16 @@ pub struct Stack {
 /// thread's.
 const LEAST: usize = 32768;
 
+/// ART gives each of its threads one here, and at the thread's end frees whichever it finds. On Android it gives none, so
+/// a library may well leave its own there. So ART's stays, a library's handlers run on it, and what the library gave is
+/// only answered.
 pub unsafe extern "C" fn sigaltstack(new: *const Stack, old: *mut Stack) -> c_int {
-    thread_local!(static OWN: Cell<usize> = const { Cell::new(0) });
+    thread_local! {
+        static OWN: Cell<usize> = const { Cell::new(0) };
+        /// What a library last had the kernel take, and what one gave while another's stayed.
+        static TAKEN: Cell<usize> = const { Cell::new(0) };
+        static GIVEN: Cell<Option<Stack>> = const { Cell::new(None) };
+    }
     let mut had = SignalStack::default();
     let given = match unsafe { new.as_ref() } {
         None => None,
@@ -401,8 +409,28 @@ pub unsafe extern "C" fn sigaltstack(new: *const Stack, old: *mut Stack) -> c_in
         }
         Some(s) => Some(SignalStack { at: s.at, size: s.size, flags: 0 }),
     };
+    // SAFETY: room for the answer.
+    if unsafe { sys::sigaltstack(std::ptr::null(), &mut had) } == 0 && had.flags & 4 == 0 && had.at != TAKEN.get() {
+        let on = had.flags & 1;
+        let before = GIVEN.get().unwrap_or(Stack { at: had.at, flags: 0, size: had.size });
+        if let Some(s) = unsafe { new.as_ref() } {
+            if on != 0 {
+                set_errno(1);
+                return -1;
+            }
+            GIVEN.set(Some(*s));
+        }
+        if !old.is_null() {
+            unsafe { old.write(Stack { flags: before.flags | on, ..before }) };
+        }
+        return 0;
+    }
+    GIVEN.set(None);
     // SAFETY: room for the answer, and a stack that is the library's or this thread's own.
     let r = put(unsafe { sys::sigaltstack(given.as_ref().map_or(std::ptr::null(), std::ptr::from_ref), &mut had) });
+    if let (0, Some(s)) = (r, given) {
+        TAKEN.set(s.at);
+    }
     if r == 0 && !old.is_null() {
         let flags = had.flags & 1 | if had.flags & 4 != 0 { 2 } else { 0 };
         unsafe { old.write(Stack { at: had.at, flags, size: had.size }) };

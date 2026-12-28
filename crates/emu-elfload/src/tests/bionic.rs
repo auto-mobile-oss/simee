@@ -149,6 +149,23 @@ fn files_are_androids() {
         assert_eq!(f!(c"lseek", fn(c_int, i64, c_int) -> i64)(back, 0, 3), 0);
         f!(c"close", fn(c_int) -> c_int)(back);
 
+        // From the folder the process is in, which Android's -100 names.
+        let (sub, moved) = (c(&dir.join("sub")), c(&dir.join("moved")));
+        assert_eq!(f!(c"mkdirat", fn(c_int, *const c_char, u32) -> c_int)(-100, sub.as_ptr(), 0o700), 0);
+        assert_eq!(f!(c"renameat", fn(c_int, *const c_char, c_int, *const c_char) -> c_int)(-100, sub.as_ptr(), -100, moved.as_ptr()), 0);
+        assert_eq!(f!(c"rmdir", fn(*const c_char) -> c_int)(moved.as_ptr()), 0);
+        assert_eq!(
+            f!(c"linkat", fn(c_int, *const c_char, c_int, *const c_char, c_int) -> c_int)(-100, file.as_ptr(), -100, sub.as_ptr(), 0),
+            0
+        );
+        assert_eq!(f!(c"unlink", fn(*const c_char) -> c_int)(sub.as_ptr()), 0);
+        assert_eq!(f!(c"utime", fn(*const c_char, *const [i64; 2]) -> c_int)(file.as_ptr(), &[1000, 2000]), 0);
+        assert_eq!(f!(c"stat", fn(*const c_char, *mut u64) -> c_int)(file.as_ptr(), s.as_mut_ptr()), 0);
+        assert_eq!((s[9], s[11]), (1000, 2000));
+        let mut to = [0u8; 8];
+        let readlinkat = f!(c"readlinkat", fn(c_int, *const c_char, *mut u8, usize) -> isize);
+        assert_eq!((readlinkat(-100, file.as_ptr(), to.as_mut_ptr(), 8), errno()), (-1, 22));
+
         let d = f!(c"opendir", fn(*const c_char) -> *mut c_void)(c(&dir).as_ptr());
         let mut names = Vec::new();
         loop {
@@ -164,6 +181,66 @@ fn files_are_androids() {
         assert_eq!((f!(c"rmdir", fn(*const c_char) -> c_int)(c(&dir).as_ptr()), errno()), (-1, 39));
         assert_eq!(f!(c"unlinkat", fn(c_int, *const c_char, c_int) -> c_int)(-100, file.as_ptr(), 0), 0);
         assert_eq!(f!(c"unlinkat", fn(c_int, *const c_char, c_int) -> c_int)(-100, c(&dir).as_ptr(), 0x200), 0);
+    }
+}
+
+#[test]
+fn proc_tells_of_the_phone_and_the_process() {
+    let read = |path: &CStr| {
+        let mut all = Vec::new();
+        // SAFETY: strings, and a buffer with its size.
+        unsafe {
+            let f = f!(c"fopen", fn(*const c_char, *const c_char) -> *mut c_void)(path.as_ptr(), c"re".as_ptr());
+            assert!(!f.is_null(), "{path:?}");
+            let mut line = [0u8; 4096];
+            while !f!(c"fgets", fn(*mut u8, c_int, *mut c_void) -> *mut u8)(line.as_mut_ptr(), 4096, f).is_null() {
+                all.push(text(&line).to_owned());
+            }
+            f!(c"fclose", fn(*mut c_void) -> c_int)(f);
+        }
+        all
+    };
+    assert_eq!(read(c"/proc/meminfo")[0], "MemTotal:        8388608 kB\n");
+    // This function's code can be run and not written, and is in one mapping.
+    let code = text as *const () as usize;
+    let maps = read(&CString::new(format!("/proc/{}/maps", std::process::id())).unwrap());
+    let here: Vec<_> = maps
+        .iter()
+        .filter(|l| {
+            let (start, end) = l.split_once(' ').unwrap().0.split_once('-').unwrap();
+            (usize::from_str_radix(start, 16).unwrap()..usize::from_str_radix(end, 16).unwrap()).contains(&code)
+        })
+        .collect();
+    assert_eq!((here.len(), here[0].split(' ').nth(1).unwrap()), (1, "r-xp"));
+    let sizes = read(c"/proc/self/smaps");
+    assert!(
+        sizes.iter().any(|l| l == "KernelPageSize:       16 kB\n")
+            && sizes.iter().any(|l| l.starts_with("Rss: ") && !l.ends_with(" 0 kB\n"))
+    );
+    // SAFETY: strings.
+    unsafe {
+        let open = f!(c"open", fn(*const c_char, c_int, u32) -> c_int);
+        assert_eq!((open(c"/proc/1/maps".as_ptr(), 0, 0), errno()), (-1, 2));
+        assert_eq!((open(c"/proc/meminfo".as_ptr(), 1, 0), errno()), (-1, 2));
+    }
+}
+
+#[test]
+fn rounding_has_androids_numbers() {
+    // SAFETY: they take whole numbers, and the last call puts back what was.
+    unsafe {
+        let (get, set) = (f!(c"fegetround", fn() -> c_int), f!(c"fesetround", fn(c_int) -> c_int));
+        let third = |n: c_int| {
+            assert_eq!((set(n), get()), (0, n));
+            std::hint::black_box(-1f64) / std::hint::black_box(3f64)
+        };
+        let (near, up, down, zero) = (third(0), third(1), third(2), third(3));
+        assert_eq!((up > down, zero, set(0), set(4)), (true, up, 0, -1));
+        assert!(near == up || near == down);
+        f!(c"feclearexcept", fn(c_int) -> c_int)(0x1f);
+        std::hint::black_box(std::hint::black_box(1f64) / std::hint::black_box(0f64));
+        // FE_DIVBYZERO.
+        assert_eq!(f!(c"fetestexcept", fn(c_int) -> c_int)(0x1f), 2);
     }
 }
 
@@ -265,7 +342,30 @@ fn a_futex_wakes_as_many_as_asked() {
         assert_eq!((syscall(98, &word, 128, 7, &short, 0, 0), errno()), (-1, 110));
         let never = TimeSpec { seconds: -1, nanoseconds: 0 };
         assert_eq!((syscall(98, &word, 128, 7, &never, 0, 0), errno()), (-1, 22));
+        // With bits, until a time: of the clock since the start, and of the wall's.
+        assert_eq!((syscall(98, &word, 137, 7, &short, 0, 0), errno()), (-1, 22));
+        let gettime = f!(c"clock_gettime", fn(c_int, *mut TimeSpec) -> c_int);
+        for (clock, operation) in [(1, 137), (0, 137 | 256)] {
+            assert_eq!((syscall(98, &word, operation, 7, &short, 0, 1), errno()), (-1, 110));
+            let mut until = TimeSpec::default();
+            assert_eq!(gettime(clock, &mut until), 0);
+            until.seconds += 1;
+            let began = std::time::Instant::now();
+            assert_eq!((syscall(98, &word, operation, 7, &until, 0, u32::MAX), errno()), (-1, 110));
+            assert!((900..5000).contains(&began.elapsed().as_millis()), "{:?}", began.elapsed());
+        }
     }
+    std::thread::scope(|t| {
+        // SAFETY: as above.
+        t.spawn(|| assert_eq!(unsafe { syscall(98, &word, 137, 7, std::ptr::null(), 0, 6) }, 0));
+        // SAFETY: as above.
+        let wake = |bits| unsafe { syscall(98, &word, 138, 9, std::ptr::null(), 0, bits) };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(wake(1), 0);
+        while wake(2) == 0 {
+            std::thread::yield_now();
+        }
+    });
     let woken = AtomicU32::new(0);
     std::thread::scope(|t| {
         for _ in 0..3 {
@@ -575,7 +675,16 @@ fn signals_are_androids() {
         load_word(page + 8);
         assert_eq!(came(), [11, 1, page + 8, page + 8]);
         let stack = f!(c"sigaltstack", fn(*const Stack, *mut Stack) -> c_int);
-        let mut had = Stack::default();
+        // The one this thread has, of someone else who frees it, stays: Rust's runtime here, ART in an app.
+        let (mut theirs, mut had) = (sys::SignalStack::default(), Stack::default());
+        let host = |to: &mut sys::SignalStack| sys::sigaltstack(std::ptr::null(), to);
+        assert_eq!((host(&mut theirs), theirs.flags), (0, 0), "{theirs:?}");
+        let given = Stack { at: page as usize, flags: 0, size: 65536 };
+        assert_eq!((stack(&given, &mut had), had.at, stack(std::ptr::null(), &mut had), had), (0, theirs.at, 0, given));
+        let mut now = sys::SignalStack::default();
+        assert_eq!((host(&mut now), now.at), (0, theirs.at));
+        let none = sys::SignalStack { at: 0, size: 32768, flags: 4 };
+        assert_eq!(sys::sigaltstack(&none, std::ptr::null_mut()), 0);
         assert_eq!(
             (
                 stack(&Stack { at: page as usize, flags: 0, size: 16384 }, std::ptr::null_mut()),
@@ -587,7 +696,24 @@ fn signals_are_androids() {
         assert!(had.size >= 32768, "a Mac takes none so small: {had:?}");
         assert_eq!(raise(10), 0);
         assert_eq!(came()[0], 10);
+        assert_eq!(sys::sigaltstack(&theirs, std::ptr::null_mut()), 0);
     }
+}
+
+#[test]
+fn a_threads_number_is_a_small_one() {
+    // SAFETY: they take nothing.
+    let ids = || unsafe { (f!(c"gettid", fn() -> c_int)(), f!(c"getpid", fn() -> c_int)()) };
+    let (thread, process) = ids();
+    let none = std::ptr::null_mut();
+    assert_eq!(crate::bionic::threads::Java_simee_host_Natives_threadId(crate::jni::Env::new(std::ptr::null()), none), thread);
+    assert!((1..1 << 22).contains(&thread) && thread != process);
+    assert_ne!(std::thread::spawn(ids).join().unwrap().0, thread);
+    let main = std::thread::spawn(move || {
+        crate::bionic::threads::this_is_main();
+        ids()
+    });
+    assert_eq!(main.join().unwrap(), (process, process));
 }
 
 #[unsafe(naked)]

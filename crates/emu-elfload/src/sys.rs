@@ -319,6 +319,14 @@ unsafe extern "C" {
     pub fn fchmod(file: c_int, mode: u16) -> c_int;
     pub fn mkdir(path: S, mode: u16) -> c_int;
     pub fn umask(mask: u16) -> u16;
+    pub fn mkdirat(directory: c_int, path: S, mode: u16) -> c_int;
+    pub fn renameat(from_directory: c_int, from: S, to_directory: c_int, to: S) -> c_int;
+    pub fn readlinkat(directory: c_int, path: S, to: *mut c_char, size: usize) -> isize;
+    pub fn feclearexcept(which: c_int) -> c_int;
+    pub fn fetestexcept(which: c_int) -> c_int;
+    pub fn feraiseexcept(which: c_int) -> c_int;
+    pub fn fegetround() -> c_int;
+    pub fn fesetround(how: c_int) -> c_int;
     pub fn linkat(from_directory: c_int, from: S, to_directory: c_int, to: S, flags: c_int) -> c_int;
     pub fn futimens(file: c_int, times: *const [TimeSpec; 2]) -> c_int;
     pub fn utimensat(directory: c_int, path: S, times: *const [TimeSpec; 2], flags: c_int) -> c_int;
@@ -565,14 +573,19 @@ pub fn feature(name: &CStr) -> bool {
 
 /// The start and end of the mapping that has `at`, or else of the next one, and how it is protected.
 pub fn region(at: usize) -> Option<(usize, usize, c_int)> {
+    resident(at).map(|(start, end, protection, _)| (start, end, protection))
+}
+
+/// As [`region`], and how many of its pages are in memory.
+pub fn resident(at: usize) -> Option<(usize, usize, c_int, usize)> {
     unsafe extern "C" {
         fn mach_vm_region_recurse(task: u32, at: &mut u64, size: &mut u64, depth: &mut u32, to: *mut c_int, count: &mut u32) -> c_int;
     }
-    // vm_region_submap_info_64, whose first member is the protection. Any depth: the innermost.
+    // vm_region_submap_info_64: the first member is the protection, the seventh the pages. Any depth: the innermost.
     let (mut start, mut size, mut depth, mut to, mut count) = (at as u64, 0, 1000, [0; 32], 21);
     // SAFETY: room for more than the 21 numbers that are said to fit.
     let e = unsafe { mach_vm_region_recurse(mach_task_self_, &mut start, &mut size, &mut depth, to.as_mut_ptr(), &mut count) };
-    (e == 0).then_some((start as usize, (start + size) as usize, to[0]))
+    (e == 0).then_some((start as usize, (start + size) as usize, to[0], to[6] as u32 as usize))
 }
 
 /// Whether the eight bytes at an address can be read, without reading them here.

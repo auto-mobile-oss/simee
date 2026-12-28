@@ -104,6 +104,18 @@ extern "C" fn vm_env(_: *const c_void, out: *mut Env, _: i32) -> i32 {
 extern "C" fn arts_load(_: Env, _: Object, _: Object, _: Object, _: Object) -> Object {
     at(0xa87)
 }
+
+#[test]
+fn java_opens_what_a_mac_has_none_of() {
+    use crate::bionic::proc::Java_simee_host_Natives_proc as proc;
+    let of = |path: &CStr| proc(env(), at(0), path.as_ptr().cast_mut().cast());
+    assert_eq!((of(c"/proc/1/maps"), of(c"/etc/hosts")), (-1, -1));
+    let file = of(c"/proc/self/smaps");
+    // SAFETY: a file of this test's own, open.
+    let file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(file) };
+    assert!(std::io::read_to_string(file).unwrap().contains("KernelPageSize:"));
+}
+
 /// What the last `Call<Type>MethodA` was given: its function's number, the object, the class and the values.
 type Call = (usize, usize, usize, Vec<u64>);
 pub static CALLED: Mutex<Option<Call>> = Mutex::new(None);

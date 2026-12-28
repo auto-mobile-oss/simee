@@ -19,7 +19,11 @@ import android.widget.TextView
 import android.widget.Toast
 
 class Shared : ContentProvider() {
-  override fun onCreate() = true
+  /** Before the app's first activity, and not on the main thread: the system takes a broadcast by then. */
+  override fun onCreate(): Boolean {
+    kotlin.concurrent.thread { context!!.sendBroadcast(android.content.Intent("simee.fixture.EARLY").setPackage(context!!.packageName)) }.join()
+    return true
+  }
   override fun query(uri: Uri, columns: Array<String>?, where: String?, values: Array<String>?, order: String?) = null
   override fun getType(uri: Uri) = "text/plain"
   override fun insert(uri: Uri, values: ContentValues?) = null
@@ -36,7 +40,7 @@ class Sharing : Activity() {
     val said = listOf("simee.fixture.one", "simee.fixture.two", "simee.fixture.none").map {
       packageManager.resolveContentProvider(it, PackageManager.GET_META_DATA)?.metaData?.getString("paths")
     }
-    setContentView(TextView(this).apply { text = "PROVIDERS: $said, ${android.os.StatFs("/data").blockSizeLong > 0}, ${flags()}, ${memory()}"; setPadding(0, 300, 0, 0) })
+    setContentView(TextView(this).apply { text = "PROVIDERS: $said, ${android.os.StatFs("/data").blockSizeLong > 0}, ${flags()}, ${memory()}, ${process()}"; setPadding(0, 300, 0, 0) })
   }
 }
 
@@ -45,6 +49,15 @@ private fun Activity.memory(): Boolean {
   val manager = getSystemService(android.app.ActivityManager::class.java)
   val phone = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
   return manager.getProcessMemoryInfo(intArrayOf(android.os.Process.myPid())).single().totalPss > 0 && phone.availMem in 1..phone.totalMem && !phone.lowMemory
+}
+
+/** Whether names nobody has are no one's, and a process that has run says so. */
+private fun process(): Boolean {
+  val ids = listOf("", "nobody at all", "u0_a7", "1234").map(android.os.Process::getGidForName) + android.os.Process.getUidForName("shell")
+  return ids == listOf(-1, -1, 10007, 1234, 2000) && android.os.Process.getElapsedCpuTime() > 0 &&
+    android.os.SystemClock.currentThreadTimeMillis() > 0 && android.os.Process.myTid() == android.os.Process.myPid() &&
+    runCatching { Class.forName("org.apache.http.Header") }.isSuccess &&
+    java.io.File("/proc/self/smaps").useLines { lines -> lines.any { it.startsWith("KernelPageSize:") } } && android.os.Debug.getNativeHeapAllocatedSize() in 1..android.os.Debug.getNativeHeapSize()
 }
 
 /** Whether the flags to open a file with have Android's numbers, which a library of the app expects, and work with them. */

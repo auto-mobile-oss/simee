@@ -23,12 +23,13 @@ mod files;
 pub(crate) mod kernel;
 pub(crate) mod maps;
 mod print;
+pub(crate) mod proc;
 mod process;
 pub(crate) mod signals;
 mod sockets;
 mod streams;
 mod text;
-mod threads;
+pub(crate) mod threads;
 pub(crate) mod users;
 mod zlib;
 
@@ -278,6 +279,9 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"pthread_gettid_np" => p::gettid_of, b"pthread_attr_getguardsize" => p::attr_getguardsize,
         b"pthread_mutexattr_setprotocol" => p::mutexattr_setprotocol, b"__android_log_assert" => s::log_assert,
         b"__android_log_buf_write" => s::log_buf_write,
+        // Floating point's flags have the same numbers, rounding hasn't.
+        b"feclearexcept" => sys::feclearexcept, b"fetestexcept" => sys::fetestexcept, b"feraiseexcept" => sys::feraiseexcept,
+        b"fegetround" => o::fegetround, b"fesetround" => o::fesetround,
         // Files that say when something happens, and a thread's Looper, which watches files.
         b"epoll_create" => v::epoll_create, b"epoll_create1" => v::epoll_create1, b"epoll_ctl" => v::epoll_ctl,
         b"epoll_pwait" => v::epoll_pwait, b"epoll_wait" => v::epoll_wait, b"eventfd" => v::eventfd,
@@ -314,7 +318,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"access" => f::access, b"fchown" => f::fchown, b"fstat64" => f::fstat, b"ftruncate64" => f::ftruncate,
         b"gettimeofday" => f::gettimeofday, b"lseek64" => f::lseek, b"lstat64" => f::lstat, b"open64" => f::open,
         b"openat64" => f::openat, b"pipe" => f::pipe, b"readdir64" => f::readdir, b"stat64" => f::stat, b"unlink" => f::unlink,
-        b"utimes" => f::utimes,
+        b"utimes" => f::utimes, b"utime" => f::utime, b"linkat" => f::linkat, b"mkdirat" => f::mkdirat, b"renameat" => f::renameat,
         b"unlinkat" => f::unlinkat, b"utimensat" => f::utimensat, b"write" => f::write,
         b"getxattr" => f::getxattr, b"lgetxattr" => f::lgetxattr, b"listxattr" => f::listxattr, b"llistxattr" => f::llistxattr,
         b"fgetxattr" => f::fgetxattr, b"fsetxattr" => f::fsetxattr, b"fstatfs" => f::fstatfs, b"fstatfs64" => f::fstatfs, b"rewinddir" => f::rewinddir, b"statfs" => f::statfs, b"statfs64" => f::statfs,
@@ -334,7 +338,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         // Variable arguments.
         b"asprintf" => s::asprintf, b"fprintf" => s::fprintf, b"printf" => s::printf, b"snprintf" => s::snprintf,
         b"sprintf" => s::sprintf, b"sscanf" => s::sscanf, b"swprintf" => s::swprintf, b"vasprintf" => s::vasprintf,
-        b"vfprintf" => s::vfprintf, b"vsnprintf" => s::vsnprintf, b"vsscanf" => print::vsscanf, b"vswprintf" => s::vswprintf,
+        b"vfprintf" => s::vfprintf, b"vsnprintf" => s::vsnprintf, b"vsprintf" => s::vsprintf, b"vsscanf" => print::vsscanf, b"vswprintf" => s::vswprintf,
         // Numbers.
         b"strtod_l" => t::strtod, b"strtof_l" => t::strtof, b"strtod" => t::strtod, b"strtof" => t::strtof, b"strtol" => t::strtoll, b"strtold" => t::strtold, b"strtold_l" => t::strtold,
         b"strtoll" => t::strtoll, b"strtoll_l" => t::strtoll, b"strtoul" => t::strtoull, b"strtoull" => t::strtoull,

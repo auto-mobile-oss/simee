@@ -130,6 +130,8 @@ pub fn loading() -> Option<Object> {
 #[allow(non_snake_case)]
 pub extern "C" fn Java_simee_host_Natives_loader(e: Env, class: Object, runtime: Object, system: Object, original: i64) -> u8 {
     ART.store(original as usize, Ordering::Release);
+    // It is called on the main thread, before anything of the app's runs.
+    crate::bionic::threads::this_is_main();
     calls::ready(e, class);
     if !thread::ready() || !jni::ready(e) {
         return 0;

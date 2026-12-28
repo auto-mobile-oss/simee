@@ -35,6 +35,14 @@ fn file(f: *mut c_void) -> *mut c_void {
 }
 
 pub unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
+    // Only to be read: O_RDONLY, with O_CLOEXEC for an `e`.
+    let how = unsafe { std::ffi::CStr::from_ptr(mode) }.to_bytes();
+    if how.starts_with(b"r") && !how.contains(&b'+') {
+        let flags = if how.contains(&b'e') { 0x8_0000 } else { 0 };
+        if let Some(file) = unsafe { super::proc::open(path, flags) } {
+            return if file < 0 { std::ptr::null_mut() } else { unsafe { fdopen(file, c"r".as_ptr()) } };
+        }
+    }
     put(unsafe { sys::fopen(path, mode) })
 }
 pub unsafe extern "C" fn fdopen(f: c_int, mode: *const c_char) -> *mut c_void {
@@ -186,6 +194,9 @@ unsafe fn print_to(f: *mut c_void, format: *const c_char, a: &mut Arguments) -> 
 // A `va_list` comes as the address of one, which the caller doesn't use again.
 pub unsafe extern "C" fn vsnprintf(to: *mut u8, size: usize, format: *const c_char, a: &mut Arguments) -> c_int {
     unsafe { print(to, size, format, a) }
+}
+pub unsafe extern "C" fn vsprintf(to: *mut u8, format: *const c_char, a: &mut Arguments) -> c_int {
+    unsafe { print(to, usize::MAX, format, a) }
 }
 pub unsafe extern "C" fn vswprintf(to: *mut u32, size: usize, format: *const u32, a: &mut Arguments) -> c_int {
     unsafe { print_wide(to, size, format, a) }

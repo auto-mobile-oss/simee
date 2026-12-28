@@ -17,7 +17,6 @@ same_but_errno! {
     rmdir(path: Path) -> c_int;
     remove(path: Path) -> c_int;
     getcwd(to: *mut c_char, size: usize) -> *mut c_char;
-    readlinkat(directory: c_int, path: Path, to: *mut c_char, size: usize) -> isize;
     mkstemp(name: *mut c_char) -> c_int;
     readlink(path: Path, to: *mut c_char, size: usize) -> i64;
     access(path: Path, mode: c_int) -> c_int;
@@ -70,10 +69,16 @@ fn at_flags(flags: c_int, removes: bool) -> c_int {
 
 /// Variadic on Android, where that makes no difference to a caller with one more integer.
 pub unsafe extern "C" fn open(path: Path, flags: c_int, mode: c_uint) -> c_int {
+    if let Some(file) = unsafe { super::proc::open(path, flags) } {
+        return file;
+    }
     put(unsafe { sys::open(path, open_flags(flags), mode) })
 }
 
 pub unsafe extern "C" fn openat(directory: c_int, path: Path, flags: c_int, mode: c_uint) -> c_int {
+    if let Some(file) = unsafe { super::proc::open(path, flags) } {
+        return file;
+    }
     put(unsafe { sys::openat(at(directory), path, open_flags(flags), mode) })
 }
 
@@ -269,6 +274,26 @@ pub unsafe extern "C" fn fchmod(file: c_int, mode: u32) -> c_int {
 
 pub unsafe extern "C" fn mkdir(path: Path, mode: u32) -> c_int {
     put(unsafe { sys::mkdir(path, mode as u16) })
+}
+
+pub unsafe extern "C" fn mkdirat(directory: c_int, path: Path, mode: u32) -> c_int {
+    put(unsafe { sys::mkdirat(at(directory), path, mode as u16) })
+}
+
+pub unsafe extern "C" fn readlinkat(directory: c_int, path: Path, to: *mut c_char, size: usize) -> isize {
+    put(unsafe { sys::readlinkat(at(directory), path, to, size) })
+}
+
+pub unsafe extern "C" fn renameat(from_directory: c_int, from: Path, to_directory: c_int, to: Path) -> c_int {
+    put(unsafe { sys::renameat(at(from_directory), from, at(to_directory), to) })
+}
+
+/// Linux's: of a symbolic link itself, unless AT_SYMLINK_FOLLOW asks for what it leads to.
+pub unsafe extern "C" fn linkat(from_directory: c_int, from: Path, to_directory: c_int, to: Path, flags: c_int) -> c_int {
+    if flags & !0x400 != 0 {
+        unsupported("linkat", "the flags", i64::from(flags));
+    }
+    put(unsafe { sys::linkat(at(from_directory), from, at(to_directory), to, if flags == 0 { 0 } else { 0x40 }) })
 }
 
 pub unsafe extern "C" fn umask(mask: u32) -> u32 {
@@ -492,6 +517,11 @@ pub unsafe extern "C" fn utimes(path: Path, times: *const [[i64; 2]; 2]) -> c_in
     }
     let times = times.map(|t| TimeSpec { seconds: t[0], nanoseconds: t[1] * 1000 });
     put(unsafe { sys::utimensat(-2, path, &times, 0) })
+}
+/// `struct utimbuf`: when it was read and written, in seconds.
+pub unsafe extern "C" fn utime(path: Path, times: *const [i64; 2]) -> c_int {
+    let times = unsafe { times.as_ref() }.map(|t| t.map(|t| [t, 0]));
+    unsafe { utimes(path, times.as_ref().map_or(std::ptr::null(), std::ptr::from_ref)) }
 }
 pub unsafe extern "C" fn rewinddir(d: *mut Directory) {
     unsafe { sys::rewinddir((*d).host) }

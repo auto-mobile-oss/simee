@@ -58,9 +58,19 @@ fn every_native_the_program_declares_is_in_the_c_file() {
     for name in declared {
         // The two that stay unregistered show what an unregistered native looks like.
         let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
-        // These two are `emu-elfload`'s.
-        assert_eq!(here, !name.starts_with("missing") && !["loader", "ready"].contains(&name), "{name}");
+        // These are `emu-elfload`'s.
+        assert_eq!(here, !name.starts_with("missing") && !["loader", "ready", "proc", "threadId"].contains(&name), "{name}");
     }
+}
+
+#[test]
+fn an_app_may_read_the_images_shared_libraries() {
+    let dir = Scratch::new("emu-hostart-app-shared");
+    for name in ["framework.jar", "framework-res.apk", "org.apache.http.legacy.jar", "a.b.jar", "a.b.xml"] {
+        std::fs::write(dir.path().join(name), "").expect("a file");
+    }
+    let found = shared_libraries(&dir.path().join("framework-res.apk"));
+    assert_eq!(found, ["a.b.jar", "org.apache.http.legacy.jar"].map(|n| dir.path().join(n)));
 }
 
 #[test]

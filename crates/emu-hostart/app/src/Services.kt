@@ -54,8 +54,14 @@ private fun sharedStorage(at: File): android.os.storage.StorageVolume {
 class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
   override fun statvfs(path: String?): android.system.StructStatVfs = super.statvfs(if (path == "/data") data else path)
 
-  override fun open(path: String?, flags: Int, mode: Int): java.io.FileDescriptor =
-    super.open(if (path == "/proc/self/cmdline" || path == "/proc/${android.os.Process.myPid()}/cmdline") "$data/cmdline" else path, flags, mode)
+  override fun open(path: String?, flags: Int, mode: Int): java.io.FileDescriptor {
+    // A Mac has none of /proc: the loader makes what an app's libraries get of it too.
+    val made = if (Natives.hasLoader && path != null && path.startsWith("/proc/") && flags and android.system.OsConstants.O_ACCMODE == 0) Natives.proc(path) else -1
+    if (made >= 0) return java.io.FileDescriptor().apply { set("descriptor", made) }
+    return super.open(if (path == "/proc/self/cmdline" || path == "/proc/${android.os.Process.myPid()}/cmdline") "$data/cmdline" else path, flags, mode)
+  }
+
+  override fun gettid(): Int = if (Natives.hasLoader) Natives.threadId() else super.gettid()
 
   override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<java.net.InetAddress> {
     // An address in numbers, which nobody has to be asked for, and this phone itself.
