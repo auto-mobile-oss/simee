@@ -40,6 +40,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
     Some(match method {
         "session_open"
         | "session_close"
+        | "session_token"
         | "session_heartbeat"
         | "session_status"
         | "pool_run"
@@ -92,7 +93,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
         | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
         "boot_many" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare" | "apk_check" => Reach::Named,
-        "farm_ceiling" | "perf_retention" => Reach::HostWide,
+        "farm_ceiling" | "perf_retention" | "shutdown_all" => Reach::HostWide,
         "create" | "import" => Reach::Makes,
         "storage" | "reclaim" | "tooling_cleanup" | "tooling_images" | "tooling_inventory" | "errors" | "devtools" | "doctor" | "ready" => {
             Reach::Inventory
@@ -112,6 +113,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
 /// Whether this call sets something that holds for every device on the host.
 pub(super) fn sets_host_wide(method: &str, params: &Value) -> bool {
     match method {
+        "shutdown_all" => true,
         "farm_ceiling" => sim_api::sets_farm_limits(params),
         "perf_retention" => ["raw_h", "mid_d", "long_d", "records_gb"].iter().any(|k| !params[*k].is_null()),
         _ => false,
@@ -319,7 +321,7 @@ impl Limit<'_> {
         match method {
             "session_open" if !params["provider"].is_null() => Err(unresolved_refusal(method, "a provider picks the device")),
             // By `request_id` its device is in the answer alone ([`Limit::show`]).
-            "session_close" | "session_heartbeat" | "session_status" | "session_watch" => {
+            "session_close" | "session_heartbeat" | "session_token" | "session_status" | "session_watch" => {
                 params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s))
             }
             "pool_run" | "pool_set" | "pool_drain" | "pool_delete" => self.permit_pools(method, params),

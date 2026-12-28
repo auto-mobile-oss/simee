@@ -346,6 +346,7 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
         keeper: Keeper::new(backend.clone(), config.timing.session),
         inner: backend,
         scopes: scopes.clone(),
+        serves: config.toolsets.clone(),
         base: Safety::shared(),
         url: format!("{}{ENDPOINT}", stream_origin(addr, tls.is_some())),
         dir: config.scope_dir.clone().or_else(|| state_dir().map(|d| d.join(scope::DIR))),

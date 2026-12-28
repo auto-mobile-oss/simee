@@ -527,6 +527,7 @@ began with has exited, or a simulator an earlier call found booted no longer is,
 | `device_observer_read_only` | ownership | no | yes | an observer's lease allows reads only |
 | `device_busy` | ownership | yes | yes | another call holds the device's turn |
 | `session_ended` | ownership | no | no | the broker session was released: open another |
+| `token_expired` | ownership | no | yes | a session token's `ttl_s` passed, and its session may go on: ask for another |
 | `session_cap` | capacity | yes | yes | the session ceiling is reached |
 | `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
 | `not_ready` | device | yes | no | `session_open`'s device wasn't ready before the deadline, or never answered; it was given back |

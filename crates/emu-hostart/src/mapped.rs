@@ -6,6 +6,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use sim_core::vdex::{self, Dex};
 
 use crate::{Error, Result, lock};
@@ -98,6 +99,66 @@ pub fn kept(jar: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathB
     Ok(out)
 }
 
+/// How many copies [`app`] keeps, and for how long at least: a run may be about to start from one.
+const APPS: usize = 4;
+const APP_KEPT: Duration = Duration::from_secs(24 * 3600);
+/// The most dex an APK may unpack to.
+const APP_DEX: u64 = 1 << 30;
+
+/// `apk` when ART can map its dex files, else a copy whose dex files it can, under `dir` by the hash of the APK. The
+/// other entries stay as they are, compressed ones too.
+pub fn app(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", apk.display()));
+    let bytes = std::fs::read(apk).map_err(Error::io(apk))?;
+    let mut from = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(bad)?;
+    if mappable(&mut from) {
+        return Ok(apk.to_owned());
+    }
+    let sha: String = Sha256::digest(&bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let out = dir.join(format!("{sha}.apk"));
+    if out.is_file() {
+        return Ok(out);
+    }
+    let _lock = lock::take(&dir.join(".lock"), COPY_WAIT, &|| {}, canceled)?;
+    if out.is_file() {
+        return Ok(out);
+    }
+    let part = dir.join(".part");
+    let mut to = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(&part).map_err(Error::io(&part))?));
+    let mut left = APP_DEX;
+    for i in 0..from.len() {
+        let entry = from.by_index(i).map_err(bad)?;
+        let name = entry.name().map_err(|e| Error::Setup(format!("{}: {e}", apk.display())))?.into_owned();
+        if !name.ends_with(".dex") {
+            to.raw_copy_file(entry).map_err(bad)?;
+            continue;
+        }
+        to.start_file(name, stored()).map_err(bad)?;
+        left -= std::io::copy(&mut entry.take(left), &mut to).map_err(Error::io(apk))?;
+        if left == 0 {
+            return Err(Error::Setup(format!("{}: over {} MB of dex", apk.display(), APP_DEX >> 20)));
+        }
+    }
+    to.finish().map_err(bad)?.flush().map_err(Error::io(&part))?;
+    std::fs::rename(&part, &out).map_err(Error::io(&out))?;
+    forget(dir);
+    Ok(out)
+}
+
+/// Removes the oldest copies in `dir` past the last [`APPS`], none younger than [`APP_KEPT`].
+fn forget(dir: &Path) {
+    let Ok(files) = std::fs::read_dir(dir) else { return };
+    let mut copies: Vec<(Duration, PathBuf)> = files
+        .flatten()
+        .filter(|f| f.path().extension().is_some_and(|e| e == "apk"))
+        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?.elapsed().unwrap_or_default(), f.path())))
+        .collect();
+    copies.sort();
+    for (_, path) in copies.iter().skip(APPS).filter(|(age, _)| *age > APP_KEPT) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +209,31 @@ mod tests {
             assert!(!trust(&odd).expect("read"), "left for ART to refuse");
         }
         assert!(!dir.join("resources.dm").exists() && !dir.join("odd.dm").exists());
+    }
+
+    #[test]
+    fn an_apk_is_copied_only_when_its_code_cannot_be_mapped() {
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-apk");
+        let (one, two) = (dex(2, 301), dex(1, 115));
+        let entries: [(&str, &[u8]); 3] = [("odd", b"123"), ("classes.dex", &one), ("classes2.dex", &two)];
+        let (good, packed, kept) = (dir.join("good.apk"), dir.join("packed.apk"), dir.join("apks"));
+        jar(&good, &entries, stored());
+        assert_eq!(app(&good, &kept, &|| false).expect("read"), good);
+        assert!(!kept.exists());
+        jar(&packed, &entries, zip::write::SimpleFileOptions::default());
+        let out = app(&packed, &kept, &|| false).expect("copied");
+        assert!(out.starts_with(&kept) && is_mappable(&out));
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&out).expect("copy")).expect("zip");
+        for (name, want) in entries {
+            let mut data = Vec::new();
+            z.by_name(name).expect("entry").read_to_end(&mut data).expect("read");
+            assert_eq!(data, want, "{name}");
+        }
+        let made = std::fs::metadata(&out).and_then(|m| m.modified()).expect("a time");
+        assert_eq!(app(&packed, &kept, &|| false).expect("there"), out);
+        assert_eq!(std::fs::metadata(&out).and_then(|m| m.modified()).expect("a time"), made, "made once");
+        std::fs::write(&packed, "no zip").expect("write");
+        assert!(app(&packed, &kept, &|| false).is_err());
     }
 
     #[test]

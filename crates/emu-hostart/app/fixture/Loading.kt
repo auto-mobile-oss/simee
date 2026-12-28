@@ -14,6 +14,8 @@ class Loading : Activity() {
     val lines = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 300, 0, 0) }
     setContentView(lines)
     thread {
+      // What Android does after a collection happens on a thread of its own, meanwhile.
+      Runtime.getRuntime().gc()
       val end = System.nanoTime() + 700_000_000
       var n = 0L
       while (System.nanoTime() < end) n++
