@@ -37,6 +37,8 @@ struct Phone {
     /// The titles a closed group or stack holds.
     grouped: Vec<&'static str>,
     expanded: bool,
+    /// Conversations with a title of their own: that title, and the last sender the list adds to it.
+    senders: Vec<(&'static str, &'static str)>,
     /// The row held open, whose buttons show; its reply field and what it holds.
     held: Option<String>,
     field: bool,
@@ -213,8 +215,10 @@ impl Io for Phone {
                     self.notes.push(note);
                 }
                 let list = self.notes.iter().map(|(title, text, clearable, buttons)| {
-                    json!({"key": format!("0|a.chat|{title}"), "bundle_id": "a.chat", "title": title, "text": text, "ongoing": !clearable,
-                        "clearable": clearable, "group_summary": false, "actions": buttons})
+                    let sender = self.senders.iter().find(|s| s.0 == *title);
+                    let listed = sender.map_or((*title).to_owned(), |s| format!("{title}: {}", s.1));
+                    json!({"key": format!("0|a.chat|{title}"), "bundle_id": "a.chat", "title": listed, "text": text, "ongoing": !clearable,
+                        "conversation": sender.map(|s| s.0), "clearable": clearable, "group_summary": false, "actions": buttons})
                 });
                 let mut list: Vec<Value> = list.collect();
                 if !self.grouped.is_empty() {
@@ -333,6 +337,18 @@ fn android_replies_in_the_rows_field() {
     let mut f = Phone::showing(&TWO);
     let r = f.call(json!({"action": "reply", "title": "Ada", "reply": "At noon"})).expect("sent");
     assert_eq!((&r["button"], f.typed.as_deref(), f.field, f.open), (&json!("Reply"), Some("At noon"), false, false));
+}
+
+/// The list has a group conversation as `Lunch club: Bob`; its row in the shade says `Lunch club`.
+#[test]
+fn android_finds_a_conversations_row_by_its_own_title() {
+    let club = || Phone { senders: vec![("Lunch club", "Bob")], ..Phone::showing(&[("Lunch club", "Booked"), ("Ada", "Booked")]) };
+    let mut f = club();
+    let r = f.call(json!({"action": "reply", "title": "Lunch club: Bob", "reply": "At noon"})).expect("sent");
+    assert_eq!((&r["notification"]["conversation"], f.typed.as_deref()), (&json!("Lunch club"), Some("At noon")));
+    let mut f = club();
+    f.call(json!({"action": "dismiss", "title": "lunch club"})).expect("gone");
+    assert_eq!(f.notes.iter().map(|n| n.0).collect::<Vec<_>>(), ["Ada"]);
 }
 
 #[test]

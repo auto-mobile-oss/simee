@@ -24,9 +24,12 @@ pub struct Notification {
     pub tag: Option<String>,
     pub channel: Option<String>,
     pub importance: Option<i32>,
+    /// A messaging notification's is its last sender, after the conversation's title if it has one.
     pub title: Option<String>,
     pub text: Option<String>,
     pub sub_text: Option<String>,
+    /// The title a messaging notification gives its conversation, which is all of `title` the shade shows.
+    pub conversation: Option<String>,
     pub ongoing: bool,
     /// Whether a person can clear it (`StatusBarNotification.isClearable`).
     pub clearable: bool,
@@ -42,7 +45,7 @@ impl Notification {
     pub fn to_json(&self) -> Value {
         json!({"key": self.key, "bundle_id": self.package, "id": self.id, "tag": self.tag, "channel": self.channel,
             "importance": self.importance, "title": self.title, "text": self.text, "sub_text": self.sub_text,
-            "ongoing": self.ongoing, "clearable": self.clearable, "group_summary": self.group_summary, "picture": self.picture,
+            "conversation": self.conversation, "ongoing": self.ongoing, "clearable": self.clearable, "group_summary": self.group_summary, "picture": self.picture,
             "actions": self.actions})
     }
 
@@ -228,6 +231,7 @@ pub fn parse(dump: &str) -> Vec<Notification> {
                 title: None,
                 text: None,
                 sub_text: None,
+                conversation: None,
                 ongoing: false,
                 clearable: true,
                 group_summary: false,
@@ -253,6 +257,7 @@ pub fn parse(dump: &str) -> Vec<Notification> {
                 Some(("android.title", v)) => n.title = extra(v),
                 Some(("android.text", v)) => n.text = extra(v),
                 Some(("android.subText", v)) => n.sub_text = extra(v),
+                Some(("android.conversationTitle", v)) => n.conversation = extra(v),
                 Some(("android.picture" | "android.pictureIcon", v)) => n.picture |= v != "null",
                 _ => {}
             }
@@ -357,6 +362,40 @@ Current Notification Manager state:
         let dump = DUMP.replace("android.showWhen=Boolean (true)", "android.picture=Bitmap (640x480)");
         assert!(parse(&dump)[0].picture && !parse(DUMP)[0].picture);
         assert!(!parse(&dump.replace("Bitmap (640x480)", "null"))[0].picture);
+    }
+
+    /// `MessagingStyle` as `NotificationRecord` prints it. Made up from AOSP's `Notification.java` (`fixTitleAndTextExtras`)
+    /// and the dump's format, not captured: a one-to-one chat of two messages, and a group's.
+    #[test]
+    fn a_messaging_notification_reads_as_its_last_message() {
+        let dump = r#"  Notification List:
+    NotificationRecord(0x0d1: pkg=a.chat user=UserHandle{0} id=1 tag=null importance=3 key=0|a.chat|1|null|10200: Notification(channel=messages shortcut=ada contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 category=msg actions=1 vis=PRIVATE))
+      extras={
+        android.title=String (Ada)
+        android.messagingUser=Person (android.app.Person@1f)
+        android.messages=Parcelable[] (2)
+          [0] Bundle[{sender=Ada, text=android.title=not this, time=1}]
+          [1] Bundle[{sender=Ada, text=Lunch at noon?, time=2}]
+        android.text=String (Lunch at noon?)
+        android.selfDisplayName=String (You)
+        android.isGroupConversation=Boolean (false)
+      }
+      actions={
+        [0] "Reply" -> PendingIntent{3b: PendingIntentRecord{9 a.chat broadcastIntent}}
+      }
+    NotificationRecord(0x0d2: pkg=a.chat user=UserHandle{0} id=2 tag=null importance=3 key=0|a.chat|2|null|10200: Notification(channel=messages shortcut=club flags=0x10 color=0x00000000))
+      extras={
+        android.title=String (Lunch club: Bob)
+        android.conversationTitle=String (Lunch club)
+        android.text=SpannableString (Booked)
+        android.isGroupConversation=Boolean (true)
+      }
+"#;
+        let all = parse(dump);
+        let read: Vec<_> = all.iter().map(|n| (n.title.as_deref(), n.text.as_deref(), n.conversation.as_deref())).collect();
+        assert_eq!(read, [(Some("Ada"), Some("Lunch at noon?"), None), (Some("Lunch club: Bob"), Some("Booked"), Some("Lunch club"))]);
+        assert_eq!(all[0].actions, ["Reply"]);
+        assert_eq!(all[1].to_json()["conversation"], "Lunch club");
     }
 
     #[test]

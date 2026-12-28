@@ -3623,7 +3623,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "notifications",
         "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
         "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
-         importance, title, text, sub_text, ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
+         importance, title, text, sub_text, conversation (a messaging notification's own title, which title has before the last sender), ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
          guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
          stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: \
          {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose \

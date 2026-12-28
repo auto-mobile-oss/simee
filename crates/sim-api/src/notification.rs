@@ -151,9 +151,15 @@ fn item(n: &Value) -> Item<'_> {
     Item { key: text(n, "key"), app: text(n, "bundle_id"), title: text(n, "title"), text: text(n, "text") }
 }
 
+/// The title the shade shows for a listed notification: a conversation's own, where the list has the
+/// last sender after it (`Lunch club: Bob`).
+fn shown_title(n: &Value) -> Option<&str> {
+    text(n, "conversation").filter(|t| !t.is_empty()).or_else(|| text(n, "title"))
+}
+
 /// What tells two listed notifications apart to a person looking at the shade.
 fn reads_as(a: &Value, b: &Value) -> bool {
-    a["title"] == b["title"] && a["text"] == b["text"]
+    shown_title(a) == shown_title(b) && a["text"] == b["text"]
 }
 
 /// A notification in an error: its title, else its text.
@@ -395,12 +401,12 @@ impl<'a> Tray<'a> {
         if alike(reads_as).any(|o| o["bundle_id"] != n["bundle_id"]) {
             return Err("another app's notification reads the same, and the shade can't tell them apart: dismiss that one first".into());
         }
-        let own_title = !alike(|a, b| a["title"] == b["title"]).any(|o| o["group_summary"] != json!(true));
+        let own_title = !alike(|a, b| shown_title(a) == shown_title(b)).any(|o| o["group_summary"] != json!(true));
         let mut opened: Vec<String> = Vec::new();
         let mut last = Vec::new();
         for _ in 0..MAX_MOVES {
             let frame = self.read()?;
-            let row = tray::shade_row(&frame, text(n, "title"), text(n, "text"), own_title);
+            let row = tray::shade_row(&frame, shown_title(n), text(n, "text"), own_title);
             // Its own group first; without a row, any group may hold it.
             let groups: Vec<&Node> = match row {
                 Some(r) => r.group.into_iter().collect(),

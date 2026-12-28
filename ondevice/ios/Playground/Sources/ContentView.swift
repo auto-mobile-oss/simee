@@ -59,7 +59,7 @@ struct ContentView: View {
         }
         .onOpenURL { url in
             OpenedLinks.shared.open(url)
-            if OpenedLinks.shared.showDeviceEvents {
+            if OpenedLinks.shared.showDeviceEvents || OpenedLinks.shared.showNotifications {
                 selectedTab = .demos
             }
         }

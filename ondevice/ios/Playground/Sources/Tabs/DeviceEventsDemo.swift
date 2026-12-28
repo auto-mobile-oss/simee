@@ -5,22 +5,27 @@ import SwiftUI
 import UIKit
 
 /// The URLs this app was opened with (`automobile://playground/...`). The path
-/// `/demos/device_events` opens `DeviceEventsDemo`.
+/// `/demos/device_events` opens `DeviceEventsDemo`, and `/demos/notifications` `NotificationsDemo`.
 @MainActor
 @Observable
 final class OpenedLinks {
     static let shared = OpenedLinks()
     static let deviceEventsPath = "/demos/device_events"
+    static let notificationsPath = "/demos/notifications"
 
     private(set) var last: URL?
     private(set) var count = 0
     var showDeviceEvents = false
+    var showNotifications = false
 
     func open(_ url: URL) {
         last = url
         count += 1
         if url.path == Self.deviceEventsPath {
             showDeviceEvents = true
+        }
+        if url.path == Self.notificationsPath {
+            showNotifications = true
         }
     }
 }

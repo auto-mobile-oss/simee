@@ -4288,6 +4288,7 @@ class NotificationPostResultNotification(TypedDict):
     bundle_id: str
     channel: Optional[str]
     clearable: bool
+    conversation: Optional[str]
     group_summary: bool
     id: float
     importance: Optional[float]
@@ -4348,6 +4349,7 @@ class NotificationsResultNotificationsItem(TypedDict):
     bundle_id: str
     channel: Optional[str]
     clearable: bool
+    conversation: Optional[str]
     group_summary: bool
     id: float
     importance: Optional[float]

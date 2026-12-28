@@ -61,6 +61,7 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   without `testTagsAsResourceId` has its tags (`TestTagReader`). The calls take at most 1 s of a snapshot.
 - The Playground has an "Accessibility Fields" screen (`automobile://playground/demos/a11y/fields`):
   Compose test tags outside resource ids, and a container with a title (#4466).
+- The Playground has a Notifications screen (`automobile://notifications`): a plain notification, conversations and a bubble (#2471).
 - #4059: a secure storage key is read a second time before it is deleted as unrecoverable, and the spec
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
 - #4056: `PrototypeSpecModels.generated.kt` (and the iOS agent's `.swift`) is written by simee's

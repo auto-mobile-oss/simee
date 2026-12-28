@@ -886,3 +886,102 @@ fn wake_and_unlock_right_after_a_lock_stays_unlocked() {
     let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
     assert_eq!((&f["locked"], &f["screen_on"]), (&serde_json::json!(false), &serde_json::json!(true)), "{f}");
 }
+
+/// `notifications` and `notification` (#2471) on what the Playground posts: a plain notification and a message (a
+/// communication notification: a donated `INSendMessageIntent`, its sender's name and avatar, a Reply action). Each is listed,
+/// found, opened by a tap and dismissed, the reply reaches the app, and `clear_all` for one app leaves another's. The first post
+/// asks for the notification permission, which stays granted: iOS takes it back only with the app. Not checked here: that the
+/// avatar is drawn, which a person looks at (ondevice/ios/FIXTURES.md).
+///
+/// `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e --run-ignored all playground_notifications_are`
+#[test]
+#[ignore = "needs a booted iPhone or iPad with the Playground installed, and grants it notifications"]
+fn playground_notifications_are_found_opened_answered_and_cleared() {
+    use serde_json::{Value, json};
+    const APP: &str = "dev.jasonpearson.automobile.Playground";
+    const OTHER: &str = "com.apple.MobileSMS";
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    if !ok(&["apps", &udid]).contains(APP) {
+        eprintln!("skipped: the Playground isn't installed (scripts/ondevice-build.sh ios:fixtures)");
+        return;
+    }
+    struct Restore(String);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let mut session = sim_api::Session::default();
+            let mut call = |method: &str, mut p: Value| {
+                p["device"] = json!(self.0);
+                sim_api::call_method(&mut session, method, &p).ok()
+            };
+            call("launch", json!({"bundle_id": APP, "restart": false}));
+            call("tap", json!({"selector": {"elementId": "notifications_clear"}, "search_ms": 3000}));
+            call("terminate", json!({"bundle_id": APP}));
+            call("notification", json!({"action": "dismiss", "bundle_id": OTHER, "title": "simee e2e", "timeout_ms": 0}));
+            call("button", json!({"button": "home"}));
+        }
+    }
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(udid);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    let shows = |call: &mut dyn FnMut(&str, Value) -> Value, text: &str| {
+        let seen = call("wait_for", json!({"for": "text_equals", "text": text, "timeout_ms": 10_000}));
+        assert_eq!(seen["matched"], true, "{text}: {seen}");
+    };
+    // Notification Center is closed with Home, so the app comes back to the front for each post.
+    let front = |call: &mut dyn FnMut(&str, Value) -> Value| call("launch", json!({"bundle_id": APP, "restart": false}));
+    let post = |call: &mut dyn FnMut(&str, Value) -> Value, kind: &str| {
+        front(call);
+        call("tap", json!({"selector": {"elementId": format!("notifications_post_{kind}")}, "search_ms": 10_000}));
+        shows(call, &format!("Posted: {kind}"));
+    };
+    let mine = |action: &str, title: &str| json!({"action": action, "bundle_id": APP, "title": title});
+    let listed = |call: &mut dyn FnMut(&str, Value) -> Value| {
+        call("notifications", json!({"bundle_id": APP}))["notifications"].as_array().expect("a list").clone()
+    };
+
+    let env = json!({"PLAYGROUND_INITIAL_TAB": "demos", "PLAYGROUND_DEEP_LINK": "notifications"});
+    call("launch", json!({"bundle_id": APP, "restart": true, "env": env}));
+    let _restore = Restore(udid.clone());
+    call("tap", json!({"selector": {"elementId": "notifications_clear"}, "search_ms": 20_000}));
+    call("tap", json!({"selector": {"elementId": "notifications_post_plain"}, "search_ms": 10_000}));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while call("wait_for", json!({"for": "text_equals", "text": "Posted: plain", "timeout_ms": 500}))["matched"] != true {
+        if call("system_alert", json!({}))["alert"]["kind"] == "permission" {
+            call("system_alert", json!({"press": "accept"}));
+        }
+        assert!(std::time::Instant::now() < until, "nothing was posted: {}", screen(&udid));
+    }
+    let list = listed(&mut call);
+    assert_eq!((list.len(), &list[0]["title"], &list[0]["text"]), (1, &json!("Build finished"), &json!("All checks passed")), "{list:?}");
+    call("notification", mine("tap", "Build finished"));
+    shows(&mut call, "Opened: plain");
+
+    post(&mut call, "message");
+    let found = call("notification", mine("find", "Ada"));
+    let n = &found["notification"];
+    assert_eq!((&n["title"], &n["text"], &n["stacked"]), (&json!("Ada"), &json!("Lunch at noon?"), &json!(false)), "{found}");
+    let mut reply = mine("reply", "Ada");
+    reply["reply"] = json!("At noon");
+    let sent = call("notification", reply);
+    assert_eq!(sent["button"], "Reply", "{sent}");
+    front(&mut call);
+    shows(&mut call, "Reply: At noon");
+    post(&mut call, "message");
+    call("notification", mine("tap", "Ada"));
+    shows(&mut call, "Opened: message");
+    post(&mut call, "message");
+    call("notification", mine("dismiss", "Ada"));
+    assert_eq!(listed(&mut call), Vec::<Value>::new());
+
+    call("notification_post", json!({"bundle_id": OTHER, "title": "simee e2e", "text": "another app's"}));
+    post(&mut call, "plain");
+    post(&mut call, "message");
+    let cleared = call("notification", json!({"action": "clear_all", "bundle_id": APP}));
+    // Two rows, or one if iOS stacked them.
+    assert!(matches!(cleared["cleared"].as_array().map(Vec::len), Some(1 | 2)), "{cleared}");
+    assert_eq!(listed(&mut call), Vec::<Value>::new());
+    call("notification", json!({"action": "find", "bundle_id": OTHER, "title": "simee e2e"}));
+}

@@ -4246,6 +4246,7 @@ type NotificationPostResultNotification struct {
 	BundleId     string   `json:"bundle_id"`
 	Channel      *string  `json:"channel"`
 	Clearable    bool     `json:"clearable"`
+	Conversation *string  `json:"conversation"`
 	GroupSummary bool     `json:"group_summary"`
 	Id           float64  `json:"id"`
 	Importance   *float64 `json:"importance"`
@@ -4306,6 +4307,7 @@ type NotificationsResultNotificationsItem struct {
 	BundleId     string   `json:"bundle_id"`
 	Channel      *string  `json:"channel"`
 	Clearable    bool     `json:"clearable"`
+	Conversation *string  `json:"conversation"`
 	GroupSummary bool     `json:"group_summary"`
 	Id           float64  `json:"id"`
 	Importance   *float64 `json:"importance"`
