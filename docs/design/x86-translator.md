@@ -503,8 +503,9 @@ longest pause, a short loop's median within 1 µs.
 | `rep movsb` to the next byte | 17 to 20 µs | 40 to 52 µs | 111 µs |
 
 Before misses looked, `pop rsp` waited up to 0.6 ms in the median and 3.8 ms at most, and `rep movsb` to the next byte 0.3 to 0.4 ms in the median.
-Not explained: in the twelve runs before these, three had a wait of 1.07 to 3.00 ms for the page that is written each time, and nothing was
-changed for it.
+These longest waits are of 20,000 interrupts, not a bound. Of 2.4 million on two EPYC 9V74 (2026-12-28, run 52387222275), the page that is
+written each time had 11 waits over 0.3 ms, and 104 before a removed block's links were taken back with it (section 4). Five were over 1 ms, the
+longest 3.0 ms, as many as before, and none on the same page unwritten: those aren't explained.
 
 With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
 `popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
@@ -543,6 +544,8 @@ entered by the jump cache when that has it.
 - **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
   page's number (`Index`). That one is only added to, for each region: records and points in segments of `OnceLock`, and a count that is stored
   last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when nobody is inside.
+- **A removed block's own links are taken back with it**, not when its region is emptied. Code that is rewritten each time it runs left a link per
+  copy in the list of the block it goes on to: up to 98,280, which took about 0.75 ms to patch in one hold of the lock when that block went.
 - **Copies**: a library's code is at another address in each process, and 68 to 78% of the user blocks made on the way to zygote are the same
   code (page of RAM, offset, mode) as a block that lives at another address (counted). `Cache::copy` makes those from that block's bytes:
   the generator lists the fields that depend on the address (`generate_movable`), and the copy gets them for its own, or is refused and
