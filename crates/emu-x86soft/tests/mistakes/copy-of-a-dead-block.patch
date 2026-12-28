@@ -13,7 +13,7 @@ Found by: coherence copies
          host.read(from.entry(), &mut code);
 @@ -424,7 +424,7 @@
          if let Some(b) = self.table.find(key) {
-             return Copied::Block(b);
+             return Copied::Block(self.block(b));
          }
 -        if check && !books.lives(&from) {
 +        if check && false && !books.lives(&from) {

@@ -64,7 +64,8 @@ The virtio-console ports (`/sys/class/virtio-ports/*/name`, emulator 37.2.13, 20
 The guest finds ports by name and numbers console ports in port order, so only the console
 ports' relative order matters (uwb must be the third). Images whose `vendor-build.prop` sets
 `ro.vendor.uwb.dev=/dev/uwb0` (android-canary-20261104) get `uwb` as a `virtserialport`
-instead, on stock (37.2.13, which reads that property) and simee alike. Stock serves bluetooth and uwb from
+instead, on stock (37.2.13, which reads that property) and simee alike. The API 37.2 watch image opens
+`/dev/uwb0` too but ships no `vendor-build.prop`: there simee reads the image's `init.ranchu.rc` (#5676). Stock serves bluetooth and uwb from
 netsimd; simee from a built-in controller with no peers (docs/research/bluetooth.md).
 
 The touch screen, `adb shell getevent -p` and `dumpsys input` on the same AVDs under both

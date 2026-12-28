@@ -47,6 +47,9 @@ and gets none of your shell's environment. The answer has `sandboxed: true`.
 | `text TEXT` | types into the focused field |
 | `back` | the back button |
 
+Each step's answer waits until the app has drawn what it asked to and its other threads are done, for up to 10 seconds; an
+animation that never stops is given 1.5.
+
 A step that can't be done ends the run, and the ones after it are not in the answer. Every step says what the
 window's texts are, which activity is on top and whether the app went `home`.
 

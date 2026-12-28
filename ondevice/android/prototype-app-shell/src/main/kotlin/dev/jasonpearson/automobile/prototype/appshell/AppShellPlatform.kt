@@ -9,6 +9,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidShareSheet
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
@@ -33,6 +34,7 @@ fun appShellPlatform(activity: ComponentActivity): PrototypePlatform {
   return PrototypePlatform(
     listOf(
       PrototypeAuthModule.keystoreBacked(activity),
+      PrototypeCommerceModule.keystoreBacked(activity),
       PrototypeLocationModule(AndroidLocationSource(activity, AndroidLocationPrompt(activity, prompts))),
       PrototypeBiometricModule(AndroidBiometricSource(activity)),
       PrototypeNotificationsModule(AndroidNotificationSource(activity)),

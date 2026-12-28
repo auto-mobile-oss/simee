@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
-use emu_x86cache::{Block, BlockId};
+use emu_x86cache::{Block, BlockId, NewCode};
 use emu_x86cpu::{CodeMode, CpuModel, CpuState, Exception, rflags, seg, vector};
 use emu_x86dec::{Insn, Mode, Op, decode};
 use emu_x86gen::{Counts, HostCpu, Key, Point, Unit, generate_counting};
@@ -270,9 +270,10 @@ impl Generated {
             if !found.contains_key(&key)
                 && generate_counting(HostCpu::default(), &offered(), &key, Some(1), &page, &mut unit, &mut self.counts).is_ok()
             {
-                self.code.write(self.next, &unit.code);
                 let mut blocks = self.table.0.lock().unwrap();
-                found.insert(key, Block { id: BlockId(blocks.len() as u32), entry: self.next });
+                let (of, id) = (self.code.id(), BlockId(blocks.len() as u32));
+                self.code.write_block(NewCode { of, id, at: self.next, code: &unit.code });
+                found.insert(key, Block { of, id, entry: self.next });
                 blocks.push((self.next, key, unit.points));
                 self.next += (unit.code.len() as u32).next_multiple_of(16);
             }

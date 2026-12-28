@@ -525,7 +525,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: backend?(auto|native|stock), set?, force?. Toolsets: core, lifecycle.",
+      "description": "Shut down. Android: writes the guest's files out first, up to 5 s (sync: false skips it); synced: false, sync_error: it couldn't. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; Android: sync?; iOS: backend?(auto|native|stock), set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -556,6 +556,9 @@
           },
           "set": {
             "type": "string"
+          },
+          "sync": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -580,6 +583,12 @@
           },
           "swept": {
             "type": "number"
+          },
+          "sync_error": {
+            "type": "string"
+          },
+          "synced": {
+            "type": "boolean"
           }
         },
         "type": "object"

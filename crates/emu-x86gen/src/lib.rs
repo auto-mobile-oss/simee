@@ -280,18 +280,60 @@ pub struct HostCpu {
 /// while the host's CPUs are apart by less. Below 128, for an immediate of one byte.
 pub const APART: u8 = 64;
 
-/// A block's host code, before it has an address.
+/// Declares a struct whose fields only this crate can set, so that a value of it is one that this crate made: the runtime runs what it says
+/// without a look. With the feature `forge`, which only tests turn on, the fields are public.
+macro_rules! made_here {
+    ($(#[$about:meta])* pub struct $name:ident { $($(#[$field_about:meta])* $field:ident: $type:ty,)* }) => {
+        #[cfg(not(feature = "forge"))]
+        $(#[$about])*
+        pub struct $name { $($(#[$field_about])* pub(crate) $field: $type,)* }
+
+        #[cfg(feature = "forge")]
+        $(#[$about])*
+        pub struct $name { $($(#[$field_about])* pub $field: $type,)* }
+    };
+}
+pub(crate) use made_here;
+
+made_here! {
+/// A block's host code, before it has an address. Only [`generate`] and its like fill one.
 #[derive(Clone, Debug, Default)]
 pub struct Unit {
-    pub code: Vec<u8>,
+    code: Vec<u8>,
     /// Bytes of guest code it came from, from [`Key::pc`] on.
-    pub source_len: u16,
-    pub exits: Vec<Exit>,
+    source_len: u16,
+    exits: Vec<Exit>,
     /// In order of `host`: from here on, a fault belongs to this guest instruction.
-    pub points: Vec<Point>,
+    points: Vec<Point>,
     /// Where links from another page arrive, an offset in `code`: it compares the number of the block's own page
     /// with the vCPU's current one, and goes on to the block's start. `None`: only its own page links to it.
-    pub outer: Option<u32>,
+    outer: Option<u32>,
+}
+}
+
+impl Unit {
+    pub fn code(&self) -> &[u8] {
+        &self.code
+    }
+
+    /// Bytes of guest code it came from, from [`Key::pc`] on.
+    pub fn source_len(&self) -> u16 {
+        self.source_len
+    }
+
+    pub fn exits(&self) -> &[Exit] {
+        &self.exits
+    }
+
+    /// In order of `host`.
+    pub fn points(&self) -> &[Point] {
+        &self.points
+    }
+
+    /// Where links from another page arrive, an offset in the code.
+    pub fn outer(&self) -> Option<u32> {
+        self.outer
+    }
 }
 
 /// A place the block goes on from, unlinked until the cache patches it.

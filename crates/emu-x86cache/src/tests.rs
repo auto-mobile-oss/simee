@@ -54,7 +54,7 @@ impl Machine {
 }
 
 impl Host for Machine {
-    fn write(&self, _: BlockId, at: u32, code: &[u8]) {
+    fn write(&self, NewCode { at, code, .. }: NewCode<'_>) {
         for (i, w) in code.as_chunks().0.iter().enumerate() {
             self.code[at as usize / 4 + i].store(u32::from_le_bytes(*w), Relaxed);
         }
@@ -551,7 +551,7 @@ impl Noted<'_> {
 
 impl Host for Noted<'_> {
     /// Whoever finds a block takes its code to be stored, and its number to be noted.
-    fn write(&self, id: BlockId, at: u32, _: &[u8]) {
+    fn write(&self, NewCode { id, at, .. }: NewCode<'_>) {
         assert!(self.keys.iter().all(|k| self.r.find(k).is_none_or(|b| b.id != id)), "block {} is found before it is stored", id.0);
         self.note(format!("write {} at {at:#x}", id.0));
     }
@@ -625,7 +625,7 @@ fn a_link_that_has_to_wait_takes_no_lock() {
     /// Asks for a link to a new block while its caller has the lock. It would hang if that took it.
     struct Asks<'a>(&'a Rig, Link, std::cell::Cell<Option<Linked>>);
     impl Host for Asks<'_> {
-        fn write(&self, _: BlockId, _: u32, _: &[u8]) {
+        fn write(&self, _: NewCode<'_>) {
             self.2.set(Some(self.0.cache.link(self.1, &self.0.m)));
         }
         fn read(&self, _: u32, _: &mut [u8]) {}
@@ -1254,10 +1254,10 @@ fn a_block_is_copied_as_it_is_when_the_lock_is_held() {
 fn an_old_hint_does_not_find_a_block_before_its_code() {
     struct Peeking<'a>(&'a Rig, &'a Inside<'a>, Packed, AtomicU32);
     impl Host for Peeking<'_> {
-        fn write(&self, id: BlockId, at: u32, code: &[u8]) {
+        fn write(&self, new: NewCode<'_>) {
             assert!(self.0.cache.find_sibling(self.1, self.2, &self.0.m).is_none(), "nothing is stored yet");
             self.3.fetch_add(1, Relaxed);
-            self.0.m.write(id, at, code);
+            self.0.m.write(new);
         }
         fn read(&self, at: u32, into: &mut [u8]) {
             self.0.m.read(at, into);
@@ -1477,7 +1477,7 @@ fn check(r: &Rig, known: &[Known]) {
     let entries: BTreeMap<u32, &Known> = known.iter().map(|b| (b.id.0, b)).collect();
     for b in known {
         let found = r.find(&b.key);
-        assert_eq!(found == Some(Block { id: b.id, entry: b.entry }), b.alive, "{b:x?}", b = b.key);
+        assert_eq!(found == Some(Block { of: r.cache.id(), id: b.id, entry: b.entry }), b.alive, "{b:x?}", b = b.key);
         for (i, to) in b.to.iter().enumerate() {
             let goes = r.m.goes(b.entry + 8 + 4 * i as u32);
             let due = match to {
@@ -1488,7 +1488,7 @@ fn check(r: &Rig, known: &[Known]) {
             assert_eq!(goes, due);
         }
         if b.alive {
-            assert_eq!(r.says(Block { id: b.id, entry: b.entry }), b.key.pc);
+            assert_eq!(r.says(Block { of: r.cache.id(), id: b.id, entry: b.entry }), b.key.pc);
             assert_eq!(b.lines & !r.cache.watched(b.key.frame), 0, "every line of a block is watched");
         }
     }

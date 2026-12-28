@@ -328,7 +328,8 @@ pub(crate) fn takes_device(method: &str) -> bool {
         .get_or_init(|| {
             crate::methods::METHODS
                 .iter()
-                .filter(|(m, params, _)| !matches!(*m, "create" | "import") && names_device(params))
+                // `prototype_export`'s device says whose record on the host to read.
+                .filter(|(m, params, _)| !matches!(*m, "create" | "import" | "prototype_export") && names_device(params))
                 .map(|(m, _, _)| *m)
                 .collect()
         })
@@ -693,6 +694,7 @@ mod tests {
 
     #[test]
     fn a_method_without_a_device_is_never_gated() {
+        assert!(!takes_device("prototype_export"), "it reads and writes only the host");
         assert!(!takes_device("farm_ceiling") && !takes_device("create") && !takes_device("devices"));
         assert!(takes_device("tap") && takes_device("boot") && takes_device("device_lease"));
     }

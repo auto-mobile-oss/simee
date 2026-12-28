@@ -190,9 +190,10 @@ How `devices` is applied:
   comparison (`device:<name>`) names are judged the same way.
 - `farm_ceiling` and `perf_retention` hold for every device on the host: a client with a device list may read
   them, not set them.
-- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`
-  and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
-  counts only runs on devices that are still on the host and the client's. `farm_status` leaves out the others' devices (with who
+- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`,
+  `requirement_resolve` and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
+  counts only runs on devices that are still on the host and the client's. `prototype_export` with an `id`, and the
+  resources that read through it, know only the prototypes shown on those: another's is answered as one never shown. `farm_status` leaves out the others' devices (with who
   holds them) and queued boots, and counts only the client's in `headroom`'s `booted`, `held` and `reusable`; `running`, `limits` and
   what the host admits stay the whole host's, since the ceiling judges by them. `streams`, `traces`, `camera_links`, `perf_metrics`,
   `perf_records`, `perf_baselines`, `mem_artifacts`, `highlight`, `environment`, `gym_check`, `scene_describe`,
@@ -218,7 +219,7 @@ How `devices` is applied:
 ### A token for one session's device
 
 A test runner that gives an agent one device shouldn't hand it the server's token. Over
-`simee mcp --http`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
+`simee mcp --http`, and on the socket of a `simee serve --mcp-http ADDR`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
 the device, `mcp: {url, token_file}`. The file (0600, in `mcp-sessions/` under the
 state directory, or `Config::scope_dir`) holds a bearer token that:
 
@@ -254,10 +255,10 @@ says `[redacted]` after that. Whoever sees the reply has the token: a model that
 itself has it in its context, so let the runner make the call.
 
 `mcp` is refused on a server
-with no authentication (a token there would protect nothing) and by any front but `simee mcp --http`.
+with no authentication (a token there would protect nothing) and by one with no MCP listener.
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 
-Not yet: over the unix-socket API, and no CLI flag for the toolsets' default.
+Not yet: no CLI flag for the toolsets' default.
 
 Over stdio there is no token: `simee mcp --session <id>` binds the whole server to one open session, with
 the same rules (the session's device and owner by default, any other refused, no fleet tool, the policy

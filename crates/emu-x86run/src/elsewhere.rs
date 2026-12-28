@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 use std::time::Instant;
 
-use emu_x86cache::{Block, BlockId, PageId, Patch};
+use emu_x86cache::{Block, Cache, CacheId, NewCode, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception};
 use emu_x86dec::{Insn, Model};
 use emu_x86gen::{Key, Tally};
@@ -22,15 +22,19 @@ pub struct CodeMemory {
 }
 
 impl CodeMemory {
+    pub fn for_cache(_cache: &Cache) -> Result<CodeMemory, Error> {
+        unavailable()
+    }
+
     pub fn new(_bytes: u32) -> Result<CodeMemory, Error> {
         unavailable()
     }
 
-    pub fn write(&self, _at: u32, _code: &[u8]) {
+    pub fn write_block(&self, _new: NewCode<'_>) {
         match self.never {}
     }
 
-    pub fn write_block(&self, _id: BlockId, _at: u32, _code: &[u8]) {
+    pub fn id(&self) -> CacheId {
         match self.never {}
     }
 
