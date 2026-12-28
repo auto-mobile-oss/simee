@@ -6710,6 +6710,7 @@ type SessionCloseResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
+	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionHeartbeatResult is part of a result.
@@ -6750,6 +6751,7 @@ type SessionOpenResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
+	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionOpenResultMcp is part of a result.
@@ -6809,6 +6811,31 @@ type SessionStatusResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
+	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
+}
+
+// SessionWatchResult is part of a result.
+type SessionWatchResult struct {
+	Cursor         string                         `json:"cursor"`
+	Events         []SessionWatchResultEventsItem `json:"events"`
+	MissedPossible *bool                          `json:"missed_possible,omitzero"`
+	More           *bool                          `json:"more,omitzero"`
+}
+
+// SessionWatchResultEventsItem is part of a result.
+type SessionWatchResultEventsItem struct {
+	AtMs   float64 `json:"at_ms"`
+	Clean  *bool   `json:"clean,omitzero"`
+	Device string  `json:"device"`
+	// One of "opened", "closed", "lapsed", "device_lost", "recovered".
+	Event string  `json:"event"`
+	Label *string `json:"label,omitzero"`
+	Owner string  `json:"owner"`
+	// One of "android", "ios".
+	Platform    string  `json:"platform"`
+	Reason      *string `json:"reason,omitzero"`
+	ResetReason *string `json:"reset_reason,omitzero"`
+	Session     string  `json:"session"`
 }
 
 // SessionsResult is part of a result.
@@ -6852,6 +6879,7 @@ type SessionsResultSessionsItemLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
+	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SetUiStateResult is part of a result.
