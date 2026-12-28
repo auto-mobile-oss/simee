@@ -132,6 +132,7 @@ fn toolsets_narrow_and_fleet_tools_are_always_disabled() {
         "farm_ceiling",
         "session_open",
         "session_close",
+        "session_status",
         "sessions",
         "tooling_setup",
     ] {
@@ -349,6 +350,113 @@ fn a_token_with_a_ttl_ends_before_its_session_and_says_so() {
     assert!(scopes.check_at(first.token(), later).is_some(), "the session's first token goes on");
     let refused = scopes.narrow("s-1", &Ask::default(), None, Some(Duration::MAX), None).expect_err("too long");
     assert!(refused.starts_with("bad_request: "), "{refused}");
+}
+
+/// A retry of an open that asked for a token gets the same session with a new one (#5478).
+#[test]
+fn a_replayed_open_replaces_the_token_and_never_closes_the_session() {
+    let scratch = Scratch::new("replayed-token");
+    let fake = Arc::new(Fake::with_devices());
+    let scopes = Arc::new(Scopes::default());
+    let scoping = Scoping {
+        inner: fake.clone(),
+        scopes: scopes.clone(),
+        base: Arc::new(Safety::default()),
+        serves: Toolsets::all(),
+        url: "http://127.0.0.1:1/mcp".into(),
+        dir: Some(scratch.0.join("tokens")),
+        authenticated: true,
+        keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+    };
+    let opened = json!({"session": "s-1", "device": "phone", "owner": "ci", "lease": {"owner": "session:s-1"}});
+    let mut replayed = opened.clone();
+    replayed["replayed"] = json!(true);
+    let ask = json!({"toolsets": ["core"], "inline_token": true});
+    let open = |extra: Value| {
+        let mut p = json!({"request_id": "an-id"});
+        p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        scoping.call("session_open", &p)
+    };
+    let live = |token: &Value| scopes.check(Some(&format!("Bearer {}", token.as_str().expect("a token"))));
+
+    fake.answer("session_open", Ok(opened));
+    let first = open(json!({"requirements": {}, "mcp": ask})).expect("opens")["mcp"]["token"].clone();
+    assert_eq!(live(&first).expect("live").safety().default_policy().owner.as_deref(), Some("session:s-1"), "the lease's owner");
+
+    fake.answer("session_heartbeat", Ok(json!({})));
+    // Another token of the session (#5506), and where its file is.
+    let another = || {
+        let ask = json!({"session": "s-1", "tools_disabled": ["tap"], "inline_token": true});
+        let mcp = scoping.call("session_token", &ask).expect("a token")["mcp"].clone();
+        (mcp["token"].clone(), PathBuf::from(mcp["token_file"].as_str().expect("a file")))
+    };
+    let (agents, file) = another();
+    assert!(live(&first).is_some() && live(&agents).is_some() && file.exists());
+
+    fake.answer("session_open", Ok(replayed));
+    let second = open(json!({"requirements": {}, "mcp": ask})).expect("replays")["mcp"]["token"].clone();
+    assert!(live(&first).is_none() && live(&second).is_some(), "rotated");
+    assert!(live(&agents).is_none() && !file.exists(), "and the session's other tokens ended");
+    let (agents, file) = another();
+    // Another `mcp`, or none, is another request.
+    for other in [json!({"requirements": {}, "mcp": {"toolsets": ["core", "debug"]}}), json!({"requirements": {}})] {
+        assert!(open(other).expect_err("conflicts").starts_with("request_id_conflict:"));
+    }
+    assert!(live(&second).is_some() && live(&agents).is_some(), "a refused retry ends none");
+    // A reissue gives the first token it had, new: not what a later one was narrowed to.
+    let third = open(json!({"reissue": true})).expect("reissues")["mcp"]["token"].clone();
+    assert!(live(&second).is_none() && live(&agents).is_none() && !file.exists());
+    assert!(!live(&third).expect("live").safety().default_policy().tools_disabled.contains("tap") && scopes.live() == 1);
+    // With no token before it, there is none to give.
+    scopes.revoke("s-1", "closed");
+    assert!(open(json!({"reissue": true})).expect("reissues").get("mcp").is_none());
+    assert!(fake.called("session_close").is_empty());
+}
+
+/// A client whose rules leave the session's device out gets no token by its `request_id`, and ends none.
+#[test]
+fn a_replay_refused_for_its_device_leaves_the_sessions_tokens_alone() {
+    let policy = r#"{"clients": {"ops": {}, "desk": {"devices": ["desk"]}}}"#;
+    let safety = Arc::new(Safety::new(crate::policy::Policy::parse(policy).expect("policy"), None));
+    let scratch = Scratch::new("refused-replay");
+    let fake = Arc::new(Fake::default());
+    fake.answer("devices", Ok(json!([{"udid": "U-1", "name": "ci-1"}])));
+    fake.answer("info", Ok(json!({"device": {"udid": "U-1", "name": "ci-1", "state": "Booted"}})));
+    fake.answer("session_heartbeat", Ok(json!({})));
+    let mut opened = json!({"session": "s-1", "device": "U-1", "owner": "nightly", "lease": {"owner": "session:s-1"}});
+    fake.answer("session_open", Ok(opened.clone()));
+    let scopes = Arc::new(Scopes::default());
+    let scoping: Arc<dyn Backend> = Arc::new(Scoping {
+        inner: fake.clone(),
+        scopes: scopes.clone(),
+        base: safety.clone(),
+        serves: Toolsets::all(),
+        url: "http://127.0.0.1:1/mcp".into(),
+        dir: Some(scratch.0.join("tokens")),
+        authenticated: true,
+        keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+    });
+    let call = |client: &str, method: &str, params: Value| safety.guard(scoping.clone(), client).call(method, &params);
+    call("ops", "session_open", json!({"requirements": {}, "request_id": "an-id", "mcp": {}})).expect("opens");
+    call("ops", "session_token", json!({"session": "s-1"})).expect("another");
+    let tokens = || lock(&scopes.entries).iter().map(|s| s.token().to_owned()).collect::<Vec<_>>();
+    let before = tokens();
+    assert_eq!(before.len(), 2);
+
+    opened["replayed"] = json!(true);
+    fake.answer("session_open", Ok(opened));
+    for ask in [
+        json!({"requirements": {}, "request_id": "an-id", "mcp": {}}),
+        json!({"request_id": "an-id", "reissue": true}),
+        json!({"request_id": "an-id", "reissue": true, "mcp": {"inline_token": true}}),
+    ] {
+        call("desk", "session_open", ask.clone()).expect_err("another's device");
+        assert_eq!(tokens(), before, "{ask}");
+        assert!(lock(&scopes.entries).iter().all(|s| !s.ended() && s.file.as_ref().is_some_and(|f| f.exists())), "{ask}");
+    }
+    assert!(fake.called("session_close").is_empty(), "nor the session");
+    call("ops", "session_open", json!({"request_id": "an-id", "reissue": true})).expect("its own");
+    assert!(tokens().len() == 1 && !before.contains(&tokens()[0]));
 }
 
 /// A token starts from the rules of the client that opened the session, not from the server's default.

@@ -174,7 +174,7 @@ How `devices` is applied:
   cursor holds a random 128-bit id, so another client holding the cursor gets "expired", and each
   next page asks the policy again about the call that made the list: a device the client may no
   longer touch (one it deleted, say) doesn't give up the rest of its list.
-- Sessions, pools and plans are judged by their devices. `session_close`, `session_heartbeat` and a call that
+- Sessions, pools and plans are judged by their devices. `session_close`, `session_heartbeat`, `session_status` and a call that
   carries a session's `owner` need that session's device to be the client's. `pool_run`, `pool_set`,
   `pool_drain` and `pool_delete` need every candidate and member to be, and, for a pool that makes
   devices, the names it gives them (`pool-<name>-...`, or `@created` in the list); `pool_run` without
@@ -183,6 +183,7 @@ How `devices` is applied:
   run's device. What can't be looked up is refused.
 - `session_open` takes only the client's devices, and makes a new one only with `@created` (or `*`) in the
   list, since a session names what it makes itself. `provider` is refused: the provider picks the device.
+  A `request_id` that finds a session on another device is refused, in `session_open` and `session_status`.
 - A performance record, a kept memory artifact, an item given to `storage_mark`, a golden and the devices a scene script or a
   comparison (`device:<name>`) names are judged the same way.
 - `farm_ceiling` and `perf_retention` hold for every device on the host: a client with a device list may read
@@ -262,6 +263,12 @@ new token can use, and `dropped` the tools of the `toolsets` asked for that it c
 after `ttl_s` seconds of the host being awake, and then gets `401` with `code: "token_expired"`. It is asked for where the
 session was opened: over the socket (`simee session-token`) or by an MCP client with the server's own token. A session's token is never served
 `session_token`, and a client limited to some devices gets one only for a session on a device it may touch.
+
+**A retried open ends them all.** `session_open` with the `request_id` of an open session (the same call again, or `reissue: true`)
+returns a new first token, and ends the old one and every token `session_token` made of it: they get the plain `401`,
+the MCP sessions they opened end, and their files are removed (the first token's file has the new one). So a harness that asks
+again gives its agent a new `session_token` too. A retry that is refused (another `mcp`, a device the client may not use)
+ends none, and `session_status` never does.
 
 Not yet: no CLI flag for the toolsets' default.
 

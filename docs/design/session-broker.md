@@ -274,10 +274,11 @@ under its lease), `state`.
                                                                        or quarantined)
 ```
 
-- `request_id` makes `session_open` idempotent: the same id and the same parameters return the
-  stored receipt (ready, pending or failed) and never acquire a second device; the same id with
-  different parameters is `request_id_conflict`. A new attempt needs a new id (AutoMobile's rule).
-  A replay that finds the session ready returns a fresh token ("Delivery on replay", above).
+- `request_id` makes `session_open` idempotent: while the session is open, the same id and the same
+  parameters return it and never acquire a second device; once it ended they are `session_ended`
+  (`session_status` has its receipt), and with different parameters the id is `request_id_conflict`. An
+  open that failed left no session, so its id may be tried again. A replay returns a fresh
+  token ("Delivery on replay", above).
 - Ending: `session_close`, its idle window or its owner's silence (next section), or the device lost
   (`device_lost`, with a `device_incident`, #2469). Every end runs the same release: journal revert,
   then the disposition (below), then the receipt is final.
@@ -528,7 +529,7 @@ retried forever.
 | `session_close` (task) | Act | session, lease, disposition?, reply_budget_s?(30) | the final receipt, or `cleanup_pending` past the budget (the release goes on) |
 | `session_heartbeat` | Act | session | the session, or `session_ended` |
 | `session_token` | Act | session, toolsets?, tools_disabled?, ttl_s?, inline_token?(false) | another MCP token for the session, no wider than the one `session_open {mcp}` returned (docs/mcp-safety.md) |
-| `sessions` | Read | state?, owner? | sessions with device, owner, state, age |
+| `sessions` | Read | session?, owner?, label?, state?, device?, all? | sessions with device, owner, state, age |
 | `session_requirement_check` | Read | requirements | normalized and resolved requirement, or the refusal code, without acquiring anything |
 | `broker_config` | Set | defaults?, limits?(session_cap, device_cap, reset_boots), strict?(false), retention_days? | the config in force |
 | `broker_stats` | Read | window_s?(86400), limit? | per profile: counts, p50/p90 per phase, reuse hit rate, fallback rate, retirements |
@@ -544,7 +545,7 @@ As built (#3434): the first cut of `session_open`, `session_close` and `sessions
 directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
 boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
 lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
-sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, the session and
+sessions first. Not yet: `pool`, `bind`, the session and
 device caps, and a lease token (the lease's owner is `session:<id>`).
 
 As built (#2465): `session_open` returns a device that is ready, or refuses. One deadline
@@ -576,6 +577,33 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
   record, so the session's end removes it even where the device has no baseline.
 - **Close**: `clean` is the receipt's `outcome == clean`. A `reset` that ran and answered `clean:
   false` is `pending`, with what it left in `reset_left`.
+
+As built (#5467, #5516, #5517): ends and names.
+
+- **A close can be retried.** `session_close` of a session that ended, whoever ended it, touches nothing and
+  answers that end again with `already_closed: true`. The end's fields (`released`, `reset`, `clean`,
+  `reset_reason`, ...) are in the session's record, so `sessions {session: <id>}` has them too, until the
+  receipt's retention ends.
+- **`reset_reason`** is one of `no_baseline`, `baseline_mismatch` (an app of the baseline is gone),
+  `reset_incomplete` (a step failed), `reset_failed` (it ended with an error), `device_gone` and `remote` (a
+  provider's device isn't reset). `reset` was a boolean before and stays one.
+- **`label` and `owner`** are the client's names for a session, for `sessions` to filter on. The lease's owner is
+  still `session:<id>` (`lease.owner`), which the calls in the session carry: a name others can read in
+  `sessions` gives no right to the device.
+
+As built (#5478): `request_id`, `reissue` and `session_status`.
+
+- The id is checked by `sim_core::broker::request_id` (a version 4 UUID, or 26 to 128 base32 characters), and its
+  SHA-256 is in the session's record with one of the call's other parameters. The audit log masks it.
+- One open per id runs at a time: `<state dir>/broker/requests/<digest>` is locked while it does, so a retry in any
+  process waits for it, within its own `timeout_s`, and gets its session or its refusal.
+- A replay returns the session only while it is open; after that it is `session_ended`, not the
+  receipt, because a client that takes any answer of `session_open` for a device would use one that is
+  somebody else's by then. `session_status` has the receipt. An open that failed leaves no session, so its id may be
+  tried again: a new id for each try would lose the replay's point on a retryable refusal.
+- There is no lease token to rotate yet. The scoped MCP token (#4282) is: the server with the MCP listener replaces it on a
+  replay or a reissue, and ends the tokens `session_token` made of it (#5506). Tokens live in the server's memory, so after its restart a reissue has to name `mcp` again.
+- `session_status` answers `{state: "opening"}` while the open is under way.
 
 As built (#5455): `admission: wait` and `state`.
 

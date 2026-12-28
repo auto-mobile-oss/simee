@@ -369,7 +369,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_token") => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_token" | "session_status" | "sessions") => Str,
         // session_token (#5506): what narrows the session's first token, and how long the new one lasts.
         "toolsets" | "tools_disabled" if method == "session_token" => Strings,
         "ttl_s" if method == "session_token" => Int,
@@ -1690,7 +1690,7 @@ mod tests {
                 text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
-            (_, "session_open") => text(crate::session_broker::rules(p)),
+            (_, "session_open") => text(crate::session_broker::asked::Asked::read(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();
                 p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
