@@ -387,7 +387,7 @@ fn a_replayed_open_replaces_the_token_and_never_closes_the_session() {
     // Another token of the session (#5506), and where its file is.
     let another = || {
         let ask = json!({"session": "s-1", "tools_disabled": ["tap"], "inline_token": true});
-        let mcp = scoping.call("session_token", &ask).expect("a token")["mcp"].clone();
+        let mcp = Backend::call(&scoping, "session_token", &ask).expect("a token")["mcp"].clone();
         (mcp["token"].clone(), PathBuf::from(mcp["token_file"].as_str().expect("a file")))
     };
     let (agents, file) = another();
