@@ -114,6 +114,15 @@ class Report(unittest.TestCase):
     def records(self):
         return [{'round': r, 'arm': 'small r8 new', 'stamp': STAMP, 'start': START} for r in (1, 2, 3)]
 
+    def test_a_start_that_was_cut_short_is_told_and_not_timed(self):
+        records = self.records()
+        records[1] = dict(records[1], start=[s for s in START if s['name'] != 'pixels'])
+        samples, arms, traced = bench.report(records)
+        frames = [s['value'] for s in samples if s['metric'] == 'first frame']
+        self.assertEqual((arms, frames.count(bench.MISSED), len(frames)), (['small r8 new'], 1, 3))
+        self.assertNotIn(bench.MISSED, bench.table(samples, arms))
+        self.assertTrue(bench.largest(samples, arms[0]) and traced)
+
     def test_a_table_of_every_part(self):
         samples, arms, trace = bench.report(self.records())
         self.assertEqual(arms, ['small r8 new'])

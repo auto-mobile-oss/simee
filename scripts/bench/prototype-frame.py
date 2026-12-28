@@ -120,6 +120,8 @@ SECTIONS = [
     ('Choreographer#doFrame', ('render', 'frame callbacks')),
 ]
 LOOK = 'look'
+# In place of a time, for a start that has none.
+MISSED = 'missed'
 REST = ('', 'not explained')
 BOOT = ('load', 'runtime started')
 # A turn of the main loop that hardly ran: the app's own thread reads and checks the spec, and nothing can be drawn.
@@ -164,6 +166,12 @@ def add(into, parts):
 
 def one(spans, name, process=''):
     return next((s for s in spans if s['name'] == name and s.get('process', '') == process), None)
+
+
+def missed(start):
+    """Whether the start ended before a frame showed the spec's text. On an overloaded host the program stops waiting
+    while the app still has a frame to draw, so there is no time to the first one."""
+    return one(start, 'pixels', 'app') is None
 
 
 def analyze(stamp, start):
@@ -250,7 +258,7 @@ def table(samples, arms):
     for name in names:
         cells = []
         for arm in arms:
-            got = [s['value'] for s in samples if s['arm'] == arm and s['metric'] == name]
+            got = [s['value'] for s in samples if s['arm'] == arm and s['metric'] == name and s['value'] != MISSED]
             cells.append(f'{statistics.median(got):.1f} ({min(got):.1f})' if got else '')
         bold = '**' if ': ' not in name else ''
         lines.append(f'| {bold}{name}{bold} | {" | ".join(cells)} |')
@@ -289,6 +297,9 @@ def report(records):
         if 'patch' in r:
             samples += [{'round': r['round'], 'arm': r['arm'], 'metric': name, 'value': round(value, 3), 'load1': r.get('load1')}
                         for name, value in patched(r['answer'], r['patch'])]
+            continue
+        if missed(r['start']):
+            samples.append({'round': r['round'], 'arm': r['arm'], 'metric': 'first frame', 'value': MISSED, 'load1': r.get('load1')})
             continue
         run = analyze(r['stamp'], r['start'])
         by_arm.setdefault(r['arm'], []).append((run['first_frame'], r))
@@ -395,7 +406,8 @@ def measure(args, templates, specs, work, keep):
             records.append(record)
             keep.write(json.dumps(record) + '\n')
             keep.flush()
-            print(f'{record["arm"]}: {ms(analyze(record["stamp"], start)["first_frame"]):.0f} ms', file=sys.stderr)
+            took = MISSED if missed(start) else f'{ms(analyze(record["stamp"], start)["first_frame"]):.0f} ms'
+            print(f'{record["arm"]}: {took}', file=sys.stderr)
 
     try:
         pairs = [(s, t) for s in specs for t in templates]
@@ -484,10 +496,13 @@ def main():
     text.append('The three largest parts:\n')
     text += [f'- {arm}: ' + ', '.join(f'{name} {value:.0f} ms' for name, value in largest(samples, arm)) for arm in arms if not arm.endswith(' patch')]
     text += ['', *summary.split('\n\n', 1)[1].splitlines()]
+    left_out = [f'{s["arm"]}, round {s["round"]} (load {s["load1"]})' for s in samples if s['value'] == MISSED]
+    if left_out:
+        text.append(f'LEFT OUT, not to be published: {len(left_out)} starts ended before their content was drawn: ' + '; '.join(left_out))
     with open(base + '.md', 'w') as f:
         f.write('\n'.join(text) + '\n')
     print('\n'.join(text))
-    return 0
+    return 1 if left_out else 0
 
 
 if __name__ == '__main__':
