@@ -465,6 +465,7 @@ impl Call {
             duration_ms: self.started.elapsed().as_millis() as u64,
             detail,
             admission,
+            preauthorized: None,
         }
     }
 
@@ -499,7 +500,7 @@ impl Call {
         }
         if safety.audits() {
             let (status, detail, admission) = safety::outcome(&ran);
-            self.file(safety, status, detail, admission);
+            safety.record(&Entry { preauthorized: prepared.preauthorized.clone(), ..self.entry(status, detail, admission) });
         }
         let mut result = tools::result(&self.name, ran, era);
         // A client whose revision has no `resource_link` is sent everything, as is the device view.
@@ -812,6 +813,7 @@ impl Inner {
                     duration_ms: 0,
                     detail: Some(error.message.clone()),
                     admission: None,
+                    preauthorized: None,
                 };
                 self.safety.record(&entry);
                 return self.reply(&id, Err(error), Some(ctx));

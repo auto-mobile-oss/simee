@@ -544,3 +544,139 @@ fn a_later_token_is_within_the_rules_of_the_client_that_asks_for_it() {
     assert!(last().confirm_also.contains("tap") && last().admission == crate::policy::AdmissionMode::Refuse);
     assert!(call("desk", "session_token", json!({"session": "s-1"})).expect_err("another's device").starts_with(crate::safety::REFUSED));
 }
+
+/// #5506: the audit log names the grant on each preauthorized call, and never a token.
+#[test]
+fn the_audit_log_names_the_grant() {
+    let scratch = Scratch::new("grant-audit");
+    let log_path = scratch.0.join("audit.log");
+    let log = crate::audit::AuditLog::open(crate::audit::Config::new(log_path.clone())).expect("audit log");
+    let confirms = crate::policy::Policy::default().with_default(|p| {
+        let _ = p.confirm_also.insert("kill".into());
+    });
+    let base = Safety::new(confirms, Some(log));
+    let scopes = Scopes::default();
+    let refused = scopes.mint(target("s-1", "phone"), &ask(json!({"preauthorized": ["kill"]})), &base, None).expect_err("the policy asks");
+    assert!(refused.contains("policy asks to confirm `kill`"), "{refused}");
+    let (scope, _) = scopes.mint(target("s-1", "phone"), &ask(json!({"preauthorized": ["clear_container"]})), &base, None).expect("mint");
+    let fake = Arc::new(Fake::with_devices());
+    fake.answer("info", Ok(json!({"device": {"udid": "phone", "name": "phone", "state": "Booted"}})));
+    let (tx, rx) = channel::<String>();
+    let tx = Mutex::new(tx);
+    let sink: crate::tasks::Sink = Arc::new(move |line| drop(lock(&tx).send(line)));
+    let server = Server::with_safety(fake.clone(), sink, Timing::default(), Toolsets::all(), scope.safety().clone());
+    for tool in ["clear_container", "uninstall", "screenshot"] {
+        let params = json!({"name": tool, "arguments": {"bundle_id": "a"}, "_meta": {META_VERSION: MODERN, META_CLIENT_CAPS: {}}});
+        server.handle_line(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).to_string());
+        rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
+    }
+    assert_eq!((fake.called("clear_container").len(), fake.called("uninstall").len()), (1, 0));
+    let log = std::fs::read_to_string(&log_path).expect("audit log");
+    let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).expect("json")).collect();
+    let grant = |tool: &str| lines.iter().find(|l| l["tool"] == tool).expect("logged")["preauthorized"].clone();
+    assert_eq!(grant("clear_container"), json!({"session": "s-1", "tool": "clear_container"}));
+    assert!(grant("uninstall").is_null() && grant("screenshot").is_null());
+    assert!(!log.contains(scope.token()));
+}
+
+/// #5506: the server's policy and tools bound what a session's opener can agree to.
+#[test]
+fn a_tool_the_servers_policy_refuses_cant_be_preauthorized() {
+    let open = |change: fn(&mut ClientPolicy), serves: Toolsets| {
+        let scratch = Scratch::new("grant-policy");
+        let fake = Arc::new(Fake::with_devices());
+        fake.answer("session_open", Ok(json!({"session": "s-1", "device": "phone", "owner": "session:s-1"})));
+        let scoping = Scoping {
+            inner: fake.clone(),
+            scopes: Arc::new(Scopes::default()),
+            base: Arc::new(Safety::default().scoped(change)),
+            serves,
+            url: "http://127.0.0.1:1/mcp".into(),
+            dir: Some(scratch.0.join("tokens")),
+            authenticated: true,
+            keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+        };
+        let params = json!({"requirements": {}, "mcp": {"preauthorized": ["clear_container"]}});
+        let opened = McpFront::call(&scoping, "session_open", &params, &mut |m, p| fake.call(m, p));
+        assert_eq!(opened.is_err(), fake.called("session_open").is_empty(), "a refusal takes no device: {opened:?}");
+        opened
+    };
+    assert!(open(|_| (), Toolsets::all()).is_ok());
+    let refusals = [
+        open(|p| p.read_only = true, Toolsets::all()),
+        open(|p| p.toolsets = Some(Toolsets::parse("host").expect("a toolset")), Toolsets::all()),
+        open(|_| (), Toolsets::parse("host").expect("a toolset")),
+        open(
+            |p| {
+                let _ = p.confirm_also.insert("clear_container".into());
+            },
+            Toolsets::all(),
+        ),
+    ];
+    for refused in refusals {
+        assert!(refused.expect_err("refused").contains("can't be preauthorized"));
+    }
+}
+
+/// #5506: a grant is the token's. An MCP client limited to some devices, the session's among them, gets nothing by it.
+#[test]
+fn a_limited_client_gains_nothing_by_a_sessions_grant() {
+    const WIPE: &str = "clear_container";
+    let policy = r#"{"clients": {"ci": {"devices": ["ci-*"]}, "desk": {"devices": ["desk"]}}}"#;
+    let safety = Arc::new(Safety::new(crate::policy::Policy::parse(policy).expect("policy"), None));
+    let scratch = Scratch::new("grant-limited");
+    let fake = Arc::new(Fake::default());
+    fake.answer("devices", Ok(json!([{"udid": "U-1", "name": "ci-1"}])));
+    fake.answer("info", Ok(json!({"device": {"udid": "U-1", "name": "ci-1", "state": "Booted"}})));
+    fake.answer("sessions", Ok(json!({"sessions": [{"session": "s-1", "device": "U-1"}]})));
+    // The session's name is the client's to choose: naming it, or its owner, proves nothing.
+    fake.answer("session_open", Ok(json!({"session": "s-1", "device": "U-1", "owner": "ci", "lease": {"owner": "session:s-1"}})));
+    fake.answer("session_heartbeat", Ok(json!({})));
+    let scopes = Arc::new(Scopes::default());
+    let scoping = Arc::new(Scoping {
+        inner: fake.clone(),
+        scopes: scopes.clone(),
+        base: safety.clone(),
+        serves: Toolsets::all(),
+        url: "http://127.0.0.1:1/mcp".into(),
+        dir: Some(scratch.0.join("tokens")),
+        authenticated: true,
+        keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+    });
+    let ask = json!({"requirements": {}, "mcp": {"preauthorized": [WIPE]}});
+    McpFront::call(&*scoping, "session_open", &ask, &mut |m, p| fake.call(m, p)).expect("opens over the socket");
+    let last = || lock(&scopes.entries).last().expect("a token").safety().default_policy();
+    assert!(last().preauthorized.as_ref().is_some_and(|g| g.tools.contains(WIPE)), "the opener's token has it");
+
+    for client in ["ci", "desk", "someone"] {
+        let mcp = safety.guard(scoping.clone(), client);
+        let opens = fake.called("session_open").len();
+        assert!(mcp.call("session_open", &ask).is_err_and(|e| e.contains("never over MCP")), "{client}");
+        assert_eq!(fake.called("session_open").len(), opens, "{client} took no device");
+        assert!(mcp.call("session_token", &json!({"session": "s-1", "preauthorized": [WIPE]})).is_err(), "{client}");
+        for args in [json!({"device": "U-1"}), json!({"device": "U-1", "owner": "ci"}), json!({"device": "U-1", "owner": "session:s-1"})] {
+            assert!(!matches!(safety.check(&*fake, client, WIPE, &args), crate::safety::Verdict::Go(_)), "{client} {args}");
+        }
+    }
+    safety.guard(scoping.clone(), "ci").call("session_token", &json!({"session": "s-1"})).expect("its device");
+    assert!(last().preauthorized.is_none(), "a token without the grant");
+    assert!(safety.guard(scoping.clone(), "desk").call("session_token", &json!({"session": "s-1"})).is_err(), "another's device");
+
+    // Nor by asking for the session's token again (#5478).
+    let replayed = json!({"session": "s-1", "device": "U-1", "owner": "ci", "lease": {"owner": "session:s-1"}, "replayed": true});
+    fake.answer("session_open", Ok(replayed));
+    let reissue = json!({"request_id": "an-id", "reissue": true});
+    let ci = safety.guard(scoping.clone(), "ci");
+    let retry = json!({"request_id": "an-id", "requirements": {}, "mcp": {}});
+    assert!(ci.call("session_open", &retry).is_err_and(|e| e.contains("request_id_conflict:")));
+    ci.call("session_open", &reissue).expect("its device");
+    assert!(last().preauthorized.is_none() && scopes.live() == 1, "a reissued token without the grant");
+    // Over the socket too, only a reissue that names the tool has it.
+    let socket = |params: &Value| McpFront::call(&*scoping, "session_open", params, &mut |m, p| fake.call(m, p));
+    let mut named = reissue.clone();
+    named["mcp"] = json!({"preauthorized": [WIPE]});
+    socket(&named).expect("reissues");
+    assert!(last().preauthorized.as_ref().is_some_and(|g| g.tools.contains(WIPE)));
+    socket(&reissue).expect("reissues");
+    assert!(last().preauthorized.is_none() && scopes.live() == 1);
+}
