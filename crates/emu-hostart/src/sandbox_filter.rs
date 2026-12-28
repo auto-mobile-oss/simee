@@ -92,6 +92,9 @@ mod nr {
     pub const FCHOWN: u32 = 93;
     pub const FSETXATTR: u32 = 190;
     pub const FREMOVEXATTR: u32 = 199;
+    pub const SETXATTRAT: u32 = 463;
+    pub const REMOVEXATTRAT: u32 = 466;
+    pub const FILE_SETATTR: u32 = 469;
     pub const SOCKET: u32 = 41;
     pub const CONNECT: u32 = 42;
     pub const ACCEPT: u32 = 43;
@@ -264,6 +267,10 @@ const DENIED: &[u32] = &[
     nr::FSETXATTR,
     nr::FREMOVEXATTR,
     nr::UTIMENSAT,
+    // Attributes by name, in the calls of Linux 6.13 and 6.17.
+    nr::SETXATTRAT,
+    nr::REMOVEXATTRAT,
+    nr::FILE_SETATTR,
     // System V shared memory, semaphores and message queues belong to the machine, not to a path: another process of
     // the user's can be read and written through them.
     nr::SHMGET,

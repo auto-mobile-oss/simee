@@ -59,8 +59,8 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   process but itself; io_uring, file handles (`open_by_handle_at`), `execveat`, `memfd_create`, `userfaultfd`, `bpf` and
   `perf_event_open`; System V shared memory, semaphores and message queues; `inotify` and `fanotify`; `setsid` and
   `setpgid`, so that a child stays in the group the run's end stops; namespaces, mounts and kernel modules; and a
-  file's mode, owner, times, attributes, flags and extended attributes, by name or by a descriptor opened for reading
-  (Landlock doesn't cover them). `clone3` answers "not implemented", which glibc takes as a cue to use `clone`,
+  file's mode, owner, times, attributes, flags and extended attributes, by name (`setxattrat`, `removexattrat` and
+  `file_setattr` among them) or by a descriptor opened for reading (Landlock doesn't cover them). `clone3` answers "not implemented", which glibc takes as a cue to use `clone`,
   whose namespace flags are refused. Calls of another architecture, and x32's, end the process.
   `sandbox_allowed_x86_64.txt` names every x86-64 call of the kernel's table that the filter lets through; a call newer
   than `sandbox_syscalls_x86_64.tbl` is let through until it is added there.

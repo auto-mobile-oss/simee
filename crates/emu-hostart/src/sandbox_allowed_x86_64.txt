@@ -278,13 +278,10 @@ allowed lsm_get_self_attr
 allowed lsm_set_self_attr
 allowed lsm_list_modules
 allowed mseal
-allowed setxattrat
 allowed getxattrat
 allowed listxattrat
-allowed removexattrat
 allowed open_tree_attr
 allowed file_getattr
-allowed file_setattr
 allowed listns
 allowed rseq_slice_yield
 allowed fchroot
