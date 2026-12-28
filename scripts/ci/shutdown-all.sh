@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# How long `simee shutdown --all` takes for 1, 4 and 16 Android devices, and whether the units in
+# How long `simee shutdown --all` takes for a number of Android devices, and whether the units in
 # packaging/systemd shut devices down on an EC2 spot notice (#5618):
 #
 #   scripts/ci/shutdown-all.sh <simee> <output dir> times <devices> <rounds>
