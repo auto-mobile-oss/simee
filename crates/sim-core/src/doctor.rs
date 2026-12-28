@@ -119,6 +119,19 @@ pub struct Android {
     pub emu: Option<Emu>,
     /// The command that signs `emu` for Hypervisor.framework (macOS), from `emu_help::sign_hint`.
     pub sign_hint: Option<String>,
+    /// `None`: not asked (no SDK).
+    pub jdk: Option<JdkReport>,
+}
+
+/// The JDK simee builds its on-device programs with (#5575).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JdkReport {
+    /// The one in use (`Java 21.0.13 at /jdk/bin/java, from JAVA_HOME`).
+    pub used: Option<String>,
+    /// What is wrong with those tried before it: what named each, and the problem.
+    pub rejected: Vec<(String, String)>,
+    /// The `java` a shell runs instead: its version and path, or what is wrong with it.
+    pub other_on_path: Option<String>,
 }
 
 /// Xcode's first-run state.
@@ -270,6 +283,37 @@ fn feature_fix(id: &str, os: HostOs, facts: &Facts) -> Option<Fix> {
     }
 }
 
+fn jdk(j: &JdkReport, os: HostOs, out: &mut Vec<Finding>) {
+    let install = match os {
+        HostOs::MacOs => "brew install --cask temurin@21",
+        HostOs::Windows => "winget install EclipseAdoptium.Temurin.21.JDK",
+        HostOs::Linux => "sudo apt-get install -y openjdk-21-jdk-headless   # Debian, Ubuntu",
+    };
+    let problems = |of: &[(String, String)]| of.iter().map(|(from, why)| format!("{from}: {why}")).collect::<Vec<_>>().join("; ");
+    let Some(used) = &j.used else {
+        let why = if j.rejected.is_empty() { "JAVA_HOME is unset and the PATH has no java".to_owned() } else { problems(&j.rejected) };
+        let finding =
+            format!("no working JDK, 11 or later ({why}): simee can't build what `observe` and settings changes run on the device");
+        out.push(row("android", "jdk", Level::Warn, finding, command(install)));
+        return;
+    };
+    out.push(row("android", "jdk", Level::Ok, used.clone(), None));
+    if !j.rejected.is_empty() {
+        let finding = format!("{}. simee uses {used}, other tools may fail", problems(&j.rejected));
+        out.push(row(
+            "android",
+            "jdk_skipped",
+            Level::Warn,
+            finding,
+            command("export JAVA_HOME=<a JDK>   # 11 or later, in your shell's profile"),
+        ));
+    }
+    if let Some(other) = &j.other_on_path {
+        let finding = format!("a shell runs another java ({other}): tools that ignore JAVA_HOME use that one");
+        out.push(row("android", "jdk_path", Level::Info, finding, None));
+    }
+}
+
 fn android(facts: &Facts, out: &mut Vec<Finding>) {
     let a = &facts.android;
     let os = facts.host.os.unwrap_or(HostOs::MacOs);
@@ -311,6 +355,9 @@ fn android(facts: &Facts, out: &mut Vec<Finding>) {
         ));
     }
 
+    if let Some(j) = &a.jdk {
+        jdk(j, os, out);
+    }
     match &a.adb {
         None => out.push(row(
             "android",

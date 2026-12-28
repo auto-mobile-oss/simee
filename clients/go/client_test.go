@@ -136,7 +136,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-var opened = object{"session": "s1", "device": "emulator-5554", "owner": "session:s1"}
+var opened = object{"session": "s1", "device": "emulator-5554", "owner": "ci", "lease": object{"owner": "session:s1"}}
 
 func ok(request) answer { return answer{} }
 
@@ -410,9 +410,9 @@ func TestHeartbeatsGoOnAfterAFailureAndStopWhenTheSessionEnded(t *testing.T) {
 	check(t, "heartbeats", len(s.requests("session_heartbeat")), 2)
 }
 
-func TestTheOneShotWindowsAreRefused(t *testing.T) {
+func TestOneShotIsRefused(t *testing.T) {
 	s := serve(t, ok)
-	err := connect(t, s).Call(t.Context(), "session_open", object{"requirements": object{}, "idle_s": 600}, nil)
+	err := connect(t, s).Call(t.Context(), "session_open", object{"requirements": object{}, "one_shot": true, "idle_s": 600}, nil)
 	if err == nil || !strings.Contains(err.Error(), "one-shot CLI") {
 		t.Fatalf("got %v", err)
 	}

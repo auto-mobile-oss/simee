@@ -1,6 +1,7 @@
 package simee
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,7 +32,8 @@ func (c *Client) OpenSession(ctx context.Context, requirements map[string]any) (
 	if err := c.do(ctx, "session_open", map[string]any{"requirements": requirements}, nil, false, &opened); err != nil {
 		return nil, err
 	}
-	owner := opened.Owner
+	// Owner may be a name the client gave the session; the lease's is what its calls carry.
+	owner := cmp.Or(opened.Lease.Owner, opened.Owner)
 	if owner == "" {
 		owner = "session:" + opened.Session
 	}

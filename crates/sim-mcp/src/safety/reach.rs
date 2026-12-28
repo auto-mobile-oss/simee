@@ -41,6 +41,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         "session_open"
         | "session_close"
         | "session_heartbeat"
+        | "session_status"
         | "pool_run"
         | "pool_set"
         | "pool_drain"
@@ -72,8 +73,8 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "link_status"
         | "storage_mark"
         | "golden_ensure" => Reach::Resolved,
-        "devices" | "devices_usage" | "memory_sample" | "farm_status" | "links" | "recordings" | "sessions" | "pools" | "golden_list"
-        | "plan_runs" | "device_incidents" | "inspect_ca" | "scene_get" => Reach::Filtered,
+        "devices" | "devices_usage" | "memory_sample" | "farm_status" | "links" | "recordings" | "sessions" | "session_watch" | "pools"
+        | "golden_list" | "plan_runs" | "device_incidents" | "inspect_ca" | "scene_get" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
         | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
         "boot_many" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare" | "apk_check" => Reach::Named,
@@ -303,7 +304,10 @@ impl Limit<'_> {
         }
         match method {
             "session_open" if !params["provider"].is_null() => Err(unresolved_refusal(method, "a provider picks the device")),
-            "session_close" | "session_heartbeat" => params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s)),
+            // By `request_id` its device is in the answer alone ([`Limit::show`]).
+            "session_close" | "session_heartbeat" | "session_status" | "session_watch" => {
+                params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s))
+            }
             "pool_run" | "pool_set" | "pool_drain" | "pool_delete" => self.permit_pools(method, params),
             "plan_status" | "plan_cancel" => {
                 let Some(run) = params["run"].as_str() else { return Ok(()) };
@@ -398,11 +402,28 @@ impl Limit<'_> {
         Ok(Some(params))
     }
 
-    /// Leaves the others' rows out of an answer.
+    /// Leaves the others' rows out of an answer, and refuses one that is about another's session.
     pub fn show(&self, method: &str, params: &Value, result: &mut Value) -> Result<(), String> {
+        // A `request_id` finds a session whose device the call doesn't say.
+        let found = match method {
+            "session_open" => result["replayed"] == true,
+            "session_status" => !result["session"].is_null(),
+            _ => false,
+        };
+        if found && !self.opened(result["device"].as_str().unwrap_or(""), result["created"] == true)? {
+            return Err(self.beyond(method, "the session of this `request_id`"));
+        }
         if !matches!(
             method,
-            "sessions" | "pools" | "device_incidents" | "golden_list" | "inspect_ca" | "scene_get" | "scene_set" | "plan_runs"
+            "sessions"
+                | "session_watch"
+                | "pools"
+                | "device_incidents"
+                | "golden_list"
+                | "inspect_ca"
+                | "scene_get"
+                | "scene_set"
+                | "plan_runs"
         ) {
             return Ok(());
         }
@@ -415,6 +436,8 @@ impl Limit<'_> {
         };
         match method {
             "sessions" => keep(&mut result["sessions"], &|r| mine(&r["device"])),
+            // The cursor still moves past what is left out.
+            "session_watch" => keep(&mut result["events"], &|r| mine(&r["device"])),
             // Its counts are about all its devices, so a pool with another's is left out whole.
             "pools" => keep(&mut result["pools"], &|p| {
                 p["error"].is_null()

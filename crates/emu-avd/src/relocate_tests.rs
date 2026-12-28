@@ -32,8 +32,13 @@ fn fixture(test: &str) -> (Tmp, Env, PathBuf) {
         format!("avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/dev.avd\ntarget=android-36\n", dir.display()),
     )
     .unwrap();
-    put("config.ini", &format!("AvdId=dev\nsdcard.path = {}/sdcard.img\nskin.path=/sdk/skins/pixel\n", dir.display()));
+    put("config.ini", &format!("AvdId=dev\nsdcard.path = {}\nskin.path=/sdk/skins/pixel\n", dir.join("sdcard.img").display()));
     put("data/misc/state", "kept");
+    // Windows flushes a file only through a handle that may write, which it refuses for this one.
+    let state = dir.join("data/misc/state");
+    let mut locked = std::fs::metadata(&state).unwrap().permissions();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&state, locked).unwrap();
     put("multiinstance.lock", "");
     put("simee/instance.lock", "");
     put("simee/frames-1-2.ring", "old frames");
@@ -50,9 +55,10 @@ fn check_whole(env: &Env, home: &Path) {
     let dir = env.with_home(home).content_dir("dev").unwrap();
     assert_eq!(dir, home.join("dev.avd"));
     let config = read(&dir.join("config.ini")).unwrap();
-    assert!(config.contains(&format!("sdcard.path = {}/sdcard.img\n", dir.display())), "{config}");
+    assert!(config.contains(&format!("sdcard.path = {}\n", dir.join("sdcard.img").display())), "{config}");
     assert!(config.contains("skin.path=/sdk/skins/pixel\n"), "{config}");
     assert_eq!(read(&dir.join("data/misc/state")).unwrap(), "kept");
+    assert!(std::fs::metadata(dir.join("data/misc/state")).unwrap().permissions().readonly());
     let disk = File::open(state_dir(&dir).join("userdata.img")).unwrap();
     let mut b = [0; 9];
     disk.read_exact_at(&mut b, 30 << 20).unwrap();
@@ -213,5 +219,7 @@ fn a_note_reads_back_as_written() {
 fn ini_values_below_the_old_directory_follow_it() {
     let old = [Path::new("/a/dev.avd")];
     let text = "one=/a/dev.avd\r\ntwo = /a/dev.avd/x y\nthree=/a/dev.avd2\nfour\n";
-    assert_eq!(ini_moved(text, &old, Path::new("/b/dev.avd")), "one=/b/dev.avd\r\ntwo = /b/dev.avd/x y\nthree=/a/dev.avd2\nfour\n");
+    let new = Path::new("/b/dev.avd");
+    let want = format!("one=/b/dev.avd\r\ntwo = {}\nthree=/a/dev.avd2\nfour\n", new.join("x y").display());
+    assert_eq!(ini_moved(text, &old, new), want);
 }

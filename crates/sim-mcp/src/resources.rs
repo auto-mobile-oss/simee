@@ -24,6 +24,7 @@ pub const DEVICE_TYPES: &str = "simee://device-types";
 pub const FORM_FACTORS: &str = "simee://form-factors";
 pub const CAMERA_SOURCES: &str = "simee://camera/sources";
 pub const LINKS: &str = "simee://links";
+pub const SESSIONS: &str = "simee://sessions";
 
 /// How many of a device's newest log lines the `logs` resource holds.
 pub const LOG_TAIL_LINES: usize = 200;
@@ -82,6 +83,8 @@ pub enum Target {
     Failures(String),
     /// `simee://devices/{device}/perf`: the last minute of its metrics (`perf_series`), followed by `perf_watch`.
     Perf(String),
+    /// `simee://sessions` or `simee://sessions/{session}`: the broker's sessions (`sessions`), followed by `session_watch`.
+    Sessions(Option<String>),
     /// `simee://devices/{device}/incidents`: how the device was lost (`device_incidents`).
     Incidents(String),
     /// `simee://devices/{device}/sdk-events/{bundle_id}`: the app's SDK events (`sdk_events`).
@@ -174,6 +177,7 @@ impl Target {
             Target::FormFactors => "form_factors",
             Target::CameraSources => "camera_sources",
             Target::Links | Target::DeviceLinks(_) => "links",
+            Target::Sessions(_) => "sessions",
             Target::Device(_) => "info",
             Target::Screen(_) | Target::Screenshot(_) => "screenshot",
             Target::Logs(_) => "logs",
@@ -204,6 +208,8 @@ impl Target {
             Target::FormFactors => FORM_FACTORS.into(),
             Target::CameraSources => CAMERA_SOURCES.into(),
             Target::Links => LINKS.into(),
+            Target::Sessions(None) => SESSIONS.into(),
+            Target::Sessions(Some(session)) => format!("{SESSIONS}/{}", encode(session)),
             Target::DeviceLinks(d) => leaf(d, "links"),
             Target::PrototypeGuide => prototype_guide::GUIDE.into(),
             Target::PrototypeStarter(name) => format!("{}{name}", prototype_guide::STARTER_PREFIX),
@@ -332,12 +338,17 @@ pub fn parse(uri: &str) -> Option<Target> {
         "form-factors" => return Some(Target::FormFactors),
         "camera/sources" => return Some(Target::CameraSources),
         "links" => return Some(Target::Links),
+        "sessions" => return Some(Target::Sessions(None)),
         "prototype/guide" => return Some(Target::PrototypeGuide),
         _ => {}
     }
     if let Some(name) = path.strip_prefix("prototype/starters/") {
         let starter = prototype_guide::STARTERS.iter().find(|s| s.name == name)?;
         return query.is_none().then(|| Target::PrototypeStarter(starter.name.into()));
+    }
+    if let Some(session) = path.strip_prefix("sessions/") {
+        let plain = query.is_none() && !session.is_empty() && !session.contains('/');
+        return plain.then(|| decode(session).map(|s| Target::Sessions(Some(s)))).flatten();
     }
     let rest = path.strip_prefix("devices/").or_else(|| path.strip_prefix("device/"))?;
     let mut parts = rest.split('/');
@@ -454,6 +465,9 @@ pub fn templates(toolsets: &Toolsets) -> Value {
         {"uriTemplate": "simee://devices/{device}/incidents", "name": "incidents", "title": "Device losses", "mimeType": "application/json",
          "description": "The times this device's emulator went away without simee stopping it, newest first: its exit code, the end of its log and \
                          its last kept frame (the `device_incidents` method). A subscription says when it is lost again."},
+        {"uriTemplate": "simee://sessions/{session}", "name": "session", "title": "Broker session", "mimeType": "application/json",
+         "description": "One broker session, open or ended (the `sessions` method with `session`). A subscription says when it ends or its lease \
+                         is recovered, within a second or two: read `session_watch` with a cursor for the events themselves."},
         {"uriTemplate": "simee://devices/{device}/links", "name": "device-links", "title": "Device links", "mimeType": "application/json",
          "description": "The links the device is in (a watch and its phone, a headset and its phone), each with its kind, members and \
                          state derived now (the `links` method with `device`). A subscription says when a link goes active, pending or broken."},
@@ -492,6 +506,7 @@ pub fn templates(toolsets: &Toolsets) -> Value {
             .replace("{bundle_id}", "b")
             .replace("{store}", "s")
             .replace("{path}", "p")
+            .replace("{session}", "s")
             .replace("{?sql,limit}", "")
             .replace("{?query}", "?query=home");
         parse(&sample).is_some_and(|target| toolsets.contains(target.method()))
@@ -517,6 +532,8 @@ pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
             "description": "Every source a device camera can link to (the host's cameras, synthetic sources) and the host's camera permission."}),
         json!({"uri": LINKS, "name": "links", "title": "Device links", "mimeType": "application/json",
             "description": "Every link between devices (watch and phone, headset and phone), with its members and state (the `links` method)."}),
+        json!({"uri": SESSIONS, "name": "sessions", "title": "Broker sessions", "mimeType": "application/json",
+            "description": "The broker's open sessions (the `sessions` method). A subscription says when one opens, is closed, lapses or loses its device."}),
         app::listing(),
         json!({"uri": prototype_guide::GUIDE, "name": "prototype-guide", "title": "Prototype authoring guide", "mimeType": "text/markdown",
             "description": "What a prototype spec can say (fields, nodes, actions, events, platform modules and which runtime serves each, limits), \
@@ -655,6 +672,7 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
         Target::FormFactors => json_text(uri, &call("form_factors", json!({}))?),
         Target::CameraSources => json_text(uri, &call("camera_sources", json!({}))?),
         Target::Links => json_text(uri, &call("links", json!({}))?),
+        Target::Sessions(session) => json_text(uri, &call("sessions", session.map_or_else(|| json!({}), |s| json!({"session": s})))?),
         Target::DeviceLinks(d) => json_text(uri, &call("links", json!({"device": d}))?),
         Target::Device(d) => json_text(uri, &call("info", json!({"device": d}))?),
         Target::Network(d) => json_text(uri, &call("network_flows", Part::params(None, &d))?),
@@ -830,8 +848,8 @@ pub fn prefs_poll(backend: &dyn Backend, device: &str, bundle_id: &str, store: O
 #[derive(Clone, Copy, Debug)]
 pub struct CursorFeed<'a> {
     method: &'static str,
-    device: &'a str,
-    bundle_id: Option<&'a str>,
+    /// What it is of: `device`, `bundle_id`, `session`.
+    of: [Option<(&'static str, &'a str)>; 2],
     /// The answer's list of what is new.
     items: &'static str,
     /// The cursor says by itself where the reading stands, whatever happens to the host or the
@@ -841,13 +859,21 @@ pub struct CursorFeed<'a> {
 
 /// The feed `target` is followed through, for a resource with one.
 pub fn cursor_feed(target: &Target) -> Option<CursorFeed<'_>> {
-    let feed = |method, device, items| CursorFeed { method, device, bundle_id: None, items, lasting: true };
+    let feed = |method, device, items| CursorFeed { method, of: [Some(("device", device)), None], items, lasting: true };
     match target {
-        Target::SdkEvents { device, bundle_id } => {
-            Some(CursorFeed { bundle_id: Some(bundle_id), lasting: false, ..feed("sdk_events", device, "events") })
-        }
+        Target::SdkEvents { device, bundle_id } => Some(CursorFeed {
+            of: [Some(("device", device)), Some(("bundle_id", bundle_id))],
+            lasting: false,
+            ..feed("sdk_events", device, "events")
+        }),
         Target::Failures(device) => Some(feed("failures_watch", device, "failures")),
         Target::Perf(device) => Some(feed("perf_watch", device, "samples")),
+        Target::Sessions(session) => Some(CursorFeed {
+            method: "session_watch",
+            of: [session.as_deref().map(|s| ("session", s)), None],
+            items: "events",
+            lasting: true,
+        }),
         _ => None,
     }
 }
@@ -868,9 +894,9 @@ pub struct CursorPoll {
 /// however many pages the feed has grown by. A cursor of an older SDK log (the host restarted), or
 /// items dropped unread, are a reset. `None` when the feed can't be read.
 pub fn cursor_poll(backend: &dyn Backend, feed: CursorFeed, cursor: Option<&str>) -> Option<CursorPoll> {
-    let mut params = json!({"device": feed.device, "wait_ms": 0});
-    if let Some(bundle_id) = feed.bundle_id {
-        params["bundle_id"] = bundle_id.into();
+    let mut params = json!({"wait_ms": 0});
+    for (key, value) in feed.of.into_iter().flatten() {
+        params[key] = value.into();
     }
     if let Some(cursor) = cursor {
         params["cursor"] = cursor.into();
@@ -1178,10 +1204,10 @@ mod tests {
         for leaf in ["", "/screen", "/screenshot", "/tree", "/logs", "/apps", "/processes", "/failures", "/perf"] {
             assert!(uris.contains(&format!("simee://devices/{IPHONE}{leaf}").as_str()), "{leaf}");
         }
-        // No devices (or a failing listing) is just the fixed ones: seven, the prototype guide and its starters.
+        // No devices (or a failing listing) is just the fixed ones: eight, the prototype guide and its starters.
         let none = Fake::default();
         none.answer("devices", Err("boom".into()));
-        assert_eq!(super::list(&none, &Toolsets::all()).len(), 7 + 1 + prototype_guide::STARTERS.len());
+        assert_eq!(super::list(&none, &Toolsets::all()).len(), 8 + 1 + prototype_guide::STARTERS.len());
     }
 
     #[test]
@@ -1199,6 +1225,24 @@ mod tests {
         assert_eq!((body("perf"), body("incidents")), (json!({"series": []}), json!({"incidents": []})));
         assert_eq!(fake.called("perf_series")[0]["last_s"], 60);
         assert_eq!(fake.called("device_incidents")[0]["device"], "phone");
+    }
+
+    /// #5461: a session's URI, and the feed its subscription polls.
+    #[test]
+    fn sessions_are_read_and_followed() {
+        for (uri, target) in [(SESSIONS, Target::Sessions(None)), ("simee://sessions/ses_1", Target::Sessions(Some("ses_1".into())))] {
+            assert_eq!((parse(uri).as_ref(), target.uri().as_str()), (Some(&target), uri));
+        }
+        assert!(parse("simee://sessions/").is_none() && parse("simee://sessions/a/b").is_none());
+        let fake = Fake::default();
+        fake.answer("sessions", Ok(json!({"sessions": []})));
+        read(&fake, &Toolsets::all(), "simee://sessions/ses_1").expect("reads");
+        assert_eq!(fake.called("sessions"), [json!({"session": "ses_1"})]);
+        fake.answer("session_watch", Ok(json!({"cursor": "s1|7", "events": [{"event": "closed"}]})));
+        let one = Target::Sessions(Some("ses_1".into()));
+        let polled = cursor_poll(&fake, cursor_feed(&one).expect("a feed"), Some("s1|5")).expect("polled");
+        assert_eq!((polled.cursor.as_deref(), polled.changed), (Some("s1|7"), true));
+        assert_eq!(fake.called("session_watch"), [json!({"session": "ses_1", "cursor": "s1|5", "wait_ms": 0})]);
     }
 
     #[test]
@@ -1223,6 +1267,7 @@ mod tests {
                 "failures",
                 "perf",
                 "incidents",
+                "session",
                 "device-links",
                 "prefs",
                 "prefs-store",
@@ -1238,6 +1283,7 @@ mod tests {
                 .as_str()
                 .expect("template")
                 .replace("{device}", "d")
+                .replace("{session}", "s")
                 .replace("{bundle_id}", "b")
                 .replace("{store}", "s")
                 .replace("{path}", "p")
@@ -1468,7 +1514,7 @@ mod tests {
         };
         // `links` is `lifecycle`'s, so a core server serves neither link resource (#427), nor the tree and app details.
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps", "output"]);
-        assert_eq!(names(&Toolsets::all()).len(), 22);
+        assert_eq!(names(&Toolsets::all()).len(), 23);
         // A database query reads through `db_query`, the `files` toolset's.
         let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
         assert!(read(&fake, &core, db).is_err() && canonical(db, &core).is_none());

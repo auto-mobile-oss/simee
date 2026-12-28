@@ -11,6 +11,7 @@ Host health for simulator farms: load, memory pressure, swap, disk, an admit/hol
 - `parse.rs`: parsers for what the kernel reports: `/proc/loadavg`, `meminfo`, `pressure/*`, `stat` and macOS's `vm.loadavg` and `vm.swapusage` structs, pure over bytes
 - `pass.rs`: macOS: one pass over libproc's process table for both the devices' usage and the hogs, with other users' daemons read through their coalitions (#3987)
 - `ring.rs`: the sample history: one point per second, 15 minutes deep, with 1/5/15-minute averages over explicit time
+- `sleep_hold.rs`: keeping the host awake while its devices are in use (#5563): one process's `caffeinate` or `systemd-inhibit`, the `auto`/`never` setting and who holds it
 - `sysfs.rs`: thermal and power readings (Linux sysfs under a root, macOS fields from `sim-coresim`) and the rules that turn them into a state
 - `threads.rs`: wakeups per second per thread from sampled thread CPU, grouped by name, with a Linux `/proc` reader
 - `usage.rs`: the host's load attributed to each running device
