@@ -4250,20 +4250,30 @@ type NotificationPostResult2 struct {
 
 // NotificationPostResultNotification is part of a result.
 type NotificationPostResultNotification struct {
-	Actions      []string `json:"actions"`
-	BundleId     string   `json:"bundle_id"`
-	Channel      *string  `json:"channel"`
-	Clearable    bool     `json:"clearable"`
-	GroupSummary bool     `json:"group_summary"`
-	Id           float64  `json:"id"`
-	Importance   *float64 `json:"importance"`
-	Key          string   `json:"key"`
-	Ongoing      bool     `json:"ongoing"`
-	Picture      bool     `json:"picture"`
-	SubText      *string  `json:"sub_text"`
-	Tag          *string  `json:"tag"`
-	Text         *string  `json:"text"`
-	Title        *string  `json:"title"`
+	Actions           []string                                        `json:"actions"`
+	BigText           *string                                         `json:"big_text"`
+	BundleId          string                                          `json:"bundle_id"`
+	Channel           *string                                         `json:"channel"`
+	Clearable         bool                                            `json:"clearable"`
+	ConversationTitle *string                                         `json:"conversation_title"`
+	Entries           []NotificationPostResultNotificationEntriesItem `json:"entries"`
+	GroupSummary      bool                                            `json:"group_summary"`
+	Id                float64                                         `json:"id"`
+	Importance        *float64                                        `json:"importance"`
+	Key               string                                          `json:"key"`
+	Lines             []string                                        `json:"lines"`
+	Ongoing           bool                                            `json:"ongoing"`
+	Picture           bool                                            `json:"picture"`
+	SubText           *string                                         `json:"sub_text"`
+	Tag               *string                                         `json:"tag"`
+	Text              *string                                         `json:"text"`
+	Title             *string                                         `json:"title"`
+}
+
+// NotificationPostResultNotificationEntriesItem is part of a result.
+type NotificationPostResultNotificationEntriesItem struct {
+	Sender *string `json:"sender"`
+	Text   *string `json:"text"`
 }
 
 // NotificationResult is part of a result.
@@ -4310,20 +4320,30 @@ type NotificationsResult2NotificationsItem struct {
 
 // NotificationsResultNotificationsItem is part of a result.
 type NotificationsResultNotificationsItem struct {
-	Actions      []string `json:"actions"`
-	BundleId     string   `json:"bundle_id"`
-	Channel      *string  `json:"channel"`
-	Clearable    bool     `json:"clearable"`
-	GroupSummary bool     `json:"group_summary"`
-	Id           float64  `json:"id"`
-	Importance   *float64 `json:"importance"`
-	Key          string   `json:"key"`
-	Ongoing      bool     `json:"ongoing"`
-	Picture      bool     `json:"picture"`
-	SubText      *string  `json:"sub_text"`
-	Tag          *string  `json:"tag"`
-	Text         *string  `json:"text"`
-	Title        *string  `json:"title"`
+	Actions           []string                                          `json:"actions"`
+	BigText           *string                                           `json:"big_text"`
+	BundleId          string                                            `json:"bundle_id"`
+	Channel           *string                                           `json:"channel"`
+	Clearable         bool                                              `json:"clearable"`
+	ConversationTitle *string                                           `json:"conversation_title"`
+	Entries           []NotificationsResultNotificationsItemEntriesItem `json:"entries"`
+	GroupSummary      bool                                              `json:"group_summary"`
+	Id                float64                                           `json:"id"`
+	Importance        *float64                                          `json:"importance"`
+	Key               string                                            `json:"key"`
+	Lines             []string                                          `json:"lines"`
+	Ongoing           bool                                              `json:"ongoing"`
+	Picture           bool                                              `json:"picture"`
+	SubText           *string                                           `json:"sub_text"`
+	Tag               *string                                           `json:"tag"`
+	Text              *string                                           `json:"text"`
+	Title             *string                                           `json:"title"`
+}
+
+// NotificationsResultNotificationsItemEntriesItem is part of a result.
+type NotificationsResultNotificationsItemEntriesItem struct {
+	Sender *string `json:"sender"`
+	Text   *string `json:"text"`
 }
 
 // NotifyResult is part of a result.
