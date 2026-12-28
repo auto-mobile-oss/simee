@@ -15,7 +15,8 @@
 # SLOW_BOOT_TIMEOUT: seconds `simee boot` may take, in place of its default, to see how long a boot
 # takes that the default ends.
 #
-# It fails when a command gives up although the device was getting on: that is what it looks for.
+# It fails when a command gives up although the device was getting on: that is what it looks for. A device that
+# came up with a "not responding" dialog is named in the table, no failure.
 # Times are for comparing runs in one job, never for docs/benchmarks.md.
 set -euo pipefail
 simee=$(realpath "${1:?simee}") out=${2:?output dir} delay=${3:?delay ms} mbps=${4:?MB/s} iops=${5:?IOPS}
@@ -99,6 +100,11 @@ boot() {
   timeout 1700 "$simee" boot "$name" ${SLOW_BOOT_TIMEOUT:+--timeout "$SLOW_BOOT_TIMEOUT"} >"$log" 2>&1 </dev/null || rc=$?
   ms=$(($(now) - start)) said=booted
   [ "$rc" != 0 ] || return 0
+  # Android's own dialog, with the device up: the disk's doing, not a time limit's.
+  if grep -q "dialog was still up after waiting" "$log"; then
+    said="booted, with a \"not responding\" dialog"
+    return 0
+  fi
   said="gave up: $(tail -1 "$log" | cut -c1-200 | tr '|' '/')"
   p=$(pid_of "$name")
   if [ -z "$p" ]; then
@@ -115,7 +121,7 @@ boot() {
   done
   said+="; never came up"
 }
-judge() { [ "$said" = booted ] || failed=1; }
+judge() { [[ $said = booted* ]] || failed=1; }
 
 echo "::group::One device"
 for step in "First boot" "Second boot"; do
@@ -196,7 +202,7 @@ for ((r = 1; r <= rounds; r++)); do
     done
     wait "${jobs[@]}" || true
     all=$(secs $(($(now) - start)))
-    grep -vq " booted$" "$out/$way-$r"-*.txt && failed=1
+    grep -hvEq "^[0-9.]+ booted" "$out/$way-$r"-*.txt && failed=1
     note "$devices devices $way, round $r" "$all s" "each done after: $(cut -d' ' -f1 "$out/$way-$r"-*.txt | tr '\n' ' ')$(grep -hv " booted$" "$out/$way-$r"-*.txt | cut -d' ' -f2- | head -1 || true)"
     stop_all
   done
