@@ -41,7 +41,7 @@ and gets none of your shell's environment. The answer has `sandboxed: true`.
   macOS 27.3.1).
 - **`host_app` hasn't been tested on a Mac with System Integrity Protection on**, which is how macOS ships. The runs so far
   were on Macs with it off.
-- **Linux has no sandbox yet**, so a run there needs `--no-sandbox`.
+- **Linux has no sandbox yet** (#5814), so a run there needs `--no-sandbox`.
 - An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
   `--timeout-s`.
 
@@ -125,3 +125,21 @@ on the network and a native library that doesn't load here always make a run ine
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
 - `host_app` has been run with one app, our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64
   (Android 15).
+
+## What works on a Mac and on Linux
+
+Linux's cells are from a pass on x86_64 (Android 15, the Playground that CI built on main) on 2026-12-28, the Mac's from runs on
+Apple silicon (Android 16 runtime) the same day. An empty cell means there is no result to give.
+
+| Feature | Mac | Linux | Issue |
+|---|---|---|---|
+| Playground, 18 steps (`e2e_host_app`, all six tests, no skip) | passes, in the sandbox | passes | |
+| Playground walked by hand, 15 screens, 33 steps | | passes; text, fonts and icons drew, but three tab labels break inside a word | #5816 |
+| `host_test` end to end (`e2e_host_test`, ten tests) | | passes after a filter fix; one needs Bazel | |
+| `emu-hostart`'s tests with `--run-ignored all` | pass | 55 pass | |
+| Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | none: `--no-sandbox` | #5814 |
+| `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | refused: no sandbox, and the test is compiled for a Mac only | #5814 |
+| A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
+| The APK's native libraries | load, with simee's own loader | listed as `library`, not loaded | #5573 |
+| Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |
+| Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |
