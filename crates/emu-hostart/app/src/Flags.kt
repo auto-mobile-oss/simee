@@ -29,7 +29,13 @@ open class Flags(os: libcore.io.Os) : libcore.io.ForwardingOs(os) {
   private val both: List<Pair<Int, Int>> = OPENING.map { (name, number) -> number to field(OsConstants::class.java, name).getInt(null) }
 
   init {
-    for ((name, number) in OPENING) field(OsConstants::class.java, name).set(null, number)
+    // Reflection refuses a constant. ART keeps a class's static fields in the class object, at the offset its Field has.
+    val memory = field(sun.misc.Unsafe::class.java, "theUnsafe").get(null) as sun.misc.Unsafe
+    for ((name, number) in OPENING) {
+      val constant = field(OsConstants::class.java, name)
+      memory.putInt(OsConstants::class.java, method(java.lang.reflect.Field::class.java, "getOffset", 0).invoke(constant).let { (it as Int).toLong() }, number)
+      check(constant.getInt(null) == number) { "OsConstants.$name was not changed" }
+    }
   }
 
   private fun toHost(flags: Int, call: String): Int {
