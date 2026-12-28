@@ -73,8 +73,8 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "link_status"
         | "storage_mark"
         | "golden_ensure" => Reach::Resolved,
-        "devices" | "devices_usage" | "memory_sample" | "farm_status" | "links" | "recordings" | "sessions" | "session_watch" | "pools" | "golden_list"
-        | "plan_runs" | "device_incidents" | "inspect_ca" | "scene_get" => Reach::Filtered,
+        "devices" | "devices_usage" | "memory_sample" | "farm_status" | "links" | "recordings" | "sessions" | "session_watch" | "pools"
+        | "golden_list" | "plan_runs" | "device_incidents" | "inspect_ca" | "scene_get" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
         | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
         "boot_many" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare" | "apk_check" => Reach::Named,
@@ -415,7 +415,15 @@ impl Limit<'_> {
         }
         if !matches!(
             method,
-            "sessions" | "session_watch" | "pools" | "device_incidents" | "golden_list" | "inspect_ca" | "scene_get" | "scene_set" | "plan_runs"
+            "sessions"
+                | "session_watch"
+                | "pools"
+                | "device_incidents"
+                | "golden_list"
+                | "inspect_ca"
+                | "scene_get"
+                | "scene_set"
+                | "plan_runs"
         ) {
             return Ok(());
         }
