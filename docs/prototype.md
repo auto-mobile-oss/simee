@@ -645,7 +645,8 @@ mismatch and on a fixture that now matches but is still listed
 | `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
 
 Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
-option already chosen still runs `onTap`. A list item's trailing switch, dialogs, menus and sheets are
+option already chosen still runs `onTap`. The tag of a tab bar names the bar, and
+its items go by their labels; `onScroll: minimize` leaves their icons, still named. A list item's trailing switch, dialogs, menus and sheets are
 still drawn as Material. Android's look is Material 3 either way.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
