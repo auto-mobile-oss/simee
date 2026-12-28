@@ -92,6 +92,12 @@ impl Default for ClientPolicy {
 }
 
 impl ClientPolicy {
+    /// Whether the client may touch only some devices. A list with `*` in it (how a client is let out
+    /// of the default's list) covers them all.
+    pub fn limited(&self) -> bool {
+        self.devices.as_ref().is_some_and(|d| !d.iter().any(|p| p == "*"))
+    }
+
     /// Whether a device with this id and name is one the client may touch. `created` holds the
     /// ids of the devices it made.
     pub fn allows_device(&self, udid: &str, name: &str, created: &BTreeSet<String>) -> bool {
@@ -108,6 +114,22 @@ impl ClientPolicy {
         match &self.devices {
             None => true,
             Some(patterns) => patterns.iter().any(|p| p == CREATED || glob(p, name)),
+        }
+    }
+
+    /// Takes away what `other` may not do. Which devices either may touch isn't compared.
+    pub(crate) fn limit_to(&mut self, other: &ClientPolicy) {
+        self.read_only |= other.read_only;
+        self.confirm_also.extend(other.confirm_also.iter().cloned());
+        self.tools_disabled.extend(other.tools_disabled.iter().cloned());
+        if other.admission == AdmissionMode::Refuse {
+            self.admission = AdmissionMode::Refuse;
+        }
+        if let Some(theirs) = &other.toolsets {
+            self.toolsets = Some(match self.toolsets.take() {
+                Some(own) => own.intersect(theirs),
+                None => theirs.clone(),
+            });
         }
     }
 

@@ -59,14 +59,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "doctor",
         "",
-        "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches \
-         the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
+        "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it \
+         removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
          {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
          home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
          named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free \
-         disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
+         disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each \
+         one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
     ),
@@ -743,6 +744,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, name; iOS: set?",
         "Rename a device, running or not (iOS: `simctl rename`; Android: the AVD's display name, its id staying). The name is trimmed, \
          at most 100 characters, with no control, format or invisible character, not `booted`, a UDID's shape or any device's id, and unique among the platform's devices ignoring case",
+    ),
+    (
+        "relocate",
+        "device, to, dry_run?(true), plan_token?",
+        "Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. \
+         With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the \
+         file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, \
+         compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole \
+         device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that \
+         name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call",
     ),
     (
         "export",
@@ -1604,7 +1615,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "session_token",
         "session, toolsets?, tools_disabled?, ttl_s?, inline_token?, preauthorized?",
         "Another bearer token for a session `session_open {mcp}` opened (#5506), on the same MCP endpoint and device: a harness keeps the first token and hands its agent this one. It starts from the first \
-         token's rules and only narrows them: `toolsets` within that token's, `tools_disabled` on top of its own. It ends with the session, or after `ttl_s` seconds if that is sooner (default: the session's end). What is asked for beyond the first token is left out, not refused: `tools` lists what the token can use, and `dropped` the tools of the \
+         token's rules and only narrows them, also to those of the MCP client that asks: `toolsets` within that token's, `tools_disabled` on top of its own. It ends with the session, or after `ttl_s` seconds if that is sooner (default: the session's end). What is asked for beyond the first token is left out, not refused: `tools` lists what the token can use, and `dropped` the tools of the \
          `toolsets` asked for that it can't. Returns session, device, tools, dropped, ttl_s when given, and `mcp` {url, token_file}: the token is in the 0600 file, and in the reply as `mcp.token` only with `inline_token: true`. `preauthorized` names tools the session was opened with preauthorized that this token keeps (default: none), over the socket only. Only the front that opened the session (`simee mcp --http`, `simee serve --mcp-http`) \
          can answer. A session's own token can't call it. Needs no device",
     ),
@@ -4550,6 +4561,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // An AVD to another AVD home (#5613).
+    "relocate",
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
     // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).
@@ -4744,7 +4757,7 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
 /// The simulators [`resolve`] and [`ios_device_exists`] select from: the host's, or under test the
 /// session's `fake_simulators` when a test sets them. Listing the host's asks the simulator
 /// service, which on a busy CI Mac can take past a test's timeout (#4141).
-fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+pub(crate) fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
     #[cfg(test)]
     if let Some(sims) = &s.fake_simulators {
         return Ok(sims.clone());
@@ -6486,7 +6499,7 @@ fn undo_made(s: &mut Session, method: &str, result: &Value) -> String {
 
 /// The long methods (past admission) a watched call reports the phases of, and stops before
 /// starting when canceled. Their work can't be interrupted from here once it runs.
-const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "mem_leaks", "mem_heap"];
+const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "relocate", "mem_leaks", "mem_heap"];
 
 /// What a long method is doing, and what it has done, in a step's message.
 fn phase_words(method: &str) -> (&'static str, &'static str) {
@@ -6500,6 +6513,7 @@ fn phase_words(method: &str) -> (&'static str, &'static str) {
         "shutdown" => ("shutting down", "shut down"),
         "export" => ("exporting", "exported"),
         "import" => ("importing", "imported"),
+        "relocate" => ("moving", "moved"),
         "mem_leaks" => ("finding the leaks of", "found the leaks of"),
         "mem_heap" => ("reading the heap of", "read the heap of"),
         _ => ("running", "ran"),
@@ -6514,7 +6528,7 @@ fn subject(method: &str, p: &Value) -> String {
         "create" => get("name").to_owned(),
         "clone" => format!("{device} as {}", get("name")),
         "install" => format!("{} on {device}", get("path")),
-        "export" => format!("{device} to {}", get("to")),
+        "export" | "relocate" => format!("{device} to {}", get("to")),
         "import" => format!("{} as {}", get("from"), get("name")),
         "mem_leaks" | "mem_heap" => match (crate::params::app_param(p), p.get("pid").and_then(Value::as_u64)) {
             (Some(app), _) => format!("{app} on {device}"),
@@ -7047,6 +7061,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        // Finds `device` itself: a move being finished has taken it out of the listing (#5613).
+        "relocate" => crate::relocate::call(s, p),
         // Name no device: the device set's goldens (#1100).
         "golden_ensure" | "golden_list" => {
             if opt_platform(p)? == Some(Platform::Android) {
@@ -9746,6 +9762,11 @@ pub(crate) mod tests {
             .map(|h| json!([h["form_factor"], h["booted"], h["held"], h["reusable"]]))
             .collect();
         assert_eq!(json!(counts), json!([["phone", 3, 2, 1], ["watch", 1, 0, 1]]));
+        // For a client limited to one of them, the counts are of that one.
+        let mine = call(&mut s, "farm_status", &json!({crate::WITHIN: {"devices": ["farm-lease-b"]}})).expect("status");
+        let android: Vec<_> = mine["headroom"].as_array().into_iter().flatten().filter(|h| h["platform"] == "android").collect();
+        assert_eq!(android.len(), 1, "no watch of its own: {mine}");
+        assert_eq!((&android[0]["booted"], &android[0]["held"], &android[0]["reusable"]), (&json!(1), &json!(1), &json!(0)));
         crate::lease::act_in_test("release", "farm-lease-a", "session:ses_1");
         crate::lease::act_in_test("release", "farm-lease-b", "alice");
     }

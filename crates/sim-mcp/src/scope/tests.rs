@@ -293,7 +293,7 @@ fn a_later_token_starts_from_the_first_ones_rules_and_only_narrows() {
     };
     assert!(served(&first, "screenshot") && !served(&first, "tap") && !served(&first, "logcat_clear") && !served(&first, "db_query"));
     for wider in [json!({}), json!({"toolsets": ["all"]}), json!({"toolsets": ["core", "network"], "tools_disabled": []})] {
-        let (later, _) = scopes.narrow("s-1", &ask(wider.clone()), None, None).expect("mint");
+        let (later, _) = scopes.narrow("s-1", &ask(wider.clone()), None, None, None).expect("mint");
         let (a, b) = (first.safety().default_policy(), later.safety().default_policy());
         for tool in tools::all_tools() {
             assert!(served(&first, tool) || !served(&later, tool), "{wider} added {tool}");
@@ -302,9 +302,9 @@ fn a_later_token_starts_from_the_first_ones_rules_and_only_narrows() {
         assert!(b.tools_disabled.is_superset(&a.tools_disabled));
     }
     // From the first token, not from the last one made: narrowing one doesn't narrow the next.
-    let (less, _) = scopes.narrow("s-1", &ask(json!({"tools_disabled": ["screenshot"]})), None, None).expect("mint");
+    let (less, _) = scopes.narrow("s-1", &ask(json!({"tools_disabled": ["screenshot"]})), None, None, None).expect("mint");
     assert!(!served(&less, "screenshot"));
-    let (same, _) = scopes.narrow("s-1", &Ask::default(), None, None).expect("mint");
+    let (same, _) = scopes.narrow("s-1", &Ask::default(), None, None, None).expect("mint");
     assert!(served(&same, "screenshot"));
 }
 
@@ -313,10 +313,10 @@ fn every_token_of_a_session_ends_with_it_and_its_file_goes() {
     let scratch = Scratch::new("narrow-files");
     let dir = scratch.0.join("tokens");
     let scopes = Scopes::default();
-    let refused = scopes.narrow("s-1", &Ask::default(), None, Some(&dir)).expect_err("no session");
+    let refused = scopes.narrow("s-1", &Ask::default(), None, None, Some(&dir)).expect_err("no session");
     assert!(refused.starts_with("invalid_requirement: "), "{refused}");
     let (first, one) = scopes.mint(target("s-1", "phone"), &Ask::default(), &Safety::default(), Some(&dir)).expect("mint");
-    let (later, two) = scopes.narrow("s-1", &Ask::default(), None, Some(&dir)).expect("mint");
+    let (later, two) = scopes.narrow("s-1", &Ask::default(), None, None, Some(&dir)).expect("mint");
     let (one, two) = (one.expect("a file"), two.expect("a file"));
     assert!(one != two && one.exists() && two.exists());
     #[cfg(unix)]
@@ -327,10 +327,10 @@ fn every_token_of_a_session_ends_with_it_and_its_file_goes() {
         assert_eq!(scopes.why_ended(Some(&token_of(scope))).as_deref(), Some(ENDED));
     }
     assert!(!one.exists() && !two.exists());
-    assert!(scopes.narrow("s-1", &Ask::default(), None, Some(&dir)).is_err(), "an ended session gets no more");
+    assert!(scopes.narrow("s-1", &Ask::default(), None, None, Some(&dir)).is_err(), "an ended session gets no more");
     // Opening it again ends the tokens of before, the later ones too.
     scopes.mint(target("s-1", "phone"), &Ask::default(), &Safety::default(), Some(&dir)).expect("mint");
-    let (later, two) = scopes.narrow("s-1", &Ask::default(), None, Some(&dir)).expect("mint");
+    let (later, two) = scopes.narrow("s-1", &Ask::default(), None, None, Some(&dir)).expect("mint");
     scopes.mint(target("s-1", "phone"), &Ask::default(), &Safety::default(), Some(&dir)).expect("mint");
     assert!(later.ended() && !two.expect("a file").exists() && scopes.live() == 1);
 }
@@ -339,7 +339,7 @@ fn every_token_of_a_session_ends_with_it_and_its_file_goes() {
 fn a_token_with_a_ttl_ends_before_its_session_and_says_so() {
     let scopes = Scopes::default();
     let first = mint(&scopes, "s-1", "phone", &Ask::default()).expect("mint");
-    let (short, _) = scopes.narrow("s-1", &Ask::default(), Some(Duration::from_secs(60)), None).expect("mint");
+    let (short, _) = scopes.narrow("s-1", &Ask::default(), None, Some(Duration::from_secs(60)), None).expect("mint");
     let now = Instant::now();
     assert!(scopes.check_at(short.token(), now).is_some());
     let later = now + Duration::from_secs(61);
@@ -347,8 +347,94 @@ fn a_token_with_a_ttl_ends_before_its_session_and_says_so() {
     let why = scopes.why_ended(Some(&token_of(&short))).expect("remembered");
     assert!(why.starts_with("token_expired: ") && !why.contains(short.token()), "{why}");
     assert!(scopes.check_at(first.token(), later).is_some(), "the session's first token goes on");
-    let refused = scopes.narrow("s-1", &Ask::default(), Some(Duration::MAX), None).expect_err("too long");
+    let refused = scopes.narrow("s-1", &Ask::default(), None, Some(Duration::MAX), None).expect_err("too long");
     assert!(refused.starts_with("bad_request: "), "{refused}");
+}
+
+/// A token starts from the rules of the client that opened the session, not from the server's default.
+#[test]
+fn a_token_has_the_rules_of_the_client_that_asked_for_it() {
+    let policy = r#"{"default": {"devices": ["desk"]}, "clients": {
+        "ci": {"devices": ["ci-*"], "toolsets": ["core"], "confirm": ["tap"], "admission": "ignore"},
+        "farm": {"devices": ["@created"]},
+        "ops": {"devices": ["*"]}
+    }}"#;
+    let safety = Arc::new(Safety::new(crate::policy::Policy::parse(policy).expect("policy"), None));
+    let open = |client: &str, device: &str, created: bool| {
+        let scratch = Scratch::new("client-rules");
+        let fake = Arc::new(Fake::default());
+        let name = if device == "U-1" { "ci-1" } else { "desk" };
+        fake.answer("devices", Ok(json!([{"udid": device, "name": name}])));
+        fake.answer("info", Ok(json!({"device": {"udid": device, "name": name, "state": "Booted"}})));
+        fake.answer("session_open", Ok(json!({"session": "s-1", "device": device, "owner": "session:s-1", "created": created})));
+        let scopes = Arc::new(Scopes::default());
+        let scoping = Scoping {
+            inner: fake.clone(),
+            scopes: scopes.clone(),
+            base: safety.clone(),
+            serves: Toolsets::all(),
+            url: "http://127.0.0.1:1/mcp".into(),
+            dir: Some(scratch.0.join("tokens")),
+            authenticated: true,
+            keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+        };
+        let ask = json!({"requirements": {"platform": "ios"}, "mcp": {"toolsets": ["core", "debug"]}});
+        let opened = safety.guard(Arc::new(scoping), client).call("session_open", &ask);
+        let rules = lock(&scopes.entries).first().map(|s| s.safety().default_policy());
+        assert_eq!(opened.is_ok(), rules.is_some(), "{client} {device}: {opened:?}");
+        assert_eq!(fake.called("session_close").len(), usize::from(opened.is_err()), "no session is left without its token");
+        rules
+    };
+    let ci = open("ci", "U-1", false).expect("its device, by name");
+    assert!(ci.toolsets.as_ref().is_some_and(|t| t.contains("tap") && !t.contains("exec")), "no toolset it doesn't have itself");
+    assert!(ci.confirm_also.contains("tap") && ci.admission == crate::policy::AdmissionMode::Ignore);
+    assert_eq!(ci.devices, Some(vec!["U-1".to_owned()]), "and the session's device alone");
+    assert!(open("ci", "U-2", false).is_none(), "the default's device isn't its own");
+    assert!(open("farm", "U-1", false).is_none(), "one it didn't make");
+    assert!(open("farm", "U-1", true).is_some(), "one the session made for it");
+    assert!(open("ops", "U-1", false).is_some(), "no limit, though the default has one");
+    assert!(open("someone", "U-1", false).is_none(), "the default's rules");
+    assert!(open("someone", "desk", false).is_some());
+}
+
+/// #5506: a client that asks for a token of a session another client opened gets no more than its own rules allow.
+#[test]
+fn a_later_token_is_within_the_rules_of_the_client_that_asks_for_it() {
+    let policy = r#"{"clients": {
+        "ops": {"admission": "ignore"},
+        "ci": {"devices": ["ci-*"], "toolsets": ["core"], "confirm": ["tap"]},
+        "desk": {"devices": ["desk"]}
+    }}"#;
+    let safety = Arc::new(Safety::new(crate::policy::Policy::parse(policy).expect("policy"), None));
+    let scratch = Scratch::new("asker-rules");
+    let fake = Arc::new(Fake::default());
+    fake.answer("devices", Ok(json!([{"udid": "U-1", "name": "ci-1"}])));
+    fake.answer("info", Ok(json!({"device": {"udid": "U-1", "name": "ci-1", "state": "Booted"}})));
+    fake.answer("sessions", Ok(json!({"sessions": [{"session": "s-1", "device": "U-1"}]})));
+    fake.answer("session_open", Ok(json!({"session": "s-1", "device": "U-1", "owner": "nightly", "lease": {"owner": "session:s-1"}})));
+    fake.answer("session_heartbeat", Ok(json!({})));
+    let scopes = Arc::new(Scopes::default());
+    let scoping: Arc<dyn Backend> = Arc::new(Scoping {
+        inner: fake.clone(),
+        scopes: scopes.clone(),
+        base: safety.clone(),
+        serves: Toolsets::all(),
+        url: "http://127.0.0.1:1/mcp".into(),
+        dir: Some(scratch.0.join("tokens")),
+        authenticated: true,
+        keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+    });
+    let call = |client: &str, method: &str, params: Value| safety.guard(scoping.clone(), client).call(method, &params);
+    let last = || lock(&scopes.entries).last().expect("a token").safety().default_policy();
+    call("ops", "session_open", json!({"requirements": {}, "mcp": {}})).expect("opens");
+    assert_eq!(last().owner.as_deref(), Some("session:s-1"), "the lease's owner, not the session's name");
+    let answer = call("ops", "session_token", json!({"session": "s-1"})).expect("its own");
+    assert!(answer["tools"].as_array().is_some_and(|t| t.iter().any(|t| t == "exec")));
+    assert!(last().confirm_also.is_empty() && last().admission == crate::policy::AdmissionMode::Ignore);
+    let answer = call("ci", "session_token", json!({"session": "s-1", "toolsets": ["all"]})).expect("its device");
+    assert!(answer["tools"].as_array().is_some_and(|t| t.iter().any(|t| t == "tap") && !t.iter().any(|t| t == "exec")));
+    assert!(last().confirm_also.contains("tap") && last().admission == crate::policy::AdmissionMode::Refuse);
+    assert!(call("desk", "session_token", json!({"session": "s-1"})).expect_err("another's device").starts_with(crate::safety::REFUSED));
 }
 
 /// #5506: the audit log names the grant on each preauthorized call, and never a token.
@@ -422,4 +508,49 @@ fn a_tool_the_servers_policy_refuses_cant_be_preauthorized() {
     for refused in refusals {
         assert!(refused.expect_err("refused").contains("can't be preauthorized"));
     }
+}
+
+/// #5506: a grant is the token's. An MCP client limited to some devices, the session's among them, gets nothing by it.
+#[test]
+fn a_limited_client_gains_nothing_by_a_sessions_grant() {
+    const WIPE: &str = "clear_container";
+    let policy = r#"{"clients": {"ci": {"devices": ["ci-*"]}, "desk": {"devices": ["desk"]}}}"#;
+    let safety = Arc::new(Safety::new(crate::policy::Policy::parse(policy).expect("policy"), None));
+    let scratch = Scratch::new("grant-limited");
+    let fake = Arc::new(Fake::default());
+    fake.answer("devices", Ok(json!([{"udid": "U-1", "name": "ci-1"}])));
+    fake.answer("info", Ok(json!({"device": {"udid": "U-1", "name": "ci-1", "state": "Booted"}})));
+    fake.answer("sessions", Ok(json!({"sessions": [{"session": "s-1", "device": "U-1"}]})));
+    // The session's name is the client's to choose: naming it, or its owner, proves nothing.
+    fake.answer("session_open", Ok(json!({"session": "s-1", "device": "U-1", "owner": "ci", "lease": {"owner": "session:s-1"}})));
+    fake.answer("session_heartbeat", Ok(json!({})));
+    let scopes = Arc::new(Scopes::default());
+    let scoping = Arc::new(Scoping {
+        inner: fake.clone(),
+        scopes: scopes.clone(),
+        base: safety.clone(),
+        serves: Toolsets::all(),
+        url: "http://127.0.0.1:1/mcp".into(),
+        dir: Some(scratch.0.join("tokens")),
+        authenticated: true,
+        keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+    });
+    let ask = json!({"requirements": {}, "mcp": {"preauthorized": [WIPE]}});
+    McpFront::call(&*scoping, "session_open", &ask, &mut |m, p| fake.call(m, p)).expect("opens over the socket");
+    let last = || lock(&scopes.entries).last().expect("a token").safety().default_policy();
+    assert!(last().preauthorized.as_ref().is_some_and(|g| g.tools.contains(WIPE)), "the opener's token has it");
+
+    for client in ["ci", "desk", "someone"] {
+        let mcp = safety.guard(scoping.clone(), client);
+        let opens = fake.called("session_open").len();
+        assert!(mcp.call("session_open", &ask).is_err_and(|e| e.contains("never over MCP")), "{client}");
+        assert_eq!(fake.called("session_open").len(), opens, "{client} took no device");
+        assert!(mcp.call("session_token", &json!({"session": "s-1", "preauthorized": [WIPE]})).is_err(), "{client}");
+        for args in [json!({"device": "U-1"}), json!({"device": "U-1", "owner": "ci"}), json!({"device": "U-1", "owner": "session:s-1"})] {
+            assert!(!matches!(safety.check(&*fake, client, WIPE, &args), crate::safety::Verdict::Go(_)), "{client} {args}");
+        }
+    }
+    safety.guard(scoping.clone(), "ci").call("session_token", &json!({"session": "s-1"})).expect("its device");
+    assert!(last().preauthorized.is_none(), "a token without the grant");
+    assert!(safety.guard(scoping, "desk").call("session_token", &json!({"session": "s-1"})).is_err(), "another's device");
 }

@@ -5,7 +5,7 @@
 the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no FFI; its one optional dependency set is the `tls` feature, on by default in `simee` (#714): rustls on the aws-lc-rs provider, rcgen, aws-lc-rs; `http/conn.rs` is what a connection reads and writes through, plain or TLS, with reads bounded by one deadline, and `http/tls.rs` the certificates and handshake): `rpc.rs` (messages, versions, error codes)
 
 - `audit.rs`
-- `backend.rs` (`Backend`: `sim-api` in production, a fake in tests; worker threads). Agent safety (docs/mcp-safety.md): `safety.rs` (confirmations, the policy's guarded backend, which devices a call names)
+- `backend.rs` (`Backend`: `sim-api` in production, a fake in tests; worker threads). Agent safety (docs/mcp-safety.md): `safety.rs` (confirmations, the policy's guarded backend, which devices a call names; `safety/reach.rs`: which devices every method reaches, and how a device limit holds for each)
 - `bind.rs` (`simee mcp --session <id>`, #5464: a stdio server bound to one broker session, with a scoped token's rules and the session's heartbeat)
 - `docs/mcp-clients.md` (`simee mcp install`).
 - `client_gen.rs` (the generated half of the official clients, #4126: `clients/methods.json` and the Python wrappers and result types in `clients/python/src/simee/`, printed from `METHODS`, the input and output schemas and the error codes; `cargo xtask docs` rewrites them and a test fails when one is stale)

@@ -140,8 +140,8 @@ options:
                     -debug-boot, -balloon and whatever else changes the image
   -allow-suspend    let Android sleep (suspend to RAM) while its screen is off, as a phone does; adb
                     drops for as long. A console `clock step` of 5 minutes or more then passes as
-                    sleep: the clock moves, uptime doesn't. Apple silicon only so far. For every boot
-                    of one AVD: simee.suspend=allow in its config.ini. -prop qemu.allowsuspend=1 is
+                    sleep: the clock moves, uptime doesn't. Not for arm64 images on Linux yet. For every
+                    boot of one AVD: simee.suspend=allow in its config.ini. -prop qemu.allowsuspend=1 is
                     the same
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
