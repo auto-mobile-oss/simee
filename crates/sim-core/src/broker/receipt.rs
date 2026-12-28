@@ -203,6 +203,11 @@ pub struct SessionReceipt {
     pub session: String,
     /// The profile key stats group by.
     pub profile: String,
+    /// What the client named the session by (#5516).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acquisition: Option<Acquisition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -441,7 +446,7 @@ mod tests {
     }
 
     fn receipt(profile: &str, a: Option<Acquisition>, r: Option<Release>) -> SessionReceipt {
-        SessionReceipt { session: "s".into(), profile: profile.into(), acquisition: a, release: r }
+        SessionReceipt { session: "s".into(), profile: profile.into(), owner: None, label: None, acquisition: a, release: r }
     }
 
     #[test]

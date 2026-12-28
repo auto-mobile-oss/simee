@@ -78,7 +78,7 @@ fn session_open_is_a_one_shot_client_with_a_window_of_at_most_an_hour() {
     let positional = run(&["session-open", android, "600"]);
     let _ = std::fs::remove_dir_all(&dir);
     for err in [by_command, by_call] {
-        assert!(err.contains("idle_s must be 120-3600"), "{err}");
+        assert!(err.contains("idle_s must be 10-3600"), "{err}");
     }
     assert!(ttl.contains("a session has no `ttl_s`"), "{ttl}");
     assert!(positional.contains("unexpected argument '600'"), "{positional}");

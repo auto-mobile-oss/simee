@@ -253,6 +253,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ceiling" => Int,
         "android" | "ios" | "android_vcpus" | "android_boots" | "ios_boots" if method == "farm_ceiling" => Int,
         "by_form_factor" if method == "farm_ceiling" => Doc,
+        "sleep_hold" => Str,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
         "owner" => Str,
@@ -369,7 +370,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if matches!(method, "session_close" | "session_heartbeat") => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_status" | "sessions") => Str,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
@@ -1686,7 +1687,7 @@ mod tests {
                 text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
-            (_, "session_open") => text(crate::session_broker::rules(p)),
+            (_, "session_open") => text(crate::session_broker::asked::Asked::read(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();
                 p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
