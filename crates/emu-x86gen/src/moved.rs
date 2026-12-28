@@ -12,7 +12,7 @@ use emu_x86math::{INDEX_SHIFT, PAGE};
 
 use crate::alu::Decoded;
 use crate::mem::MASK;
-use crate::{Key, area};
+use crate::{Key, area, made_here};
 
 /// A field that depends on the block's address, little-endian, and how.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,13 +54,27 @@ impl Spot {
     }
 }
 
+made_here! {
 /// What [`moved`] has to know of a block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Moves {
     /// In the order they were emitted.
-    pub spots: Vec<Spot>,
+    spots: Vec<Spot>,
     /// The block can't be moved: its form depends on its address in more than these fields.
-    pub pinned: bool,
+    pinned: bool,
+}
+}
+
+impl Moves {
+    /// In the order they were emitted.
+    pub fn spots(&self) -> &[Spot] {
+        &self.spots
+    }
+
+    /// The block can't be moved: its form depends on its address in more than these fields.
+    pub fn is_pinned(&self) -> bool {
+        self.pinned
+    }
 }
 
 /// How far a displacement from an instruction of a page reaches from the page's start.
@@ -136,7 +150,7 @@ pub fn moved(code: &[u8], moves: &Moves, from: u64, to: u64, page: u32, out: &mu
     move_to(out, moves.spots.iter().map(|&s| Some(s)), from, to, page)
 }
 
-/// [`moved`] in place, for a block that isn't [`pinned`](Moves::pinned). After a `None`, or with a spot that is `None`, `code` is of no use.
+/// [`moved`] in place, for a block that isn't [`pinned`](Moves::is_pinned). After a `None`, or with a spot that is `None`, `code` is of no use.
 pub fn move_to(code: &mut [u8], spots: impl IntoIterator<Item = Option<Spot>>, from: u64, to: u64, page: u32) -> Option<()> {
     let by = to.wrapping_sub(from);
     if !by.is_multiple_of(PAGE) || !movable(from) || !movable(to) {
