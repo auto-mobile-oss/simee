@@ -58,7 +58,9 @@ for want in "vda 03.0" "vdb 04.0" "vdc 05.0" "vdd 06.0" "vde 07.0"; do
   grep -qxF "$want" "$out/pci.txt" || fail "no disk at '$want'"
 done
 adb shell 'getevent -pl 2>/dev/null | grep -E "add device|name:"' | tr -d '\r' | tee "$out/input.txt"
-names=$(sed -n 's/.*name: *"\(.*\)"/\1/p' "$out/input.txt" | grep -E 'virtio|qwerty' | xargs)
+# By event number, the order the kernel found them in: getevent lists them as its directory read returns them, any way round.
+names=$(awk '/add device/ { event = $NF; sub(/.*event/, "", event) } /name:/ { split($0, part, "\""); print event, part[2] }' "$out/input.txt" |
+  sort -n | cut -d' ' -f2- | grep -E 'virtio|qwerty' | xargs)
 [ "$names" = "virtio_input_multi_touch_1 qwerty2 virtio_input_rotary" ] || fail "the input devices are: $names"
 # Android's radio service gives eth0 its address, and it doesn't get that far without graphics: root
 # does it here, with a rule past netd's, which know no network yet.

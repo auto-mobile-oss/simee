@@ -225,6 +225,7 @@ mod procgroup;
 pub(crate) use sim_api_core::progress;
 mod record;
 mod refuse_early;
+mod relocate;
 mod route;
 pub mod scene;
 mod scene_layout;
@@ -329,6 +330,17 @@ pub use sim_camera::device::DeviceKind;
 /// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
+
+/// A parameter `session_open`, `plan_runs` and `farm_status` take from the MCP server for a client
+/// limited to some devices: `{devices: [id], create?: bool}`, the only devices the session may take (and
+/// whether it may make one), whose runs count or that `headroom` counts. It only narrows a call; no schema lists it.
+pub const WITHIN: &str = "_within";
+
+/// How `pools {name}` and `pool_delete` answer for a pool that isn't there.
+pub const NO_POOL: &str = "no pool `";
+
+/// What the lease owner of a broker session starts with; the session's id follows.
+pub const SESSION_OWNER: &str = session_broker::OWNER;
 
 /// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
 pub use failure::RECORDING_HINT;

@@ -30,6 +30,10 @@ use crate::backend::Backend;
 use crate::policy::{AdmissionMode, ClientPolicy, Policy};
 use crate::tools::{self, VIEW_TOOL};
 
+mod reach;
+
+use reach::Limit;
+
 /// The tools every client confirms: they delete a device or data that nothing replaces (a file, an
 /// app and its data, a container, the keychain, a preference), kill a process, (for `shutdown`)
 /// stop a device this client didn't boot, (`unlink`) unpair a watch, which CoreSimulator may shut
@@ -113,7 +117,6 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "recording_events",
     "recording_export",
     "network_har",
-    "farm_ceiling",
     "tooling_policy",
     "tooling_pin",
     "tooling_cleanup",
@@ -161,7 +164,6 @@ pub fn confirm_sentence(tool: &str) -> String {
         "reclaim" => {
             "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected, or with `trim: true` removes regenerable data (logs, caches, wallpapers) from shut-down iOS simulators and keeps them, or with `dedupe: true` replaces their files identical to another's with clones and keeps them; the default plan only reads)"
         }
-        "farm_ceiling" => "when a client limited to some devices sets a limit (it holds every device of this user on the host)",
         "fault" => {
             "for `kind: kill` (the app's processes are killed; also a `kind: kill_profile` whose recipe stops, hibernates or revokes), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
         }
@@ -187,6 +189,8 @@ pub struct Safety {
     seal: RandomState,
     /// Devices the policy has just resolved, so a limited client's next call doesn't ask again.
     resolutions: Mutex<Resolutions>,
+    /// Session ids to their devices, which never change.
+    sessions: Mutex<HashMap<String, String>>,
 }
 
 /// How long the policy keeps a resolution. A device's UDID never changes and its name changes only
@@ -205,6 +209,7 @@ const LIFECYCLE: &[&str] = &[
     "clone",
     "create",
     "import",
+    "relocate",
     "erase",
     "reclaim",
     "tooling_cleanup",
@@ -212,6 +217,12 @@ const LIFECYCLE: &[&str] = &[
     "golden_ensure",
     "link",
     "unlink",
+    // A session or a pool makes, erases and deletes devices of its own.
+    "session_open",
+    "session_close",
+    "pool_run",
+    "pool_drain",
+    "pool_delete",
 ];
 
 /// The most resolutions kept: past it the expired go, and if none had, all do.
@@ -258,6 +269,7 @@ impl Safety {
             clients: Mutex::default(),
             seal: RandomState::new(),
             resolutions: Mutex::default(),
+            sessions: Mutex::default(),
         }
     }
 
@@ -266,7 +278,16 @@ impl Safety {
     /// with nothing created or booted, and has no named clients: whatever a scoped client
     /// declares as its name, it gets these rules.
     pub fn scoped(&self, narrow: impl FnOnce(&mut ClientPolicy)) -> Safety {
-        let mut policy = (*self.fallback).clone();
+        self.scoped_from(&self.fallback, narrow)
+    }
+
+    /// The same from the rules of `client` instead.
+    pub fn scoped_for(&self, client: &str, narrow: impl FnOnce(&mut ClientPolicy)) -> Safety {
+        self.scoped_from(&self.policy_for(client), narrow)
+    }
+
+    fn scoped_from(&self, policy: &ClientPolicy, narrow: impl FnOnce(&mut ClientPolicy)) -> Safety {
+        let mut policy = policy.clone();
         narrow(&mut policy);
         Safety {
             named: HashMap::new(),
@@ -275,6 +296,7 @@ impl Safety {
             clients: Mutex::default(),
             seal: RandomState::new(),
             resolutions: Mutex::default(),
+            sessions: Mutex::default(),
         }
     }
 
@@ -309,6 +331,21 @@ impl Safety {
         self.clients.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The device of each session a call was judged by, by the session's id.
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `client` may have a token for `device`, which `session_open` gave it (and made for
+    /// it, when `created`).
+    pub fn may_open(&self, backend: &dyn Backend, client: &str, device: &str, created: bool) -> Result<bool, String> {
+        let policy = self.policy_for(client);
+        if !policy.limited() {
+            return Ok(true);
+        }
+        Limit { safety: self, backend, client, policy: &policy }.opened(device, created)
+    }
+
     /// The rules of the client `name`.
     pub fn policy_for(&self, name: &str) -> Arc<ClientPolicy> {
         self.named.get(name).unwrap_or(&self.fallback).clone()
@@ -337,7 +374,7 @@ impl Safety {
         if !policy.read_only && policy.devices.is_none() {
             // No policy to apply, but its lifecycle calls change what a limited client's kept
             // resolutions say, whether they end well or not.
-            return Arc::new(Forgetting { inner: backend, safety: self.clone() });
+            return Arc::new(Forgetting { inner: backend, safety: self.clone(), client: client.to_owned() });
         }
         Arc::new(Guard { inner: backend, safety: self.clone(), client: client.to_owned(), policy })
     }
@@ -483,7 +520,7 @@ impl Safety {
         {
             return Verdict::Refuse(refusal);
         }
-        let sometimes = destructive_args(tool, args).or_else(|| ceiling_for_some(&policy, tool, args));
+        let sometimes = destructive_args(tool, args);
         // `perf_retention` with no limit named reads the settings; only a change can delete history.
         // A `tooling_install` dry run installs nothing: it reports what would run, so it asks nobody.
         let reads_only = (tool == "perf_retention"
@@ -523,6 +560,11 @@ impl Safety {
                 }
             }
             if let Err(refusal) = self.permit_links(backend, client, &policy, tool, args) {
+                return Verdict::Refuse(refusal);
+            }
+            if policy.limited()
+                && let Err(refusal) = (Limit { safety: self, backend, client, policy: &policy }).judge(tool, args)
+            {
                 return Verdict::Refuse(refusal);
             }
         }
@@ -613,7 +655,20 @@ impl Safety {
         let state = clients.entry(client.to_owned()).or_default();
         match tool {
             "boot" | "boot_many" => {
+                let clones = result["cloned"].as_array().into_iter().flatten().filter_map(|c| c["device"].as_str().map(str::to_owned));
+                state.created.extend(clones);
                 state.booted.extend(prepared.resolved.iter().filter(|d| !d.running).map(|d| d.udid.clone()));
+            }
+            // Devices made on the way: a pool's, a session's, clones of a golden.
+            "pool_run" => {
+                let made = result["passes"].as_array().into_iter().flatten().flat_map(|p| p["created"].as_array().into_iter().flatten());
+                state.created.extend(made.filter_map(|id| id.as_str().map(str::to_owned)));
+            }
+            "session_open" if result["created"] == true => {
+                state.created.extend(result["device"].as_str().map(str::to_owned));
+            }
+            "golden_ensure" if result["built"] == true => {
+                state.created.extend(result["golden"]["udid"].as_str().map(str::to_owned));
             }
             "create" | "clone" | "import" => {
                 let device = if tool == "import" { &result["device"] } else { result };
@@ -855,7 +910,7 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
 /// call's `platform` (`simee_api_camera::device::describe`: a saved `android:` or `ios:` kind, else an
 /// exact-case AVD id first, otherwise the simulator, `booted` included), so the policy must too (`Guard::permit_source`).
 fn named_devices(tool: &str, args: &Value) -> (Vec<String>, Vec<String>) {
-    let named = device_queries(tool, args);
+    let named = reach::also_named(tool, args).unwrap_or_else(|| device_queries(tool, args));
     let mut shown = Vec::new();
     let sources: &[&str] = match tool {
         "camera_link" => &["source"],
@@ -1091,10 +1146,6 @@ fn what_it_does(
         "install" => format!(
             "install `{}` on {on}; if the app there is newer or signed with another key, uninstall it first, with its data",
             text("path")
-        ),
-        "farm_ceiling" => format!(
-            "set the farm's limits ({args}; 0 clears one): they hold every boot of this user's simee processes on the host, not only \
-             this client's devices"
         ),
         "tooling_policy" => {
             let mut changes: Vec<String> = ["download", "apply", "delete"]
@@ -1346,8 +1397,6 @@ enum Destructive {
     /// A `network_flows` that reveals secrets (`reveal: true`), or a `network_har` that writes
     /// them (`bodies` or `reveal`).
     Reveals,
-    /// A `farm_ceiling` that sets the ceiling, from a client limited to some devices.
-    Ceiling,
     /// A `tooling_policy` that may loosen the policy, or a `tooling_pin` that unpins: only a person does.
     Loosens,
     /// A `tooling_cleanup` that runs a plan: it deletes.
@@ -1358,12 +1407,6 @@ enum Destructive {
     Installs,
     /// An `install` that may uninstall the app there, with its data (#4780).
     Replaces,
-}
-
-/// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
-/// holds every boot of this user's simee processes, so it asks first. Reading it doesn't.
-fn ceiling_for_some(policy: &ClientPolicy, tool: &str, args: &Value) -> Option<Destructive> {
-    (tool == "farm_ceiling" && sim_api::sets_farm_limits(args) && policy.devices.is_some()).then_some(Destructive::Ceiling)
 }
 
 /// The commands a `console` call sends.
@@ -1451,6 +1494,7 @@ fn unresolved_refusal(tool: &str, why: &str) -> String {
 /// A client without a policy: its calls run as they are, and a lifecycle call, however it ends,
 /// forgets what the policy kept of devices.
 struct Forgetting {
+    client: String,
     inner: Arc<dyn Backend>,
     safety: Arc<Safety>,
 }
@@ -1461,7 +1505,10 @@ impl Backend for Forgetting {
             return self.inner.call(method, params);
         }
         self.safety.forget_resolutions();
-        let ran = self.inner.call(method, params);
+        let ran = match method {
+            "session_open" => self.inner.open_session(&self.client, params),
+            _ => self.inner.call(method, params),
+        };
         self.safety.forget_resolutions();
         ran
     }
@@ -1552,6 +1599,10 @@ impl Guard {
 }
 
 impl Guard {
+    fn limit(&self) -> Limit<'_> {
+        Limit { safety: &self.safety, backend: &*self.inner, client: &self.client, policy: &self.policy }
+    }
+
     /// What the policy says about a call, before it runs: the read-only rule and, for a client
     /// limited to some devices, every device the call names; `cached` lets a device be judged by a
     /// resolution under [`RESOLUTION_TTL`] old.
@@ -1567,9 +1618,10 @@ impl Guard {
                  (docs/mcp-safety.md)"
             ));
         }
-        if self.policy.devices.is_none() {
+        if !self.policy.limited() {
             return Ok(());
         }
+        let limit = self.limit();
         let (mut queries, mut sources) = named_devices(method, params);
         if matches!(method, "clone" | "create" | "import" | "rename") {
             // A device made here is the client's to touch only if its name allows or created counts.
@@ -1587,11 +1639,7 @@ impl Guard {
         queries.dedup();
         sources.sort();
         sources.dedup();
-        if matches!(method, "streams" | "camera_links" | "traces") && params.get("device").is_none_or(Value::is_null) {
-            return Err(format!(
-                "{REFUSED}`{method}` without `device` lists every device's, and this client may touch only some: name a device"
-            ));
-        }
+        limit.judge(method, params)?;
         let set = call_set(params);
         for query in queries {
             self.permit(method, &query, set, call_platform(params), cached)?;
@@ -1621,32 +1669,31 @@ impl Guard {
                 self.permit(method, device, set, None, false)?;
             }
         }
-        // So is a trace. One that isn't listed has ended: its record is read as `perf_record` reads it.
+        // So is a trace. One that isn't listed has ended: its record is judged as `perf_record`'s is.
         if method == "trace_stop"
             && let Some(id) = params.get("trace_id").and_then(Value::as_str)
         {
             let traces = self.inner.call("traces", &json!({}))?;
             let live = traces["traces"].as_array().into_iter().flatten().find(|t| t["trace_id"] == id);
-            if let Some(device) = live.and_then(|t| t["device"].as_str()) {
-                self.permit(method, device, set, None, false)?;
+            match live.and_then(|t| t["device"].as_str()) {
+                Some(device) => self.permit(method, device, set, None, false)?,
+                None => limit.judge("perf_record", &json!({"id": id})).map_err(|e| e.replace("`perf_record`", "`trace_stop`"))?,
             }
         }
         // A recording is named by its id too, and judged by the device it records, which its manifest
         // says. One that can't be read can't be checked, so the call is refused.
-        if self.policy.devices.is_some()
-            && matches!(
-                method,
-                "record_status"
-                    | "record_stop"
-                    | "record_mark"
-                    | "recording"
-                    | "recording_events"
-                    | "recording_frame"
-                    | "recording_attach"
-                    | "recording_export"
-                    | "recording_delete"
-            )
-            && let Some(id) = params.get("id").and_then(Value::as_str)
+        if matches!(
+            method,
+            "record_status"
+                | "record_stop"
+                | "record_mark"
+                | "recording"
+                | "recording_events"
+                | "recording_frame"
+                | "recording_attach"
+                | "recording_export"
+                | "recording_delete"
+        ) && let Some(id) = params.get("id").and_then(Value::as_str)
         {
             let manifest = self.inner.call("recording", &json!({"id": id}))?;
             let device = manifest["device"]["id"].as_str().unwrap_or("");
@@ -1665,17 +1712,23 @@ impl Backend for Guard {
 
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
         self.authorize(method, params, true)?;
-        let restricted = self.policy.devices.is_some();
+        let restricted = self.policy.limited();
+        let narrowed = if restricted { self.limit().narrowed(method, params)? } else { None };
+        let sent = narrowed.as_ref().unwrap_or(params);
         let lifecycle = LIFECYCLE.contains(&method);
         if lifecycle {
             self.safety.forget_resolutions();
         }
-        let ran = self.inner.call(method, params);
+        let ran = match method {
+            "session_open" => self.inner.open_session(&self.client, sent),
+            _ => self.inner.call(method, sent),
+        };
         if lifecycle {
             self.safety.forget_resolutions();
         }
         let mut result = ran?;
         if restricted {
+            self.limit().show(method, params, &mut result)?;
             match method {
                 "devices" => {
                     if let Some(rows) = result.as_array_mut() {
