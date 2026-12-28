@@ -1264,8 +1264,6 @@ impl Env {
         let arch = if abi == "arm64-v8a" { "arm64" } else { abi };
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
-        let pointer_body = format!("avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget={target}\n", dir.display(), spec.name);
-        std::fs::write(&pointer, pointer_body).map_err(|e| io(&pointer, e))?;
         let (w, h, dpi) = spec.lcd;
         let yes_no = |b: bool| if b { "yes" } else { "no" };
         let config = format!(
@@ -1286,11 +1284,15 @@ impl Env {
         let base: String =
             config.lines().filter(|l| !spec.extra.iter().any(|(k, _)| l.split('=').next() == Some(k))).map(|l| format!("{l}\n")).collect();
         let cfg = dir.join("config.ini");
-        std::fs::write(&cfg, base + &lines(&spec.extra)).map_err(|e| io(&cfg, e))?;
+        write_synced(&cfg, &(base + &lines(&spec.extra)))?;
         if !spec.boot_props.is_empty() {
-            let boot = dir.join("boot.prop");
-            std::fs::write(&boot, lines(&spec.boot_props)).map_err(|e| io(&boot, e))?;
+            write_synced(&dir.join("boot.prop"), &lines(&spec.boot_props))?;
         }
+        relocate::sync_dir(&dir);
+        // The pointer last: a device that is listed after a power cut has its config (#3273).
+        let pointer_body = format!("avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget={target}\n", dir.display(), spec.name);
+        write_synced(&pointer, &pointer_body)?;
+        relocate::sync_dir(&self.avd_home);
         Ok(dir)
     }
 
@@ -1338,8 +1340,7 @@ impl Env {
                     _ => format!("{l}\n"),
                 })
                 .collect();
-            let cfg = dir.join("config.ini");
-            std::fs::write(&cfg, config).map_err(|e| io(&cfg, e))?;
+            write_synced(&dir.join("config.ini"), &config)?;
             let boot = src.dir.join("boot.prop");
             if boot.is_file() {
                 clone::clone_file(&boot, &dir.join("boot.prop"))?;
@@ -1415,7 +1416,7 @@ impl Env {
         static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = path.with_extension(format!("ini.{}.{n}.tmp", std::process::id()));
-        let written = std::fs::write(&tmp, out).map_err(|e| Error::Io(tmp.clone(), e)).and_then(|()| {
+        let written = write_synced(&tmp, &out).and_then(|()| {
             // The new file keeps the config's mode.
             if let Ok(meta) = std::fs::metadata(&path) {
                 let _ = std::fs::set_permissions(&tmp, meta.permissions());
@@ -1484,6 +1485,15 @@ pub fn sdk_socket(avd_dir: &Path) -> PathBuf {
 /// partition and the metadata partition that holds user data's encryption key, so the three stay
 /// consistent.
 pub const CLONED_DISKS: [&str; 3] = ["userdata.img", "cache.img", "encryptionkey.img"];
+
+/// Writes `text` to `path` and waits until the drive has it, so a power cut right after a device is made
+/// doesn't leave it with an empty config (#3273).
+fn write_synced(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    std::fs::File::create(path)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .map_err(|e| Error::Io(path.to_path_buf(), e))
+}
 
 /// Where running emulators advertise themselves (`pid_<pid>.ini`), as the SDK tools look for them:
 /// `~/Library/Caches/TemporaryItems/avd/running`. Stock emulator 37.2.13 writes there too, when its

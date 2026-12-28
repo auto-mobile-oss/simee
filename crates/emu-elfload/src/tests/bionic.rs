@@ -291,3 +291,110 @@ fn what_is_not_listed_is_missing() {
     assert_eq!((find(c"fork"), find(c"system"), find(c"")), (None, None, None));
     assert_eq!(find(c"stderr").is_some(), find(c"__sF").is_some());
 }
+
+#[test]
+fn text_and_numbers_are_as_the_headers_say() {
+    let (a, b) = (c"one,two;three", c",;");
+    let mut to = [0u8; 32];
+    // SAFETY: strings that end, and room for what is written.
+    unsafe {
+        assert_eq!(f!(c"strcspn", fn(*const c_char, *const c_char) -> usize)(a.as_ptr(), b.as_ptr()), 3);
+        assert_eq!(f!(c"strcasecmp", fn(*const c_char, *const c_char) -> c_int)(c"ABC".as_ptr(), c"abc".as_ptr()), 0);
+        f!(c"__strcpy_chk", fn(*mut u8, *const c_char, usize) -> *mut u8)(to.as_mut_ptr(), c"one".as_ptr(), 32);
+        f!(c"__strcat_chk", fn(*mut u8, *const c_char, usize) -> *mut u8)(to.as_mut_ptr(), c"two".as_ptr(), 7);
+        assert_eq!(text(&to), "onetwo");
+        assert_eq!(f!(c"__strlen_chk", fn(*const u8, usize) -> usize)(to.as_ptr(), 7), 6);
+        f!(c"__memset_chk", fn(*mut u8, c_int, usize, usize) -> *mut u8)(to.as_mut_ptr(), 0x41, 2, 2);
+        assert_eq!(text(&to), "AAetwo");
+        let is = |name: &CStr, c: c_int| named::<unsafe extern "C" fn(c_int) -> c_int>(name)(c);
+        assert_eq!((is(c"isspace", 11), is(c"isspace", -1), is(c"isxdigit", 'g' as c_int), is(c"isalpha", 0xe9)), (1, 0, 0, 0));
+        assert_eq!((is(c"toupper", 'z' as c_int), is(c"tolower", 'Z' as c_int), is(c"toupper", -1)), ('Z' as c_int, 'z' as c_int, -1));
+        assert_eq!(f!(c"log2", fn(f64) -> f64)(8.0), 3.0);
+        assert_eq!(f!(c"powf", fn(f32, f32) -> f32)(2.0, 10.0), 1024.0);
+        extern "C" fn order(a: *const c_void, b: *const c_void) -> c_int {
+            // SAFETY: elements of the array below.
+            let (a, b) = unsafe { (*a.cast::<i32>(), *b.cast::<i32>()) };
+            a.cmp(&b) as c_int
+        }
+        let mut n = [3, 1, 2];
+        f!(c"qsort", fn(*mut i32, usize, usize, extern "C" fn(*const c_void, *const c_void) -> c_int))(n.as_mut_ptr(), 3, 4, order);
+        assert_eq!(n, [1, 2, 3]);
+        let mut now = [0i64; 2];
+        assert_eq!(f!(c"gettimeofday", fn(*mut [i64; 2], *mut c_void) -> c_int)(&mut now, std::ptr::null_mut()), 0);
+        assert!(now[0] > 1_700_000_000 && (0..1_000_000).contains(&now[1]), "{now:?}");
+    }
+}
+
+#[test]
+fn a_file_is_mapped_locked_and_set_with_androids_numbers() {
+    let path = std::env::temp_dir().join(format!("simee-elfload-maps-{}", std::process::id()));
+    let name = CString::new(path.to_str().unwrap()).unwrap();
+    type Fcntl = unsafe extern "C" fn(c_int, c_int, *mut c_void) -> c_int;
+    let number = |n: usize| std::ptr::without_provenance_mut::<c_void>(n);
+    // SAFETY: a file of this test's own, and structures of Android's layout.
+    unsafe {
+        // O_RDWR | O_CREAT | O_TRUNC
+        let file = f!(c"open", fn(*const c_char, c_int, c_int) -> c_int)(name.as_ptr(), 0x242, 0o600);
+        assert!(file >= 0);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(f!(c"pwrite64", fn(c_int, *const u8, usize, i64) -> i64)(file, b"hello".as_ptr(), 5, 2), 5);
+        type Map = unsafe extern "C" fn(*mut c_void, usize, c_int, c_int, c_int, i64) -> *mut u8;
+        let map: Map = named(c"mmap");
+        let none = std::ptr::null_mut();
+        let at = map(none, 7, 1, 1, file, 0);
+        assert_eq!(std::slice::from_raw_parts(at, 7), b"\0\0hello");
+        assert_eq!(f!(c"munmap", fn(*mut u8, usize) -> c_int)(at, 7), 0);
+        // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, and no such file
+        let room = map(none, 0x8000, 3, 0x2_4022, 99, 0);
+        assert_eq!((*room, *room.add(0x7fff)), (0, 0));
+        assert_eq!(f!(c"mprotect", fn(*mut u8, usize, c_int) -> c_int)(room, 0x4000, 1), 0);
+        assert_eq!((map(none, 7, 1, 1, 99, 0).addr(), errno()), (usize::MAX, 9), "MAP_FAILED, EBADF");
+        assert_eq!((f!(c"mremap", fn(*mut u8, usize, usize, c_int) -> *mut u8)(room, 1, 2, 1).addr(), errno()), (usize::MAX, 12));
+
+        let fcntl: Fcntl = named(c"fcntl");
+        // F_SETFL to O_APPEND | O_NONBLOCK, F_GETFL
+        assert_eq!((fcntl(file, 4, number(0xc00)), fcntl(file, 3, none)), (0, 0xc02));
+        // F_WRLCK of bytes 1 to 3; what it asks about, F_GETLK, isn't in its own way: F_UNLCK.
+        let mut l = [1u64, 1, 3, 0];
+        assert_eq!(fcntl(file, 6, l.as_mut_ptr().cast()), 0);
+        assert_eq!(fcntl(file, 5, l.as_mut_ptr().cast()), 0);
+        assert_eq!(l[0] as u16, 2);
+        // F_DUPFD_CLOEXEC, F_GETFD
+        let other = fcntl(file, 1030, number(50));
+        assert!(other >= 50 && fcntl(other, 1, none) == 1);
+
+        let mut ends = [0 as c_int; 2];
+        assert_eq!(f!(c"pipe", fn(*mut c_int) -> c_int)(ends.as_mut_ptr()), 0);
+        assert_eq!(sys_write(ends[1]), 1);
+        // POLLIN | POLLRDNORM of one end, POLLOUT | POLLWRNORM of the other, and a file that isn't open
+        let mut files = [(ends[0], 0x41i16, 0i16), (ends[1], 0x104, 0), (999, 1, 0)];
+        assert_eq!(f!(c"poll", fn(*mut (c_int, i16, i16), u32, c_int) -> c_int)(files.as_mut_ptr(), 3, 0), 3);
+        assert_eq!(files.map(|f| f.2), [0x41, 0x104, 0x20]);
+        for f in [file, other, ends[0], ends[1]] {
+            f!(c"close", fn(c_int) -> c_int)(f);
+        }
+    }
+}
+
+#[test]
+fn a_write_past_a_buffer_ends_the_run() {
+    if super::mac::ends("bionic::a_write_past_a_buffer_ends_the_run", "FORTIFY: strcat: 7 bytes for a buffer of 6") {
+        let mut to = *b"one\0\0\0\0\0";
+        // SAFETY: the buffer is larger than it says.
+        unsafe { f!(c"__strcat_chk", fn(*mut u8, *const c_char, usize) -> *mut u8)(to.as_mut_ptr(), c"two".as_ptr(), 6) };
+    }
+}
+
+#[test]
+fn memory_is_not_both_written_and_run() {
+    if super::mac::ends("bionic::memory_is_not_both_written_and_run", "mmap") {
+        type Map = unsafe extern "C" fn(*mut c_void, usize, c_int, c_int, c_int, i64) -> *mut u8;
+        // SAFETY: a new mapping. PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS
+        unsafe { named::<Map>(c"mmap")(std::ptr::null_mut(), 0x4000, 7, 0x22, -1, 0) };
+    }
+}
+
+fn sys_write(file: c_int) -> isize {
+    // SAFETY: one byte.
+    unsafe { f!(c"write", fn(c_int, *const u8, usize) -> isize)(file, b"x".as_ptr(), 1) }
+}
