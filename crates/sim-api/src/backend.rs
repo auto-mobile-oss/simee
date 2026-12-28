@@ -476,14 +476,9 @@ pub fn run<C, N, S>(
     native: (impl FnOnce(&mut C) -> Result<N, String>, impl FnOnce(&mut C, N) -> Result<Value, String>),
     stock: (impl FnOnce(&mut C) -> Result<S, String>, impl FnOnce(&mut C, S) -> Result<Value, String>),
 ) -> Result<Value, String> {
-    let requested = Requested::parse(str_param(p, "backend"))?;
     let declared =
         declared(method, platform).unwrap_or(Declared { native: Support::All, stock: Support::Missing, mutating: mutating(method) });
-    let needs_os = matches!(declared.native, Support::Since(_)) || matches!(declared.stock, Support::Since(_));
-    let version = if needs_os { os(ctx) } else { None };
-    let plan = sim_core::backend::plan(requested, &declared, version).map_err(|e| format!("{method} on {}: {e}", platform.as_str()))?;
-    let (value, report) = sim_core::backend::run(&plan, declared.mutating, ctx, native, stock)?;
-    Ok(report.stamp(value))
+    sim_api_core::backend::run(method, platform, &declared, p, ctx, os, native, stock)
 }
 
 /// The fields of `method`'s result that legitimately differ between its two paths, which the

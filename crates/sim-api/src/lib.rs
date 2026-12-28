@@ -223,7 +223,7 @@ pub mod physical;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod pointer_mark;
 pub mod prefs;
-mod procgroup;
+pub(crate) use sim_api_core::procgroup;
 pub(crate) use sim_api_core::progress;
 mod record;
 mod refuse_early;

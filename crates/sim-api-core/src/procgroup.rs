@@ -8,7 +8,7 @@ use std::process::{Child, Command};
 
 /// The group a child was started in; see [`spawn`].
 #[derive(Debug)]
-pub(crate) struct Group {
+pub struct Group {
     id: u32,
     #[cfg(windows)]
     job: sim_winpipe::Job,
@@ -16,7 +16,7 @@ pub(crate) struct Group {
 
 /// Starts `command` in a group of its own. On unix this sets its process group; on Windows its
 /// creation flags (the child starts suspended until it is in its job).
-pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
+pub fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
     #[cfg(unix)]
     {
         use sim_core::hostfs::CommandExt;
@@ -34,13 +34,13 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
 
 impl Group {
     /// The leader's pid: on unix also the process group's id.
-    pub(crate) fn id(&self) -> u32 {
+    pub fn id(&self) -> u32 {
         self.id
     }
 
     /// Asks the group to finish, as Ctrl-C does (`xctrace` stops recording and saves on SIGINT). Only
     /// call it while the leader is unreaped, as [`Group::kill`]. Windows has no such signal: it kills.
-    pub(crate) fn interrupt(&self) -> bool {
+    pub fn interrupt(&self) -> bool {
         #[cfg(unix)]
         return i32::try_from(self.id)
             .ok()
@@ -52,7 +52,7 @@ impl Group {
 
     /// Kills every process in the group; whether that was delivered. Only call it while the
     /// leader is unreaped: on unix a reaped leader's id can be reused by another group.
-    pub(crate) fn kill(&self) -> bool {
+    pub fn kill(&self) -> bool {
         #[cfg(unix)]
         return kill_id(self.id);
         #[cfg(windows)]
@@ -69,7 +69,7 @@ impl Group {
 /// macOS finds nobody alive in it (zombies don't count). Linux doesn't finish a fork whose parent has
 /// a signal waiting, so once is enough, and there a zombie does count.
 #[cfg(unix)]
-pub(crate) fn kill_id(group: u32) -> bool {
+pub fn kill_id(group: u32) -> bool {
     use rustix::process::{Pid, Signal, kill_process_group};
     let Some(pid) = i32::try_from(group).ok().and_then(Pid::from_raw) else { return false };
     let mut delivered = false;
@@ -88,7 +88,7 @@ pub(crate) fn kill_id(group: u32) -> bool {
 /// Windows has no group to kill by id: a [`Group`]'s job does that, and a job whose handle closed
 /// (its process died without a stop) already took its children with it.
 #[cfg(not(unix))]
-pub(crate) fn kill_id(_: u32) -> bool {
+pub fn kill_id(_: u32) -> bool {
     false
 }
 
