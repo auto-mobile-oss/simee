@@ -78,7 +78,8 @@ decide() {
         is linux && echo true || echo false
       fi
       ;;
-    ondevice-android) is ondevice && echo true || echo false ;;
+    # host_app's end-to-end tests are a step of it, and start the Playground it builds.
+    ondevice-android) { is ondevice || is host_app; } && echo true || echo false ;;
     kvm-arm64-smoke) is arm64 && echo true || echo false ;;
     mac-cross-lint) { is lint || is desktop; } && echo true || echo false ;;
     windows-cross-lint) is lint && echo true || echo false ;;
@@ -102,7 +103,7 @@ fi
 
 job="${1:-}"
 scope_py="${SCOPE_PY:-scripts/ci-scope.py}"
-all='lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all'
+all='lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true host_app=true linux=true macos=true tests=all'
 
 scopes=
 range=$(python3 "$scope_py" range) || range=

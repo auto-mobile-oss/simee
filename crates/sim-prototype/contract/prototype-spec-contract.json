@@ -28034,7 +28034,7 @@
       "android": "material"
     },
     "topAppBar": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "divider": {
@@ -28050,11 +28050,12 @@
       "android": "material"
     },
     "dialog": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "The system's alert takes no content from a spec and its buttons no test ids. The node is laid out like one."
     },
     "menu": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "snackbar": {
@@ -28078,11 +28079,11 @@
       "android": "neutral"
     },
     "tabBar": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "bottomNav": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "bottomSheet": {

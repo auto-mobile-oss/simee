@@ -91,16 +91,23 @@ fn mirror(tag: &str) -> Mirror {
 
 impl Mirror {
     fn emu(&self, args: &[&str]) -> Output {
+        self.emu_with(args, &[])
+    }
+
+    /// With `vars` set, and otherwise nothing that says what is to run a guest.
+    fn emu_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_emu"))
             .args(args)
             .env("SDK_TEST_BASE_URL", format!("file://{}/repo", self.root.display()))
             .env("ANDROID_HOME", self.root.join("sdk"))
             .env("ANDROID_AVD_HOME", self.root.join("avd"))
             .env("HOME", self.root.join("home"))
-            // A prebuilt QEMU, where one is asked for (x86_64 Linux), is fetched from here: nowhere, never github.com.
-            .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", self.root.display()))
             .env_remove("ANDROID_SDK_ROOT")
             .env_remove("SIMEE_ACCEPT_ANDROID_SDK_LICENSE")
+            .env_remove("EMU_X86_BOARD")
+            .env_remove("EMU_X86_CPU")
+            .env_remove("EMU_QEMU")
+            .envs(vars.iter().copied())
             .output()
             .expect("emu runs")
     }
@@ -186,75 +193,64 @@ fn a_dry_run_names_what_a_boot_would_miss() {
     assert!(Path::new(&m.root).exists());
 }
 
-/// A QEMU that can't be fetched is a warning, not a failed provision: the image is installed and
-/// the AVD created (x86_64 Linux only; elsewhere there is no QEMU step).
+/// What asked for a guest in QEMU ends every start with the same error, before anything is downloaded, created or started.
 #[cfg(soft)]
 #[test]
-fn a_failed_qemu_download_warns_and_still_creates_the_avd() {
-    if !have_tools("a_failed_qemu_download_warns_and_still_creates_the_avd", PROVISION_TOOLS) {
+fn a_setting_that_asks_for_qemu_ends_the_start_with_nothing_done() {
+    if !have_tools("a_setting_that_asks_for_qemu_ends_the_start_with_nothing_done", PROVISION_TOOLS) {
         return;
     }
     let m = mirror("noqemu");
-    let out = Command::new(env!("CARGO_BIN_EXE_emu"))
-        .args(["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"])
-        // Asks for QEMU, which no guest needs otherwise.
-        .env("EMU_X86_BOARD", "qemu")
-        .env_remove("EMU_X86_CPU")
-        .env("SDK_TEST_BASE_URL", format!("file://{}/repo", m.root.display()))
-        .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", m.root.display()))
-        // A QEMU that doesn't exist: nothing usable on the host, so the fetch is tried.
-        .env("EMU_QEMU", m.root.join("no-such-qemu"))
-        .env("ANDROID_HOME", m.root.join("sdk"))
-        .env("ANDROID_AVD_HOME", m.root.join("avd"))
-        .env("HOME", m.root.join("home"))
-        .env_remove("ANDROID_SDK_ROOT")
-        .output()
-        .expect("emu runs");
-    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if stdout.contains("note: the prebuilt QEMU needs glibc") {
-        return; // a host whose glibc is too old (or musl) never tries the download
+    let provision =
+        ["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"];
+    let asked = [("EMU_X86_BOARD", "qemu"), ("EMU_QEMU", "/opt/no-such-qemu")];
+    let refused = |args: &[&str], (var, value): (&str, &str)| {
+        let out = m.emu_with(args, &[(var, value)]);
+        // `-accel-check` answers on stdout, as stock's does.
+        let said = [out.stdout, out.stderr].map(|s| String::from_utf8_lossy(&s).into_owned()).concat();
+        assert_eq!(out.status.code(), Some(1), "{var} {args:?}: {said}");
+        for want in [format!("{var}={value}: emu no longer runs guests in QEMU"), format!("Unset {var}"), "v0.6.0 was the last".into()] {
+            assert!(said.contains(&want), "{want} missing from: {said}");
+        }
+    };
+    for var in asked {
+        refused(&provision, var);
+        assert!(!m.sdk("platform-tools").exists() && !m.sdk("system-images").exists() && !m.root.join("avd").exists(), "{var:?}");
     }
-    assert!(out.status.success(), "provisioning goes on:\n{stdout}{stderr}");
-    assert!(stdout.contains("created TV"), "{stdout}");
-    for want in ["QEMU wasn't installed", "EMU_X86_BOARD=qemu emu -provision 34", "scripts/qemu-build.sh"] {
-        assert!(stderr.contains(want), "{want} missing from {stderr}");
+    m.ok(&provision);
+    let files = || {
+        let mut names: Vec<_> = m.root.join("avd/TV.avd").read_dir().expect("avd").flatten().map(|e| e.file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = files();
+    for var in asked {
+        refused(&["-avd", "TV", "-no-renderer", "-dry-run"], var);
+        refused(&["-avd", "TV", "-no-renderer", "-no-window"], var);
+        refused(&["-accel-check"], var);
+        assert_eq!(files(), before, "{var:?}: nothing was made for a start");
     }
-    assert_eq!(m.ok(&["-list-avds"]).trim(), "TV");
 }
 
-/// Nobody who doesn't name QEMU gets one: with KVM or without, and with `-accel off`, guests run on simee's own board.
+/// Nobody else hears of QEMU, and settings with which no guest starts don't keep an image from being installed.
 #[cfg(soft)]
 #[test]
-fn no_qemu_is_fetched_unless_it_is_named() {
-    if !have_tools("no_qemu_is_fetched_unless_it_is_named", PROVISION_TOOLS) {
+fn provisioning_without_qemu_named_says_nothing_of_it() {
+    if !have_tools("provisioning_without_qemu_named_says_nothing_of_it", PROVISION_TOOLS) {
         return;
     }
     let m = mirror("ownboard");
-    // The last two are settings with which no guest starts, KVM or not.
-    let not_a_board = "note: no guest starts with these settings, so no QEMU is fetched: ";
-    for (accel, board, said) in [
-        (None, None, "no QEMU needed: "),
-        (Some("off"), None, "no QEMU needed: "),
-        (Some("off"), Some("native"), not_a_board),
-        (None, Some("qemuu"), not_a_board),
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_emu"))
-            .args(["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-accept-licenses"])
-            .args(accel.iter().flat_map(|a| ["-accel", a]))
-            .env("EMU_X86_BOARD", board.unwrap_or_default())
-            .env_remove("EMU_X86_CPU")
-            .env_remove("EMU_QEMU")
-            .env("SDK_TEST_BASE_URL", format!("file://{}/repo", m.root.display()))
-            .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", m.root.display()))
-            .env("ANDROID_HOME", m.root.join("sdk"))
-            .env("ANDROID_AVD_HOME", m.root.join("avd"))
-            .env("HOME", m.root.join("home"))
-            .env_remove("ANDROID_SDK_ROOT")
-            .output()
-            .expect("emu runs");
+    let warning = "emu: warning: no guest starts here as things are: ";
+    for (accel, board, warned) in
+        [(None, "", None), (Some("off"), "", None), (Some("off"), "native", Some("drop -accel off")), (None, "qemuu", Some("use native"))]
+    {
+        let mut args = vec!["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-accept-licenses"];
+        args.extend(accel.iter().flat_map(|a| ["-accel", a]));
+        let out = m.emu_with(&args, &[("EMU_X86_BOARD", board), ("EMU_QEMU", "")]);
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success(), "{accel:?} {board:?}:\n{stdout}{stderr}");
-        assert!(stdout.contains(said), "{accel:?} {board:?}: {stdout}");
-        assert!(!stderr.contains("QEMU"), "{accel:?} {board:?}: {stderr}");
+        assert_eq!(stderr.contains(warning), warned.is_some(), "{accel:?} {board:?}: {stderr}");
+        assert!(warned.is_none_or(|why| stderr.contains(why)), "{accel:?} {board:?}: {stderr}");
+        assert!(!stdout.contains("QEMU") && !stderr.contains("QEMU"), "{accel:?} {board:?}: {stdout}{stderr}");
     }
 }

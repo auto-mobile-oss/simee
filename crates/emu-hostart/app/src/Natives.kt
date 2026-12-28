@@ -8,8 +8,6 @@ import java.io.File
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import java.nio.file.Files
-import java.nio.file.Paths
 import java.util.zip.ZipFile
 
 /** The natives nothing registered: found by the entry point ART gives one, and answered by a library made of them. */
@@ -32,6 +30,9 @@ object Natives {
 
   /** SystemClock's uptime on System.nanoTime()'s clock: a frame compares the two, and on a Mac they differ. */
   @JvmStatic external fun oneClock(systemClock: Class<*>): Boolean
+
+  /** Who a name is, and what this process and thread used: 0, a stub's answer, is none of Android's. */
+  @JvmStatic external fun processFacts(process: Class<*>, clock: Class<*>, debug: Class<*>): Boolean
 
   /** How many ms this process's threads but the calling one have run, together. */
   @JvmStatic external fun othersRan(): Long
@@ -74,24 +75,47 @@ object Natives {
   private fun entryOf(m: Method) = entry(artMethod.getLong(m))
 
   /** System.loadLibrary takes Android's own libraries too (crates/emu-elfload); original is what it was. */
-  @JvmStatic external fun loader(runtime: Class<*>, original: Long): Boolean
+  @JvmStatic external fun loader(runtime: Class<*>, system: Class<*>, original: Long): Boolean
+
+  /** Whether the loader is there, which also answers what follows. */
+  var hasLoader = false
+    private set
+
+  /** A file of /proc that this host has none of (crates/emu-elfload/src/bionic/proc.rs), open; -1 when it isn't one. */
+  @JvmStatic external fun proc(path: String): Int
+
+  /** This thread's number as on Android, where the main one's is the process's. */
+  @JvmStatic external fun threadId(): Int
 
   /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
-  fun loadLibraries(file: File, apk: File, dir: File) {
+  fun loadLibraries(file: File, apks: List<File>, dir: File) {
     dir.mkdirs()
-    ZipFile(apk).use { zip ->
+    for (apk in apks) ZipFile(apk).use { zip ->
       for (e in zip.entries()) {
         val name = e.name.substringAfterLast('/')
         if (e.name != "lib/arm64-v8a/$name" || !name.endsWith(".so")) continue
+        // The base's, as the package manager keeps the first of two with one name.
+        if (File(dir, name).exists()) continue
         zip.getInputStream(e).use { from -> File(dir, name).outputStream().use { from.copyTo(it) } }
-        // What a Mac's System.mapLibraryName has a library looked for as.
-        Files.createSymbolicLink(File(dir, name.removeSuffix(".so") + ".dylib").toPath(), Paths.get(name))
       }
     }
     System.load(file.path)
     val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
-    check(loader(Runtime::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
+    check(loader(Runtime::class.java, System::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
+    hasLoader = true
   }
+
+  /** This thread's Looper, for a library that has it watch files (crates/emu-elfload/src/looper.rs). */
+  @JvmStatic fun looper(): android.os.Looper? = android.os.Looper.myLooper()
+
+  /** Has the Looper call ready() with these, past any barrier: a watched file waits for no frame. */
+  @JvmStatic
+  fun post(looper: android.os.Looper, key: Long, events: Long): Any? {
+    android.os.Handler.createAsync(looper).post { ready(key, events) }
+    return null
+  }
+
+  @JvmStatic private external fun ready(key: Long, events: Long)
 
   /** The signature of a method a library has an id of; the loader asks (crates/emu-elfload/src/calls.rs). */
   @JvmStatic

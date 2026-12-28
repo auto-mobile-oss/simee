@@ -6194,11 +6194,37 @@ _RelocateResult = TypedDict("_RelocateResult", {
 
 
 class RelocateResult(_RelocateResult, total=False):
+    backend_used: str
     blocked: str
     copied: Literal["reflink", "sparse copy", "copy"]
+    fallback_reason: str
     free_bytes: float
     next: str
     note: str
+    previous_udid: str
+    relocated: RelocateResultRelocated
+    repathed: RelocateResultRepathed
+    udid: str
+
+
+class _RelocateResultRelocated(TypedDict):
+    checkpointed: float
+    files: float
+    links: float
+    relocate_s: float
+    verified: float
+
+
+class RelocateResultRelocated(_RelocateResultRelocated, total=False):
+    checkpoint_failed: List[str]
+    reindexed: List[str]
+
+
+class RelocateResultRepathed(TypedDict):
+    dropped: float
+    files: float
+    left: List[str]
+    links: float
 
 
 class _RenameResult(TypedDict):

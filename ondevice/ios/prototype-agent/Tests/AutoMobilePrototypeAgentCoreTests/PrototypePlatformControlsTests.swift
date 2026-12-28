@@ -18,6 +18,28 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertNil(try spec(theme: "").theme)
     }
 
+    func testTheNavigationTitleIsLargeForATallVariantUnlessTheSpecSays() throws {
+        func large(_ fields: String) throws -> Bool {
+            try decodeSpec("""
+            {"id":"bar","window":{"placement":{"type":"fullscreen"}},"root":{"type":"topAppBar","title":"Inbox"\(fields)}}
+            """).root.largeNavigationTitle
+        }
+        XCTAssertFalse(try large(""))
+        XCTAssertFalse(try large(",\"variant\":\"centerAligned\""))
+        XCTAssertTrue(try large(",\"variant\":\"medium\""))
+        XCTAssertTrue(try large(",\"variant\":\"large\""))
+        XCTAssertFalse(try large(",\"variant\":\"large\",\"ios\":{\"navigationTitle\":\"inline\"}"))
+        XCTAssertTrue(try large(",\"ios\":{\"navigationTitle\":\"large\"}"))
+    }
+
+    /// Its tag names the bar once; as a leaf it was copied onto the items and onto elements over them.
+    func testABarIsAContainerWhateverItsOnTap() {
+        for type in ["tabBar", "bottomNav", "topAppBar"] {
+            XCTAssertEqual(prototypeAccessibilityGrouping(type: type, tappable: true), .contain)
+            XCTAssertEqual(prototypeAccessibilityGrouping(type: type, tappable: false), .contain)
+        }
+    }
+
     func testSegmentsShareTheWidthAndMirrorInRightToLeft() {
         let size = CGSize(width: 300, height: 32)
         let ltr = PrototypeSegments(count: 3, size: size, rightToLeft: false)
@@ -57,5 +79,21 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertEqual(spec.root.selectedOption(state: session.state), 0)
         XCTAssertNil(spec.root.selectedOption(state: ["size": .string("xl")]))
         XCTAssertNil(spec.root.selectedOption(state: [:]))
+    }
+
+    func testAMenusDividersMakeSectionsAndEntriesKeepTheirIndex() throws {
+        func sections(_ items: String) throws -> [[String]] {
+            try decodeSpec("""
+            {"id":"menu","window":{"placement":{"type":"fullscreen"}},"state":{"open":true},
+             "root":{"type":"menu","openWhen":{"key":"open","equals":true},"items":[\(items)]}}
+            """).root.menuSections.map { $0.map { "\($0.index) \($0.entry.label)" } }
+        }
+        let divider = "{\"type\":\"divider\"}"
+        func item(_ label: String) -> String { "{\"label\":\"\(label)\"}" }
+        XCTAssertEqual(try sections([item("Cut"), item("Copy")].joined(separator: ",")), [["0 Cut", "1 Copy"]])
+        XCTAssertEqual(
+            try sections([divider, item("Cut"), divider, divider, item("Copy"), divider].joined(separator: ",")),
+            [["1 Cut"], ["4 Copy"]]
+        )
     }
 }

@@ -163,14 +163,12 @@ pub(crate) fn has(feature: Feature) -> bool {
     }
 }
 
-/// An error if a host with the extensions that `has` says can't run what a guest is offered.
+/// An error that names all it lacks if a host with the extensions that `has` says can't run what a guest is offered.
 pub(crate) fn can_run(offered: &Model, has: impl Fn(Feature) -> bool) -> Result<(), Error> {
     use Feature as F;
     let asked = [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B, F::AES, F::SHA, F::RDRAND, F::RDSEED];
-    match asked.into_iter().find(|&f| offered.has(f) && !has(f)) {
-        Some(f) => Err(Error::Unavailable(format!("simee's own x86-64 CPU offers the guest {f:?}, which this host's CPU lacks"))),
-        None => Ok(()),
-    }
+    let lacks: Vec<String> = asked.into_iter().filter(|&f| offered.has(f) && !has(f)).map(|f| format!("{f:?}")).collect();
+    if lacks.is_empty() { Ok(()) } else { Err(Error::Lacks(lacks.join(", "))) }
 }
 
 /// Where a thread's `struct rseq` is, from its thread pointer. `None` if the C library registers none: it isn't glibc 2.35 or later,

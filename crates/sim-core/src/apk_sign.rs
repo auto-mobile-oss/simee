@@ -79,7 +79,13 @@ pub struct Signing {
 
 /// The signers in `block` (the whole block [`block_len`] measured, from its leading size).
 pub fn signers(block: &[u8]) -> Signing {
-    let Some(pairs) = block.get(8..block.len().saturating_sub(FOOTER_LEN as usize)) else { return Signing::default() };
+    let Some((scheme, certificates)) = signer_certificates(block) else { return Signing::default() };
+    Signing { scheme: Some(scheme), certificates: certificates.iter().map(|der| crate::cert::hex(&sha2::Sha256::digest(der))).collect() }
+}
+
+/// The certificates behind [`signers`]' digests, as DER, and their scheme; `None` with no v2 or v3 signer.
+pub fn signer_certificates(block: &[u8]) -> Option<(&'static str, Vec<&[u8]>)> {
+    let pairs = block.get(8..block.len().saturating_sub(FOOTER_LEN as usize))?;
     let mut found: Vec<(u32, &[u8])> = Vec::new();
     let mut rest = pairs;
     while rest.len() >= 8 {
@@ -92,11 +98,11 @@ pub fn signers(block: &[u8]) -> Signing {
         if let Some((_, value)) = found.iter().find(|(i, _)| *i == id) {
             let certificates = certificates(value);
             if !certificates.is_empty() {
-                return Signing { scheme: Some(scheme), certificates };
+                return Some((scheme, certificates));
             }
         }
     }
-    Signing::default()
+    None
 }
 
 /// A sequence of u32-length-prefixed items.
@@ -118,16 +124,15 @@ fn first(bytes: &[u8]) -> Option<&[u8]> {
 
 /// The certificates of every signer in a v2 or v3 value: signers → signer → signed data →
 /// (digests, certificates).
-fn certificates(value: &[u8]) -> Vec<String> {
+fn certificates(value: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let Some(signers) = first(value) else { return out };
     for signer in items(signers) {
         let Some(signed) = first(signer) else { continue };
         let Some(certs) = items(signed).get(1).copied() else { continue };
         for der in items(certs) {
-            let digest = crate::cert::hex(&sha2::Sha256::digest(der));
-            if !out.contains(&digest) {
-                out.push(digest);
+            if !out.contains(&der) {
+                out.push(der);
             }
         }
     }
@@ -392,10 +397,13 @@ pub mod testing {
             };
             let method: u16 = if *deflate { 8 } else { 0 };
             let at = out.len() as u32;
-            let sizes = [(packed.len() as u32).to_le_bytes(), (data.len() as u32).to_le_bytes()].concat();
+            let mut crc = flate2::Crc::new();
+            crc.update(data);
+            // The checksum, and the sizes packed and not.
+            let sizes = [crc.sum(), packed.len() as u32, data.len() as u32].map(u32::to_le_bytes).concat();
             out.extend_from_slice(&[0x50, 0x4b, 3, 4, 20, 0, 0, 0]);
             out.extend_from_slice(&method.to_le_bytes());
-            out.extend_from_slice(&[0; 8]);
+            out.extend_from_slice(&[0; 4]);
             out.extend_from_slice(&sizes);
             out.extend_from_slice(&(name.len() as u16).to_le_bytes());
             out.extend_from_slice(&4u16.to_le_bytes());
@@ -404,7 +412,7 @@ pub mod testing {
             out.extend_from_slice(&packed);
             directory.extend_from_slice(&[0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0]);
             directory.extend_from_slice(&method.to_le_bytes());
-            directory.extend_from_slice(&[0; 8]);
+            directory.extend_from_slice(&[0; 4]);
             directory.extend_from_slice(&sizes);
             directory.extend_from_slice(&(name.len() as u16).to_le_bytes());
             directory.extend_from_slice(&[0; 12]);

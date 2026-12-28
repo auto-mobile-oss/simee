@@ -14,7 +14,7 @@
 //! - iOS: a device is its `launchd_sim` and every descendant; the UDID is the path segment its
 //!   arguments name before `/data` (`.../Devices/<UDID>/data/var/run/launchd_bootstrap.plist`).
 //! - simee's emulator: an `emu` started for an AVD (`-avd <name>`, `-avd=<name>` or `@<name>`) and
-//!   its descendants (a software-mode qemu, helpers).
+//!   its descendants (helpers; up to v0.6.0 a qemu).
 //! - The stock emulator: a `qemu-system-*` outside those trees that names an AVD, runs from the
 //!   SDK's `emulator/qemu/` directory or has an `emulator` launcher ancestor (a bare qemu also
 //!   backs colima, lima and podman machines, which aren't devices), with its descendants and its

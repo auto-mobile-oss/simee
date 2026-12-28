@@ -1,0 +1,39 @@
+name: Outside issue
+
+# Labels an issue `external` when its author is not in .github/trusted-authors, so the owner finds the
+# ones that wait for a decision. The label is for people: what keeps sessions from reading the issue is
+# scripts/issues.py and scripts/issue_gate.py (docs/development.md "Issues from outside").
+#
+# Anyone can start this run, so it checks nothing out and uses only the issue's number and its author's
+# login, as environment variables, never its title or body. The list is main's, over plain HTTPS.
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+concurrency:
+  group: outside-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # the label
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+        run: |
+          set -euo pipefail
+          trusted=$(curl -fsS --retry 3 "https://raw.githubusercontent.com/$REPO/main/.github/trusted-authors")
+          if grep -qixF -- "$AUTHOR" <<<"$trusted"; then
+            echo "#$NUMBER: a trusted author"
+          else
+            gh api -X POST "repos/$REPO/issues/$NUMBER/labels" -f 'labels[]=external' --silent
+            echo "#$NUMBER: labeled external"
+          fi

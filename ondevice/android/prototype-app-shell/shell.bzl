@@ -3,6 +3,7 @@
 SHELL_DEPS = [
     "//ondevice/android/protocol",
     "//ondevice/android/prototype-compose",
+    "//ondevice/android/prototype-recorder",
     "//ondevice/android/prototype-video-media3",
     "@maven//:androidx_activity_activity_compose",
     "@maven//:androidx_compose_foundation_foundation",

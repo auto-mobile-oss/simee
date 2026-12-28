@@ -990,7 +990,7 @@ mod tests {
     }
 
     impl Guest {
-        /// What a reboot under a VMM that goes on does to the device (QEMU's board): a reset, then a driver with new rings.
+        /// What a driver that starts over does to the device: a reset, then a driver with new rings.
         fn reboot(&mut self) {
             self.dev.reset();
             for q in [&mut self.rx, &mut self.tx] {

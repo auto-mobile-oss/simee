@@ -1637,9 +1637,15 @@ class PrototypeRuntime(
       name = write.path,
       payload = prototypeDataWritePayload(write, revision),
     )
-    if (platformModulesStarted && spec.queuesMedia()) configureSpecModules()
+    if (platformModulesStarted) {
+      if (spec.queuesMedia()) configureSpecModules()
+      else mediaSessions.forEach { it.useData(spec.data) }
+    }
     return null
   }
+
+  private val mediaSessions: List<PrototypeMediaSession>
+    get() = platformRegistry.modules.filterIsInstance<PrototypeMediaSession>()
 
   /** Whether a media player's queue is in `/data`, where a data action can edit it. */
   private fun PrototypeSpec.queuesMedia(): Boolean =

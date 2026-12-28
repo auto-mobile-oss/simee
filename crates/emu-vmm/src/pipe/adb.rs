@@ -393,7 +393,7 @@ enum Answer {
     Settled,
     /// Nothing listens there yet.
     Refused,
-    /// The vsock device was reset with the offer unanswered, as when a guest on QEMU's board reboots: its worker forgets
+    /// The vsock device was reset with the offer unanswered, as when a guest's driver starts over: its worker forgets
     /// the offer, and the next boot's adbd hasn't heard of the client.
     Dropped,
     /// The guest didn't answer in time.

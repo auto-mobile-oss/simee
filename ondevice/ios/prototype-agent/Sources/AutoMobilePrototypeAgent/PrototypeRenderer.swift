@@ -368,7 +368,8 @@
                 "switch", "checkbox", "button", "slider", "chip", "radioGroup", "listItem", "iconButton",
                 "fab", "segmentedButton", "topAppBar", "timePicker", "datePicker", "dialog", "snackbar", "searchBar",
                 "menu", "popover", "tooltip",
-                "select",
+                // An item runs the bar's `onTap`; the bar itself is no button (#4074).
+                "select", "tabBar", "bottomNav",
             ].contains(node.type)
         }
 
@@ -476,10 +477,10 @@
             case "pager":
                 PagerView(node: node, model: model)
             case "tabBar":
-                navBar
+                Group { if platformInputs { platformTabBar } else { navBar } }
                     .modifier(PrototypeBarClip(fraction: node.onScroll == "hide" ? barFraction : 0))
             case "bottomNav":
-                bottomNavBar
+                Group { if platformInputs { platformTabBar } else { bottomNavBar } }
                     .modifier(PrototypeBarClip(fraction: node.onScroll == "hide" ? barFraction : 0))
             case "bottomSheet", "popover":
                 sheet
@@ -513,7 +514,13 @@
                     PrototypeSegmentedButtonView(node: node, model: model)
                 }
             case "topAppBar":
-                PrototypeTopAppBarView(node: node, model: model, style: style, title: interpolated(node.title))
+                if platformInputs {
+                    PrototypePlatformNavigationBarView(
+                        node: node, model: model, style: style, title: interpolated(node.title)
+                    )
+                } else {
+                    PrototypeTopAppBarView(node: node, model: model, style: style, title: interpolated(node.title))
+                }
             case "divider":
                 PrototypeDividerView(node: node, style: style)
             case "badge":
@@ -539,12 +546,12 @@
             case "datePicker":
                 PrototypeDatePickerView(node: node, model: model)
             case "dialog":
-                PrototypeDialogView(
-                    node: node,
-                    model: model,
-                    title: interpolated(node.title),
-                    text: node.text.map(interpolated)
-                )
+                let title = interpolated(node.title), text = node.text.map(interpolated)
+                if platformInputs {
+                    PrototypePlatformDialogView(node: node, model: model, title: title, text: text)
+                } else {
+                    PrototypeDialogView(node: node, model: model, title: title, text: text)
+                }
             // These bodies are reached only from the hoisted modal layer.
             case "tooltip":
                 PrototypeTooltipBubble(node: node, model: model)
@@ -941,6 +948,16 @@
             return 0
         }
 
+        private var platformTabBar: some View {
+            PrototypePlatformTabBarView(
+                node: node,
+                model: model,
+                selection: { navSelection },
+                showsLabels: PrototypeBarScroll.showsNavigationLabel(behavior: node.onScroll, fraction: barFraction),
+                insets: safeAreaLayout.navInsets
+            )
+        }
+
         private var bottomNavBar: some View {
             let items = node.items ?? []
             let showsLabel = PrototypeBarScroll.showsNavigationLabel(behavior: node.onScroll, fraction: barFraction)
@@ -1146,7 +1163,12 @@
                 ))
                 // Keep dead-tap consumption outermost so its simultaneous gesture accompanies
                 // the node's tap handlers instead of winning inner-first gesture arbitration.
-                .modifier(PrototypeHandledTapModifier(node: node, model: model))
+                .modifier(PrototypeHandledTapModifier(
+                    node: node,
+                    model: model,
+                    // UIKit's bar consumes its taps itself: a gesture here would lay a button over its tabs.
+                    ownsTaps: platformInputs && ["tabBar", "bottomNav"].contains(node.type)
+                ))
                 .modifier(IdentifierModifier(
                     // The search bar's editable field owns the node identifier.
                     identifier: node.type == "searchBar" ? nil : node.testTag,
@@ -1339,13 +1361,14 @@
     private struct PrototypeHandledTapModifier: ViewModifier {
         let node: PrototypeNode
         let model: PrototypeModel
+        var ownsTaps = false
 
         private var handlesTap: Bool {
-            node.onTap != nil || node.onDoubleTap != nil || [
+            !ownsTaps && (node.onTap != nil || node.onDoubleTap != nil || [
                 "textField", "searchBar", "switch", "checkbox", "button", "slider", "chip",
                 "radioGroup", "listItem", "iconButton", "fab", "segmentedButton", "timePicker",
                 "datePicker", "tabBar", "bottomNav", "select",
-            ].contains(node.type)
+            ].contains(node.type))
         }
 
         @ViewBuilder

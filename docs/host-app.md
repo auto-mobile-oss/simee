@@ -2,7 +2,8 @@
 
 `host_app` (#4487) starts an APK's activity on **host ART**, Android's runtime as a process on this host, does a
 list of steps in it, says what each showed, and ends. No device, no emulator, no KVM, and nothing left running.
-[`prototype` with `device: host-art`](prototype.md#with-no-device-host-art) is the one caller that keeps its app running, to patch it.
+[`prototype` with `device: host-art`](prototype.md#with-no-device-host-art) is the one caller that keeps its app running. A patch to
+the spec's data, its state or a whole node changes that app; another window, theme, storage or asset takes a new one.
 
 It is experimental. No Android system runs behind the app: simee answers what the app asks of one, and where it
 only had a default answer it says so. Use it to see a screen quickly; use a device to decide that an app works.
@@ -22,6 +23,12 @@ An Apple silicon Mac or Linux x86_64, with the runtime, layoutlib and system ima
 [host_test](host-test.md)'s `framework` takes; `--install` fetches the first two, checked against their pins. The
 first run also builds a small C library, which needs a C compiler (`xcode-select --install`, or gcc or clang).
 
+## Bundles
+
+Many apps come as a base APK with splits. `host_app` takes an `.apkm`, an `.xapk`, an `.apks` or a directory with the
+APKs in it, and uses the base, every feature, and the splits for arm64, English and the density nearest to the
+screen's 420 dpi. It unpacks them once and keeps the last few. Parts of different apps or versions are refused.
+
 ## The sandbox
 
 The app's code is confined before it starts. It can write only in its run's own folder, which is gone afterwards, and
@@ -34,7 +41,7 @@ and gets none of your shell's environment. The answer has `sandboxed: true`.
   macOS 27.3.1).
 - **`host_app` hasn't been tested on a Mac with System Integrity Protection on**, which is how macOS ships. The runs so far
   were on Macs with it off.
-- **Linux has no sandbox yet**, so a run there needs `--no-sandbox`.
+- **Linux has no sandbox yet** (#5814), so a run there needs `--no-sandbox`.
 - An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
   `--timeout-s`.
 
@@ -116,5 +123,24 @@ on the network and a native library that doesn't load here always make a run ine
   inside it.
 - A native library that doesn't load here is listed because the APK has it, whether or not the app asks for it.
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
-- `host_app` has been run with one app, our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64
-  (Android 15).
+- `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
+  it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
+  stayed on a splash screen or a message. Known gaps are `AndroidKeyStore` (#5806) and `WebView` (#5775).
+
+## What works on a Mac and on Linux
+
+Linux's cells are from a pass on x86_64 (Android 15, the Playground that CI built on main) on 2026-12-28, the Mac's from runs on
+Apple silicon (Android 16 runtime) the same day. An empty cell means there is no result to give.
+
+| Feature | Mac | Linux | Issue |
+|---|---|---|---|
+| Playground, 18 steps (`e2e_host_app`, all six tests, no skip) | passes, in the sandbox | passes | |
+| Playground walked by hand, 15 screens, 33 steps | | passes; text, fonts and icons drew, but three tab labels break inside a word | #5816 |
+| `host_test` end to end (`e2e_host_test`, ten tests) | | passes after a filter fix; one needs Bazel | |
+| `emu-hostart`'s tests with `--run-ignored all` | pass | 55 pass | |
+| Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | none: `--no-sandbox` | #5814 |
+| `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | refused: no sandbox, and the test is compiled for a Mac only | #5814 |
+| A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
+| The APK's native libraries | load, with simee's own loader | listed as `library`, not loaded | #5573 |
+| Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |
+| Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |

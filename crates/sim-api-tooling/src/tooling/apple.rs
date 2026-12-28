@@ -426,7 +426,10 @@ mod mac {
     /// process group with nothing on stdin (a prompt reads end of file and the tool stops), until it
     /// ends or the call is cancelled (`setup::run_command`).
     pub fn setup_exec(step: &setup::Step) -> super::super::setup::Exec {
-        use super::super::setup::{CANCEL_GRACE, Exec, run_command};
+        use super::super::setup::{CANCEL_GRACE, Exec, make_directory, run_command};
+        if let Err(tail) = make_directory(step) {
+            return Exec::Failed { status: "not started".into(), tail };
+        }
         let mut cmd = if step.sudo {
             let mut c = Command::new("/usr/bin/sudo");
             c.arg("-n").args(&step.argv);

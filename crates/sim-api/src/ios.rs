@@ -59,6 +59,7 @@ mod paste;
 mod privacy;
 mod prototype;
 mod ready;
+pub(crate) mod relocate;
 mod resources;
 mod rows;
 mod shake;
@@ -1270,13 +1271,13 @@ impl Session {
         self.open.clone()
     }
 
-    fn ctx(&mut self) -> Result<&Context, String> {
+    pub(crate) fn ctx(&mut self) -> Result<&Context, String> {
         let set = self.set.clone()?;
         let open = &self.open;
         self.ctxs.get_or_try(&set, || open(set.as_deref())).map(|ctx| &*ctx)
     }
 
-    fn device(&mut self, p: &Value) -> Result<Device, String> {
+    pub(crate) fn device(&mut self, p: &Value) -> Result<Device, String> {
         let q = str_param(p, "device").unwrap_or("booted");
         let device = self.ctx()?.device(q).map_err(|e| e.to_string())?;
         if !sim_core::device::is_udid(q) {

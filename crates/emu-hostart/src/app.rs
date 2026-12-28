@@ -170,27 +170,28 @@ fn framework_key(host: &Host<'_>) -> Result<Vec<u8>> {
 }
 
 /// `apk`, or a copy of it that ART maps its code from: from one whose dex files are compressed, as release builds'
-/// are, ART unpacks all of them into its memory at each start. A copy is kept by the hash of its APK, the last few.
+/// are, ART unpacks all of them into its memory at each start. A copy is kept by the hash of its APK, the last few. Of a
+/// bundle, a directory with the APKs in it that this host wants.
 pub fn mappable(apk: &Path, cache: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<PathBuf> {
     mapped::app(apk, &cache.join("apks"), canceled)
 }
 
-/// The native libraries an APK carries that won't load here, by file name: all of them where there is no [`LOADER`],
+/// The native libraries an app ([`mappable`]'s file or directory) carries that won't load here, by file name: all of them where there is no [`LOADER`],
 /// and those it has no arm64 build of where there is.
-pub fn not_loaded(apk: &Path) -> Result<Vec<String>> {
-    not_loaded_with(LOADER.is_some(), apk)
+pub fn not_loaded(app: &Path) -> Result<Vec<String>> {
+    not_loaded_with(LOADER.is_some(), app)
 }
 
-fn not_loaded_with(loader: bool, apk: &Path) -> Result<Vec<String>> {
-    let file = std::fs::File::open(apk).map_err(Error::io(apk))?;
-    let zip =
-        zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| Error::Setup(format!("{}: not an APK: {e}", apk.display())))?;
+fn not_loaded_with(loader: bool, app: &Path) -> Result<Vec<String>> {
     let named = |n: &str| {
         let mut parts = n.split('/');
         let (lib, abi, file, end) = (parts.next(), parts.next()?, parts.next()?, parts.next());
         (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| (file.to_owned(), abi == "arm64-v8a"))
     };
-    let all: Vec<(String, bool)> = zip.file_names().filter_map(|n| named(&n.ok()?)).collect();
+    let mut all: Vec<(String, bool)> = Vec::new();
+    for apk in mapped::apks(app)? {
+        all.extend(mapped::open(&apk)?.file_names().filter_map(|n| named(&n.ok()?)));
+    }
     let loads = |file: &str| loader && all.iter().any(|(f, arm64)| *arm64 && f == file);
     let mut found: Vec<String> = all.iter().filter(|(f, _)| !loads(f)).map(|(f, _)| f.clone()).collect();
     found.sort();
@@ -259,7 +260,19 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     paths.extend(f.native_lib.parent().map(Path::to_owned));
     paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
     paths.extend([host.resources.to_owned(), host.resources.with_file_name("platform.xml")]);
+    paths.extend(shared_libraries(host.resources));
     paths
+}
+
+/// The JARs beside `resources` an app's manifest can name with `uses-library`: a dot in the name tells them from the
+/// system's own, as in the program's `App.kt`.
+fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
+    let files = resources.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|f| f.path());
+    let mut jars: Vec<_> = files
+        .filter(|p| p.extension().is_some_and(|e| e == "jar") && p.file_stem().is_some_and(|s| s.to_string_lossy().contains('.')))
+        .collect();
+    jars.sort();
+    jars
 }
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
@@ -272,6 +285,12 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
+    // Where no native library loads, an app without an arm64 build of its own runs as any other: `not_loaded` names them.
+    if LOADER.is_some() {
+        mapped::for_arm64(req.apk)?;
+    }
+    let signers: Vec<String> = mapped::signers(req.apk)?.iter().map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
+    put("signers.txt", signers.join("\n").as_bytes())?;
     let text = |p: &Path| p.display().to_string();
     let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);

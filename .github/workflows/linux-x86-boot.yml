@@ -13,13 +13,14 @@ name: Linux x86 boot
 # (scripts/ci/x86-native-boot.sh and x86-native-graphics.sh say what they check). The `user` job goes
 # the documented way with nothing naming a board: `simee tooling setup`, `create`, `boot` and
 # `shutdown`, and fails if a QEMU is fetched or runs (scripts/ci/x86-user-boot.sh, #4826): once on KVM, and
-# once with /dev/kvm gone, where simee's own x86-64 CPU runs the guest (#4841). Times on a
+# once with /dev/kvm gone, where simee's own x86-64 CPU runs the guest (#4841). A pull request runs
+# this when it touches the board; main also when it touches anything `emu` or `simee` is built from. Times on a
 # hosted runner aren't docs/benchmarks.md numbers (docs/research/bench-protocol.md).
 
 on:
   workflow_dispatch:
   pull_request:
-    paths: &paths
+    paths:
       - "crates/emu-ioapic/**"
       - "crates/emu-pciaddr/**"
       - "crates/emu-rammap/**"
@@ -51,6 +52,7 @@ on:
       - "scripts/ci/x86-native-graphics.sh"
       - "scripts/ci/x86-native-profile.sh"
       - "scripts/ci/x86-profile-check.py"
+      - "scripts/ci/x86-soft-boot.sh"
       - "scripts/ci/x86-user-boot.sh"
       - "crates/emu-vmm/src/profile/**"
       - "crates/emu-vmm/src/clock.rs"
@@ -62,9 +64,131 @@ on:
       - "scripts/ci/png-drawn.py"
       - ".github/actions/enable-kvm/**"
       - ".github/workflows/linux-x86-boot.yml"
+  # A push to main runs when the change can reach what `cargo build -p simee-emu -p simee` compiles
+  # on Linux: every crate those two pull in, the lockfile and the toolchain. Not: tests, examples,
+  # benches and docs, and the files that build gates off Linux from another file (macOS-only modules
+  # behind a `#[cfg] mod` line, the Objective-C only they include). A file gated off only by its own
+  # `#![cfg]` stays in (editing it alone can turn it on). Later patterns win over earlier ones.
+  # `scripts/ci-scope.py check` (CI's `checks` job, scripts/check.sh) fails when a file that build
+  # reads is skipped, or a crate it doesn't build is named.
   push:
     branches: [main]
-    paths: *paths
+    paths:
+      - "apps/emu/**"
+      - "apps/simee/**"
+      - "crates/emu-avd/**"
+      - "crates/emu-ext4/**"
+      - "crates/emu-fdt/**"
+      - "crates/emu-gfxstream/**"
+      - "crates/emu-hvf/**"
+      - "crates/emu-kvm/**"
+      - "crates/emu-x86walk/**"
+      - "crates/emu-lapic/**"
+      - "crates/emu-x86cache/**"
+      - "crates/emu-x86cpu/**"
+      - "crates/emu-x86dec/**"
+      - "crates/emu-x86gen/**"
+      - "crates/emu-x86interp/**"
+      - "crates/emu-x86math/**"
+      - "crates/emu-x86run/**"
+      - "crates/emu-x86soft/**"
+      - "crates/emu-hostart/**"
+      - "crates/emu-elfload/**"
+      - "crates/emu-elfmath/**"
+      - "crates/emu-libset/**"
+      - "crates/emu-sdk/**"
+      - "crates/emu-sparse/**"
+      - "crates/emu-virtq/**"
+      - "crates/emu-ioapic/**"
+      - "crates/emu-pciaddr/**"
+      - "crates/emu-rammap/**"
+      - "crates/emu-ticks/**"
+      - "crates/emu-adbframe/**"
+      - "crates/emu-blockmath/**"
+      - "crates/emu-erofsmath/**"
+      - "crates/emu-diskmath/**"
+      - "crates/emu-gpumath/**"
+      - "crates/emu-guestclock/**"
+      - "crates/emu-netpkt/**"
+      - "crates/emu-peermem/**"
+      - "crates/emu-pipeframe/**"
+      - "crates/emu-vsockcredit/**"
+      - "crates/emu-vmm/**"
+      - "crates/sim-android/**"
+      - "crates/sim-api/**"
+      - "crates/sim-api-core/**"
+      - "crates/sim-prefs-links/**"
+      - "crates/sim-api-camera/**"
+      - "crates/sim-api-tooling/**"
+      - "crates/sim-api-record/**"
+      - "crates/sim-api-stream/**"
+      - "crates/sim-apple-tooling/**"
+      - "crates/sim-audio/**"
+      - "crates/sim-bundle/**"
+      - "crates/sim-camera/**"
+      - "crates/sim-core/**"
+      - "crates/emu-proto/**"
+      - "crates/sim-a11y/**"
+      - "crates/sim-coresim/**"
+      - "crates/sim-debug/**"
+      - "crates/sim-encode/**"
+      - "crates/sim-host/**"
+      - "crates/sim-hostclock/**"
+      - "crates/sim-mcp/**"
+      - "crates/sim-netshape/**"
+      - "crates/sim-plan/**"
+      - "crates/sim-png/**"
+      - "crates/sim-prototype/**"
+      - "crates/sim-body/**"
+      - "crates/sim-recording/**"
+      - "crates/sim-rtc/**"
+      - "crates/sim-trace/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - ".cargo/**"
+      - "rust-toolchain.toml"
+      - ".github/actions/rust-toolchain/**"
+      - ".github/actions/enable-kvm/**"
+      # What the jobs run.
+      - "scripts/x86-boot-stage.sh"
+      - "scripts/ci/fetch-sysimg-file.py"
+      - "scripts/ci/x86-native-boot.sh"
+      - "scripts/ci/x86-native-clock.sh"
+      - "scripts/ci/x86-native-ends.sh"
+      - "scripts/ci/x86-native-graphics.sh"
+      - "scripts/ci/x86-native-profile.sh"
+      - "scripts/ci/x86-profile-check.py"
+      - "scripts/ci/x86-soft-boot.sh"
+      - "scripts/ci/x86-user-boot.sh"
+      - "scripts/ci/png-drawn.py"
+      - ".github/workflows/linux-x86-boot.yml"
+      - "!**/*.md"
+      - "!**/tests/**"
+      - "!**/tests.rs"
+      - "!**/examples/**"
+      - "!**/benches/**"
+      - "!crates/emu-gfxstream/src/channel.rs"
+      - "!crates/emu-gfxstream/src/macho.rs"
+      - "!crates/emu-hvf/src/ffi.rs"
+      - "!crates/emu-hvf/src/hv.rs"
+      - "!crates/emu-sparse/src/macos.rs"
+      - "!crates/emu-vmm/src/hv/hvf.rs"
+      - "!crates/emu-vmm/src/hv/kvm.rs"
+      - "!crates/emu-vmm/src/hv/whpx.rs"
+      - "!crates/emu-vmm/src/machine.rs"
+      - "!crates/sim-api/native/displaytool.entitlements"
+      - "!crates/sim-api/native/displaytool.m"
+      - "!crates/sim-api/src/duo.rs"
+      - "!crates/sim-api/src/ios.rs"
+      - "!crates/sim-coresim/src/carplay.rs"
+      - "!crates/sim-coresim/src/display.rs"
+      - "!crates/sim-coresim/src/error.rs"
+      - "!crates/sim-coresim/src/hid.rs"
+      - "!crates/sim-coresim/src/procs.rs"
+      - "!crates/sim-coresim/src/rt.rs"
+      - "!crates/sim-coresim/src/service.rs"
+      # The `boot` job's example.
+      - "crates/emu-vmm/examples/x86_boot.rs"
 
 concurrency:
   group: linux-x86-boot-${{ github.ref }}
@@ -77,8 +201,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
-  RUST_BACKTRACE: short
-  RUSTUP_MAX_RETRIES: 10
+  # RUST_BACKTRACE and RUSTUP_MAX_RETRIES are set where they're used, not here: rust-cache's key
+  # hashes them, and the workflows that restore the `user` job's entry don't set them.
   # simee's own renderer by name: without it emu refuses to boot, where by default it would run
   # Google's and these checks would pass on that one (#2102).
   SIMEE_RENDERER_SOURCE: fork
@@ -90,6 +214,9 @@ jobs:
   boot:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      RUST_BACKTRACE: short
+      RUSTUP_MAX_RETRIES: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,8 +311,10 @@ jobs:
       matrix:
         part: [boot, ends]
     env:
-      # Accepts the Android SDK License for what `emu -provision` downloads, as software-mode.yml does.
+      # Accepts the Android SDK License for what `emu -provision` downloads.
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      RUST_BACKTRACE: short
+      RUSTUP_MAX_RETRIES: 10
     steps:
       - name: Paths
         run: |
@@ -322,11 +451,12 @@ jobs:
         if: matrix.cpu == 'soft'
         run: sudo rm -f /dev/kvm
       - uses: ./.github/actions/rust-toolchain
-      # `simee` is most of the workspace: main's entry of the same two crates, never saved here.
+      # `simee` is most of the workspace. Main's KVM leg saves the entry; the other leg, pull requests
+      # and the workflows that build the same two crates (such as bench-linux.yml) only restore it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: software-mode
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && matrix.cpu == 'kvm' }}
       - name: Build simee and emu
         run: cargo build --locked --release -p simee-emu -p simee
       # What docs/install.md has a user install: the renderer links to these.
@@ -337,6 +467,13 @@ jobs:
       - name: Set up, create, boot and shut down with simee
         timeout-minutes: 30
         run: scripts/ci/x86-user-boot.sh target/release/simee user ${{ matrix.cpu }}
+      # The image, CPUs and memory the software mode workflow booted in QEMU until v0.6.0 (#5252).
+      - name: Boot API 36 default from golden user data, tap, stop both ways
+        if: matrix.cpu == 'soft'
+        timeout-minutes: 30
+        run: |
+          target/release/emu -provision 36 -tag default -abi x86_64
+          scripts/ci/x86-soft-boot.sh target/release/emu target/release/simee soft
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
@@ -355,5 +492,6 @@ jobs:
           name: linux-x86-user-${{ matrix.cpu }}
           path: |
             user/
+            soft/
             ${{ runner.temp }}/avd/*.avd/simee/console.log
           if-no-files-found: ignore

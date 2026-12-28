@@ -13,6 +13,7 @@ package simee.host
 import android.app.ActivityThread
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.Signature
 import android.graphics.Bitmap
 import android.os.Looper
 import android.os.ServiceManager
@@ -58,6 +59,27 @@ object HostApp {
     }
     Spans.write()
     write("done", JSONObject())
+    over = true
+  }
+
+  /** Whether the run ended by itself. */
+  @Volatile private var over = false
+
+  /** What a thread threw and nobody caught, before the app's own handler is told, which may end the process. */
+  @Volatile private var uncaught: String? = null
+
+  /** An app may end its own process, as one does that can't go on: said, with where it did. */
+  private fun tellAnExit() {
+    method(Thread::class.java, "setUncaughtExceptionPreHandler", 1)
+      .on(null, Thread.UncaughtExceptionHandler { t, e -> uncaught = "on ${t.name}: ${trace(e)}" })
+    Runtime.getRuntime().addShutdownHook(Thread {
+      if (over) return@Thread
+      val by = Thread.getAllStackTraces().entries.find { (_, s) -> s.any { it.className == "java.lang.Runtime" && it.methodName == "exit" } } ?: return@Thread
+      val where = by.value.dropWhile { it.className != "java.lang.Runtime" }.joinToString("") { "\n\tat $it" }
+      val first = uncaught?.let { "$it\n" } ?: ""
+      write("failed", JSONObject().put("error", "the app ended its own process").put("stack", "${first}ended on ${by.key.name}:$where".take(6000)).put("stood_in", StoodIn.take()))
+      write("done", JSONObject())
+    })
   }
 
   /** A run with no app: which of the framework's natives this host lacks, once all that answer them are there. */
@@ -83,6 +105,7 @@ object HostApp {
         Runtime.getRuntime().halt(0)
       }
     }
+    tellAnExit()
     val config = Spans.of("configuration") { configuration() }
     val fakes = FakeServices()
     field(ServiceManager::class.java, "sCache").set(null, fakes)
@@ -95,16 +118,18 @@ object HostApp {
     method(android.app.ActivityThread::class.java, "initializeMainlineModules", 0).on(null)
     val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
-    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, permissions) }
+    val signers = File(work, "signers.txt").readLines().filter { it.isNotBlank() }.map(::Signature)
+    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers) }
     permissions.app = app
+    // What /proc says of the process, which some apps read their own name from.
+    File(work, "cmdline").writeText("${app.info.processName}\u0000")
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling("libsimee_loader.dylib")
-    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, File(apk), File(app.info.nativeLibraryDir)) }
+    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir)) }
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
-    val thread = Spans.of("bind_application") { bind(app, config) }
-    stack.thread = thread
+    val thread = Spans.of("bind_application") { bind(app, config) { stack.thread = it } }
     if (token != null) live?.attach(token)
     frames()
     val component = ComponentName(app.name, activity.ifEmpty { app.launcher() })
@@ -158,13 +183,14 @@ object HostApp {
       check(Natives.streamedAssets(android.content.res.AssetManager::class.java)) { "AssetManager's descriptors were not replaced" }
     }
     SystemProperties.set("debug.choreographer.vsync", "false")
-    libcore.io.Libcore.os = Offline(libcore.io.Libcore.os)
+    libcore.io.Libcore.os = Offline(libcore.io.Libcore.os, work.path)
     // Asked of the file system /data is on, which a host has none of: no database would open.
     field(Class.forName("android.database.sqlite.SQLiteGlobal"), "sDefaultPageSize").set(null, 4096)
     if (kotlin.math.abs(System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()) > 1000) {
       check(Natives.oneClock(SystemClock::class.java)) { "SystemClock was not put on System.nanoTime()'s clock" }
       Natives.clockAnswered = true
     }
+    check(Natives.processFacts(android.os.Process::class.java, SystemClock::class.java, android.os.Debug::class.java)) { "Process's natives were not replaced" }
     noMemoryReports()
     System.setProperty("java.io.tmpdir", work.path)
     if (Looper.myLooper() == null) @Suppress("DEPRECATION") Looper.prepareMainLooper()
@@ -207,7 +233,7 @@ class Session(private val screen: Screen) {
   fun run(step: JSONObject, answer: JSONObject) {
     fun number(k: String) = step.getDouble(k).toFloat()
     when (val name = step.getString("do")) {
-      "observe" -> { answer.put("xml", screen.observe().orStep { "the app has no window" }.toString()); return }
+      "observe" -> { answer.put("xml", screen.observe().orStep { screen.none() }.toString()); return }
       "screenshot" -> { File(step.getString("path")).outputStream().use { screen.picture().compress(Bitmap.CompressFormat.PNG, 100, it) }; return }
       "tap", "hold" -> {
         val (x, y) = if (step.has("text")) find(step.getString("text")) else number("x") to number("y")
@@ -224,7 +250,7 @@ class Session(private val screen: Screen) {
 
   /** The middle of the first element with this text or description. */
   private fun find(text: String): Pair<Float, Float> {
-    val seen = screen.observe().orStep { "the app has no window" }
+    val seen = screen.observe().orStep { screen.none() }
     val (_, at) = seen.nodes.find { it.first.equals(text, ignoreCase = true) }.orStep { "nothing on the screen says \"$text\"" }
     return at.exactCenterX() to at.exactCenterY()
   }

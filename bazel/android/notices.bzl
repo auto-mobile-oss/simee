@@ -42,8 +42,8 @@ maven_artifacts = rule(
     doc = "A text file of the Maven artifacts `deps` package, one coordinate a line.",
 )
 
-def third_party_notices(name, deps, notices, licenses):
-    """`<name>/res/raw/aboutlibraries.json`, the notices ProtoViewer's licenses screen reads.
+def third_party_notices(name, deps, notices, licenses, text_of = None, out = None):
+    """`<name>/res/raw/aboutlibraries.json`, the notices ProtoViewer's licenses screen reads, or a text file.
 
     The build fails when `notices` isn't exactly the artifacts the app packages, or one has a
     license `licenses` doesn't have: a dependency nobody reviewed never ships.
@@ -53,16 +53,19 @@ def third_party_notices(name, deps, notices, licenses):
       deps: what the app packages (its library).
       notices: each artifact's name, owner and license, as scripts/ondevice-bazel-pin.py writes them.
       licenses: the reviewed licenses, one JSON file each with the full text.
+      text_of: what the app is, for a text file of its libraries and their license texts instead.
+      out: that text file.
     """
     maven_artifacts(name = name + "_artifacts", deps = deps)
     native.genrule(
         name = name,
         srcs = [":" + name + "_artifacts", notices, "//ondevice/android:maven.MODULE.bazel"] + licenses,
-        outs = [name + "/res/raw/aboutlibraries.json"],
+        outs = [out or name + "/res/raw/aboutlibraries.json"],
         cmd = " ".join([
             "python3 $(location //bazel/android:notices.py) --out $@",
             "--artifacts $(location :%s_artifacts) --pins $(location //ondevice/android:maven.MODULE.bazel)" % name,
             "--notices $(location %s)" % notices,
-        ] + ["--license $(location %s)" % f for f in licenses]),
+            "--license",
+        ] + ["$(locations %s)" % f for f in licenses] + (["--text '%s'" % text_of] if text_of else [])),
         tools = ["//bazel/android:notices.py"],
     )

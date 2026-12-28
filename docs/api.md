@@ -115,9 +115,10 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
   `ANDROID_EMULATOR_HOME`, `ANDROID_USER_HOME`; `ANDROID_HOME`, `ANDROID_SDK_ROOT`), `host.toml`, the saved SDK location
   (`tooling_sdk`), the platform's default.
 - **Changing one moves nothing.** `doctor` says when the usual AVD directory still has devices.
-  `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`; Android only so far). Moving the files is tested on
-  APFS, exFAT, ext4, XFS, Btrfs, tmpfs, overlay and NFS 4.2. On Linux with KVM a device moved to XFS and then to exFAT
-  booted on each with its data; no boot after a move to another volume has been tested on macOS.
+  `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`). Moving an Android device's files is tested on
+  APFS, exFAT, ext4, XFS, Btrfs, tmpfs, overlay and NFS 4.2; on Linux with KVM one moved to XFS and then to exFAT booted on
+  each with its data, and no boot after such a move has been tested on macOS. An iOS 27.2 simulator moved to another APFS
+  volume and one moved to exFAT each booted there with an app, its data and a setting (docs/storage.md, "Moving a device").
 - For other tools in your own shell, `doctor` prints the `export` line. `emu` reads simee's variables itself.
 - An SDK directory that doesn't exist yet is where installs go.
 - `identity` and `doctor` list these too: `avd`, `android_sdk` and, on a Mac, `ios_device_set` (`path` is null for the

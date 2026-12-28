@@ -8,13 +8,13 @@ x86_64 Linux build machine on Fly.io. Cargo stays the build every check and rele
 
 ```bash
 bazel test //crates/... //apps/...                 # the unit tests, on this machine
-bazel test --config=rbe //crates/... //apps/...    # the same, compiled and run on grotz (Linux x86_64)
+bazel test --config=rbe-rust //crates/... //apps/... # the same, compiled and run on grotz (Linux x86_64)
 scripts/bazel-gen.py                               # rewrite the BUILD files after a Cargo change
 ```
 
-`bazelisk`, or any `bazel` that reads `.bazelversion`, is the only thing to install. `--config=rbe`
-needs a Linux x86_64 client. From a Mac, the test that runs locally (below) can't use the Linux
-tools that grotz built.
+`bazelisk`, or any `bazel` that reads `.bazelversion`, is the only thing to install. `--config=rbe-rust`
+needs a Linux x86_64 client for all of it. From a Mac, the test that runs locally (below) can't use the Linux
+tools that grotz built: leave it out, as `scripts/rust-grotz-test.sh` does.
 
 ## Using grotz
 
@@ -56,6 +56,39 @@ open. It answered again when Bazel gave up on those calls, after the 10 minutes 
 machines don't help with that. `--config=cache` now allows a cache call 60 s, Bazel's default, so the same stop should cost
 about a minute; that holds for `--config=rbe` too, since the limit doesn't count the time an action runs. Bazel fails a build whose first call, for
 the server's capabilities, is never answered.
+
+### Rust tests from a Mac
+
+```bash
+scripts/rust-grotz-test.sh          # the full unit tests on grotz, or here with cargo when grotz fails
+scripts/rust-grotz-test.sh --list   # which packages that covers, and which not
+```
+
+Compile with `cargo` while you work, which is faster for a small change, and run this before a push. It says at the end where the
+tests ran and what it left out: the packages Bazel doesn't build (the emulator's, mostly), the integration tests, clippy and
+all code for macOS, since grotz builds for Linux. `SIMEE_GROTZ=off` runs the same packages here.
+
+Measured on 2026-12-28 from a busy Mac, once each:
+
+| Changed | grotz, tests included | `cargo` here, compiling only |
+| --- | --- | --- |
+| Shared code | 147 s | 19 to 46 s |
+| Only the CLI | 32 to 36 s | 11 s |
+| Everything | 308 s | 368 s on two cores |
+
+The tests of the same packages then took `cargo` 1,071 to 1,285 s on one core; more cores weren't measured. Results are shared
+with CI: a Mac's first run found 726 of its 730 steps in grotz's cache.
+
+### Backtraces from grotz
+
+`--config=rbe-rust` links programs without symbol names, because grotz's cache is full and they are much of it. A full
+build stores 2.25 GB with it and 3.10 GB without, the programs 1.10 GB and 1.95 GB (2026-12-28, the same 1,537 files;
+all 44 test targets pass both ways). A test that panics on grotz still prints its message with file and line, but its
+backtrace has no function names. To see them, run the test here:
+
+```bash
+RUST_BACKTRACE=1 cargo test -p <crate> <test name>
+```
 
 ## What it covers
 
@@ -230,10 +263,11 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   Coil and the Compose BOM (85 artifacts changed): every version equal but two. AndroidX's constraints
   ask for `lifecycle-service` 2.11.0 and `viewpager2` 1.1.0-beta02 beside the versions Bazel has of
   their siblings; Gradle resolved each module alone, where they don't meet, at 2.6.2 and 1.0.0.
-- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages.
+- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages, and the
+  templates of stamped apps carry the same list with the license texts as `assets/licenses.txt` (#5713).
   Bazel collects them from the app's dependencies (`third_party_notices`, `bazel/android/notices.bzl`),
-  and `protoviewer/notices.json` says what each one's POM does: name, owner, license. The pin script writes
-  that file when it re-pins. The app's build fails when the file isn't exactly what the app packages,
+  and each app's `notices.json` says what each one's POM does: name, owner, license. The pin script writes
+  those files when it re-pins. An app's build fails when its file isn't exactly what the app packages,
   when an artifact declares no license, or when a license isn't in `protoviewer/license-config/licenses/`:
   read a new license first, then add its full text there and its pattern to `bazel/android/notices.py`'s
   `SPDX`. A POM doesn't say what a native library was built from, or that a project's own files name
@@ -282,7 +316,8 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `debuggable` is false that way (rules_android made every `fastbuild` app debuggable);
   `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
-  Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
+  Gradle allows); `bazel/rules_android-r8-memory.patch` gives R8 a 2 GB heap, not 8, and tells
+  Bazel what it takes ("Memory on a 16 GB machine" below); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
   friend paths into two modules, as control-proxy's tests do.
 - **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
   prototype renderer, the saved-prototype store, the template apps, ProtoViewer or CtrlProxy packages a
@@ -298,10 +333,21 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `baseline-prof.txt` are kept for a port; commit f6ba2c6eb is the last with the Gradle side.
 - **Android Studio** can't open `ondevice/android` as a project any more. Google's Bazel plugin for it is
   untried here.
-- **CI.** The job builds and tests with `--config=cache`, with no Actions cache for what Bazel
+- **CI.** The job builds and tests on grotz (`--config=rbe-android`), and on the runner when grotz fails or the
+  pull request comes from a fork, with no Actions cache for what Bazel
   downloads ([build.md](build.md#the-on-device-repository-cache-2026-12-23)):
   grotz caches every action, so a pull request recompiles and retests only the modules its change
-  reaches. The actions run on the runner; now that the SDK is an input like any other, running them
-  on grotz is an experiment to measure (#4431). A warm run is about 5,600 cache lookups, so the
+  reaches. A warm run is about 5,600 cache lookups, so the
   job runs with `--jobs=64`: the lookups wait on the network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
   that the runner ran out of space.
+- **Memory on a 16 GB machine.** Bazel starts as many local actions as fit two thirds of the machine's memory, by what each says it
+  takes. rules_android starts R8 with an 8 GB heap and says nothing (Bazel then counts 250 MB), and a test that says nothing
+  counts 100 MB. So the kernel killed R8 on mek's machines. A patch (`bazel/rules_android-r8-memory.patch`) now gives R8 a 2 GB heap and counts 2.5 GB;
+  each Android test process counts 2 GB (`resources:memory` in `bazel/android/defs.bzl`; they took 1.1 to 2.2 GB). R8 on the bigger
+  template app, 8 processors, 2026-12-28, once each: 3.7 GB at its peak with an 8 GB heap, 2.2 GB with 2 GB, 1.5 GB with 1 GB, the same
+  `classes.dex` every time, in 50 to 69 s. Bazel's own server and idle Kotlin workers aren't counted.
+- **Places on grotz.** A grotz machine runs 16 actions at once and shares its 16 cores among them, however many
+  threads each has. An Android module's tests ask for two of those places (`min-cores` in `bazel/android/defs.bzl`): each
+  JVM kept 1.0 to 2.0 cores busy (nine test processes one at a time on a Mac, 2026-12-28, once each). Set only `min-cores`: `max-cores` needs
+  cgroups v2, which grotz's machines lack. grotz honors it: 24 actions that sleep 10 s took 23 s, and 71 s
+  with `min-cores` 8 (2026-12-28, once each).

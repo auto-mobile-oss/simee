@@ -7,11 +7,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Runs [block] while the prototype [id] is on the device, or returns false. */
-fun interface PrototypeShownGate {
-  suspend fun whileShown(id: String, block: () -> Unit): Boolean
-}
-
 /**
  * Answers the device media requests (#4055): `put_prototype_media_item`, `list_prototype_media`,
  * `read_prototype_media` and `remove_prototype_media`. Every request gets one `prototype_result`.

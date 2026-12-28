@@ -164,9 +164,13 @@ Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, c
 `map` one. The app stamped from a template is about its size.
 
 R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
-`base` was 25,533,103 B. A prototype names its icons in its spec, where R8 can't see them, so
+`base` was 25,557,679 B. A prototype names its icons in its spec, where R8 can't see them, so
 `prototype-app-shell/icon_keep_rules.py` writes the rules that keep them from the contract's `iconName`, and the
 `shrunk_icons` tests fail when a template lacks one.
+
+The licenses of the libraries in an app, full texts included, are in the APK as `assets/licenses.txt`
+(`unzip -p app.apk assets/licenses.txt`), which stamping keeps (#5713). A template's build fails when it links a
+library whose license nobody read (docs/bazel.md "License notices").
 
 A spec whose template isn't built is refused with that template's name. An APK says in its `capabilities.json`
 which template it is. simee takes `--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process
@@ -177,7 +181,6 @@ It is refused, with nothing written, when:
 
 - the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders; a map, when
   `--template` names `base`);
-- the spec records: an app doesn't have `audioRecorder` yet, and the error names `prototype_platform_audioRecorder_v1`;
 - `requires.background` names work that needs a foreground service;
 - an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
@@ -240,7 +243,7 @@ says which way a call went: `host_art`, `ctrlproxy` or `prototype_agent`.
 | Change | What happens |
 | --- | --- |
 | `/data`, `/state` or a whole node (`replaceNode`) | `patch` changes the running app; it keeps the rest of its state |
-| anything else: the window, the theme, storage, the requirements, an asset, the label | `patch` refuses it and says so; `show` the new spec, which starts a new app with the spec's own state (`restarted: true`) |
+| anything else: the window, the theme, storage, the requirements, an asset, the label | `patch` refuses it and says so; `show` the new spec, which starts a new app with the spec's own state (`restarted: true`); its revisions go on from the last |
 
 - A patch's `screen` says when the change was on the screen: `first_frame_ms` and `last_frame_ms` count from the request's arrival in
   the app, `texts` is what the screen says then, and `settled` is false for an animation that goes on. It is null when the app
@@ -382,8 +385,8 @@ also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, nam
 the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
 An image or a recording is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
 full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM or Ogg: such an
-item has no size, duration or thumbnail there. No node plays a video item yet: a
-`videoPlayer` whose source names one stops with `source_not_found`.
+item has no size, duration or thumbnail there. CtrlProxy and the iOS agent don't play an item yet: a player
+whose source names one stops with `source_not_found`.
 
 Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
 left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
@@ -417,6 +420,18 @@ writes the recording there as a device media item (mono AAC, `audio/mp4`, `sourc
   android.permission.RECORD_AUDIO`. On iOS the app the agent runs in is asked, so its Info.plist needs
   `NSMicrophoneUsageDescription`; without it, or without an audio input, the module isn't there.
 
+In an app made with `prototype_stamp` (#5704) the same calls work, with these differences:
+
+- The first `start` asks for the microphone with Android's own dialog, and records once the user allows it.
+  "Don't allow" is `permission_denied`; after two refusals Android shows no dialog any more. Where the
+  app can't ask, for one because the device has no microphone, `start` is `unavailable`.
+- The app declares `RECORD_AUDIO` only when the spec has `microphone` in `requires.permissions`, which the
+  validator demands of a spec with an `audioRecorder` call.
+- The app can play the recording: a player whose source is `{"data": "/data/note"}` loads it as soon as `stop` has
+  written it there, and loads again for the next one.
+- Recordings are in the app's cache and no host can pull them. They are deleted when the activity is closed or
+  made again, as after a rotation, and what a killed process left goes at the next start.
+
 To do without a microphone, answer the calls:
 
 ```json
@@ -428,8 +443,9 @@ The first shows `recording` and opens no microphone. The second takes exactly on
 recording if one runs. The level can't be simulated. On simee's own Android emulator `mic_source {source:
 "tone"}` gives the guest a sound to record.
 
-CtrlProxy and the agent of `prototype_launch` advertise `prototype_platform_audioRecorder_v1`. ProtoViewer, the
-iOS Viewer, saved prototypes and stamped apps don't record.
+CtrlProxy, the stamped app shell and the agent of `prototype_launch` advertise `prototype_platform_audioRecorder_v1`. On
+Android those two are the only ones that link `ondevice/android/prototype-recorder`, where the recorder is.
+ProtoViewer, the iOS Viewer and saved prototypes don't record.
 
 ## Bluetooth Low Energy
 
@@ -702,10 +718,15 @@ mismatch and on a fixture that now matches but is still listed
 | `select` | a pop-up button with the system menu |
 | `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
+| `tabBar`, `bottomNav` | `UITabBar` |
+| `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
+| `menu` | the system's menu, opened at its parent; before iOS 17.4 the Material one |
+| `dialog` | laid out as the system's alert, which takes no content from a spec and gives its buttons no test ids |
 | `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
 
 Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
-option already chosen still runs `onTap`. A list item's trailing switch, the bars, dialogs, menus and
+option already chosen still runs `onTap`. The tag of a tab bar names the bar, and
+its items go by their labels; `onScroll: minimize` leaves their icons, still named. A list item's trailing switch and
 sheets are still drawn as Material. Android's look is Material 3 either way.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
@@ -812,8 +833,9 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
   `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
   it, by a slider for one, seeks once it has rested for 250 ms.
-- **What it plays.** Uploads, and the media saved with a prototype that CtrlProxy opens from its shortcut: a source
-  is `{asset}`, or `{data}` that names one. A URL is refused with
+- **What it plays.** Uploads, the media saved with a prototype that CtrlProxy opens from its shortcut and, in a
+  stamped app, its voice notes: a source is `{asset}`, or `{data}` that names one, on Android loaded again when
+  a write to `/data` names another. A URL is refused with
   `blocked_egress` before any player exists, because playing one through the network switch and the egress
   policy isn't written yet. Media3 is linked without an HTTP client and gets files and packaged assets only.
   iOS refuses WebM and Ogg with `unsupported_format` and says why: AVFoundation can't open them.

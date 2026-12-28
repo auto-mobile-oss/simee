@@ -88,32 +88,36 @@ fn the_playgrounds_screens_are_walked() {
     assert!(!v["steps"][19]["elements"].as_array().expect("elements").is_empty());
 }
 
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/emu-hostart/app/fixture")
+}
+
 /// The fixture that broadcasts to itself, packed with the SDK's `aapt2`; none without one.
 fn broadcasts(to: &Path) -> Option<()> {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/emu-hostart/app/fixture");
+    let library = fixture().join("../../../emu-elfload/src/tests/libfixture.so");
+    pack(
+        &fixture().join("AndroidManifest.xml"),
+        &[("classes.dex", fixture().join("Broadcasts.dex")), ("lib/arm64-v8a/libfixture.so", library)],
+        to,
+    )
+}
+
+/// An APK of a manifest and files.
+fn pack(manifest: &Path, files: &[(&str, PathBuf)], to: &Path) -> Option<()> {
     let sdk = sdk_root()?;
     let aapt2 = std::fs::read_dir(sdk.join("build-tools")).ok()?.flatten().map(|d| d.path().join("aapt2")).filter(|p| p.is_file()).max()?;
     let platform =
         std::fs::read_dir(sdk.join("platforms")).ok()?.flatten().map(|d| d.path().join("android.jar")).filter(|p| p.is_file()).max()?;
-    let out = Command::new(aapt2)
-        .arg("link")
-        .arg("--manifest")
-        .arg(here.join("AndroidManifest.xml"))
-        .arg("-I")
-        .arg(platform)
-        .arg("-o")
-        .arg(to)
-        .output();
+    let out = Command::new(aapt2).arg("link").arg("--manifest").arg(manifest).arg("-I").arg(platform).arg("-o").arg(to).output();
     let out = out.expect("aapt2 runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let apk = std::fs::OpenOptions::new().read(true).write(true).open(to).expect("the APK");
     let mut apk = zip::ZipWriter::new_append(apk).expect("a zip");
     let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    apk.start_file("classes.dex", stored).expect("an entry");
-    std::io::copy(&mut std::fs::File::open(here.join("Broadcasts.dex")).expect("the dex"), &mut apk).expect("copied");
-    apk.start_file("lib/arm64-v8a/libfixture.so", stored).expect("an entry");
-    let library = here.join("../../../emu-elfload/src/tests/libfixture.so");
-    std::io::copy(&mut std::fs::File::open(library).expect("the library"), &mut apk).expect("copied");
+    for (name, file) in files {
+        apk.start_file(*name, stored).expect("an entry");
+        std::io::copy(&mut std::fs::File::open(file).expect("the file"), &mut apk).expect("copied");
+    }
     apk.finish().expect("written");
     Some(())
 }
@@ -165,6 +169,7 @@ fn broadcasts_go_as_on_a_phone() {
     of.sort_unstable();
     let want = [
         ("nothing here answers: simee.fixture.NOBODY", false),
+        ("nothing here receives: simee.fixture.EARLY", true),
         ("nothing here receives: simee.fixture.GUARDED", true),
         ("nothing here receives: simee.fixture.LACKED", true),
         ("nothing here receives: simee.fixture.STICKY", true),
@@ -223,4 +228,63 @@ fn a_media_session_opens() {
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
+}
+
+/// An app finds its own content provider by each of its names, with the metadata AndroidX's FileProvider asks for, and
+/// the size of /data; the same when another activity of its starts the screen and ends.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_content_provider_is_found_by_name() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-sharing");
+    let apk = dir.join("sharing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    for from in ["Sharing", "Forwarding"] {
+        let args = [apk.to_str().expect("a path"), "--activity", &format!("simee.fixture.broadcasts.{from}"), "--step", "observe"];
+        let (passed, v) = host_app(&args);
+        assert!(passed, "{v:#}");
+        let texts = v["steps"][0]["texts"].as_array().expect("texts");
+        assert!(texts.iter().any(|t| t == "PROVIDERS: [shared, shared, null], true, true, true, true"), "{v:#}");
+        assert!(v["output"].as_str().is_some_and(|o| o.contains("toast: a word")), "{v:#}");
+    }
+}
+
+/// Code in a split of a bundle is found, and a library in another, as the parts of one installed app.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_bundle_is_one_app() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-bundle");
+    let split = |name: &str| {
+        let path = dir.join(format!("{name}.xml"));
+        let text = format!(
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"simee.fixture.broadcasts\" split=\"{name}\">\
+             <application android:hasCode=\"{}\" /></manifest>",
+            name == "code"
+        );
+        std::fs::write(&path, text).expect("written");
+        path
+    };
+    let library = fixture().join("../../../emu-elfload/src/tests/libfixture.so");
+    let parts = [
+        ("base.apk", fixture().join("AndroidManifest.xml"), vec![]),
+        ("split_code.apk", split("code"), vec![("classes.dex", fixture().join("Broadcasts.dex"))]),
+        ("split_config.arm64_v8a.apk", split("config.arm64_v8a"), vec![("lib/arm64-v8a/libfixture.so", library)]),
+    ];
+    let bundle = dir.join("app.apkm");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&bundle).expect("a bundle"));
+    for (name, manifest, files) in parts {
+        let apk = dir.join(name);
+        if pack(&manifest, &files, &apk).is_none() {
+            return eprintln!("skipped: no aapt2 or platform in the SDK");
+        }
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("an entry");
+        std::io::copy(&mut std::fs::File::open(&apk).expect("the APK"), &mut zip).expect("copied");
+    }
+    zip.finish().expect("written");
+    let (passed, v) = host_app(&[bundle.to_str().expect("a path"), "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"].as_array().expect("texts");
+    let library = if cfg!(target_os = "macos") { "LIBRARY: 42" } else { "LIBRARY: not loaded" };
+    assert!(texts.iter().any(|t| t == library), "{v:#}");
 }

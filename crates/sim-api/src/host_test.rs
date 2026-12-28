@@ -164,6 +164,15 @@ impl Request {
     }
 }
 
+/// A Gradle build's failure, with why Bazel, which a Bazel package asks first, didn't build the tests: without it the
+/// error blames a Gradle build the package may not have.
+pub(crate) fn after_bazel(error: String, bazel: Option<&str>) -> String {
+    match bazel {
+        Some(why) => format!("{error} (Bazel was tried first: {why})"),
+        None => error,
+    }
+}
+
 /// The numbers a call's defaults decide, as (the deadline in seconds, the API level):
 /// what `schema.rs` checks the advertised defaults against.
 #[cfg(test)]
@@ -548,7 +557,7 @@ impl Ctx<'_> {
             on_start: &|_| {},
             canceled: &crate::progress::call_canceled,
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| after_bazel(e.to_string(), note.as_deref()))?;
         let note = note.map(|n| format!("Gradle built the tests: {n}"));
         Ok(MadeDex { tests: made.tests, classpath: vec![made.classpath], with: "gradle", note, elapsed: made.elapsed })
     }

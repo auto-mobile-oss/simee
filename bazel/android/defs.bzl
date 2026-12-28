@@ -284,7 +284,12 @@ def _unit_tests(
         args = ["$(rlocationpath :tests_jvm)", "_main/" + native.package_name()] + (["--android", _RUNNER] if android else []),
         data = [":tests_jvm"],
         shard_count = shards if shards > 1 else None,
-        tags = tags,
+        # On grotz a machine runs 16 actions at once whatever each needs. These JVMs keep up to two cores busy
+        # (2026-12-28, docs/bazel.md), so each takes two of the 16 places.
+        exec_properties = {"min-cores": "2"} if android else {},
+        # On this machine Bazel runs only as many at once as fit its memory: each took 1.1 to 2.2 GB, and Bazel
+        # counts 100 MB for a test that says nothing.
+        tags = tags + (["resources:memory:2000"] if android else []),
     )
 
     # The same tests as dex, which `simee host-test` builds to run them on host ART.
