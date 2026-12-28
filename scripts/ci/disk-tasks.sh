@@ -60,7 +60,7 @@ make_app() {
   "$tools/aapt2" link -o "$dir/raw.apk" --manifest "$dir/AndroidManifest.xml" -I "$jar" -A "$dir/assets" -0 bin || return 1
   "$tools/zipalign" 4 "$dir/raw.apk" "$dir/aligned.apk" || return 1
   [ -f "$out/key.jks" ] || keytool -genkeypair -keystore "$out/key.jks" -storepass simee-bench -alias k -keyalg RSA -keysize 2048 -validity 30 -dname CN=bench 2>/dev/null
-  "$tools/apksigner" sign --ks "$out/key.jks" --ks-pass pass:simee-bench --out "$apk" "$dir/aligned.apk"
+  "$tools/apksigner" sign --v4-signing-enabled false --ks "$out/key.jks" --ks-pass pass:simee-bench --out "$apk" "$dir/aligned.apk"
 }
 make_app 100 "$out/app-100.apk" && make_app 1000 "$out/app-1000.apk" || {
   echo "no test apps"
@@ -82,13 +82,16 @@ for r in $(seq 1 "$rounds"); do
       continue
     }
     if boot first; then
-      timed "right after the first boot: install a 100 MB app" "$adb" -s "emulator-$port" install -r "$out/app-100.apk"
+      timed "right after the first boot: install a 100 MB app" "$adb" -s "emulator-$port" install --no-incremental -r "$out/app-100.apk"
       sleep 15
       stop
       if boot later; then
         sleep 15
-        timed "install a 100 MB app" "$adb" -s "emulator-$port" install -r "$out/app-100.apk"
-        timed "install a 1 GB app" "$adb" -s "emulator-$port" install -r "$out/app-1000.apk"
+        timed "install a 100 MB app" "$adb" -s "emulator-$port" install --no-incremental -r "$out/app-100.apk"
+        timed "install a 1 GB app" "$adb" -s "emulator-$port" install --no-incremental -r "$out/app-1000.apk"
+        # An incremental install would return before the app is written: the whole file must be there.
+        mb=$(g 'su 0 du -m $(pm path dev.simee.size1000 | cut -d: -f2) | cut -f1')
+        note "MB of the 1 GB app on the disk" "${mb:-failed}"
         timed "push a 1 GB file" "$adb" -s "emulator-$port" push "$out/app-1000.apk" /data/local/tmp/big
         timed "copy a 1 GB file in the guest and sync" gdo 'cp /data/local/tmp/big /data/local/tmp/big2 && sync'
         timed "2000 settings changed" gdo 'i=0; while [ $i -lt 2000 ]; do i=$((i+1)); echo "put global simee_$((i % 50)) $i"; done | while read -r l; do cmd settings $l; done'

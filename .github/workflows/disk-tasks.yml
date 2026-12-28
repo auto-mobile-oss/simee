@@ -1,0 +1,64 @@
+name: disk tasks
+
+# One-off, not for merging (#3273): what each disk cache mode costs in real tasks, with the two builds of an earlier run.
+on:
+  push:
+    branches: ["bench/disk-tasks"]
+    paths: [.github/workflows/disk-tasks.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+
+jobs:
+  tasks:
+    name: tasks ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2]
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "BUILD_SDK=$ANDROID_HOME"
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - run: scripts/ci/apt-install.sh libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: emu-*
+          path: ${{ runner.temp }}/bin
+          run-id: 52343555465
+          github-token: ${{ github.token }}
+      - run: chmod -R u+x "$RUNNER_TEMP/bin"
+      - name: Provision
+        run: |
+          "$RUNNER_TEMP/bin/emu-main/emu" -provision 36 -tag default -abi x86_64
+          "$RUNNER_TEMP/bin/emu-main/emu" -provision-renderer
+          df -h / /mnt
+      - run: |
+          scripts/ci/disk-tasks.sh "$RUNNER_TEMP/bin/emu-new/emu" "$ANDROID_HOME/system-images/android-36/default/x86_64" out 6 \
+            "main=$RUNNER_TEMP/bin/emu-main/emu,unsafe auto=-,auto fsync=-,fsync"
+          rm -f out/app-*.apk out/key.jks
+      - if: always()
+        run: cat out/*.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tasks-${{ matrix.n }}
+          path: |
+            out
+            !out/*.apk
+            !out/key.jks
+            !out/avds
