@@ -76,6 +76,7 @@ public class Main extends Activity {
             case "press": press(); break;
             case "egl": refused(); say("ok", ""); break;
             case "sound": aside(this::sound); break;
+            case "jit": aside(() -> say("ok", Warm.run())); break;
             case "camera": aside(this::camera); break;
             // Failures on purpose, to see that a device's logs tell of them. None of the three answers.
             case "throw": throw new IllegalStateException("thrown on purpose");
