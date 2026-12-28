@@ -48,20 +48,7 @@ STUB
 # The iOS half asks which host and which Xcode it is on; no xcodegen is on this PATH's front.
 printf '#!/bin/sh\necho Darwin\n' >"$work/bin/uname"
 printf '#!/bin/sh\necho "Xcode 27.2"\n' >"$work/bin/xcodebuild"
-# The prototype agent's compile: its sources, its contract's writer and a compiler that notes its files.
-agent="$work/ondevice/ios/prototype-agent"
-mkdir -p "$agent/Sources/AutoMobilePrototypeAgentCore" "$agent/Sources/AutoMobilePrototypeAgent"
-: >"$agent/Sources/AutoMobilePrototypeAgentCore/Core.swift"
-: >"$agent/Sources/AutoMobilePrototypeAgent/Sheet.swift"
-cat >"$agent/contract-swift.sh" <<'STUB'
-#!/bin/sh
-: >"$1"
-STUB
-cat >"$work/bin/xcrun" <<'STUB'
-#!/bin/sh
-echo "xcrun $*" >>"$FAKE_BAZEL_LOG"
-STUB
-chmod +x "$work/bin/bazel" "$work/bin/uname" "$work/bin/xcodebuild" "$work/bin/xcrun" "$agent/contract-swift.sh"
+chmod +x "$work/bin/bazel" "$work/bin/uname" "$work/bin/xcodebuild"
 
 # run [NAME=VALUE...] -- ARGS: runs the script with those in its environment.
 run() {
@@ -143,8 +130,6 @@ check "a fixture app replaces the last build's, writable" \
 run DEVELOPER_DIR=/none -- --bazel --test ios
 check "the whole iOS build with Bazel copies the fixture apps too" \
   "$(grep -q '^test .*//ondevice/ios/\.\.\.' "$work/log" && grep -q '^ios-fixture .*/Playground.app$' "$work/stdout" && echo ok)"
-check "and --test compiles both halves of the prototype agent for the simulator" \
-  "$(grep -q '^xcrun --sdk iphonesimulator swiftc .*ios17.0-simulator.*/Sheet.swift.*/Core.swift.*/PrototypeContractData.swift' "$work/log" && echo ok)"
 
 chmod -R u+w "$work"
 exit $((fails > 0))

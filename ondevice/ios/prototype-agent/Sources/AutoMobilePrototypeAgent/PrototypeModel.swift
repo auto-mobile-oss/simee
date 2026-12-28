@@ -600,7 +600,6 @@
                 return events
             }
             realtimeModule?.update(session.resolvedChannels)
-            if session.isShown, let spec = session.spec { platformRegistry.audioRecorder?.patched(spec) }
             return outcome
         }
 
@@ -832,10 +831,6 @@
 
         func dismiss(reason: PrototypeSessionDismissReason) {
             apply(activity: false) { $0.dismiss(reason: reason) }
-        }
-
-        func enteredBackground(_ background: Bool) {
-            platformRegistry.audioRecorder?.inBackground(background)
         }
 
         func stopPlatformEvents() {

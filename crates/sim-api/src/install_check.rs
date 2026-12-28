@@ -176,13 +176,13 @@ pub(crate) struct Android {
 }
 
 impl Android {
-    /// The build's identity when `if_changed` or `reset_data` is set (which refuse an `.aab`,
-    /// `existing` and another `user`). With neither, the identity of an install simee can record
+    /// The build's identity when `if_changed` or `reset_data` is set (which refuse an `.aab` and
+    /// another `user`); an `existing` package has no build, so it takes `reset_data` alone (#5513). With neither, the identity of an install simee can record
     /// (APKs of user 0 with a readable package), else `None`.
-    pub(crate) fn read(p: &Value, files: &[PathBuf], existing: bool, user: bool) -> Result<Option<Self>, String> {
+    pub(crate) fn read(p: &Value, files: &[PathBuf], existing: Option<&str>, user: bool) -> Result<Option<Self>, String> {
         let options = Options::read(p)?;
         if !options.any() {
-            if existing || user {
+            if existing.is_some() || user {
                 return Ok(None);
             }
             return Ok(android_build(files).ok().map(|(package, digest)| Self {
@@ -193,11 +193,14 @@ impl Android {
                 record_only: true,
             }));
         }
-        if existing {
-            return Err("`if_changed` and `reset_data` take an app's files (`path`), not `existing`".into());
+        if existing.is_some() && options.if_changed {
+            return Err("`if_changed` compares an app's files (`path`), which `existing` has none of".into());
         }
         if user {
             return Err("`if_changed` and `reset_data` act on user 0 (its install and its data): leave out `user`".into());
+        }
+        if let Some(package) = existing {
+            return Ok(Some(Self { options, package: package.to_owned(), digest: String::new(), reason: None, record_only: false }));
         }
         let (package, digest) = android_build(files)?;
         Ok(Some(Self { options, package, digest, reason: None, record_only: false }))
@@ -310,6 +313,14 @@ impl Ios {
         }
         Ok(installed(Value::Null, &self.bundle_id, self.reason.as_deref(), self.options.reset_data))
     }
+}
+
+/// `install {existing, reset_data}` on iOS (#5513): the installed app stopped and its data cleared, nothing installed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn reset_ios(data: &Path, bundle_id: &str, terminate: impl Fn(&str)) -> Result<Value, String> {
+    terminate(bundle_id);
+    clear_ios_data(data, bundle_id)?;
+    Ok(installed(json!({"existing": bundle_id}), bundle_id, None, true))
 }
 
 /// Empties the data container of `bundle_id` under the device's data directory `data`: what its
@@ -498,6 +509,18 @@ mod tests {
         assert!(container.join(sim_bundle::app_ios::METADATA).exists(), "the container kept");
         assert_eq!(*terminated.borrow(), ["com.example.demo"]);
 
+        // By its id alone, with no build (#5513): another app's data stays.
+        let other = data.join("Containers/Data/Application/D2");
+        std::fs::create_dir_all(other.join("Documents")).expect("docs");
+        std::fs::write(other.join("Documents/state"), b"x").expect("state");
+        std::fs::write(other.join(sim_bundle::app_ios::METADATA), meta("com.example.demo2")).expect("meta");
+        std::fs::write(container.join("Documents/state"), b"x").expect("state");
+        let v = reset_ios(&data, "com.example.demo", |id| terminated.borrow_mut().push(id.to_owned())).expect("reset");
+        assert_eq!(v, json!({"existing": "com.example.demo", "bundle_id": "com.example.demo", "skipped": false, "reset_data": true}));
+        assert!(!container.join("Documents/state").exists() && container.join("Documents").is_dir());
+        assert!(other.join("Documents/state").exists(), "one app's data only");
+        assert_eq!(terminated.borrow().len(), 2);
+
         std::fs::write(source.join("Demo"), b"rebuilt").expect("rebuilt");
         let mut check = Ios::read(&json!({"if_changed": true}), &source).expect("read").expect("asked");
         assert_eq!(check.skip(&data, |_| {}).expect("check"), None, "a rebuild installs");
@@ -510,14 +533,14 @@ mod tests {
     #[test]
     fn android_refuses_what_it_cant_identify() {
         let files = [PathBuf::from("/nonexistent/a.apk")];
-        assert!(Android::read(&json!({}), &files, false, false).expect("not asked").is_none());
-        let e = Android::read(&json!({"if_changed": true}), &[], true, false).err().expect("existing");
+        assert!(Android::read(&json!({}), &files, None, false).expect("not asked").is_none());
+        let e = Android::read(&json!({"if_changed": true}), &[], Some("com.a"), false).err().expect("existing");
         assert!(e.contains("existing"), "{e}");
-        let e = Android::read(&json!({"reset_data": true}), &files, false, true).err().expect("user");
+        let e = Android::read(&json!({"reset_data": true}), &files, None, true).err().expect("user");
         assert!(e.contains("user"), "{e}");
-        let e = Android::read(&json!({"if_changed": true}), &files, false, true).err().expect("if_changed with user");
+        let e = Android::read(&json!({"if_changed": true}), &files, None, true).err().expect("if_changed with user");
         assert!(e.contains("`user`"), "{e}");
-        assert!(Android::read(&json!({"if_changed": "yes"}), &files, false, false).is_err(), "a bool");
+        assert!(Android::read(&json!({"if_changed": "yes"}), &files, None, false).is_err(), "a bool");
     }
 
     #[test]

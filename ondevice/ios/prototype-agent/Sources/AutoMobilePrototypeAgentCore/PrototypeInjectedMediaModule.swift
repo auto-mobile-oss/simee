@@ -98,8 +98,7 @@ final class PrototypeInjectedMediaModule: PrototypePlatformModule, PrototypeScri
         }
     }
 
-    /// The items a queued `{media: [ids]}` names; nil when `result` is anything else.
-    static func ids(_ result: JSONValue) -> [String]? {
+    private static func ids(_ result: JSONValue) -> [String]? {
         guard let fields = result.objectFields, fields.count == 1, case let .array(values)? = fields["media"]
         else { return nil }
         let ids = values.compactMap(\.stringValue).filter(PrototypeMediaItems.isMediaId)

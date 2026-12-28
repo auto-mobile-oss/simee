@@ -18,6 +18,7 @@ simee_binary(
     ],
     dev_deps = [
         "//crates/emu-avd:simee-emu-avd",
+        "//crates/sim-rtc:simee-rtc",
     ],
     test_data = [
         "//:simee_repo_files",

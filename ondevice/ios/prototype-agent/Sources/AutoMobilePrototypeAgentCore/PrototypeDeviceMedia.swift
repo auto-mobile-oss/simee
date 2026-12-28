@@ -13,11 +13,6 @@ struct PrototypeDeviceMediaLimits {
     var kindBytes = ["image": 32 * 1024 * 1024, "video": 256 * 1024 * 1024, "audio": 32 * 1024 * 1024]
 }
 
-/// Where an item came from. Kotlin's store has `camera` and `library` too, which nothing here fills yet.
-enum PrototypeMediaItemSource: String, Sendable {
-    case injected, microphone
-}
-
 /// One device media item: what `/data` holds as an object, and the names of its files.
 struct PrototypeMediaItem: Equatable, Sendable {
     let id: String
@@ -26,7 +21,6 @@ struct PrototypeMediaItem: Equatable, Sendable {
     let name: String?
     let createdAt: String
     let facts: PrototypeMediaFacts
-    let source: PrototypeMediaItemSource
     let fileName: String
 
     var kind: String { String(mimeType.prefix(while: { $0 != "/" })) }
@@ -35,7 +29,7 @@ struct PrototypeMediaItem: Equatable, Sendable {
     var json: JSONValue {
         var fields: [String: JSONValue] = [
             "asset": .string(id), "kind": .string(kind), "mimeType": .string(mimeType),
-            "bytes": .number(Double(byteCount)), "source": .string(source.rawValue), "createdAt": .string(createdAt),
+            "bytes": .number(Double(byteCount)), "source": .string("injected"), "createdAt": .string(createdAt),
         ]
         if let width = facts.width { fields["width"] = .number(Double(width)) }
         if let height = facts.height { fields["height"] = .number(Double(height)) }
@@ -47,7 +41,7 @@ struct PrototypeMediaItem: Equatable, Sendable {
 }
 
 /// The device media items (#4055) of the shown prototype, by the rules of Kotlin's
-/// `PrototypeDeviceMedia`: files a host put on the device and voice notes, under `media:` ids.
+/// `PrototypeDeviceMedia`: files a host put on the device, under `media:` ids.
 ///
 /// Items are not uploads. An upload becomes an item by leaving the upload receiver, so no cleanup of
 /// uploads deletes one; an item goes when its prototype does, and a show of the same id keeps it.
@@ -72,15 +66,14 @@ final class PrototypeDeviceMedia {
     }
 
     /// Moves `file` in as an item. The caller still owns `file` when this throws.
-    func add(
-        _ file: URL, mimeType: String, byteCount: Int, name: String?, facts: PrototypeMediaFacts,
-        source: PrototypeMediaItemSource = .injected
-    ) throws -> PrototypeMediaItem {
+    func add(_ file: URL, mimeType: String, byteCount: Int, name: String?, facts: PrototypeMediaFacts) throws
+        -> PrototypeMediaItem
+    {
         let stem = UUID().uuidString.lowercased()
         let name = name.map { String($0.prefix(Self.nameLength)) }.flatMap { $0.isEmpty ? nil : $0 }
         let item = PrototypeMediaItem(
             id: PrototypeMediaItems.idPrefix + stem, mimeType: mimeType, byteCount: byteCount, name: name,
-            createdAt: Date().ISO8601Format(.init(includingFractionalSeconds: true)), facts: facts, source: source, fileName: stem
+            createdAt: Date().ISO8601Format(.init(includingFractionalSeconds: true)), facts: facts, fileName: stem
         )
         guard let most = limits.kindBytes[item.kind] else {
             throw PrototypeMediaItemRefusal(code: "unsupported_mime_type", message: "\(mimeType) is no media item.")

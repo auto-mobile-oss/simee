@@ -127,7 +127,7 @@ impl Methods for Fake {
             self.verdict = "admit";
         }
         if matches!(method, "devices" | "runtimes" | "device_types")
-            && let Some(set) = self.set.as_ref().filter(|s| !s.is_dir())
+            && let Some(set) = self.set.as_ref().filter(|s| !s.is_dir() && params["set"] != "")
         {
             return Err(format!("the device set {} doesn't exist: `create` a device in it to make it", set.display()));
         }
@@ -537,6 +537,24 @@ fn session_open_installs_the_apps_and_close_removes_them() {
     assert_eq!(t.apps["b"], ["com.there"]);
 }
 
+/// #5513: `installed` is what an MCP client may clear unasked, so an app whose data came before the session isn't in it.
+#[test]
+fn an_app_installed_over_one_already_there_is_not_the_sessions() {
+    let dir = state_dir("apps-over");
+    let app = dir.join("com.example.apk");
+    std::fs::write(&app, b"apk").expect("app");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    t.apps.insert("a".into(), vec!["com.example".into()]);
+    let out = t.open(&dir, &json!({"requirements": {"platform": "android", "apps": [app]}})).expect("opens");
+    assert_eq!(t.called("install").len(), 1, "installed over it");
+    assert_eq!(out["installed"], Value::Null, "{out}");
+    let listed = list(&mut t, &dir, &json!({}), 1_500).expect("lists");
+    assert_eq!((listed["sessions"].as_array().map(Vec::len), &listed["sessions"][0]["installed"]), (Some(1), &Value::Null));
+    close(&mut t, &dir, &json!({"session": out["session"]}), 2_000).expect("closes");
+    assert_eq!(list(&mut t, &dir, &json!({}), 3_000).expect("lists")["sessions"], json!([]), "a closed session has no apps to clear");
+    assert_eq!(t.apps["a"], ["com.example"]);
+}
+
 #[test]
 fn session_open_refuses_apps_it_cannot_put_on_a_device() {
     let dir = state_dir("apps-bad");
@@ -807,6 +825,110 @@ fn a_device_whose_baseline_cannot_be_taken_is_admitted_and_says_so() {
     let tablet = json!({"requirements": {"platform": "android", "form_factor": "tablet"}});
     let out = t.open(&dir, &tablet).expect("creates");
     assert_eq!(out["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "created"}));
+}
+
+fn resolve(t: &mut Fake, dir: &Path, requirements: Value) -> Value {
+    super::resolve::resolve(t, dir, &json!({"requirements": requirements}), false).expect("answers")
+}
+
+#[test]
+fn session_open_takes_a_family_and_an_api_level() {
+    let dir = state_dir("family");
+    let mut t = Fake::new(&[("nine", "Booted"), ("a", "Booted")]);
+    t.hardware.insert("nine".into(), "pixel_9_pro");
+    let pixel = json!({"requirements": {"platform": "android", "hardware": {"family": "Pixel"}, "os": {"api_level_min": 34}}});
+    let out = t.open(&dir, &pixel).expect("opens");
+    assert_eq!(out["device"], "a", "a pixel_8, not the pixel_9_pro");
+    let acquisition = &out["receipt"]["acquisition"];
+    assert_eq!((&acquisition["device_type"], &acquisition["api_level"]), (&json!("pixel_8"), &json!(35)));
+    // Nothing here is a tablet: one is made on the lowest image, though a newer is installed.
+    let tablet = json!({"requirements": {"platform": "android", "hardware": {"family": "pixel_tablet"}, "os": {"api_level_min": 34}}});
+    let made = t.open(&dir, &tablet).expect("creates");
+    assert_eq!(t.called("create")[0]["system_image"], "system-images;android-35;google_apis;arm64-v8a");
+    assert_eq!(made["receipt"]["acquisition"]["device_type"], "pixel_tablet");
+    let unknown = json!({"requirements": {"platform": "android", "hardware": {"family": "galaxy"}}});
+    let err = t.open(&dir, &unknown).expect_err("no such family");
+    assert!(err.starts_with("unsupported_hardware:") && err.contains("pixel_tablet"), "{err}");
+}
+
+/// A client limited to some devices is told of its own only.
+#[test]
+fn requirement_resolve_keeps_to_the_devices_it_is_told() {
+    let dir = state_dir("resolve-within");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Shutdown")]);
+    let mut within = |devices: Value, create: bool| {
+        let p = json!({"requirements": {"platform": "android"}, crate::WITHIN: {"devices": devices, "create": create}});
+        super::resolve::resolve(&mut t, &dir, &p, false).expect("answers")
+    };
+    let own = within(json!(["b"]), false);
+    assert_eq!((&own["device"], own["matches"].as_array().map(Vec::len)), (&json!("b"), Some(1)), "though `a` runs");
+    let none = within(json!([]), false);
+    assert_eq!((&none["refusal"]["code"], &none["matches"], &none["create"]), (&json!("unsupported_hardware"), &json!([]), &Value::Null));
+    assert!(within(json!([]), true)["create"].is_object());
+}
+
+#[test]
+fn requirement_resolve_says_what_an_open_does_and_does_nothing() {
+    let dir = state_dir("resolve");
+    let phone = json!({"platform": "android", "form_factor": "phone"});
+    let mut t = Fake::new(&[("off", "Shutdown"), ("on", "Booted")]);
+    let found = resolve(&mut t, &dir, phone.clone());
+    // `methods`' tests, `misfit` among them, build on unix only.
+    #[cfg(unix)]
+    {
+        let schema = crate::output_schema("requirement_resolve").expect("schema");
+        assert_eq!(crate::methods::tests::misfit(&schema, &found, "requirement_resolve"), None);
+    }
+    assert_eq!(
+        (&found["device"], &found["matches"][0]["device"], found["matches"].as_array().map(Vec::len)),
+        (&json!("on"), &json!("on"), Some(2))
+    );
+    assert_eq!((&found["matches"][0]["api_level"], &found["matches"][0]["hardware"]), (&json!(35), &json!("pixel_8")));
+    let opened = t.open(&dir, &json!({"requirements": phone})).expect("opens");
+    assert_eq!(opened["device"], "on", "as it said");
+    // The rest of the table needs a boot, which a held host refuses.
+    t.verdict = "hold";
+    let held = resolve(&mut t, &dir, phone.clone());
+    assert_eq!((&held["matches"][0]["held"], &held["refusal"]["code"], &held["device"]), (&json!(true), &json!("host_hold"), &Value::Null));
+    assert!(held["refusal"]["retryable"] == true && held["refusal"]["retry_after_ms"].is_u64(), "{held}");
+    t.verdict = "admit";
+    t.leases.insert("off".into(), "somebody".into());
+    assert_eq!(resolve(&mut t, &dir, phone)["refusal"]["code"], "device_cap");
+    let tablet = resolve(&mut t, &dir, json!({"platform": "android", "form_factor": "tablet", "os": {"api_level_min": 30}}));
+    assert_eq!((&tablet["create"]["api_level"], &tablet["create"]["form_factor"]), (&json!(35), &json!("tablet")));
+    for (bad, code) in [
+        (json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}), "unsupported_hardware"),
+        (json!({"platform": "android", "form_factor": "tablet", "os": {"api_level": 21}}), "missing_runtime"),
+        (json!({"platform": "ios", "os": {"api_level": 34}}), "invalid_requirement"),
+        (json!({"platform": "android", "state": "nope"}), "state_unavailable"),
+    ] {
+        let refusal = resolve(&mut t, &dir, bad.clone())["refusal"].clone();
+        let opened = t.open(&dir, &json!({"requirements": bad})).expect_err("refused");
+        assert!(refusal["code"] == code && opened.starts_with(&format!("{code}:")), "{bad}: {refusal} {opened}");
+    }
+    let mut t = Fake::new(&[("off", "Shutdown")]);
+    resolve(&mut t, &dir, json!({"platform": "android", "os": {"api_level": 36}}));
+    resolve(&mut t, &dir, json!({"platform": "android"}));
+    for (method, params) in &t.calls {
+        let reads = matches!(method.as_str(), "devices" | "runtimes" | "device_types" | "farm_status") || params["action"] == "status";
+        assert!(reads, "{method} {params}");
+    }
+}
+
+/// A namespace's device set isn't made by asking (#5505).
+#[test]
+fn requirement_resolve_answers_before_a_namespaces_set_is_made() {
+    let dir = state_dir("resolve-set");
+    let mut t = Fake::new(&[]);
+    (t.platform, t.set) = ("ios", Some(dir.join("ios-set")));
+    let p = json!({"requirements": {"platform": "ios"}});
+    let set = dir.join("ios-set");
+    std::fs::create_dir_all(&*dir).expect("state");
+    let named = crate::params::device_set_with(&json!({"set": set}), None).expect("set").expect("a set");
+    assert!(lacks_own_set(&dir, &named, &p));
+    let found = super::resolve::resolve(&mut t, &dir, &p, true).expect("answers");
+    assert_eq!((&found["create"]["hardware"], found["create"].get("api_level")), (&json!(IPHONE), None), "{found}");
+    assert!(!set.exists());
 }
 
 #[test]
