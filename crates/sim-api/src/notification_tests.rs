@@ -46,6 +46,8 @@ struct Phone {
     /// iOS 27's Notification Center: a hold is a tap, and View opens a notification, straight at the
     /// field of its only action.
     views: bool,
+    /// API 30: the reader takes the action that closes the shade and does nothing.
+    keeps_shade: bool,
     /// A swipe or a dismissal that changes nothing.
     stuck: bool,
     /// Reads a closed shade is still sliding away for.
@@ -248,6 +250,7 @@ impl Io for Phone {
                 return Err("stale: window 5 has no node `cell` now".into());
             }
             "exec" if call["args"][1] == "expand-notifications" => self.open = true,
+            "global_action" if self.keeps_shade => {}
             "global_action" | "exec" | "button" => self.open = false,
             "act" => self.act(call["key"].as_str().unwrap_or_default(), call["action"].as_str().unwrap_or_default(), &call["args"]),
             "swipe" if call["y1"] != call["y2"] => {}
@@ -336,6 +339,14 @@ fn android_dismisses_by_the_reader_or_a_swipe_and_reads_it_gone() {
     let mut f = Phone { notes: vec![("Ride", "On the way", false, &[])], ..Phone::default() };
     let e = f.call(json!({"action": "dismiss", "title": "Ride"})).expect_err("ongoing");
     assert!(e.contains("its app keeps it there") && !f.open, "{e}");
+}
+
+#[test]
+fn android_closes_a_shade_the_readers_action_leaves_open() {
+    let mut f = Phone { keeps_shade: true, ..Phone::showing(&TWO) };
+    let r = f.call(json!({"action": "dismiss", "title": "Ada"})).expect("gone");
+    assert_eq!((f.open, r.get("warning")), (false, None));
+    assert_eq!(f.methods(), ["global_action", "act", "global_action", "exec"]);
 }
 
 #[test]
