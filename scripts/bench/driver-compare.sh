@@ -135,7 +135,7 @@ app=com.android.settings
 alive() { kill -0 "$BOOT_PID" 2>/dev/null || { problem "emu died in: $1" && false; }; }
 # scroll NAME HWUI: Settings, restarted on that HWUI pipeline, scrolled through the display socket. Fails when emu dies.
 scroll() {
-  local name=$1 a0 v0 t0 a v t stats frames pipe p i
+  local name=$1 a0 v0 t0 a v t stats frames pipe p i lost=0
   sh_ setprop debug.hwui.renderer "$2"
   sh_ am force-stop $app
   sh_ am start -W -n $app/.Settings >/dev/null
@@ -144,12 +144,13 @@ scroll() {
   a0=$(all_cpu) v0=$(vcpu_cpu) t0=$(now)
   for i in 1 2 3 4 5 6 7 8 9 10; do
     alive "$name" || return 1
-    with_timeout "$BENCH_SIMEE" swipe "$avd" 360 1000 360 300 >/dev/null 2>&1 || problem "$name: swipe $i failed"
+    with_timeout "$BENCH_SIMEE" swipe "$avd" 360 1000 360 300 >/dev/null 2>&1 || lost=$((lost + 1))
     sleep 0.7
-    with_timeout "$BENCH_SIMEE" swipe "$avd" 360 300 360 1000 >/dev/null 2>&1 || problem "$name: swipe $i back failed"
+    with_timeout "$BENCH_SIMEE" swipe "$avd" 360 300 360 1000 >/dev/null 2>&1 || lost=$((lost + 1))
     sleep 0.7
   done
   alive "$name" || return 1
+  [ "$lost" = 0 ] || problem "$name: $lost of 20 swipes failed"
   a=$(all_cpu) v=$(vcpu_cpu) t=$(now)
   stats=$(sh_ dumpsys gfxinfo $app)
   printf '%s\n' "$stats" >"$evidence/$shot-${name// /-}-gfxinfo.txt"
