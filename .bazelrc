@@ -20,10 +20,6 @@ build --define=apple.experimental.tree_artifact_outputs=1
 common:ci --color=no
 common:ci --curses=no
 common:ci --noshow_progress
-# mek's machines (8 cores, 16 GiB, compiling there): two builds in December 2026 lost a desugaring worker to "Killed", probably
-# for want of memory. Fewer actions at once, and at most two worker processes of each kind.
-build:mek --local_resources=memory=HOST_RAM*.5
-build:mek --worker_max_instances=2
 # --- On-device Android (docs/bazel.md "On-device Android") ------------------------------------
 # JDK 21 runs the tools and tests, and Java and Kotlin compile to Java 21 bytecode.
 common --java_runtime_version=remotejdk_21
