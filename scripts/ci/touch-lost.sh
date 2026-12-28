@@ -36,7 +36,7 @@ for t in re.findall(r"<node [^>]*>", sys.stdin.read()):
   done
 }
 shot() { with_timeout "$BENCH_ADB" -s "$serial" exec-out screencap -p >"$out/$1.png"; }
-media() { sh_ 'find /sdcard/DCIM -type f -size +0 2>/dev/null' | grep -ciE "\.$1$"; }
+media() { sh_ 'find /sdcard/DCIM /sdcard/Pictures /sdcard/Movies -type f -size +0 2>/dev/null' | grep -ciE "\.$1$"; }
 # NAME FLAGS: the default camera app on the test card: preview, a photo, 6 s of video.
 camera() {
   local name=$1 pkg cams rc=running log jpg mp4 f
@@ -71,7 +71,7 @@ camera() {
   sh_ input keyevent KEYCODE_CAMERA
   sleep 5
   mp4=$(media mp4)
-  for f in $(sh_ 'find /sdcard/DCIM -type f -size +0' | grep -iE '\.(jpg|mp4)$'); do with_timeout "$BENCH_ADB" -s "$serial" pull "$f" "$out/$name-$(basename "$f")" >/dev/null 2>&1; done
+  for f in $(sh_ 'find /sdcard/DCIM /sdcard/Pictures /sdcard/Movies -type f -size +0' | grep -iE '\.(jpg|mp4)$'); do with_timeout "$BENCH_ADB" -s "$serial" pull "$f" "$out/$name-$(basename "$f")" >/dev/null 2>&1; done
   sh_ logcat -d -b crash >"$out/$name-crash.txt"
   sh_ logcat -d >"$out/$name-logcat.txt"
   sh_ dumpsys media.camera >"$out/$name-camera.txt"
