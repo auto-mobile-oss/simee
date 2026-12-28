@@ -1079,7 +1079,8 @@ is outside.
 It guards against an accident by a session that means well. It is no security boundary: it reads the command
 and doesn't run it, so a program that calls `gh` itself is not seen, nor is a script written by an earlier
 call, a click in a browser, or `gh pr list`, whose titles outsiders could write if they can open pull
-requests. A session also could edit the hook. If the hook itself breaks, the call goes through.
+requests. Nor does it see review comments that the Claude app hands a session by itself (Auto-fix). A
+session also could edit the hook. If the hook itself breaks, the call goes through.
 
 **Taking one.** The owner says "take issue N" in a session. The session:
 
