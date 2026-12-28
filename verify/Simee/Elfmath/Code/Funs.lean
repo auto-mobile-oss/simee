@@ -3460,4 +3460,556 @@ def relocate.PackedWalk.next
                 })
     else ok (none, self1)
 
+/-- [simee_emu_elfmath::x86_64::EM_X86_64]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 15:0-15:30
+    Visibility: public -/
+@[global_simps, irreducible] def x86_64.EM_X86_64 : Std.U16 := 62#u16
+
+/-- [simee_emu_elfmath::x86_64::EM_AARCH64]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 17:0-17:32
+    Visibility: public -/
+@[global_simps, irreducible] def x86_64.EM_AARCH64 : Std.U16 := 183#u16
+
+/-- [simee_emu_elfmath::x86_64::FORWARD]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 19:0-19:33 -/
+@[global_simps, irreducible] def x86_64.FORWARD : Std.U64 := 2147483648#u64
+
+/-- [simee_emu_elfmath::x86_64::{impl core::clone::Clone for simee_emu_elfmath::x86_64::Machine}::clone]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 22:9-22:14
+    Visibility: public -/
+def x86_64.Machine.Insts.CoreCloneClone.clone
+  (self : x86_64.Machine) : Result x86_64.Machine := do
+  ok self
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::clone::Clone for simee_emu_elfmath::x86_64::Machine}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 22:9-22:14 -/
+@[reducible]
+def x86_64.Machine.Insts.CoreCloneClone : core.clone.Clone x86_64.Machine := {
+  clone := x86_64.Machine.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::marker::Copy for simee_emu_elfmath::x86_64::Machine}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 22:16-22:20 -/
+@[reducible]
+def x86_64.Machine.Insts.CoreMarkerCopy : core.marker.Copy x86_64.Machine := {
+  cloneInst := x86_64.Machine.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_elfmath::x86_64::{impl core::cmp::PartialEq<simee_emu_elfmath::x86_64::Machine> for simee_emu_elfmath::x86_64::Machine}::eq]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 22:22-22:31
+    Visibility: public -/
+def x86_64.Machine.Insts.CoreCmpPartialEqMachine.eq
+  (self : x86_64.Machine) (other : x86_64.Machine) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::cmp::PartialEq<simee_emu_elfmath::x86_64::Machine> for simee_emu_elfmath::x86_64::Machine}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 22:22-22:31 -/
+@[reducible]
+def x86_64.Machine.Insts.CoreCmpPartialEqMachine : core.cmp.PartialEq
+  x86_64.Machine x86_64.Machine := {
+  eq := x86_64.Machine.Insts.CoreCmpPartialEqMachine.eq
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::marker::StructuralPartialEq for simee_emu_elfmath::x86_64::Machine}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 22:22-22:31 -/
+@[reducible]
+def x86_64.Machine.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq x86_64.Machine := {
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::cmp::Eq for simee_emu_elfmath::x86_64::Machine}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 22:33-22:35 -/
+@[reducible]
+impl_def x86_64.Machine.Insts.CoreCmpEq : core.cmp.Eq x86_64.Machine := {
+  partialEqInst := x86_64.Machine.Insts.CoreCmpPartialEqMachine
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    x86_64.Machine.Insts.CoreCmpEq
+}
+
+/-- [simee_emu_elfmath::x86_64::machine_code]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 30:0-35:1
+    Visibility: public -/
+def x86_64.machine_code (m : x86_64.Machine) : Result Std.U16 := do
+  match m with
+  | x86_64.Machine.Arm64 => ok x86_64.EM_AARCH64
+  | x86_64.Machine.X86_64 => ok x86_64.EM_X86_64
+
+/-- [simee_emu_elfmath::x86_64::machine_of]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 38:0-46:1
+    Visibility: public -/
+def x86_64.machine_of
+  (e_machine : Std.U16) : Result (Option x86_64.Machine) := do
+  if e_machine = x86_64.EM_X86_64
+  then ok (some x86_64.Machine.X86_64)
+  else
+    if e_machine = x86_64.EM_AARCH64
+    then ok (some x86_64.Machine.Arm64)
+    else ok none
+
+/-- [simee_emu_elfmath::x86_64::header_ok]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 50:0-52:1
+    Visibility: public -/
+def x86_64.header_ok
+  (wanted : x86_64.Machine) («class» : Std.U8) (data : Std.U8)
+  (version : Std.U8) (e_type : Std.U16) (e_machine : Std.U16) :
+  Result Bool
+  := do
+  if «class» = 2#u8
+  then
+    if data = 1#u8
+    then
+      if version = 1#u8
+      then
+        if e_type = 3#u16
+        then let i ← x86_64.machine_code wanted
+             ok (e_machine = i)
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- [simee_emu_elfmath::x86_64::{impl core::clone::Clone for simee_emu_elfmath::x86_64::RelocKind}::clone]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 55:9-55:14
+    Visibility: public -/
+def x86_64.RelocKind.Insts.CoreCloneClone.clone
+  (self : x86_64.RelocKind) : Result x86_64.RelocKind := do
+  ok self
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::clone::Clone for simee_emu_elfmath::x86_64::RelocKind}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 55:9-55:14 -/
+@[reducible]
+def x86_64.RelocKind.Insts.CoreCloneClone : core.clone.Clone x86_64.RelocKind
+  := {
+  clone := x86_64.RelocKind.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::marker::Copy for simee_emu_elfmath::x86_64::RelocKind}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 55:16-55:20 -/
+@[reducible]
+def x86_64.RelocKind.Insts.CoreMarkerCopy : core.marker.Copy x86_64.RelocKind
+  := {
+  cloneInst := x86_64.RelocKind.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_elfmath::x86_64::{impl core::cmp::PartialEq<simee_emu_elfmath::x86_64::RelocKind> for simee_emu_elfmath::x86_64::RelocKind}::eq]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 55:22-55:31
+    Visibility: public -/
+def x86_64.RelocKind.Insts.CoreCmpPartialEqRelocKind.eq
+  (self : x86_64.RelocKind) (other : x86_64.RelocKind) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::cmp::PartialEq<simee_emu_elfmath::x86_64::RelocKind> for simee_emu_elfmath::x86_64::RelocKind}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 55:22-55:31 -/
+@[reducible]
+def x86_64.RelocKind.Insts.CoreCmpPartialEqRelocKind : core.cmp.PartialEq
+  x86_64.RelocKind x86_64.RelocKind := {
+  eq := x86_64.RelocKind.Insts.CoreCmpPartialEqRelocKind.eq
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::marker::StructuralPartialEq for simee_emu_elfmath::x86_64::RelocKind}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 55:22-55:31 -/
+@[reducible]
+def x86_64.RelocKind.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq x86_64.RelocKind := {
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::cmp::Eq for simee_emu_elfmath::x86_64::RelocKind}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 55:33-55:35 -/
+@[reducible]
+impl_def x86_64.RelocKind.Insts.CoreCmpEq : core.cmp.Eq x86_64.RelocKind := {
+  partialEqInst := x86_64.RelocKind.Insts.CoreCmpPartialEqRelocKind
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    x86_64.RelocKind.Insts.CoreCmpEq
+}
+
+/-- [simee_emu_elfmath::x86_64::kind]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 83:0-97:1
+    Visibility: public -/
+def x86_64.kind (r_type : Std.U32) : Result (Option x86_64.RelocKind) := do
+  match r_type with
+  | 0#uscalar => ok (some x86_64.RelocKind.None)
+  | 1#uscalar => ok (some x86_64.RelocKind.Abs64)
+  | 2#uscalar => ok (some x86_64.RelocKind.Pc32)
+  | 6#uscalar => ok (some x86_64.RelocKind.GlobDat)
+  | 7#uscalar => ok (some x86_64.RelocKind.JumpSlot)
+  | 8#uscalar => ok (some x86_64.RelocKind.Relative)
+  | 16#uscalar => ok (some x86_64.RelocKind.DtpMod64)
+  | 17#uscalar => ok (some x86_64.RelocKind.DtpOff64)
+  | 18#uscalar => ok (some x86_64.RelocKind.TpOff64)
+  | 37#uscalar => ok (some x86_64.RelocKind.Irelative)
+  | _ => ok none
+
+/-- [simee_emu_elfmath::x86_64::uses_symbol]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 101:0-106:1
+    Visibility: public -/
+def x86_64.uses_symbol (k : x86_64.RelocKind) : Result Bool := do
+  match k with
+  | x86_64.RelocKind.None => ok false
+  | x86_64.RelocKind.Abs64 => ok true
+  | x86_64.RelocKind.Pc32 => ok true
+  | x86_64.RelocKind.GlobDat => ok true
+  | x86_64.RelocKind.JumpSlot => ok true
+  | x86_64.RelocKind.Relative => ok false
+  | x86_64.RelocKind.DtpMod64 => ok true
+  | x86_64.RelocKind.DtpOff64 => ok true
+  | x86_64.RelocKind.TpOff64 => ok true
+  | x86_64.RelocKind.Irelative => ok false
+
+/-- [simee_emu_elfmath::x86_64::info_type]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 109:0-111:1
+    Visibility: public -/
+def x86_64.info_type (info : Std.U64) : Result Std.U32 := do
+  let i ← info % 4294967296#u64
+  ok (UScalar.cast .U32 i)
+
+/-- [simee_emu_elfmath::x86_64::info_symbol]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 114:0-116:1
+    Visibility: public -/
+def x86_64.info_symbol (info : Std.U64) : Result Std.U32 := do
+  let i ← info / 4294967296#u64
+  ok (UScalar.cast .U32 i)
+
+/-- [simee_emu_elfmath::x86_64::plus]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 120:0-129:1
+    Visibility: public -/
+def x86_64.plus
+  (base : Std.U64) (addend : Std.I64) : Result (Option Std.U64) := do
+  if addend >= 0#i64
+  then
+    let a ← lift (IScalar.hcast .U64 addend)
+    let i ← core.num.U64.MAX - base
+    if a <= i
+    then let i1 ← base + a
+         ok (some i1)
+    else ok none
+  else
+    let i ← addend + 1#i64
+    let i1 ← -. i
+    let i2 ← lift (IScalar.hcast .U64 i1)
+    let back ← i2 + 1#u64
+    if back <= base
+    then let i3 ← base - back
+         ok (some i3)
+    else ok none
+
+/-- [simee_emu_elfmath::x86_64::pc32]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 133:0-146:1
+    Visibility: public -/
+def x86_64.pc32
+  (target : Std.U64) (addend : Std.I64) (place : Std.U64) :
+  Result (Option Std.U32)
+  := do
+  let o ← x86_64.plus target addend
+  match o with
+  | none => ok none
+  | some t =>
+    if t >= place
+    then
+      let ahead ← t - place
+      if ahead < x86_64.FORWARD
+      then let i ← lift (UScalar.cast .U32 ahead)
+           ok (some i)
+      else ok none
+    else
+      let back ← place - t
+      if back <= x86_64.FORWARD
+      then
+        let i ← 4294967296#u64 - back
+        let i1 ← lift (UScalar.cast .U32 i)
+        ok (some i1)
+      else ok none
+
+/-- [simee_emu_elfmath::x86_64::dtpoff]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 151:0-162:1
+    Visibility: public -/
+def x86_64.dtpoff
+  (value : Std.U64) (addend : Std.I64) (size : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let o ← x86_64.plus value addend
+  match o with
+  | none => ok none
+  | some «at» => if «at» <= size
+                   then ok o
+                   else ok none
+
+/-- [simee_emu_elfmath::x86_64::start_plus]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 187:0-201:1 -/
+def x86_64.start_plus
+  (start : Std.U64) (value : Std.U64) (addend : Std.I64) :
+  Result (Option Std.U64)
+  := do
+  if addend >= 0#i64
+  then
+    let i ← core.num.U64.MAX - start
+    if value > i
+    then ok none
+    else let i1 ← start + value
+         x86_64.plus i1 addend
+  else
+    let i ← addend + 1#i64
+    let i1 ← -. i
+    let i2 ← lift (IScalar.hcast .U64 i1)
+    let back ← i2 + 1#u64
+    if value >= back
+    then
+      let v ← value - back
+      let i3 ← core.num.U64.MAX - start
+      if v > i3
+      then ok none
+      else let i4 ← start + v
+           ok (some i4)
+    else
+      let need ← back - value
+      if need <= start
+      then let i3 ← start - need
+           ok (some i3)
+      else ok none
+
+/-- [simee_emu_elfmath::x86_64::tpoff]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 168:0-182:1
+    Visibility: public -/
+def x86_64.tpoff
+  (start : Std.U64) (area : Std.U64) (value : Std.U64) (addend : Std.I64) :
+  Result (Option Std.U64)
+  := do
+  let o ← x86_64.start_plus start value addend
+  match o with
+  | none => ok none
+  | some «at» =>
+    if «at» > area
+    then ok none
+    else
+      if «at» = area
+      then ok (some 0#u64)
+      else
+        let i ← area - «at»
+        let i1 ← core.num.U64.MAX - i
+        let i2 ← i1 + 1#u64
+        ok (some i2)
+
+/-- [simee_emu_elfmath::x86_64::{impl core::clone::Clone for simee_emu_elfmath::x86_64::Slot32}::clone]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:9-204:14
+    Visibility: public -/
+def x86_64.Slot32.Insts.CoreCloneClone.clone
+  (self : x86_64.Slot32) : Result x86_64.Slot32 := do
+  ok self
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::clone::Clone for simee_emu_elfmath::x86_64::Slot32}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:9-204:14 -/
+@[reducible]
+def x86_64.Slot32.Insts.CoreCloneClone : core.clone.Clone x86_64.Slot32 := {
+  clone := x86_64.Slot32.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::marker::Copy for simee_emu_elfmath::x86_64::Slot32}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:16-204:20 -/
+@[reducible]
+def x86_64.Slot32.Insts.CoreMarkerCopy : core.marker.Copy x86_64.Slot32 := {
+  cloneInst := x86_64.Slot32.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_elfmath::x86_64::{impl core::fmt::Debug for simee_emu_elfmath::x86_64::Slot32}::fmt]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:22-204:27
+    Visibility: public -/
+def x86_64.Slot32.Insts.CoreFmtDebug.fmt
+  (self : x86_64.Slot32) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self.at
+  core.fmt.Formatter.debug_struct_field1_finish f (toStr "Slot32 at") dyn
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::fmt::Debug for simee_emu_elfmath::x86_64::Slot32}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:22-204:27 -/
+@[reducible]
+def x86_64.Slot32.Insts.CoreFmtDebug : core.fmt.Debug x86_64.Slot32 := {
+  fmt := x86_64.Slot32.Insts.CoreFmtDebug.fmt
+}
+
+/-- [simee_emu_elfmath::x86_64::{impl core::cmp::PartialEq<simee_emu_elfmath::x86_64::Slot32> for simee_emu_elfmath::x86_64::Slot32}::eq]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:29-204:38
+    Visibility: public -/
+def x86_64.Slot32.Insts.CoreCmpPartialEqSlot32.eq
+  (self : x86_64.Slot32) (other : x86_64.Slot32) : Result Bool := do
+  ok (self.at = other.at)
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::cmp::PartialEq<simee_emu_elfmath::x86_64::Slot32> for simee_emu_elfmath::x86_64::Slot32}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:29-204:38 -/
+@[reducible]
+def x86_64.Slot32.Insts.CoreCmpPartialEqSlot32 : core.cmp.PartialEq
+  x86_64.Slot32 x86_64.Slot32 := {
+  eq := x86_64.Slot32.Insts.CoreCmpPartialEqSlot32.eq
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::marker::StructuralPartialEq for simee_emu_elfmath::x86_64::Slot32}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:29-204:38 -/
+@[reducible]
+def x86_64.Slot32.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq x86_64.Slot32 := {
+}
+
+/-- [simee_emu_elfmath::x86_64::{impl core::cmp::Eq for simee_emu_elfmath::x86_64::Slot32}::assert_fields_are_eq]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:40-204:42
+    Visibility: public -/
+def x86_64.Slot32.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : x86_64.Slot32) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::cmp::Eq for simee_emu_elfmath::x86_64::Slot32}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 204:40-204:42 -/
+@[reducible]
+def x86_64.Slot32.Insts.CoreCmpEq : core.cmp.Eq x86_64.Slot32 := {
+  partialEqInst := x86_64.Slot32.Insts.CoreCmpPartialEqSlot32
+  assert_fields_are_eq := x86_64.Slot32.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [simee_emu_elfmath::x86_64::{simee_emu_elfmath::x86_64::Slot32}::at]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 210:4-212:5
+    Visibility: public -/
+def x86_64.Slot32.impl.at (self : x86_64.Slot32) : Result Std.U64 := do
+  ok self.at
+
+/-- [simee_emu_elfmath::x86_64::slot32]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 216:0-230:1
+    Visibility: public -/
+def x86_64.slot32
+  (segments : Slice image.Segment) («at» : Std.U64) :
+  Result (Option x86_64.Slot32)
+  := do
+  let i ← «at» % 4#u64
+  if i != 0#u64
+  then ok none
+  else
+    let o ← image.holder segments «at» 4#u64 false
+    match o with
+    | none => ok none
+    | some i1 =>
+      let s ← Slice.index_usize segments i1
+      let b ←
+        match s.kind with
+        | image.SegmentKind.Constant => ok false
+        | image.SegmentKind.Variable => ok true
+        | image.SegmentKind.Code => ok false
+      if b
+      then ok (some { «at» })
+      else ok none
+
+/-- [simee_emu_elfmath::x86_64::{impl core::clone::Clone for simee_emu_elfmath::x86_64::Entry}::clone]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:9-233:14
+    Visibility: public -/
+def x86_64.Entry.Insts.CoreCloneClone.clone
+  (self : x86_64.Entry) : Result x86_64.Entry := do
+  ok self
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::clone::Clone for simee_emu_elfmath::x86_64::Entry}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:9-233:14 -/
+@[reducible]
+def x86_64.Entry.Insts.CoreCloneClone : core.clone.Clone x86_64.Entry := {
+  clone := x86_64.Entry.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::marker::Copy for simee_emu_elfmath::x86_64::Entry}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:16-233:20 -/
+@[reducible]
+def x86_64.Entry.Insts.CoreMarkerCopy : core.marker.Copy x86_64.Entry := {
+  cloneInst := x86_64.Entry.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_elfmath::x86_64::{impl core::fmt::Debug for simee_emu_elfmath::x86_64::Entry}::fmt]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:22-233:27
+    Visibility: public -/
+def x86_64.Entry.Insts.CoreFmtDebug.fmt
+  (self : x86_64.Entry) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self.at
+  core.fmt.Formatter.debug_struct_field1_finish f (toStr "Entry at") dyn
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::fmt::Debug for simee_emu_elfmath::x86_64::Entry}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:22-233:27 -/
+@[reducible]
+def x86_64.Entry.Insts.CoreFmtDebug : core.fmt.Debug x86_64.Entry := {
+  fmt := x86_64.Entry.Insts.CoreFmtDebug.fmt
+}
+
+/-- [simee_emu_elfmath::x86_64::{impl core::cmp::PartialEq<simee_emu_elfmath::x86_64::Entry> for simee_emu_elfmath::x86_64::Entry}::eq]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:29-233:38
+    Visibility: public -/
+def x86_64.Entry.Insts.CoreCmpPartialEqEntry.eq
+  (self : x86_64.Entry) (other : x86_64.Entry) : Result Bool := do
+  ok (self.at = other.at)
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::cmp::PartialEq<simee_emu_elfmath::x86_64::Entry> for simee_emu_elfmath::x86_64::Entry}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:29-233:38 -/
+@[reducible]
+def x86_64.Entry.Insts.CoreCmpPartialEqEntry : core.cmp.PartialEq x86_64.Entry
+  x86_64.Entry := {
+  eq := x86_64.Entry.Insts.CoreCmpPartialEqEntry.eq
+}
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::marker::StructuralPartialEq for simee_emu_elfmath::x86_64::Entry}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:29-233:38 -/
+@[reducible]
+def x86_64.Entry.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq x86_64.Entry := {
+}
+
+/-- [simee_emu_elfmath::x86_64::{impl core::cmp::Eq for simee_emu_elfmath::x86_64::Entry}::assert_fields_are_eq]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:40-233:42
+    Visibility: public -/
+def x86_64.Entry.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : x86_64.Entry) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [simee_emu_elfmath::x86_64::{impl core::cmp::Eq for simee_emu_elfmath::x86_64::Entry}]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 233:40-233:42 -/
+@[reducible]
+def x86_64.Entry.Insts.CoreCmpEq : core.cmp.Eq x86_64.Entry := {
+  partialEqInst := x86_64.Entry.Insts.CoreCmpPartialEqEntry
+  assert_fields_are_eq := x86_64.Entry.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [simee_emu_elfmath::x86_64::{simee_emu_elfmath::x86_64::Entry}::at]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 239:4-241:5
+    Visibility: public -/
+def x86_64.Entry.impl.at (self : x86_64.Entry) : Result Std.U64 := do
+  ok self.at
+
+/-- [simee_emu_elfmath::x86_64::entry]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 245:0-256:1
+    Visibility: public -/
+def x86_64.entry
+  (segments : Slice image.Segment) («at» : Std.U64) :
+  Result (Option x86_64.Entry)
+  := do
+  let o ← image.holder segments «at» 1#u64 true
+  match o with
+  | none => ok none
+  | some i =>
+    let s ← Slice.index_usize segments i
+    let b ←
+      match s.kind with
+      | image.SegmentKind.Constant => ok false
+      | image.SegmentKind.Variable => ok false
+      | image.SegmentKind.Code => ok true
+    if b
+    then ok (some { «at» })
+    else ok none
+
+/-- [simee_emu_elfmath::x86_64::mapped_entry]:
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 259:0-261:1
+    Visibility: public -/
+def x86_64.mapped_entry
+  (segments : Slice image.Segment) (base : Std.U64) (value : Std.U64) :
+  Result (Option x86_64.Entry)
+  := do
+  if value < base
+  then ok none
+  else let i ← value - base
+       x86_64.entry segments i
+
 end simee.elfmath

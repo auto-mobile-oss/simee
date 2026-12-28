@@ -24,6 +24,7 @@ single_version_override(
         "//bazel:rules_android-debuggable-manifest-value.patch",
         "//bazel:rules_android-no-desugar-deps-check.patch",
         "//bazel:rules_android-r8-memory.patch",
+        "//bazel:rules_android-tool-heaps.patch",
     ],
     version = "0.8.3",
 )

@@ -96,4 +96,11 @@ final class PrototypePlatformControlsTests: XCTestCase {
             [["1 Cut"], ["4 Copy"]]
         )
     }
+
+    func testOnlyASheetBelowItsFullHeightFloats() {
+        XCTAssertEqual(prototypePlatformSheetInset(height: 400, container: 800, floats: true), 8)
+        XCTAssertEqual(prototypePlatformSheetInset(height: 800, container: 800, floats: true), 0)
+        XCTAssertEqual(prototypePlatformSheetInset(height: 400, container: 800, floats: false), 0)
+        XCTAssertEqual(prototypePlatformSheetInset(height: nil, container: 800, floats: true), 0)
+    }
 }

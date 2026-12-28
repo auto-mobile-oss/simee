@@ -2,8 +2,14 @@
 
 Research for [#5573](https://github.com/auto-mobile-oss/simee/issues/5573), part of [#4483](https://github.com/auto-mobile-oss/simee/issues/4483)
 ([host-art.md](host-art.md)). Host ART links glibc; an app's `lib/x86_64/*.so` is built for Android's C library (bionic) and
-loader. Three ways to run those libraries on x86_64 Linux are compared. The owner chooses; section 8 gives a recommendation.
+loader. Three ways to run those libraries on x86_64 Linux are compared. Section 8 gives the recommendation.
 This is a research pass: the code behind it was a throwaway prototype and is not in the repository.
+
+**Decision (28 December 2026, the coordinating session, after reading this document): way A.** Apps' x86_64 libraries load
+through simee's own layer over the host's C library, in `emu-elfload`, the crate the Mac uses, with an x86-64 half and what both
+CPUs can share kept shared. Reason: A is the only way that ran an app-shaped library on host ART here with JNI working, it
+leaves ART and glibc alone, it keeps the rule that a function neither the same in both C libraries nor a shim stops the run with
+its name, and the Mac needs the same crate. This is not the owner's approval; the owner can overrule it.
 
 Every claim carries one tag, as in host-art.md:
 
