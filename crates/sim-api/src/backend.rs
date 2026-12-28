@@ -222,6 +222,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // two paths. On Android a channel and buttons are native only: `cmd` has no option for them.
     ("notifications", Platform::Android, Support::Since(30), Support::All),
     ("notifications", Platform::Ios, Support::All, Support::Missing),
+    // What the same list gained and lost after a cursor (#5630).
+    ("notifications_watch", Platform::Android, Support::Since(30), Support::All),
     ("notification", Platform::Android, Support::All, Support::All),
     ("notification", Platform::Ios, Support::All, Support::Missing),
     ("notification_post", Platform::Android, Support::Since(30), Support::All),

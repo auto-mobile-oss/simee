@@ -4,8 +4,9 @@ The server answers a failed call with a message and an `error_detail` (docs/api.
 a stable code, its class, and whether the same call can succeed later. `ApiError` carries them, and
 its subclasses are the groups a caller acts on differently.
 """
+
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Optional
 
 from ._methods import ERROR_CODES
 
@@ -103,12 +104,12 @@ class DirectoriesDiffer(InstallError):
     """The server that answers uses other directories than the caller named. `differences` has, for each such
     option, what was asked for and what the server uses."""
 
-    def __init__(self, message: str, differences: Dict[str, Tuple[str, Optional[str]]]) -> None:
+    def __init__(self, message: str, differences: dict[str, tuple[str, Optional[str]]]) -> None:
         super().__init__(message)
         self.differences = differences
 
 
-def from_reply(reply: Dict[str, Any]) -> ApiError:
+def from_reply(reply: dict[str, Any]) -> ApiError:
     """The exception for a failed response. A server from before `error_detail` names a code only at
     the start of its message."""
     message = str(reply.get("error", "error"))
@@ -121,4 +122,11 @@ def from_reply(reply: Dict[str, Any]) -> ApiError:
     code = detail.get("code")
     retryable = detail.get("retryable") is True
     kind = LeaseError if code in LEASE else RetryableError if retryable else ApiError
-    return kind(message, code, detail.get("class"), retryable, detail.get("retry_after_ms"), detail.get("same_device") is not False)
+    return kind(
+        message,
+        code,
+        detail.get("class"),
+        retryable,
+        detail.get("retry_after_ms"),
+        detail.get("same_device") is not False,
+    )

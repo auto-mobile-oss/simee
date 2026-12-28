@@ -4,12 +4,8 @@
 //! lists them in the table's order.
 
 use crate::capability::{Gate, Renderer};
-use crate::fields::fields_of_kind;
+use crate::tree::Tree;
 use serde_json::{Map, Value};
-
-pub(crate) fn nodes(spec: &Value) -> Vec<(&Map<String, Value>, String)> {
-    crate::semantic::walk_nodes(spec)
-}
 
 pub(crate) fn record(value: Option<&Value>) -> Option<&Map<String, Value>> {
     value.and_then(Value::as_object)
@@ -24,10 +20,10 @@ pub(crate) fn has(map: Option<&Map<String, Value>>, key: &str) -> bool {
 }
 
 /// Each node's paths that `pick` returns, in tree order.
-fn node_fields(spec: &Value, mut pick: impl FnMut(&Map<String, Value>, &str, &mut Vec<String>)) -> Vec<String> {
+fn node_fields(spec: &Tree<'_>, mut pick: impl FnMut(&Map<String, Value>, &str, &mut Vec<String>)) -> Vec<String> {
     let mut fields = Vec::new();
-    for (node, path) in nodes(spec) {
-        pick(node, &path, &mut fields);
+    for (node, path) in spec.nodes() {
+        pick(node, path, &mut fields);
     }
     fields
 }
@@ -383,7 +379,7 @@ fn contract_strings(name: &str) -> Vec<&'static str> {
 }
 
 /// `textFields` (`prototypeStrings.ts`): each node's display strings, opaque members skipped.
-pub(crate) fn text_fields(spec: &Value) -> Vec<(String, &str)> {
+pub(crate) fn text_fields<'a>(spec: &Tree<'a>) -> Vec<(String, &'a str)> {
     fn scan<'a>(value: &'a Value, path: &str, parent: &str, display: &[&str], opaque: &[&str], out: &mut Vec<(String, &'a str)>) {
         match value {
             Value::Array(items) => {
@@ -411,8 +407,8 @@ pub(crate) fn text_fields(spec: &Value) -> Vec<(String, &str)> {
     }
     let (display, opaque) = (contract_strings("stringFields"), contract_strings("stringOpaqueFields"));
     let mut out = Vec::new();
-    for (node, path) in nodes(spec) {
-        for (key, child) in node {
+    for (node, path) in spec.nodes() {
+        for (key, child) in *node {
             if opaque.contains(&key.as_str()) || matches!(key.as_str(), "child" | "children" | "screens") {
                 continue;
             }
@@ -460,11 +456,11 @@ pub(crate) const SEMANTICS: Gate = Gate {
 };
 
 /// `prototypeRemoteImageFields`, including a bottom accessory's own tree.
-fn remote_image_fields(spec: &Value) -> Vec<String> {
+fn remote_image_fields(spec: &Tree<'_>) -> Vec<String> {
     node_fields(spec, |node, path, out| {
         if let Some(accessory) = record(node.get("ios")).and_then(|ios| ios.get("bottomAccessory")).filter(|a| a.is_object()) {
             let nested = serde_json::json!({ "root": accessory });
-            out.extend(remote_image_fields(&nested).into_iter().map(|f| format!("{path}.ios.bottomAccessory{}", &f[4..])));
+            out.extend(remote_image_fields(&Tree::new(&nested)).into_iter().map(|f| format!("{path}.ios.bottomAccessory{}", &f[4..])));
         }
         if is_type(node, "image") {
             for key in ["url", "placeholder", "error", "crossfade", "via"] {
@@ -528,8 +524,8 @@ pub(crate) const DERIVE: Gate = Gate {
             }
         };
         let mut repeats = Vec::new();
-        for (node, path) in nodes(spec) {
-            crate::fields::node_fields(node, &path, false, &mut scan);
+        for (node, path) in spec.nodes() {
+            crate::fields::node_fields(node, path, false, &mut scan);
             if has(record(record(node.get("repeat")).and_then(|r| r.get("items"))), "derived") {
                 repeats.push(format!("{path}.repeat.items.derived"));
             }
@@ -676,7 +672,7 @@ pub(crate) const SCROLL_MOTION: Gate = Gate {
 
 /// `prototypePlatformNamespaceFields`: a node's `ios`/`android` block (an iOS block of glass keys
 /// alone needs only the glass gate), then `window` and `theme`.
-fn platform_namespace_fields(spec: &Value, name: &str) -> Vec<String> {
+fn platform_namespace_fields(spec: &Tree<'_>, name: &str) -> Vec<String> {
     let mut paths = node_fields(spec, |node, path, out| {
         let Some(namespace) = record(node.get(name)) else { return };
         let glass_only = name == "ios"
@@ -969,7 +965,7 @@ fn data_model_node_fields(node: &Map<String, Value>, path: &str, out: &mut Vec<S
     }
 }
 
-fn data_model_fields(spec: &Value) -> Vec<String> {
+fn data_model_fields(spec: &Tree<'_>) -> Vec<String> {
     let Some(object) = spec.as_object() else { return Vec::new() };
     let mut fields = if object.contains_key("data") { vec!["data".to_owned()] } else { Vec::new() };
     if let Some(root) = record(object.get("root")) {
@@ -979,7 +975,7 @@ fn data_model_fields(spec: &Value) -> Vec<String> {
 }
 
 /// `prototypeLazyListFields`: list nodes, `prependData` actions and `request.append`.
-fn lazy_list_fields(spec: &Value) -> Vec<String> {
+fn lazy_list_fields(spec: &Tree<'_>) -> Vec<String> {
     let mut fields = Vec::new();
     let mut visit = |value: &Value, at: &str, kind: &'static str| {
         if kind == "prependData" {
@@ -990,11 +986,11 @@ fn lazy_list_fields(spec: &Value) -> Vec<String> {
         }
     };
     let mut lists = Vec::new();
-    for (node, path) in nodes(spec) {
+    for (node, path) in spec.nodes() {
         if is_type(node, "list") {
             lists.push(path.clone());
         }
-        crate::fields::node_fields(node, &path, false, &mut visit);
+        crate::fields::node_fields(node, path, false, &mut visit);
     }
     crate::fields::handler_fields(spec, &mut visit);
     lists.extend(fields);
@@ -1030,7 +1026,7 @@ pub(crate) const DATA_MODEL: Gate = Gate {
 };
 
 /// `textFieldFields`: a textField's gated members.
-fn text_field_fields(spec: &Value, gated: &[&str]) -> Vec<String> {
+fn text_field_fields(spec: &Tree<'_>, gated: &[&str]) -> Vec<String> {
     node_fields(spec, |node, path, out| {
         if is_type(node, "textField") {
             out.extend(node.keys().filter(|k| gated.contains(&k.as_str())).map(|k| format!("{path}.{k}")));
@@ -1114,7 +1110,7 @@ pub(crate) const FLOW_GRID: Gate = Gate {
 };
 
 /// `prototypePagerOptionFields`: a pager's named members.
-fn pager_option_fields(spec: &Value, names: &[&str]) -> Vec<String> {
+fn pager_option_fields(spec: &Tree<'_>, names: &[&str]) -> Vec<String> {
     node_fields(spec, |node, path, out| {
         if is_type(node, "pager") {
             out.extend(node.keys().filter(|k| names.contains(&k.as_str())).map(|k| format!("{path}.{k}")));
@@ -1422,7 +1418,7 @@ pub(crate) const LAYOUT_DIRECTION: Gate = Gate {
 
 pub(crate) const HIDE_KEYBOARD: Gate = Gate {
     capability: "prototype_hide_keyboard_v1",
-    fields: |spec, _| fields_of_kind(spec, "hideKeyboard"),
+    fields: |spec, _| spec.fields_of_kind("hideKeyboard"),
     message: |fields, _| window_control_message("prototype_hide_keyboard_v1", fields, "actions"),
 };
 
@@ -1585,7 +1581,7 @@ pub(crate) const CHAT_SCROLL: Gate = Gate {
                 out.push(format!("{path}.{option}"));
             }
         });
-        fields.extend(fields_of_kind(spec, "scrollTo"));
+        fields.extend(spec.fields_of_kind("scrollTo"));
         fields
     },
     message: |fields, r| feature_message(fields, r, "prototype_chat_scroll_v1", "run the chat scroll", "or use a plain scroll"),
@@ -1748,13 +1744,13 @@ fn is_stack_pattern(value: &Value) -> bool {
 
 /// A stack's own transition, then each node's push/replace fields `keep` selects (node actions
 /// only: the gates do not scan the root handlers).
-fn stack_transition_fields(spec: &Value, own: fn(&Value) -> bool, keep: fn(&Value, &str) -> bool) -> Vec<String> {
+fn stack_transition_fields(spec: &Tree<'_>, own: fn(&Value) -> bool, keep: fn(&Value, &str) -> bool) -> Vec<String> {
     let mut fields = Vec::new();
-    for (node, path) in nodes(spec) {
+    for (node, path) in spec.nodes() {
         if is_type(node, "stack") && node.get("transition").is_some_and(own) {
             fields.push(format!("{path}.transition"));
         }
-        crate::fields::node_fields(node, &path, false, &mut |value, at, kind| {
+        crate::fields::node_fields(node, path, false, &mut |value, at, kind| {
             if keep(value, kind) {
                 fields.push(at.to_owned());
             }
@@ -1802,7 +1798,7 @@ pub(crate) const STACK_TRANSITIONS: Gate = Gate {
 // prototypeEmitContext.ts
 pub(crate) const EMIT_CONTEXT: Gate = Gate {
     capability: "prototype_emit_context_v1",
-    fields: |spec, _| fields_of_kind(spec, "emitContext"),
+    fields: |spec, _| spec.fields_of_kind("emitContext"),
     message: |fields, r| {
         format!(
             "The {} does not advertise prototype_emit_context_v1, so it cannot resolve emit.context at {}{}. Nothing was shown. {}, or omit emit.context.",
@@ -1827,13 +1823,13 @@ fn data_actions_message(fields: &[String], r: Option<Renderer>) -> String {
 // prototypeDataActions.ts
 pub(crate) const DATA_ACTIONS_V3: Gate = Gate {
     capability: "prototype_data_actions_v3",
-    fields: |spec, _| fields_of_kind(spec, "objectData"),
+    fields: |spec, _| spec.fields_of_kind("objectData"),
     message: |fields, r| data_actions_message(fields, r).replacen("prototype_data_actions_v1", "prototype_data_actions_v3", 1),
 };
 
 pub(crate) const DATA_ACTIONS_V2: Gate = Gate {
     capability: "prototype_data_actions_v2",
-    fields: |spec, _| fields_of_kind(spec, "keyedData"),
+    fields: |spec, _| spec.fields_of_kind("keyedData"),
     message: |fields, r| {
         data_actions_message(fields, r).replacen("prototype_data_actions_v1", "prototype_data_actions_v2", 1).replacen(
             "the setData, appendData, prependData or removeData action",
@@ -1844,13 +1840,13 @@ pub(crate) const DATA_ACTIONS_V2: Gate = Gate {
 };
 
 pub(crate) const DATA_ACTIONS: Gate =
-    Gate { capability: "prototype_data_actions_v1", fields: |spec, _| fields_of_kind(spec, "dataPath"), message: data_actions_message };
+    Gate { capability: "prototype_data_actions_v1", fields: |spec, _| spec.fields_of_kind("dataPath"), message: data_actions_message };
 
 // prototypeTimers.ts
 pub(crate) const TIMERS: Gate = Gate {
     capability: "prototype_timers_v1",
     fields: |spec, _| {
-        let mut fields = fields_of_kind(spec, "timer");
+        let mut fields = spec.fields_of_kind("timer");
         fields.extend(node_fields(spec, |node, path, out| {
             if node.contains_key("onAppear") {
                 out.push(format!("{path}.onAppear"));

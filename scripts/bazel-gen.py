@@ -248,6 +248,9 @@ def main():
         "filegroup(\n    name = \"ondevice_test_data\",\n"
         '    srcs = glob([\n        "ondevice/benchmark/**",\n        "ondevice/schemas/**",\n        "ondevice/test/**",\n    ]),\n'
         '    visibility = ["//ondevice:__subpackages__"],\n)\n'
+        "\n# The icons' R8 rules are made from its `iconName` list.\n"
+        'exports_files(\n    ["ondevice/schemas/prototype-spec-contract.json"],\n'
+        '    visibility = ["//ondevice/android/prototype-app-shell:__subpackages__"],\n)\n'
         "\n# The JSON schemas the Android protocol module carries as Java resources and the iOS prototype agent as text.\n"
         "filegroup(\n    name = \"ondevice_schemas\",\n"
         '    srcs = [\n'
