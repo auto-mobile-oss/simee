@@ -5114,6 +5114,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 }
 
 fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let result = call_in_session(s, method, p);
+    // The call is over for its session, so the session can end.
+    if let Err(e) = &result {
+        crate::session_broker::after_failed(s, p, e);
+    }
+    result
+}
+
+fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();
