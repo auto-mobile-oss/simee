@@ -38,7 +38,9 @@ if [ "$what" = times ]; then
   make "$devices"
   for ((r = 1; r <= rounds; r++)); do
     # shellcheck disable=SC2046 # one word per device
-    "$simee" boot-many $(names "$devices") -j 2 --timeout 900 --json >"$out/boot-$devices-$r.json"
+    "$simee" boot-many $(names "$devices") -j 2 --timeout 900 --json >"$out/boot-$devices-$r.json" ||
+      echo "::notice::round $r: a slow host left a device with a dialog on its screen, or worse"
+    # A device whose System UI hangs behind its dialog runs, and has to be shut down like the others.
     [ "$(running)" = "$devices" ] || fail "$(running) of $devices devices run"
     sleep 10
     free -m >"$out/memory-$devices-$r.txt"
@@ -54,8 +56,10 @@ out, n = pathlib.Path(sys.argv[1]), sys.argv[2]
 ms = sorted(int(l.split("\t")[2]) for l in (out / f"rows-{n}.tsv").read_text().splitlines())
 rows = [d for f in out.glob(f"down-{n}-*.json") for d in json.loads(f.read_text())["devices"]]
 unsynced = sum(d.get("synced") is False for d in rows)
-print("| Devices | Rounds | Shutdown, seconds | Devices whose sync took over 5 s or failed |\n|---|---|---|---|")
-print(f"| {n} | {len(ms)} | {', '.join(f'{m / 1000:.1f}' for m in ms)} | {unsynced} of {len(rows)} |")
+boots = [d for f in out.glob(f"boot-{n}-*.json") for d in json.loads(f.read_text())["devices"]]
+hung = sum("error" in d for d in boots)
+print("| Devices | Rounds | Shutdown, seconds | Sync took over 5 s or failed | Had a dialog up |\n|---|---|---|---|---|")
+print(f"| {n} | {len(ms)} | {', '.join(f'{m / 1000:.1f}' for m in ms)} | {unsynced} of {len(rows)} | {hung} of {len(boots)} |")
 PY
   exit 0
 fi
