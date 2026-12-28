@@ -29,7 +29,7 @@ is drawing on the CPU, while emu drew on the Mac's GPU. The runs kept no log of 
 is the likely case, not a recorded one; a rerun with `-gpu host` is due
 ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
 
-n/m: not measured. n/a: nothing to compare; iOS devices need a Mac. Bold marks the better of a
+n/m: not measured. Bold marks the better of a
 pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android and when the boot
 command returns on iOS. Android's peak is the largest sum of resident sizes (RSS) over the process tree while
 the device boots. RSS counts a shared page in every process that maps it, so it is not memory per
