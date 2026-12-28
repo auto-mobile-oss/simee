@@ -239,13 +239,13 @@ impl Rig {
                 vec![]
             }
             _ => {
-                let vas: &[u64] = match slot {
+                let places: &[u64] = match slot {
                     Slot::Small(n) | Slot::Unmap(n) => &ADDRESSES[n..=n],
                     // One address of a large page is enough, but not one of many small ones.
                     Slot::Split => &ADDRESSES[2..3],
                     _ => &ADDRESSES[2..4],
                 };
-                vas.iter().map(|va| if cpu.space == space { invlpg(*va, own) } else { with(0, *va) }).collect()
+                places.iter().map(|va| if cpu.space == space { invlpg(*va, own) } else { with(0, *va) }).collect()
             }
         };
         whats.into_iter().for_each(|what| cpu.view.flush(what));
