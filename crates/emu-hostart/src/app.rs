@@ -18,7 +18,7 @@ use sim_core::host_test::Ending;
 use crate::launch::{self, Leftovers};
 use crate::runtime::Runtime;
 use crate::sandbox::Sandbox;
-use crate::{Error, Result, lock};
+use crate::{Error, Result, lock, mapped, stubs};
 
 /// The program.
 pub const DEX: &[u8] = include_bytes!("../app/HostApp.dex");
@@ -70,14 +70,7 @@ pub fn native(cache: &Path, compiler: &dyn Fn() -> Result<PathBuf>, canceled: &(
     let source = tmp.join("hostapp.c");
     std::fs::write(&source, NATIVE).map_err(Error::io(&source))?;
     let library = file(&tmp, "hostapp");
-    let compiler = compiler()?;
-    let mut command = Command::new(&compiler);
-    command.args(["-shared", "-fPIC", "-O1", "-fvisibility=hidden", "-o"]).arg(&library).arg(&source);
-    let seen = launch::supervise(&mut command, Leftovers::Kill, COMPILE, 16 << 10, &|_| {}, canceled)?;
-    if seen.ending != Ending::Completed || !library.is_file() {
-        let said = String::from_utf8_lossy(&seen.output);
-        return Err(Error::Setup(format!("{} couldn't build host_app's C library: {}", compiler.display(), said.trim())));
-    }
+    compile(&compiler()?, &source, &library, canceled)?;
     for name in LOADED_BY_NAME {
         let copy = file(&tmp, name);
         std::fs::copy(&library, &copy).map_err(Error::io(&copy))?;
@@ -85,6 +78,91 @@ pub fn native(cache: &Path, compiler: &dyn Fn() -> Result<PathBuf>, canceled: &(
     let _ = std::fs::remove_dir_all(&made.dir);
     std::fs::rename(&tmp, &made.dir).map_err(Error::io(&made.dir))?;
     Ok(made)
+}
+
+fn compile(compiler: &Path, source: &Path, library: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+    let mut command = Command::new(compiler);
+    command.args(["-shared", "-fPIC", "-O1", "-fvisibility=hidden", "-o"]).arg(library).arg(source);
+    let seen = launch::supervise(&mut command, Leftovers::Kill, COMPILE, 16 << 10, &|_| {}, canceled)?;
+    if seen.ending != Ending::Completed || !library.is_file() {
+        let said = String::from_utf8_lossy(&seen.output);
+        return Err(Error::Setup(format!("{} couldn't build host_app's C library: {}", compiler.display(), said.trim())));
+    }
+    Ok(())
+}
+
+/// What a run and [`stubs()`] have in common.
+#[derive(Clone, Copy)]
+pub struct Host<'a> {
+    pub runtime: &'a Runtime,
+    pub framework: &'a Framework,
+    /// The image's `framework-res.apk`, with `platform.xml` beside it ([`crate::framework::resources`]).
+    pub resources: &'a Path,
+    pub native: &'a Native,
+    /// What confines the app's code to the run's folder; without one it runs as this user.
+    pub sandbox: Option<&'a Sandbox>,
+    pub canceled: &'a (dyn Fn() -> bool + Sync),
+}
+
+/// The library that answers the natives this framework lacks here, beside the native half, with the list it was made
+/// of as its `.txt`. The first call for a framework asks a run with no app in it, in `work`, and builds it.
+pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf>) -> Result<PathBuf> {
+    let key: String = framework_key(host)?.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let library = host.native.dir.join(format!("missing-{key}.{EXTENSION}"));
+    if library.is_file() {
+        return Ok(library);
+    }
+    let _lock = lock::take(&host.native.dir.join(".missing.lock"), LIST + COMPILE, &|| {}, host.canceled)?;
+    if library.is_file() {
+        return Ok(library);
+    }
+    std::fs::create_dir_all(work).map_err(Error::io(work))?;
+    let list = work.join("missing.txt");
+    let text = |p: &Path| p.display().to_string();
+    let args = [text(&host.native.library), text(host.resources), "--missing-natives".into(), text(&list)];
+    let out = start(host, work, &args, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
+    let failed = |why: &str| {
+        let said = String::from_utf8_lossy(&out.output);
+        Error::Setup(format!("host_app couldn't list the framework's missing natives: {why}: {}{}", out.results.trim(), said.trim()))
+    };
+    if out.canceled || out.ending != Ending::Completed {
+        return Err(failed(&format!("{:?}", out.ending)));
+    }
+    let found = std::fs::read_to_string(&list).map_err(|e| failed(&e.to_string()))?;
+    let source = work.join("missing.c");
+    std::fs::write(&source, stubs::source(&stubs::parse(&found).map_err(|e| failed(&e))?)).map_err(Error::io(&source))?;
+    // The list first, and each under its name only when it is whole: with the library there, both are.
+    let part = |extension: &str| host.native.dir.join(format!(".missing.{extension}"));
+    compile(&compiler()?, &source, &part(EXTENSION), host.canceled)?;
+    std::fs::write(part("txt"), found).map_err(Error::io(&list))?;
+    for extension in ["txt", EXTENSION] {
+        std::fs::rename(part(extension), library.with_extension(extension)).map_err(Error::io(&library))?;
+    }
+    Ok(library)
+}
+
+/// How long the list gets: it takes about 2 s.
+const LIST: Duration = Duration::from_secs(120);
+
+/// What a list of missing natives depends on, besides the native half it is kept beside: the program, the runtime and
+/// the framework's files.
+fn framework_key(host: &Host<'_>) -> Result<Vec<u8>> {
+    let mut key = Sha256::new().chain_update(DEX).chain_update(host.runtime.root().as_os_str().as_encoded_bytes());
+    for path in host.framework.boot_jars.iter().map(|(_, jar)| jar).chain([&host.framework.native_lib]) {
+        let meta = std::fs::metadata(path).map_err(Error::io(path))?;
+        let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+        key.update(path.as_os_str().as_encoded_bytes());
+        key.update([0]);
+        key.update(meta.len().to_le_bytes());
+        key.update(at.as_nanos().to_le_bytes());
+    }
+    Ok(key.finalize().to_vec())
+}
+
+/// `apk`, or a copy of it that ART maps its code from: from one whose dex files are compressed, as release builds'
+/// are, ART unpacks all of them into its memory at each start. A copy is kept by the hash of its APK, the last few.
+pub fn mappable(apk: &Path, cache: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<PathBuf> {
+    mapped::app(apk, &cache.join("apks"), canceled)
 }
 
 /// The native libraries an APK carries, by file name: host ART loads none of them.
@@ -105,11 +183,9 @@ pub fn libraries(apk: &Path) -> Result<Vec<String>> {
 
 /// One run.
 pub struct Request<'a> {
-    pub runtime: &'a Runtime,
-    pub framework: &'a Framework,
-    /// The image's `framework-res.apk`, with `platform.xml` beside it ([`crate::framework::resources`]).
-    pub resources: &'a Path,
-    pub native: &'a Native,
+    pub host: Host<'a>,
+    /// What answers the framework's missing natives ([`stubs()`]).
+    pub stubs: &'a Path,
     /// A scratch directory: the app's files and the screenshots land here too ([`screenshot`]).
     pub work: &'a Path,
     pub apk: &'a Path,
@@ -118,12 +194,14 @@ pub struct Request<'a> {
     pub steps: &'a [Step],
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
-    /// What confines the app's code to `work`; without one it runs as this user.
-    pub sandbox: Option<&'a Sandbox>,
+    pub limits: Limits<'a>,
+}
+
+/// How long a run may take and how much it may say.
+pub struct Limits<'a> {
     pub timeout: Duration,
-    pub output_limit: usize,
+    pub output: usize,
     pub on_start: &'a (dyn Fn(u32) + Sync),
-    pub canceled: &'a (dyn Fn() -> bool + Sync),
 }
 
 /// Where step `i` puts its picture.
@@ -144,14 +222,15 @@ pub fn read_screenshot(work: &Path, i: usize) -> Result<Vec<u8>> {
 const MAX_SCREENSHOT: u64 = 32 << 20;
 
 /// What a run reads outside its folder: the runtime, the framework, layoutlib, the program's native half and the app.
-fn reads(req: &Request<'_>) -> Vec<PathBuf> {
-    let f = req.framework;
-    let mut paths = vec![req.runtime.root().to_owned(), req.native.dir.clone(), req.apk.to_owned()];
-    paths.extend(req.runtime.boot_dir().map(Path::to_owned));
+fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
+    let f = host.framework;
+    let mut paths = vec![host.runtime.root().to_owned(), host.native.dir.clone()];
+    paths.extend(apk.map(Path::to_owned));
+    paths.extend(host.runtime.boot_dir().map(Path::to_owned));
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
     paths.extend(f.native_lib.parent().map(Path::to_owned));
     paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
-    paths.extend([req.resources.to_owned(), req.resources.with_file_name("platform.xml")]);
+    paths.extend([host.resources.to_owned(), host.resources.with_file_name("platform.xml")]);
     paths
 }
 
@@ -162,33 +241,40 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
         std::fs::write(&path, bytes).map_err(Error::io(&path)).map(|()| path)
     };
     std::fs::create_dir_all(req.work).map_err(Error::io(req.work))?;
-    let dex = put("HostApp.dex", DEX)?;
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
     let text = |p: &Path| p.display().to_string();
-    let mut args = vec!["--main".to_owned(), MAIN.to_owned(), text(&req.native.library), text(req.resources), text(req.apk)];
-    args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps)]);
+    let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
+    args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);
     if let Some(reviewed) = req.strict {
         args.push(text(&put("reviewed.txt", reviewed.as_bytes())?));
     }
-    let confine = |command: &Command| match req.sandbox {
-        Some(sandbox) => sandbox.confine(command, req.work, &reads(req), req.canceled),
+    start(&req.host, req.work, &args, Some(req.apk), &req.limits)
+}
+
+/// Starts the program in `work`, over the runner.
+fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limits: &Limits<'_>) -> Result<launch::Outcome> {
+    let dex = work.join("HostApp.dex");
+    std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
+    let args = [&["--main".to_owned(), MAIN.to_owned()], args].concat();
+    let confine = |command: &Command| match host.sandbox {
+        Some(sandbox) => sandbox.confine(command, work, &reads(host, apk), host.canceled),
         None => Err(Error::Setup("no sandbox".into())),
     };
     launch::run(&launch::Request {
-        runtime: req.runtime,
-        work: req.work,
+        runtime: host.runtime,
+        work,
         classpath: &[dex],
-        framework: Some(req.framework),
+        framework: Some(host.framework),
         runner_args: &args,
-        libraries: Some(&req.native.dir),
-        cwd: Some(req.work),
-        confine: if req.sandbox.is_some() { Some(&confine) } else { None },
-        timeout: req.timeout,
-        output_limit: req.output_limit,
-        on_start: req.on_start,
-        canceled: req.canceled,
+        libraries: Some(&host.native.dir),
+        cwd: Some(work),
+        confine: if host.sandbox.is_some() { Some(&confine) } else { None },
+        timeout: limits.timeout,
+        output_limit: limits.output,
+        on_start: limits.on_start,
+        canceled: host.canceled,
     })
 }
 
