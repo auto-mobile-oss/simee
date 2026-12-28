@@ -27,7 +27,8 @@
 //! `preauthorized` (#5506) names destructive tools whose confirmation the session's opener gives ahead of time. It is
 //! taken over the socket only, never over MCP, where the caller may be the agent the confirmation is there to stop. The
 //! grant is part of the token's rules: on the session's device alone, gone with the token. A later token has none
-//! unless it is asked for, again over the socket, and only one the first token has.
+//! unless it is asked for, again over the socket, and only one the first token has. Nor has a reissued first token,
+//! unless the reissue names it.
 //!
 //! The token's client can't heartbeat the session (it is served no session tools), so the server
 //! does for as long as it runs (`Keeper`): the session ends 2 minutes after the client's last call.
@@ -189,6 +190,7 @@ pub struct Target<'a> {
 pub struct Scope {
     pub session: String,
     pub device: String,
+    ask: Ask,
     token: String,
     safety: Arc<Safety>,
     file: Option<PathBuf>,
@@ -327,6 +329,7 @@ impl Scopes {
         let scope = Arc::new(Scope {
             session: session.to_owned(),
             device: device.to_owned(),
+            ask: ask.clone(),
             token,
             safety,
             file: file.clone(),
@@ -337,11 +340,12 @@ impl Scopes {
         });
         let mut entries = lock(&self.entries);
         self.forget_expired(&mut entries, Instant::now());
-        if entries.len() >= MAX_SCOPES {
+        // The session's own make room: a reissue at the limit replaces them.
+        if entries.iter().filter(|s| s.session != session).count() >= MAX_SCOPES {
             scope.remove_file();
             return Err(format!("{MAX_SCOPES} scoped tokens are live: close a session first"));
         }
-        // Opening again replaces the session's tokens, and the first one's file (the same path).
+        // Opening again (a replay or a reissue) replaces the session's tokens, and the first one's file (the same path).
         entries.retain(|s| {
             let keep = s.session != session;
             if !keep && s.first {
@@ -403,6 +407,7 @@ impl Scopes {
         let scope = Arc::new(Scope {
             session: session.to_owned(),
             device: first.device.clone(),
+            ask: ask.clone(),
             token,
             safety,
             file: file.clone(),
@@ -413,8 +418,11 @@ impl Scopes {
         });
         let mut entries = lock(&self.entries);
         self.forget_expired(&mut entries, Instant::now());
-        // The session may have ended meanwhile, and its tokens with it: this one mustn't outlive them.
-        let refusal = if !entries.iter().any(|s| Arc::ptr_eq(s, &first)) {
+        // The session may have ended meanwhile, or its first token been replaced, and its tokens with it: this one
+        // mustn't outlive them.
+        let refusal = if entries.iter().any(|s| s.first && s.session == session && !Arc::ptr_eq(s, &first)) {
+            Some(coded("bad_request", format!("the tokens of session `{session}` were replaced meanwhile: ask again")))
+        } else if !entries.iter().any(|s| Arc::ptr_eq(s, &first)) {
             Some(coded("session_ended", format!("session `{session}` ended: open another with `session_open`")))
         } else if entries.len() >= MAX_SCOPES {
             Some(format!("{MAX_SCOPES} scoped tokens are live: close a session first"))
@@ -483,6 +491,11 @@ impl Scopes {
         }
         let over = ended.len().saturating_sub(MAX_ENDED);
         ended.drain(..over);
+    }
+
+    /// What the first token of `session` was asked with, while it is live.
+    fn ask_of(&self, session: &str) -> Option<Ask> {
+        lock(&self.entries).iter().find(|s| s.first && s.session == session).map(|s| s.ask.clone())
     }
 
     /// Why the session of an `Authorization` header's token ended, if it did within [`ENDED_KEPT`].
@@ -659,14 +672,33 @@ impl Scoping {
     fn open(&self, client: Option<&str>, params: &Value, call: CallMethod<'_>) -> Result<Value, String> {
         let mut params = params.clone();
         let ask = match params.as_object_mut().and_then(|fields| fields.remove("mcp")) {
-            Some(Value::Null) | None => return call("session_open", &params),
-            Some(value) => Ask::parse(&value)?,
+            Some(Value::Null) | None => None,
+            Some(value) => Some(Ask::parse(&value)?),
         };
+        // A retry may be of an open that asked for a token.
+        if ask.is_none() && (params["request_id"].is_null() || self.ready().is_err()) {
+            return call("session_open", &params);
+        }
         let dir = self.ready()?;
         // Before a device is taken.
-        ask.grant("", &self.base.default_policy(), None)?;
-        self.usable(&self.base.default_policy(), &ask)?;
+        if let Some(ask) = &ask {
+            ask.grant("", &self.base.default_policy(), None)?;
+            self.usable(&self.base.default_policy(), ask)?;
+        }
         let mut opened = call("session_open", &params)?;
+        let replayed = opened["replayed"] == true;
+        let had = opened["session"].as_str().filter(|_| replayed).and_then(|s| self.scopes.ask_of(s));
+        let ask = match (ask, had) {
+            (None, None) => return Ok(opened),
+            (ask, Some(had)) if params["reissue"] != true && ask.as_ref() != Some(&had) => {
+                return Err("request_id_conflict: this request_id opened its session with another `mcp`: retry with the same one, or \
+                            open another session with a new request_id"
+                    .into());
+            }
+            (Some(ask), _) => ask,
+            // A grant is only ever what the call itself names, so a reissue over MCP can't carry one on.
+            (None, Some(had)) => Ask { preauthorized: Vec::new(), ..had },
+        };
         let minted = (|| {
             let session = opened["session"].as_str().ok_or("session_open answered no session")?;
             let device = opened["device"].as_str().ok_or("session_open answered no device")?;
@@ -692,8 +724,8 @@ impl Scoping {
                 Ok(opened)
             }
             Err(e) => {
-                // No half-open session: the caller asked for an endpoint and gets none.
-                if let Some(session) = opened["session"].as_str() {
+                // No half-open session: the caller asked for an endpoint and gets none. One that was open before stays.
+                if let Some(session) = opened["session"].as_str().filter(|_| !replayed) {
                     let _ = call("session_close", &json!({"session": session}));
                 }
                 Err(format!("session_open: {e}"))

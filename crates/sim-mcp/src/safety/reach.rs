@@ -42,6 +42,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "session_close"
         | "session_token"
         | "session_heartbeat"
+        | "session_status"
         | "pool_run"
         | "pool_set"
         | "pool_drain"
@@ -304,7 +305,8 @@ impl Limit<'_> {
         }
         match method {
             "session_open" if !params["provider"].is_null() => Err(unresolved_refusal(method, "a provider picks the device")),
-            "session_close" | "session_heartbeat" | "session_token" => {
+            // By `request_id` its device is in the answer alone ([`Limit::show`]).
+            "session_close" | "session_heartbeat" | "session_token" | "session_status" => {
                 params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s))
             }
             "pool_run" | "pool_set" | "pool_drain" | "pool_delete" => self.permit_pools(method, params),
@@ -401,8 +403,17 @@ impl Limit<'_> {
         Ok(Some(params))
     }
 
-    /// Leaves the others' rows out of an answer.
+    /// Leaves the others' rows out of an answer, and refuses one that is about another's session.
     pub fn show(&self, method: &str, params: &Value, result: &mut Value) -> Result<(), String> {
+        // A `request_id` finds a session whose device the call doesn't say.
+        let found = match method {
+            "session_open" => result["replayed"] == true,
+            "session_status" => !result["session"].is_null(),
+            _ => false,
+        };
+        if found && !self.opened(result["device"].as_str().unwrap_or(""), result["created"] == true)? {
+            return Err(self.beyond(method, "the session of this `request_id`"));
+        }
         if !matches!(
             method,
             "sessions" | "pools" | "device_incidents" | "golden_list" | "inspect_ca" | "scene_get" | "scene_set" | "plan_runs"
