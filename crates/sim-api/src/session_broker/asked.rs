@@ -24,6 +24,8 @@ pub(crate) struct Asked {
     pub owner: Option<String>,
     pub label: Option<String>,
     pub artifacts: Option<artifacts::Config>,
+    /// As the session's record keeps it.
+    pub system_alert_policy: Option<Value>,
     pub request: Option<Request>,
     /// Only the session `request` opened, never a new one.
     pub reissue: bool,
@@ -76,6 +78,7 @@ impl Asked {
             owner: name(p, "owner")?.filter(|o| !o.starts_with(OWNER)),
             label: name(p, "label")?,
             artifacts: p.get("artifacts").filter(|v| !v.is_null()).map(artifacts::Config::from_json).transpose()?,
+            system_alert_policy: crate::system_alert_policy::for_session(p.get("system_alert_policy"))?,
             request,
             reissue,
         })

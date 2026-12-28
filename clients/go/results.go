@@ -2721,6 +2721,7 @@ type HostAppResult struct {
 	Pid             float64               `json:"pid"`
 	Refused         *HostAppResultRefused `json:"refused,omitzero"`
 	Runtime         HostAppResultRuntime  `json:"runtime"`
+	Sandboxed       bool                  `json:"sandboxed"`
 	Screen          HostAppResultScreen   `json:"screen"`
 	Stack           *string               `json:"stack,omitzero"`
 	StartMs         *float64              `json:"start_ms,omitzero"`
@@ -6740,7 +6741,8 @@ type SessionCloseResult struct {
 	ResetReason *string `json:"reset_reason,omitzero"`
 	Session     string  `json:"session"`
 	// One of "closed", "failed".
-	State string `json:"state"`
+	State             string         `json:"state"`
+	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
 }
 
 // SessionCloseResultLease is part of a result.
@@ -6781,7 +6783,8 @@ type SessionOpenResult struct {
 	Requirement map[string]any           `json:"requirement"`
 	Session     string                   `json:"session"`
 	// One of "open".
-	State string `json:"state"`
+	State             string         `json:"state"`
+	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
 }
 
 // SessionOpenResultLease is part of a result.
@@ -6835,7 +6838,8 @@ type SessionStatusResult struct {
 	ResetReason *string `json:"reset_reason,omitzero"`
 	Session     string  `json:"session"`
 	// One of "open", "closed", "failed".
-	State string `json:"state"`
+	State             string         `json:"state"`
+	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
 }
 
 // SessionStatusResult2 is part of a result.
@@ -6909,7 +6913,8 @@ type SessionsResultSessionsItem struct {
 	ResetReason *string `json:"reset_reason,omitzero"`
 	Session     string  `json:"session"`
 	// One of "open", "closed", "failed".
-	State string `json:"state"`
+	State             string         `json:"state"`
+	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
 }
 
 // SessionsResultSessionsItemLease is part of a result.
