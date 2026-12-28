@@ -7,13 +7,17 @@
 //! CtrlProxy does, so the connection is kept between calls.
 //!
 //! An app stamped from a prototype has the same agent. Where this host runs it as a process of its own (host ART,
-//! #5769), the lines go over that process's pipes: it has no network, and what it writes is not trusted.
+//! #5769), the lines go over a socket the process was started with: it has no network, and what it writes is not
+//! trusted. The program around the app adds lines of its own, of the type `host`: that the app started or failed, and
+//! what the screen shows once a change has come to rest (`crates/emu-hostart/app/src/Live.kt`).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -27,10 +31,10 @@ const EVENT_BACKLOG: usize = 256;
 /// The longest line read from the agent (its own limit for a frame it takes).
 const MAX_LINE: usize = 64 << 20;
 /// The longest line read from an app on host ART (`StreamConnection.MAX_FRAME_BYTES`, its own limit for a frame it takes).
-#[cfg_attr(not(test), allow(dead_code))]
-const MAX_PIPE_LINE: usize = 16 << 20;
-/// How many lines of such an app wait to be read. Then it waits too.
-const PIPE_BACKLOG: usize = 4;
+const MAX_APP_LINE: usize = 16 << 20;
+/// The most bytes of such an app that wait for a call to read them. Its agent gives up on a host that takes nothing for
+/// 5 s, so they are read as they come; an app that says more than this between two calls is cut off.
+const MAX_UNREAD: usize = 32 << 20;
 /// What the agent calls the request CtrlProxy knows as [`INSPECT`]: one app shows one prototype.
 const AGENT_STATUS: &str = "get_prototype_status";
 const INSPECT: &str = "inspect_prototypes";
@@ -64,7 +68,7 @@ impl From<CtrlError> for LinkError {
 pub(crate) enum Link {
     CtrlProxy(Box<Client>),
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    Agent(Agent),
+    Agent(Box<Agent>),
 }
 
 impl From<Client> for Link {
@@ -79,6 +83,15 @@ impl Link {
         match self {
             Link::CtrlProxy(_) => "CtrlProxy",
             Link::Agent(a) => a.home.name(),
+        }
+    }
+
+    /// Which path a call took, as its answer says it.
+    pub(super) fn via(&self) -> &'static str {
+        match self {
+            Link::CtrlProxy(_) => "ctrlproxy",
+            Link::Agent(a) if matches!(a.home, Home::Simulator) => "prototype_agent",
+            Link::Agent(_) => "host_art",
         }
     }
 
@@ -105,7 +118,7 @@ impl Link {
         }
         Some(match self {
             Link::CtrlProxy(_) => format!("this CtrlProxy doesn't decode `{kind}`: update the CtrlProxy app on the device"),
-            Link::Agent(Agent { home: Home::Simulator, .. }) => {
+            Link::Agent(a) if matches!(a.home, Home::Simulator) => {
                 format!("this prototype agent doesn't decode `{kind}`: rebuild it (`scripts/ondevice-build.sh ios:prototype-agent`)")
             }
             Link::Agent(_) => format!("an app on host ART doesn't decode `{kind}`"),
@@ -156,7 +169,6 @@ impl Link {
 
 /// Where an agent's app runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) enum Home {
     Simulator,
     HostArt,
@@ -188,6 +200,20 @@ pub(crate) struct Agent {
     call: Duration,
     /// [`agent::MEDIA_DIR`] in the app's container, when this host found it.
     media_dir: Option<PathBuf>,
+    /// How many lines the app's agent sent, which the program around it counts too.
+    lines: u64,
+    said: Said,
+    /// The app's instance and its last event that was read, to acknowledge with the next request.
+    unacknowledged: Option<(String, u64)>,
+    instance: Option<String>,
+}
+
+/// What the program around an app on host ART said last.
+#[derive(Default)]
+struct Said {
+    started: Option<Value>,
+    failed: Option<String>,
+    screen: Option<Value>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -202,24 +228,37 @@ impl Agent {
         Agent::greet(Home::Simulator, Box::new(Socket { reader: BufReader::new(stream), partial: Vec::new() }), token, connect, call)
     }
 
-    /// The agent of an app this host runs, over the pipes the app reads and writes; `connect` is how long it may take
+    /// The agent of an app this host runs, over the streams the app reads and writes; `connect` is how long it may take
     /// to start and answer.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn over_pipes(
+    pub(crate) fn over_streams(
         to: impl Write + Send + 'static,
         from: impl Read + Send + 'static,
         token: &str,
         connect: Duration,
         call: Duration,
     ) -> Result<Agent, String> {
-        Agent::greet(Home::HostArt, Box::new(Pipes::new(to, from, call)?), token, connect, call)
+        Agent::greet(Home::HostArt, Box::new(Streams::new(to, from, call)?), token, connect, call)
     }
 
     fn greet(home: Home, wire: Box<dyn Wire>, token: &str, connect: Duration, call: Duration) -> Result<Agent, String> {
-        let mut a = Agent { home, wire, supported: Vec::new(), events: VecDeque::new(), next_id: 1, call, media_dir: None };
+        let mut a = Agent {
+            home,
+            wire,
+            supported: Vec::new(),
+            events: VecDeque::new(),
+            next_id: 1,
+            call,
+            media_dir: None,
+            lines: 0,
+            said: Said::default(),
+            unacknowledged: None,
+            instance: None,
+        };
         a.send(&agent::hello(token)).map_err(|e| e.to_string())?;
-        let line = a.line(Instant::now() + connect).map_err(|e| e.to_string())?.ok_or("it didn't answer its hello in time")?;
-        a.supported = agent::parse_hello_result(&line)?.capabilities;
+        let line = a.agent_line(Instant::now() + connect).map_err(|e| e.to_string())?.ok_or("it didn't answer its hello in time")?;
+        let hello = agent::parse_hello_result(&line)?;
+        a.supported = hello.capabilities;
+        a.instance = hello.app_instance_id;
         // One request under two names: see `answer`.
         if a.supported.iter().any(|c| c == AGENT_STATUS) {
             a.supported.push(INSPECT.to_owned());
@@ -245,6 +284,7 @@ impl Agent {
                 Broken::Closed if self.home == Home::Simulator => "the app with the prototype agent closed the connection".into(),
                 Broken::Closed => format!("{who} ended"),
                 Broken::TooLong(max) => format!("{who} sent a line over {max} bytes"),
+                Broken::TooMuch => format!("{who} said more than {MAX_UNREAD} bytes between two calls"),
                 Broken::Io(e) => format!("reading from {who}: {e}"),
             })
         })
@@ -252,12 +292,93 @@ impl Agent {
 
     /// The next frame, or `None` when `end` passes first. A line that is no frame is skipped.
     fn read(&mut self, end: Instant) -> Result<Option<Incoming>, LinkError> {
-        while let Some(line) = self.line(end)? {
+        while let Some(line) = self.agent_line(end)? {
             if let Ok(message) = Incoming::parse(&line) {
+                self.note_event(&message);
                 return Ok(Some(message));
             }
         }
         Ok(None)
+    }
+
+    /// The next line of the app's agent. Those of the program around it are taken note of on the way; one that says the
+    /// app failed ends the connection.
+    fn agent_line(&mut self, end: Instant) -> Result<Option<String>, LinkError> {
+        while let Some(line) = self.line(end)? {
+            if !self.heard(&line)? {
+                self.lines += 1;
+                return Ok(Some(line));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `line` is one of the program around an app on host ART, which is then noted.
+    fn heard(&mut self, line: &str) -> Result<bool, LinkError> {
+        if self.home != Home::HostArt || !line.contains("\"host\"") {
+            return Ok(false);
+        }
+        let Some(said) = serde_json::from_str::<Value>(line).ok().filter(|v| v["type"] == "host") else { return Ok(false) };
+        match said["event"].as_str() {
+            Some("started") => self.said.started = Some(said),
+            Some("screen") => self.said.screen = Some(said),
+            Some("failed") => {
+                let why = said["error"].as_str().unwrap_or("it didn't say why").to_owned();
+                self.said.failed = Some(why.clone());
+                return Err(LinkError::Dead(format!("the app on host ART failed: {why}")));
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    /// An app keeps its events until they are acknowledged, and drops the oldest when they are too many.
+    fn note_event(&mut self, message: &Incoming) {
+        if self.home == Home::HostArt
+            && let Incoming::Message { kind, body, .. } = message
+            && kind == "prototype_event"
+            && let (Some(instance), Some(sequence)) = (&self.instance, body.get("sequence").and_then(Value::as_u64))
+        {
+            self.unacknowledged = Some((instance.clone(), sequence));
+        }
+    }
+
+    /// Waits until `end` for `there` to find what it looks for in what was said, and keeps the events on the way.
+    fn until(&mut self, end: Instant, there: impl Fn(&Said) -> Option<Value>) -> Result<Option<Value>, LinkError> {
+        loop {
+            if let Some(found) = there(&self.said) {
+                return Ok(Some(found));
+            }
+            let Some(line) = self.line(end)? else { return Ok(None) };
+            if !self.heard(&line)? {
+                self.lines += 1;
+                if let Ok(message) = Incoming::parse(&line) {
+                    self.note_event(&message);
+                    self.keep(message);
+                }
+            }
+        }
+    }
+
+    fn keep(&mut self, event: Incoming) {
+        if event.request_id().is_some() {
+            return;
+        }
+        if self.events.len() == EVENT_BACKLOG {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
+    }
+
+    /// What the app on host ART showed first, once it has come to rest.
+    pub(super) fn started(&mut self, wait: Duration) -> Result<Option<Value>, LinkError> {
+        self.until(Instant::now() + wait, |said| said.started.clone())
+    }
+
+    /// What the app on host ART shows since its last answer that was read; `None` when it doesn't say within `wait`.
+    pub(super) fn screen(&mut self, wait: Duration) -> Result<Option<Value>, LinkError> {
+        let after = self.lines;
+        self.until(Instant::now() + wait, |said| said.screen.clone().filter(|s| s["lines"].as_u64().is_some_and(|n| n >= after)))
     }
 
     fn next_event(&mut self, timeout: Duration) -> Result<Option<Incoming>, LinkError> {
@@ -282,7 +403,11 @@ impl Agent {
         let kind = request.kind;
         let id = format!("simee-{}", self.next_id);
         self.next_id += 1;
-        self.send(&(request.with_id(id.as_str()).encode() + "\n"))?;
+        let acknowledged = self
+            .unacknowledged
+            .take()
+            .map(|(instance, sequence)| format!("{}\n", json!({"type": "ack", "appInstanceId": instance, "sequence": sequence})));
+        self.send(&(acknowledged.unwrap_or_default() + &request.with_id(id.as_str()).encode() + "\n"))?;
         let end = Instant::now() + self.call;
         loop {
             let Some(message) = self.read(end)? else {
@@ -302,12 +427,7 @@ impl Agent {
                     return Ok(Reply { kind, body });
                 }
                 Incoming::Message { request_id: Some(_), .. } => {}
-                event => {
-                    if self.events.len() == EVENT_BACKLOG {
-                        self.events.pop_front();
-                    }
-                    self.events.push_back(event);
-                }
+                event => self.keep(event),
             }
         }
     }
@@ -317,6 +437,7 @@ impl Agent {
 enum Broken {
     Closed,
     TooLong(usize),
+    TooMuch,
     Io(std::io::Error),
 }
 
@@ -371,26 +492,35 @@ fn fill_line(reader: &mut impl BufRead, partial: &mut Vec<u8>, max: usize) -> Re
     }
 }
 
-/// A process's pipes. A pipe has no timeouts, so a thread each reads and writes; both end with the process.
-struct Pipes {
+/// The two directions to a process, which may have no timeouts: a thread each reads and writes, and both end with it.
+struct Streams {
     lines: Receiver<Result<String, Broken>>,
+    /// How many bytes of them wait.
+    unread: Arc<AtomicUsize>,
     out: SyncSender<Vec<u8>>,
     written: Receiver<std::io::Result<()>>,
     /// How long the process may take to read a line.
     patience: Duration,
 }
 
-impl Pipes {
-    fn new(mut to: impl Write + Send + 'static, from: impl Read + Send + 'static, patience: Duration) -> Result<Pipes, String> {
-        let (said, lines) = sync_channel(PIPE_BACKLOG);
+impl Streams {
+    fn new(mut to: impl Write + Send + 'static, from: impl Read + Send + 'static, patience: Duration) -> Result<Streams, String> {
+        let (said, lines) = channel();
+        let unread = Arc::new(AtomicUsize::new(0));
         let (out, given) = sync_channel::<Vec<u8>>(0);
         let (done, written) = sync_channel(1);
         let thread = |name: &str| std::thread::Builder::new().name(name.into());
+        let waiting = unread.clone();
         thread("prototype-read")
             .spawn(move || {
                 let mut reader = BufReader::new(from);
                 loop {
-                    let line = fill_line(&mut reader, &mut Vec::new(), MAX_PIPE_LINE);
+                    let mut line = fill_line(&mut reader, &mut Vec::new(), MAX_APP_LINE);
+                    if let Ok(more) = &line
+                        && waiting.fetch_add(more.len(), Ordering::Relaxed) + more.len() > MAX_UNREAD
+                    {
+                        line = Err(Broken::TooMuch);
+                    }
                     let last = line.is_err();
                     if said.send(line).is_err() || last {
                         return;
@@ -409,11 +539,11 @@ impl Pipes {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Pipes { lines, out, written, patience })
+        Ok(Streams { lines, unread, out, written, patience })
     }
 }
 
-impl Wire for Pipes {
+impl Wire for Streams {
     fn send(&mut self, line: &str) -> std::io::Result<()> {
         let ended = || std::io::Error::from(ErrorKind::BrokenPipe);
         self.out.send(line.as_bytes().to_vec()).map_err(|_| ended())?;
@@ -426,7 +556,11 @@ impl Wire for Pipes {
 
     fn line(&mut self, end: Instant) -> Result<Option<String>, Broken> {
         match self.lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok(line) => line.map(Some),
+            Ok(Ok(line)) => {
+                self.unread.fetch_sub(line.len(), Ordering::Relaxed);
+                Ok(Some(line))
+            }
+            Ok(Err(e)) => Err(e),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(Broken::Closed),
         }

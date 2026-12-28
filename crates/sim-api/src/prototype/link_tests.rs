@@ -1,4 +1,4 @@
-//! The agent's lines over a process's pipes, with the app played by a thread.
+//! The agent's lines over a process's streams, with the app played by a thread.
 
 use super::*;
 use std::io::{PipeReader, PipeWriter, pipe};
@@ -12,7 +12,7 @@ fn connect(call: Duration, app: impl FnOnce(BufReader<PipeReader>, PipeWriter) +
     let (app_reads, to) = pipe().unwrap();
     let (from, app_writes) = pipe().unwrap();
     std::thread::spawn(move || app(BufReader::new(app_reads), app_writes));
-    Agent::over_pipes(to, from, "t0", WAIT, call)
+    Agent::over_streams(to, from, "t0", WAIT, call)
 }
 
 fn read(from: &mut BufReader<PipeReader>) -> Value {
@@ -26,7 +26,7 @@ fn patch() -> Request {
 }
 
 #[test]
-fn a_patch_goes_down_the_pipes_and_an_event_on_the_way_is_kept() {
+fn a_patch_goes_to_the_app_and_an_event_on_the_way_is_kept() {
     let agent = connect(WAIT, |mut from, mut to| {
         assert_eq!(read(&mut from), json!({"type": "hello", "token": "t0"}));
         to.write_all(HELLO.as_bytes()).unwrap();
@@ -38,7 +38,7 @@ fn a_patch_goes_down_the_pipes_and_an_event_on_the_way_is_kept() {
         read(&mut from);
     })
     .unwrap();
-    let mut link = Link::Agent(agent);
+    let mut link = Link::Agent(Box::new(agent));
     assert_eq!((link.name(), link.shown_on()), ("the app on host ART", ShownOn::Android));
     assert!(link.supported().iter().any(|c| c == INSPECT));
     assert_eq!(link.lacks("show_prototype").as_deref(), Some("an app on host ART doesn't decode `show_prototype`"));
@@ -82,4 +82,45 @@ fn an_endless_line_is_cut_off() {
     .err()
     .unwrap();
     assert_eq!(why, "the app on host ART sent a line over 16777216 bytes");
+}
+
+#[test]
+fn a_screen_belongs_to_the_answer_it_follows_and_events_are_acknowledged_with_the_next_request() {
+    let hello = HELLO.replace("\"agentVersion\"", "\"appInstanceId\":\"i1\",\"agentVersion\"");
+    let mut agent = connect(WAIT, move |mut from, mut to| {
+        read(&mut from);
+        to.write_all(hello.as_bytes()).unwrap();
+        writeln!(to, "{}", json!({"type": "host", "event": "started", "ms": 7})).unwrap();
+        // One of before the patch, which says nothing of it.
+        writeln!(to, "{}", json!({"type": "host", "event": "screen", "lines": 1, "texts": ["old"]})).unwrap();
+        let asked = read(&mut from);
+        writeln!(to, "{}", json!({"type": "prototype_event", "sequence": 4})).unwrap();
+        writeln!(to, "{}", json!({"type": "prototype_result", "requestId": asked["requestId"], "success": true})).unwrap();
+        writeln!(to, "{}", json!({"type": "host", "event": "screen", "lines": 3, "texts": ["new"]})).unwrap();
+        assert_eq!(read(&mut from), json!({"type": "ack", "appInstanceId": "i1", "sequence": 4}));
+        read(&mut from);
+        writeln!(to, "{}", json!({"type": "host", "event": "failed", "error": "it threw"})).unwrap();
+    })
+    .unwrap();
+    assert_eq!(agent.started(WAIT).unwrap().unwrap()["ms"], 7);
+    agent.answer(patch()).unwrap();
+    assert_eq!(agent.screen(WAIT).unwrap().unwrap()["texts"], json!(["new"]));
+    let why = agent.answer(patch()).err().unwrap().to_string();
+    assert_eq!(why, "the app on host ART failed: it threw");
+}
+
+#[test]
+fn an_app_that_says_too_much_between_two_calls_is_cut_off() {
+    let (cut, was_cut) = sync_channel::<()>(1);
+    let mut agent = connect(WAIT, move |mut from, mut to| {
+        read(&mut from);
+        to.write_all(HELLO.as_bytes()).unwrap();
+        let line = [vec![b' '; 1 << 20], b"\n".to_vec()].concat();
+        while to.write_all(&line).is_ok() {}
+        cut.send(()).ok();
+    })
+    .unwrap();
+    was_cut.recv_timeout(WAIT).unwrap();
+    let why = agent.started(WAIT).err().unwrap().to_string();
+    assert!(why.contains("between two calls"), "{why}");
 }

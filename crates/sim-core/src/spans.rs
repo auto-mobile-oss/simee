@@ -156,7 +156,7 @@ mod tests {
         let read = parse(&format!("{line}\n{{\"name\":\"torn"), "app");
         let bind =
             Span { name: "bind".into(), start_ns: 5, end_ns: 9, cpu_ns: 3, process_cpu_ns: Some(8), thread: 2, process: "app".into() };
-        assert_eq!(read, [bind.clone()]);
+        assert_eq!(read, std::slice::from_ref(&bind));
         assert_eq!(record(CLOCKS, || add(read)).1, [bind]);
     }
 }
