@@ -1834,9 +1834,10 @@ type DoctorResult struct {
 	Hypervisor map[string]any             `json:"hypervisor"`
 	Macos      map[string]any             `json:"macos"`
 	// One of "mac_os", "linux", "windows".
-	Os      string              `json:"os"`
-	Summary DoctorResultSummary `json:"summary"`
-	Xcode   map[string]any      `json:"xcode"`
+	Os      string                    `json:"os"`
+	Summary DoctorResultSummary       `json:"summary"`
+	Volumes []DoctorResultVolumesItem `json:"volumes"`
+	Xcode   map[string]any            `json:"xcode"`
 }
 
 // DoctorResultEncoder is part of a result.
@@ -1894,6 +1895,27 @@ type DoctorResultSummary struct {
 	Ok    float64 `json:"ok"`
 	Ready bool    `json:"ready"`
 	Warn  float64 `json:"warn"`
+}
+
+// DoctorResultVolumesItem is part of a result.
+type DoctorResultVolumesItem struct {
+	CaseSensitive *bool    `json:"case_sensitive"`
+	Clones        *bool    `json:"clones"`
+	Exec          *bool    `json:"exec"`
+	FreeBytes     *float64 `json:"free_bytes"`
+	Fsync         *bool    `json:"fsync"`
+	Holes         *bool    `json:"holes"`
+	Kind          *string  `json:"kind"`
+	// One of "work".One of "refused".One of "shared".
+	Locks   *string  `json:"locks"`
+	Modes   *bool    `json:"modes"`
+	Network *bool    `json:"network"`
+	Path    string   `json:"path"`
+	Problem *string  `json:"problem"`
+	Punch   *bool    `json:"punch"`
+	Rename  *bool    `json:"rename"`
+	Sockets *bool    `json:"sockets"`
+	Uses    []string `json:"uses"`
 }
 
 // DragAndDropResult is part of a result.
@@ -5890,6 +5912,28 @@ type RecordingSummarySpan struct {
 type RecordingsResult struct {
 	NextCursor *string            `json:"next_cursor"`
 	Recordings []RecordingSummary `json:"recordings"`
+}
+
+// RelocateResult is part of a result.
+type RelocateResult struct {
+	Blocked *string `json:"blocked,omitzero"`
+	Bytes   float64 `json:"bytes"`
+	Clones  bool    `json:"clones"`
+	// One of "reflink", "sparse copy", "copy".
+	Copied     *string  `json:"copied,omitzero"`
+	Device     string   `json:"device"`
+	DryRun     bool     `json:"dry_run"`
+	Executed   bool     `json:"executed"`
+	Files      float64  `json:"files"`
+	FreeBytes  *float64 `json:"free_bytes,omitzero"`
+	From       string   `json:"from"`
+	KeepsHoles bool     `json:"keeps_holes"`
+	NeedsBytes float64  `json:"needs_bytes"`
+	Next       *string  `json:"next,omitzero"`
+	Note       *string  `json:"note,omitzero"`
+	PlanToken  string   `json:"plan_token"`
+	Resumes    bool     `json:"resumes"`
+	To         string   `json:"to"`
 }
 
 // RenameResult is part of a result.

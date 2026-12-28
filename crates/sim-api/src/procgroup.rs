@@ -62,12 +62,27 @@ impl Group {
 
 /// SIGKILLs the process group whose id is `group` (a child [`spawn`] started: its id is its pid);
 /// whether the signal was delivered.
+///
+/// macOS signals the processes the group has at that moment, and a child being forked then is not one
+/// yet: it lives on, holding the pipes it inherited, and whoever reads them to the end waits for as long
+/// as it runs (#5639). Its parent can't die before that fork is done, so the group is signaled until
+/// macOS finds nobody alive in it (zombies don't count). Linux doesn't finish a fork whose parent has
+/// a signal waiting, so once is enough, and there a zombie does count.
 #[cfg(unix)]
 pub(crate) fn kill_id(group: u32) -> bool {
-    i32::try_from(group)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-        .is_some_and(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL).is_ok())
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let Some(pid) = i32::try_from(group).ok().and_then(Pid::from_raw) else { return false };
+    let mut delivered = false;
+    // A process that got the signal needs CPU time to die, which a full host may not give it for a while.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while kill_process_group(pid, Signal::KILL).is_ok() {
+        delivered = true;
+        if !cfg!(target_os = "macos") || std::time::Instant::now() >= until {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    delivered
 }
 
 /// Windows has no group to kill by id: a [`Group`]'s job does that, and a job whose handle closed
@@ -101,6 +116,33 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(out.read_to_end(&mut Vec::new()).is_ok()));
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true), "the grandchild outlived its group");
+    }
+
+    /// Killed at any moment, so also while the shell forks its child: on macOS one signal missed about one
+    /// child in 60 (#5639).
+    #[test]
+    fn a_child_being_forked_dies_with_its_group() {
+        std::thread::scope(|scope| {
+            for worker in 0..8u64 {
+                scope.spawn(move || {
+                    for round in 0..40 {
+                        let mut command = Command::new("sh");
+                        let (mut child, group) =
+                            spawn(command.args(["-c", "sleep 60 & sleep 60 & wait"]).stdout(Stdio::piped())).expect("spawn sh");
+                        let mut out = child.stdout.take().expect("stdout");
+                        std::thread::sleep(Duration::from_micros((round * 8 + worker) * 50));
+                        assert!(group.kill(), "the group was signaled");
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || tx.send(out.read_to_end(&mut Vec::new()).is_ok()));
+                        let ended = rx.recv_timeout(Duration::from_secs(10));
+                        // Whoever is left goes before the leader's id is given up.
+                        group.kill();
+                        child.wait().expect("reap");
+                        assert_eq!(ended, Ok(true), "a child outlived its group, killed in round {round}");
+                    }
+                });
+            }
+        });
     }
 
     #[test]

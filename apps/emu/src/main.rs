@@ -717,7 +717,8 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let avd = opts.load(env, name)?;
     instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
-    let mut plan = instance::BootPlan::new(&avd, opts, renderer);
+    #[cfg_attr(not(soft), allow(unused_mut))]
+    let mut plan = instance::BootPlan::new(&avd, opts, renderer.clone());
     // Which board the boot would run on; where it would refuse (`-accel on` without KVM), so does this.
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut no_board = None::<String>;
@@ -728,6 +729,15 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
                 *board = picked;
                 if let Some(needs) = needs {
                     eprintln!("emu: note: this AVD can't boot here yet: {needs}");
+                }
+                // The boot keeps such a guest awake, or refuses the flag.
+                match instance::kept_awake(&avd, opts, !matches!(picked, instance::X86Board::Qemu { .. })) {
+                    Ok(None) => {}
+                    Ok(Some(awake)) => {
+                        plan = instance::BootPlan::new(&awake, opts, renderer);
+                        plan.x86_board = Some(picked);
+                    }
+                    Err(why) => no_board = Some(why),
                 }
             }
             Err(why) => no_board = Some(why),
@@ -937,6 +947,7 @@ fn boot(
 
     let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
+    instance::ensure_adb_key();
     let inst = instance::Instance::prepare(&avd, opts, false)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
     if let Some(spool) = &inst.logcat {

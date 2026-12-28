@@ -229,6 +229,11 @@ fn num<T: std::str::FromStr>(n: Node<'_, '_>, name: &str) -> Option<T> {
     text(n, name)?.parse().ok()
 }
 
+/// Whether `xml` is a document from its first tag to its last, which one that was cut short isn't.
+pub(crate) fn whole(xml: &str) -> Result<()> {
+    parse_doc(xml).map(|_| ())
+}
+
 fn parse_doc(xml: &str) -> Result<roxmltree::Document<'_>> {
     roxmltree::Document::parse(xml).map_err(|e| Error::Manifest(e.to_string()))
 }

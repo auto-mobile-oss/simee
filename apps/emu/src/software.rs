@@ -547,6 +547,7 @@ pub fn boot(
         })?;
     }
 
+    instance::ensure_adb_key();
     let inst = instance::Instance::prepare(&avd, opts, matches!(board, Board::Own(_)))?;
     inst.refuse_arm64_image()?;
     if let Some(spool) = &inst.logcat {

@@ -32,6 +32,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use sha1::Digest;
+use sim_core::curl_retry;
 
 pub use manifest::{
     Archive, CHANNELS, Download, Host, License, Manifest, RemotePackage, Revision, SysImagePath, channels_up_to, install_dir,
@@ -333,23 +334,28 @@ impl Sdk {
     }
 
     fn run(&self, cmd: &mut Command) -> Result<std::process::ExitStatus> {
-        Ok(self.run_capture(cmd, false)?.0)
+        Ok(self.run_capture(cmd, Stderr::Inherit)?.0)
     }
 
-    /// [`Sdk::run`] that, with `capture`, also tees the child's stderr to ours line by line and
-    /// returns its last non-empty line: a server's stderr goes nowhere, so the error carries it.
-    fn run_capture(&self, cmd: &mut Command, capture: bool) -> Result<(std::process::ExitStatus, String)> {
+    /// [`Sdk::run`] that can also return the last non-empty line of the child's stderr: a server's
+    /// stderr goes nowhere, so the error carries it.
+    fn run_capture(&self, cmd: &mut Command, stderr: Stderr) -> Result<(std::process::ExitStatus, String)> {
         let program = PathBuf::from(cmd.get_program());
-        if self.hooks.canceled.is_none() && !capture {
+        if self.hooks.canceled.is_none() && stderr == Stderr::Inherit {
             return cmd.status().map(|s| (s, String::new())).map_err(|e| self.tool_error(&program, e));
         }
         // A watched call polls the child so a cancel stops it.
         self.check_canceled()?;
-        if capture {
+        if stderr != Stderr::Inherit {
             cmd.stderr(std::process::Stdio::piped());
         }
         let mut child = cmd.spawn().map_err(|e| self.tool_error(&program, e))?;
-        let reader = child.stderr.take().map(|err| std::thread::spawn(move || tee_progress(err, &mut std::io::stderr())));
+        let reader = child.stderr.take().map(|err| {
+            std::thread::spawn(move || match stderr {
+                Stderr::Keep => tee_progress(err, &mut std::io::sink()),
+                Stderr::Inherit | Stderr::Tee => tee_progress(err, &mut std::io::stderr()),
+            })
+        });
         let last = |reader: Option<std::thread::JoinHandle<String>>| reader.and_then(|r| r.join().ok()).unwrap_or_default();
         loop {
             match child.try_wait() {
@@ -384,12 +390,12 @@ impl Sdk {
     /// A manifest's text, refreshed when the cached copy is older than `manifest_max_age`. A
     /// failed refresh falls back to a stale cached copy.
     fn fetch_cached(&self, url: &str) -> Result<String> {
-        self.fetch_cached_as(url, "-sSfL")
+        self.fetch_cached_as(url, Stderr::Tee)
     }
 
-    /// [`Sdk::fetch_cached`] for a URL that may well not exist: curl stays silent about it.
+    /// [`Sdk::fetch_cached`] for a URL that may well not exist: what curl says about it is only in the error.
     fn probe_cached(&self, url: &str) -> Result<String> {
-        self.fetch_cached_as(url, "-sfL")
+        self.fetch_cached_as(url, Stderr::Keep)
     }
 
     /// Where the manifest at `url` is cached.
@@ -404,28 +410,74 @@ impl Sdk {
         Some(SystemTime::now().duration_since(modified).unwrap_or_default())
     }
 
-    fn fetch_cached_as(&self, url: &str, curl_flags: &str) -> Result<String> {
+    fn fetch_cached_as(&self, url: &str, stderr: Stderr) -> Result<String> {
         let dl = self.downloads();
         let cache = self.cache_path(url);
         if self.offline {
             return std::fs::read_to_string(&cache)
                 .map_err(|_| Error::Command(format!("{url} isn't cached, and this is an offline check")));
         }
-        let age = self.cache_age(url);
-        if self.refresh || age.is_none_or(|a| a > self.manifest_max_age) {
-            std::fs::create_dir_all(&dl).map_err(io(&dl))?;
-            let part = cache.with_extension("part");
-            let (status, stderr) =
-                self.run_capture(Command::new(&self.curl).args([curl_flags, "--retry", "3", "-o"]).arg(&part).arg(url), true)?;
-            if status.success() {
-                std::fs::rename(&part, &cache).map_err(io(&cache))?;
-            } else if cache.is_file() {
-                self.say(&format!("warning: could not refresh {url} ({status}); using the cached copy"));
-            } else {
-                return Err(Error::Command(curl_failure("fetching", url, status.code(), &stderr, self.root(), None)));
-            }
+        // A copy that doesn't read is none: a curl that called a cut-short body a success left such files here (#5645).
+        let cached = std::fs::read_to_string(&cache).ok().filter(|text| manifest::whole(text).is_ok());
+        let fresh = !self.refresh && self.cache_age(url).is_some_and(|a| a <= self.manifest_max_age);
+        if fresh && let Some(text) = cached {
+            return Ok(text);
         }
-        std::fs::read_to_string(&cache).map_err(io(&cache))
+        std::fs::create_dir_all(&dl).map_err(io(&dl))?;
+        let part = cache.with_extension("part");
+        let why = match self.fetch_whole(url, &part, stderr) {
+            Ok(text) => {
+                std::fs::rename(&part, &cache).map_err(io(&cache))?;
+                return Ok(text);
+            }
+            Err(Error::Command(why)) => why,
+            Err(e) => return Err(e),
+        };
+        let _ = std::fs::remove_file(&part);
+        let Some(text) = cached else { return Err(Error::Command(why)) };
+        self.say(&format!("warning: could not refresh {url} ({why}); using the cached copy"));
+        Ok(text)
+    }
+
+    /// Downloads the manifest at `url` into `part` and returns its text once it is known to be all
+    /// there: a manifest comes with no checksum, but one that was cut short doesn't parse.
+    fn fetch_whole(&self, url: &str, part: &Path, stderr: Stderr) -> Result<String> {
+        let (mut retried, mut http1) = (0, false);
+        loop {
+            // What an earlier run left is not this one's.
+            let _ = std::fs::remove_file(part);
+            let mut cmd = Command::new(&self.curl);
+            cmd.arg("-sSfL");
+            if http1 {
+                cmd.arg("--http1.1");
+            }
+            let (status, said) = self.run_capture(cmd.arg("-o").arg(part).arg(url), stderr)?;
+            if status.success() {
+                let bad = |why: String| Error::Command(format!("fetching {url} failed: curl reported success, but {why}"));
+                let text = std::fs::read_to_string(part).map_err(|e| bad(format!("what it saved can't be read ({e})")))?;
+                manifest::whole(&text).map_err(|e| bad(format!("what it saved isn't a whole manifest ({e})")))?;
+                return Ok(text);
+            }
+            let Some(again) = curl_retry::retry(status.code(), curl_retry::http_status(&said), retried) else {
+                return Err(Error::Command(curl_failure("fetching", url, status.code(), &said, self.root(), None)));
+            };
+            retried += 1;
+            http1 |= again.http1;
+            self.pause(again.delay)?;
+        }
+    }
+
+    /// Waits for `delay`, or until the caller cancels.
+    fn pause(&self, delay: Duration) -> Result<()> {
+        let end = std::time::Instant::now() + delay;
+        loop {
+            self.check_canceled()?;
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
     }
 
     /// A manifest at a URL that may not exist (a tag's guessed site).
@@ -740,6 +792,8 @@ impl Sdk {
         Ok(tmp)
     }
 
+    /// Downloads `d` into `part`, resuming what is there. The caller checks its size and digest:
+    /// curl's word that it is done is no proof (#5645).
     fn fetch_archive(&self, d: &Download, part: &Path) -> Result<()> {
         let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
         if have > d.size {
@@ -753,14 +807,14 @@ impl Sdk {
         let mut http1 = false;
         loop {
             let mut cmd = Command::new(&self.curl);
-            cmd.args(["-fL", "--retry", "3", "-C", "-", "-o"]).arg(part).arg(&d.url);
+            cmd.args(["-fL", "-C", "-", "-o"]).arg(part).arg(&d.url);
             if http1 {
                 cmd.arg("--http1.1");
             }
             if self.quiet {
                 cmd.arg("-sS");
             }
-            let (status, stderr) = self.run_capture(&mut cmd, true)?;
+            let (status, stderr) = self.run_capture(&mut cmd, Stderr::Tee)?;
             if status.success() {
                 return Ok(());
             }
@@ -770,15 +824,16 @@ impl Sdk {
                 let _ = std::fs::remove_file(part);
                 continue;
             }
-            if let Some(retry) = retry_decision(status.code(), &stderr, transient) {
+            if let Some(retry) = curl_retry::retry(status.code(), curl_retry::http_status(&stderr), transient) {
                 transient += 1;
                 http1 |= retry.http1;
                 self.say(&format!(
-                    "download interrupted ({}); retrying {transient}/{MAX_DOWNLOAD_RETRIES} in {}s, resuming the partial file",
+                    "download interrupted ({}); retrying {transient}/{} in {}s, resuming the partial file",
                     status.code().map_or("signal".to_owned(), |c| format!("curl exit {c}")),
+                    curl_retry::MAX_RETRIES,
                     retry.delay.as_secs()
                 ));
-                std::thread::sleep(retry.delay);
+                self.pause(retry.delay)?;
                 continue;
             }
             return Err(Error::Command(curl_failure("downloading", &d.url, status.code(), &stderr, self.root(), Some(d.size))));
@@ -786,32 +841,15 @@ impl Sdk {
     }
 }
 
-/// How many times a transient download failure is retried before it is reported.
-const MAX_DOWNLOAD_RETRIES: u32 = 3;
-
-/// What to do after a transient download failure.
-#[derive(Debug, PartialEq, Eq)]
-struct Retry {
-    /// Wait this long first (exponential: 2 s, 4 s, 8 s).
-    delay: std::time::Duration,
-    /// Pass `--http1.1` from now on: curl 92 is an HTTP/2 stream error.
-    http1: bool,
-}
-
-/// Whether a failed curl is worth retrying: `retried` retries have been made already. Transient
-/// are connection drops and timeouts (18, 28, 35, 52, 56, 92) and a 5xx answer (exit 22 with the
-/// status in stderr); a 404, a disk error or anything else fails at once, as does running out of
-/// retries.
-fn retry_decision(code: Option<i32>, stderr: &str, retried: u32) -> Option<Retry> {
-    if retried >= MAX_DOWNLOAD_RETRIES {
-        return None;
-    }
-    let transient = match code? {
-        18 | 28 | 35 | 52 | 56 | 92 => true,
-        22 => stderr.split("returned error:").nth(1).is_some_and(|r| r.trim_start().starts_with('5')),
-        _ => false,
-    };
-    transient.then(|| Retry { delay: std::time::Duration::from_secs(2 << retried), http1: code == Some(92) })
+/// Where a child's stderr goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stderr {
+    /// Ours.
+    Inherit,
+    /// Ours, line by line, and its last line to the caller.
+    Tee,
+    /// Its last line to the caller only.
+    Keep,
 }
 
 /// Bytes available to a user on the volume holding `path`; `None` where that isn't known
