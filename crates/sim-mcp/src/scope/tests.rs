@@ -132,6 +132,7 @@ fn toolsets_narrow_and_fleet_tools_are_always_disabled() {
         "farm_ceiling",
         "session_open",
         "session_close",
+        "session_status",
         "sessions",
         "tooling_setup",
     ] {
@@ -275,6 +276,53 @@ fn an_inline_token_is_in_the_reply_alone() {
     let log = std::fs::read_to_string(&log_path).expect("audit log");
     assert_eq!(log.lines().filter(|l| l.contains("session_open")).count(), 3, "{log}");
     assert!(!log.contains(&first) && !log.contains(&second), "{log}");
+}
+
+/// A retry of an open that asked for a token gets the same session with a new one (#5478).
+#[test]
+fn a_replayed_open_replaces_the_token_and_never_closes_the_session() {
+    let scratch = Scratch::new("replayed-token");
+    let fake = Arc::new(Fake::with_devices());
+    let scopes = Arc::new(Scopes::default());
+    let scoping = Scoping {
+        inner: fake.clone(),
+        scopes: scopes.clone(),
+        base: Arc::new(Safety::default()),
+        url: "http://127.0.0.1:1/mcp".into(),
+        dir: Some(scratch.0.join("tokens")),
+        authenticated: true,
+        keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+    };
+    let opened = json!({"session": "s-1", "device": "phone", "owner": "ci", "lease": {"owner": "session:s-1"}});
+    let mut replayed = opened.clone();
+    replayed["replayed"] = json!(true);
+    let ask = json!({"toolsets": ["core"], "inline_token": true});
+    let open = |extra: Value| {
+        let mut p = json!({"request_id": "an-id"});
+        p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        scoping.call("session_open", &p)
+    };
+    let live = |token: &Value| scopes.check(Some(&format!("Bearer {}", token.as_str().expect("a token"))));
+
+    fake.answer("session_open", Ok(opened));
+    let first = open(json!({"requirements": {}, "mcp": ask})).expect("opens")["mcp"]["token"].clone();
+    assert_eq!(live(&first).expect("live").safety().default_policy().owner.as_deref(), Some("session:s-1"), "the lease's owner");
+
+    fake.answer("session_open", Ok(replayed));
+    let second = open(json!({"requirements": {}, "mcp": ask})).expect("replays")["mcp"]["token"].clone();
+    assert!(live(&first).is_none() && live(&second).is_some(), "rotated");
+    // Another `mcp`, or none, is another request.
+    for other in [json!({"requirements": {}, "mcp": {"toolsets": ["core", "debug"]}}), json!({"requirements": {}})] {
+        assert!(open(other).expect_err("conflicts").starts_with("request_id_conflict:"));
+    }
+    assert!(live(&second).is_some());
+    // A reissue gives the token it had, new.
+    let third = open(json!({"reissue": true})).expect("reissues")["mcp"]["token"].clone();
+    assert!(live(&second).is_none() && live(&third).is_some());
+    // With no token before it, there is none to give.
+    scopes.revoke("s-1", "closed");
+    assert!(open(json!({"reissue": true})).expect("reissues").get("mcp").is_none());
+    assert!(fake.called("session_close").is_empty());
 }
 
 /// A token starts from the rules of the client that opened the session, not from the server's default.

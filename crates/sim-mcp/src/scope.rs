@@ -133,6 +133,7 @@ pub struct Target<'a> {
 pub struct Scope {
     pub session: String,
     pub device: String,
+    ask: Ask,
     token: String,
     safety: Arc<Safety>,
     file: Option<PathBuf>,
@@ -266,6 +267,7 @@ impl Scopes {
         let scope = Arc::new(Scope {
             session: session.to_owned(),
             device: device.to_owned(),
+            ask: ask.clone(),
             token,
             safety,
             file: file.clone(),
@@ -320,6 +322,11 @@ impl Scopes {
         let over = ended.len().saturating_sub(MAX_ENDED);
         ended.drain(..over);
         gone
+    }
+
+    /// What the live token of `session` was asked with.
+    fn ask_of(&self, session: &str) -> Option<Ask> {
+        lock(&self.entries).iter().find(|s| s.session == session).map(|s| s.ask.clone())
     }
 
     /// Why the session of an `Authorization` header's token ended, if it did within [`ENDED_KEPT`].
@@ -411,16 +418,35 @@ impl Scoping {
     fn open(&self, client: Option<&str>, params: &Value, call: CallMethod<'_>) -> Result<Value, String> {
         let mut params = params.clone();
         let ask = match params.as_object_mut().and_then(|fields| fields.remove("mcp")) {
-            Some(Value::Null) | None => return call("session_open", &params),
-            Some(value) => Ask::parse(&value)?,
+            Some(Value::Null) | None => None,
+            Some(value) => Some(Ask::parse(&value)?),
         };
-        if !self.authenticated {
+        // A retry may be of an open that asked for a token.
+        if ask.is_none() && params["request_id"].is_null() {
+            return call("session_open", &params);
+        }
+        if ask.is_some() && !self.authenticated {
             return Err("`mcp` needs an authenticated server: start its HTTP listener with a token file (a token on a server with --no-auth protects nothing)".into());
         }
         let Some(dir) = self.dir.as_deref() else {
+            if ask.is_none() {
+                return call("session_open", &params);
+            }
             return Err("`mcp` needs a state directory for the token file: set HOME or SIMEE_STATE_DIR".into());
         };
         let mut opened = call("session_open", &params)?;
+        let replayed = opened["replayed"] == true;
+        let had = opened["session"].as_str().filter(|_| replayed).and_then(|s| self.scopes.ask_of(s));
+        let ask = match (ask, had) {
+            (None, None) => return Ok(opened),
+            (ask, Some(had)) if params["reissue"] != true && ask.as_ref() != Some(&had) => {
+                return Err("request_id_conflict: this request_id opened its session with another `mcp`: retry with the same one, or \
+                            open another session with a new request_id"
+                    .into());
+            }
+            (Some(ask), _) => ask,
+            (None, Some(had)) => had,
+        };
         let minted = (|| {
             let session = opened["session"].as_str().ok_or("session_open answered no session")?;
             let device = opened["device"].as_str().ok_or("session_open answered no device")?;
@@ -450,8 +476,8 @@ impl Scoping {
                 Ok(opened)
             }
             Err(e) => {
-                // No half-open session: the caller asked for an endpoint and gets none.
-                if let Some(session) = opened["session"].as_str() {
+                // No half-open session: the caller asked for an endpoint and gets none. One that was open before stays.
+                if let Some(session) = opened["session"].as_str().filter(|_| !replayed) {
                     let _ = call("session_close", &json!({"session": session}));
                 }
                 Err(format!("session_open: {e}"))
