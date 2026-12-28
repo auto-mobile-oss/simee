@@ -22544,7 +22544,7 @@
     },
     {
       "deprecated": null,
-      "description": "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`",
+      "description": "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`. It waits for no crash report unless the session captures crashes: after a crash, call `crash_reports {wait_ms}` first",
       "input_schema": {
         "properties": {
           "session": {
@@ -41883,7 +41883,7 @@
     },
     {
       "deprecated": null,
-      "description": "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`)",
+      "description": "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or before `session_close`: until a report names each process that crashed in the 2 minutes before the call, and answers {reports (the list), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS and DropBox drop the reports of a program that keeps crashing, so an unreported process may never get one. 0 looks without waiting",
       "input_schema": {
         "properties": {
           "bundle_id": {
@@ -41907,6 +41907,10 @@
           "set": {
             "description": "iOS only",
             "type": "string"
+          },
+          "wait_ms": {
+            "description": "milliseconds",
+            "type": "integer"
           }
         },
         "required": [
@@ -41916,12 +41920,63 @@
       },
       "name": "crash_reports",
       "output_schema": {
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "properties": {
+              "pending": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "pending_unknown": {
+                "type": "string"
+              },
+              "reports": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "unreported": {
+                "items": {
+                  "properties": {
+                    "pid": {
+                      "type": "number"
+                    },
+                    "process": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pid",
+                    "process",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "reports",
+              "pending",
+              "unreported"
+            ],
+            "type": "object"
+          }
+        ]
       },
-      "parameters": "device; iOS: set?; Android: bundle_id?",
+      "parameters": "device, wait_ms?; iOS: set?; Android: bundle_id?",
       "platforms": [
         "Android",
         "iOS"
@@ -44867,7 +44922,7 @@
     },
     {
       "deprecated": null,
-      "description": "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+      "description": "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
       "input_schema": {
         "properties": {
           "backend": {
@@ -45008,6 +45063,12 @@
                     "picture": {
                       "type": "boolean"
                     },
+                    "posted_ms": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
                     "sub_text": {
                       "type": [
                         "string",
@@ -45031,6 +45092,12 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "updated_ms": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -45051,7 +45118,9 @@
                     "clearable",
                     "group_summary",
                     "picture",
-                    "actions"
+                    "actions",
+                    "posted_ms",
+                    "updated_ms"
                   ],
                   "type": "object"
                 },
@@ -45141,12 +45210,266 @@
     },
     {
       "deprecated": null,
-      "description": "Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find on Android opens nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+      "description": "Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center",
       "input_schema": {
         "properties": {
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "bundle_id": {
+            "description": "Android: or `package`",
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "wait_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "notifications_watch",
+      "output_schema": {
+        "properties": {
+          "added": {
+            "items": {
+              "properties": {
+                "actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "again": {
+                  "type": "boolean"
+                },
+                "big_text": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bundle_id": {
+                  "type": "string"
+                },
+                "channel": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "clearable": {
+                  "type": "boolean"
+                },
+                "conversation_title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "entries": {
+                  "items": {
+                    "properties": {
+                      "sender": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "text": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "sender",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "group_summary": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "number"
+                },
+                "importance": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "key": {
+                  "type": "string"
+                },
+                "lines": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "ongoing": {
+                  "type": "boolean"
+                },
+                "picture": {
+                  "type": "boolean"
+                },
+                "posted_ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "sub_text": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tag": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updated_ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "key",
+                "bundle_id",
+                "id",
+                "tag",
+                "channel",
+                "importance",
+                "title",
+                "text",
+                "sub_text",
+                "big_text",
+                "lines",
+                "conversation_title",
+                "entries",
+                "ongoing",
+                "clearable",
+                "group_summary",
+                "picture",
+                "actions",
+                "posted_ms",
+                "updated_ms",
+                "again"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "backend_used": {
+            "enum": [
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "removed": {
+            "items": {
+              "properties": {
+                "bundle_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "bundle_id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cursor",
+          "added",
+          "removed",
+          "backend_used"
+        ],
+        "type": "object"
+      },
+      "parameters": "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock)",
+      "platforms": [
+        "Android"
+      ],
+      "toolsets": [
+        "settings"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait on Android open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+      "input_schema": {
+        "properties": {
+          "absent": {
+            "description": "Android only",
+            "type": "boolean"
+          },
           "action": {
             "enum": [
               "find",
+              "wait",
               "tap",
               "dismiss",
               "reply",
@@ -45170,6 +45493,10 @@
             "type": "string"
           },
           "contains": {
+            "type": "string"
+          },
+          "cursor": {
+            "description": "Android only",
             "type": "string"
           },
           "device": {
@@ -45216,9 +45543,13 @@
       "name": "notification",
       "output_schema": {
         "properties": {
+          "absent": {
+            "type": "boolean"
+          },
           "action": {
             "enum": [
               "find",
+              "wait",
               "tap",
               "dismiss",
               "reply",
@@ -45242,6 +45573,9 @@
             },
             "type": "array"
           },
+          "cursor": {
+            "type": "string"
+          },
           "fallback_reason": {
             "type": "string"
           },
@@ -45264,7 +45598,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, action(find|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); Android: cursor?, absent?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -45445,6 +45779,12 @@
                   "picture": {
                     "type": "boolean"
                   },
+                  "posted_ms": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
                   "sub_text": {
                     "type": [
                       "string",
@@ -45468,6 +45808,12 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "updated_ms": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
@@ -45488,7 +45834,9 @@
                   "clearable",
                   "group_summary",
                   "picture",
-                  "actions"
+                  "actions",
+                  "posted_ms",
+                  "updated_ms"
                 ],
                 "type": "object"
               },

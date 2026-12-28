@@ -16,7 +16,7 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 doctest = false
 
 [features]
-# The steps of a vCPU's loop one at a time, for the Tear model in `tear/`.
+# The steps of a vCPU's loop one at a time and its way to memory, for the Tear models in `tear/`.
 tear = []
 
 [dependencies]

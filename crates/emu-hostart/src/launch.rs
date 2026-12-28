@@ -14,6 +14,7 @@ use sim_core::child_wait::Pace;
 use sim_core::host_art::{self, Framework, Input};
 use sim_core::host_test::Ending;
 use sim_core::hostfs::CommandExt as _;
+use sim_core::spans::span;
 
 use crate::runtime::Runtime;
 use crate::{Error, Result, runner};
@@ -227,7 +228,7 @@ pub fn supervise(
     command.process_group(0);
     let program = PathBuf::from(command.get_program());
     let started = Instant::now();
-    let mut child = command.spawn().map_err(Error::io(&program))?;
+    let mut child = span("spawn", || command.spawn()).map_err(Error::io(&program))?;
     let pid = child.id();
     on_start(pid);
     let tail = Arc::new(Mutex::new(Tail { buf: VecDeque::new(), cap: output_limit, dropped: false }));
@@ -317,12 +318,12 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
         command.current_dir(cwd);
     }
     if let Some(confine) = req.confine {
-        command = confine(&command)?;
+        command = span("start.sandbox", || confine(&command))?;
     }
-    let seen = supervise(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled)?;
+    let seen = span("process", || supervise(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled))?;
     Ok(Outcome {
         ending: seen.ending,
-        results: read_results(&results)?,
+        results: read_text(&results, MAX_RESULTS)?,
         output: seen.output,
         truncated: seen.truncated,
         pid: seen.pid,
@@ -351,16 +352,16 @@ pub fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
-/// The results file as text. A process that never wrote one left none, and a line torn inside a
+/// The first `most` bytes of a file the process wrote, as text. A process that never wrote it left none, and a line torn inside a
 /// character by a kill costs that line, not the file.
-fn read_results(path: &Path) -> Result<String> {
+pub fn read_text(path: &Path, most: u64) -> Result<String> {
     let file = match open_plain(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
         Err(e) => return Err(Error::io(path)(e)),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_RESULTS).read_to_end(&mut bytes).map_err(Error::io(path))?;
+    file.take(most).read_to_end(&mut bytes).map_err(Error::io(path))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 

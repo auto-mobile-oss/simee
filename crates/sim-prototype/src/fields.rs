@@ -583,20 +583,9 @@ pub(crate) fn spec_fields<'a>(spec: &'a Value, visit: &mut Visit<'_, 'a>) {
     handler_fields(spec, visit);
 }
 
-/// `prototypeFieldsOfKind`: the authored paths of every bindable field of `kind`.
-pub(crate) fn fields_of_kind(spec: &Value, kind: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    spec_fields(spec, &mut |_, path, k| {
-        if k == kind {
-            fields.push(path.to_owned());
-        }
-    });
-    fields
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::tree::Tree;
     use serde_json::json;
 
     #[test]
@@ -608,11 +597,11 @@ mod tests {
             ]},
             "platform": {"on": {"b": [{"type": "scrollTo"}], "a": [{"type": "hideKeyboard"}]}}
         });
-        assert_eq!(fields_of_kind(&spec, "uploadRequest"), ["root.children[0].onTap[0]"]);
-        assert_eq!(fields_of_kind(&spec, "emitContext"), ["root.children[1].confirm.onTap[0].context"]);
-        assert_eq!(fields_of_kind(&spec, "key"), ["root.children[1].confirm.onTap[0].context.a.state"]);
-        assert_eq!(fields_of_kind(&spec, "scrollTo"), ["platform.on[\"b\"][0]"]);
-        assert_eq!(fields_of_kind(&spec, "hideKeyboard"), ["platform.on[\"a\"][0]"]);
+        assert_eq!(Tree::new(&spec).fields_of_kind("uploadRequest"), ["root.children[0].onTap[0]"]);
+        assert_eq!(Tree::new(&spec).fields_of_kind("emitContext"), ["root.children[1].confirm.onTap[0].context"]);
+        assert_eq!(Tree::new(&spec).fields_of_kind("key"), ["root.children[1].confirm.onTap[0].context.a.state"]);
+        assert_eq!(Tree::new(&spec).fields_of_kind("scrollTo"), ["platform.on[\"b\"][0]"]);
+        assert_eq!(Tree::new(&spec).fields_of_kind("hideKeyboard"), ["platform.on[\"a\"][0]"]);
     }
 
     #[test]
@@ -621,6 +610,6 @@ mod tests {
             {"type": "setData", "path": "/a", "value": {"generate": "id"}},
             {"type": "setData", "path": "/b", "value": {"value": 1}}
         ]}});
-        assert_eq!(fields_of_kind(&spec, "keyedData"), ["root.onTap[0]"]);
+        assert_eq!(Tree::new(&spec).fields_of_kind("keyedData"), ["root.onTap[0]"]);
     }
 }

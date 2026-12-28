@@ -19,12 +19,14 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Screen.kt"),
     include_str!("../app/src/Services.kt"),
     include_str!("../app/src/Shared.kt"),
+    include_str!("../app/src/Spans.kt"),
     include_str!("../app/src/Stack.kt"),
     include_str!("../app/src/StoodIn.kt"),
     include_str!("../app/src/Windows.kt"),
     include_str!("../app/keep.txt"),
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Loading.kt"),
+    include_str!("../app/fixture/Playing.kt"),
 ];
 
 #[test]
