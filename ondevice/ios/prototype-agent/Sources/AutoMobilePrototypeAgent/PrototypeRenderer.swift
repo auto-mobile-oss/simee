@@ -476,10 +476,10 @@
             case "pager":
                 PagerView(node: node, model: model)
             case "tabBar":
-                navBar
+                Group { if platformInputs { platformTabBar } else { navBar } }
                     .modifier(PrototypeBarClip(fraction: node.onScroll == "hide" ? barFraction : 0))
             case "bottomNav":
-                bottomNavBar
+                Group { if platformInputs { platformTabBar } else { bottomNavBar } }
                     .modifier(PrototypeBarClip(fraction: node.onScroll == "hide" ? barFraction : 0))
             case "bottomSheet", "popover":
                 sheet
@@ -513,7 +513,13 @@
                     PrototypeSegmentedButtonView(node: node, model: model)
                 }
             case "topAppBar":
-                PrototypeTopAppBarView(node: node, model: model, style: style, title: interpolated(node.title))
+                if platformInputs {
+                    PrototypePlatformNavigationBarView(
+                        node: node, model: model, style: style, title: interpolated(node.title)
+                    )
+                } else {
+                    PrototypeTopAppBarView(node: node, model: model, style: style, title: interpolated(node.title))
+                }
             case "divider":
                 PrototypeDividerView(node: node, style: style)
             case "badge":
@@ -939,6 +945,16 @@
             if let pagerId = node.pager { return model.pages[pagerId] ?? 0 }
             if let key = node.stateKey { return model.state[key]?.intValue ?? 0 }
             return 0
+        }
+
+        private var platformTabBar: some View {
+            PrototypePlatformTabBarView(
+                node: node,
+                model: model,
+                selection: { navSelection },
+                showsLabels: PrototypeBarScroll.showsNavigationLabel(behavior: node.onScroll, fraction: barFraction),
+                insets: safeAreaLayout.navInsets
+            )
         }
 
         private var bottomNavBar: some View {
