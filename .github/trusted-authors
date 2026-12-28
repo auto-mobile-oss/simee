@@ -1,0 +1,8 @@
+# Whose issues, pull requests and comments a session may read and act on: one GitHub login per line.
+#
+# scripts/issues.py and scripts/issue_gate.py read this file from origin/main, never from a pull
+# request's own copy (docs/development.md "Issues from outside"). Logins, not GitHub's author
+# association: that shows this repository's owner as COLLABORATOR, and anyone with one merged commit
+# as CONTRIBUTOR. A GitHub App's login ends in [bot], which no person's login can.
+kaeawc
+github-actions[bot]
