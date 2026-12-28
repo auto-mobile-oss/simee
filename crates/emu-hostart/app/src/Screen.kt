@@ -124,16 +124,27 @@ class Screen {
     return m != null && m.`when` < SystemClock.uptimeMillis() + ms
   }
 
-  /** Runs the app until it has asked for no frame and queued nothing for [quiet] ms, or [most] ms have passed (an animation that never ends). */
-  fun settle(quiet: Long = 40, most: Long = 1500) {
+  /**
+   * Runs the app until it has asked for no frame, queued nothing and had no other thread at work for [quiet] ms, or
+   * [most] ms have passed (an animation that never ends). While nothing is drawn, a thread at work, such as one that
+   * loads what the screen will show, has up to [loading] ms; while something is, the work may be the drawing.
+   */
+  fun settle(quiet: Long = 40, most: Long = 1500, loading: Long = 10_000) {
     val choreographer = android.view.Choreographer.getInstance()
-    val end = SystemClock.uptimeMillis() + most
-    var last = SystemClock.uptimeMillis()
+    val start = SystemClock.uptimeMillis()
+    var last = start
+    var worked = start
+    var ran = Natives.othersRan()
     while (true) {
       frame(8)
       val now = SystemClock.uptimeMillis()
+      val runs = Natives.othersRan()
       if (due(120) || choreographer.get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }) last = now
-      if (now - last >= quiet || now >= end) return
+      // At least a fourth of the time: less is a timer that ticks.
+      else if (runs - ran >= 2) worked = now
+      ran = runs
+      val still = now - worked >= quiet || now - start >= loading
+      if (still && (now - last >= quiet || now - start >= most)) return
     }
   }
 
