@@ -419,7 +419,8 @@ impl Test for SmpTest {
                 let mut send = |what, weight| c.push(Choice::exact(Act::Send { s, v, what }).weight(weight));
                 (0..VECTORS.len()).for_each(|n| send(What::Interrupt(n), 2));
                 send(What::Level(0), 2);
-                send(What::Nmi, 1);
+                // Often enough for two to wait together.
+                send(What::Nmi, 4);
                 send(What::Init, 1);
                 send(What::Start(0x9a), 2);
                 send(What::Start(0x9b), 1);
