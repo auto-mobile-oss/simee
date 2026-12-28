@@ -80,6 +80,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "links"
         | "recordings"
         | "sessions"
+        | "session_watch"
         | "pools"
         | "golden_list"
         | "plan_runs"
@@ -317,7 +318,7 @@ impl Limit<'_> {
         match method {
             "session_open" if !params["provider"].is_null() => Err(unresolved_refusal(method, "a provider picks the device")),
             // By `request_id` its device is in the answer alone ([`Limit::show`]).
-            "session_close" | "session_heartbeat" | "session_status" => {
+            "session_close" | "session_heartbeat" | "session_status" | "session_watch" => {
                 params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s))
             }
             "pool_run" | "pool_set" | "pool_drain" | "pool_delete" => self.permit_pools(method, params),
@@ -427,7 +428,15 @@ impl Limit<'_> {
         }
         if !matches!(
             method,
-            "sessions" | "pools" | "device_incidents" | "golden_list" | "inspect_ca" | "scene_get" | "scene_set" | "plan_runs"
+            "sessions"
+                | "session_watch"
+                | "pools"
+                | "device_incidents"
+                | "golden_list"
+                | "inspect_ca"
+                | "scene_get"
+                | "scene_set"
+                | "plan_runs"
         ) {
             return Ok(());
         }
@@ -440,6 +449,8 @@ impl Limit<'_> {
         };
         match method {
             "sessions" => keep(&mut result["sessions"], &|r| mine(&r["device"])),
+            // The cursor still moves past what is left out.
+            "session_watch" => keep(&mut result["events"], &|r| mine(&r["device"])),
             // Its counts are about all its devices, so a pool with another's is left out whole.
             "pools" => keep(&mut result["pools"], &|p| {
                 p["error"].is_null()

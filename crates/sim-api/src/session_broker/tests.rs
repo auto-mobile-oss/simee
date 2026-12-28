@@ -8,6 +8,7 @@ use sim_core::broker::liveness::IDLE_MS;
 
 use super::*;
 
+mod feed;
 mod liveness;
 mod requests;
 

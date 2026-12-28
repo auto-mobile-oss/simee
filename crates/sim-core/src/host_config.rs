@@ -8,6 +8,7 @@
 //! [`Applied`] remembers what the file declared last time, so only what it stopped naming is undone.
 //! Reading the file, `SIGHUP` and applying belong to the front ends.
 
+use crate::broker::liveness;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -15,7 +16,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 /// The tables and keys the file knows; anything else is an error naming it.
-const TOP: [&str; 16] = [
+const TOP: [&str; 17] = [
     "namespace",
     "state_dir",
     "cache_dir",
@@ -30,6 +31,7 @@ const TOP: [&str; 16] = [
     "ceilings",
     "pools",
     "goldens",
+    "sessions",
     "mcp",
     "logging",
 ];
@@ -91,6 +93,8 @@ pub struct HostConfig {
     pub ceilings: Ceilings,
     pub pools: Vec<Pool>,
     pub goldens: Vec<String>,
+    /// `[sessions]` (#5462), as [`liveness::WINDOWS_ENV`] has it.
+    pub session_windows: Option<String>,
     pub mcp: Mcp,
     pub log_level: Option<String>,
     pub log_file: Option<PathBuf>,
@@ -311,6 +315,14 @@ pub fn parse(text: &str) -> R<HostConfig> {
     if let Some(v) = item("goldens") {
         c.goldens = strings(v, "goldens")?;
     }
+    if let Some(v) = item("sessions") {
+        let t = table(v, "sessions")?;
+        known(t, "sessions", &liveness::WINDOW_KEYS)?;
+        let set: Vec<String> = t.iter().map(|(k, v)| Ok(format!("{k}={}", uint(v, &format!("sessions.{k}"))?))).collect::<R<_>>()?;
+        let set = set.join(",");
+        liveness::Windows::parse(&set).map_err(|e| format!("`sessions`: {e}"))?;
+        c.session_windows = Some(set).filter(|s| !s.is_empty());
+    }
     if let Some(v) = item("mcp") {
         let t = table(v, "mcp")?;
         known(t, "mcp", &["toolsets", "read_only", "http"])?;
@@ -368,6 +380,9 @@ impl HostConfig {
         if let Some(r) = &self.emu_ports {
             all.push(("SIMEE_EMU_PORTS", format!("{}-{}", r.start(), r.end()).into()));
         }
+        if let Some(w) = &self.session_windows {
+            all.push((liveness::WINDOWS_ENV, w.into()));
+        }
         if let Some(t) = self.mcp.toolsets.as_ref().filter(|t| !t.is_empty()) {
             all.push(("SIMEE_MCP_TOOLSETS", t.join(",").into()));
         }
@@ -423,6 +438,7 @@ impl HostConfig {
             ("xcode_dir", self.xcode_dir != running.xcode_dir),
             ("socket", self.socket != running.socket),
             ("ports.emu", self.emu_ports != running.emu_ports),
+            ("sessions", self.session_windows != running.session_windows),
             ("mcp.toolsets", self.mcp.toolsets != running.mcp.toolsets),
             ("mcp.read_only", self.mcp.read_only != running.mcp.read_only),
             ("mcp.http", self.mcp.http != running.mcp.http),
