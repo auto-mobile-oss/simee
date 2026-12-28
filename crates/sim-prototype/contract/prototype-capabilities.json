@@ -69,7 +69,7 @@
     {"name": "prototype_platform_camera_video_v1", "spec": true, "on": []},
     {"name": "prototype_platform_cast_v1", "spec": true, "on": []},
     {"name": "prototype_platform_clipboard_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"]},
-    {"name": "prototype_platform_commerce_v1", "spec": true, "on": ["app_shell"], "about": "The built-in fake store: a purchase sheet and stored entitlements. CtrlProxy adds it from its modules; iOS has none yet (#4094)."},
+    {"name": "prototype_platform_commerce_v1", "spec": true, "on": ["app_shell"], "about": "The built-in fake store: a purchase sheet and stored entitlements. CtrlProxy and the iOS agent add it from their modules."},
     {"name": "prototype_platform_connectivity_v1", "spec": true, "on": []},
     {"name": "prototype_platform_contacts_v1", "spec": true, "on": []},
     {"name": "prototype_platform_device_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"]},
