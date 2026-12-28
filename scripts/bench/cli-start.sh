@@ -78,7 +78,7 @@ time_one() {
   }
 }
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
-  time_one true /bin/true && bench_sample floor "/bin/true, median ms" "$(hyperfine_median_ms "$BENCH_WORK/true.json" 2)"
+  time_one true "$(type -P true)" && bench_sample floor "/bin/true, median ms" "$(hyperfine_median_ms "$BENCH_WORK/true.json" 2)"
   order=("${builds[@]}")
   [ $((BENCH_ROUND % 2)) = 0 ] && [ ${#builds[@]} = 2 ] && order=("${builds[1]}" "${builds[0]}")
   for bin in "${order[@]}"; do
