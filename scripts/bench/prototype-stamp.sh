@@ -55,7 +55,7 @@ unset SIMEE_IN_PROCESS SIMEE_AUTOSTART SIMEE_VERBOSE SIMEE_STATE_DIR
 mkdir -p "$HOME"
 serve_start "$BENCH_SIMEE" "$SIMEE_SOCKET"
 
-# params NAME TEMPLATE ROOT REQUIRES: the call's parameters, in a file of their own.
+# params NAME TEMPLATE ROOT REQUIRES: writes the call's parameters to $BENCH_WORK/NAME.params.
 params() {
   python3 -I -c '
 import json, sys
@@ -64,7 +64,7 @@ spec = {"id": "bench-" + name, "root": json.loads(root), "window": {"placement":
 if requires:
     spec["requires"] = json.loads(requires)
 print(json.dumps({"spec": spec, "template": template, "path": f"{out}/{name}.apk", "overwrite": True}, separators=(",", ":")))
-' "$1" "$2" "$3" "$4" "$BENCH_WORK"
+' "$1" "$2" "$3" "$4" "$BENCH_WORK" >"$BENCH_WORK/$1.params"
 }
 median_ms() { python3 -I -c 'import json, sys; print(f"{json.load(open(sys.argv[1]))["results"][0]["median"] * 1000:.1f}")' "$BENCH_WORK/$1.json"; }
 # time_one NAME ARGS...: hyperfine over `simee call ARGS`, its median.
@@ -80,14 +80,13 @@ time_one() {
   median_ms "$name"
 }
 arms=(base)
-base_params=$(params base "$base" '{"type":"column","children":[{"type":"text","text":"Hello"},{"type":"button","label":"Go"}]}' '')
+params base "$base" '{"type":"column","children":[{"type":"text","text":"Hello"},{"type":"button","label":"Go"}]}' ''
 if [ -n "$map" ]; then
   arms+=(map)
-  map_params=$(params map "$map" '{"type":"map","camera":{"lat":1,"lng":2,"zoom":3}}' '{"platform":["map"]}')
+  params map "$map" '{"type":"map","camera":{"lat":1,"lng":2,"zoom":3}}' '{"platform":["map"]}'
 fi
 for arm in "${arms[@]}"; do
-  p=${arm}_params
-  "$BENCH_SIMEE" call prototype_stamp "${!p}" >"$BENCH_WORK/$arm.out" 2>&1 || bench_die "$arm: $(tail -c 600 "$BENCH_WORK/$arm.out")"
+  "$BENCH_SIMEE" call prototype_stamp "$(cat "$BENCH_WORK/$arm.params")" >"$BENCH_WORK/$arm.out" 2>&1 || bench_die "$arm: $(tail -c 600 "$BENCH_WORK/$arm.out")"
   template=$base
   [ "$arm" = map ] && template=$map
   bench_log "$arm: template $(wc -c <"$template") bytes, app $(wc -c <"$BENCH_WORK/$arm.apk") bytes"
@@ -95,8 +94,7 @@ done
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   bench_sample floor "simee call, median ms" "$(time_one help help)"
   for arm in "${arms[@]}"; do
-    p=${arm}_params
-    bench_sample "$arm" "prototype_stamp, median ms" "$(time_one "$arm" prototype_stamp "${!p}")"
+      bench_sample "$arm" "prototype_stamp, median ms" "$(time_one "$arm" prototype_stamp "$(cat "$BENCH_WORK/$arm.params")")"
   done
 done
 bench_finish "base,map,floor" "hyperfine -N, $runs runs after 3 warm-ups per command per round, through simee serve; the app is written over the last one."
