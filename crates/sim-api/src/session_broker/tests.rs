@@ -873,8 +873,12 @@ fn requirement_resolve_says_what_an_open_does_and_does_nothing() {
     let phone = json!({"platform": "android", "form_factor": "phone"});
     let mut t = Fake::new(&[("off", "Shutdown"), ("on", "Booted")]);
     let found = resolve(&mut t, &dir, phone.clone());
-    let schema = crate::output_schema("requirement_resolve").expect("schema");
-    assert_eq!(crate::methods::tests::misfit(&schema, &found, "requirement_resolve"), None);
+    // `methods`' tests, `misfit` among them, build on unix only.
+    #[cfg(unix)]
+    {
+        let schema = crate::output_schema("requirement_resolve").expect("schema");
+        assert_eq!(crate::methods::tests::misfit(&schema, &found, "requirement_resolve"), None);
+    }
     assert_eq!(
         (&found["device"], &found["matches"][0]["device"], found["matches"].as_array().map(Vec::len)),
         (&json!("on"), &json!("on"), Some(2))
