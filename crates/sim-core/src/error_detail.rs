@@ -116,6 +116,13 @@ pub const CODES: &[Code] = &[
     row("missing_runtime", Class::Host, false, true, "a runtime, SDK component or tool the call needs is missing"),
     row("tool_missing", Class::Host, false, true, "a host tool (adb, simctl, ffmpeg) isn't installed"),
     row("host_resource", Class::Host, true, true, "the host is out of disk, memory or ports, or has no hypervisor"),
+    row(
+        "volume_missing",
+        Class::Host,
+        true,
+        true,
+        "the drive a directory option or a device is on isn't mounted; nothing was written there",
+    ),
     row("app_not_installed", Class::App, false, true, "the app isn't installed on the device"),
     row("app_unavailable", Class::App, false, true, "an app `session_open` asks for isn't on the device and couldn't be installed"),
     row("app_install_failed", Class::App, false, true, "installing the app failed"),

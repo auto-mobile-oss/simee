@@ -319,6 +319,12 @@ pub fn kept_awake(avd: &Avd, opts: &Opts, own_x86_board: bool) -> std::result::R
 
 #[cfg(boots)]
 impl Instance {
+    /// The AVD's directory.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    pub fn avd_dir(&self) -> &Path {
+        &self.avd.dir
+    }
+
     /// Writes out what emu's logs still hold in this process: logcat's queue ([`flush_output`]),
     /// stdout and stderr (`emu.log` when a launcher redirects them, the kernel's lines with
     /// `-show-kernel`) and `console.log`. The process exits without flushing them

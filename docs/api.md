@@ -539,6 +539,7 @@ began with has exited, or a simulator an earlier call found booted no longer is,
 | `missing_runtime` | host | no | yes | a runtime, SDK component or tool the call needs is missing |
 | `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
 | `host_resource` | host | yes | yes | the host is out of disk, memory or ports, or has no hypervisor |
+| `volume_missing` | host | yes | yes | the drive a directory option or a device is on isn't mounted; nothing was written there |
 | `app_not_installed` | app | no | yes | the app isn't installed on the device |
 | `app_unavailable` | app | no | yes | an app `session_open` asks for isn't on the device and couldn't be installed |
 | `app_install_failed` | app | no | yes | installing the app failed |
@@ -987,6 +988,12 @@ on Android; on iOS the app is terminated and its data container emptied (its dir
 metadata kept). The iOS reset leaves App Group containers and the keychain alone, and `cfprefsd`
 may still hold the app's preferences in memory, so `UserDefaults` written before the reset can
 survive it until `cfprefsd` drops its cache.
+
+`install {existing: <bundle id>, reset_data: true}` clears an app the device already has, with no build (#5513): the same
+clear, by the app's id alone, on both platforms. An app that isn't installed is an error, and `if_changed` is refused with
+`existing`. On Android it runs `pm install-existing` first, for user 0. On iOS `existing` has no other use, so without
+`reset_data` it is refused. Over MCP it asks for confirmation, as `clear_container` does,
+except for an app in the `installed` list of the client's own open session, on that session's device, in a call with its `owner`.
 
 ## App bundles (`app_export`, `app_import`)
 

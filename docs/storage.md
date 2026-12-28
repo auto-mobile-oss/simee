@@ -273,6 +273,26 @@ Which file systems have what, tested by `scripts/check-volumes.sh`:
 
 Run the devices of a network drive from one machine only.
 
+## A volume that moves to another host
+
+Put what must outlive a machine on the volume, and what can be made again on the machine's own disk:
+
+| On the volume | On the local disk |
+|---|---|
+| State: `SIMEE_STATE_DIR` | Cache: `SIMEE_CACHE_DIR` |
+| The SDK with its system images: `ANDROID_HOME` | Locks and sockets: `SIMEE_RUN_DIR` |
+| Devices: `SIMEE_AVD_DIR` | |
+| Kept downloads, if you want them: `SIMEE_DOWNLOAD_DIR` | |
+
+Mount it at the same path on every host, and use it from one host at a time: a file system such as ext4 or XFS is damaged when two
+hosts mount it at once. simee can't see that a device runs on another host.
+
+The next host then boots the devices without downloading anything, also when the last one went away while they ran. PID files left by
+the old host don't count there, on Linux. On macOS, one that names a PID now used by another program can still make a device look
+running if your home folder moved along; remove `~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini` then. What a device loses
+when its host goes away depends on `emu -disk-cache`: with the default, up to everything since its last orderly stop.
+`scripts/ci/moved-volume.sh` tests this on Linux with namespaces standing in for the hosts.
+
 ## A full disk
 
 When the host has no space left for something an Android guest writes, the write waits. `emu` tries it again twice a second until there is
@@ -282,7 +302,21 @@ wait for the write look hung, and may crash if it takes minutes; Android itself 
 - `emu` says so once when it starts and once when it ends; `simee info` has `disk_full` meanwhile (the disk, its image file, how many
   writes wait and for how long), and so does the console's `disk status`.
 - Shutting the device down still works. The waiting writes fail then, and `emu` says how many.
-- Only "no space" and "over quota" wait. Any other write error, as from a drive that was unplugged, goes to the guest at once.
+- Only "no space" and "over quota" wait. Any other write error goes to the guest at once.
+
+## A drive that isn't there
+
+A directory option can name a place on an external drive or an attached volume. While that isn't mounted:
+
+- simee and `emu` refuse with the code `volume_missing` and name the drive. Nothing is written at its mount point, where it would fill
+  the system disk. An option for devices, images or tools stops only the calls that make or start devices or install something.
+- simee knows that a drive belongs there from `/Volumes/NAME` on a Mac, `/media` and `/run/media` on Linux, `/etc/fstab`, or from the
+  last time it used the directory (`mounts.json` in the state directory). Give a volume that holds the state directory itself an
+  `/etc/fstab` line: simee can't remember that one.
+- An Android device whose drive goes away while it runs stops within a few seconds, and `emu` says why. Other devices go on. With the
+  drive back, boot it again.
+
+An x86-64 device on QEMU (`-accel off` with that board) isn't stopped: QEMU handles its disks itself.
 
 ## Slow disks
 

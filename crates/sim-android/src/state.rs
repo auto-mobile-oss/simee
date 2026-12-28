@@ -706,8 +706,8 @@ esac
         let held = File::create(dir.join("multiinstance.lock")).expect("lock");
         held.lock().expect("hold it");
         refused(&f, &dir, "multiinstance.lock");
-        // A PID lock whose process is alive.
-        std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
+        // A PID lock whose process is alive, and a qemu.
+        std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", crate::testing::stock_stand_in("phone"))).expect("pid lock");
         refused(&f, &dir, "hardware-qemu.ini.lock");
     }
 

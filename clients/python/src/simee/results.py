@@ -5532,6 +5532,7 @@ class PrototypeResult(_PrototypeResult, total=False):
     path: str
     pin: Optional[Dict[str, Any]]
     pin_error: str
+    preview: PrototypeResultPreview
     prototypes: Union[List[PrototypeResultPrototypesItem], Dict[str, Any]]
     queued: str
     removed: List[str]
@@ -5550,6 +5551,16 @@ class PrototypeResultEvent(TypedDict):
     name: Optional[str]
     payload: Any
     sequence: float
+
+
+class _PrototypeResultPreview(TypedDict):
+    running: bool
+
+
+class PrototypeResultPreview(_PrototypeResultPreview, total=False):
+    page_url: str
+    port: float
+    url: str
 
 
 class PrototypeResultPrototypesItem(TypedDict):
