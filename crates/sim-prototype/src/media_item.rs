@@ -139,9 +139,9 @@ mod tests {
 
     #[test]
     fn a_result_names_the_files_its_call_takes() {
-        // An absolute path on every host: `/m/a.png` isn't one on Windows.
-        let at = |name: &str| std::env::temp_dir().join(name).to_str().unwrap().to_owned();
-        let many: Vec<String> = (0..65).map(|i| at(&format!("{i}.png"))).collect();
+        // `/m/a.png` has no drive, so it isn't absolute on Windows.
+        let at = |name: &str| std::env::temp_dir().join(name);
+        let many: Vec<_> = (0..65).map(|i| at(&format!("{i}.png"))).collect();
         for (call, result) in [
             ("mediaLibrary.pick", json!({"files": [at("a.PNG")]})),
             ("mediaLibrary.pick", json!({"files": many[..64]})),

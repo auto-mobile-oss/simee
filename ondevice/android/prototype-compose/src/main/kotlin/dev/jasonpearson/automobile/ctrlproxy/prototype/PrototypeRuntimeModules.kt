@@ -23,28 +23,24 @@ interface PrototypePerRuntimeModule {
 
 /**
  * A module that needs the shown spec (#14257), such as one that loads the spec's media players. The
- * runtime calls [configure] when its platform modules start, on every replacement, and after a data
- * action when a player's queue is in `/data`.
+ * runtime calls [configure] when its platform modules start, on every replacement and patch, and
+ * after a data action when a player's queue is in `/data`.
  */
 @InternalAutoMobilePrototypeApi
 interface PrototypeSpecAwareModule {
   fun configure(spec: PrototypeSpec)
 }
 
-/**
- * A module that holds the microphone or the camera open (#4055). The runtime also calls [configure]
- * after a patch, so a capture whose controls the patch took away can end.
- */
-@InternalAutoMobilePrototypeApi
-interface PrototypeCapturingModule : PrototypeSpecAwareModule {
-  /** Whether the prototype's window is on the screen; false too while the device is locked. */
-  fun onScreen(visible: Boolean)
-}
-
 /** A module that shows uploaded assets. The runtime calls [useAssets] once, before `configure`. */
 @InternalAutoMobilePrototypeApi
 interface PrototypeAssetAwareModule {
   fun useAssets(source: PrototypeAssetSource?)
+}
+
+/** A module that works only while the prototype is in the foreground, as its timers do. */
+@InternalAutoMobilePrototypeApi
+interface PrototypeForegroundAwareModule {
+  fun onForeground(foreground: Boolean)
 }
 
 /**

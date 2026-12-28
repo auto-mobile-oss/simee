@@ -70,6 +70,8 @@ pub struct ConsoleInfo {
     /// The whole-system profiler (`profile`), and the directory its profiles are written to
     /// (`<avd>/simee/`; `None`: nowhere to write, so `profile start` refuses).
     pub profiler: Arc<emu_vmm::profile::hub::Hub>,
+    /// Disks whose writes wait for space on the host (`disk status`).
+    pub disk_waits: Arc<emu_vmm::virtio::blk::Waits>,
     pub profile_dir: Option<std::path::PathBuf>,
 }
 
@@ -260,6 +262,20 @@ fn avd_snapshot(words: &[&str]) -> String {
     }
 }
 
+/// simee extension: `disk status`, a line for each disk whose writes wait because the host has no
+/// space left (#5615), as [`emu_proto::disk_wait::DiskWait`] writes it; none when none waits.
+fn disk(info: &ConsoleInfo, words: &[&str]) -> String {
+    if words != ["status"] {
+        return "KO: usage: disk status".into();
+    }
+    let line = |(disk, w): (String, emu_vmm::virtio::blk::Wait)| {
+        let image = w.image.display().to_string();
+        emu_proto::disk_wait::DiskWait { disk, writes: w.writes as u64, seconds: w.since.elapsed().as_secs(), image }.to_line()
+    };
+    let lines: String = info.disk_waits.list().into_iter().map(|w| line(w) + "\r\n").collect();
+    lines + "OK"
+}
+
 /// simee extension (stock has no console command for guest time; #187): `clock status`,
 /// `clock freeze`, `clock resume`, `clock step <duration>` (`1h`, `90s`, `250ms`, `1h30m`) and
 /// `clock rate <x>` (`10`, `0.5`). Each answers with the clock's status line
@@ -341,7 +357,7 @@ fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Opti
     const AWAKE_NS: u64 = 4 * 60 * 1_000_000_000;
     const CHANCES: usize = 6;
     let clock = &info.clock;
-    if ns < LONG_STEP_NS || !clock.may_sleep() || clock.is_frozen() {
+    if ns < LONG_STEP_NS || !clock.may_sleep() || !clock.is_bound() || clock.is_frozen() {
         return Ok((clock.step(ns)?, None));
     }
     // One at a time: each puts back the charger and the screen it found.
@@ -1042,6 +1058,7 @@ const HELP: &[(&str, &str)] = &[
     ("camera", "list or relink the back and front cameras' sources (simee)"),
     ("memory", "host RSS, guest free memory, balloon size; memory target <MiB> sizes the balloon (simee)"),
     ("clock", "freeze, resume, step or change the rate of guest time; clock status (simee)"),
+    ("disk", "disk status: the disks whose writes wait for space on the host (simee)"),
     ("profile", "sample every vCPU's stack from the hypervisor: profile start|status|stop (simee)"),
 ];
 
@@ -1520,6 +1537,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "proxy" if matches!(words, [_, "set", _, ..]) => proxy(info, Some(words[2])),
         "redir" => redir(info, &words[1..]),
         "clock" => clock(info, &words[1..]),
+        "disk" => disk(info, &words[1..]),
         "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
         // simee, #2524: the words and the answer are `sim_core::ble_console`'s.
@@ -1891,6 +1909,12 @@ fn prune_stale(dir: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let Some(name) = e.file_name().to_str().map(str::to_owned) else { continue };
+        // A `Running::writing_out` mark that an emu which was killed left.
+        let marks = name.strip_prefix("pid_").and_then(|n| n.strip_suffix(".writing")).and_then(|pid| pid.parse().ok());
+        if marks.is_some_and(|pid| !emu_avd::pid_alive(pid)) {
+            let _ = std::fs::remove_file(e.path());
+            continue;
+        }
         let Some(running) = std::fs::read_to_string(e.path()).ok().and_then(|t| emu_avd::Running::parse(&name, &t)) else { continue };
         if running.simee && !running.alive() {
             let _ = std::fs::remove_file(e.path());
@@ -1964,6 +1988,7 @@ mod tests {
             rotation_unknown: false,
             clock: Default::default(),
             profiler: Arc::default(),
+            disk_waits: Arc::default(),
             profile_dir: Some(std::env::temp_dir()),
         }
     }
@@ -2841,6 +2866,10 @@ mod tests {
                 Ok(())
             }
         }
+        let unbound = console(FormFactor::Phone);
+        unbound.clock.allow_sleep();
+        let refused = run(&unbound, "clock step 1h");
+        assert!(refused.starts_with("KO: nothing was applied"), "{refused}");
         let info = console(FormFactor::Phone);
         let _gate = info.clock.bind(std::sync::Arc::new(Host(std::time::Instant::now())), 1);
         let long = run(&info, "clock step 1h");

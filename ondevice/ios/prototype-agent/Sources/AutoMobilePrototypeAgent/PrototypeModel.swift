@@ -363,8 +363,17 @@
             updatePlatformState(platformRegistry.snapshot)
         }
 
-        func pauseTimers() { timers.pause() }
-        func resumeTimers() { timers.resume() }
+        func pauseTimers() {
+            timers.pause()
+            media?.setForeground(false)
+        }
+
+        func resumeTimers() {
+            timers.resume()
+            media?.setForeground(true)
+        }
+
+        var media: PrototypeMediaModule? { platformRegistry.modules["media"] as? PrototypeMediaModule }
 
         func queueCallOutcome(id: String, call: String, outcome: JSONValue) -> String? {
             platformDriver.queueCallOutcome(id: id, call: call, outcome: outcome, session: session)
@@ -911,6 +920,14 @@
         /// Upload progress follows ordinary state transitions without counting as user activity.
         func writeUploadProgress(_ requestId: String, key: String, value: Int) {
             apply(activity: false) { $0.writeUploadProgress(requestId, key: key, value: value) }
+        }
+
+        /// The player's position follows its clock without counting as user activity.
+        func mirrorMediaPosition(_ key: String, _ value: Double) {
+            apply(activity: false) {
+                $0.mirrorMediaPosition(key: key, value: value)
+                return []
+            }
         }
 
         /// A request's answer. Not user activity: it neither restarts the idle TTL nor needs the

@@ -273,12 +273,15 @@ impl Host for System<'_> {
 
     fn download(&mut self, url: &str, to: &Path, quiet: bool) -> Result<()> {
         let curl = system_tool("curl");
-        let mut cmd = std::process::Command::new(&curl);
-        cmd.args(["-fL", "--retry", "3", "--proto", "=https", "--proto-redir", "=https", "-o"]).arg(to).arg(url);
-        if quiet {
-            cmd.arg("-sS");
-        }
-        let status = cmd.status().with_context(|| format!("running {}", curl.display()))?;
+        let command = || {
+            let mut cmd = std::process::Command::new(&curl);
+            cmd.args(["-fL", "--proto", "=https", "--proto-redir", "=https", "-o"]).arg(to).arg(url);
+            if quiet {
+                cmd.arg("-sS");
+            }
+            cmd
+        };
+        let status = sim_core::curl_retry::run(command).with_context(|| format!("running {}", curl.display()))?;
         if !status.success() {
             bail!("downloading {url} failed ({status})");
         }

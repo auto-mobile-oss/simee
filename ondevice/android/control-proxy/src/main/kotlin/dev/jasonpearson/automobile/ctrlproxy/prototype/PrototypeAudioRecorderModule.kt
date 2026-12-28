@@ -103,7 +103,8 @@ private constructor(
 ) :
   PrototypePlatformModule,
   PrototypePerRuntimeModule,
-  PrototypeCapturingModule,
+  PrototypeSpecAwareModule,
+  PrototypeForegroundAwareModule,
   PrototypeScriptedResultModule {
   constructor(
     microphone: PrototypeMicrophone,
@@ -295,9 +296,9 @@ private constructor(
       show(status)
     }
 
-  override fun onScreen(visible: Boolean) {
-    this.visible = visible
-    if (visible) return
+  override fun onForeground(foreground: Boolean) {
+    visible = foreground
+    if (foreground) return
     scope?.launch(io) { synchronized(lock) { take?.let { if (it.lengthMs == null) end(it) } } }
   }
 

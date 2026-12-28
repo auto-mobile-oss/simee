@@ -1,0 +1,13 @@
+{
+  "provenance": "captured",
+  "summary": "template.apk: the prototype app shell's manifest, icons and resource names with no code, built with aapt2 and signed with apksigner by a throwaway key; AndroidManifest.xml is the merged manifest of the shell's APK as text",
+  "source": "crates/sim-core/testdata/apk-stamp/build.sh (#4050)",
+  "capturedOn": [
+    {
+      "device": "macOS host (Android SDK build-tools 37.0.0)",
+      "os": "macOS, version not recorded",
+      "formFactor": "host",
+    },
+  ],
+  "date": "2026-12-27",
+}

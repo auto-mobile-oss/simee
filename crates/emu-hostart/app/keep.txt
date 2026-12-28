@@ -1,5 +1,7 @@
 # Only the Kotlin library is shrunk: this program is reached by name and by JNI, and its names are in what it reports.
 -keep class simee.host.** { *; }
+# The same for the test's app, built with these rules too.
+-keep class simee.fixture.** { *; }
 -dontobfuscate
 -dontoptimize
 -keepattributes *Annotation*,SourceFile,LineNumberTable

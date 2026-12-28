@@ -262,6 +262,7 @@ class CtrlProxy : AccessibilityService() {
           override suspend fun <T> around(block: suspend () -> T): T =
             prototypeForeground.around(block)
         },
+        media = { id -> prototypeMediaUploadController.uri(id) },
       ),
     )
   }

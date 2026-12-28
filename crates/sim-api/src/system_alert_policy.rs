@@ -6,12 +6,17 @@
 //! kept in the memory of the process that serves the API (as a `watch` feed is), per device, and
 //! ends with that process: a CLI call that runs in-process (no `simee serve` to forward to) sets
 //! nothing that outlasts it, so a front end that keeps no server passes `system_alerts` on the call. Both platforms (iOS #4560).
+//!
+//! A device with an open broker session has that session's policy instead, kept in the session's
+//! record (`crate::session_broker::alerts`, #5512).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
 use sim_core::alert_policy::{Mode, Policy};
+
+use crate::session_broker::alerts;
 
 static POLICIES: Mutex<Option<HashMap<String, Policy>>> = Mutex::new(None);
 
@@ -21,16 +26,23 @@ fn table() -> MutexGuard<'static, Option<HashMap<String, Policy>>> {
 
 /// The policy set on device `udid`.
 pub(crate) fn get(udid: &str) -> Option<Policy> {
-    table().as_ref().and_then(|t| t.get(udid).cloned())
+    match alerts::of(udid) {
+        // One this build can't read is none.
+        Some(own) => own.and_then(|p| Policy::parse(&p).ok().flatten()),
+        None => table().as_ref().and_then(|t| t.get(udid).cloned()),
+    }
 }
 
 /// Whether any device has a policy: a cheap test for the dispatcher, which does nothing extra
 /// around an input call while this is false.
 pub(crate) fn any_set() -> bool {
-    table().as_ref().is_some_and(|t| !t.is_empty())
+    table().as_ref().is_some_and(|t| !t.is_empty()) || alerts::any()
 }
 
-fn set(udid: &str, policy: Option<Policy>) {
+fn set(udid: &str, policy: Option<Policy>) -> Result<(), String> {
+    if alerts::set(udid, policy.as_ref().map(|p| Policy::to_json(Some(p))))? {
+        return Ok(());
+    }
     let mut t = table();
     let t = t.get_or_insert_with(HashMap::new);
     match policy {
@@ -41,6 +53,18 @@ fn set(udid: &str, policy: Option<Policy>) {
             t.remove(udid);
         }
     }
+    Ok(())
+}
+
+/// `session_open`'s `system_alert_policy`, as the session keeps it: none when it isn't given or is off.
+pub(crate) fn for_session(value: Option<&Value>) -> Result<Option<Value>, String> {
+    let Some(p) = value.filter(|v| !v.is_null()) else { return Ok(None) };
+    let says = |e: String| format!("`system_alert_policy`: {e}");
+    let fields = p.as_object().ok_or_else(|| says("give {mode, match?}".into()))?;
+    if let Some(key) = fields.keys().find(|k| !matches!(k.as_str(), "mode" | "match")) {
+        return Err(says(format!("`{key}` isn't a field: use mode and match")));
+    }
+    Ok(Policy::parse(p).map_err(says)?.map(|p| Policy::to_json(Some(&p))))
 }
 
 /// Runs `system_alert_policy` on the device `udid`: without `mode` or `match`, reads the
@@ -55,7 +79,7 @@ pub(crate) fn call(udid: &str, p: &Value) -> Result<Value, String> {
     }
     let policy = Policy::parse(p)?;
     let answer = Policy::to_json(policy.as_ref());
-    set(udid, policy);
+    set(udid, policy)?;
     Ok(answer)
 }
 

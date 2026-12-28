@@ -58,7 +58,7 @@ final class PrototypePlatformDriver {
 
     /// A write changed `/data`: a queued player's items follow it.
     func dataChanged(_ spec: PrototypeSpec?) {
-        if registry.configureMedia(for: spec) { onState?(registry.snapshot) }
+        if registry.configureMedia(for: spec, fresh: false) { onState?(registry.snapshot) }
     }
 
     /// What the host queued and set ends with the show.
@@ -132,7 +132,8 @@ final class PrototypePlatformDriver {
     func resetSessionEvents() {
         for (name, module) in registry.modules
             where module is PrototypeSensorsModule || module is PrototypeLocationModule
-            || module is PrototypeFakeMediaModule || module is PrototypeAuthModule
+            || module is PrototypeFakeMediaModule || module is PrototypeMediaModule
+            || module is PrototypeAuthModule
             || module is PrototypeAudioRecorderModule
         {
             subscriptions.removeValue(forKey: name)?.cancel()

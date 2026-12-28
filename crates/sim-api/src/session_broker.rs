@@ -16,7 +16,8 @@
 //!   (`not_ready`) and gives the device back as it found it.
 //! - `session_close` resets the device (`reset` `apply`) under the session's own lease, removes the
 //!   apps the open installed, then releases the lease. A reset that fails, or that says `clean:
-//!   false`, still releases; the receipt says `pending` and the close `clean: false`.
+//!   false`, still releases; the receipt says `pending`, the close `clean: false` and why
+//!   ([`ended`]). Closing a session that ended answers how it ended.
 //! - A session is a line of `<state dir>/broker/sessions.jsonl`, rewritten atomically under a
 //!   file lock, with its [`SessionReceipt`] (closed sessions stay as receipts until retention
 //!   prunes them). Every call first runs [`recover`]: the store's open sessions and the devices
@@ -38,6 +39,8 @@
 //!
 //! - A pool's idle device goes before any other match, and its pool has it back at the close, before the
 //!   lease is released ([`crate::pool_runner`], #2466).
+//! - With `request_id`, an exact retry gets the session the first call opened ([`request`], #5478).
+//! - `session_watch` is the feed of what happened to the sessions ([`feed`], #5461).
 //! - `admission: "wait"` queues instead of refusing with a capacity code ([`queue`], #5455), and the
 //!   requirement's `state` is restored before the session is returned ([`state`]).
 //!
@@ -63,20 +66,25 @@ use sim_core::broker::receipt::{
 };
 use sim_core::broker::recovery::{self, Action, DeviceRow, LeaseRow, LeaseState, Liveness, ReleaseOutcome};
 use sim_core::broker::requirement::{self, Archetype, Hardware, Requirement, from_automobile_v1};
+use sim_core::broker::session_feed::{self, Kind, Noted};
 use sim_core::device::{DeviceInfo, DeviceState, RuntimeInfo};
+use sim_core::error_detail::coded;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 
 use crate::methods::Session;
 use crate::params::str_param;
 
+use asked::{Asked, Pick};
+use ended::Reason;
 pub(crate) use live::Lease;
 use live::{Ending, InCall, Live};
 use prepare::{Deadline, Fail, Ready, Target};
 use queue::{Halt, Turn};
+use request::{Request, Underway};
 pub(crate) use state::goldens;
 
-pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "session_heartbeat", "sessions"];
+pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "session_heartbeat", "session_status", "session_watch", "sessions"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -89,8 +97,8 @@ const MAX_S: u64 = 3600;
 pub(crate) const OWNER: &str = "session:";
 /// The answer to a `ttl_s`, which sessions had before #5119.
 const NO_TTL: &str = "a session has no `ttl_s`: it lasts while it is used. It is released 120 s after its last call ends, or about 10 s \
-                      after its client's last `session_heartbeat`; only a one-shot CLI session can ask for a longer idle window \
-                      (`one_shot` with `idle_s`, 120-3600). Nothing was done";
+                      after its client's last `session_heartbeat`, by default; `idle_s` and `owner_gone_s` ask for less, and only a \
+                      one-shot CLI session can ask for a longer `idle_s` (`one_shot`, up to 3600). Nothing was done";
 /// How long an open may take when `timeout_s` isn't given.
 const DEFAULT_TIMEOUT_S: u64 = 600;
 const DAY_MS: u64 = 86_400_000;
@@ -114,6 +122,9 @@ struct Record {
     platform: Platform,
     requirement: Requirement,
     state: State,
+    /// How often its client was told to heartbeat.
+    #[serde(default = "default_heartbeat_s")]
+    heartbeat_s: u64,
     /// What releases it when nobody closes it.
     #[serde(default = "before_rules")]
     rules: Rules,
@@ -136,12 +147,31 @@ struct Record {
     /// Why it ended: `session_close`, `idle_timeout`, `owner_lapsed` or `device_lost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     close_reason: Option<String>,
+    /// The `request_id` that opened it (#5478).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<Request>,
+    /// Its answer to system alerts ([`alerts`], #5512), as `system_alert_policy` says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    system_alert_policy: Option<Value>,
+    /// What happened to it (#5461), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    log: Vec<Noted>,
+    /// An event for [`Store::update`] to note that no change of `state` says.
+    #[serde(skip)]
+    note: Option<Kind>,
+    /// What its end left: the fields a `session_close` answers beside the session's own (#5467).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<Value>,
+}
+
+fn default_heartbeat_s() -> u64 {
+    HEARTBEAT_MS / 1000
 }
 
 /// The rules of a session opened before they were recorded: its client doesn't heartbeat, and had
 /// an hour.
 fn before_rules() -> Rules {
-    Rules { one_shot: true, idle_ms: MAX_ONE_SHOT_IDLE_MS }
+    Rules { one_shot: true, idle_ms: MAX_ONE_SHOT_IDLE_MS, ..Rules::HEARTBEAT }
 }
 
 /// The provider and reservation behind a hosted device.
@@ -168,14 +198,13 @@ fn opened_ms(r: &Record) -> u64 {
 fn note_lost(store: &Store, r: &Record, now_ms: u64) {
     use sim_core::broker::incident::{SessionSnapshot, SessionState};
     use sim_core::broker::incident_store::{DIR, IncidentDir};
-    use sim_core::broker::liveness::{GRACE_MS, OWNER_LEASE_MS};
     let (seen, opened) = (store.seen(r), opened_ms(r));
     let snapshot = SessionSnapshot {
         session: r.session.clone(),
         state: SessionState::Released,
         last_heartbeat_ms: seen.heartbeat_ms,
         has_received_heartbeat: seen.heartbeat_ms > opened,
-        heartbeat_timeout_ms: OWNER_LEASE_MS + GRACE_MS,
+        heartbeat_timeout_ms: r.rules.owner_gone_ms,
     };
     let dir = IncidentDir::new(store.state.join(DIR));
     if let Err(e) = crate::device_incidents::session_lost(&dir, &r.device, snapshot, opened, now_ms) {
@@ -210,7 +239,14 @@ impl Store {
         })
     }
 
-    /// Reads the records, applies `f` and writes them back, all under the file lock.
+    /// The date and size of the sessions file, to tell whether it changed; none without one.
+    fn stamp(&self) -> Option<(SystemTime, u64)> {
+        let meta = std::fs::metadata(&self.path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    }
+
+    /// Reads the records, applies `f` and writes them back, all under the file lock. A session that
+    /// opened or ended meanwhile has the event in its log (#5461).
     fn update<T>(&self, f: impl FnOnce(&mut Vec<Record>) -> T) -> Result<T, String> {
         let dir = self.path.parent().ok_or("no directory for the sessions")?;
         std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
@@ -223,7 +259,24 @@ impl Store {
             .map_err(|e| format!("can't open {}: {e}", lock_path.display()))?;
         lock.lock().map_err(|e| format!("can't lock {}: {e}", lock_path.display()))?;
         let mut records = self.read()?;
+        let before: BTreeMap<String, State> = records.iter().map(|r| (r.session.clone(), r.state)).collect();
+        let mut last = records.iter().flat_map(|r| &r.log).map(|e| e.seq).max().unwrap_or(0);
         let out = f(&mut records);
+        for r in &mut records {
+            let event = match before.get(&r.session) {
+                None => Some(Kind::Opened),
+                Some(was) if *was != r.state => Some(match (r.state, r.close_reason.as_deref()) {
+                    (State::Failed, _) => Kind::DeviceLost,
+                    (_, Some("session_close")) => Kind::Closed,
+                    _ => Kind::Lapsed,
+                }),
+                Some(_) => r.note.take(),
+            };
+            if let Some(event) = event {
+                last = session_feed::next_seq(last, unix_now_ms());
+                r.log.push(Noted { seq: last, event });
+            }
+        }
         let mut text = String::new();
         for r in &records {
             text.push_str(&serde_json::to_string(r).map_err(|e| e.to_string())?);
@@ -436,16 +489,6 @@ fn open_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p
     open_clocked(t, state, providers, p, &|| now_ms + started.elapsed().as_millis() as u64)
 }
 
-/// The rules `one_shot` and `idle_s` ask for.
-pub(crate) fn rules(p: &Value) -> Result<Rules, String> {
-    let one_shot = p.get("one_shot").and_then(Value::as_bool).unwrap_or(false);
-    let idle_s = match p.get("idle_s") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_u64().ok_or("idle_s must be a whole number of seconds")?),
-    };
-    Rules::new(one_shot, idle_s)
-}
-
 /// [`open_with`] on `clock` (milliseconds since the Unix epoch), so a test says how long a step took.
 fn open_clocked(
     t: &mut dyn Methods,
@@ -454,39 +497,87 @@ fn open_clocked(
     p: &Value,
     clock: &dyn Fn() -> u64,
 ) -> Result<Value, String> {
+    let asked = &Asked::read(p)?;
     // The directory is checked before anything is leased: a bad one opens nothing.
-    let config = match p.get("artifacts") {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let c = artifacts::Config::from_json(v).map_err(|e| refuse(Code::InvalidRequirement, e))?;
-            std::fs::create_dir_all(&c.dir)
-                .map_err(|e| refuse(Code::InvalidRequirement, format!("can't create {}: {e}", c.dir.display())))?;
-            Some(c)
-        }
-    };
-    let mut out = open_session(t, state, providers, p, clock)?;
-    if let Some(c) = config {
-        let session = out["session"].as_str().unwrap_or_default().to_owned();
-        let store = Store::new(state);
-        let set = |started: Option<capture::Started>| {
-            store.update(|rs| {
-                let r = rs.iter_mut().find(|r| r.session == session)?;
-                (r.artifacts, r.capture) = (Some(c.clone()), started);
-                Some(r.clone())
-            })
+    if let Some(c) = &asked.artifacts {
+        std::fs::create_dir_all(&c.dir).map_err(|e| refuse(Code::InvalidRequirement, format!("can't create {}: {e}", c.dir.display())))?;
+    }
+    let Some(request) = &asked.request else { return open_new(t, state, providers, p, asked, clock) };
+    let limit_s = p.get("timeout_s").and_then(Value::as_u64).unwrap_or(DEFAULT_TIMEOUT_S).min(MAX_S);
+    let underway = Underway::take(state, request, &Deadline { clock, at_ms: clock() + limit_s * 1000, limit_s })?;
+    if let Some(opened) = opened_before(t, &Store::new(state), providers, asked, request, clock)? {
+        return Ok(opened);
+    }
+    if let Some(refusal) = &underway.failed {
+        return Err(refusal.clone());
+    }
+    if asked.reissue {
+        return Err(coded("session_not_found", "no session was opened with this request_id"));
+    }
+    let result = open_new(t, state, providers, p, asked, clock);
+    underway.over(&result);
+    result
+}
+
+/// The session `request` opened, for a client that asks again (#5478). None when there is none; one
+/// that ended is refused, since its device is somebody else's by now.
+fn opened_before(
+    t: &mut dyn Methods,
+    store: &Store,
+    providers: &mut dyn Providers,
+    asked: &Asked,
+    request: &Request,
+    clock: &dyn Fn() -> u64,
+) -> Result<Option<Value>, String> {
+    let find = || store.read().map(|rs| rs.into_iter().find(|r| r.request.as_ref().is_some_and(|q| q.key == request.key)));
+    let Some(record) = find()? else { return Ok(None) };
+    if !asked.reissue && record.request.as_ref().is_some_and(|q| q.params != request.params) {
+        return Err(Request::conflict());
+    }
+    // Its time may be up, or its device gone.
+    recover(t, store, providers, clock())?;
+    let Some(record) = find()? else { return Ok(None) };
+    // The client is there: its idle window starts again, as after any call.
+    let call = if record.state == State::Open { store.live.enter(&record.session, clock, &crate::lease::keep_session)? } else { None };
+    if call.is_none() {
+        let why = record.close_reason.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
+        return Err(coded(
+            "session_ended",
+            format!("session `{}` of this request_id was released{why}: open another with a new request_id", record.session),
+        ));
+    }
+    watch::start();
+    let mut out = record_json(&record);
+    out["replayed"] = json!(true);
+    Ok(Some(out))
+}
+
+/// A new session, and what its artifacts capture.
+fn open_new(
+    t: &mut dyn Methods,
+    state: &Path,
+    providers: &mut dyn Providers,
+    p: &Value,
+    asked: &Asked,
+    clock: &dyn Fn() -> u64,
+) -> Result<Value, String> {
+    let mut out = open_session(t, state, providers, p, asked, clock)?;
+    let Some(c) = asked.artifacts.as_ref().filter(|c| !c.capture.is_empty()) else { return Ok(out) };
+    let session = out["session"].as_str().unwrap_or_default().to_owned();
+    let store = Store::new(state);
+    if let Some(r) = store.read()?.into_iter().find(|r| r.session == session) {
+        let started = match r.remote {
+            None => capture::start(t, &r.device, r.platform, &r.owner, &c.capture, clock()),
+            Some(_) => capture::Started::nothing("a provider's device has no capture"),
         };
-        let record = set(None)?;
-        out["artifacts"] = json!({"dir": c.dir, "capture": c.capture});
-        if let Some(r) = record.filter(|_| !c.capture.is_empty()) {
-            let started = match r.remote {
-                None => capture::start(t, &r.device, r.platform, &r.owner, &c.capture, clock()),
-                Some(_) => capture::Started::nothing("a provider's device has no capture"),
-            };
-            if !started.warnings.is_empty() {
-                out["artifacts"]["warnings"] = json!(started.warnings);
-            }
-            set(Some(started))?;
+        if !started.warnings.is_empty() {
+            out["artifacts"]["warnings"] = json!(started.warnings);
         }
+        store.update(|rs| {
+            if let Some(r) = rs.iter_mut().find(|r| r.session == session) {
+                r.capture = Some(started);
+            }
+        })?;
     }
     Ok(out)
 }
@@ -496,6 +587,7 @@ fn open_session(
     state: &Path,
     providers: &mut dyn Providers,
     p: &Value,
+    asked: &Asked,
     clock: &dyn Fn() -> u64,
 ) -> Result<Value, String> {
     let store = &Store::new(state);
@@ -507,7 +599,10 @@ fn open_session(
             "`mcp` asks for a session-scoped MCP endpoint, which only `simee mcp --http` serves: open the session through its tool",
         ));
     }
-    let wire = p.get("requirements").ok_or("missing `requirements`: session_open needs {platform, form_factor?, hardware?, os?}")?;
+    let wire = p
+        .get("requirements")
+        .filter(|v| !v.is_null())
+        .ok_or("missing `requirements`: session_open needs {platform, form_factor?, hardware?, os?}")?;
     let req = requirement_of(wire)?;
     let seconds = |key: &str, default: u64| match p.get(key) {
         None | Some(Value::Null) => Ok(default),
@@ -519,7 +614,6 @@ fn open_session(
     if p.get("ttl_s").is_some_and(|v| !v.is_null()) {
         return Err(refuse(Code::InvalidRequirement, NO_TTL));
     }
-    let rules = rules(p).map_err(|e| refuse(Code::InvalidRequirement, e))?;
     let limit_s = seconds("timeout_s", DEFAULT_TIMEOUT_S)?;
     prepare::check_apps(&req)?;
     if req.state.as_deref().is_some_and(|s| s.trim().is_empty()) {
@@ -535,7 +629,7 @@ fn open_session(
         if str_param(p, "admission") == Some("wait") {
             return Err(refuse(Code::InvalidRequirement, "`admission: wait` queues for this host's devices, and a provider's aren't"));
         }
-        return open_remote(t, store, providers, name, &req, (rules, opening_ttl_s), now_ms, deadline);
+        return open_remote(t, store, providers, name, &req, (asked, opening_ttl_s), now_ms, deadline);
     }
     let mut turn = Turn::join(state, p, &req)?;
     let session = new_session_id(now_ms);
@@ -545,11 +639,12 @@ fn open_session(
         req: &req,
         session: &session,
         owner: &owner,
-        rules,
+        asked,
         lease_ttl_s: opening_ttl_s,
         started_at_ms: now_ms,
         deadline,
         remote: None,
+        within: p.get(crate::WITHIN),
     };
     let mut tried = Vec::new();
     loop {
@@ -599,7 +694,8 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         Err(e) if req.state.is_some() => return Err(e.into()),
         listed => listed.unwrap_or_default(),
     };
-    let (kept, devices): (Vec<Listed>, Vec<Listed>) = list_devices(t, req.platform)?.into_iter().partition(|d| is_golden(d, &goldens));
+    let (kept, devices): (Vec<Listed>, Vec<Listed>) =
+        list_devices(t, req.platform)?.into_iter().filter(|d| open.may_take(&d.id)).partition(|d| is_golden(d, &goldens));
     let records = open.store.read()?;
     let open_devices = in_sessions(&records);
     // The rows name a runtime, not its release: that is read only when the requirement asks for one.
@@ -639,6 +735,10 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         }
     }
     if matches.is_empty() {
+        if !open.may_make() {
+            let why = "no device this client may touch meets the requirement, and it may not make one";
+            return Err(refuse(Code::UnsupportedHardware, why).into());
+        }
         let host = host(t);
         if host.verdict != Verdict::Admit {
             return Err(host_busy(host.verdict, &host.held_by.into_iter().collect::<Vec<_>>(), Vec::new()));
@@ -777,18 +877,30 @@ struct Opening<'a> {
     req: &'a Requirement,
     session: &'a str,
     owner: &'a str,
-    rules: Rules,
+    asked: &'a Asked,
     /// The lease's while the open runs.
     lease_ttl_s: u64,
     started_at_ms: u64,
     deadline: &'a Deadline<'a>,
     remote: Option<Remote>,
+    /// The devices it may take, and whether it may make one ([`crate::WITHIN`]); `None`: any.
+    within: Option<&'a Value>,
+}
+
+impl Opening<'_> {
+    fn may_take(&self, id: &str) -> bool {
+        self.within.is_none_or(|w| w["devices"].as_array().is_some_and(|ids| ids.iter().any(|d| d == id)))
+    }
+
+    fn may_make(&self) -> bool {
+        self.within.is_none_or(|w| w["create"] == true)
+    }
 }
 
 /// Stores the session of a device made ready. Its idle window and its client's first heartbeat run
 /// from here, not from the call.
 fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut ready: Ready) -> Result<Value, String> {
-    let held = Lease::new(target.id, target.owner, open.rules);
+    let held = Lease::new(target.id, target.owner, open.asked.rules);
     if let Err(e) = lease(t, target.id, "renew", target.owner, held.ttl_s()) {
         let left = prepare::give_back(t, target, &ready.installed, false);
         return Err(refuse(Code::DeviceCap, format!("{} was taken while it was made ready: {e}{}", target.id, join_reasons(&left))));
@@ -803,10 +915,12 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
         platform: target.platform,
         requirement: open.req.clone(),
         state: State::Open,
-        rules: open.rules,
+        rules: open.asked.rules,
         receipt: SessionReceipt {
             session: open.session.to_owned(),
             profile: profile_key(open.req),
+            owner: open.asked.owner.clone(),
+            label: open.asked.label.clone(),
             acquisition: Some(Acquisition {
                 admission: if reused { Admission::Reuse } else { Admission::Create },
                 verdict: Some("admit".into()),
@@ -821,11 +935,17 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
             release: None,
         },
         remote: open.remote.clone(),
-        artifacts: None,
+        artifacts: open.asked.artifacts.clone(),
         capture: None,
+        request: open.asked.request.clone(),
+        heartbeat_s: open.asked.heartbeat_s,
+        system_alert_policy: open.asked.system_alert_policy.clone(),
+        log: Vec::new(),
+        note: None,
         created: target.created,
         installed: ready.installed,
         close_reason: None,
+        end: None,
     };
     // The files first: a scan that finds the record finds them too.
     let stored = open.store.live.start(open.session, &held, done).and_then(|()| open.store.update(|rs| rs.push(record.clone())));
@@ -846,7 +966,7 @@ fn open_remote(
     providers: &mut dyn Providers,
     name: &str,
     req: &Requirement,
-    (rules, opening_ttl_s): (Rules, u64),
+    (asked, opening_ttl_s): (&Asked, u64),
     now_ms: u64,
     deadline: &Deadline<'_>,
 ) -> Result<Value, String> {
@@ -894,11 +1014,12 @@ fn open_remote(
                     req,
                     session: &session,
                     owner: &owner,
-                    rules,
+                    asked,
                     lease_ttl_s: opening_ttl_s,
                     started_at_ms: now_ms,
                     deadline,
                     remote,
+                    within: None,
                 },
                 &target,
                 ready,
@@ -918,16 +1039,30 @@ fn join_reasons(reasons: &[String]) -> String {
 
 fn record_json(r: &Record) -> Value {
     let mut out = json!({
-        "session": r.session, "state": r.state, "device": r.device, "platform": r.platform, "owner": r.owner,
+        "session": r.session, "state": r.state, "device": r.device, "platform": r.platform,
+        "owner": r.receipt.owner.as_ref().unwrap_or(&r.owner),
         "requirement": r.requirement, "lease": {"owner": r.owner},
         "liveness": {"one_shot": r.rules.one_shot, "idle_s": r.rules.idle_ms / 1000},
         "admission": r.receipt.acquisition.as_ref().map(|a| a.admission), "receipt": r.receipt,
     });
     if !r.rules.one_shot {
-        out["liveness"]["heartbeat_s"] = json!(HEARTBEAT_MS / 1000);
+        out["liveness"]["heartbeat_s"] = json!(r.heartbeat_s);
+        out["liveness"]["owner_gone_s"] = json!(r.rules.owner_gone_ms / 1000);
+    }
+    if let Some(label) = &r.receipt.label {
+        out["label"] = json!(label);
+    }
+    if let Some(policy) = &r.system_alert_policy {
+        out["system_alert_policy"] = policy.clone();
     }
     if let Some(why) = &r.close_reason {
         out["close_reason"] = json!(why);
+    }
+    if let Some(c) = &r.artifacts {
+        out["artifacts"] = json!({"dir": c.dir, "capture": c.capture});
+    }
+    for (key, value) in r.end.as_ref().and_then(Value::as_object).into_iter().flatten() {
+        out[key] = value.clone();
     }
     if r.created {
         out["created"] = json!(true);
@@ -973,8 +1108,8 @@ pub(crate) fn remote_device_rows(state: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// Resets the device under the session's lease, releases the lease and marks the record closed.
-/// `_ending` is the caller's right to: nobody else ends the session meanwhile.
+/// Resets the device under the session's lease, releases the lease and marks the record closed. Of a
+/// session that ended already it only says how. `_ending` is the caller's right to: nobody else ends the session meanwhile.
 fn finish(
     t: &mut dyn Methods,
     store: &Store,
@@ -984,11 +1119,9 @@ fn finish(
     now_ms: u64,
     outcome: &str,
 ) -> Result<Value, String> {
-    let record =
-        store.read()?.into_iter().find(|r| r.session == session).ok_or_else(|| format!("no session `{session}`: `sessions` lists them"))?;
+    let record = store.read()?.into_iter().find(|r| r.session == session).ok_or_else(|| no_session(session))?;
     if record.state != State::Open {
-        let why = record.close_reason.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
-        return Err(format!("session `{session}` is already {}{why}", serde_json::to_value(record.state).unwrap_or_default()));
+        return Ok(ended::again(&record));
     }
     // Before the reset, which takes the apps and their logs away.
     let captured = match (&record.artifacts, &record.capture) {
@@ -1008,6 +1141,7 @@ fn finish(
     // them, leaves them behind.
     let apps_left = prepare::remove_apps(t, &record.device, &record.owner, &record.installed);
     // `reset` ran and says what it couldn't put back.
+    let reason = if record.remote.is_some() { Some(Reason::Remote) } else { Reason::of(&reset, !apps_left.is_empty()) };
     let unclean = reset.as_ref().ok().filter(|r| r["clean"] == false).map(|r| json!({"missing": r["missing"], "failed": r["failed"]}));
     // Its pool takes the device back while the lease holds it: ready again, or erased, deleted or left alone.
     let pooled = match &record.remote {
@@ -1047,32 +1181,36 @@ fn finish(
         started_at_ms: now_ms,
         completed_at_ms: Some(now_ms),
     };
+    let mut end = json!({"released": released, "reset": record.remote.is_none() && reset.is_ok(), "clean": clean});
+    if let Some(c) = &record.artifacts {
+        end["artifacts"] = manifest(c, &record, captured, now_ms);
+    }
+    if let Some(reason) = reason {
+        end["reset_reason"] = json!(reason.as_str());
+    }
+    if let Some(unclean) = unclean {
+        end["reset_left"] = unclean;
+    }
+    if let Err(e) = reset {
+        end["reset_error"] = json!(e);
+    }
+    if let Err(e) = pooled {
+        end["pool_error"] = json!(e);
+    }
     let closed = store.update(|rs| {
         let r = rs.iter_mut().find(|r| r.session == session)?;
         r.state = State::Closed;
+        r.end = Some(end);
         r.close_reason = Some(outcome.to_owned());
         r.receipt.release = Some(receipt);
         Some(r.clone())
     })?;
     store.live.remove(session);
-    let closed = closed.ok_or_else(|| format!("session `{session}` vanished from the store"))?;
-    let mut out = record_json(&closed);
-    if let Some(c) = &closed.artifacts {
-        out["artifacts"] = manifest(c, &closed, captured, now_ms);
-    }
-    out["released"] = json!(released);
-    out["reset"] = json!(record.remote.is_none() && reset.is_ok());
-    out["clean"] = json!(clean);
-    if let Some(unclean) = unclean {
-        out["reset_left"] = unclean;
-    }
-    if let Err(e) = reset {
-        out["reset_error"] = json!(e);
-    }
-    if let Err(e) = pooled {
-        out["pool_error"] = json!(e);
-    }
-    Ok(out)
+    closed.as_ref().map(record_json).ok_or_else(|| format!("session `{session}` vanished from the store"))
+}
+
+fn no_session(session: &str) -> String {
+    coded("session_not_found", format!("no session `{session}`: `sessions` lists them"))
 }
 
 /// Writes the session's `manifest.json`, and says where.
@@ -1155,17 +1293,72 @@ pub(crate) fn watch_sessions() {
     watch::start();
 }
 
+/// `session_status` (#5478): one session as it stands, by its id or the `request_id` that opened it.
+pub(crate) fn status(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
+    let request = Request::read(p)?;
+    let wanted = |r: &Record| match (str_param(p, "session"), &request) {
+        (Some(session), None) => r.session == session,
+        (None, Some(q)) => r.request.as_ref().is_some_and(|had| had.key == q.key),
+        _ => false,
+    };
+    if str_param(p, "session").is_some() == request.is_some() {
+        return Err("give one of `session` and `request_id`".into());
+    }
+    let store = Store::new(state);
+    // Read first: an open under way that ends between the two looks is found by the second.
+    let opening = request.as_ref().is_some_and(|q| q.opening(state));
+    recover(t, &store, &mut host::Configured::load(state), now_ms)?;
+    match store.read()?.iter().find(|r| wanted(r)) {
+        Some(r) => Ok(record_json(r)),
+        None if opening => Ok(json!({"state": "opening"})),
+        None => {
+            Err(str_param(p, "session")
+                .map_or_else(|| coded("session_not_found", "no session was opened with this request_id"), no_session))
+        }
+    }
+}
+
 /// `sessions`.
 pub(crate) fn list(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) -> Result<Value, String> {
     list_with(t, state, &mut host::Configured::load(state), p, now_ms)
 }
 
 fn list_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
+    let pick = Pick::read(p)?;
     let store = Store::new(state);
     recover(t, &store, providers, now_ms)?;
-    let all = p.get("all").and_then(Value::as_bool).unwrap_or(false);
-    let sessions: Vec<Value> = store.read()?.iter().filter(|r| all || r.state == State::Open).map(record_json).collect();
-    Ok(json!({"sessions": sessions}))
+    let records = store.read()?;
+    if let Some(session) = pick.session.as_ref().filter(|s| !records.iter().any(|r| r.session == **s)) {
+        return Err(no_session(session));
+    }
+    Ok(json!({"sessions": records.iter().filter(|r| pick.takes(r)).map(record_json).collect::<Vec<_>>()}))
+}
+
+/// The devices of the platforms `open` has local ones on.
+fn list_for(t: &mut dyn Methods, open: &[&Record]) -> Result<Vec<Listed>, String> {
+    let mut listed = Vec::new();
+    for platform in [Platform::Android, Platform::Ios] {
+        if open.iter().any(|r| r.platform == platform && r.remote.is_none()) {
+            listed.extend(list_devices(t, platform)?);
+        }
+    }
+    Ok(listed)
+}
+
+/// Whether the session's device is off because its emulator went away without being stopped: the
+/// listing leaves an incident of that (#2469). One that somebody shut down has none, and may boot again.
+fn exited(store: &Store, r: &Record, found: Option<&Listed>) -> bool {
+    use sim_core::broker::incident_store::{DIR, IncidentDir};
+    found.is_some_and(|d| !d.booted)
+        && IncidentDir::new(store.state.join(DIR))
+            .list(Some(&r.device), Some(1))
+            .is_ok_and(|all| all.iter().any(|i| i.observed_at_ms >= opened_ms(r)))
+}
+
+/// Whether the session's local device is lost.
+fn gone(store: &Store, r: &Record, listed: &[Listed]) -> bool {
+    let found = listed.iter().find(|d| d.id == r.device);
+    found.is_none() || exited(store, r, found)
 }
 
 /// Runs the recovery decisions over the store's open sessions and the devices the table lists:
@@ -1194,12 +1387,7 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
     }
     let since = watch::since();
     let lapsed = |r: &Record| lapse(r.rules, store.seen(r), since, now_ms);
-    let mut listed = Vec::new();
-    for platform in [Platform::Android, Platform::Ios] {
-        if open.iter().any(|r| r.platform == platform && r.remote.is_none()) {
-            listed.extend(list_devices(t, platform)?);
-        }
-    }
+    let listed = list_for(t, &open)?;
     // A hosted device is asked of its provider, not listed: a provider that is no longer
     // configured can't say, and its device counts as there (nothing here can release it either).
     let mut unreachable: Vec<&str> = Vec::new();
@@ -1259,7 +1447,7 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
                     id: r.device.clone(),
                     exists,
                     booted,
-                    exited_unclean: false,
+                    exited_unclean: r.remote.is_none() && exited(store, r, found),
                     broker_created: false,
                     pool: None,
                     session: Some(r.session.clone()),
@@ -1304,7 +1492,14 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
         // Not while it is being closed either: its lease was just released.
         let Some(_paused) = store.live.pause(&r.session) else { continue };
         if store.read()?.iter().any(|now| now.session == r.session && now.state == State::Open) {
-            let _ = lease(t, &r.device, "acquire", &r.owner, Lease::new(&r.device, &r.owner, r.rules).ttl_s());
+            let taken = lease(t, &r.device, "acquire", &r.owner, Lease::new(&r.device, &r.owner, r.rules).ttl_s());
+            if taken.is_ok() {
+                store.update(|rs| {
+                    if let Some(r) = rs.iter_mut().find(|now| now.session == r.session) {
+                        r.note = Some(Kind::Recovered);
+                    }
+                })?;
+            }
         }
     }
     Ok(())
@@ -1327,6 +1522,7 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
             started_at_ms: now_ms,
             completed_at_ms: Some(now_ms),
         });
+        r.end = Some(json!({"released": true, "reset": false, "clean": false, "reset_reason": Reason::DeviceGone.as_str()}));
         Some(r.clone())
     })?;
     if let Some(r) = record {
@@ -1335,7 +1531,12 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
         let _ = lease(t, &r.device, "release", &r.owner, 1);
         if let Some(c) = &r.artifacts {
             let left = capture::lost(t, &c.dir, &r, &r.capture.clone().unwrap_or_default(), now_ms);
-            let _ = manifest(c, &r, left, now_ms);
+            let left = manifest(c, &r, left, now_ms);
+            store.update(|rs| {
+                if let Some(end) = rs.iter_mut().find(|now| now.session == r.session).and_then(|r| r.end.as_mut()) {
+                    end["artifacts"] = left;
+                }
+            })?;
         }
         if let Some(remote) = &r.remote {
             // The hosted device is gone, but its reservation may still cost: give it back.
@@ -1360,16 +1561,23 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "session_close" => close(s, &state, p, unix_now_ms()),
         "session_heartbeat" => heartbeat(&state, p, unix_now_ms()),
+        "session_status" => status(s, &state, p, unix_now_ms()),
+        "session_watch" => feed::call(s, &Store::new(&state), p),
         "sessions" => list(s, &state, p, unix_now_ms()),
         other => Err(format!("unknown session method `{other}`")),
     }
 }
 
+pub(crate) mod alerts;
+pub(crate) mod asked;
 mod capture;
+mod ended;
+mod feed;
 mod host;
 mod live;
 mod prepare;
 mod queue;
+mod request;
 pub(crate) mod saved;
 mod state;
 #[cfg(test)]

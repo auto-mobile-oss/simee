@@ -1,0 +1,231 @@
+package dev.jasonpearson.automobile.prototype
+
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.IntSize
+import dev.jasonpearson.automobile.ctrlproxy.prototype.FakeVideoEngine
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUris
+import dev.jasonpearson.automobile.ctrlproxy.prototype.mediaTime
+import dev.jasonpearson.automobile.ctrlproxy.prototype.shownFraction
+import dev.jasonpearson.automobile.ctrlproxy.prototype.videoFrameSize
+import dev.jasonpearson.automobile.protocol.PrototypeEvent
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** A `videoPlayer` node over a fake engine: what it draws, and that nothing stays held (#4078). */
+@RunWith(RobolectricTestRunner::class)
+class AutoMobilePrototypeVideoTest {
+  @get:Rule val compose = createComposeRule()
+  private val host = EmbeddedPrototypeTestHost()
+  private val engine = FakeVideoEngine()
+  private val events = mutableListOf<PrototypeEvent>()
+  private val platform =
+    PrototypePlatform(
+      listOf(
+        PrototypeMediaModule(
+          engine,
+          PrototypeMediaUris { "file:///$it.mp4" },
+          UnconfinedTestDispatcher(host.scope.testScheduler),
+        ),
+      ),
+    )
+
+  companion object {
+    @JvmStatic @BeforeClass fun warmValidator() = warmEmbeddedValidator()
+  }
+
+  @After fun close() = host.close()
+
+  private fun video(extra: String = "") =
+    """{"type":"videoPlayer","id":"clip","source":{"asset":"clip"}$extra}"""
+
+  private fun spec(root: String = video(), state: String = "{}") =
+    embeddedSpec(root, """"requires":{"platform":["media"]},"state":$state,""")
+
+  private fun show(spec: String) {
+    compose.setContent {
+      host.Content { AutoMobilePrototype(spec, platform = platform, onEvent = { events += it }) }
+    }
+    compose.waitForIdle()
+  }
+
+  private fun tick() {
+    compose.runOnIdle { host.scope.testScheduler.advanceTimeBy(300) }
+    compose.waitForIdle()
+  }
+
+  @Test
+  fun `the built-in controls play, pause and tell the time`() {
+    show(spec())
+    val player = engine.live.single()
+    assertTrue("the node's view shows it", player.view != null)
+    compose.runOnIdle { player.ready() }
+    compose.onNodeWithTag("clip/time").assertTextEquals("0:00 / 0:10")
+    compose.onNodeWithContentDescription("Play").performClick()
+    compose.runOnIdle { player.advance(2000) }
+    tick()
+    compose.onNodeWithTag("clip/time").assertTextEquals("0:02 / 0:10")
+    compose.onNodeWithContentDescription("Pause").performClick()
+    compose.waitForIdle()
+    assertFalse(player.playing)
+  }
+
+  @Test
+  fun `no controls are drawn when the spec draws its own`() {
+    show(spec(video(""","controls":"none","autoplay":true""")))
+    compose.onNodeWithTag("clip/play").assertDoesNotExist()
+    assertTrue(engine.live.single().playing)
+  }
+
+  @Test
+  fun `a source that isn't played says why where the picture would be`() {
+    show(spec(video().replace("""{"asset":"clip"}""", """{"url":"https://example.com/a.mp4"}""")))
+    compose.onNodeWithTag("clip/error").assertIsDisplayed()
+    compose
+      .onNodeWithTag("clip/error")
+      .assertTextEquals("Video unavailable: media from a URL isn't played yet, only uploads")
+    assertTrue(engine.players.isEmpty())
+  }
+
+  @Test
+  fun `the node leaving the screen releases the player and its view`() {
+    val shown = mutableStateOf(true)
+    compose.setContent {
+      host.Content { if (shown.value) AutoMobilePrototype(spec(), platform = platform) }
+    }
+    compose.waitForIdle()
+    compose.runOnIdle { shown.value = false }
+    compose.waitForIdle()
+    assertEquals(1, engine.players.single().releases)
+  }
+
+  @Test
+  fun `ten shows in a row, each left while it plays, hold no player`() {
+    val generation = mutableIntStateOf(0)
+    val shown = mutableStateOf(true)
+    compose.setContent {
+      host.Content {
+        if (shown.value)
+          androidx.compose.runtime.key(generation.intValue) {
+            AutoMobilePrototype(spec(video(""","autoplay":true""")), platform = platform)
+          }
+      }
+    }
+    repeat(9) {
+      compose.waitForIdle()
+      compose.runOnIdle {
+        assertTrue(engine.live.single().playing)
+        generation.intValue++
+      }
+    }
+    compose.waitForIdle()
+    compose.runOnIdle { shown.value = false }
+    compose.waitForIdle()
+    assertEquals(List(10) { 1 }, engine.players.map { it.releases })
+  }
+
+  @Test
+  fun `another screen of a stack releases the player of the one it covers`() {
+    show(
+      spec(
+        """{"type":"stack","id":"nav","start":"a","screens":{
+          "a":{"type":"column","children":[${video(""","autoplay":true""")},
+            {"type":"button","testTag":"go","label":"Go","onTap":[{"type":"push","stack":"nav","screen":"b"}]}]},
+          "b":{"type":"text","text":"B"}}}""",
+      ),
+    )
+    assertTrue(engine.live.single().playing)
+    compose.onNodeWithTag("go").performClick()
+    compose.waitForIdle()
+    assertTrue(engine.live.isEmpty())
+  }
+
+  @Test
+  fun `a node its condition hides gives its player up and gets another when it is back`() {
+    show(
+      spec(
+        """{"type":"column","children":[{"type":"switch","testTag":"on","stateKey":"on"},
+          ${video(""","visibleWhen":{"key":"on","equals":true}""")}]}""",
+        state = """{"on":true}""",
+      ),
+    )
+    repeat(3) {
+      assertEquals(1, engine.live.size)
+      compose.onNodeWithTag("on").performClick()
+      compose.waitForIdle()
+      assertTrue(engine.live.isEmpty())
+      compose.onNodeWithTag("on").performClick()
+      compose.waitForIdle()
+    }
+    assertEquals(4, engine.players.size)
+  }
+
+  @Test
+  fun `the position is mirrored without change events, and a value written there seeks`() {
+    show(
+      spec(
+        """{"type":"column","children":[{"type":"text","testTag":"at","text":"{at}"},
+          {"type":"button","testTag":"jump","label":"Jump","onTap":[{"type":"setState","key":"at","value":7000}]},
+          ${video(""","positionKey":"at","controls":"none","autoplay":true""")}]}""",
+        state = """{"at":0}""",
+      ),
+    )
+    val player = engine.live.single()
+    compose.runOnIdle {
+      player.ready()
+      player.advance(1000)
+    }
+    tick()
+    compose.onNodeWithTag("at").assertTextEquals("1000")
+    assertTrue(events.none { it.name == "change" })
+    compose.onNodeWithTag("jump").performClick()
+    compose.waitForIdle()
+    compose.mainClock.advanceTimeBy(400)
+    compose.waitForIdle()
+    assertEquals(listOf(7000L), player.seeks)
+    compose.runOnIdle { player.advance(500) }
+    tick()
+    compose.onNodeWithTag("at").assertTextEquals("7500")
+    assertEquals(
+      "only the person's write",
+      1,
+      events.count { it.name == "change" },
+    )
+  }
+
+  @Test
+  fun `the picture fits, crops or fills its box`() {
+    val box = IntSize(400, 200)
+    fun size(scale: String?, aspect: Float?) = videoFrameSize(scale, aspect, box)
+    assertEquals(IntSize(200, 200), size("fit", 1f))
+    assertEquals(IntSize(400, 100), size(null, 4f))
+    assertEquals(IntSize(400, 400), size("crop", 1f))
+    assertEquals(IntSize(800, 200), size("crop", 4f))
+    assertEquals(box, size("fill", 1f))
+    assertEquals(box, size("fit", null))
+  }
+
+  @Test
+  fun `the shown fraction is what clipping leaves of the node`() {
+    assertEquals(0.5, shownFraction(Rect(0f, 0f, 100f, 50f), IntSize(100, 100)), 0.0)
+    assertEquals(0.0, shownFraction(Rect.Zero, IntSize(100, 100)), 0.0)
+    assertEquals(0.0, shownFraction(Rect(0f, 0f, 1f, 1f), IntSize.Zero), 0.0)
+    assertEquals("1:15", mediaTime(75_900))
+  }
+}

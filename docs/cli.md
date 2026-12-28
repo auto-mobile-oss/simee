@@ -170,6 +170,14 @@ what only got a default answer in place of a system, and exits non-zero unless e
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
 ```
 
+A prototype spec as an installable app of its own, made with no Android SDK or JDK
+([prototype.md](prototype.md#as-an-android-app-of-its-own)). It prints the package, permissions and link scheme:
+
+```bash
+simee prototype-stamp spec.json -o news.apk --label "News" --icon logo --asset logo=logo.png
+simee install <device> news.apk
+```
+
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
 and a server restart. A source is a source id (`qr:TEXT`, `text:TEXT`, `image:PATH`,
 `solid:COLOR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name
@@ -404,6 +412,7 @@ simee serve                                   # $SIMEE_SOCKET, else $SIMEE_STATE
 simee serve --state-dir DIR                   # DIR/simee.sock; `simee --state-dir DIR <command>` reaches it (SIMEE_STATE_DIR as a flag, any command)
 simee serve --pid-file PATH                   # {pid, version, build, socket, state_dir} while it runs; --launcher-pid PID ends it once that process is gone
 simee serve --cache-dir DIR --download-dir DIR --run-dir DIR   # where else simee writes (docs/api.md "Directories"); any command
+simee relocate phone /Volumes/Fast/avd       # plan moving an AVD to another AVD directory; --run moves it
 simee serve --avd-dir DIR --android-sdk-dir DIR --ios-device-set DIR --xcode-dir DIR   # where devices, images and SDKs are; any command
 simee serve --config /etc/simee/host.toml     # a host's pools, ceilings and settings from one file (docs/farm.md "A host service")
 simee config check|apply [PATH]               # what is wrong with that file; make its pools and ceilings the host's

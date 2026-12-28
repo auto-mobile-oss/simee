@@ -17,6 +17,8 @@ mod console;
 mod display_server;
 // Builds and tests everywhere; only a boot serves it.
 #[cfg_attr(not(boots), allow(dead_code))]
+mod drive;
+#[cfg_attr(not(boots), allow(dead_code))]
 mod fold;
 mod golden;
 // Builds and tests everywhere; only a boot on emu's own board serves it.
@@ -177,6 +179,8 @@ fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held
 #[cfg(boots)]
 fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: impl Fn(String) -> String + Send + Sync + 'static) {
     let held = held.clone();
+    // Whoever asked for the stop waits as long as the disks take (`Running::writing_out`).
+    emu_vmm::on_disk_release(emu_avd::mark_writing_out);
     emu_vmm::on_teardown_overrun(move |reason| {
         let why = match reason {
             emu_vmm::StopReason::Fault(msg) => Some(format!("guest fault: {}", fault(msg.clone()))),
@@ -610,6 +614,9 @@ fn real_main() -> Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
+    if !opts.accel_check && !opts.webcam_list {
+        drive::check()?;
+    }
     if opts.webcam_list {
         print!("{}", args::webcam_list(&emu_vmm::pipe::camera::host_cameras()?));
         return Ok(ExitCode::SUCCESS);
@@ -717,7 +724,8 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let avd = opts.load(env, name)?;
     instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
-    let mut plan = instance::BootPlan::new(&avd, opts, renderer);
+    #[cfg_attr(not(soft), allow(unused_mut))]
+    let mut plan = instance::BootPlan::new(&avd, opts, renderer.clone());
     // Which board the boot would run on; where it would refuse (`-accel on` without KVM), so does this.
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut no_board = None::<String>;
@@ -728,6 +736,15 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
                 *board = picked;
                 if let Some(needs) = needs {
                     eprintln!("emu: note: this AVD can't boot here yet: {needs}");
+                }
+                // The boot keeps such a guest awake, or refuses the flag.
+                match instance::kept_awake(&avd, opts, !matches!(picked, instance::X86Board::Qemu { .. })) {
+                    Ok(None) => {}
+                    Ok(Some(awake)) => {
+                        plan = instance::BootPlan::new(&awake, opts, renderer);
+                        plan.x86_board = Some(picked);
+                    }
+                    Err(why) => no_board = Some(why),
                 }
             }
             Err(why) => no_board = Some(why),
@@ -920,7 +937,7 @@ fn boot(
                 }
                 emu_vmm::request_stop(&stop);
             };
-            let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping) else { return };
+            let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping, emu_vmm::writing_disks) else { return };
             if forced != on_signal::Forced::Overrun {
                 eprintln!("emu: a second signal: exiting without finishing the shutdown");
                 exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
@@ -937,6 +954,7 @@ fn boot(
 
     let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
+    instance::ensure_adb_key();
     let inst = instance::Instance::prepare(&avd, opts, false)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
     if let Some(spool) = &inst.logcat {
@@ -999,6 +1017,7 @@ fn boot(
             rotation_unknown: instance::rotation_unknown(&avd),
             clock: inst.clock.clone(),
             profiler: inst.profiler.clone(),
+            disk_waits: inst.disk_waits.clone(),
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
@@ -1033,8 +1052,20 @@ fn boot(
         let stopping = stop.clone();
         quit_after_boot::start(inst.booted.clone(), stop.clone(), move || emu_vmm::request_stop(&stopping))?;
     }
+    let drive = drive::Drive::start(&avd.dir, {
+        let stop = stop.clone();
+        move || emu_vmm::request_stop(&stop)
+    });
     let code = loop {
-        let out = emu_vmm::run(cfg, stop.clone())?;
+        let out = match emu_vmm::run(cfg, stop.clone()) {
+            Ok(out) => out,
+            // A boot that failed because its files went away.
+            Err(e) => return Err(drive.lost().map_or(e, anyhow::Error::msg)),
+        };
+        let lost = drive.lost();
+        if lost.is_some() {
+            stop.store(true, Ordering::SeqCst);
+        }
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
             // Power-off, a signal, `kill` or a fault: write out what is queued and finish a WAV's sizes.
             inst.audio_tap.stop();
@@ -1046,6 +1077,10 @@ fn boot(
             // What runs from here to the exit: the logs flushed, the advertisement and display
             // socket removed (`exit_after_stop`; no static destructors).
             emu_vmm::teardown_step(Some(EXITING), opts.verbose);
+        }
+        if let Some(why) = lost {
+            eprintln!("emu: {why}");
+            break 1;
         }
         match out.reason {
             emu_vmm::StopReason::Reset if !stop.load(Ordering::SeqCst) => {

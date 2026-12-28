@@ -195,6 +195,11 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        if let media = modules["media"] as? PrototypeMediaModule {
+            let module = media.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
         if let ble = modules["ble"] as? PrototypeBleModule {
             let module = ble.forPresentation()
             scoped[module.name] = module
@@ -241,10 +246,12 @@ public final class PrototypePlatformRegistry {
             .configure(prototypeId: spec?.id, block: spec?.notificationsBlock)
     }
 
-    /// Give the fake media players what the spec declares; returns whether `/platform/media` changed.
+    /// Give the media players what the spec declares; `fresh` is a show, not a change of what is shown.
+    /// Returns whether `/platform/media` changed.
     @discardableResult
-    func configureMedia(for spec: PrototypeSpec?) -> Bool {
-        (modules["media"] as? PrototypeFakeMediaModule)?
+    func configureMedia(for spec: PrototypeSpec?, fresh: Bool = true) -> Bool {
+        if let media = modules["media"] as? PrototypeMediaModule { return media.configure(spec, fresh: fresh) }
+        return (modules["media"] as? PrototypeFakeMediaModule)?
             .configure(prototypeId: spec?.id, media: spec?.media, data: spec?.data) ?? false
     }
 
@@ -319,7 +326,7 @@ public final class PrototypePlatformRegistry {
         secureStorage: (any PrototypeSecureValueStore)? = nil,
         auth: (any PrototypeAuthSessionStore)? = nil,
         share: (any PrototypeShareSheet)? = nil,
-        fakeMedia: Bool = false,
+        media: PrototypeMediaModule? = nil,
         deviceMedia: PrototypeDeviceMedia? = nil,
         audioRecorder: PrototypeAudioRecorderModule? = nil
     )
@@ -333,7 +340,7 @@ public final class PrototypePlatformRegistry {
             PrototypeSettingsModule(opener: settings),
             PrototypeBleModule(),
         ] + deviceStatus
-        if fakeMedia { modules.append(PrototypeFakeMediaModule()) }
+        if let media { modules.append(media) }
         if let deviceMedia { modules += PrototypeInjectedMediaModule.all(deviceMedia) }
         if let audioRecorder { modules.append(audioRecorder) }
         if let auth { modules.append(PrototypeAuthModule(store: auth)) }

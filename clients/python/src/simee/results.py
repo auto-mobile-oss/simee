@@ -1837,6 +1837,7 @@ class DoctorResult(TypedDict):
     macos: Dict[str, Any]
     os: Literal["mac_os", "linux", "windows"]
     summary: DoctorResultSummary
+    volumes: List[DoctorResultVolumesItem]
     xcode: Dict[str, Any]
 
 
@@ -1884,6 +1885,25 @@ class DoctorResultSummary(TypedDict):
     ok: float
     ready: bool
     warn: float
+
+
+class DoctorResultVolumesItem(TypedDict):
+    case_sensitive: Optional[bool]
+    clones: Optional[bool]
+    exec: Optional[bool]
+    free_bytes: Optional[float]
+    fsync: Optional[bool]
+    holes: Optional[bool]
+    kind: Optional[str]
+    locks: Optional[Union[Literal["work"], Literal["refused"], Literal["shared"]]]
+    modes: Optional[bool]
+    network: Optional[bool]
+    path: str
+    problem: Optional[str]
+    punch: Optional[bool]
+    rename: Optional[bool]
+    sockets: Optional[bool]
+    uses: List[Literal["avd", "sdk", "state", "cache"]]
 
 
 class _DragAndDropResult(TypedDict):
@@ -2050,14 +2070,11 @@ class FarmCeilingResult(TypedDict):
     android: Optional[float]
     android_boots: Optional[float]
     android_vcpus: Optional[float]
-    by_form_factor: FarmCeilingResultByFormFactor
+    by_form_factor: Dict[str, float]
     ceiling: Optional[float]
     ios: Optional[float]
     ios_boots: Optional[float]
-
-
-class FarmCeilingResultByFormFactor(TypedDict):
-    name: float
+    sleep_hold: str
 
 
 class FarmStatusResult(TypedDict):
@@ -2069,6 +2086,7 @@ class FarmStatusResult(TypedDict):
     queue: List[FarmStatusResultQueueItem]
     recordings: Optional[FarmStatusResultRecordings]
     running: float
+    sleep_hold: Optional[FarmStatusResultSleepHold]
 
 
 class FarmStatusResultHeadroomItem(TypedDict):
@@ -2116,6 +2134,17 @@ class FarmStatusResultRecordingsBacklog(TypedDict):
     bytes: float
     ceiling: float
     recordings: float
+
+
+class _FarmStatusResultSleepHold(TypedDict):
+    held: bool
+    setting: Literal["auto", "never"]
+
+
+class FarmStatusResultSleepHold(_FarmStatusResultSleepHold, total=False):
+    error: str
+    pid: float
+    since: float
 
 
 class _FaultResult(TypedDict):
@@ -2690,6 +2719,7 @@ class _HostAppResult(TypedDict):
     output_truncated: bool
     pid: float
     runtime: HostAppResultRuntime
+    sandboxed: bool
     screen: HostAppResultScreen
     status: Literal["done", "step_failed", "crashed", "not_started", "refused", "timeout", "exit", "crash"]
     steps: List[HostAppResultStepsItem]
@@ -2979,11 +3009,19 @@ class _InfoResult(TypedDict):
 class InfoResult(_InfoResult, total=False):
     avd_dir: Optional[str]
     data_path: str
+    disk_full: List[InfoResultDiskFullItem]
     input: Optional[Dict[str, Any]]
     profile: Optional[Profile]
     running: Optional[Dict[str, Any]]
     runtime_root: Optional[str]
     system_image: Optional[str]
+
+
+class InfoResultDiskFullItem(TypedDict):
+    disk: str
+    image: str
+    seconds: float
+    writes: float
 
 
 class _InspectCaResult(TypedDict):
@@ -5532,6 +5570,32 @@ class PrototypeResultPrototypesItemRevisionsItem(TypedDict):
     time_ms: float
 
 
+class PrototypeStampResult(TypedDict):
+    assets: List[str]
+    assets_missing: List[str]
+    bytes: float
+    duration_ms: float
+    icon: Literal["asset", "monogram", "template"]
+    icon_background: str
+    id: str
+    label: str
+    link_scheme: str
+    package: str
+    path: str
+    permissions: List[str]
+    platform: Literal["android"]
+    sha256: str
+    signer: str
+    splash_background: str
+    template: PrototypeStampResultTemplate
+
+
+class PrototypeStampResultTemplate(TypedDict):
+    name: str
+    path: str
+    sha256: str
+
+
 class _PullFileResult(TypedDict):
     backend_used: Literal["native", "stock"]
 
@@ -5918,6 +5982,30 @@ class RecordingSummarySpan(TypedDict):
 class RecordingsResult(TypedDict):
     next_cursor: Optional[str]
     recordings: List[RecordingSummary]
+
+
+_RelocateResult = TypedDict("_RelocateResult", {
+    "bytes": "float",
+    "clones": "bool",
+    "device": "str",
+    "dry_run": "bool",
+    "executed": "bool",
+    "files": "float",
+    "from": "str",
+    "keeps_holes": "bool",
+    "needs_bytes": "float",
+    "plan_token": "str",
+    "resumes": "bool",
+    "to": "str",
+})
+
+
+class RelocateResult(_RelocateResult, total=False):
+    blocked: str
+    copied: Literal["reflink", "sparse copy", "copy"]
+    free_bytes: float
+    next: str
+    note: str
 
 
 class _RenameResult(TypedDict):
@@ -6640,14 +6728,18 @@ class _SessionCloseResult(TypedDict):
     requirement: Dict[str, Any]
     reset: bool
     session: str
-    state: Literal["closed"]
+    state: Literal["closed", "failed"]
 
 
 class SessionCloseResult(_SessionCloseResult, total=False):
+    already_closed: bool
     created: bool
     installed: List[str]
+    label: str
     reset_error: str
     reset_left: Dict[str, Any]
+    reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionCloseResultLease(TypedDict):
@@ -6661,6 +6753,7 @@ class _SessionCloseResultLiveness(TypedDict):
 
 class SessionCloseResultLiveness(_SessionCloseResultLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class SessionHeartbeatResult(TypedDict):
@@ -6681,9 +6774,13 @@ class _SessionOpenResult(TypedDict):
 
 
 class SessionOpenResult(_SessionOpenResult, total=False):
+    artifacts: Dict[str, Any]
     created: bool
     installed: List[str]
+    label: str
     mcp: SessionOpenResultMcp
+    replayed: bool
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionOpenResultLease(TypedDict):
@@ -6697,6 +6794,7 @@ class _SessionOpenResultLiveness(TypedDict):
 
 class SessionOpenResultLiveness(_SessionOpenResultLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class _SessionOpenResultMcp(TypedDict):
@@ -6718,6 +6816,75 @@ class SessionOpenResultReceipt(_SessionOpenResultReceipt, total=False):
     release: Dict[str, Any]
 
 
+class _SessionStatusResult(TypedDict):
+    device: str
+    lease: SessionStatusResultLease
+    liveness: SessionStatusResultLiveness
+    owner: str
+    platform: Literal["android", "ios"]
+    receipt: Dict[str, Any]
+    requirement: Dict[str, Any]
+    session: str
+    state: Literal["open", "closed", "failed"]
+
+
+class SessionStatusResult(_SessionStatusResult, total=False):
+    admission: Literal["reuse", "create"]
+    clean: bool
+    close_reason: str
+    label: str
+    released: bool
+    reset: bool
+    reset_error: str
+    reset_left: Dict[str, Any]
+    reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
+
+
+class SessionStatusResult2(TypedDict):
+    state: Literal["opening"]
+
+
+class SessionStatusResultLease(TypedDict):
+    owner: str
+
+
+class _SessionStatusResultLiveness(TypedDict):
+    idle_s: float
+    one_shot: bool
+
+
+class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
+    heartbeat_s: float
+    owner_gone_s: float
+
+
+class _SessionWatchResult(TypedDict):
+    cursor: str
+    events: List[SessionWatchResultEventsItem]
+
+
+class SessionWatchResult(_SessionWatchResult, total=False):
+    missed_possible: bool
+    more: bool
+
+
+class _SessionWatchResultEventsItem(TypedDict):
+    at_ms: float
+    device: str
+    event: Literal["opened", "closed", "lapsed", "device_lost", "recovered"]
+    owner: str
+    platform: Literal["android", "ios"]
+    session: str
+
+
+class SessionWatchResultEventsItem(_SessionWatchResultEventsItem, total=False):
+    clean: bool
+    label: str
+    reason: str
+    reset_reason: str
+
+
 class SessionsResult(TypedDict):
     sessions: List[SessionsResultSessionsItem]
 
@@ -6736,7 +6903,15 @@ class _SessionsResultSessionsItem(TypedDict):
 
 class SessionsResultSessionsItem(_SessionsResultSessionsItem, total=False):
     admission: Literal["reuse", "create"]
+    clean: bool
     close_reason: str
+    label: str
+    released: bool
+    reset: bool
+    reset_error: str
+    reset_left: Dict[str, Any]
+    reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionsResultSessionsItemLease(TypedDict):
@@ -6750,6 +6925,7 @@ class _SessionsResultSessionsItemLiveness(TypedDict):
 
 class SessionsResultSessionsItemLiveness(_SessionsResultSessionsItemLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class _SetUiStateResult(TypedDict):

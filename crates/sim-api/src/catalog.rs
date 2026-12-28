@@ -256,7 +256,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "pool_set" => Set,
         "pool_drain" | "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434), a heartbeat keeps it held (#5119).
-        "sessions" | "device_incidents" => Read,
+        "sessions" | "session_status" | "session_watch" | "device_incidents" => Read,
         "session_open" | "session_close" | "session_heartbeat" => Act,
         // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
         "sdk_request" => Danger,
@@ -342,6 +342,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "prototype" => Act,
         // Writes a file only at `path`; changes nothing on a device (#2533).
         "prototype_export" => Act,
+        // Writes an APK at `path`, and once a key in simee's state; changes nothing on a device (#4050).
+        "prototype_stamp" => Act,
         "keyboard_profiles" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
@@ -424,6 +426,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "kill"
         | "app_export"
         | "export" => Danger,
+        // The old directory goes once the copy is checked. Without `dry_run: false` it plans (`call_effect`).
+        "relocate" => Destroy,
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
         | "defaults_write" | "app_import" => Destroy,
         // A device back at its baseline (#2464): uninstalls apps and clears their data; `status` only reads.
@@ -664,6 +668,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
             return Some(Effect::Act);
         }
     }
+    if method == "relocate" && !crate::relocate::executes(params) {
+        return Some(Effect::Read);
+    }
     if method == "reclaim" && !crate::storage::executes(params) {
         return Some(Effect::Read);
     }
@@ -789,8 +796,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "tooling_install" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
         | "tooling_xcode" | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "device_snapshot" | "info"
-        | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "relocate" | "export" | "import" | "shutdown" | "erase" | "reset"
+        | "device_snapshot" | "info" | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
@@ -818,6 +825,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "session_open"
         | "session_close"
         | "session_heartbeat"
+        | "session_status"
+        | "session_watch"
         | "sessions"
         | "device_incidents"
         | "system_alert_policy" => Host,
@@ -888,7 +897,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
-        "prototype" | "prototype_export" => Debug,
+        "prototype" | "prototype_export" | "prototype_stamp" => Debug,
         "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
