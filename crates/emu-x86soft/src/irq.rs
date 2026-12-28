@@ -314,8 +314,10 @@ mod tests {
     #[test]
     fn two_nmis_at_once_are_two_and_during_a_handler_one() {
         let (mut irq, mail) = cpu(0);
-        let mut nmis = |irq: &mut Irq, n| {
-            (0..n).for_each(|_| send(std::slice::from_ref(&mail), None, Target::All, Delivery::Nmi, 0, false));
+        let nmis = |irq: &mut Irq, n| {
+            for _ in 0..n {
+                send(std::slice::from_ref(&mail), None, Target::All, Delivery::Nmi, 0, false);
+            }
             irq.collect(&mail);
         };
         let mut s = open();

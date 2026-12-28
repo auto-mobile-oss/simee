@@ -10,7 +10,7 @@
 //! Actions: `Lvt { mode, masked, vector }`, `Initial { count }`, `Divide { conf }`, `Deadline { ahead }` (in TSC counts, may be past),
 //! `Disarm`, `Tsc { by }` (the guest moves its TSC), `Advance { ticks }`, `Read`, `Take` (the interrupt, and its EOI).
 //!
-//! `--plant-bug` (`stale-plan`): a new divider doesn't change the time of the wake.
+//! `--plant-bug` (`stale-plan`): a wake that is planned stays at its time, whatever the guest writes.
 //!
 //! Invariants: `delivery`: after each tick the APIC has the interrupts that the reference has, so none is lost, late, early or sent
 //! twice; `count`: the current count and the deadline read as the reference's; `spin`: a wake doesn't leave another due at once.
@@ -227,7 +227,7 @@ impl Timer {
             }
         }
         self.reference.guest(act, self.now().tsc);
-        if !(self.bug && matches!(act, Act::Divide { .. })) {
+        if !(self.bug && self.plan.is_some()) {
             self.plan = self.lapic.next_timer();
         }
         self.wake()?;
@@ -290,18 +290,18 @@ impl Test for X86ApicTimerTest {
         ];
         for mode in [Mode::OneShot, Mode::Periodic, Mode::TscDeadline] {
             for vector in 0..VECTORS.len() {
-                c.push(Choice::exact(Act::Lvt { mode, masked: false, vector }).weight(2));
+                c.push(Choice::exact(Act::Lvt { mode, masked: false, vector }).weight(3));
                 c.push(Choice::exact(Act::Lvt { mode, masked: true, vector }));
             }
         }
         for count in [0, 1, 7, 100] {
-            c.push(Choice::exact(Act::Initial { count }).weight(2));
+            c.push(Choice::exact(Act::Initial { count }).weight(4));
         }
         for conf in 0..DIVIDERS.len() {
             c.push(Choice::exact(Act::Divide { conf }));
         }
         for ahead in [-5, 0, 1, 50, 900] {
-            c.push(Choice::exact(Act::Deadline { ahead }).weight(2));
+            c.push(Choice::exact(Act::Deadline { ahead }).weight(3));
         }
         for (ticks, weight) in [(1, 4), (6, 4), (33, 4), (400, 4), (3000, 2)] {
             c.push(Choice::exact(Act::Advance { ticks }).weight(weight));
