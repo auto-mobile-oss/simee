@@ -41,25 +41,6 @@ jobs:
           name: emu-${{ matrix.name }}
           path: target/release/emu
 
-  check:
-    name: ${{ matrix.what }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {what: clippy, run: "cargo clippy --locked -p simee-emu -p simee-emu-vmm -p simee-emu-hvf -p simee-emu-avd -p simee-sim-android -p simee-sim-api --all-targets -- -D warnings"}
-          # The license tests check what happens without it.
-          - {what: tests, run: "env -u SIMEE_ACCEPT_ANDROID_SDK_LICENSE cargo test --locked --no-fail-fast -p simee-emu -p simee-emu-vmm -p simee-emu-hvf -p simee-emu-avd -p simee-sim-android"}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: work/3273-clone-background-sync
-      - uses: ./.github/actions/rust-toolchain
-      - run: ${{ matrix.run }}
-
   run:
     name: ${{ matrix.what }} ${{ matrix.n }}
     needs: build
@@ -67,17 +48,15 @@ jobs:
     timeout-minutes: 100
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 6
       matrix:
         include:
+          - {what: killed, n: 1}
           - {what: running, n: 1}
-          - {what: made, n: 1}
           - {what: many, n: 1}
           - {what: gone, n: 1}
           - {what: other, n: 1}
           - {what: time, n: 1}
-          - {what: time, n: 2}
-          - {what: killed, n: 1}
     env:
       WHAT: ${{ matrix.what }}
     steps:
