@@ -16,3 +16,33 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 simee = ["py.typed"]
+
+# What checks the client; never a dependency of it. `uv sync --only-group dev` installs these into
+# `.venv` by the hashes in uv.lock.
+[dependency-groups]
+dev = ["ruff==0.17.8", "mypy==2.5.0; python_version >= '3.11'"]
+
+[tool.ruff]
+line-length = 120
+# Written by `cargo xtask docs`, which a Rust test holds to the method table.
+extend-exclude = ["src/simee/_methods.py", "src/simee/results.py"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "PLW1510", "RUF100"]
+# `X | None` at run time needs Python 3.10; the client runs on 3.9.
+ignore = ["UP007", "UP045"]
+
+[tool.ruff.lint.per-file-ignores]
+# They put `src` on the path first.
+"tests/*" = ["E402"]
+
+[tool.mypy]
+# The oldest Python this mypy checks for; the tests run on 3.9.
+python_version = "3.10"
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+# Each generated method returns the API's JSON as its declared type.
+module = "simee._methods"
+warn_return_any = false

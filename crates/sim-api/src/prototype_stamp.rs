@@ -14,6 +14,7 @@ use sim_core::apk_zip::MAX_APK;
 use sim_core::app_icon::{self, Image, Layers};
 use sim_core::desktop_fetch::sha256_hex;
 use sim_core::prototype_template::{self, Kind};
+use sim_core::spans::span;
 use sim_prototype::stamp::{self as plan, Options};
 
 use crate::params::{need_str, opt_bool, str_param};
@@ -117,50 +118,54 @@ fn stamp(p: &Value, key: &dyn Fn() -> Result<AppKey, String>) -> Result<Value, S
     }
     let overwrite = opt_bool(p, "overwrite")?.unwrap_or(false);
     // The app shows it in an activity, so it has the larger budget (`AppShellLoader`).
-    let spec = crate::prototype::load_spec(spec, true)?;
-    let files = crate::prototype::app_files(p.get("assets"))?;
+    let spec = span("validate.contract", || crate::prototype::load_spec(spec, true))?;
+    let files = span("validate.assets", || crate::prototype::app_files(p.get("assets")))?;
     let given: Vec<(&str, &str)> = files.iter().map(|(id, mime, _)| (id.as_str(), *mime)).collect();
-    let assets_missing = plan::check_assets(&spec, &given)?;
-
     // Before any file is looked for: a spec no template can show is refused for that.
-    let needs = plan::needs(&spec);
-    let wanted = prototype_template::choose(&needs)?;
-    let (template_path, apk) = template(p, wanted)?;
+    let (assets_missing, needs, wanted) = span("validate.capabilities", || {
+        let missing = plan::check_assets(&spec, &given)?;
+        let needs = plan::needs(&spec);
+        let wanted = prototype_template::choose(&needs)?;
+        Ok::<_, String>((missing, needs, wanted))
+    })?;
+    let (template_path, apk) = span("stamp.read_template", || template(p, wanted))?;
     if Path::new(path) == template_path {
         return Err("`path` is the template itself".into());
     }
     let not_one = |e: String| format!("{} can't be stamped: {e}", template_path.display());
-    let template = Template::read(&apk).map_err(not_one)?;
+    let template = span("stamp.open_template", || Template::read(&apk)).map_err(not_one)?;
     check_kind(&template_path, &template, wanted, &needs)?;
     let options = Options { label: str_param(p, "label"), icon_background: str_param(p, "icon_background") };
-    let app = plan::plan(&spec, &template.capabilities, options)?;
+    let app = span("validate.plan", || plan::plan(&spec, &template.capabilities, options))?;
     // An icon and a splash screen have nothing behind them for a color to let through.
     let opaque = |c: Option<u32>| c.map(app_icon::over_white);
     let (background, splash) = (opaque(app.icon_background), opaque(app.splash));
-    let (layers, icon) = icon(str_param(p, "icon"), &files, &app.label, background.unwrap_or(TEMPLATE_BACKGROUND))?;
+    let (layers, icon) = span("stamp.icon", || icon(str_param(p, "icon"), &files, &app.label, background.unwrap_or(TEMPLATE_BACKGROUND)))?;
     let playable = |mime: &str| mime.starts_with("video/") || mime.starts_with("audio/");
     let assets: Vec<(&str, &[u8], bool)> = files.iter().map(|(id, mime, bytes)| (id.as_str(), bytes.as_slice(), !playable(mime))).collect();
     let text = spec.to_string();
-    let unsigned = template
-        .stamp(&Stamp {
-            package: &app.package,
-            label: &app.label,
-            link_scheme: &app.link_scheme,
-            permissions: &app.permissions,
-            icon_background: background,
-            splash,
-            icon: layers.as_ref(),
-            spec: &text,
-            assets: &assets,
-        })
-        .map_err(not_one)?;
-    let key = key()?;
+    let stamp = Stamp {
+        package: &app.package,
+        label: &app.label,
+        link_scheme: &app.link_scheme,
+        permissions: &app.permissions,
+        icon_background: background,
+        splash,
+        icon: layers.as_ref(),
+        spec: &text,
+        assets: &assets,
+    };
+    let unsigned = span("stamp.write_app", || template.stamp(&stamp)).map_err(not_one)?;
+    let key = span("stamp.key", key)?;
     let sign = |digest: &apk_signer::Hash| key.sign(digest);
-    let signed = apk_signer::sign(&unsigned, &Signer { certificate: &key.certificate, public_key: &key.public_key, sign: &sign })?;
-    crate::prototype_export::write(Path::new(path), &signed, overwrite)?;
+    let signer = Signer { certificate: &key.certificate, public_key: &key.public_key, sign: &sign };
+    let signed = span("stamp.sign", || apk_signer::sign(&unsigned, &signer))?;
+    span("stamp.write_file", || crate::prototype_export::write(Path::new(path), &signed, overwrite))?;
 
     let sha256 = |bytes: &[u8]| sha256_hex(bytes).map_err(|e| e.to_string());
     let hex = |c: Option<u32>| format!("#{:06X}", c.unwrap_or(TEMPLATE_BACKGROUND) & 0xff_ffff);
+    let (signer, template_sha256, signed_sha256) =
+        span("stamp.hashes", || Ok::<_, String>((sha256(&key.certificate)?, sha256(&apk)?, sha256(&signed)?)))?;
     Ok(json!({
         "id": spec["id"],
         "platform": "android",
@@ -173,11 +178,11 @@ fn stamp(p: &Value, key: &dyn Fn() -> Result<AppKey, String>) -> Result<Value, S
         "splash_background": hex(splash),
         "assets": given.iter().map(|(id, _)| id).collect::<Vec<_>>(),
         "assets_missing": assets_missing,
-        "signer": sha256(&key.certificate)?,
-        "template": {"name": template.kind.name, "path": template_path, "sha256": sha256(&apk)?},
+        "signer": signer,
+        "template": {"name": template.kind.name, "path": template_path, "sha256": template_sha256},
         "path": path,
         "bytes": signed.len(),
-        "sha256": sha256(&signed)?,
+        "sha256": signed_sha256,
         "duration_ms": started.elapsed().as_millis() as u64,
     }))
 }

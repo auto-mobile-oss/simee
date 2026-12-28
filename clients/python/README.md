@@ -54,8 +54,6 @@ with simee.Client() as client:
 - Windows: the client opens a named pipe by name (`SIMEE_SOCKET` must be set; the default pipe is
   named for your SID) and does not check who owns it, which `simee call` does. Untested on Windows.
 - The API has no TCP transport, so there is none here.
-- uv, ruff and mypy (the owner's choice for this client) are not set up yet; the code is annotated
-  for mypy and the tests use `unittest`.
 
 ## Generated code
 
@@ -72,3 +70,6 @@ cd clients/python && python3 -I -m unittest discover -s tests
 
 They run against a fake server on a unix socket, and a local file server with a fake `simee` for installs, and need no device.
 `SIMEE_E2E_BIN=/path/to/simee` adds one that starts that simee's server with every directory redirected.
+
+`scripts/python-client.sh` runs ruff and mypy (strict) at the versions in `uv.lock`, in `.venv`; `--fix` formats. It needs
+[uv](https://docs.astral.sh/uv/) and a Python 3.11 or later. After changing a version in `pyproject.toml`, run `uv lock` here.

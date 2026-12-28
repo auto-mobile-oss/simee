@@ -1,0 +1,3877 @@
+{
+ "id": "bench-network",
+ "window": {
+  "placement": {
+   "type": "fullscreen"
+  }
+ },
+ "theme": {
+  "mode": "light",
+  "colors": {
+   "light": {
+    "primary": "#1F5F8B",
+    "onPrimary": "#FFFFFF",
+    "primaryContainer": "#CFE5F7",
+    "background": "#FAFCFF",
+    "surface": "#FAFCFF"
+   }
+  }
+ },
+ "state": {
+  "reactions": false,
+  "liked": false,
+  "reposting": false,
+  "post_menu": false,
+  "accepted": false,
+  "saved": false,
+  "attach": false,
+  "j_remote": true,
+  "j_full": false,
+  "j_entry": false,
+  "j_week": false,
+  "j_near": false,
+  "comment": "",
+  "draft": "",
+  "query": "",
+  "a_name": "",
+  "a_mail": "",
+  "a_phone": "",
+  "a_from": "now",
+  "a_note": "",
+  "a_follow": true,
+  "e_name": "Cleo Varga",
+  "e_head": "Product manager",
+  "e_about": "",
+  "e_city": "",
+  "e_open": false,
+  "e_public": true,
+  "w_text": "",
+  "w_who": "all"
+ },
+ "data": {
+  "posts": [
+   {
+    "id": "p0",
+    "who": "Ada Quill",
+    "role": "Design lead at Northwind Kites",
+    "face": "face_ada",
+    "photo": "photo_0",
+    "ago": "1 h",
+    "text": "The new build is on the test track. Two people have it already. Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 12,
+    "notes": 0
+   },
+   {
+    "id": "p1",
+    "who": "Bo Marlow",
+    "role": "Platform engineer at Cobalt Bakery",
+    "face": "face_bo",
+    "photo": "photo_1",
+    "ago": "2 h",
+    "text": "I moved the review to 3 pm so the other team can join. Lunch in ten minutes, the usual place.",
+    "likes": 29,
+    "notes": 5
+   },
+   {
+    "id": "p2",
+    "who": "Cleo Varga",
+    "role": "Product manager at Paper Lantern Labs",
+    "face": "face_cleo",
+    "photo": "photo_2",
+    "ago": "3 h",
+    "text": "Who has the keys to the demo room? Who has the keys to the demo room?",
+    "likes": 46,
+    "notes": 10
+   },
+   {
+    "id": "p3",
+    "who": "Dev Ansari",
+    "role": "Data scientist at Greenline Trams",
+    "face": "face_dev",
+    "photo": "photo_3",
+    "ago": "4 h",
+    "text": "Lunch in ten minutes, the usual place. I moved the review to 3 pm so the other team can join.",
+    "likes": 63,
+    "notes": 15
+   },
+   {
+    "id": "p4",
+    "who": "Edie Lund",
+    "role": "Support lead at Osprey Maps",
+    "face": "face_edie",
+    "photo": "photo_4",
+    "ago": "5 h",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday. The new build is on the test track. Two people have it already.",
+    "likes": 80,
+    "notes": 20
+   },
+   {
+    "id": "p5",
+    "who": "Finn Okoro",
+    "role": "Mobile engineer at Tidepool Health",
+    "face": "face_finn",
+    "photo": "photo_5",
+    "ago": "6 h",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding. I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 97,
+    "notes": 2
+   },
+   {
+    "id": "p6",
+    "who": "Gia Romano",
+    "role": "Researcher at Northwind Kites",
+    "face": "face_gia",
+    "photo": "photo_0",
+    "ago": "7 h",
+    "text": "Good catch. I'll add a test for it. That fixed it, thank you!",
+    "likes": 24,
+    "notes": 7
+   },
+   {
+    "id": "p7",
+    "who": "Hal Winter",
+    "role": "Operations at Cobalt Bakery",
+    "face": "face_hal",
+    "photo": "photo_1",
+    "ago": "8 h",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off. Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 41,
+    "notes": 12
+   },
+   {
+    "id": "p8",
+    "who": "Iris Falk",
+    "role": "Marketing at Paper Lantern Labs",
+    "face": "face_iris",
+    "photo": "photo_2",
+    "ago": "9 h",
+    "text": "That fixed it, thank you! Good catch. I'll add a test for it.",
+    "likes": 58,
+    "notes": 17
+   },
+   {
+    "id": "p9",
+    "who": "Jun Tanaka",
+    "role": "Site reliability at Greenline Trams",
+    "face": "face_jun",
+    "photo": "photo_3",
+    "ago": "10 h",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch. The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 75,
+    "notes": 22
+   },
+   {
+    "id": "p10",
+    "who": "Kit Barrow",
+    "role": "Quality engineer at Osprey Maps",
+    "face": "face_kit",
+    "photo": "photo_4",
+    "ago": "11 h",
+    "text": "The new build is on the test track. Two people have it already. Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 92,
+    "notes": 4
+   },
+   {
+    "id": "p11",
+    "who": "Lena Moss",
+    "role": "Founder at Tidepool Health",
+    "face": "face_lena",
+    "photo": "photo_5",
+    "ago": "12 h",
+    "text": "I moved the review to 3 pm so the other team can join. Lunch in ten minutes, the usual place.",
+    "likes": 19,
+    "notes": 9
+   },
+   {
+    "id": "p12",
+    "who": "Ada Quill",
+    "role": "Design lead at Northwind Kites",
+    "face": "face_ada",
+    "photo": "photo_0",
+    "ago": "13 h",
+    "text": "Who has the keys to the demo room? Who has the keys to the demo room?",
+    "likes": 36,
+    "notes": 14
+   },
+   {
+    "id": "p13",
+    "who": "Bo Marlow",
+    "role": "Platform engineer at Cobalt Bakery",
+    "face": "face_bo",
+    "photo": "photo_1",
+    "ago": "14 h",
+    "text": "Lunch in ten minutes, the usual place. I moved the review to 3 pm so the other team can join.",
+    "likes": 53,
+    "notes": 19
+   },
+   {
+    "id": "p14",
+    "who": "Cleo Varga",
+    "role": "Product manager at Paper Lantern Labs",
+    "face": "face_cleo",
+    "photo": "photo_2",
+    "ago": "15 h",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday. The new build is on the test track. Two people have it already.",
+    "likes": 70,
+    "notes": 1
+   },
+   {
+    "id": "p15",
+    "who": "Dev Ansari",
+    "role": "Data scientist at Greenline Trams",
+    "face": "face_dev",
+    "photo": "photo_3",
+    "ago": "16 h",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding. I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 87,
+    "notes": 6
+   },
+   {
+    "id": "p16",
+    "who": "Edie Lund",
+    "role": "Support lead at Osprey Maps",
+    "face": "face_edie",
+    "photo": "photo_4",
+    "ago": "17 h",
+    "text": "Good catch. I'll add a test for it. That fixed it, thank you!",
+    "likes": 14,
+    "notes": 11
+   },
+   {
+    "id": "p17",
+    "who": "Finn Okoro",
+    "role": "Mobile engineer at Tidepool Health",
+    "face": "face_finn",
+    "photo": "photo_5",
+    "ago": "18 h",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off. Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 31,
+    "notes": 16
+   },
+   {
+    "id": "p18",
+    "who": "Gia Romano",
+    "role": "Researcher at Northwind Kites",
+    "face": "face_gia",
+    "photo": "photo_0",
+    "ago": "19 h",
+    "text": "That fixed it, thank you! Good catch. I'll add a test for it.",
+    "likes": 48,
+    "notes": 21
+   },
+   {
+    "id": "p19",
+    "who": "Hal Winter",
+    "role": "Operations at Cobalt Bakery",
+    "face": "face_hal",
+    "photo": "photo_1",
+    "ago": "20 h",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch. The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 65,
+    "notes": 3
+   },
+   {
+    "id": "p20",
+    "who": "Iris Falk",
+    "role": "Marketing at Paper Lantern Labs",
+    "face": "face_iris",
+    "photo": "photo_2",
+    "ago": "21 h",
+    "text": "The new build is on the test track. Two people have it already. Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 82,
+    "notes": 8
+   },
+   {
+    "id": "p21",
+    "who": "Jun Tanaka",
+    "role": "Site reliability at Greenline Trams",
+    "face": "face_jun",
+    "photo": "photo_3",
+    "ago": "22 h",
+    "text": "I moved the review to 3 pm so the other team can join. Lunch in ten minutes, the usual place.",
+    "likes": 99,
+    "notes": 13
+   },
+   {
+    "id": "p22",
+    "who": "Kit Barrow",
+    "role": "Quality engineer at Osprey Maps",
+    "face": "face_kit",
+    "photo": "photo_4",
+    "ago": "23 h",
+    "text": "Who has the keys to the demo room? Who has the keys to the demo room?",
+    "likes": 26,
+    "notes": 18
+   },
+   {
+    "id": "p23",
+    "who": "Lena Moss",
+    "role": "Founder at Tidepool Health",
+    "face": "face_lena",
+    "photo": "photo_5",
+    "ago": "24 h",
+    "text": "Lunch in ten minutes, the usual place. I moved the review to 3 pm so the other team can join.",
+    "likes": 43,
+    "notes": 0
+   },
+   {
+    "id": "p24",
+    "who": "Ada Quill",
+    "role": "Design lead at Northwind Kites",
+    "face": "face_ada",
+    "photo": "photo_0",
+    "ago": "25 h",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday. The new build is on the test track. Two people have it already.",
+    "likes": 60,
+    "notes": 5
+   },
+   {
+    "id": "p25",
+    "who": "Bo Marlow",
+    "role": "Platform engineer at Cobalt Bakery",
+    "face": "face_bo",
+    "photo": "photo_1",
+    "ago": "26 h",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding. I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 77,
+    "notes": 10
+   },
+   {
+    "id": "p26",
+    "who": "Cleo Varga",
+    "role": "Product manager at Paper Lantern Labs",
+    "face": "face_cleo",
+    "photo": "photo_2",
+    "ago": "27 h",
+    "text": "Good catch. I'll add a test for it. That fixed it, thank you!",
+    "likes": 94,
+    "notes": 15
+   },
+   {
+    "id": "p27",
+    "who": "Dev Ansari",
+    "role": "Data scientist at Greenline Trams",
+    "face": "face_dev",
+    "photo": "photo_3",
+    "ago": "28 h",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off. Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 21,
+    "notes": 20
+   },
+   {
+    "id": "p28",
+    "who": "Edie Lund",
+    "role": "Support lead at Osprey Maps",
+    "face": "face_edie",
+    "photo": "photo_4",
+    "ago": "29 h",
+    "text": "That fixed it, thank you! Good catch. I'll add a test for it.",
+    "likes": 38,
+    "notes": 2
+   },
+   {
+    "id": "p29",
+    "who": "Finn Okoro",
+    "role": "Mobile engineer at Tidepool Health",
+    "face": "face_finn",
+    "photo": "photo_5",
+    "ago": "30 h",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch. The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 55,
+    "notes": 7
+   }
+  ],
+  "invites": [
+   {
+    "id": "i0",
+    "name": "Edie Lund",
+    "role": "Support lead",
+    "face": "face_edie",
+    "shared": 3
+   },
+   {
+    "id": "i1",
+    "name": "Finn Okoro",
+    "role": "Mobile engineer",
+    "face": "face_finn",
+    "shared": 7
+   },
+   {
+    "id": "i2",
+    "name": "Gia Romano",
+    "role": "Researcher",
+    "face": "face_gia",
+    "shared": 11
+   },
+   {
+    "id": "i3",
+    "name": "Hal Winter",
+    "role": "Operations",
+    "face": "face_hal",
+    "shared": 15
+   },
+   {
+    "id": "i4",
+    "name": "Iris Falk",
+    "role": "Marketing",
+    "face": "face_iris",
+    "shared": 19
+   },
+   {
+    "id": "i5",
+    "name": "Jun Tanaka",
+    "role": "Site reliability",
+    "face": "face_jun",
+    "shared": 23
+   },
+   {
+    "id": "i6",
+    "name": "Kit Barrow",
+    "role": "Quality engineer",
+    "face": "face_kit",
+    "shared": 27
+   },
+   {
+    "id": "i7",
+    "name": "Lena Moss",
+    "role": "Founder",
+    "face": "face_lena",
+    "shared": 31
+   }
+  ],
+  "people": [
+   {
+    "id": "s0",
+    "name": "Ada Quill",
+    "role": "Design lead",
+    "face": "face_ada"
+   },
+   {
+    "id": "s1",
+    "name": "Bo Marlow",
+    "role": "Platform engineer",
+    "face": "face_bo"
+   },
+   {
+    "id": "s2",
+    "name": "Cleo Varga",
+    "role": "Product manager",
+    "face": "face_cleo"
+   },
+   {
+    "id": "s3",
+    "name": "Dev Ansari",
+    "role": "Data scientist",
+    "face": "face_dev"
+   },
+   {
+    "id": "s4",
+    "name": "Edie Lund",
+    "role": "Support lead",
+    "face": "face_edie"
+   },
+   {
+    "id": "s5",
+    "name": "Finn Okoro",
+    "role": "Mobile engineer",
+    "face": "face_finn"
+   },
+   {
+    "id": "s6",
+    "name": "Gia Romano",
+    "role": "Researcher",
+    "face": "face_gia"
+   },
+   {
+    "id": "s7",
+    "name": "Hal Winter",
+    "role": "Operations",
+    "face": "face_hal"
+   },
+   {
+    "id": "s8",
+    "name": "Iris Falk",
+    "role": "Marketing",
+    "face": "face_iris"
+   },
+   {
+    "id": "s9",
+    "name": "Jun Tanaka",
+    "role": "Site reliability",
+    "face": "face_jun"
+   },
+   {
+    "id": "s10",
+    "name": "Kit Barrow",
+    "role": "Quality engineer",
+    "face": "face_kit"
+   },
+   {
+    "id": "s11",
+    "name": "Lena Moss",
+    "role": "Founder",
+    "face": "face_lena"
+   }
+  ],
+  "jobs": [
+   {
+    "id": "j0",
+    "title": "Mobile engineer",
+    "firm": "Northwind Kites",
+    "place": "Lisbon",
+    "pay": "48k to 60k",
+    "ago": "1 days"
+   },
+   {
+    "id": "j1",
+    "title": "Product designer",
+    "firm": "Cobalt Bakery",
+    "place": "Remote",
+    "pay": "51k to 63k",
+    "ago": "2 days"
+   },
+   {
+    "id": "j2",
+    "title": "Data analyst",
+    "firm": "Paper Lantern Labs",
+    "place": "Oslo",
+    "pay": "54k to 66k",
+    "ago": "3 days"
+   },
+   {
+    "id": "j3",
+    "title": "Support lead",
+    "firm": "Greenline Trams",
+    "place": "Nairobi",
+    "pay": "57k to 69k",
+    "ago": "4 days"
+   },
+   {
+    "id": "j4",
+    "title": "Site reliability engineer",
+    "firm": "Osprey Maps",
+    "place": "Lisbon",
+    "pay": "60k to 72k",
+    "ago": "5 days"
+   },
+   {
+    "id": "j5",
+    "title": "Technical writer",
+    "firm": "Tidepool Health",
+    "place": "Remote",
+    "pay": "63k to 75k",
+    "ago": "6 days"
+   },
+   {
+    "id": "j6",
+    "title": "Research assistant",
+    "firm": "Northwind Kites",
+    "place": "Oslo",
+    "pay": "66k to 78k",
+    "ago": "7 days"
+   },
+   {
+    "id": "j7",
+    "title": "Marketing manager",
+    "firm": "Cobalt Bakery",
+    "place": "Nairobi",
+    "pay": "69k to 81k",
+    "ago": "8 days"
+   },
+   {
+    "id": "j8",
+    "title": "Mobile engineer",
+    "firm": "Paper Lantern Labs",
+    "place": "Lisbon",
+    "pay": "72k to 84k",
+    "ago": "9 days"
+   },
+   {
+    "id": "j9",
+    "title": "Product designer",
+    "firm": "Greenline Trams",
+    "place": "Remote",
+    "pay": "75k to 87k",
+    "ago": "10 days"
+   },
+   {
+    "id": "j10",
+    "title": "Data analyst",
+    "firm": "Osprey Maps",
+    "place": "Oslo",
+    "pay": "78k to 90k",
+    "ago": "11 days"
+   },
+   {
+    "id": "j11",
+    "title": "Support lead",
+    "firm": "Tidepool Health",
+    "place": "Nairobi",
+    "pay": "81k to 93k",
+    "ago": "12 days"
+   },
+   {
+    "id": "j12",
+    "title": "Site reliability engineer",
+    "firm": "Northwind Kites",
+    "place": "Lisbon",
+    "pay": "84k to 96k",
+    "ago": "13 days"
+   },
+   {
+    "id": "j13",
+    "title": "Technical writer",
+    "firm": "Cobalt Bakery",
+    "place": "Remote",
+    "pay": "87k to 99k",
+    "ago": "14 days"
+   },
+   {
+    "id": "j14",
+    "title": "Research assistant",
+    "firm": "Paper Lantern Labs",
+    "place": "Oslo",
+    "pay": "90k to 102k",
+    "ago": "15 days"
+   },
+   {
+    "id": "j15",
+    "title": "Marketing manager",
+    "firm": "Greenline Trams",
+    "place": "Nairobi",
+    "pay": "93k to 105k",
+    "ago": "16 days"
+   },
+   {
+    "id": "j16",
+    "title": "Mobile engineer",
+    "firm": "Osprey Maps",
+    "place": "Lisbon",
+    "pay": "96k to 108k",
+    "ago": "17 days"
+   },
+   {
+    "id": "j17",
+    "title": "Product designer",
+    "firm": "Tidepool Health",
+    "place": "Remote",
+    "pay": "99k to 111k",
+    "ago": "18 days"
+   },
+   {
+    "id": "j18",
+    "title": "Data analyst",
+    "firm": "Northwind Kites",
+    "place": "Oslo",
+    "pay": "102k to 114k",
+    "ago": "19 days"
+   },
+   {
+    "id": "j19",
+    "title": "Support lead",
+    "firm": "Cobalt Bakery",
+    "place": "Nairobi",
+    "pay": "105k to 117k",
+    "ago": "20 days"
+   },
+   {
+    "id": "j20",
+    "title": "Site reliability engineer",
+    "firm": "Paper Lantern Labs",
+    "place": "Lisbon",
+    "pay": "108k to 120k",
+    "ago": "21 days"
+   },
+   {
+    "id": "j21",
+    "title": "Technical writer",
+    "firm": "Greenline Trams",
+    "place": "Remote",
+    "pay": "111k to 123k",
+    "ago": "22 days"
+   },
+   {
+    "id": "j22",
+    "title": "Research assistant",
+    "firm": "Osprey Maps",
+    "place": "Oslo",
+    "pay": "114k to 126k",
+    "ago": "23 days"
+   },
+   {
+    "id": "j23",
+    "title": "Marketing manager",
+    "firm": "Tidepool Health",
+    "place": "Nairobi",
+    "pay": "117k to 129k",
+    "ago": "24 days"
+   }
+  ],
+  "news": [
+   {
+    "id": "n0",
+    "title": "Ada Quill liked your post",
+    "text": "The new build is on the test track. Two people have it already.",
+    "face": "face_ada"
+   },
+   {
+    "id": "n1",
+    "title": "Bo Marlow has a new job",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "face": "face_bo"
+   },
+   {
+    "id": "n2",
+    "title": "Cleo Varga viewed your profile",
+    "text": "Who has the keys to the demo room?",
+    "face": "face_cleo"
+   },
+   {
+    "id": "n3",
+    "title": "Dev Ansari wrote about your post",
+    "text": "Lunch in ten minutes, the usual place.",
+    "face": "face_dev"
+   },
+   {
+    "id": "n4",
+    "title": "Edie Lund has a birthday",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "face": "face_edie"
+   },
+   {
+    "id": "n5",
+    "title": "Finn Okoro liked your post",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "face": "face_finn"
+   },
+   {
+    "id": "n6",
+    "title": "Gia Romano has a new job",
+    "text": "Good catch. I'll add a test for it.",
+    "face": "face_gia"
+   },
+   {
+    "id": "n7",
+    "title": "Hal Winter viewed your profile",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "face": "face_hal"
+   },
+   {
+    "id": "n8",
+    "title": "Iris Falk wrote about your post",
+    "text": "That fixed it, thank you!",
+    "face": "face_iris"
+   },
+   {
+    "id": "n9",
+    "title": "Jun Tanaka has a birthday",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "face": "face_jun"
+   },
+   {
+    "id": "n10",
+    "title": "Kit Barrow liked your post",
+    "text": "The new build is on the test track. Two people have it already.",
+    "face": "face_kit"
+   },
+   {
+    "id": "n11",
+    "title": "Lena Moss has a new job",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "face": "face_lena"
+   },
+   {
+    "id": "n12",
+    "title": "Ada Quill viewed your profile",
+    "text": "Who has the keys to the demo room?",
+    "face": "face_ada"
+   },
+   {
+    "id": "n13",
+    "title": "Bo Marlow wrote about your post",
+    "text": "Lunch in ten minutes, the usual place.",
+    "face": "face_bo"
+   },
+   {
+    "id": "n14",
+    "title": "Cleo Varga has a birthday",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "face": "face_cleo"
+   },
+   {
+    "id": "n15",
+    "title": "Dev Ansari liked your post",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "face": "face_dev"
+   },
+   {
+    "id": "n16",
+    "title": "Edie Lund has a new job",
+    "text": "Good catch. I'll add a test for it.",
+    "face": "face_edie"
+   },
+   {
+    "id": "n17",
+    "title": "Finn Okoro viewed your profile",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "face": "face_finn"
+   },
+   {
+    "id": "n18",
+    "title": "Gia Romano wrote about your post",
+    "text": "That fixed it, thank you!",
+    "face": "face_gia"
+   },
+   {
+    "id": "n19",
+    "title": "Hal Winter has a birthday",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "face": "face_hal"
+   },
+   {
+    "id": "n20",
+    "title": "Iris Falk liked your post",
+    "text": "The new build is on the test track. Two people have it already.",
+    "face": "face_iris"
+   },
+   {
+    "id": "n21",
+    "title": "Jun Tanaka has a new job",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "face": "face_jun"
+   },
+   {
+    "id": "n22",
+    "title": "Kit Barrow viewed your profile",
+    "text": "Who has the keys to the demo room?",
+    "face": "face_kit"
+   },
+   {
+    "id": "n23",
+    "title": "Lena Moss wrote about your post",
+    "text": "Lunch in ten minutes, the usual place.",
+    "face": "face_lena"
+   },
+   {
+    "id": "n24",
+    "title": "Ada Quill has a birthday",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "face": "face_ada"
+   },
+   {
+    "id": "n25",
+    "title": "Bo Marlow liked your post",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "face": "face_bo"
+   },
+   {
+    "id": "n26",
+    "title": "Cleo Varga has a new job",
+    "text": "Good catch. I'll add a test for it.",
+    "face": "face_cleo"
+   },
+   {
+    "id": "n27",
+    "title": "Dev Ansari viewed your profile",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "face": "face_dev"
+   },
+   {
+    "id": "n28",
+    "title": "Edie Lund wrote about your post",
+    "text": "That fixed it, thank you!",
+    "face": "face_edie"
+   },
+   {
+    "id": "n29",
+    "title": "Finn Okoro has a birthday",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "face": "face_finn"
+   }
+  ],
+  "chats": [
+   {
+    "id": "m0",
+    "name": "Ada Quill",
+    "last": "The new build is on the test track. Two people have it already.",
+    "face": "face_ada"
+   },
+   {
+    "id": "m1",
+    "name": "Bo Marlow",
+    "last": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "face": "face_bo"
+   },
+   {
+    "id": "m2",
+    "name": "Cleo Varga",
+    "last": "That fixed it, thank you!",
+    "face": "face_cleo"
+   },
+   {
+    "id": "m3",
+    "name": "Dev Ansari",
+    "last": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "face": "face_dev"
+   },
+   {
+    "id": "m4",
+    "name": "Edie Lund",
+    "last": "Good catch. I'll add a test for it.",
+    "face": "face_edie"
+   },
+   {
+    "id": "m5",
+    "name": "Finn Okoro",
+    "last": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "face": "face_finn"
+   },
+   {
+    "id": "m6",
+    "name": "Gia Romano",
+    "last": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "face": "face_gia"
+   },
+   {
+    "id": "m7",
+    "name": "Hal Winter",
+    "last": "Lunch in ten minutes, the usual place.",
+    "face": "face_hal"
+   },
+   {
+    "id": "m8",
+    "name": "Iris Falk",
+    "last": "Who has the keys to the demo room?",
+    "face": "face_iris"
+   },
+   {
+    "id": "m9",
+    "name": "Jun Tanaka",
+    "last": "I moved the review to 3 pm so the other team can join.",
+    "face": "face_jun"
+   },
+   {
+    "id": "m10",
+    "name": "Kit Barrow",
+    "last": "The new build is on the test track. Two people have it already.",
+    "face": "face_kit"
+   },
+   {
+    "id": "m11",
+    "name": "Lena Moss",
+    "last": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "face": "face_lena"
+   }
+  ],
+  "messages": [
+   {
+    "id": "q0",
+    "who": "Bo Marlow",
+    "face": "face_bo",
+    "at": "8:00",
+    "text": "The new build is on the test track. Two people have it already.",
+    "likes": 0
+   },
+   {
+    "id": "q1",
+    "who": "Gia Romano",
+    "face": "face_gia",
+    "at": "8:07",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "likes": 3
+   },
+   {
+    "id": "q2",
+    "who": "Lena Moss",
+    "face": "face_lena",
+    "at": "8:14",
+    "text": "Who has the keys to the demo room?",
+    "likes": 6
+   },
+   {
+    "id": "q3",
+    "who": "Edie Lund",
+    "face": "face_edie",
+    "at": "8:21",
+    "text": "Lunch in ten minutes, the usual place.",
+    "likes": 2
+   },
+   {
+    "id": "q4",
+    "who": "Jun Tanaka",
+    "face": "face_jun",
+    "at": "8:28",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 5
+   },
+   {
+    "id": "q5",
+    "who": "Cleo Varga",
+    "face": "face_cleo",
+    "at": "8:35",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 1
+   },
+   {
+    "id": "q6",
+    "who": "Hal Winter",
+    "face": "face_hal",
+    "at": "8:42",
+    "text": "Good catch. I'll add a test for it.",
+    "likes": 4
+   },
+   {
+    "id": "q7",
+    "who": "Ada Quill",
+    "face": "face_ada",
+    "at": "8:49",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 0
+   },
+   {
+    "id": "q8",
+    "who": "Finn Okoro",
+    "face": "face_finn",
+    "at": "9:56",
+    "text": "That fixed it, thank you!",
+    "likes": 3
+   },
+   {
+    "id": "q9",
+    "who": "Kit Barrow",
+    "face": "face_kit",
+    "at": "9:03",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 6
+   },
+   {
+    "id": "q10",
+    "who": "Dev Ansari",
+    "face": "face_dev",
+    "at": "9:10",
+    "text": "The new build is on the test track. Two people have it already.",
+    "likes": 2
+   },
+   {
+    "id": "q11",
+    "who": "Iris Falk",
+    "face": "face_iris",
+    "at": "9:17",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "likes": 5
+   },
+   {
+    "id": "q12",
+    "who": "Bo Marlow",
+    "face": "face_bo",
+    "at": "9:24",
+    "text": "Who has the keys to the demo room?",
+    "likes": 1
+   },
+   {
+    "id": "q13",
+    "who": "Gia Romano",
+    "face": "face_gia",
+    "at": "9:31",
+    "text": "Lunch in ten minutes, the usual place.",
+    "likes": 4
+   },
+   {
+    "id": "q14",
+    "who": "Lena Moss",
+    "face": "face_lena",
+    "at": "9:38",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 0
+   },
+   {
+    "id": "q15",
+    "who": "Edie Lund",
+    "face": "face_edie",
+    "at": "9:45",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 3
+   },
+   {
+    "id": "q16",
+    "who": "Jun Tanaka",
+    "face": "face_jun",
+    "at": "10:52",
+    "text": "Good catch. I'll add a test for it.",
+    "likes": 6
+   },
+   {
+    "id": "q17",
+    "who": "Cleo Varga",
+    "face": "face_cleo",
+    "at": "10:59",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 2
+   },
+   {
+    "id": "q18",
+    "who": "Hal Winter",
+    "face": "face_hal",
+    "at": "10:06",
+    "text": "That fixed it, thank you!",
+    "likes": 5
+   },
+   {
+    "id": "q19",
+    "who": "Ada Quill",
+    "face": "face_ada",
+    "at": "10:13",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 1
+   },
+   {
+    "id": "q20",
+    "who": "Finn Okoro",
+    "face": "face_finn",
+    "at": "10:20",
+    "text": "The new build is on the test track. Two people have it already.",
+    "likes": 4
+   },
+   {
+    "id": "q21",
+    "who": "Kit Barrow",
+    "face": "face_kit",
+    "at": "10:27",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "likes": 0
+   },
+   {
+    "id": "q22",
+    "who": "Dev Ansari",
+    "face": "face_dev",
+    "at": "10:34",
+    "text": "Who has the keys to the demo room?",
+    "likes": 3
+   },
+   {
+    "id": "q23",
+    "who": "Iris Falk",
+    "face": "face_iris",
+    "at": "10:41",
+    "text": "Lunch in ten minutes, the usual place.",
+    "likes": 6
+   }
+  ]
+ },
+ "root": {
+  "type": "stack",
+  "id": "nav",
+  "start": "main",
+  "style": {
+   "width": "fill",
+   "height": "fill"
+  },
+  "screens": {
+   "main": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Lattice",
+      "actions": [
+       {
+        "icon": "search",
+        "label": "Search",
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "search"
+         }
+        ]
+       },
+       {
+        "icon": "chat",
+        "label": "Messages",
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "chats"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "pager",
+      "id": "tabs",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "children": [
+       {
+        "type": "list",
+        "style": {
+         "weight": 1,
+         "width": "fill"
+        },
+        "repeat": {
+         "items": {
+          "path": "/posts"
+         },
+         "as": "post",
+         "key": "id"
+        },
+        "children": [
+         {
+          "type": "card",
+          "variant": "outlined",
+          "style": {
+           "width": "fill"
+          },
+          "children": [
+           {
+            "type": "column",
+            "style": {
+             "width": "fill",
+             "spacing": 8,
+             "padding": {
+              "start": 12,
+              "end": 12,
+              "top": 12,
+              "bottom": 12
+             }
+            },
+            "children": [
+             {
+              "type": "row",
+              "style": {
+               "width": "fill",
+               "spacing": 12,
+               "alignment": "centerStart"
+              },
+              "children": [
+               {
+                "type": "image",
+                "asset": "{post.face}",
+                "contentScale": "crop",
+                "contentDescription": "Picture",
+                "style": {
+                 "width": {
+                  "dp": 48
+                 },
+                 "height": {
+                  "dp": 48
+                 },
+                 "cornerRadius": "full"
+                }
+               },
+               {
+                "type": "column",
+                "style": {
+                 "width": "fill",
+                 "spacing": 0,
+                 "weight": 1
+                },
+                "children": [
+                 {
+                  "type": "text",
+                  "text": "{post.who}",
+                  "style": {
+                   "textStyle": "titleSmall"
+                  }
+                 },
+                 {
+                  "type": "text",
+                  "text": "{post.role}",
+                  "style": {
+                   "textStyle": "bodySmall",
+                   "maxLines": 1,
+                   "overflow": "ellipsis"
+                  }
+                 },
+                 {
+                  "type": "text",
+                  "text": "{post.ago}",
+                  "style": {
+                   "textStyle": "labelSmall"
+                  }
+                 }
+                ]
+               },
+               {
+                "type": "iconButton",
+                "icon": "more_horiz",
+                "contentDescription": "More",
+                "onTap": [
+                 {
+                  "type": "setState",
+                  "key": "post_menu",
+                  "value": true
+                 }
+                ]
+               }
+              ],
+              "onTap": [
+               {
+                "type": "push",
+                "stack": "nav",
+                "screen": "profile"
+               }
+              ]
+             },
+             {
+              "type": "text",
+              "text": "{post.text}",
+              "style": {
+               "textStyle": "bodyMedium",
+               "maxLines": 4,
+               "overflow": "ellipsis"
+              }
+             },
+             {
+              "type": "image",
+              "asset": "{post.photo}",
+              "contentScale": "crop",
+              "contentDescription": "Photo of the post",
+              "style": {
+               "width": "fill",
+               "aspectRatio": 1.6,
+               "cornerRadius": 8
+              },
+              "onTap": [
+               {
+                "type": "push",
+                "stack": "nav",
+                "screen": "post"
+               }
+              ]
+             },
+             {
+              "type": "text",
+              "text": "{post.likes} likes, {post.notes} comments",
+              "style": {
+               "textStyle": "labelMedium"
+              }
+             },
+             {
+              "type": "divider"
+             },
+             {
+              "type": "row",
+              "style": {
+               "width": "fill",
+               "spacing": 8,
+               "alignment": "centerStart",
+               "arrangement": "spaceAround"
+              },
+              "children": [
+               {
+                "type": "iconButton",
+                "icon": "thumb_up",
+                "contentDescription": "Like",
+                "onTap": [
+                 {
+                  "type": "setState",
+                  "key": "liked",
+                  "value": true
+                 }
+                ]
+               },
+               {
+                "type": "iconButton",
+                "icon": "comment",
+                "contentDescription": "Comment",
+                "onTap": [
+                 {
+                  "type": "push",
+                  "stack": "nav",
+                  "screen": "post"
+                 }
+                ]
+               },
+               {
+                "type": "iconButton",
+                "icon": "repeat",
+                "contentDescription": "Repost",
+                "onTap": [
+                 {
+                  "type": "setState",
+                  "key": "reposting",
+                  "value": true
+                 }
+                ]
+               },
+               {
+                "type": "iconButton",
+                "icon": "send",
+                "contentDescription": "Send",
+                "onTap": [
+                 {
+                  "type": "push",
+                  "stack": "nav",
+                  "screen": "conversation"
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ],
+        "header": {
+         "type": "card",
+         "variant": "filled",
+         "style": {
+          "width": "fill"
+         },
+         "onTap": [
+          {
+           "type": "push",
+           "stack": "nav",
+           "screen": "write"
+          }
+         ],
+         "children": [
+          {
+           "type": "row",
+           "style": {
+            "width": "fill",
+            "spacing": 12,
+            "alignment": "centerStart",
+            "padding": {
+             "start": 12,
+             "end": 12,
+             "top": 12,
+             "bottom": 12
+            }
+           },
+           "children": [
+            {
+             "type": "image",
+             "asset": "face_cleo",
+             "contentScale": "crop",
+             "contentDescription": "Picture",
+             "style": {
+              "width": {
+               "dp": 40
+              },
+              "height": {
+               "dp": 40
+              },
+              "cornerRadius": "full"
+             }
+            },
+            {
+             "type": "text",
+             "text": "Write a post",
+             "style": {
+              "textStyle": "bodyLarge",
+              "weight": 1
+             }
+            },
+            {
+             "type": "icon",
+             "name": "photo"
+            }
+           ]
+          }
+         ]
+        },
+        "footer": {
+         "type": "text",
+         "text": "You have seen it all",
+         "style": {
+          "textStyle": "bodyMedium"
+         }
+        },
+        "spacing": 12,
+        "contentPadding": 12
+       },
+       {
+        "type": "scroll",
+        "axis": "vertical",
+        "style": {
+         "weight": 1,
+         "width": "fill"
+        },
+        "child": {
+         "type": "column",
+         "style": {
+          "width": "fill",
+          "spacing": 12,
+          "padding": {
+           "start": 0,
+           "end": 0,
+           "top": 0,
+           "bottom": 0
+          }
+         },
+         "children": [
+          {
+           "type": "text",
+           "text": "Invitations",
+           "style": {
+            "textStyle": "titleSmall",
+            "padding": {
+             "start": 16,
+             "end": 16,
+             "top": 16,
+             "bottom": 4
+            }
+           },
+           "semantics": {
+            "heading": true
+           }
+          },
+          {
+           "type": "column",
+           "style": {
+            "width": "fill",
+            "spacing": 0
+           },
+           "children": [
+            {
+             "type": "row",
+             "style": {
+              "width": "fill",
+              "spacing": 12,
+              "alignment": "centerStart",
+              "padding": {
+               "start": 16,
+               "end": 16,
+               "top": 8,
+               "bottom": 8
+              }
+             },
+             "children": [
+              {
+               "type": "image",
+               "asset": "{inv.face}",
+               "contentScale": "crop",
+               "contentDescription": "Picture",
+               "style": {
+                "width": {
+                 "dp": 48
+                },
+                "height": {
+                 "dp": 48
+                },
+                "cornerRadius": "full"
+               }
+              },
+              {
+               "type": "column",
+               "style": {
+                "width": "fill",
+                "spacing": 0,
+                "weight": 1
+               },
+               "children": [
+                {
+                 "type": "text",
+                 "text": "{inv.name}",
+                 "style": {
+                  "textStyle": "titleSmall"
+                 }
+                },
+                {
+                 "type": "text",
+                 "text": "{inv.role}",
+                 "style": {
+                  "textStyle": "bodySmall"
+                 }
+                },
+                {
+                 "type": "text",
+                 "text": "{inv.shared} shared contacts",
+                 "style": {
+                  "textStyle": "labelSmall"
+                 }
+                }
+               ]
+              },
+              {
+               "type": "iconButton",
+               "icon": "close",
+               "contentDescription": "Ignore",
+               "onTap": [
+                {
+                 "type": "removeData",
+                 "path": "/data/invites",
+                 "where": {
+                  "field": "id",
+                  "equals": {
+                   "item": "id"
+                  }
+                 }
+                }
+               ]
+              },
+              {
+               "type": "iconButton",
+               "icon": "check",
+               "variant": "filled",
+               "contentDescription": "Accept",
+               "onTap": [
+                {
+                 "type": "setState",
+                 "key": "accepted",
+                 "value": true
+                }
+               ]
+              }
+             ]
+            }
+           ],
+           "repeat": {
+            "items": {
+             "path": "/invites"
+            },
+            "as": "inv",
+            "key": "id"
+           }
+          },
+          {
+           "type": "text",
+           "text": "People you may know",
+           "style": {
+            "textStyle": "titleSmall",
+            "padding": {
+             "start": 16,
+             "end": 16,
+             "top": 16,
+             "bottom": 4
+            }
+           },
+           "semantics": {
+            "heading": true
+           }
+          },
+          {
+           "type": "grid",
+           "columns": 2,
+           "style": {
+            "width": "fill",
+            "spacing": 8,
+            "runSpacing": 8
+           },
+           "repeat": {
+            "items": {
+             "path": "/people"
+            },
+            "as": "s",
+            "key": "id"
+           },
+           "children": [
+            {
+             "type": "card",
+             "variant": "outlined",
+             "onTap": [
+              {
+               "type": "push",
+               "stack": "nav",
+               "screen": "profile"
+              }
+             ],
+             "children": [
+              {
+               "type": "column",
+               "style": {
+                "width": "fill",
+                "spacing": 6,
+                "alignment": "topCenter",
+                "padding": {
+                 "start": 12,
+                 "end": 12,
+                 "top": 12,
+                 "bottom": 12
+                }
+               },
+               "children": [
+                {
+                 "type": "image",
+                 "asset": "{s.face}",
+                 "contentScale": "crop",
+                 "contentDescription": "Picture",
+                 "style": {
+                  "width": {
+                   "dp": 72
+                  },
+                  "height": {
+                   "dp": 72
+                  },
+                  "cornerRadius": "full"
+                 }
+                },
+                {
+                 "type": "text",
+                 "text": "{s.name}",
+                 "style": {
+                  "textStyle": "titleSmall"
+                 }
+                },
+                {
+                 "type": "text",
+                 "text": "{s.role}",
+                 "style": {
+                  "textStyle": "bodySmall"
+                 }
+                },
+                {
+                 "type": "button",
+                 "label": "Connect",
+                 "variant": "outlined",
+                 "onTap": [
+                  {
+                   "type": "setState",
+                   "key": "accepted",
+                   "value": true
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       },
+       {
+        "type": "list",
+        "style": {
+         "weight": 1,
+         "width": "fill"
+        },
+        "repeat": {
+         "items": {
+          "path": "/news"
+         },
+         "as": "n",
+         "key": "id"
+        },
+        "children": [
+         {
+          "type": "row",
+          "style": {
+           "width": "fill",
+           "spacing": 12,
+           "alignment": "centerStart",
+           "padding": {
+            "start": 16,
+            "end": 16,
+            "top": 10,
+            "bottom": 10
+           }
+          },
+          "children": [
+           {
+            "type": "image",
+            "asset": "{n.face}",
+            "contentScale": "crop",
+            "contentDescription": "Picture",
+            "style": {
+             "width": {
+              "dp": 40
+             },
+             "height": {
+              "dp": 40
+             },
+             "cornerRadius": "full"
+            }
+           },
+           {
+            "type": "column",
+            "style": {
+             "width": "fill",
+             "spacing": 0,
+             "weight": 1
+            },
+            "children": [
+             {
+              "type": "text",
+              "text": "{n.title}",
+              "style": {
+               "textStyle": "titleSmall"
+              }
+             },
+             {
+              "type": "text",
+              "text": "{n.text}",
+              "style": {
+               "textStyle": "bodySmall",
+               "maxLines": 2,
+               "overflow": "ellipsis"
+              }
+             }
+            ]
+           }
+          ],
+          "onTap": [
+           {
+            "type": "push",
+            "stack": "nav",
+            "screen": "post"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "list",
+        "style": {
+         "weight": 1,
+         "width": "fill"
+        },
+        "repeat": {
+         "items": {
+          "path": "/jobs"
+         },
+         "as": "j",
+         "key": "id"
+        },
+        "children": [
+         {
+          "type": "row",
+          "style": {
+           "width": "fill",
+           "spacing": 16,
+           "alignment": "centerStart",
+           "padding": {
+            "start": 16,
+            "end": 16,
+            "top": 10,
+            "bottom": 10
+           }
+          },
+          "children": [
+           {
+            "type": "icon",
+            "name": "work",
+            "style": {
+             "color": "#1F5F8B"
+            }
+           },
+           {
+            "type": "column",
+            "style": {
+             "width": "fill",
+             "spacing": 0,
+             "weight": 1
+            },
+            "children": [
+             {
+              "type": "text",
+              "text": "{j.title}",
+              "style": {
+               "textStyle": "titleSmall"
+              }
+             },
+             {
+              "type": "text",
+              "text": "{j.firm}, {j.place}",
+              "style": {
+               "textStyle": "bodySmall"
+              }
+             },
+             {
+              "type": "text",
+              "text": "{j.pay}",
+              "style": {
+               "textStyle": "labelMedium"
+              }
+             }
+            ]
+           },
+           {
+            "type": "iconButton",
+            "icon": "bookmark_border",
+            "contentDescription": "Save",
+            "onTap": [
+             {
+              "type": "setState",
+              "key": "saved",
+              "value": true
+             }
+            ]
+           }
+          ],
+          "onTap": [
+           {
+            "type": "push",
+            "stack": "nav",
+            "screen": "job"
+           }
+          ]
+         }
+        ],
+        "header": {
+         "type": "scroll",
+         "axis": "horizontal",
+         "child": {
+          "type": "row",
+          "style": {
+           "width": "wrap",
+           "spacing": 8,
+           "alignment": "centerStart",
+           "padding": {
+            "start": 16,
+            "end": 16,
+            "top": 8,
+            "bottom": 8
+           }
+          },
+          "children": [
+           {
+            "type": "chip",
+            "label": "Remote",
+            "variant": "filter",
+            "stateKey": "j_remote"
+           },
+           {
+            "type": "chip",
+            "label": "Full time",
+            "variant": "filter",
+            "stateKey": "j_full"
+           },
+           {
+            "type": "chip",
+            "label": "Entry level",
+            "variant": "filter",
+            "stateKey": "j_entry"
+           },
+           {
+            "type": "chip",
+            "label": "This week",
+            "variant": "filter",
+            "stateKey": "j_week"
+           },
+           {
+            "type": "chip",
+            "label": "Near me",
+            "variant": "filter",
+            "stateKey": "j_near"
+           }
+          ]
+         }
+        }
+       }
+      ]
+     },
+     {
+      "type": "bottomNav",
+      "pager": "tabs",
+      "items": [
+       {
+        "label": "Home",
+        "icon": "home"
+       },
+       {
+        "label": "Network",
+        "icon": "groups"
+       },
+       {
+        "label": "Alerts",
+        "icon": "notifications"
+       },
+       {
+        "label": "Jobs",
+        "icon": "work"
+       }
+      ]
+     },
+     {
+      "type": "bottomSheet",
+      "openWhen": {
+       "key": "post_menu",
+       "equals": true
+      },
+      "detents": [
+       "half",
+       "full"
+      ],
+      "dragHandle": true,
+      "dismissOnSwipe": true,
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 8,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "listItem",
+         "headline": "Save",
+         "supporting": "Find it later in your profile",
+         "leadingIcon": "bookmark",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "post_menu",
+           "value": false
+          }
+         ]
+        },
+        {
+         "type": "listItem",
+         "headline": "Copy the link",
+         "supporting": "Share it anywhere",
+         "leadingIcon": "link",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "post_menu",
+           "value": false
+          }
+         ]
+        },
+        {
+         "type": "listItem",
+         "headline": "Hide",
+         "supporting": "See less like this",
+         "leadingIcon": "visibility_off",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "post_menu",
+           "value": false
+          }
+         ]
+        },
+        {
+         "type": "listItem",
+         "headline": "Report",
+         "supporting": "Tell us what is wrong",
+         "leadingIcon": "flag",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "post_menu",
+           "value": false
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "type": "dialog",
+      "openWhen": {
+       "key": "reposting",
+       "equals": true
+      },
+      "title": "Repost?",
+      "text": "Your contacts will see it.",
+      "confirm": {
+       "label": "Repost",
+       "onTap": [
+        {
+         "type": "setState",
+         "key": "reposting",
+         "value": false
+        }
+       ]
+      },
+      "dismiss": {
+       "label": "Cancel",
+       "onTap": [
+        {
+         "type": "setState",
+         "key": "reposting",
+         "value": false
+        }
+       ]
+      }
+     },
+     {
+      "type": "snackbar",
+      "openWhen": {
+       "key": "accepted",
+       "equals": true
+      },
+      "text": "Added to your network",
+      "durationMs": 3000
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "post": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Post",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 12,
+          "alignment": "centerStart"
+         },
+         "children": [
+          {
+           "type": "image",
+           "asset": "face_gia",
+           "contentScale": "crop",
+           "contentDescription": "Picture",
+           "style": {
+            "width": {
+             "dp": 48
+            },
+            "height": {
+             "dp": 48
+            },
+            "cornerRadius": "full"
+           }
+          },
+          {
+           "type": "column",
+           "style": {
+            "width": "fill",
+            "spacing": 0,
+            "weight": 1
+           },
+           "children": [
+            {
+             "type": "text",
+             "text": "Gia Romano",
+             "style": {
+              "textStyle": "titleSmall"
+             }
+            },
+            {
+             "type": "text",
+             "text": "Researcher at Osprey Maps",
+             "style": {
+              "textStyle": "bodySmall"
+             }
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "text",
+         "text": "The new build is on the test track. Two people have it already. Can someone look at the sign-in screen on a small phone? The button is cut off. Notes from the call are in the folder. The short version: we ship on Thursday. I moved the review to 3 pm so the other team can join. That fixed it, thank you!",
+         "style": {
+          "textStyle": "bodyMedium"
+         }
+        },
+        {
+         "type": "image",
+         "asset": "photo_2",
+         "contentScale": "crop",
+         "contentDescription": "Photo of the post",
+         "style": {
+          "width": "fill",
+          "aspectRatio": 1.4
+         }
+        },
+        {
+         "type": "text",
+         "text": "Comments",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "column",
+         "style": {
+          "width": "fill",
+          "spacing": 0
+         },
+         "children": [
+          {
+           "type": "row",
+           "style": {
+            "width": "fill",
+            "spacing": 12,
+            "alignment": "topStart",
+            "padding": {
+             "start": 16,
+             "end": 16,
+             "top": 8,
+             "bottom": 8
+            }
+           },
+           "children": [
+            {
+             "type": "image",
+             "asset": "{msg.face}",
+             "contentScale": "crop",
+             "contentDescription": "Picture",
+             "style": {
+              "width": {
+               "dp": 40
+              },
+              "height": {
+               "dp": 40
+              },
+              "cornerRadius": "full"
+             }
+            },
+            {
+             "type": "column",
+             "style": {
+              "width": "fill",
+              "spacing": 4,
+              "weight": 1
+             },
+             "children": [
+              {
+               "type": "row",
+               "style": {
+                "width": "fill",
+                "spacing": 8,
+                "alignment": "centerStart"
+               },
+               "children": [
+                {
+                 "type": "text",
+                 "text": "{msg.who}",
+                 "style": {
+                  "textStyle": "labelLarge"
+                 }
+                },
+                {
+                 "type": "text",
+                 "text": "{msg.at}",
+                 "style": {
+                  "textStyle": "labelSmall",
+                  "color": "#6B6B75"
+                 }
+                }
+               ]
+              },
+              {
+               "type": "text",
+               "text": "{msg.text}",
+               "style": {
+                "textStyle": "bodyMedium"
+               }
+              },
+              {
+               "type": "row",
+               "style": {
+                "width": "fill",
+                "spacing": 8,
+                "alignment": "centerStart"
+               },
+               "children": [
+                {
+                 "type": "chip",
+                 "label": "Like {msg.likes}",
+                 "variant": "assist",
+                 "visibleWhen": {
+                  "key": "reactions",
+                  "equals": true
+                 }
+                },
+                {
+                 "type": "chip",
+                 "label": "Reply",
+                 "variant": "suggestion",
+                 "onTap": [
+                  {
+                   "type": "setState",
+                   "key": "liked",
+                   "value": true
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ],
+         "repeat": {
+          "items": {
+           "path": "/messages"
+          },
+          "as": "msg",
+          "key": "id"
+         }
+        }
+       ]
+      }
+     },
+     {
+      "type": "row",
+      "style": {
+       "width": "fill",
+       "spacing": 8,
+       "alignment": "centerStart",
+       "padding": {
+        "start": 8,
+        "end": 8,
+        "top": 8,
+        "bottom": 8
+       }
+      },
+      "children": [
+       {
+        "type": "iconButton",
+        "icon": "add",
+        "contentDescription": "Attach",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "attach",
+          "value": true
+         }
+        ]
+       },
+       {
+        "type": "textField",
+        "stateKey": "comment",
+        "placeholder": "Message",
+        "imeAction": "send",
+        "onSubmit": [
+         {
+          "type": "appendData",
+          "path": "/data/messages",
+          "value": {
+           "object": {
+            "id": {
+             "generate": "id"
+            },
+            "who": {
+             "value": "You"
+            },
+            "face": {
+             "value": "face_ada"
+            },
+            "at": {
+             "value": "now"
+            },
+            "text": {
+             "state": "comment"
+            },
+            "likes": {
+             "value": 0
+            }
+           }
+          }
+         },
+         {
+          "type": "setState",
+          "key": "comment",
+          "value": ""
+         }
+        ],
+        "style": {
+         "weight": 1
+        }
+       },
+       {
+        "type": "iconButton",
+        "icon": "send",
+        "variant": "filled",
+        "contentDescription": "Send",
+        "enabledWhen": {
+         "key": "comment",
+         "notEquals": ""
+        },
+        "onTap": [
+         {
+          "type": "appendData",
+          "path": "/data/messages",
+          "value": {
+           "object": {
+            "id": {
+             "generate": "id"
+            },
+            "who": {
+             "value": "You"
+            },
+            "face": {
+             "value": "face_ada"
+            },
+            "at": {
+             "value": "now"
+            },
+            "text": {
+             "state": "comment"
+            },
+            "likes": {
+             "value": 0
+            }
+           }
+          }
+         },
+         {
+          "type": "setState",
+          "key": "comment",
+          "value": ""
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "profile": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Profile",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      },
+      "actions": [
+       {
+        "icon": "share",
+        "label": "Share",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "post_menu",
+          "value": true
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "image",
+         "asset": "photo_0",
+         "contentScale": "crop",
+         "contentDescription": "Cover",
+         "style": {
+          "width": "fill",
+          "height": {
+           "dp": 140
+          }
+         }
+        },
+        {
+         "type": "image",
+         "asset": "face_cleo",
+         "contentScale": "crop",
+         "contentDescription": "Picture",
+         "style": {
+          "width": {
+           "dp": 112
+          },
+          "height": {
+           "dp": 112
+          },
+          "cornerRadius": "full"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Cleo Varga",
+         "style": {
+          "textStyle": "headlineSmall"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Product manager at Paper Lantern Labs. Maps, trams and good tea.",
+         "style": {
+          "textStyle": "bodyMedium"
+         }
+        },
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 8,
+          "alignment": "centerStart"
+         },
+         "children": [
+          {
+           "type": "button",
+           "label": "Connect",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "accepted",
+             "value": true
+            }
+           ]
+          },
+          {
+           "type": "button",
+           "label": "Message",
+           "variant": "outlined",
+           "onTap": [
+            {
+             "type": "push",
+             "stack": "nav",
+             "screen": "conversation"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "text",
+         "text": "About",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "text",
+         "text": "The numbers for last week are up 4 percent, mostly from the new onboarding. Who has the keys to the demo room? I wrote down what we decided and what is still open. Please add what I missed before lunch. Good catch. I'll add a test for it.",
+         "style": {
+          "textStyle": "bodyMedium"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Experience",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Product manager, Paper Lantern Labs",
+         "supporting": "2023 to now",
+         "leadingIcon": "work"
+        },
+        {
+         "type": "listItem",
+         "headline": "Product owner, Osprey Maps",
+         "supporting": "2019 to 2023",
+         "leadingIcon": "work"
+        },
+        {
+         "type": "listItem",
+         "headline": "Analyst, Greenline Trams",
+         "supporting": "2016 to 2019",
+         "leadingIcon": "work"
+        },
+        {
+         "type": "text",
+         "text": "Skills",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "flow",
+         "style": {
+          "spacing": 8,
+          "runSpacing": 8
+         },
+         "children": [
+          {
+           "type": "chip",
+           "label": "Roadmaps",
+           "variant": "suggestion"
+          },
+          {
+           "type": "chip",
+           "label": "Interviews",
+           "variant": "suggestion"
+          },
+          {
+           "type": "chip",
+           "label": "Maps",
+           "variant": "suggestion"
+          },
+          {
+           "type": "chip",
+           "label": "SQL",
+           "variant": "suggestion"
+          },
+          {
+           "type": "chip",
+           "label": "Workshops",
+           "variant": "suggestion"
+          },
+          {
+           "type": "chip",
+           "label": "Writing",
+           "variant": "suggestion"
+          },
+          {
+           "type": "chip",
+           "label": "Accessibility",
+           "variant": "suggestion"
+          },
+          {
+           "type": "chip",
+           "label": "Pricing",
+           "variant": "suggestion"
+          }
+         ]
+        },
+        {
+         "type": "button",
+         "label": "Edit your profile",
+         "variant": "tonal",
+         "icon": "edit",
+         "onTap": [
+          {
+           "type": "push",
+           "stack": "nav",
+           "screen": "edit"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "job": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Job",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      },
+      "actions": [
+       {
+        "icon": "bookmark_border",
+        "label": "Save",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "saved",
+          "value": true
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "text",
+         "text": "Mobile engineer",
+         "style": {
+          "textStyle": "headlineSmall"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Northwind Kites, Lisbon",
+         "style": {
+          "textStyle": "titleMedium"
+         }
+        },
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 8,
+          "alignment": "centerStart"
+         },
+         "children": [
+          {
+           "type": "chip",
+           "label": "Full time",
+           "variant": "assist"
+          },
+          {
+           "type": "chip",
+           "label": "Remote possible",
+           "variant": "assist"
+          }
+         ]
+        },
+        {
+         "type": "text",
+         "text": "The new build is on the test track. Two people have it already. Can someone look at the sign-in screen on a small phone? The button is cut off. Notes from the call are in the folder. The short version: we ship on Thursday. I moved the review to 3 pm so the other team can join. That fixed it, thank you! The numbers for last week are up 4 percent, mostly from the new onboarding. Who has the keys to the demo room? I wrote down what we decided and what is still open. Please add what I missed before lunch. Good catch. I'll add a test for it. Lunch in ten minutes, the usual place.",
+         "style": {
+          "textStyle": "bodyMedium"
+         }
+        },
+        {
+         "type": "text",
+         "text": "What you bring",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Three years with mobile apps",
+         "supporting": "Asked for",
+         "leadingIcon": "check_circle"
+        },
+        {
+         "type": "listItem",
+         "headline": "Care for slow phones",
+         "supporting": "Asked for",
+         "leadingIcon": "check_circle"
+        },
+        {
+         "type": "listItem",
+         "headline": "Clear writing",
+         "supporting": "Asked for",
+         "leadingIcon": "check_circle"
+        },
+        {
+         "type": "listItem",
+         "headline": "Tests as a habit",
+         "supporting": "Asked for",
+         "leadingIcon": "check_circle"
+        },
+        {
+         "type": "button",
+         "label": "Apply",
+         "style": {
+          "width": "fill"
+         },
+         "onTap": [
+          {
+           "type": "push",
+           "stack": "nav",
+           "screen": "apply"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "apply": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Apply",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "textField",
+         "stateKey": "a_name",
+         "label": "Name",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "checks": [
+          {
+           "required": true,
+           "message": "Name is needed"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "a_mail",
+         "label": "Email",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "keyboardType": "email",
+         "checks": [
+          {
+           "required": true,
+           "message": "Email is needed"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "a_phone",
+         "label": "Phone",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "keyboardType": "phone"
+        },
+        {
+         "type": "select",
+         "stateKey": "a_from",
+         "label": "When can you start?",
+         "options": [
+          {
+           "value": "now",
+           "label": "Now"
+          },
+          {
+           "value": "next month",
+           "label": "Next month"
+          },
+          {
+           "value": "later",
+           "label": "Later"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "a_note",
+         "label": "Why this job?",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "multiline": true,
+         "minLines": 5,
+         "checks": [
+          {
+           "required": true,
+           "message": "Why this job? is needed"
+          }
+         ]
+        },
+        {
+         "type": "checkbox",
+         "stateKey": "a_follow",
+         "label": "Follow Northwind Kites"
+        },
+        {
+         "type": "button",
+         "label": "Send the application",
+         "enabledWhen": {
+          "valid": [
+           "a_name",
+           "a_mail",
+           "a_note"
+          ]
+         },
+         "onTap": [
+          {
+           "type": "pop",
+           "stack": "nav"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "edit": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Edit your profile",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "textField",
+         "stateKey": "e_name",
+         "label": "Name",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "checks": [
+          {
+           "required": true,
+           "message": "Name is needed"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "e_head",
+         "label": "Headline",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "checks": [
+          {
+           "required": true,
+           "message": "Headline is needed"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "e_about",
+         "label": "About",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "multiline": true,
+         "minLines": 5
+        },
+        {
+         "type": "textField",
+         "stateKey": "e_city",
+         "label": "City",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Open to work",
+         "supporting": "Recruiters can see it",
+         "trailing": {
+          "type": "switch",
+          "stateKey": "e_open"
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Public profile",
+         "supporting": "Anyone can read it",
+         "trailing": {
+          "type": "switch",
+          "stateKey": "e_public"
+         }
+        },
+        {
+         "type": "button",
+         "label": "Save",
+         "enabledWhen": {
+          "valid": [
+           "e_name",
+           "e_head"
+          ]
+         },
+         "onTap": [
+          {
+           "type": "pop",
+           "stack": "nav"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "write": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Write a post",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "textField",
+         "stateKey": "w_text",
+         "label": "What do you want to say?",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "multiline": true,
+         "minLines": 8,
+         "checks": [
+          {
+           "required": true,
+           "message": "What do you want to say? is needed"
+          }
+         ]
+        },
+        {
+         "type": "radioGroup",
+         "stateKey": "w_who",
+         "options": [
+          {
+           "value": "all",
+           "label": "Everyone"
+          },
+          {
+           "value": "contacts",
+           "label": "Your contacts"
+          }
+         ]
+        },
+        {
+         "type": "button",
+         "label": "Post",
+         "enabledWhen": {
+          "valid": [
+           "w_text"
+          ]
+         },
+         "onTap": [
+          {
+           "type": "pop",
+           "stack": "nav"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "search": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Search",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "searchBar",
+      "stateKey": "query",
+      "placeholder": "People, jobs and posts",
+      "leadingIcon": "search",
+      "variant": "docked"
+     },
+     {
+      "type": "text",
+      "text": "Jobs",
+      "style": {
+       "textStyle": "titleSmall",
+       "padding": {
+        "start": 16,
+        "end": 16,
+        "top": 16,
+        "bottom": 4
+       }
+      },
+      "semantics": {
+       "heading": true
+      }
+     },
+     {
+      "type": "list",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "repeat": {
+       "items": {
+        "path": "/jobs"
+       },
+       "as": "j",
+       "key": "id"
+      },
+      "children": [
+       {
+        "type": "row",
+        "style": {
+         "width": "fill",
+         "spacing": 16,
+         "alignment": "centerStart",
+         "padding": {
+          "start": 16,
+          "end": 16,
+          "top": 10,
+          "bottom": 10
+         }
+        },
+        "children": [
+         {
+          "type": "icon",
+          "name": "work",
+          "style": {
+           "color": "#1F5F8B"
+          }
+         },
+         {
+          "type": "column",
+          "style": {
+           "width": "fill",
+           "spacing": 0,
+           "weight": 1
+          },
+          "children": [
+           {
+            "type": "text",
+            "text": "{j.title}",
+            "style": {
+             "textStyle": "titleSmall"
+            }
+           },
+           {
+            "type": "text",
+            "text": "{j.firm}, {j.place}",
+            "style": {
+             "textStyle": "bodySmall"
+            }
+           },
+           {
+            "type": "text",
+            "text": "{j.pay}",
+            "style": {
+             "textStyle": "labelMedium"
+            }
+           }
+          ]
+         },
+         {
+          "type": "iconButton",
+          "icon": "bookmark_border",
+          "contentDescription": "Save",
+          "onTap": [
+           {
+            "type": "setState",
+            "key": "saved",
+            "value": true
+           }
+          ]
+         }
+        ],
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "job"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "chats": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Messages",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      },
+      "actions": [
+       {
+        "icon": "edit",
+        "label": "New",
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "conversation"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "list",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "repeat": {
+       "items": {
+        "path": "/chats"
+       },
+       "as": "c",
+       "key": "id"
+      },
+      "children": [
+       {
+        "type": "row",
+        "style": {
+         "width": "fill",
+         "spacing": 12,
+         "alignment": "centerStart",
+         "padding": {
+          "start": 16,
+          "end": 16,
+          "top": 8,
+          "bottom": 8
+         }
+        },
+        "children": [
+         {
+          "type": "image",
+          "asset": "{c.face}",
+          "contentScale": "crop",
+          "contentDescription": "Picture",
+          "style": {
+           "width": {
+            "dp": 48
+           },
+           "height": {
+            "dp": 48
+           },
+           "cornerRadius": "full"
+          }
+         },
+         {
+          "type": "column",
+          "style": {
+           "width": "fill",
+           "spacing": 0,
+           "weight": 1
+          },
+          "children": [
+           {
+            "type": "text",
+            "text": "{c.name}",
+            "style": {
+             "textStyle": "titleSmall"
+            }
+           },
+           {
+            "type": "text",
+            "text": "{c.last}",
+            "style": {
+             "textStyle": "bodySmall",
+             "maxLines": 1,
+             "overflow": "ellipsis"
+            }
+           }
+          ]
+         }
+        ],
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "conversation"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "conversation": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Dev Ansari",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "id": "messages",
+      "reverse": true,
+      "stickToEnd": true,
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 0
+       },
+       "children": [
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 12,
+          "alignment": "topStart",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 8,
+           "bottom": 8
+          }
+         },
+         "children": [
+          {
+           "type": "image",
+           "asset": "{msg.face}",
+           "contentScale": "crop",
+           "contentDescription": "Picture",
+           "style": {
+            "width": {
+             "dp": 40
+            },
+            "height": {
+             "dp": 40
+            },
+            "cornerRadius": "full"
+           }
+          },
+          {
+           "type": "column",
+           "style": {
+            "width": "fill",
+            "spacing": 4,
+            "weight": 1
+           },
+           "children": [
+            {
+             "type": "row",
+             "style": {
+              "width": "fill",
+              "spacing": 8,
+              "alignment": "centerStart"
+             },
+             "children": [
+              {
+               "type": "text",
+               "text": "{msg.who}",
+               "style": {
+                "textStyle": "labelLarge"
+               }
+              },
+              {
+               "type": "text",
+               "text": "{msg.at}",
+               "style": {
+                "textStyle": "labelSmall",
+                "color": "#6B6B75"
+               }
+              }
+             ]
+            },
+            {
+             "type": "text",
+             "text": "{msg.text}",
+             "style": {
+              "textStyle": "bodyMedium"
+             }
+            },
+            {
+             "type": "row",
+             "style": {
+              "width": "fill",
+              "spacing": 8,
+              "alignment": "centerStart"
+             },
+             "children": [
+              {
+               "type": "chip",
+               "label": "Like {msg.likes}",
+               "variant": "assist",
+               "visibleWhen": {
+                "key": "reactions",
+                "equals": true
+               }
+              },
+              {
+               "type": "chip",
+               "label": "Reply",
+               "variant": "suggestion",
+               "onTap": [
+                {
+                 "type": "setState",
+                 "key": "liked",
+                 "value": true
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ],
+       "repeat": {
+        "items": {
+         "path": "/messages"
+        },
+        "as": "msg",
+        "key": "id"
+       }
+      }
+     },
+     {
+      "type": "row",
+      "style": {
+       "width": "fill",
+       "spacing": 8,
+       "alignment": "centerStart",
+       "padding": {
+        "start": 8,
+        "end": 8,
+        "top": 8,
+        "bottom": 8
+       }
+      },
+      "children": [
+       {
+        "type": "iconButton",
+        "icon": "add",
+        "contentDescription": "Attach",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "attach",
+          "value": true
+         }
+        ]
+       },
+       {
+        "type": "textField",
+        "stateKey": "draft",
+        "placeholder": "Message",
+        "imeAction": "send",
+        "onSubmit": [
+         {
+          "type": "appendData",
+          "path": "/data/messages",
+          "value": {
+           "object": {
+            "id": {
+             "generate": "id"
+            },
+            "who": {
+             "value": "You"
+            },
+            "face": {
+             "value": "face_ada"
+            },
+            "at": {
+             "value": "now"
+            },
+            "text": {
+             "state": "draft"
+            },
+            "likes": {
+             "value": 0
+            }
+           }
+          }
+         },
+         {
+          "type": "setState",
+          "key": "draft",
+          "value": ""
+         }
+        ],
+        "style": {
+         "weight": 1
+        }
+       },
+       {
+        "type": "iconButton",
+        "icon": "send",
+        "variant": "filled",
+        "contentDescription": "Send",
+        "enabledWhen": {
+         "key": "draft",
+         "notEquals": ""
+        },
+        "onTap": [
+         {
+          "type": "appendData",
+          "path": "/data/messages",
+          "value": {
+           "object": {
+            "id": {
+             "generate": "id"
+            },
+            "who": {
+             "value": "You"
+            },
+            "face": {
+             "value": "face_ada"
+            },
+            "at": {
+             "value": "now"
+            },
+            "text": {
+             "state": "draft"
+            },
+            "likes": {
+             "value": 0
+            }
+           }
+          }
+         },
+         {
+          "type": "setState",
+          "key": "draft",
+          "value": ""
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   }
+  }
+ }
+}
