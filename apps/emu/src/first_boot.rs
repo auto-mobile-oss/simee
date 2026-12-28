@@ -15,8 +15,9 @@
 //! An orderly stop or a guest reset before boot completed keeps the disks too: the machine is gone
 //! by then, so they are as whole as at any later stop.
 //!
-//! A golden's clone the drive doesn't have yet (`emu_avd::golden_clone`) starts under the same names. Its
-//! first boot is long over, so it is kept at once, while the guest boots ([`NewDisks::cloned`]).
+//! A golden's clone the drive doesn't have yet (`emu_avd::golden_clone`) starts under the same names, and is
+//! kept at the same point ([`NewDisks::cloned`]): the machine opens its disks by those names, so none
+//! changes before the guest runs. What the clone wrote goes to the drive while the guest boots.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -124,7 +125,7 @@ impl NewDisks {
         NewDisks::made(cache, pending, None)
     }
 
-    /// `pending`: a golden's clone, which `mark` says it is. There is no boot to wait for.
+    /// `pending`: a golden's clone, which `mark` says it is.
     pub fn cloned(cache: DiskCache, pending: Vec<PathBuf>, mark: PathBuf) -> Arc<NewDisks> {
         NewDisks::made(cache, pending, Some(mark))
     }
@@ -139,7 +140,7 @@ impl NewDisks {
             cache,
             pending: Mutex::new(pending),
             flushes: Arc::new(AtomicBool::new(on)),
-            booted: (Mutex::new(mark.is_some()), Condvar::new()),
+            booted: (Mutex::new(false), Condvar::new()),
             mark,
         })
     }
@@ -161,6 +162,9 @@ impl NewDisks {
         }
         let me = self.clone();
         let watching = std::thread::Builder::new().name("first-boot".into()).spawn(move || {
+            if me.mark.is_some() {
+                me.write_out();
+            }
             let (booted, bell) = &me.booted;
             let guard = booted.lock().unwrap_or_else(PoisonError::into_inner);
             drop(bell.wait_timeout_while(guard, GIVE_UP, |booted| !*booted));
@@ -168,6 +172,15 @@ impl NewDisks {
         });
         if let Err(e) = watching {
             eprintln!("emu: warning: no thread to keep the new device's disks ({e}); they are kept when it stops");
+        }
+    }
+
+    /// Has the drive take what the disks hold so far, so that [`NewDisks::keep`] has little left to
+    /// write. It says what fails.
+    fn write_out(&self) {
+        let disks = self.pending.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for disk in disks {
+            let _ = File::options().write(true).open(made_at(&disk)).and_then(|f| f.sync_all());
         }
     }
 
@@ -353,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn a_goldens_clone_is_kept_without_waiting_for_a_boot() {
+    fn a_goldens_clone_keeps_its_first_names_until_the_guest_has_booted() {
         let (dir, d) = disks("cloned");
         make(&d);
         let mark = dir.join(emu_avd::golden_clone::MARK);
@@ -361,6 +374,10 @@ mod tests {
         let new = NewDisks::cloned(DiskCache::AfterFirstBoot, d.to_vec(), mark.clone());
         assert!(!new.flushes().load(Ordering::Acquire), "not before the drive has what the clone wrote");
         new.watch();
+        // The machine may still be opening the disks: a start whose copy is on the drive already renamed them under it.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(new.pending() && mark.exists() && d.iter().all(|p| !p.exists() && made_at(p).is_file()));
+        new.boot_completed();
         let limit = std::time::Instant::now() + Duration::from_secs(20);
         while new.pending() || mark.exists() {
             assert!(std::time::Instant::now() < limit, "never kept");
