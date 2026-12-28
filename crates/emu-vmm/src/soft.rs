@@ -753,6 +753,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
     let features = features.as_str();
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(spec.width, spec.height, rflags, Some(features), spec.verbose, on_fence)?;
+    emu_gfxstream::device::announce(features).map_err(anyhow::Error::msg)?;
     let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| devices::goldfish_as::dma_addr(ram.get(), area.get(), gpa));
     r.set_dma_translator(Some(translate))?;
     let reader = r.clone();

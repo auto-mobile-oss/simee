@@ -616,7 +616,7 @@ fn open_session(
     if p.get("mcp").is_some_and(|m| !m.is_null()) {
         return Err(refuse(
             Code::InvalidRequirement,
-            "`mcp` asks for a session-scoped MCP endpoint, which only `simee mcp --http` serves: open the session through its tool",
+            "`mcp` asks for a session-scoped MCP endpoint, which this server has no listener for: open the session through `simee serve --mcp-http ADDR` or `simee mcp --http`",
         ));
     }
     let wire = p
