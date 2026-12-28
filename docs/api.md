@@ -95,7 +95,11 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
   open one `-data` file. That is why the locks don't follow `--cache-dir`.
 - A run directory of more than 58 bytes is too deep for a socket: those sockets then stay in `/tmp/simee-<uid>`.
 - An SDK package is unpacked, and its unfinished download kept, inside the SDK (`<sdk>/.downloads`), so that installing it is a rename.
-- adb's key, the emulator's console token and its running-emulator files stay where Android's own tools look for them.
+- adb's key and log, the emulator's console token (`~/.emulator_console_auth_token`) and its running-emulator files
+  (`~/Library/Caches/TemporaryItems/avd/running`, on Linux `$XDG_RUNTIME_DIR/avd/running`) stay where Android's own tools
+  look for them.
+- On Linux, Mesa's compiled shaders still go to `~/.cache/mesa_shader_cache`, not to the cache directory. Set
+  `MESA_SHADER_CACHE_DIR` to a directory that exists to move them.
 
 **Where devices, images and SDKs are** (#5612). These set what the platform's own tools read, so `adb`, `avdmanager` and
 `simctl` can see the same devices:
@@ -111,7 +115,9 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
   `ANDROID_EMULATOR_HOME`, `ANDROID_USER_HOME`; `ANDROID_HOME`, `ANDROID_SDK_ROOT`), `host.toml`, the saved SDK location
   (`tooling_sdk`), the platform's default.
 - **Changing one moves nothing.** `doctor` says when the usual AVD directory still has devices.
-  `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`; Android only so far).
+  `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`; Android only so far). Moving the files is tested on
+  APFS, exFAT, ext4, XFS, Btrfs, tmpfs, overlay and NFS 4.2; booting a device from exFAT, or after a move to another
+  volume, has not passed a test yet.
 - For other tools in your own shell, `doctor` prints the `export` line. `emu` reads simee's variables itself.
 - An SDK directory that doesn't exist yet is where installs go.
 - `identity` and `doctor` list these too: `avd`, `android_sdk` and, on a Mac, `ios_device_set` (`path` is null for the
