@@ -157,11 +157,16 @@ says which it was in `template.name`. `scripts/ondevice-build.sh android` builds
 
 | Template | APK | For |
 | --- | --- | --- |
-| `base` | `prototype-app-shell-base-debug.apk`, 25,533,103 B | every spec without a map. It links no HTTP client |
-| `map` | `prototype-app-shell-map-debug.apk`, 44,843,451 B | a spec with a `map` (#4684): the same shell with MapLibre, whose HTTP client refuses every request ("The `map` node on Android" below) |
+| `base` | `prototype-app-shell-base-debug.apk`, 5,503,433 B | every spec without a map. It links no HTTP client |
+| `map` | `prototype-app-shell-map-debug.apk`, 23,834,837 B | a spec with a `map` (#4684): the same shell with MapLibre, whose HTTP client refuses every request ("The `map` node on Android" below) |
 
-Both are the Bazel builds of 2026-12-28, with no R8 and all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
+Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
 `map` one. The app stamped from a template is about its size.
+
+R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
+`base` was 25,533,103 B. A prototype names its icons in its spec, where R8 can't see them, so
+`prototype-app-shell/icon_keep_rules.py` writes the rules that keep them from the contract's `iconName`, and the
+`shrunk_icons` tests fail when a template lacks one.
 
 A spec whose template isn't built is refused with that template's name. An APK says in its `capabilities.json`
 which template it is. simee takes `--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process
