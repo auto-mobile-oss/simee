@@ -411,7 +411,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "device_types",
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
-            screen_scale: number, platform: string, form_factor: string|null}]",
+            screen_scale: number, platform: string, form_factor: string|null, families?: [string]}]",
     ),
     ("create", "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, device_picked?: string, system_image_picked?: string}"),
     ("delete", "null"),
@@ -544,7 +544,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             copied?: \"reflink\"|\"sparse copy\"|\"copy\", note?: string}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
-    ("shutdown", "null | {already?: boolean, swept?: number, killed?: number, backend_used?: string, fallback_reason?: string}"),
+    ("shutdown_all", "{devices: [{udid: string, name: string, platform: \"android\"|\"ios\", state: \"stopped\"|\"left\"|\"stopping\"|\"failed\", ms?: number, synced?: boolean, sync_error?: string, reason?: string, writing?: boolean, error?: string}], stopped: number, left: number, stopping: number, failed: number, within_s: number, ok: boolean}"),
+    ("shutdown", "null | {already?: boolean, synced?: boolean, sync_error?: string, swept?: number, killed?: number, backend_used?: string, fallback_reason?: string}"),
     ("erase", "null"),
     (
         "reset",
@@ -995,7 +996,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, items?: [object], media_sent?: string, item?: string, path?: string, bytes?: number, sha256?: string,
             into?: string, removed?: [string], device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
-            connected?: boolean, supported_commands?: [string]|null,
+            preview?: {running: boolean, url?: string, page_url?: string, port?: number}, connected?: boolean, supported_commands?: [string]|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",
             device_revision: number|null, time_ms: number, bytes: number}], events: {pending: number, last_sequence: number|null, dropped: number}|null}]|object,
             backend_used: "native"}"#,
@@ -1554,7 +1555,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "prototype_export",
         r#"{id: any, format: "compose"|"swiftui"|"embed"|"web", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
-            frame?: string, images_missing?: [string],
+            frame?: string, images_missing?: [string], device?: string, revision?: number, revisions?: [number], device_revision?: number,
             bytes: number, sha256: string, source?: string, path?: string}"#,
     ),
     (
@@ -1616,6 +1617,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("pool_drain", r#"{name: string, draining: boolean, drained: [string], assigned: [string], quarantined: [string], cleanup_pending: [string], errors: [string]}"#),
     ("pool_delete", r#"{name: string, shut_down: [string], deleted: [string], removed: [string]}"#),
     (
+        "requirement_resolve",
+        r#"{requirement?: object, matches: [{device: string, booted: boolean, held: boolean, hardware?: string, form_factor?: string, runtime?: string, api_level?: number}],
+            device?: string, create?: {hardware?: string, form_factor?: string, runtime?: string, api_level?: number, clone_of?: string},
+            refusal?: {code: string, message: string, retryable: boolean, retry_after_ms?: number}}"#,
+    ),
+    (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
             requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string], label?: string, system_alert_policy?: object, artifacts?: object, replayed?: boolean,
@@ -1655,6 +1662,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             outcome?: "recovered"|"exhausted"|"not_attempted"}}], note?: string}"#,
     ),
     ("session_heartbeat", "{session: string}"),
+    ("session_token", "{session: string, device: string, tools: [string], dropped: [string], ttl_s?: number, mcp: {url: string, token_file: string, token?: string}}"),
     (
         "sdk_capabilities",
         r#"{device: string, bundle_id: string, process: string, declared: [string], capabilities: {capabilities: [{id: string, version: number}]},

@@ -1,0 +1,133 @@
+name: Shutdown time
+
+# What `simee shutdown` costs and keeps with and without the guest writing its files out first (#5618):
+# scripts/ci/shutdown-time.sh says how and what must hold. scripts/ci/shutdown-all.sh does the same for
+# `simee shutdown --all` with 1, 4 and 8 devices, and for the units in packaging/systemd. A runner's timings are for comparing the two
+# ways in one run, never for docs/benchmarks.md.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/ci/shutdown-time.sh"
+      - "scripts/ci/shutdown-all.sh"
+      - "packaging/systemd/**"
+      - ".github/workflows/shutdown-time.yml"
+
+concurrency:
+  group: shutdown-time-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  time:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+      # Accepts the Android SDK License for what the setup downloads, as linux-x86-boot.yml does.
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+    steps:
+      - name: Paths
+        run: |
+          echo "ANDROID_HOME=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: software-mode
+          save-if: false
+      - name: Build simee and emu
+        run: cargo build --locked --release -p simee-emu -p simee
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - name: Set up
+        timeout-minutes: 20
+        run: |
+          target/release/simee tooling setup --platform android --plan --json > plan.json
+          token=$(python3 -I -c 'import json; print(json.load(open("plan.json"))["plan_token"])')
+          target/release/simee tooling setup --platform android --plan-token "$token"
+          df -h "$RUNNER_TEMP"
+      - name: Shut down, both ways
+        run: scripts/ci/shutdown-time.sh target/release/simee stops 5
+      - name: Summary
+        if: ${{ always() }}
+        run: cat stops/table.md >> "$GITHUB_STEP_SUMMARY" || echo "Nothing was measured." >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shutdown-time
+          path: stops/
+          if-no-files-found: ignore
+  all:
+    name: all (${{ matrix.what }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ["times 1 5", "times 4 5", "times 8 2", "units"]
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+      # Accepts the Android SDK License for what the setup downloads, as linux-x86-boot.yml does.
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+    steps:
+      - name: Paths
+        run: |
+          echo "ANDROID_HOME=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: software-mode
+          save-if: false
+      - name: Build simee and emu
+        run: cargo build --locked --release -p simee-emu -p simee
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - name: Set up
+        timeout-minutes: 20
+        run: |
+          target/release/simee tooling setup --platform android --plan --json > plan.json
+          token=$(python3 -I -c 'import json; print(json.load(open("plan.json"))["plan_token"])')
+          target/release/simee tooling setup --platform android --plan-token "$token"
+          df -h "$RUNNER_TEMP"
+      # 8 devices don't fit in the runner's 16 GB as they are; idle guests' memory compresses well. 16 are too
+      # many for its CPUs: 7 of them didn't come up in 15 minutes.
+      - name: Compressed memory
+        run: |
+          sudo modprobe zram || { sudo apt-get install -yq "linux-modules-extra-$(uname -r)" && sudo modprobe zram; }
+          sudo zramctl --find --size 16G --algorithm lz4 | tee zram
+          sudo mkswap "$(cat zram)"
+          sudo swapon -p 100 "$(cat zram)"
+      - name: Shut everything down
+        run: scripts/ci/shutdown-all.sh target/release/simee all ${{ matrix.what }}
+      - name: Summary
+        if: ${{ always() }}
+        run: cat all/table-*.md >> "$GITHUB_STEP_SUMMARY" || echo "Nothing was measured." >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shutdown-all-${{ strategy.job-index }}
+          path: all/
+          if-no-files-found: ignore

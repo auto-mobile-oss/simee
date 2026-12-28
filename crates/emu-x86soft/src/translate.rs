@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, NewCode, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, Exception, rflags};
 use emu_x86dec::{Fault, MAX_LEN, Mode, Model};
 use emu_x86gen::{Beyond, HostCpu, Key, Moves, Point, Unit, generate_across, generate_movable};
@@ -60,13 +60,13 @@ pub(crate) struct Translator {
 impl Translator {
     /// For a guest that is offered `offered`: an error where the host lacks some of it.
     pub fn new(offered: &Model, bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
-        let code = CodeMemory::new(bytes)?;
         let check = match std::env::var("EMU_X86_CHECK").as_deref() {
             Ok("1") => u32::MAX,
             Ok(n) => n.parse().map_err(|_| Error::Unavailable("EMU_X86_CHECK isn't a number".into()))?,
             Err(_) => 0,
         };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
+        let code = CodeMemory::for_cache(&cache)?;
         let area = |_| Area::new(offered).map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator {
             cache,
@@ -96,8 +96,8 @@ pub(crate) struct Code<'a> {
 }
 
 impl Host for Code<'_> {
-    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
-        self.translator.code.write_block(id, at, code);
+    fn write(&self, new: NewCode<'_>) {
+        self.translator.code.write_block(new);
     }
     fn read(&self, at: u32, into: &mut [u8]) {
         self.translator.code.read(at, into);
@@ -324,7 +324,7 @@ impl Vcpu<'_> {
             enter_page(area, &place, id, block);
         }
         if let Some((from, exit)) = self.ahead.from.take() {
-            self.link(code, Link { from, exit, to: block.id });
+            self.link(code, Link { from, exit, to: block.id() });
         }
         let left = self.start(code, block);
         self.go_on(left)
@@ -452,7 +452,7 @@ impl Vcpu<'_> {
         if let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
             area.set_page(&place.key, place.entry, id);
         }
-        let runs = self.ahead.checked.entry(block.id.0).or_default();
+        let runs = self.ahead.checked.entry(block.id().0).or_default();
         let check = runs.count < code.translator.check;
         let alone = check && runs.alone != 0;
         runs.count = runs.count.saturating_add(1);
@@ -488,7 +488,7 @@ impl Vcpu<'_> {
         if let Some(Verdict::Wrong(wrong)) = &verdict {
             assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
             self.bus.counters.rechecked += 1;
-            self.ahead.checked.entry(block.id.0).or_default().alone = ALONE;
+            self.ahead.checked.entry(block.id().0).or_default().alone = ALONE;
         }
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
@@ -522,13 +522,13 @@ impl Vcpu<'_> {
         let Registers::Area(area) = &self.regs else { unreachable!("a translator has areas") };
         let s = area.registers();
         let cache = &code.translator.cache;
-        let mut text = match cache.key_at(inside, block.entry) {
-            Some(key) => format!("block {} at {:x} is of {key:x?}", block.id.0, block.entry),
-            None => format!("no block is at {:x}, where block {} was", block.entry, block.id.0),
+        let mut text = match cache.key_at(inside, block.entry()) {
+            Some(key) => format!("block {} at {:x} is of {key:x?}", block.id().0, block.entry()),
+            None => format!("no block is at {:x}, where block {} was", block.entry(), block.id().0),
         };
         let copies = code.translator.copies.lock().unwrap_or_else(PoisonError::into_inner);
-        text += &copies.get(&block.id.0).map_or(", generated".into(), |from| format!(", a copy of {from:x?}"));
-        if !cache.still_has(inside, block.entry) {
+        text += &copies.get(&block.id().0).map_or(", generated".into(), |from| format!(", a copy of {from:x?}"));
+        if !cache.still_has(inside, block.entry()) {
             text += ", forgotten by now";
         }
         text += &format!("\nthe interpreter's fault: {fault:x?}\nthe last invalidation: {:x?}", self.bus.last_dropped());
@@ -644,7 +644,7 @@ impl Vcpu<'_> {
                     return Made::Never;
                 }
                 // It may have stopped because the bytes did: at their end, or at an instruction that goes on after it.
-                if len < most && usize::from(unit.source_len) + MAX_LEN > len {
+                if len < most && usize::from(unit.source_len()) + MAX_LEN > len {
                     len = most;
                     continue;
                 }

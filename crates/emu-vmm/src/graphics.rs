@@ -324,6 +324,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         let fix = if old { " (emu -provision-renderer installs one that can)" } else { "" };
         anyhow::Error::new(e).context(format!("initializing the gfxstream renderer{fix}"))
     })?;
+    emu_gfxstream::device::announce(&features).map_err(anyhow::Error::msg)?;
     // Host composition posts frames to the renderer's display. A post is only a notice: the
     // callback's pixels come from the renderer's GL readback, which is stale under Vulkan
     // composition (and unfilled with async readback), so they're copied only when the renderer

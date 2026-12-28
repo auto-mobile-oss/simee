@@ -1,0 +1,23 @@
+#!/bin/sh
+# Waits for the notice that this EC2 spot instance will be taken away, then stops the units named and exits:
+#
+#   simee-spot-watch simee-mcp.service simee-devices.service
+#
+# The notice comes about two minutes before, in the instance metadata (version 2: a token first). Runs as
+# root, for `systemctl stop`. Only this script talks to the metadata service; simee itself never does.
+set -u
+metadata=${SIMEE_SPOT_METADATA:-http://169.254.169.254}
+every=${SIMEE_SPOT_EVERY:-5}
+[ $# -gt 0 ] || {
+	echo "usage: simee-spot-watch UNIT..." >&2
+	exit 2
+}
+notice() {
+	token=$(curl -sf -m 2 -X PUT "$metadata/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60") || return 1
+	# A 404, which fails here, is what an instance that stays gets.
+	curl -sf -m 2 -H "X-aws-ec2-metadata-token: $token" "$metadata/latest/meta-data/spot/instance-action"
+}
+until said=$(notice); do sleep "$every"; done
+echo "the instance will be taken away: $said"
+# One after another: the server first, so that it boots no device again.
+for unit in "$@"; do systemctl stop "$unit"; done

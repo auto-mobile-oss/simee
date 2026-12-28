@@ -177,11 +177,29 @@ pub(crate) fn all_held() -> Held {
     Held { by_device: if vacant() { Some(BTreeMap::new()) } else { with_table(|t| t.holders(now)).ok() }, now }
 }
 
+#[cfg(test)]
+impl Held {
+    /// A table in which each device has the owner beside it.
+    pub(crate) fn of(rows: &[(&str, &str)]) -> Held {
+        let holder = |owner: &str| Holder { owner: owner.to_owned(), conn: None, expires_ms: u64::MAX };
+        Held { by_device: Some(rows.iter().map(|(d, o)| ((*d).to_owned(), holder(o))).collect()), now: 0 }
+    }
+
+    pub(crate) fn unreadable() -> Held {
+        Held { by_device: None, now: 0 }
+    }
+}
+
 impl Held {
     /// The holder of the device a row of `platform` calls `id`.
     fn holder(&self, platform: &Value, id: &str) -> Option<&Holder> {
         let by_device = self.by_device.as_ref()?;
         if platform == "ios" { by_device.get(&id.to_ascii_lowercase()) } else { by_device.get(id) }
+    }
+
+    /// Who holds it: `None` when nobody does, an error when the table can't be read.
+    pub(crate) fn owner(&self, platform: &Value, id: &str) -> Result<Option<&str>, ()> {
+        if self.by_device.is_none() { Err(()) } else { Ok(self.holder(platform, id).map(|h| h.owner.as_str())) }
     }
 
     /// Whether anyone holds it (with a table that can't be read, everything is held).
@@ -328,7 +346,8 @@ pub(crate) fn takes_device(method: &str) -> bool {
         .get_or_init(|| {
             crate::methods::METHODS
                 .iter()
-                .filter(|(m, params, _)| !matches!(*m, "create" | "import") && names_device(params))
+                // `prototype_export`'s device says whose record on the host to read.
+                .filter(|(m, params, _)| !matches!(*m, "create" | "import" | "prototype_export") && names_device(params))
                 .map(|(m, _, _)| *m)
                 .collect()
         })
@@ -693,6 +712,7 @@ mod tests {
 
     #[test]
     fn a_method_without_a_device_is_never_gated() {
+        assert!(!takes_device("prototype_export"), "it reads and writes only the host");
         assert!(!takes_device("farm_ceiling") && !takes_device("create") && !takes_device("devices"));
         assert!(takes_device("tap") && takes_device("boot") && takes_device("device_lease"));
     }

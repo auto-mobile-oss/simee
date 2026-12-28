@@ -71,6 +71,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `delete`, `erase` | The device, or what is on it |
 | `rm`, `clear_container` | Files, or an app's whole container |
 | `uninstall` | The app and its data |
+| `install` with `existing` and `reset_data: true` | The data of an app the device already has, unless the client's own open session installed it (it wasn't there before) on that session's device and the call carries the session's `owner` |
 | `reset_keychain` | Every keychain item |
 | `keychain_items` with `action: delete` | An iOS app's keychain items: its saved passwords, tokens and keys. `list` only reads, and never their secrets |
 | `keystore` with `action: reset` | An app's KeyStore keys, and with them whatever they encrypted. `list` and `attestation` only read |
@@ -189,9 +190,10 @@ How `devices` is applied:
   comparison (`device:<name>`) names are judged the same way.
 - `farm_ceiling` and `perf_retention` hold for every device on the host: a client with a device list may read
   them, not set them.
-- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`
-  and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
-  counts only runs on devices that are still on the host and the client's. `farm_status` leaves out the others' devices (with who
+- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`,
+  `requirement_resolve` and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
+  counts only runs on devices that are still on the host and the client's. `prototype_export` with an `id`, and the
+  resources that read through it, know only the prototypes shown on those: another's is answered as one never shown. `farm_status` leaves out the others' devices (with who
   holds them) and queued boots, and counts only the client's in `headroom`'s `booted`, `held` and `reusable`; `running`, `limits` and
   what the host admits stay the whole host's, since the ceiling judges by them. `streams`, `traces`, `camera_links`, `perf_metrics`,
   `perf_records`, `perf_baselines`, `mem_artifacts`, `highlight`, `environment`, `gym_check`, `scene_describe`,
@@ -217,7 +219,7 @@ How `devices` is applied:
 ### A token for one session's device
 
 A test runner that gives an agent one device shouldn't hand it the server's token. Over
-`simee mcp --http`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
+`simee mcp --http`, and on the socket of a `simee serve --mcp-http ADDR`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
 the device, `mcp: {url, token_file}`. The file (0600, in `mcp-sessions/` under the
 state directory, or `Config::scope_dir`) holds a bearer token that:
 
@@ -253,10 +255,44 @@ says `[redacted]` after that. Whoever sees the reply has the token: a model that
 itself has it in its context, so let the runner make the call.
 
 `mcp` is refused on a server
-with no authentication (a token there would protect nothing) and by any front but `simee mcp --http`.
+with no authentication (a token there would protect nothing) and by one with no MCP listener.
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 
-Not yet: over the unix-socket API, and no CLI flag for the toolsets' default.
+**More tokens for the session (#5506).** `session_token {session, toolsets?, tools_disabled?, ttl_s?, inline_token?}` answers
+`{session, device, tools, dropped, mcp: {url, token_file}}`: another token for the same device, so a harness keeps the first one for its own
+setup and hands its agent one with fewer tools. Its rules start from those of the token `session_open` returned
+and only narrow, also to what the MCP client that asks may do itself: `toolsets` counts within that token's, `tools_disabled` adds to its own. Asking for more isn't refused: `tools` lists what the
+new token can use, and `dropped` the tools of the `toolsets` asked for that it can't. It ends when the session does, or
+after `ttl_s` seconds of the host being awake, and then gets `401` with `code: "token_expired"`. It is asked for where the
+session was opened: over the socket (`simee session-token`) or by an MCP client with the server's own token. A session's token is never served
+`session_token`, and a client limited to some devices gets one only for a session on a device it may touch.
+
+**A retried open ends them all.** `session_open` with the `request_id` of an open session (the same call again, or `reissue: true`)
+returns a new first token, and ends the old one and every token `session_token` made of it: they get the plain `401`,
+the MCP sessions they opened end, and their files are removed (the first token's file has the new one). So a harness that asks
+again gives its agent a new `session_token` too. A retry that is refused (another `mcp`, a device the client may not use)
+ends none, and `session_status` never does.
+
+**Tools preauthorized for the session (#5506).** An unattended run that clears an app's data between tests has nobody to ask.
+Whoever opens the session can agree ahead of time: `session_open {mcp: {preauthorized: ["clear_container", "uninstall", "kill"]}}`
+over `simee serve`'s socket. Nothing is preauthorized by default. The named tools then run without a confirmation, and:
+
+- only on **that session's own device**, named by its id or left out. A call on another device is refused as ever, and one that
+  could mean another (a `set`, or a device of the same name on the other platform) is asked about;
+- only for **tokens that carry the grant**. A later token has none unless `session_token {preauthorized}` names it, and only
+  one the session was opened with. A reissue (`reissue: true`) has none either unless its own `mcp` names it: an MCP client that
+  knows the `request_id` gets a token that confirms;
+- **never at an agent's word**: over MCP `preauthorized` is refused, whatever the client's token. An agent that can run commands on
+  the host as you can also reach the socket: keep it from that;
+- not for a tool the token's own rules refuse (the server's policy and tools, the ask's `toolsets` and `tools_disabled`): naming one
+  refuses the open, before a device is taken;
+- not for a tool the server's policy lists in `confirm`, one that destroys more for some arguments than the confirmation
+  names, or a tool that acts on the host or the fleet;
+- until the **session ends**, when its tokens do.
+
+Every other tool confirms as before. Each preauthorized call has `preauthorized: {session, tool}` in the audit log. A policy file has no key for this.
+
+Not yet: no CLI flag for the toolsets' default.
 
 Over stdio there is no token: `simee mcp --session <id>` binds the whole server to one open session, with
 the same rules (the session's device and owner by default, any other refused, no fleet tool, the policy
@@ -327,11 +363,12 @@ test and smoke runs, so their calls stay out of the user's own log. One call's l
 | `duration_ms` | How long the server took, including a wait for the person's answer in the earlier revisions' flow |
 | `detail` | Why it was refused or failed, shortened |
 | `admission` | The verdict a boot came back with |
+| `preauthorized` | `{session, tool}` when the call ran without a confirmation because the session's opener had named the tool |
 
 A task (a `boot` for a client with the tasks extension) is logged when it ends, as it ended. A call
 for a tool that doesn't exist is logged as refused with the name the client gave.
+
 **Redaction** (the rules are `sim_core::redact`, which a recording's export shares). Before a line is written:
-**Redaction.** Before a line is written:
 
 - a value whose key contains `password`, `passwd`, `passcode`, `secret`, `token`, `apikey`,
   `api_key`, `api-key`, `authorization`, `credential`, `cookie`, `private_key` or `bearer` (any case,
@@ -340,10 +377,24 @@ for a tool that doesn't exist is logged as refused with the name the client gave
   and `prefs_write`'s `value`, `prefs_batch`'s `ops`, `push`'s `payload`, `notify`'s `extras`) is logged as its size;
 - inside any string, the value after `password=`, `token:`, `Bearer`, `Authorization:` and the like,
   and the user and password of a URL, are masked;
+- with `secret: true` on `open_url`, `intent` or `content`, the call's URL (`url`, `data`, `uri`) keeps only its
+  scheme and host (`app://host/[redacted]`), and so does the URL where the call's error quotes it;
 - a string longer than 256 characters is cut, saying how long it was.
 
 That is a list of what's recognized, not a guarantee: a secret in a free-form string that doesn't
 look like one (`curl -u me:hunter2`) is logged as written. Don't put credentials in tool arguments.
+
+**A link that carries a secret** (a one-time sign-in link, `app://host/login/<secret>`) is logged as sent unless the
+call says `secret: true`: nothing in a path says which part is secret. The flag is the caller's to give, and there is no
+policy setting that gives it for every call. With it, the secret is also left out of a recording's own `events.jsonl` (not
+only its export), of the navigation graph and of a plan `record_calls` writes. What it doesn't cover:
+
+- a secret that is the host itself (`app://<secret>`) stays: the host is what the log keeps;
+- a part of the link shorter than 4 characters, or written another way (percent-encoded), when an error quotes it alone;
+- what the device and the app do with the link: Android's logcat prints an intent's data, and an app's own log and its
+  captured requests hold what the app puts in them, so a recording with `logs` or `network` may hold the secret;
+- another tool that carries the link as an argument (`exec`'s command line, `launch`'s `args`), and a plan's `openLink`
+  written with the link in it: give the link as one of the plan's `params`, which are never logged.
 
 **Size and files.** The log is capped at `--audit-max-bytes` (8 MiB): past it, `mcp-audit.log`
 becomes `mcp-audit.log.1`, the older files move up one, and the oldest of the three kept is deleted,

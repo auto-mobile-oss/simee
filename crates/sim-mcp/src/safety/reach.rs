@@ -40,6 +40,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
     Some(match method {
         "session_open"
         | "session_close"
+        | "session_token"
         | "session_heartbeat"
         | "session_status"
         | "pool_run"
@@ -73,21 +74,36 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "link_status"
         | "storage_mark"
         | "golden_ensure" => Reach::Resolved,
-        "devices" | "devices_usage" | "memory_sample" | "farm_status" | "links" | "recordings" | "sessions" | "session_watch" | "pools"
-        | "golden_list" | "plan_runs" | "device_incidents" | "inspect_ca" | "scene_get" => Reach::Filtered,
+        "devices"
+        | "devices_usage"
+        | "memory_sample"
+        | "farm_status"
+        | "links"
+        | "recordings"
+        | "sessions"
+        | "session_watch"
+        | "pools"
+        | "golden_list"
+        | "plan_runs"
+        | "device_incidents"
+        | "inspect_ca"
+        | "scene_get"
+        | "prototype_export"
+        | "requirement_resolve" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
         | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
         "boot_many" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare" | "apk_check" => Reach::Named,
-        "farm_ceiling" | "perf_retention" => Reach::HostWide,
+        "farm_ceiling" | "perf_retention" | "shutdown_all" => Reach::HostWide,
         "create" | "import" => Reach::Makes,
         "storage" | "reclaim" | "tooling_cleanup" | "tooling_images" | "tooling_inventory" | "errors" | "devtools" | "doctor" | "ready" => {
             Reach::Inventory
         }
         "help" | "identity" | "host" | "form_factors" | "runtimes" | "device_types" | "admission_check" | "tooling_check"
         | "tooling_sdk" | "tooling_install" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_setup_plan"
-        | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_export" | "prototype_stamp"
-        | "demo_list" | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize"
-        | "camera_sources" => Reach::Nothing,
+        | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_stamp" | "demo_list"
+        | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize" | "camera_sources" => {
+            Reach::Nothing
+        }
         VIEW_TOOL => Reach::Named,
         m if device_param(m) == Some(true) => Reach::Named,
         _ => return None,
@@ -97,6 +113,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
 /// Whether this call sets something that holds for every device on the host.
 pub(super) fn sets_host_wide(method: &str, params: &Value) -> bool {
     match method {
+        "shutdown_all" => true,
         "farm_ceiling" => sim_api::sets_farm_limits(params),
         "perf_retention" => ["raw_h", "mid_d", "long_d", "records_gb"].iter().any(|k| !params[*k].is_null()),
         _ => false,
@@ -304,7 +321,7 @@ impl Limit<'_> {
         match method {
             "session_open" if !params["provider"].is_null() => Err(unresolved_refusal(method, "a provider picks the device")),
             // By `request_id` its device is in the answer alone ([`Limit::show`]).
-            "session_close" | "session_heartbeat" | "session_status" | "session_watch" => {
+            "session_close" | "session_heartbeat" | "session_token" | "session_status" | "session_watch" => {
                 params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s))
             }
             "pool_run" | "pool_set" | "pool_drain" | "pool_delete" => self.permit_pools(method, params),
@@ -383,11 +400,13 @@ impl Limit<'_> {
     pub fn narrowed(&self, method: &str, params: &Value) -> Result<Option<Value>, String> {
         let mut params = params.clone();
         match method {
-            "session_open" | "plan_runs" | "farm_status" => {
+            // A spec given in the call is nobody's.
+            "prototype_export" if params["id"].is_null() => return Ok(None),
+            "session_open" | "requirement_resolve" | "plan_runs" | "farm_status" | "prototype_export" => {
                 let mine: Vec<String> =
                     self.names(call_set(&params))?.into_iter().filter(|(id, name)| self.touches(id, name)).map(|(id, _)| id).collect();
                 params[sim_api::WITHIN] = json!({"devices": mine});
-                if method == "session_open" {
+                if matches!(method, "session_open" | "requirement_resolve") {
                     // It names the devices it makes after the session, so only `@created` (or `*`) covers them.
                     params[sim_api::WITHIN]["create"] = json!(self.policy.allows_new_name(""));
                 }

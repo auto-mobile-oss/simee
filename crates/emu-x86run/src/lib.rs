@@ -3,9 +3,12 @@
 //! and the host faults that are the guest's. x86-64 Linux only; it builds on every host, and
 //! elsewhere [`CodeMemory::new`], [`Area::new`] and [`Vector::new`] answer [`Error::Unavailable`].
 //!
-//! All of the translator's `unsafe` is here. What it can't check is the code it is given: the bytes
-//! passed to [`CodeMemory::write`] have to be what `emu_x86gen::generate` made for the model that the [`Area`] was made for, and
-//! the patches what the cache asked for ([`Vector`] checks its own). `emu_x86gen`'s crate description is the contract between that code and this crate.
+//! All of the translator's `unsafe` is here. What it can't check is the code it is given: that has to be what
+//! `emu_x86gen::generate` made, whose crate description is the contract between that code and this crate ([`Vector`] checks its own).
+//! So a type says where a value came from: only the generator fills a `Unit`, only a cache makes a `NewCode`, `Patch` or `Block`, and each
+//! of these names its cache, whose code goes to one [`CodeMemory`]. Another's is refused. What safe code outside these crates still has to
+//! get right: a unit is of the [`Area`]'s model and of the key it is published for, moved only with its own `Moves`; `Host::read` gives back
+//! the bytes that are there; and a block isn't run after its vCPU may have been told to forget it (`emu_x86cache::Grace`).
 //!
 //! Who owns what, which is most of why this is sound:
 //!

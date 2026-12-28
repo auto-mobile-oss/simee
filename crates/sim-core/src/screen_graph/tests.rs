@@ -114,6 +114,8 @@ fn typed_text_and_a_links_query_are_not_kept_and_the_way_is_not_replayed() {
     let id = g.record("Login", "Home", "type", &json!({"device": "d", "text": "hunter2", "press_enter": true}), 1);
     let link = g.record("Home", "Offer", "open_url", &json!({"url": "app://offer?token=abc"}), 1);
     let plain = g.record("Home", "Help", "open_url", &json!({"url": "app://help"}), 1);
+    let marked = super::kept("open_url", &json!({"url": "app://login/abc", "secret": true}));
+    assert_eq!((marked.0["url"].as_str(), marked.1), (Some("app://login/[redacted]"), false));
     assert!(!g.to_json().contains("hunter2") && !g.to_json().contains("abc"));
     assert_eq!([id, link, plain].map(|i| g.transition(i).expect("kept").replayable), [false, false, true]);
     assert_eq!(g.path("Login", "Home", &BTreeSet::new(), None, false), None);

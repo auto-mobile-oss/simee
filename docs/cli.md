@@ -96,7 +96,8 @@ See docs/api.md "Device leases and ordering".
 **A broker session (`session-open`, `session-close`, `sessions`).** `simee session-open '{"platform":"android"}'` gives a ready
 device and prints its `session` and `owner`; run the commands that use it with `--owner session:<id>`. The session is
 released, and its device reset, 2 minutes after the last of them ends, never during one. `--idle-s 1800` waits longer,
-60 minutes at most. `session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
+60 minutes at most. `session-token <id> --tools-disabled tap` makes a narrower MCP token for a session opened with `mcp` (docs/mcp-safety.md).
+`session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
 
 ## Android
 
@@ -350,7 +351,7 @@ A system trace, kept in the performance store: Android's Perfetto, an iOS simula
 ## Streams
 
 ```bash
-simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
+simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--allow-plaintext] [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
 simee stream status <stream_id>     # state, stage timeline, stats; renews the lease
 simee stream list [device]          # the server's streams, without renewing anything
 simee stream watch <stream_id>      # renews the lease every third of it; Enter stops the stream

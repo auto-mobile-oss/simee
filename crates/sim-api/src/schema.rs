@@ -184,6 +184,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "definition" | "frame" if method == "prototype" => Doc,
         // A device frame's id.
         "frame" if method == "prototype_export" => Str,
+        "revision" if method == "prototype_export" => Int,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -283,6 +284,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "buffer" | "regex" if method == "logs" => Str,
         // Android's kill and exec (#414)
         "force" => Bool,
+        // shutdown's write-out of the guest's files (#5618)
+        "sync" if matches!(method, "shutdown" | "shutdown_all") => Bool,
+        "within_s" => Int,
         "max_bytes" => Int,
         // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
         "video" => Obj,
@@ -365,7 +369,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "park" if method == "pool_set" => Bool,
         // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
         // its idle window (#5119), a session's id, closed ones too.
-        "requirements" if method == "session_open" => Obj,
+        "requirements" if matches!(method, "session_open" | "requirement_resolve") => Obj,
         "one_shot" if method == "session_open" => Bool,
         "idle_s" if method == "session_open" => Int,
         // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?, inline_token?}, served by `simee mcp --http`.
@@ -374,7 +378,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_status" | "sessions") => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_token" | "session_status" | "sessions") => Str,
+        // session_token (#5506): what narrows the session's first token, and how long the new one lasts.
+        "toolsets" | "tools_disabled" | "preauthorized" if method == "session_token" => Strings,
+        "ttl_s" if method == "session_token" => Int,
+        "inline_token" if method == "session_token" => Bool,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
@@ -406,6 +414,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "replace" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
+        "allow_plaintext" => Bool,
         "fps" | "max_size" | "bitrate" => Int,
         // screenshot's format (#200): png, jpeg, raw, hash; and JPEG's quality.
         "format" => Str,
@@ -458,6 +467,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "route" => Str,
         // `open_url`'s answer to iOS's "Open in <app>?" (#4472).
         "accept_prompt" => Bool,
+        // The URL carries a secret (#5518): `sim_core::redact::secret_url_field`'s methods.
+        "secret" => Bool,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "jobs" => Int,
         "user" if method == "install" => Doc,
@@ -1012,7 +1023,9 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("mem_meminfo", &["app"]),
     ("prefs_read", &["app"]),
     ("session_open", &["ttl_s", crate::WITHIN]),
+    ("requirement_resolve", &[crate::WITHIN]),
     ("plan_runs", &[crate::WITHIN]),
+    ("prototype_export", &[crate::WITHIN]),
     ("farm_status", &[crate::WITHIN]),
 ];
 
@@ -1767,6 +1780,17 @@ mod tests {
         "base64",
         "plan",
     ];
+
+    /// #5518: a method that takes `secret` has a URL the redactor cuts, and the other way round.
+    #[test]
+    fn secret_goes_with_a_url_the_redactor_knows() {
+        for (method, ..) in METHODS {
+            let s = schema(method);
+            let field = sim_core::redact::secret_url_field(method);
+            assert_eq!(s["properties"].get("secret").is_some(), field.is_some(), "{method}");
+            assert!(field.is_none_or(|f| s["properties"].get(f).is_some()), "{method} has no {field:?}");
+        }
+    }
 
     #[test]
     fn every_text_like_parameter_is_redacted_or_reviewed() {

@@ -15,7 +15,9 @@
 //! Confirmation is never granted by the server. A client that can be asked (MCP elicitation) is asked
 //! for every call, whatever the arguments say: an agent can write `confirm: true` as easily as
 //! anything else, so for such a client it counts for nothing. A client that can't be asked has to
-//! pass `confirm: true`, which its user is told to leave to a person to agree to.
+//! pass `confirm: true`, which its user is told to leave to a person to agree to. The one exception is a
+//! person's own, made ahead of time: whoever opened a broker session over the socket may have named tools that
+//! run unasked on that session's device (`preauthorized`, #5506).
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashMap};
@@ -53,6 +55,7 @@ pub const CONFIRM: &[&str] = &[
     "uninstall",
     "prefs_delete",
     "shutdown",
+    "shutdown_all",
     "unlink",
     "network_inspect",
     "cert_install",
@@ -155,7 +158,9 @@ pub fn confirm_sentence(tool: &str) -> String {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
         }
         "create" => "with `install: true` (a missing Android system image is downloaded, gigabytes, into the SDK first)",
-        "install" => "with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data)",
+        "install" => {
+            "with `allow_destructive_recovery: true`, or `existing` with `reset_data` for an app this client's own session didn't install"
+        }
         "tooling_images" => {
             "when it changes the SDK (`action: install` downloads system images, gigabytes each; `action: remove` with `dry_run: false` deletes the images a reviewed plan names; listing and a dry run only read)"
         }
@@ -204,6 +209,7 @@ const LIFECYCLE: &[&str] = &[
     "boot",
     "boot_many",
     "shutdown",
+    "shutdown_all",
     "delete",
     "rename",
     "clone",
@@ -248,6 +254,9 @@ struct Client {
     /// Ids of the audio captures it started: `audio_capture_stop` names one by id, and the ids are
     /// a counter, so a client with a device list may stop only its own.
     captures: BTreeSet<String>,
+    /// The owners (`session:<id>`) of the broker sessions it opened and hasn't closed: the apps those
+    /// installed are its own to clear (#5513).
+    sessions: BTreeSet<String>,
 }
 
 impl Default for Safety {
@@ -569,7 +578,7 @@ impl Safety {
             }
         }
         let known: Vec<Resolved> = resolved.iter().filter_map(|(_, r)| r.as_ref().ok().cloned()).collect();
-        let mut prepared = Prepared { args: changed, resolved: known };
+        let mut prepared = Prepared { args: changed, resolved: known, preauthorized: None };
         if !asks {
             return Verdict::Go(prepared);
         }
@@ -591,6 +600,23 @@ impl Safety {
             if all_ours {
                 return Verdict::Go(prepared);
             }
+        }
+        if sometimes.is_none()
+            && let Some(session) = preauthorized(&policy, tool, args, &resolved)
+        {
+            prepared.preauthorized = Some(session.to_owned());
+            return Verdict::Go(prepared);
+        }
+        // Clearing an app the client's own session installed, on that session's device (#5513).
+        if matches!(sometimes, Some(Destructive::ClearsData))
+            && !policy.confirm_also.contains(tool)
+            && let Some(udid) = self.own_installed_app(backend, client, &policy, args, &resolved)
+        {
+            // Run on the device that was judged: a name may be another device's by then.
+            let mut pinned = prepared.args.take().unwrap_or_else(|| args.clone());
+            pinned["device"] = udid.into();
+            prepared.args = Some(pinned);
+            return Verdict::Go(prepared);
         }
         // The pair an `unlink {link}` removes, by its members' names (the id alone says nothing).
         let pair = if tool == "unlink" { linked_members(backend, tool, args).unwrap_or_default() } else { Vec::new() };
@@ -617,6 +643,39 @@ impl Safety {
         let sent = prepared.args.as_ref().unwrap_or(args);
         let state = self.seal_state(client, tool, sent);
         Verdict::Confirm(Confirmation { tool: tool.to_owned(), message: format!("An agent asks to {what}."), state, what }, prepared)
+    }
+
+    /// The device's UDID when `install {existing, reset_data}` clears an app that the session the call
+    /// is in put on that session's own device (#5513). `None` whenever any of it isn't certain:
+    ///
+    /// - the call carries the session's `owner`, and this client opened that session through this
+    ///   server and hasn't closed it (or its token is scoped to it): an owner is no secret (`sessions`
+    ///   lists them), so carrying one isn't enough;
+    /// - the broker, asked now, has the session open on the very device the call names, and that app
+    ///   in its `installed`: the apps that weren't on the device before the session.
+    fn own_installed_app(
+        &self,
+        backend: &dyn Backend,
+        client: &str,
+        policy: &ClientPolicy,
+        args: &Value,
+        resolved: &[(String, Result<Resolved, String>)],
+    ) -> Option<String> {
+        let app = args.get("existing")?.as_str()?;
+        let owner = args.get("owner")?.as_str()?;
+        // Another set's device, or a call that asks for more than the clear.
+        if ["set", "path", "paths", "user"].iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null())) {
+            return None;
+        }
+        let opened = self.clients().get(client).is_some_and(|c| c.sessions.contains(owner));
+        if !opened && policy.owner.as_deref() != Some(owner) {
+            return None;
+        }
+        let [(_, Ok(device))] = resolved else { return None };
+        let listed = backend.call("sessions", &json!({})).ok()?;
+        let session = listed["sessions"].as_array()?.iter().find(|s| s["lease"]["owner"] == owner)?;
+        let installed = session["installed"].as_array()?.iter().any(|a| a == app);
+        (session["state"] == "open" && session["device"] == device.udid && installed).then(|| device.udid.clone())
     }
 
     /// The admission mode a boot or creation takes: the policy's unless the agent asked for a
@@ -653,19 +712,36 @@ impl Safety {
         }
         let mut clients = self.clients();
         let state = clients.entry(client.to_owned()).or_default();
+        // A restored snapshot can bring back a person's app under an id the session installed.
+        if (tool == "device_snapshot" && !tools::read_only_call(tool, args))
+            || (tool == "console" && console_commands(args).iter().any(|c| c.to_ascii_lowercase().contains("snapshot")))
+        {
+            state.sessions.clear();
+        }
         match tool {
+            "session_open" => {
+                // The lease's: the session's own `owner` may be a name its client picked.
+                if let Some(owner) = result["lease"]["owner"].as_str() {
+                    state.sessions.insert(owner.to_owned());
+                }
+                if result["created"] == true {
+                    state.created.extend(result["device"].as_str().map(str::to_owned));
+                }
+            }
+            "session_close" => {
+                if let Some(id) = args["session"].as_str() {
+                    state.sessions.remove(&format!("session:{id}"));
+                }
+            }
             "boot" | "boot_many" => {
                 let clones = result["cloned"].as_array().into_iter().flatten().filter_map(|c| c["device"].as_str().map(str::to_owned));
                 state.created.extend(clones);
                 state.booted.extend(prepared.resolved.iter().filter(|d| !d.running).map(|d| d.udid.clone()));
             }
-            // Devices made on the way: a pool's, a session's, clones of a golden.
+            // Devices made on the way: a pool's, clones of a golden.
             "pool_run" => {
                 let made = result["passes"].as_array().into_iter().flatten().flat_map(|p| p["created"].as_array().into_iter().flatten());
                 state.created.extend(made.filter_map(|id| id.as_str().map(str::to_owned)));
-            }
-            "session_open" if result["created"] == true => {
-                state.created.extend(result["device"].as_str().map(str::to_owned));
             }
             "golden_ensure" if result["built"] == true => {
                 state.created.extend(result["golden"]["udid"].as_str().map(str::to_owned));
@@ -729,12 +805,37 @@ pub struct Prepared {
     pub args: Option<Value>,
     /// The devices the call names, as they were before it ran.
     resolved: Vec<Resolved>,
+    /// The session whose opener preauthorized it, for the audit log.
+    pub(crate) preauthorized: Option<String>,
 }
 
 impl Prepared {
     pub fn args<'a>(&'a self, sent: &'a Value) -> &'a Value {
         self.args.as_ref().unwrap_or(sent)
     }
+}
+
+/// Whether a session's opener may preauthorize `tool`: one that always confirms, about the one device it
+/// must name, and that a session's token is served.
+pub fn may_preauthorize(tool: &str) -> bool {
+    CONFIRM.contains(&tool) && device_param(tool) == Some(true) && !crate::scope::is_fleet(tool)
+}
+
+/// The session whose opener named `tool` ahead of time, when the call is on that session's own device: named by
+/// its id as written, in the default device set, and resolved to that id. Anything else (another spelling, a
+/// device of the same name on the other platform) is asked about as ever, and so is a tool the server's policy
+/// asks to confirm.
+fn preauthorized<'a>(
+    policy: &'a ClientPolicy,
+    tool: &str,
+    args: &Value,
+    resolved: &[(String, Result<Resolved, String>)],
+) -> Option<&'a str> {
+    let grant = policy.preauthorized.as_ref().filter(|g| g.tools.contains(tool))?;
+    let own = policy.default_device.as_deref()?;
+    let [(query, Ok(device))] = resolved else { return None };
+    let on_its_own = query == own && device.udid == own && call_set(args).is_none();
+    (on_its_own && may_preauthorize(tool) && !policy.confirm_also.contains(tool)).then_some(&*grant.session)
 }
 
 /// What a client is asked to agree to.
@@ -1143,6 +1244,9 @@ fn what_it_does(
             let data = if args.get("keep_data") == Some(&Value::Bool(true)) { "keeping its data" } else { "with its data" };
             format!("uninstall `{}` from {on}, {data}", app())
         }
+        "install" if matches!(sometimes, Some(Destructive::ClearsData)) => {
+            format!("clear the data of `{}` on {on}: the app stays, signed out and as first installed", text("existing"))
+        }
         "install" => format!(
             "install `{}` on {on}; if the app there is newer or signed with another key, uninstall it first, with its data",
             text("path")
@@ -1407,6 +1511,8 @@ enum Destructive {
     Installs,
     /// An `install` that may uninstall the app there, with its data (#4780).
     Replaces,
+    /// An `install {existing, reset_data}`: an installed app's data cleared (#5513).
+    ClearsData,
 }
 
 /// The commands a `console` call sends.
@@ -1445,7 +1551,9 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             && args.get("oem").and_then(Value::as_str).is_some_and(sim_core::manufacturer::ends_app))
         .then_some(Destructive::Fault),
         "create" => (args.get("install") == Some(&Value::Bool(true))).then_some(Destructive::Installs),
-        "install" => (args.get("allow_destructive_recovery") == Some(&Value::Bool(true))).then_some(Destructive::Replaces),
+        "install" if args.get("allow_destructive_recovery") == Some(&Value::Bool(true)) => Some(Destructive::Replaces),
+        "install" => (args.get("existing").is_some_and(|v| !v.is_null()) && args.get("reset_data") == Some(&Value::Bool(true)))
+            .then_some(Destructive::ClearsData),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
         // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)
@@ -1501,12 +1609,15 @@ struct Forgetting {
 
 impl Backend for Forgetting {
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        if method == "session_token" {
+            return self.inner.call_for(&self.client, method, params);
+        }
         if !LIFECYCLE.contains(&method) {
             return self.inner.call(method, params);
         }
         self.safety.forget_resolutions();
         let ran = match method {
-            "session_open" => self.inner.open_session(&self.client, params),
+            "session_open" => self.inner.call_for(&self.client, method, params),
             _ => self.inner.call(method, params),
         };
         self.safety.forget_resolutions();
@@ -1720,7 +1831,7 @@ impl Backend for Guard {
             self.safety.forget_resolutions();
         }
         let ran = match method {
-            "session_open" => self.inner.open_session(&self.client, sent),
+            "session_open" | "session_token" => self.inner.call_for(&self.client, method, sent),
             _ => self.inner.call(method, sent),
         };
         if lifecycle {

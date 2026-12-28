@@ -72,4 +72,6 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   ProtoViewer has no recorder, as its privacy policy says, nor has the app shell, whose manifest asks for no microphone.
 - #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in CtrlProxy and the app shell.
   `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.
+- #4094: `commerce.purchase` and `commerce.restore` run on a built-in fake store: `PrototypeStoreSession`, `PrototypeCommerceModule` and `PrototypePurchaseSheet`, registered in CtrlProxy and the app shell.
+  `test/fixtures/prototype-store/` is simee's, and the Kotlin rules replay it. `PrototypeModuleStore` keeps what both fakes store.
 - #4074: a scroll's `edgeEffect` is drawn as a gradient fade and `prototype_scroll_edge_effect_v1` is advertised.

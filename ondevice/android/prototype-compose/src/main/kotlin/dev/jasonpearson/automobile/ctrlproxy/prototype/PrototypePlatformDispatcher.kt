@@ -219,7 +219,7 @@ internal class PrototypePlatformDispatcher(
 
   /**
    * A queued outcome as the call gets it, since what it means can depend on the call: a queued pick
-   * names media items (#4055), and a queued sign-in still signs in (#4094).
+   * names media items (#4055), and a queued sign-in or purchase still takes effect (#4094).
    */
   private fun scriptedResult(
     call: Pending,
@@ -297,16 +297,17 @@ internal class PrototypePlatformDispatcher(
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
 
     /**
-     * How long a call may take, or null to wait. A permission dialog and the account chooser wait
-     * for the user even with a `timeoutMs`: an elapsed deadline must not report an error while the
-     * user can still answer. The share sheet waits too, unless the action sets `timeoutMs`: the
-     * default is far shorter than choosing where to share. Teardown still ends all three. The
-     * prompt of a [PrototypePromptingModule] comes before the deadline starts.
+     * How long a call may take, or null to wait. A permission dialog, the account chooser and the
+     * purchase sheet wait for the user even with a `timeoutMs`: an elapsed deadline must not report
+     * an error while the user can still answer. The share sheet waits too, unless the action sets
+     * `timeoutMs`: the default is far shorter than choosing where to share. Teardown still ends
+     * them all. The prompt of a [PrototypePromptingModule] comes before the deadline starts.
      */
     fun deadlineMs(action: PrototypePlatformAction): Long? =
       when (action.call) {
         "permissions.request",
-        PrototypeAuthModule.SIGN_IN -> null
+        PrototypeAuthModule.SIGN_IN,
+        PrototypeCommerceModule.PURCHASE -> null
         "share.open" -> action.timeoutMs?.toLong()
         else -> (action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()
       }

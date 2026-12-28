@@ -7,4 +7,4 @@
 - **MCP toolsets:** `lifecycle`
 - **Parameters:** `platform?; iOS: set?`
 
-List device types. Android: the hardware a new AVD follows (phone and tablet, the foldables pixel_fold and surface_duo, and the SDK definitions for Wear OS, TV, Automotive and Android XR's headset and glasses), each with its screen, the scale its dpi over 160; `create` takes its form factor, and a foldable's identifier as `device`
+List device types. Android: the hardware a new AVD follows (phone and tablet, the foldables pixel_fold and surface_duo, and the SDK definitions for Wear OS, TV, Automotive and Android XR's headset and glasses), each with its screen, the scale its dpi over 160, and the `families` a requirement's `hardware: {family}` may name it by (the narrowest first; absent for hardware in none); `create` takes its form factor, and a foldable's identifier as `device`

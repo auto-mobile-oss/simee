@@ -189,6 +189,7 @@ mod launchctl_slot;
 pub(crate) use sim_api_core::launchd_env;
 mod links;
 mod manufacturer_profile;
+mod mcp_front;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
@@ -244,6 +245,7 @@ pub mod settle;
 mod shrink;
 // `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
 pub mod shutdown;
+mod shutdown_all;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -334,9 +336,9 @@ pub use sim_camera::device::DeviceKind;
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
 
-/// A parameter `session_open`, `plan_runs` and `farm_status` take from the MCP server for a client
+/// A parameter `session_open`, `plan_runs`, `prototype_export` and `farm_status` take from the MCP server for a client
 /// limited to some devices: `{devices: [id], create?: bool}`, the only devices the session may take (and
-/// whether it may make one), whose runs count or that `headroom` counts. It only narrows a call; no schema lists it.
+/// whether it may make one), whose runs count, whose prototypes were shown or that `headroom` counts. It only narrows a call; no schema lists it.
 pub const WITHIN: &str = "_within";
 
 /// How `pools {name}` and `pool_delete` answer for a pool that isn't there.
@@ -516,6 +518,7 @@ pub fn default_device_set() -> Result<Option<String>, String> {
 }
 pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
+pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::{output_def, output_schema, output_schema_with_refs};
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
@@ -810,7 +813,7 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
     let mut session = make();
     // A socket connection is a lease holder of its own; its close ends the leases it holds.
     session.lease.bind();
-    serve_stream(stream, true, |m, p| methods::call(&mut session, m, p));
+    serve_stream(stream, true, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
 }
 
 /// Answers the requests on `stream` with `call`, one at a time, until it closes. Only the API's own
@@ -1086,7 +1089,10 @@ fn serve_until_signal(
 /// ([`awake::restore_on_exit`], through a session `make` makes) and the sockets are removed.
 #[cfg(unix)]
 fn shut_down(drain: Duration, make: MakeSession) {
-    if !shutdown::drain(drain) {
+    let until = std::time::Instant::now() + drain;
+    let ended = shutdown::drain(drain);
+    // The calls of the MCP front, when it serves beside the socket.
+    if !mcp_front::front().is_none_or(|f| f.drain(until.saturating_duration_since(std::time::Instant::now()))) || !ended {
         sim_core::serve_log::warn("sim_api", &format!("simee: calls still running after {} s: stopping anyway", drain.as_secs()));
     }
     stop_streams();

@@ -22,6 +22,8 @@
 //! `define_backend`, `clear_backend`, `backend_log`, `publish` and `mock_backends` on `show` (#2532) keep the
 //! mock backends its requests and channels may name, in this process ([`host::mocks`]).
 //!
+//! `serve` and `stop` (#2533) run a web page of the device's prototypes that follows them ([`preview`]).
+//!
 //! There is one path per platform (native: the socket). `adb` and `simctl` have no command that shows or
 //! patches a prototype, so `backend: stock` answers unsupported.
 
@@ -48,13 +50,16 @@ use crate::params::{need_str, str_param};
 
 mod assets;
 mod host;
+mod kept;
 mod link;
 mod media;
+mod preview;
 
 use assets::{Asset, assets, upload};
 pub(crate) use assets::{app_files, images};
 use host::Host;
 use host::mocks::{self, Mocks};
+pub(crate) use kept::{Kept, kept};
 use link::{Link, LinkError};
 
 /// How long `await_event` waits when `timeout_ms` doesn't say.
@@ -98,10 +103,12 @@ enum Action {
     BackendLog,
     Publish,
     Media,
+    Serve,
+    Stop,
 }
 
 /// Every action, by its name.
-const ACTIONS: [(&str, Action); 16] = [
+const ACTIONS: [(&str, Action); 18] = [
     ("show", Action::Show),
     ("patch", Action::Patch),
     ("dismiss", Action::Dismiss),
@@ -118,6 +125,8 @@ const ACTIONS: [(&str, Action); 16] = [
     ("backend_log", Action::BackendLog),
     ("publish", Action::Publish),
     ("media", Action::Media),
+    ("serve", Action::Serve),
+    ("stop", Action::Stop),
 ];
 
 /// What `simulate` sends.
@@ -160,6 +169,11 @@ struct Plan {
     media: Option<media::Ask>,
 }
 
+/// How often a connection that shows a prototype is read between calls, and for how long. CtrlProxy pings
+/// every 15 s, closes a connection that answered none for 60 s, and dismisses what it showed.
+const KEEP_EVERY: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(5) };
+const KEEP_WAIT: Duration = Duration::from_millis(20);
+
 /// How long a kept connection is read for what came since the last call, and how many frames of it.
 const PENDING_WAIT: Duration = Duration::from_millis(1);
 const PENDING_FRAMES: usize = 256;
@@ -188,11 +202,21 @@ pub(crate) struct State {
     hosted: BTreeSet<String>,
     /// What is done for them, on the open connection.
     host: Option<Host>,
+    /// Whether [`keep`] runs for the device.
+    kept: bool,
     /// The mock backends their requests and channels may name.
     mocks: Mocks,
+    /// The images last sent to the device, for the web preview.
+    images: Vec<assets::Image>,
+    preview: Option<preview::Preview>,
 }
 
 impl State {
+    /// Whether `device` shows a prototype over an open connection.
+    fn shows(&self, device: &str) -> bool {
+        self.clients.contains_key(device) && self.shown.get(device).is_some_and(|ids| !ids.is_empty())
+    }
+
     /// Whether a prototype shown on `device` may ask the host for something.
     fn wants_host(&self, device: &str) -> bool {
         self.shown.get(device).is_some_and(|ids| ids.iter().any(|id| self.hosted.contains(id)))
@@ -430,7 +454,13 @@ fn parse(p: &Value) -> Result<Plan, String> {
                 return Err("prototype: `dismiss` needs exactly one of `id` and `all: true`".into());
             }
         }
-        Action::Status => {}
+        Action::Status | Action::Serve => {}
+        Action::Stop => {
+            if plan.id.is_some() {
+                let why = "prototype: `stop` ends the device's preview server and takes no `id`; `dismiss` takes a prototype away";
+                return Err(sim_core::error_detail::coded("bad_request", why));
+            }
+        }
         Action::Inspect | Action::ListSaved => {
             if plan.id.is_some() {
                 return Err(format!("prototype: `{name}` lists every prototype; `id` is for the other actions"));
@@ -602,6 +632,11 @@ fn run_shared(shared: &Arc<Mutex<State>>, device: &str, plan: &Plan, connect: im
             let (shared, device, serial) = (shared.clone(), device.to_owned(), host.serial);
             std::thread::spawn(move || pump(&shared, &device, serial));
         }
+        if !state.kept && state.shows(device) {
+            state.kept = true;
+            let (shared, device) = (shared.clone(), device.to_owned());
+            std::thread::spawn(move || keep(&shared, &device));
+        }
         return answer;
     }
     let started = Instant::now();
@@ -614,6 +649,23 @@ fn run_shared(shared: &Arc<Mutex<State>>, device: &str, plan: &Plan, connect: im
             return Ok(answer);
         }
         std::thread::sleep(AWAIT_YIELD);
+    }
+}
+
+/// Reads `device`'s connection between calls for as long as it shows a prototype. That answers the device's
+/// pings, without which it closes the connection and takes the prototype off the screen. [`pump`] does it
+/// more often while a prototype asks for the host.
+fn keep(shared: &Mutex<State>, device: &str) {
+    loop {
+        std::thread::sleep(KEEP_EVERY);
+        let mut state = lock(shared);
+        if !state.shows(device) {
+            state.kept = false;
+            return;
+        }
+        if state.host.is_none() {
+            serve(&mut state, device, KEEP_WAIT);
+        }
     }
 }
 
@@ -685,7 +737,9 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
     // One connection serves every message of a call, files included.
     let mut connect = Some(connect);
     let mut connect = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
-    match plan.action {
+    let recorded = matches!(plan.action, Action::Show | Action::Patch);
+    let media = matches!(plan.action, Action::Media);
+    let answer = match plan.action {
         Action::Media => media::run(state, device, plan, &mut connect, now_ms),
         Action::Status => status(state, device, plan.id.as_deref()),
         Action::Show => show(state, device, plan, connect, now_ms),
@@ -695,6 +749,8 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
             let reply = exchange(state, device, connect, Request::new("inspect_prototypes", json!({})).map_err(|e| e.to_string())?)?;
             Ok(Value::Object(reply.body))
         }
+        Action::Serve => preview::serve(state, device, plan.id.as_deref()),
+        Action::Stop => Ok(preview::stop(state)),
         Action::Simulate => simulate(state, device, plan, connect),
         Action::Save => save(state, device, plan, connect),
         Action::ListSaved => {
@@ -713,7 +769,14 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
         Action::DefineBackend | Action::ClearBackend | Action::BackendLog | Action::Publish => {
             mocked(&state.mocks, plan).map_err(|e| format!("prototype: {e}"))
         }
+    };
+    // `media {op: inject, into}` patches the spec, and then answers its revision.
+    let patched = media && answer.as_ref().is_ok_and(|a| a.get("revision").is_some());
+    if let Some(preview) = state.preview.as_ref().filter(|_| recorded || patched) {
+        // A refused patch too: it may have recorded what the device holds.
+        preview.changed();
     }
+    answer
 }
 
 /// An action on a mock backend, which is this process's alone: the device isn't asked.

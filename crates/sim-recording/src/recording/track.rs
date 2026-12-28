@@ -792,6 +792,50 @@ mod tests {
     use super::*;
     use crate::recording::events::{LogLine, Sample};
 
+    /// `SIMEE_TEST_FULL_DISK`: a directory on a small file system of its own, which this fills (#5615).
+    #[test]
+    #[ignore = "fills the file system it is given: scripts/check-volumes.sh"]
+    fn a_really_full_disk_ends_a_track_at_a_whole_line() {
+        let full = std::path::PathBuf::from(std::env::var_os("SIMEE_TEST_FULL_DISK").unwrap());
+        let path = full.join("events.jsonl");
+        let line = |i: i64| format!("{{\"t\":{i},\"text\":\"{}\"}}", "x".repeat(1000)).into_bytes();
+        let mut sink = DiskSink::open(&path).unwrap();
+        for i in 0..100 {
+            sink.append(i, &line(i));
+        }
+        sink.flush();
+        assert!(sink.error().is_none());
+        let ballast = sim_core::scratch::Ballast::fill(&full, 1 << 20);
+        let mut tried = 100;
+        while sink.error().is_none() && tried < 100_000 {
+            sink.append(tried, &line(tried));
+            sink.flush();
+            tried += 1;
+        }
+        assert_eq!(sink.error().map(io::Error::kind), Some(io::ErrorKind::StorageFull));
+        drop(sink);
+
+        // Read as it is on the full disk, and again once there is space.
+        let whole = |rows: &[Row]| rows.iter().zip(0..).all(|(r, i)| r.t_ns == i && r.line == line(i));
+        let read = || {
+            let page = TrackReader::open(&path).unwrap().range(0, i64::MAX, 100_000, None).unwrap();
+            assert!(page.next.is_none(), "one page has them all");
+            page.rows
+        };
+        let rows = read();
+        assert!(rows.len() >= 100 && whole(&rows), "{} rows", rows.len());
+        drop(ballast);
+        let mut again = TrackWriter::open(&path).unwrap();
+        let next = again.lines() as i64;
+        again.append(next, &line(next)).unwrap();
+        again.flush().unwrap();
+        let rows = read();
+        assert!(rows.len() as i64 == next + 1 && whole(&rows), "{} rows, {next} before", rows.len());
+        for f in [&path, &index_path(&path)] {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+
     /// The two readers page the same rows alike, both ways, from any cursor and range.
     #[test]
     fn rows_in_memory_page_as_a_file_does() {

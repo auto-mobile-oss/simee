@@ -19,8 +19,8 @@ use emu_x86math::{REGIONS, Regions, line_mask};
 
 use crate::index::{self, Index};
 use crate::siblings::Siblings;
-use crate::table::{Packed, Table, Writer};
-use crate::{BlockId, Host, Link, Linked, PageId, Patch};
+use crate::table::{Packed, Placed, Table, Writer};
+use crate::{BlockId, CacheId, Host, Link, Linked, PageId, Patch};
 
 /// A block or an exit: its region in the top 4 bits, its index there below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +182,8 @@ const PAGES: usize = 1 << 16;
 
 #[derive(Debug)]
 pub struct Books {
+    /// The cache's.
+    id: CacheId,
     pub regions: Regions,
     region: Vec<Region>,
     pub index: Arc<Index>,
@@ -268,8 +270,9 @@ impl Packed {
 }
 
 impl Books {
-    pub fn new(regions: Regions) -> Books {
+    pub fn new(id: CacheId, regions: Regions) -> Books {
         Books {
+            id,
             index: Arc::new(Index::new(&regions)),
             // About a block for each.
             siblings: Arc::new(Siblings::new((REGIONS * regions.region_size() / 256) as usize)),
@@ -456,7 +459,7 @@ impl Books {
     }
 
     pub fn publish(&mut self, table: &Table, key: Packed, id: BlockId, entry: u32) {
-        table.insert(&mut self.writer, key, crate::Block { id, entry });
+        table.insert(&mut self.writer, key, Placed { id, entry });
     }
 
     /// Links an exit, if it can go to `to`.
@@ -494,7 +497,7 @@ impl Books {
         let exit = self.exit(e);
         (exit.to, exit.next, exit.prev) = (t, to.incoming, NONE);
         self.block(t).incoming = e;
-        host.patch(Patch { at: was.at, to: arrives });
+        host.patch(Patch { of: self.id, at: was.at, to: arrives });
         Linked::Done
     }
 
@@ -522,10 +525,11 @@ impl Books {
         table.remove(&mut self.writer, key, id);
         let mut e = r.incoming;
         while let Some(at) = e.get() {
+            let of = self.id;
             let exit = self.exit(at);
             exit.to = NONE;
             e = exit.next;
-            let patch = Patch { at: exit.at, to: exit.stub };
+            let patch = Patch { of, at: exit.at, to: exit.stub };
             if going != Some(at.region()) {
                 host.patch(patch);
             }
@@ -644,7 +648,7 @@ impl Books {
                 if to != NONE {
                     self.unlink(e);
                     if !stopped {
-                        host.patch(Patch { at, to: stub });
+                        host.patch(Patch { of: self.id, at, to: stub });
                     }
                 }
             }
@@ -678,7 +682,7 @@ mod tests {
     /// The guest maps pages, jumps there, and nothing is ever translated.
     #[test]
     fn pages_without_blocks_cost_a_bounded_amount() {
-        let mut b = Books::new(Regions::new(1 << 16).expect("room"));
+        let mut b = Books::new(CacheId::new(), Regions::new(1 << 16).expect("room"));
         let key = |n: u64| Packed { pc: n << 12, place: (n % 7) << 24 | 0x4e };
         let new = |n| New {
             key: key(n),

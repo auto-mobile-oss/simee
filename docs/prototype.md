@@ -88,6 +88,46 @@ What the page doesn't do yet:
 - A JPEG's rotation tag is applied on every frame, though Android ignores it.
 - A page holds one revision of one prototype.
 
+### A page that follows the prototype
+
+`simee prototype <device> serve --id home`, with `simee serve` running, prints the address of a page that draws
+the prototype as last shown and loads it again on each `show` and `patch`. `url` is the list of the device's
+prototypes, `page_url` the one asked for; add `&frame=iphone-16` to it for another device frame. Images are the
+ones sent with `show` or `save`. A page loaded again starts at the first screen.
+
+The server is a thread of the process that answered the call and ends with it, on `stop`, or after 30 minutes
+with no page open. It listens on a free port of 127.0.0.1 and nowhere else, and answers `GET` only. The address
+holds a random token (128 bits), new each time it starts. A request without it gets a 404, one whose `Host`
+isn't `127.0.0.1` or `localhost` with that port a 421, and one whose `Origin` is another site a 403.
+AutoMobile's server can also listen on the network (`remote`) and at a `port` or idle time of the caller's
+choice; this one doesn't.
+
+## As an MCP resource
+
+An MCP client reads a prototype this server has shown by its id, in each of `prototype_export`'s formats. `{id}`
+is percent-encoded as one path segment, and AutoMobile's spelling (`automobile:prototype/{id}/web`) names the same
+resource.
+
+| URI | Contents |
+| --- | --- |
+| `simee://prototype/{id}/web{?device,frame,revision}` | The web page above (`text/html`), with the images its device was sent. Without `frame`, `pixel-9`, or `iphone-16` when it was shown on iOS |
+| `simee://prototype/{id}/embed{?device,revision}` | The embed envelope (`application/json`) |
+| `simee://prototype/{id}/compose{?device,revision}` | Jetpack Compose source (`text/x-kotlin`) |
+| `simee://prototype/{id}/swiftui{?device,revision}` | SwiftUI source (`text/x-swift`) |
+
+- `revision` is one of the 20 kept at most; without it, the latest. `_meta` holds `device`, `revision`, `revisions`
+  (the kept ones), `deviceRevision` when it is known, `frame` (web), `sha256` and `warnings`.
+- A dismissed prototype still answers until the server ends. One that was only saved doesn't, as in AutoMobile.
+- An id shown on several devices is refused until `device` names one. AutoMobile keeps one history an id, so it
+  has no such parameter.
+- The tool does the same: `prototype_export {id, format, device?, revision?}`. A read writes no file.
+- A subscription says when the prototype has a new revision.
+- A client limited to some devices is told a prototype shown on another was never shown.
+
+Not in it: `variant` and `mcpSessionId`, since simee keeps no variant groups and doesn't record which client showed
+a revision (a URI with either is not found); `frame` for `compose` and `swiftui`, whose source has no preview to
+size; and `resources/list`, which has the templates but not each shown id.
+
 ## As an Android app of its own
 
 `simee prototype-stamp spec.json -o news.apk` writes a signed APK, which `simee install` puts on a device
@@ -228,6 +268,8 @@ device. It works the same way on Android and on iOS simulators:
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
 | `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
+| `event: commerce.entitlementsChanged` with `data: {productId, change}` | a held product changes: `renew`, `expire`, `refund`, `gracePeriod` or `billingRetry`; the handler runs when what is held changed |
+| `event: commerce.entitlementsChanged` with `data: {transactionId, resolution}` | the open `pending` or `deferred` purchase is `approved` or `declined` |
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
 | `call: mediaLibrary.pick` or `camera.capture` with `outcome: {result: {files: [...]}}` | the next one gets those host files, as device media items (below) |
@@ -461,8 +503,53 @@ iOS prototype agent. ProtoViewer and an embedded prototype view don't have it. O
 app signed without an application identifier can't use the Keychain: there the agent doesn't advertise
 `prototype_platform_auth_v1`, and refuses the spec with the reason.
 
-Not yet: a fake store. A spec with `commerce` validates, but no runtime runs `purchase` or `restore`, and none
-advertises `prototype_platform_commerce_v1`. Real identity providers are not planned here.
+Real identity providers are not planned here.
+
+## Selling with the built-in fake store
+
+A spec with a `commerce` block and `commerce` in `requires.platform` can sell its catalog's products
+without any store on Android (#4094); iOS doesn't have it yet. `commerce.purchase {productId}` opens a sheet that the runtime draws in the
+prototype's own window: titled "Simulated purchase", marked "No real charge", with the product's title, its
+price as the block writes it ("7 days free, then 4.99 USD per month"), Cancel and Confirm. It copies no
+store's look and asks for no payment details. The buttons carry the ids `__purchaseSheet/cancel` and
+`__purchaseSheet/confirm`. A tap outside the sheet, or Back on Android, cancels.
+
+- **Buying** answers `{status: "purchased", transactionId}`, written to `into` when the action has one, and sets
+  `/platform/commerce/lastTransaction` to `{transactionId, productId, status}`. A subscription or a
+  non-consumable joins `/platform/commerce/entitlements` (`{productId: "active"}`) and
+  `commerce.entitlementsChanged` runs its handler with `{productId, change: "purchased"}`; a consumable
+  changes only the last transaction. If `/data` can't hold the result or the device can't store the
+  purchase, the call fails with `platform_error` and nothing is bought.
+- **What can't be bought** fails with `platform_error` before any sheet opens: a product the catalog
+  doesn't list, or one already held ("pro is already owned"). A second purchase while the sheet is open is
+  `too_many_in_flight`.
+- **Subscriptions end** after the trial and one `period`, with `change: "expire"`; they don't renew by
+  themselves. A day is 24 hours, a month 30 days and a year 365. One without a `period` doesn't end by itself. The
+  time counts while the prototype is away, and what ended then is reported at the next show.
+  `advance_time_ms` brings every end closer by that much, and that outlives a relaunch.
+- **Relaunch and restore.** The entitlements and the last transaction are kept per prototype id, encrypted
+  as the fake sign-in is, and the next show of that id starts with them. `commerce.restore` reads them
+  again and answers `{entitlements: {productId: status}}`; it changes nothing that was there.
+  `clear_storage` deletes them and empties the prototype if it is shown.
+- **From the host**, `simulate` with `call: commerce.purchase` answers the next purchase without the sheet:
+  `{result: {status: "purchased"}}`, `"deferred"` or `"pending"` (nothing is held yet), each with a
+  `transactionId` of your own if you like, or `{error: {code, message?}}`. `cancelled` stays; any other
+  code arrives as `platform_error`. Send `commerce.entitlementsChanged` with `{transactionId, resolution}` to
+  settle a deferred or pending purchase; only the last transaction can be open. With `{productId, change}`,
+  `renew` starts a new period now, without the trial, `gracePeriod` and `billingRetry` hold the subscription
+  until the next change, and `expire` and `refund` end it.
+
+The spec contract leaves two things open, and this is simee's reading of them. Its closed list of error codes has
+none for a product that is already held, so that is `platform_error` with the message "<id> is already owned".
+It names no way to settle a deferred or pending purchase, so the host does, with
+`commerce.entitlementsChanged {transactionId, resolution}`.
+
+A transaction id names a simulated purchase and proves nothing: there is no receipt and no token. Logs don't
+carry it, and a failed write is reported by the error's type alone.
+
+`status` reports the module's mode as `fake`. CtrlProxy and the Android app shell have it, not ProtoViewer,
+an embedded prototype view or, so far, the iOS prototype agent. Google Play Billing and StoreKit are not
+planned here.
 
 ## Input and errors
 

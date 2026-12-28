@@ -273,6 +273,26 @@ Which file systems have what, tested by `scripts/check-volumes.sh`:
 
 Run the devices of a network drive from one machine only.
 
+## A volume that moves to another host
+
+Put what must outlive a machine on the volume, and what can be made again on the machine's own disk:
+
+| On the volume | On the local disk |
+|---|---|
+| State: `SIMEE_STATE_DIR` | Cache: `SIMEE_CACHE_DIR` |
+| The SDK with its system images: `ANDROID_HOME` | Locks and sockets: `SIMEE_RUN_DIR` |
+| Devices: `SIMEE_AVD_DIR` | |
+| Kept downloads, if you want them: `SIMEE_DOWNLOAD_DIR` | |
+
+Mount it at the same path on every host, and use it from one host at a time: a file system such as ext4 or XFS is damaged when two
+hosts mount it at once. simee can't see that a device runs on another host.
+
+The next host then boots the devices without downloading anything, also when the last one went away while they ran. PID files left by
+the old host don't count there, on Linux. On macOS, one that names a PID now used by another program can still make a device look
+running if your home folder moved along; remove `~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini` then. What a device loses
+when its host goes away depends on `emu -disk-cache`: with the default, up to everything since its last orderly stop.
+`scripts/ci/moved-volume.sh` tests this on Linux with namespaces standing in for the hosts.
+
 ## A full disk
 
 When the host has no space left for something an Android guest writes, the write waits. `emu` tries it again twice a second until there is
@@ -283,6 +303,12 @@ wait for the write look hung, and may crash if it takes minutes; Android itself 
   writes wait and for how long), and so does the console's `disk status`.
 - Shutting the device down still works. The waiting writes fail then, and `emu` says how many.
 - Only "no space" and "over quota" wait. Any other write error goes to the guest at once.
+
+What simee itself writes fails with an error instead of waiting:
+
+- A clone leaves no half-made image behind.
+- A download names the disk and what is free. What arrived is kept, and the next try goes on from there.
+- A recording's event tracks end at the last whole line that fit, and can be read on the full disk.
 
 ## A drive that isn't there
 
@@ -311,7 +337,8 @@ time was small or none. Boot one at a time on such a disk (`--concurrency 1`), a
 neither were iOS simulators on a slow disk.
 
 By default a guest's `fsync` doesn't wait for the drive, so a slow disk costs it nothing. With `emu -disk-cache fsync` it does:
-boots take about as long, but an app that syncs many small files waits for the disk each time.
+boots take about as long, but an app that syncs many small files waits for the disk each time. The default has a price when the
+host dies: [farm.md](farm.md#with-no-notice).
 
 To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
 
