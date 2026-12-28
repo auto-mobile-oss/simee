@@ -34,17 +34,29 @@ const STEPS: [(&str, &str); 18] = [
     ("text hello", "hello"),
 ];
 
-/// The answer of `simee host-app`, with whether it exited 0.
+/// The answer of `simee host-app`, with whether it exited 0. The app runs confined, as it does for anyone; on a Linux
+/// kernel that can't confine a process it runs as this user and says so, unless `SIMEE_REQUIRE_SANDBOX` is set
+/// (the CI job that runs it sets it), which makes that a failure.
 fn host_app(args: &[&str]) -> (bool, Value) {
-    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
-    simee.arg("host-app").args(args).arg("--json");
-    // Linux has no sandbox yet, and an app isn't run without one unasked.
-    if !cfg!(target_os = "macos") {
-        simee.arg("--no-sandbox");
+    let run = |unconfined: bool| {
+        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+        simee.arg("host-app").args(args).arg("--json");
+        if unconfined {
+            simee.arg("--no-sandbox");
+        }
+        simee.output().expect("simee runs")
+    };
+    let mut out = run(false);
+    let refused = String::from_utf8_lossy(&out.stderr).contains("it can't be confined");
+    if refused && std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_none() {
+        eprintln!("NOT CONFINED: this kernel can't confine the app, so it runs as you: {}", String::from_utf8_lossy(&out.stderr).trim());
+        out = run(true);
     }
-    let out = simee.output().expect("simee runs");
     let text = String::from_utf8_lossy(&out.stdout);
-    let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    if std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_some() {
+        assert_eq!(v["sandboxed"], true, "the app ran unconfined, where it must be confined: {v:#}");
+    }
     (out.status.success(), v)
 }
 

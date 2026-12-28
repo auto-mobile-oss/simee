@@ -25,6 +25,7 @@ allow = [
   { files = "crates/emu-sparse/src/{macos,windows}.rs", why = "macOS: fcntl(F_PUNCHHOLE) and getattrlist for a file's private size; Windows: DeviceIoControl and GetFileInformationByHandleEx (FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA, FILE_STANDARD_INFO's allocation size)" },
   { files = "desktop/src/{surface,app_id}.rs", why = "the zero-copy bridge; one Windows shell call, the AppUserModelID" },
   { files = "docs/research/x86-translator/*.rs", why = "an experiment nothing links: the machine code a CPU translator would emit, timed on a hosted runner" },
+  { files = "crates/emu-hostart/src/sandbox_linux.rs", why = "Linux's confinement of an app's process: Landlock, seccomp and close_range through `libc::syscall`, which neither std nor rustix wraps, and `pre_exec`" },
   { files = "crates/sim-camera/src/{avf,mf,v4l2}.rs", why = "AVFoundation capture; Windows Media Foundation capture, device notifications and the camera privacy keys (COM and registry calls); V4L2 ioctls" },
 ]
 
@@ -48,6 +49,7 @@ files = ["**/Cargo.toml"]
 pattern = '^\[lints\.'
 allow = [
   { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-whpx,emu-x86run,emu-elfload,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
+  { files = "crates/emu-hostart/Cargo.toml", why = "denies `unsafe` for the crate and allows it in one module, `sandbox_linux.rs`" },
   { files = "apps/emu/Cargo.toml", why = "an unsafe boundary: `shutdown_signals` and the console control handler" },
   { files = "{desktop,website}/Cargo.toml", why = "a separate workspace with its own lints (desktop/ has the zero-copy bridge)" },
 ]

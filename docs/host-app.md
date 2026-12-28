@@ -32,10 +32,12 @@ screen's 420 dpi. It unpacks them once and keeps the last few. Parts of differen
 ## The sandbox
 
 The app's code is confined before it starts. It can write only in its run's own folder, which is gone afterwards, and
-read that, the runtime, its APK and macOS's own system files. It has no network, can't start or signal another program,
-and gets none of your shell's environment. The answer has `sandboxed: true`.
+read that, the runtime, its APK and the system files its runtime needs. It has no network of any kind, can't start
+another program, can't signal, trace or read the memory of another process (yours included), and gets none of your
+shell's environment and none of your open files. The answer has `sandboxed: true`.
 
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
+<<<<<<< Updated upstream
   files and network. Use that only for an app of your own.
 - On a Mac it is `sandbox-exec`, tried before each run. Apple marks that program as deprecated and still ships it (seen in
   macOS 27.3.1).
@@ -44,6 +46,39 @@ and gets none of your shell's environment. The answer has `sandboxed: true`.
 - **Linux has no sandbox yet** (#5814), so a run there needs `--no-sandbox`.
 - An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
   `--timeout-s`.
+=======
+  files and network. Use that only for an app of your own. Each run first starts a process confined the same way and has
+  it try to read, create and truncate a file outside, open a socket of each kind, attach to and signal this process,
+  set up io_uring and start a program; the run is refused if one of them works.
+- **On a Mac it is `sandbox-exec`.** Apple marks that program as deprecated and still ships it (seen in macOS 27.3.1).
+- **On Linux (x86-64) it is the kernel's own, no helper program and no root:** [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+  for files and a seccomp filter for system calls, both set in the app's process just before it starts. It needs
+  **Landlock version 3, Linux 6.2**: `landlock` in the list of `cat /sys/kernel/security/lsm`. Version 3 is the first that stops `truncate` on a file the app may only
+  read; before it the filter would have to forbid `truncate` altogether, and the run's own folder couldn't be shrunk.
+  A kernel with less, with Landlock off, or another CPU is refused with the feature it lacks and `--no-sandbox`; the app
+  never runs half confined. User namespaces aren't used, so nothing about them (a container, AppArmor's restriction of
+  them on Ubuntu) matters.
+- What it may read besides the run's folder, the runtime and its APK: the program's loader and libraries (the ones
+  `ld.so --list` names, glibc's), `/etc/ld.so.cache` for the loader, `/dev/urandom` for random numbers,
+  `/sys/devices/system/cpu` for the processors ART may use, and its own `/proc/PID` for its memory map and its threads.
+  Another process's `/proc/PID`, with its memory and environment, is not there to read.
+- What the filter refuses (with `EPERM`) besides all of `socket`: connecting, binding and accepting on an inherited
+  socket; `ptrace`, `process_vm_readv`, `pidfd_open` and `kcmp`; a signal to anything but the process itself; io_uring,
+  file handles (`open_by_handle_at`), `execveat`, `memfd_create`, `userfaultfd`, `bpf` and `perf_event_open`; namespaces,
+  mounts and kernel modules; and a file's mode, owner, times and attributes by name, which Landlock doesn't cover.
+  `clone3` answers "not implemented", which glibc takes as a cue to use `clone`, whose namespace flags are refused.
+  Calls of another architecture, and x32's, end the process.
+- **Measured:** the Playground's 18 steps take as long with the filter as without (about 20 s each way, three runs each, on
+  Linux 6.1 with the filter alone, as that kernel has no Landlock): ART runs with no `memfd_create` for its JIT, and
+  `userfaultfd` for its garbage collector is refused as well.
+- **On macOS `host_app` hasn't been tested with System Integrity Protection on**, which is how macOS ships. The runs so
+  far were on Macs with it off.
+- **What it doesn't stop.** An app can still see whether a file exists anywhere on the machine and read its size, times and
+  owner (Landlock has no right for that), use as much processor time and memory as it likes until `--timeout-s`, and
+  start threads and child processes (but no other program), change the priority or processor of another process of
+  yours, and run code of its own that it writes into its own memory. Landlock before version 6 doesn't scope signals or
+  abstract sockets; the filter does the same on every version.
+>>>>>>> Stashed changes
 
 ## Native libraries
 

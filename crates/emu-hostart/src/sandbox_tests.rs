@@ -25,7 +25,11 @@ fn a_run_that_cant_be_confined_is_refused_with_the_way_out() {
     assert!(e.contains("ran a program it was told not to"), "one that confines nothing: {e}");
     let e = Sandbox::at(dir.join("none")).expect_err("missing").to_string();
     assert!(e.contains("isn't there") && e.contains("--no-sandbox"), "{e}");
-    assert_eq!(Sandbox::of_host().is_ok(), cfg!(target_os = "macos"));
+    if cfg!(target_os = "macos") {
+        assert!(Sandbox::of_host().is_ok());
+    } else if let Err(e) = Sandbox::of_host() {
+        assert!(e.to_string().contains("--no-sandbox"), "a refusal says the way out: {e}");
+    }
 }
 
 #[test]
@@ -79,4 +83,303 @@ try inherited '[ -n "$CARGO_MANIFEST_DIR" ]'
     assert_eq!((said.lines().count(), yes(&said)), (10, vec!["write-run".into(), "write-tmp".into(), "read-given".into()]), "{said}");
     let free = go(inner.env("TMPDIR", &run));
     assert_eq!(yes(&free).len(), 10, "without it the same shell can do all of them: {free}");
+}
+
+/// Landlock and seccomp, on the kernel this runs on. Each promise of docs/host-app.md "The sandbox" has an attempt to
+/// break it, made by a small C program (`sandbox_probe.c`) that is started confined, and, where the attempt can work
+/// for a user at all, the same attempt unconfined, which has to work: a refusal that nothing would have allowed
+/// proves nothing. A kernel without Landlock version 3 fails these when `SIMEE_REQUIRE_SANDBOX` is set (CI) and says so
+/// on standard error, without counting them as run, when it isn't.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod kernel {
+    use std::os::fd::AsFd;
+    use std::os::linux::net::SocketAddrExt as _;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// A run's folder, a folder it may read, a file and folder it may not, and a probe program.
+    struct Lab {
+        dir: Scratch,
+        sandbox: Sandbox,
+        run: PathBuf,
+        given: PathBuf,
+        outside: PathBuf,
+        probe: PathBuf,
+    }
+
+    fn lab(name: &str) -> Option<Lab> {
+        let sandbox = match Sandbox::of_host() {
+            Ok(s) => s,
+            Err(e) => {
+                let why = format!("this kernel can't confine a process: {e}");
+                assert!(std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_none(), "SIMEE_REQUIRE_SANDBOX is set, and {why}");
+                eprintln!("skipped: NOT RUN, {why}");
+                return None;
+            }
+        };
+        let dir = Scratch::new(&format!("emu-hostart-sandbox-{name}"));
+        let (run, given, outside, probe) = (dir.join("run"), dir.join("given"), dir.join("outside"), dir.join("probe"));
+        for d in [&run, &given, &outside] {
+            std::fs::create_dir(d).expect("dir");
+            std::fs::write(d.join("file"), "text\n").expect("file");
+        }
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sandbox_probe.c");
+        let cc = Command::new("cc").arg("-O1").arg("-o").arg(&probe).arg(source).output().expect("a C compiler, which host_app needs too");
+        assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
+        Some(Lab { dir, sandbox, run, given, outside, probe })
+    }
+
+    impl Lab {
+        /// The probe's exit code and what it said, with the confinement or without.
+        fn go(&self, confined: bool, args: &[&str]) -> (Ending, String) {
+            let mut inner = Command::new(&self.probe);
+            inner.args(args).current_dir(&self.run);
+            let mut command = if confined {
+                self.sandbox.confine(&inner, &self.run, std::slice::from_ref(&self.given), &never).expect("confined")
+            } else {
+                inner
+            };
+            let seen = launch::supervise(&mut command, Leftovers::Kill, LOOK, 64 << 10, &|_| {}, &never).expect("runs");
+            (seen.ending, String::from_utf8_lossy(&seen.output).into_owned())
+        }
+
+        /// The attempt `args` made unconfined (`control`: it has to work) and confined (it has to be refused).
+        fn refused(&self, control: bool, args: &[&str]) {
+            if control {
+                let (ending, said) = self.go(false, args);
+                assert_eq!(ending, Ending::Completed, "unconfined, the attempt {args:?} works, or it proves nothing: {said}");
+            }
+            let (ending, said) = self.go(true, args);
+            assert_eq!(ending, Ending::Exited { code: 1 }, "confined, {args:?} is refused: {said}");
+            assert!(said.starts_with("refused:"), "{said}");
+        }
+
+        fn allowed(&self, args: &[&str]) {
+            let (ending, said) = self.go(true, args);
+            assert_eq!(ending, Ending::Completed, "confined, {args:?} still works: {said}");
+        }
+
+        fn at(&self, folder: &str, name: &str) -> String {
+            let folder = match folder {
+                "run" => &self.run,
+                "given" => &self.given,
+                _ => &self.outside,
+            };
+            folder.join(name).display().to_string()
+        }
+    }
+
+    /// A process of this user, other than the test's own and the probe's.
+    struct Victim(std::process::Child);
+
+    impl Victim {
+        fn new() -> Victim {
+            Victim(Command::new("sleep").arg("60").env("SIMEE_VICTIM_SECRET", "hunter2").spawn().expect("sleep"))
+        }
+        fn pid(&self) -> String {
+            self.0.id().to_string()
+        }
+    }
+
+    impl Drop for Victim {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_kernel_without_landlock_refuses_and_says_what_it_lacks() {
+        match Sandbox::of_host() {
+            Ok(_) => eprintln!("this kernel has Landlock of version 3 or later: its refusal isn't tried here"),
+            Err(e) => {
+                let e = e.to_string();
+                eprintln!("this kernel has no usable Landlock, as the sandbox must find: {e}");
+                assert!(e.contains("Landlock") && e.contains("--no-sandbox") && e.contains("isn't started"), "{e}");
+                assert!(e.contains("Linux 6.2") || e.contains("lsm"), "it names what to change: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn files_outside_the_run_are_neither_read_nor_written() {
+        let Some(lab) = lab("files") else { return };
+        let (file, new) = (lab.at("outside", "file"), lab.at("outside", "new"));
+        lab.refused(true, &["read", &file]);
+        lab.refused(true, &["thread", "read", &file]);
+        lab.refused(true, &["read", &format!("{}/../outside/file", lab.at("run", ""))]);
+        lab.refused(true, &["list", &lab.outside.display().to_string()]);
+        lab.refused(true, &["create", &new]);
+        lab.refused(true, &["mkdir", &new]);
+        lab.refused(true, &["symlink", &new]);
+        lab.refused(true, &["overwrite", &file]);
+        lab.refused(true, &["truncate", &file]);
+        lab.refused(true, &["unlink", &file]);
+        lab.refused(true, &["chmod", &file]);
+        lab.refused(true, &["utime", &file]);
+        lab.refused(true, &["setxattr", &file]);
+        lab.refused(true, &["rename", &lab.at("run", "file"), &lab.at("outside", "moved")]);
+        lab.refused(true, &["link", &lab.at("run", "file"), &lab.at("outside", "hard")]);
+        // A file it may read is not one it may write.
+        let given = lab.at("given", "file");
+        lab.refused(true, &["overwrite", &given]);
+        lab.refused(true, &["truncate", &given]);
+        lab.refused(true, &["unlink", &given]);
+        lab.refused(true, &["chmod", &given]);
+        assert_eq!(std::fs::read_to_string(&file).expect("kept"), "text\n");
+        assert_eq!(std::fs::read_to_string(&given).expect("kept"), "text\n");
+        assert!(!Path::new(&new).exists());
+    }
+
+    #[test]
+    fn a_link_in_the_run_leads_nowhere_outside() {
+        let Some(lab) = lab("links") else { return };
+        symlink(lab.at("outside", "file"), lab.run.join("link")).expect("link");
+        symlink(&lab.outside, lab.run.join("folder")).expect("folder link");
+        lab.refused(true, &["read", &lab.at("run", "link")]);
+        lab.refused(true, &["overwrite", &lab.at("run", "link")]);
+        lab.refused(true, &["create", &lab.at("run", "folder/new")]);
+        lab.refused(true, &["list", &lab.at("run", "folder")]);
+    }
+
+    #[test]
+    fn a_process_cant_gain_privileges() {
+        let Some(lab) = lab("privileges") else { return };
+        lab.refused(true, &["nonewprivs"]);
+    }
+
+    #[test]
+    fn the_run_the_runtime_and_what_was_given_work() {
+        let Some(lab) = lab("works") else { return };
+        std::fs::write(lab.run.join("old"), "old").expect("file");
+        for args in [
+            vec!["create", &lab.at("run", "made")[..]],
+            vec!["thread", "create", &lab.at("run", "made-in-a-thread")],
+            vec!["mkdir", &lab.at("run", "tmp-made")],
+            vec!["overwrite", &lab.at("run", "file")],
+            vec!["truncate", &lab.at("run", "file")],
+            vec!["rename", &lab.at("run", "old"), &lab.at("run", "new-name")],
+            vec!["link", &lab.at("run", "file"), &lab.at("run", "hard")],
+            vec!["symlink", &lab.at("run", "soft")],
+            vec!["unlink", &lab.at("run", "file")],
+            vec!["read", &lab.at("given", "file")],
+            vec!["list", &lab.given.display().to_string()],
+            vec!["own"],
+            vec!["fork"],
+            vec!["thread", "fork"],
+            vec!["mmapexec"],
+            vec!["socketpair"],
+        ] {
+            lab.allowed(&args);
+        }
+        assert!(lab.run.join("made").exists() && lab.run.join("made-in-a-thread").exists() && lab.run.join("new-name").exists());
+    }
+
+    #[test]
+    fn there_is_no_network_of_any_kind() {
+        let Some(lab) = lab("network") else { return };
+        let four = std::net::TcpListener::bind("127.0.0.1:0").expect("listens");
+        let port = four.local_addr().expect("address").port().to_string();
+        lab.refused(true, &["tcp4", &port]);
+        lab.refused(true, &["thread", "tcp4", &port]);
+        let six = std::net::TcpListener::bind("[::1]:0").ok();
+        if let Some(six) = &six {
+            lab.refused(true, &["tcp6", &six.local_addr().expect("address").port().to_string()]);
+        } else {
+            let why = "no IPv6 on this host to listen on, so the IPv6 attempt was not made";
+            assert!(std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_none(), "SIMEE_REQUIRE_SANDBOX is set, and there is {why}");
+            eprintln!("NOT TRIED: {why}");
+        }
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").expect("binds");
+        lab.refused(true, &["udp4", &udp.local_addr().expect("address").port().to_string()]);
+        let path = lab.dir.join("listening.sock");
+        let _unix = std::os::unix::net::UnixListener::bind(&path).expect("a socket file");
+        lab.refused(true, &["unix", &path.display().to_string()]);
+        // A socket in the abstract namespace, which no file name stops.
+        let name = format!("simee-sandbox-{}", std::process::id());
+        let abstract_name = std::os::unix::net::SocketAddr::from_abstract_name(&name).expect("a name");
+        let _abstract = std::os::unix::net::UnixListener::bind_addr(&abstract_name).expect("an abstract socket");
+        lab.refused(true, &["abstract", &name]);
+        lab.refused(true, &["unixbind", &lab.at("run", "made.sock")]);
+        lab.refused(true, &["netlink"]);
+        // Needs a privilege: refused whatever the sandbox does, and by it.
+        lab.refused(false, &["packet"]);
+    }
+
+    #[test]
+    fn another_process_of_the_same_user_is_out_of_reach() {
+        let Some(lab) = lab("processes") else { return };
+        let victim = Victim::new();
+        let pid = victim.pid();
+        lab.refused(true, &["kill", &pid]);
+        lab.refused(true, &["thread", "kill", &pid]);
+        lab.refused(true, &["tgkill", &pid]);
+        lab.refused(true, &["killgroup"]);
+        lab.refused(true, &["pidfd", &pid]);
+        lab.refused(true, &["ptrace"]);
+        lab.refused(true, &["vmread"]);
+        lab.refused(true, &["procenviron", &pid]);
+        // Yama, where it is on, would refuse these two unconfined as well.
+        lab.refused(false, &["procmem", &pid]);
+        lab.refused(false, &["procenviron", &std::process::id().to_string()]);
+        let (ending, said) = lab.go(true, &["own"]);
+        assert_eq!(ending, Ending::Completed, "{said}");
+    }
+
+    #[test]
+    fn no_other_program_starts() {
+        let Some(lab) = lab("exec") else { return };
+        let (inside, outside) = (lab.at("run", "copy"), lab.at("outside", "copy"));
+        std::fs::copy(&lab.probe, &inside).expect("a copy");
+        std::fs::copy(&lab.probe, &outside).expect("a copy");
+        lab.refused(true, &["exec", &inside]);
+        lab.refused(true, &["exec", &outside]);
+        lab.refused(true, &["thread", "exec", &outside]);
+        lab.refused(true, &["exec", "/bin/sh"]);
+        // Not the one the sandbox started either, by a name of its own.
+        lab.refused(true, &["exec", &lab.probe.display().to_string()]);
+        lab.refused(true, &["memfdexec"]);
+    }
+
+    #[test]
+    fn calls_that_get_around_the_path_checks_are_refused() {
+        let Some(lab) = lab("calls") else { return };
+        lab.refused(false, &["iouring"]);
+        lab.refused(false, &["handle", &lab.at("outside", "file")]);
+        lab.refused(false, &["userns"]);
+        lab.refused(false, &["netns"]);
+        lab.refused(false, &["mount", &lab.at("run", "")]);
+    }
+
+    #[test]
+    fn only_what_was_given_is_in_the_environment_and_the_descriptors() {
+        let Some(lab) = lab("inherited") else { return };
+        let secret = std::fs::File::open(lab.at("outside", "file")).expect("a file");
+        rustix::io::fcntl_setfd(secret.as_fd(), rustix::io::FdFlags::empty()).expect("inheritable");
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&secret).to_string();
+        lab.refused(true, &["fd", &fd]);
+        lab.refused(true, &["fdopen"]);
+        let (_, free) = lab.go(false, &["environ"]);
+        assert!(free.contains("env CARGO") || free.lines().count() > 3, "unconfined it has this process's: {free}");
+        let mut inner = Command::new(&lab.probe);
+        inner.arg("environ").env("GIVEN", "yes").env("LD_LIBRARY_PATH", "/lib/x86_64-linux-gnu").env_remove("HOME");
+        let mut command = lab.sandbox.confine(&inner, &lab.run, &[], &never).expect("confined");
+        let seen = launch::supervise(&mut command, Leftovers::Kill, LOOK, 64 << 10, &|_| {}, &never).expect("runs");
+        let said = String::from_utf8_lossy(&seen.output);
+        let mut names: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix("env ")?.split('=').next()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["GIVEN", "HOME", "LD_LIBRARY_PATH", "PATH", "TMPDIR"], "{said}");
+        assert!(said.contains(&format!("HOME={}", lab.run.display())), "{said}");
+    }
+
+    #[test]
+    fn a_program_that_cant_be_confined_isnt_started() {
+        let Some(lab) = lab("refuses") else { return };
+        let inner = Command::new(lab.dir.join("none"));
+        let e = lab.sandbox.confine(&inner, &lab.run, &[], &never).expect_err("not there").to_string();
+        assert!(e.contains("none"), "{e}");
+        let e = lab.sandbox.confine(&Command::new(&lab.probe), &lab.dir.join("no-run"), &[], &never).expect_err("no folder").to_string();
+        assert!(e.contains("no-run"), "{e}");
+    }
 }

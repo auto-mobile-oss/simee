@@ -1,7 +1,9 @@
 //! What an app's process may do (#5573): the app's code is confined to its run's folder, with no network, before it
 //! starts. macOS has `sandbox-exec` for it, which Apple marks as deprecated and still ships; its profile is
-//! `app/confine.sb` with this run's paths added. No other host is supported yet, and a run that can't be confined
-//! isn't started: the caller has to say that it wants none.
+//! `app/confine.sb` with this run's paths added. Linux x86-64 has the kernel's own: Landlock for files and a seccomp
+//! filter for system calls, applied in the process between `fork` and `exec` (`sandbox_plan`, `sandbox_filter`,
+//! `sandbox_linux`). No other host is supported yet, and a run that can't be confined isn't started: the caller has
+//! to say that it wants none.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -23,7 +25,16 @@ const LOOK: Duration = Duration::from_secs(20);
 /// The host's way to confine a process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sandbox {
-    program: PathBuf,
+    how: How,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum How {
+    /// `sandbox-exec`, or what stands in for it in a test.
+    Exec(PathBuf),
+    /// Landlock of this ABI and seccomp.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Kernel { abi: u32 },
 }
 
 fn refused(why: impl std::fmt::Display) -> Error {
@@ -34,17 +45,41 @@ fn refused(why: impl std::fmt::Display) -> Error {
 
 impl Sandbox {
     pub fn of_host() -> Result<Sandbox> {
-        if cfg!(target_os = "macos") {
-            Sandbox::at("/usr/bin/sandbox-exec")
-        } else {
-            Err(refused("simee has no sandbox for this system yet (issue 5573)"))
+        if cfg!(target_os = "macos") { Sandbox::at("/usr/bin/sandbox-exec") } else { Sandbox::of_kernel() }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn of_kernel() -> Result<Sandbox> {
+        use crate::sandbox_plan::LEAST_ABI;
+        let abi = match sandbox_linux::abi() {
+            Ok(abi) => abi,
+            Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {
+                return Err(refused(
+                    "this kernel has no Landlock (it needs Linux 6.2 with CONFIG_SECURITY_LANDLOCK=y and `landlock` in /sys/kernel/security/lsm)",
+                ));
+            }
+            Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => {
+                return Err(refused("Landlock is switched off on this kernel (it needs `landlock` in the `lsm=` boot parameter)"));
+            }
+            Err(e) => return Err(refused(format!("the kernel's Landlock can't be asked: {e}"))),
+        };
+        if abi < LEAST_ABI {
+            return Err(refused(format!(
+                "this kernel's Landlock is version {abi}, and the sandbox needs version {LEAST_ABI} (Linux 6.2), which stops a file being truncated that the app may only read"
+            )));
         }
+        Ok(Sandbox { how: How::Kernel { abi } })
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    fn of_kernel() -> Result<Sandbox> {
+        Err(refused("simee has no sandbox for this system yet (it has one for macOS and for Linux on x86-64, issue 5573)"))
     }
 
     /// One whose `sandbox-exec` is `program`.
     pub fn at(program: impl Into<PathBuf>) -> Result<Sandbox> {
         let program = program.into();
-        if program.is_file() { Ok(Sandbox { program }) } else { Err(refused(format!("{} isn't there", program.display()))) }
+        if program.is_file() { Ok(Sandbox { how: How::Exec(program) }) } else { Err(refused(format!("{} isn't there", program.display()))) }
     }
 
     /// `inner` confined: it may write in `run` and read that and `reads` (a file, or a directory and what is in it),
@@ -53,6 +88,22 @@ impl Sandbox {
     pub fn confine(&self, inner: &Command, run: &Path, reads: &[PathBuf], canceled: &(dyn Fn() -> bool + Sync)) -> Result<Command> {
         let program = real(Path::new(inner.get_program()))?;
         let run = real(run)?;
+        match &self.how {
+            How::Exec(exec) => self.with_exec(exec, inner, program, run, reads, canceled),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            How::Kernel { abi } => kernel(*abi, inner, &program, &run, reads, canceled),
+        }
+    }
+
+    fn with_exec(
+        &self,
+        exec: &Path,
+        inner: &Command,
+        program: PathBuf,
+        run: PathBuf,
+        reads: &[PathBuf],
+        canceled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Command> {
         let profile = profile(&program, &run, reads)?;
         let mut env: Vec<OsString> = vec![pair("HOME", run.as_os_str()), pair("TMPDIR", run.join("tmp").as_os_str())];
         env.push("PATH=/usr/bin:/bin".into());
@@ -60,7 +111,7 @@ impl Sandbox {
         // `env` sets it, not this process: with System Integrity Protection on, macOS takes DYLD_LIBRARY_PATH from
         // whatever starts one of its own programs.
         let under = |program: &Path| {
-            let mut c = Command::new(&self.program);
+            let mut c = Command::new(exec);
             c.arg("-p").arg(&profile).args([ENV, "-i"]).args(&env).arg(program).env_clear().current_dir(&run);
             c
         };
@@ -70,10 +121,10 @@ impl Sandbox {
         let allowed = look(ENV)?;
         if allowed.ending != Ending::Completed {
             let said = String::from_utf8_lossy(&allowed.output);
-            return Err(refused(format!("{} failed: {}", self.program.display(), said.trim())));
+            return Err(refused(format!("{} failed: {}", exec.display(), said.trim())));
         }
         if look(FORBIDDEN)?.ending == Ending::Completed {
-            return Err(refused(format!("{} ran a program it was told not to", self.program.display())));
+            return Err(refused(format!("{} ran a program it was told not to", exec.display())));
         }
         let mut c = under(&program);
         c.args(inner.get_args());
@@ -81,6 +132,92 @@ impl Sandbox {
             c.current_dir(cwd);
         }
         Ok(c)
+    }
+}
+
+/// `inner` for the kernel's sandbox: the same program and arguments, the environment `inner` sets with a `HOME` and a
+/// `TMPDIR` in the run's folder, confined just before it starts. Tried first, in a child that is confined the same way
+/// and tries what an app might.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn kernel(
+    abi: u32,
+    inner: &Command,
+    program: &Path,
+    run: &Path,
+    reads: &[PathBuf],
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> Result<Command> {
+    use crate::sandbox_plan::{Inputs, Plan};
+    let tmp = run.join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(Error::io(&tmp))?;
+    let mut env: Vec<(OsString, OsString)> =
+        vec![("HOME".into(), run.into()), ("TMPDIR".into(), tmp.into()), ("PATH".into(), "/usr/bin:/bin".into())];
+    env.extend(inner.get_envs().filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned()))));
+    let plan = Plan::new(abi, &Inputs { program, run, reads, env: &env }, canceled)?;
+    try_it(&plan, program, run, canceled)?;
+    let mut command = Command::new(program);
+    command.env_clear().envs(env.iter().map(|(k, v)| (k, v))).args(inner.get_args());
+    command.current_dir(inner.get_current_dir().unwrap_or(run));
+    sandbox_linux::confine(&mut command, plan);
+    Ok(command)
+}
+
+/// What a confined process, in a child that is confined as the app will be, tries: reading, creating and truncating a
+/// file outside, a socket of each kind, attaching to and signaling this process, io_uring and starting a program. An
+/// error unless every one fails.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn try_it(plan: &crate::sandbox_plan::Plan, program: &Path, run: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+    let outside = Outside::new()?;
+    let c = |p: PathBuf| CString::new(p.as_os_str().as_bytes()).map_err(|_| refused("a path has a NUL in it"));
+    let starting = ["/bin/true", "/usr/bin/true", "/bin/sh"].into_iter().find(|p| Path::new(p).exists()).unwrap_or("/bin/true");
+    let tries = sandbox_linux::Probe {
+        file: c(outside.0.join("file"))?,
+        new: c(outside.0.join("new"))?,
+        other: std::process::id(),
+        program: CString::new(starting).map_err(|_| refused("a path has a NUL in it"))?,
+    };
+    let mut command = Command::new(program);
+    command.env_clear().current_dir(run);
+    sandbox_linux::probe(&mut command, plan.clone(), tries);
+    let seen = match launch::supervise(&mut command, Leftovers::Kill, LOOK, 4 << 10, &|_| {}, canceled) {
+        Ok(seen) => seen,
+        Err(Error::Io { source, .. }) => return Err(refused(format!("the kernel wouldn't apply the confinement: {source}"))),
+        Err(e) => return Err(e),
+    };
+    let said = String::from_utf8_lossy(&seen.output);
+    let allowed: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix("allowed: ")).collect();
+    if !allowed.is_empty() {
+        return Err(refused(format!("the sandbox didn't stop {}", allowed.join(", "))));
+    }
+    if !said.contains("probe: complete") {
+        return Err(refused(format!("the sandbox test didn't end as it should ({:?}): {}", seen.ending, said.trim())));
+    }
+    Ok(())
+}
+
+/// A folder outside every rule, with a file in it, for the test to touch; gone when this is.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+struct Outside(PathBuf);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Outside {
+    fn new() -> Result<Outside> {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let dir = std::env::temp_dir().join(format!("simee-sandbox-test-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(Error::io(&dir))?;
+        let outside = Outside(dir);
+        let file = outside.0.join("file");
+        std::fs::write(&file, "outside\n").map_err(Error::io(&file))?;
+        Ok(outside)
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Drop for Outside {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -118,6 +255,9 @@ fn profile(program: &Path, run: &Path, reads: &[PathBuf]) -> Result<String> {
     }
     Ok(text)
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use crate::sandbox_linux;
 
 #[cfg(all(test, unix))]
 #[path = "sandbox_tests.rs"]
