@@ -53,6 +53,10 @@ impl Backend for Host {
             "links" => json!([{"id": "L-other", "members": [{"device": OTHER, "name": "desk"}]}]),
             "recordings" => json!({"recordings": [{"device": OTHER}]}),
             "sessions" => json!({"sessions": [{"session": "ses_mine", "device": MINE}, {"session": "ses_other", "device": OTHER}]}),
+            "session_watch" => json!({"cursor": "c9", "events": [
+                {"event": "opened", "session": "ses_mine", "device": MINE}, {"event": "device_lost", "session": "ses_other", "device": OTHER},
+                {"event": "device_lost", "session": "ses_gone", "device": "ci-gone"},
+            ]}),
             "pools" => {
                 let farm = self.pool.lock().expect("lock").clone();
                 let all: Vec<Value> = [
@@ -83,6 +87,11 @@ impl Backend for Host {
             "recording" => json!({"device": {"id": device_of(&id("id"))}}),
             "streams" => json!([{"stream_id": "other", "device": OTHER}]),
             "traces" => json!({"traces": []}),
+            // A session found by its request, which another client may have opened.
+            "session_open" | "session_status" if !params["request_id"].is_null() => {
+                let created = id("request_id").contains("made");
+                json!({"session": "ses_found", "device": device_of(&id("request_id")), "created": created, "replayed": method == "session_open"})
+            }
             "session_open" => json!({"session": "ses_new", "device": MINE, "owner": "session:ses_new"}),
             _ => json!({}),
         })
@@ -101,7 +110,7 @@ fn through(method: &str, whose: &str) -> Vec<Value> {
     let device = if whose == "mine" { MINE } else { OTHER };
     match method {
         "session_open" => vec![json!({"requirements": {}, "provider": whose})],
-        "session_close" | "session_heartbeat" => vec![json!({"session": format!("ses_{whose}")})],
+        "session_close" | "session_heartbeat" | "session_status" | "session_watch" => vec![json!({"session": format!("ses_{whose}")})],
         "pool_run" | "pool_drain" | "pool_delete" => vec![json!({"name": whose})],
         "pool_set" => vec![json!({"name": whose}), json!({"name": "new", "candidates": [device]})],
         "plan_status" | "plan_cancel" => vec![json!({"run": whose})],
@@ -171,6 +180,8 @@ fn a_limited_client_uses_what_is_its_own() {
     for method in [
         "session_close",
         "session_heartbeat",
+        "session_status",
+        "session_watch",
         "pool_run",
         "pool_set",
         "pool_drain",
@@ -302,6 +313,27 @@ fn a_session_is_opened_on_the_clients_devices_only() {
 }
 
 #[test]
+fn a_session_found_by_its_request_is_shown_only_on_the_clients_devices() {
+    for (devices, request, ok) in [
+        (r#""ci-*""#, "mine", true),
+        (r#""ci-*""#, "other", false),
+        (r#""ci-*""#, "other-made", false),
+        (r#""@created""#, "other-made", true),
+        (r#""*""#, "other", true),
+    ] {
+        let (_, _, client) = guarded(devices);
+        for (method, args) in [
+            ("session_open", json!({"requirements": {"platform": "ios"}, "request_id": request})),
+            ("session_status", json!({"request_id": request})),
+        ] {
+            let answer = client.call(method, &args);
+            assert_eq!(answer.is_ok(), ok, "{devices} {method} {request}: {answer:?}");
+            assert!(answer.err().is_none_or(|e| e.starts_with(REFUSED) && !e.contains(OTHER)), "it doesn't say whose");
+        }
+    }
+}
+
+#[test]
 fn clones_and_goldens_are_judged_as_devices() {
     let (host, _, client) = guarded(r#""ci-*""#);
     client.call("boot_many", &json!({"clone_from": "GOLD", "count": 2})).expect("its golden, whose clones have its name");
@@ -325,4 +357,17 @@ fn a_scene_script_is_judged_by_every_device_in_it() {
     assert!(host.ran("scene_play").is_none());
     client.call("scene_play", &json!({"demo": "phone_tour", "device": "ci-1"})).expect("its own");
     client.call("scene_play", &json!({"status": true})).expect("no device");
+}
+
+/// #5461: the feed of every session has only the client's, and one session's has to be the client's.
+#[test]
+fn a_session_watch_shows_and_follows_only_the_clients_sessions() {
+    let (host, _, client) = guarded(r#""ci-*""#);
+    let shown = client.call("session_watch", &json!({"cursor": "c1"})).expect("its own");
+    let of: Vec<&Value> = shown["events"].as_array().expect("events").iter().map(|e| &e["session"]).collect();
+    assert_eq!((of, &shown["cursor"]), (vec![&json!("ses_mine"), &json!("ses_gone")], &json!("c9")), "a lost device is judged by its id");
+    let runs = || host.calls.lock().expect("lock").iter().filter(|(m, _)| m == "session_watch").count();
+    let before = runs();
+    let refused = client.call("session_watch", &json!({"session": "ses_other"})).expect_err("another's");
+    assert!(refused.starts_with(REFUSED) && runs() == before, "{refused}");
 }

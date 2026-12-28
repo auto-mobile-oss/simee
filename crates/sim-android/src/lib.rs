@@ -36,6 +36,7 @@ pub mod guest_clock;
 pub mod host;
 pub mod inspect;
 pub mod install;
+pub mod jdk;
 pub mod keystore;
 pub mod listing;
 pub mod logcat;

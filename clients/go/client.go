@@ -273,9 +273,9 @@ type response struct {
 }
 
 func (l *link) exchange(ctx context.Context, method string, params map[string]any, binary bool) (json.RawMessage, []byte, error) {
-	if method == "session_open" && (params["one_shot"] != nil || params["idle_s"] != nil) {
-		return nil, nil, errors.New("one_shot and idle_s are only for the one-shot CLI (`simee session-open`): this client " +
-			"heartbeats its sessions, which are released 120 s after their last call ends")
+	if method == "session_open" && params["one_shot"] != nil {
+		return nil, nil, errors.New("one_shot is only for the one-shot CLI (`simee session-open`): this client heartbeats its " +
+			"sessions, which are released when their idle window (idle_s) has passed since their last call")
 	}
 	select {
 	case l.busy <- struct{}{}:
