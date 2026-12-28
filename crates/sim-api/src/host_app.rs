@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sim_core::host_app::{self, Step, StoodIn};
 use sim_core::host_art::{Build, Framework};
 use sim_core::platform::Platform;
+use sim_core::spans::span;
 
 use crate::host_test::{Host, OUTPUT_KEPT, OUTPUT_SHOWN, WorkDir, optional_path, tail_text};
 use crate::params::{opt_bool, str_param};
@@ -137,7 +138,13 @@ fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, 
     if !req.apk.exists() {
         return Err(format!("apk {} isn't there", req.apk.display()));
     }
-    let apk = app::mappable(&req.apk, &cache(host), &crate::progress::call_canceled).map_err(|e| e.to_string())?;
+    let copy = || app::mappable(&req.apk, &cache(host), &crate::progress::call_canceled);
+    let apk = span("start.mappable_copy", copy).map_err(|e| e.to_string())?;
+    span("start.check", || check_copy(host, sandbox, req, build, apk))
+}
+
+/// The rest of it, on what ART will map.
+fn check_copy(host: &Host, sandbox: FindSandbox<'_>, req: &Request, build: &'static Build, apk: PathBuf) -> Result<Found, String> {
     let libraries: Vec<StoodIn> = app::not_loaded(&apk).map_err(|e| e.to_string())?.iter().map(|l| StoodIn::library(l)).collect();
     let unknown: Vec<&str> = libraries.iter().filter(|l| l.harmless().is_none()).map(|l| l.name.as_str()).collect();
     if req.strict && !unknown.is_empty() {
@@ -158,14 +165,17 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Resu
     let text = |e: emu_hostart::Error| e.to_string();
     let canceled = &crate::progress::call_canceled;
     let profile = found.build.profile;
-    let runtime = host.open_runtime(found.build, found.runtime)?;
-    let framework = host.open_framework(&found.image, profile)?;
-    let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
-    let native = app::native(&cache(host), compiler, canceled).map_err(text)?;
+    let runtime = span("start.runtime", || host.open_runtime(found.build, found.runtime))?;
+    let (framework, resources) = span("start.framework", || {
+        let framework = host.open_framework(&found.image, profile)?;
+        let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
+        Ok::<_, String>((framework, resources))
+    })?;
+    let native = span("start.native", || app::native(&cache(host), compiler, canceled)).map_err(text)?;
     let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: found.apk };
     let work = WorkDir::new(&host.work_root)?;
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
-    ready.stubs = app::stubs(&ready.host(), &dir, compiler).map_err(text)?;
+    ready.stubs = span("start.stubs", || app::stubs(&ready.host(), &dir, compiler)).map_err(text)?;
     drop(work);
     launch(host, req, found.build, found.libraries, &ready)
 }

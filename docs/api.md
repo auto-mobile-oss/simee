@@ -191,13 +191,19 @@ server's HID client outlives the command). The output is byte for byte the same.
   `HOME`, `TMPDIR`, and the `adb` that `PATH` finds, which the Android backend falls back to). `PATH`
   itself is not part of it (a pyenv shim or an extra directory changed it without changing any
   result), nor are the client's own switches (`SIMEE_SOCKET`, `SIMEE_IN_PROCESS`,
-  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE` and `SIMEE_LOG_*`.
+  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE`, `SIMEE_CALL_SPANS*` and `SIMEE_LOG_*`.
 - **Call trace** (#2738, opt-in). With `SIMEE_CALL_TRACE=<file>` set where calls run (`simee serve`,
   or the CLI in process), each call appends one JSON line: `method`, `device`, `ms` (the call's time),
   `ok`, for `wait_idle` its `waited_ms` and `frames`, and for a two-backend method the path that ran
   (`backend_used`: `native` or `stock`). No parameter, result or error text is written. It measures a
   harness that drives simee, such as how much of each step is the idle wait, and shows which method
   a tool called for a step (`scripts/automobile-harness-android.sh`'s method steps, #3466).
+- **Call spans** (opt-in). With `SIMEE_CALL_SPANS=<file>` set where `simee serve` runs, each request on its socket
+  appends one JSON line, `method` and `spans`: the steps its time went to, each with `name`, `start_ns` and `end_ns` (the
+  host's monotonic clock), `cpu_ns` (its own thread's), `thread` and `process`. `prototype_stamp` and `host_app` name
+  their steps, and a `host_app` run's process adds its own (`"process": "app"`), with the sections Android and Compose
+  mark for a trace. `SIMEE_CALL_SPANS_TEXT` holds texts, one per line: the first frame that shows one is noted (`look`)
+  and rendered (`pixels`). No parameter or result is written, but a section's name is whatever the app gave it.
 - **Fallback.** No server, a stale socket file, another build or environment, a server from before
   the handshake (it answers "unknown method"), or one that doesn't answer in time (suspended,
   wedged): the command runs in the CLI's own process. A forwarded command has no timeout after the
