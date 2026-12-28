@@ -25,10 +25,8 @@ boot() {
   while [ "$1" != -- ]; do vars+=("$1") && shift; done
   shift
   log=$out/$name.log
-  [ ${#vars[@]} -eq 0 ] || export "${vars[@]}"
   BENCH_EMU=$PWD/bin/$build/emu
-  if BOOT_TIMEOUT=$limit android_boot emu "$avd" "$port" "$log" "$@"; then r=${BOOT_S}s; else r=NOBOOT; fi
-  for v in "${vars[@]}"; do unset "${v%%=*}"; done
+  if BOOT_TIMEOUT=$limit android_boot "emu${vars[*]:+:${vars[*]}}" "$avd" "$port" "$log" "$@"; then r=${BOOT_S}s; else r=NOBOOT; fi
   if [ "$r" != NOBOOT ]; then
     sleep 15
     with_timeout "$BENCH_ADB" -s "$serial" exec-out screencap -p >"$out/$name.png"
@@ -43,13 +41,7 @@ print("bytes=%d values=%d"%(len(d),len(set(zlib.decompress(z)))))' "$out/$name.p
   grep -aE "share its memory|does not support the memory|Selecting Vulkan|externalMemoryMode|^emu: Vulkan driver|panicked|^Error" "$log" | sort -u | head -8 | sed 's/^/    /' | cut -c1-330
   [ "$rc" != running ] || android_stop "$BOOT_PID" "$port"
 }
-for n in 1 2; do
-  boot default-$n fix 240 --
-  boot swiftshader-$n fix 240 -- -gpu swiftshader
-  boot named-$n fix 240 -- -gpu-driver "$lib/vk_swiftshader_icd.json"
-  boot sdk-lavapipe-$n fix 240 SIMEE_RENDERER_SOURCE=prebuilt -- -gpu lavapipe
-done
-boot asked-dmabuf-swiftshader-main main 60 EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf -- -gpu swiftshader
+boot asked-dmabuf-swiftshader-main main 90 EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf -- -gpu swiftshader
 boot asked-dmabuf-swiftshader fix 60 EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf -- -gpu swiftshader
 boot asked-dmabuf-swiftshader-tcg fix 60 EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf -- -gpu swiftshader -accel off
 boot asked-dmabuf-lavapipe fix 240 EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf --

@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       max-parallel: 12
       matrix:
-        image: [36-google_apis, 35-google_apis]
+        image: [36-google_apis]
         replica: [0]
         rounds: [1]
     steps:
