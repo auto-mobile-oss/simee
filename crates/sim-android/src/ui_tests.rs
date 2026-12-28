@@ -529,7 +529,7 @@ fn harness_classes(tools: &Toolchain) -> PathBuf {
         hash.update((part.len() as u64).to_le_bytes());
         hash.update(part.as_bytes());
     }
-    hash.update(tools.javac.to_string_lossy().as_bytes());
+    hash.update(tools.jdk.javac.to_string_lossy().as_bytes());
     let key: String = hash.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
     let tmp = std::env::temp_dir();
     let done = tmp.join(format!("simee-ui-classes-{key}"));
@@ -553,7 +553,7 @@ fn harness_classes(tools: &Toolchain) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("classes")).expect("dir");
     std::fs::write(dir.join("SimeeUi.java"), SOURCE).expect("source");
-    let mut cmd = Command::new(&tools.javac);
+    let mut cmd = Command::new(&tools.jdk.javac);
     cmd.args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
         .arg(&tools.android_jar)
         .arg("-d")
@@ -1210,9 +1210,7 @@ fn host_jdk() -> Option<(Toolchain, PathBuf)> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")))
         .filter(|p| p.is_dir());
     let tools = Toolchain::find(sdk.as_deref()).ok()?;
-    let beside = tools.javac.with_file_name(exe("java"));
-    let java = if beside.is_file() { beside } else { PathBuf::from(exe("java")) };
-    Command::new(&java).arg("-version").output().ok().filter(|o| o.status.success())?;
+    let java = tools.jdk.java.clone();
     Some((tools, java))
 }
 
@@ -1442,6 +1440,25 @@ fn the_server_builds_with_javac_and_d8() {
     assert_eq!(left, [dex_name()], "no build directory is left");
     assert_eq!(dex_in(&dir, None).expect("cached"), dex, "a second call reuses it without a toolchain");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `java` that does nothing exits 0, and so does the `d8` script around it: the error names both,
+/// not the dex that isn't there (#5575).
+#[cfg(unix)]
+#[test]
+fn a_d8_that_writes_nothing_is_named_with_its_java() {
+    let d = sim_core::scratch::Scratch::new("simee-ui-no-dex");
+    std::fs::create_dir(d.join("bin")).expect("bin");
+    let (java, javac, d8) = (d.join("bin/java"), d.join("bin/javac"), d.join("d8"));
+    sim_core::script::write_script(&java, "echo \"$JAVA_HOME\" > \"$(dirname \"$0\")/ran\"\n");
+    sim_core::script::write_script(&javac, "exit 0\n");
+    sim_core::script::write_script(&d8, "exec java \"$@\"\n");
+    let home = Some(d.to_path_buf());
+    let jdk = Jdk { java: java.clone(), javac, from: "JAVA_HOME", version: "21".into(), home };
+    let tools = Toolchain { jdk, d8: d8.clone(), android_jar: d.join("android.jar") };
+    let e = build_cached(&d.join("out"), &tools).expect_err("no dex");
+    assert!(e.contains(&format!("d8 ({}) exited 0", d8.display())) && e.contains(&format!("Java 21 at {}", java.display())), "{e}");
+    assert_eq!(std::fs::read_to_string(d.join("bin/ran")).expect("ran").trim(), d.to_string_lossy(), "d8 ran this JDK's java");
 }
 
 /// A device behind a fake adb, for `ui_start`: the n-th probe answers `probe.<n>` (or `probe`), a

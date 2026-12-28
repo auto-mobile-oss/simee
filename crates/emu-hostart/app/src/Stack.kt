@@ -22,7 +22,7 @@ import android.window.ActivityWindowInfo
 import java.lang.reflect.Constructor
 
 /** The app's activities, as an ActivityTaskManager with one task keeps them. */
-class Stack(private val app: App, private val config: Configuration) {
+class Stack(private val app: App, private val config: Configuration, private val permissions: Permissions) {
   private class Entry(val token: IBinder, val record: Any, val info: ActivityInfo, val resultTo: IBinder?, val who: String?, val request: Int, val caller: ComponentName?) {
     var result = Activity.RESULT_CANCELED
     var data: Intent? = null
@@ -51,6 +51,7 @@ class Stack(private val app: App, private val config: Configuration) {
     mapOf(
       "finishActivity" to { a -> finish(a[0], a[1] as Int, a[2] as Intent?) },
       "finishActivityAffinity" to { _ -> entries.reversed().forEach { finish(it.token, Activity.RESULT_CANCELED, null) }; true },
+      "getDisplayId" to { _ -> android.view.Display.DEFAULT_DISPLAY },
       "isTopOfTask" to { a -> top?.token === a[0] },
       "getTaskForActivity" to { a -> if (a[1] as Boolean && entries.firstOrNull()?.token !== a[0]) -1 else 1 },
       "getTaskConfiguration" to { _ -> config },
@@ -73,10 +74,9 @@ class Stack(private val app: App, private val config: Configuration) {
   /** From the app: resolved now, for its answer, and started once the app's own message is over. */
   private fun start(asked: Intent, type: String?, resultTo: IBinder?, who: String?, request: Int): Int {
     if (asked.action == "android.content.pm.action.REQUEST_PERMISSIONS") {
-      // Every permission is granted, so the answer comes without a dialog.
       StoodIn.add(StoodIn.OUTSIDE, "the permission dialog: granted")
       val names = asked.getStringArrayExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES").orEmpty()
-      val granted = Intent(asked.action).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", names).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS", IntArray(names.size))
+      val granted = Intent(asked.action).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", names).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS", permissions.ask(names))
       main.post { of(resultTo)?.let { deliver(it, who, request, Activity.RESULT_OK, granted) } }
       return ActivityManager.START_SUCCESS
     }

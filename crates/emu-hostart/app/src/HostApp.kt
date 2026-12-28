@@ -68,12 +68,17 @@ object HostApp {
     val config = configuration()
     val fakes = FakeServices()
     field(ServiceManager::class.java, "sCache").set(null, fakes)
-    val manager = mapOf<String, Answer>("getService" to { null }, "checkService" to { null })
-    val answered = if (android.os.Build.VERSION.SDK_INT >= 36) emptyMap() else manager
+    // Asked only for a service the cache has none of.
+    val answered = listOf("getService", "checkService", "getService2").associateWith<String, Answer> { name ->
+      { _ -> if (name.endsWith('2')) Fake.noService(Class.forName("android.os.Service")) else null }
+    }
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
-    val app = App(File(apk), File(work, "app").apply { mkdirs() })
-    val stack = Stack(app, config)
-    fakes.answers = services(app, config, stack)
+    val permissions = Permissions(File(resources))
+    fakes.answers = mapOf("permissionmgr" to permissions.answers)
+    val app = App(File(apk), File(work, "app").apply { mkdirs() }, permissions)
+    permissions.app = app
+    val stack = Stack(app, config, permissions)
+    fakes.answers = services(app, config, stack, permissions)
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
     val thread = bind(app, config)
     stack.thread = thread

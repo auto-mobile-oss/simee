@@ -228,6 +228,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pool_drain",
     "pool_delete",
     "prototype_export",
+    "prototype_stamp",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
@@ -236,6 +237,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "session_heartbeat",
     "device_incidents",
     "session_status",
+    "session_watch",
     "sessions",
     "a11y_tree",
     "a11y_element",
@@ -645,6 +647,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "session_heartbeat",
     "device_incidents",
     "session_status",
+    "session_watch",
     "sessions",
     "a11y_tree",
     "a11y_element",

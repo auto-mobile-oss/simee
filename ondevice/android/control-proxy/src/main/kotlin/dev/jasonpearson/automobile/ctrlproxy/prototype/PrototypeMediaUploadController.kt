@@ -60,6 +60,11 @@ class PrototypeMediaUploadController(
       null
     }
 
+  /** Where a player reads the stored media [id]; null for one of an earlier observer session. */
+  @Synchronized
+  fun uri(id: String): String? =
+    if (session() == ownerSession) receiver.file(id)?.toURI()?.toString() else null
+
   /** A committed upload with its file, for the caller to keep (#4055). */
   suspend fun take(id: String): PrototypeTakenMedia? =
     withContext(io) {

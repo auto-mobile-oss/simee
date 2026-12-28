@@ -64,6 +64,7 @@ sealed interface PrototypeInteraction {
   /** Device observation and restored pager positions do not extend the host's idle expiry. */
   fun countsAsUserActivity(pages: Map<String, Int>): Boolean =
     this !is DeviceState &&
+      this !is MediaPosition &&
       this !is WebNavigation &&
       (this !is PagerMotion || scrolling || pages[pager] != page)
 
@@ -82,6 +83,9 @@ sealed interface PrototypeInteraction {
     val writes: Map<String, PrototypeScalar>,
     val actions: List<PrototypeAction>,
   ) : PrototypeInteraction
+
+  /** A playing `videoPlayer`'s position, mirrored into its `positionKey`. */
+  data class MediaPosition(val key: String, val value: Double) : PrototypeInteraction
 
   data class DeviceState(val snapshot: JsonObject) : PrototypeInteraction
 
@@ -327,12 +331,20 @@ class PrototypeRuntime(
     timerEngine.pause()
     platformForeground = false
     stopPlatformUpdates()
+    tellForeground()
   }
 
   fun resumeTimers() {
     timerEngine.resume()
     platformForeground = true
     startPlatformUpdates()
+    tellForeground()
+  }
+
+  private fun tellForeground() {
+    platformRegistry.modules.filterIsInstance<PrototypeForegroundAwareModule>().forEach {
+      it.onForeground(platformForeground)
+    }
   }
 
   fun timerReports(): List<PrototypeTimerReport> = timerEngine.reports()
@@ -776,6 +788,7 @@ class PrototypeRuntime(
         revision = revision,
         stateRevisions = before.stateRevisions + changed.associateWith { revision },
       )
+    if (platformModulesStarted) configureSpecModules()
     startPlatformUpdates()
     updateRealtime()
     // The commit is authoritative even if an ancillary event sink fails. Cancellation propagates.
@@ -893,6 +906,14 @@ class PrototypeRuntime(
       )
   }
 
+  /** The player's clock, not a person: the key changes and no `change` event is sent. */
+  private fun mirrorPosition(position: PrototypeInteraction.MediaPosition) {
+    val stored = current.state[position.key] as? PrototypeScalar.Numeric ?: return
+    if (stored.value == position.value) return
+    val state = current.state + (position.key to PrototypeScalar.Numeric(position.value))
+    writeInteractionSpec(current.spec.copy(state = state))
+  }
+
   private fun updateDeviceState(snapshot: JsonObject) {
     if (platformState.update(snapshot)) {
       deviceModule.update(platformState.snapshot.getValue("device").jsonObject)
@@ -903,6 +924,7 @@ class PrototypeRuntime(
   private suspend fun handleInteraction(interaction: PrototypeInteraction) {
     when (interaction) {
       is PrototypeInteraction.DeviceState -> updateDeviceState(interaction.snapshot)
+      is PrototypeInteraction.MediaPosition -> mirrorPosition(interaction)
       is PrototypeInteraction.Guarded -> {
         fun find(node: PrototypeRenderNode): PrototypeRenderNode? =
           if (node.identity == interaction.identity) node

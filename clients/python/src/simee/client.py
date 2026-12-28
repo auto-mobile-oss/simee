@@ -213,10 +213,10 @@ class Client(Methods):
         result's field then holds `{"binary": <len>}`), else `None` and the result is as `call`
         returns it. A server from before binary replies answers in base64, which is fine here.
         """
-        if method == "session_open" and any((params or {}).get(key) is not None for key in ("one_shot", "idle_s")):
+        if method == "session_open" and (params or {}).get("one_shot") is not None:
             raise ValueError(
-                "one_shot and idle_s are only for the one-shot CLI (`simee session-open`): this client heartbeats its "
-                "sessions, which are released 120 s after their last call ends"
+                "one_shot is only for the one-shot CLI (`simee session-open`): this client heartbeats its sessions, "
+                "which are released when their idle window (idle_s) has passed since their last call"
             )
         with self._lock:
             self.connect()

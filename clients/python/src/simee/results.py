@@ -2070,14 +2070,11 @@ class FarmCeilingResult(TypedDict):
     android: Optional[float]
     android_boots: Optional[float]
     android_vcpus: Optional[float]
-    by_form_factor: FarmCeilingResultByFormFactor
+    by_form_factor: Dict[str, float]
     ceiling: Optional[float]
     ios: Optional[float]
     ios_boots: Optional[float]
-
-
-class FarmCeilingResultByFormFactor(TypedDict):
-    name: float
+    sleep_hold: str
 
 
 class FarmStatusResult(TypedDict):
@@ -2089,6 +2086,7 @@ class FarmStatusResult(TypedDict):
     queue: List[FarmStatusResultQueueItem]
     recordings: Optional[FarmStatusResultRecordings]
     running: float
+    sleep_hold: Optional[FarmStatusResultSleepHold]
 
 
 class FarmStatusResultHeadroomItem(TypedDict):
@@ -2136,6 +2134,17 @@ class FarmStatusResultRecordingsBacklog(TypedDict):
     bytes: float
     ceiling: float
     recordings: float
+
+
+class _FarmStatusResultSleepHold(TypedDict):
+    held: bool
+    setting: Literal["auto", "never"]
+
+
+class FarmStatusResultSleepHold(_FarmStatusResultSleepHold, total=False):
+    error: str
+    pid: float
+    since: float
 
 
 class _FaultResult(TypedDict):
@@ -2999,11 +3008,19 @@ class _InfoResult(TypedDict):
 class InfoResult(_InfoResult, total=False):
     avd_dir: Optional[str]
     data_path: str
+    disk_full: List[InfoResultDiskFullItem]
     input: Optional[Dict[str, Any]]
     profile: Optional[Profile]
     running: Optional[Dict[str, Any]]
     runtime_root: Optional[str]
     system_image: Optional[str]
+
+
+class InfoResultDiskFullItem(TypedDict):
+    disk: str
+    image: str
+    seconds: float
+    writes: float
 
 
 class _InspectCaResult(TypedDict):
@@ -5563,6 +5580,32 @@ class PrototypeResultPrototypesItemRevisionsItem(TypedDict):
     time_ms: float
 
 
+class PrototypeStampResult(TypedDict):
+    assets: List[str]
+    assets_missing: List[str]
+    bytes: float
+    duration_ms: float
+    icon: Literal["asset", "monogram", "template"]
+    icon_background: str
+    id: str
+    label: str
+    link_scheme: str
+    package: str
+    path: str
+    permissions: List[str]
+    platform: Literal["android"]
+    sha256: str
+    signer: str
+    splash_background: str
+    template: PrototypeStampResultTemplate
+
+
+class PrototypeStampResultTemplate(TypedDict):
+    name: str
+    path: str
+    sha256: str
+
+
 class _PullFileResult(TypedDict):
     backend_used: Literal["native", "stock"]
 
@@ -6719,6 +6762,7 @@ class _SessionCloseResultLiveness(TypedDict):
 
 class SessionCloseResultLiveness(_SessionCloseResultLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class SessionHeartbeatResult(TypedDict):
@@ -6758,6 +6802,7 @@ class _SessionOpenResultLiveness(TypedDict):
 
 class SessionOpenResultLiveness(_SessionOpenResultLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class _SessionOpenResultMcp(TypedDict):
@@ -6818,6 +6863,33 @@ class _SessionStatusResultLiveness(TypedDict):
 
 class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
+
+
+class _SessionWatchResult(TypedDict):
+    cursor: str
+    events: List[SessionWatchResultEventsItem]
+
+
+class SessionWatchResult(_SessionWatchResult, total=False):
+    missed_possible: bool
+    more: bool
+
+
+class _SessionWatchResultEventsItem(TypedDict):
+    at_ms: float
+    device: str
+    event: Literal["opened", "closed", "lapsed", "device_lost", "recovered"]
+    owner: str
+    platform: Literal["android", "ios"]
+    session: str
+
+
+class SessionWatchResultEventsItem(_SessionWatchResultEventsItem, total=False):
+    clean: bool
+    label: str
+    reason: str
+    reset_reason: str
 
 
 class SessionsResult(TypedDict):
@@ -6859,6 +6931,7 @@ class _SessionsResultSessionsItemLiveness(TypedDict):
 
 class SessionsResultSessionsItemLiveness(_SessionsResultSessionsItemLiveness, total=False):
     heartbeat_s: float
+    owner_gone_s: float
 
 
 class _SetUiStateResult(TypedDict):

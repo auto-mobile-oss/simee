@@ -1012,6 +1012,7 @@ fn boot(
             rotation_unknown: instance::rotation_unknown(&avd),
             clock: inst.clock.clone(),
             profiler: inst.profiler.clone(),
+            disk_waits: inst.disk_waits.clone(),
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;

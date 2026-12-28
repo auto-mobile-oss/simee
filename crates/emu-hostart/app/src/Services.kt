@@ -14,6 +14,7 @@ import android.view.Display
 import android.view.DisplayInfo
 import android.view.InputDevice
 import android.view.InsetsState
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManagerGlobal
 import android.view.WindowRelayoutResult
@@ -65,8 +66,38 @@ private fun service() =
     feedbackType = android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_GENERIC
   }
 
+/** The app asked for the on-screen keyboard, or focused a field that brings it up: a phone would show one, over the app. */
+private fun keyboard() = StoodIn.add(StoodIn.OUTSIDE, "the on-screen keyboard")
+
+/** A window got the focus, or a view in it: the keyboard's service shows one for a field, unless the window says not to. */
+private val focused: Answer = { a ->
+  val editor = a[3] as Int and com.android.internal.inputmethod.StartInputFlags.IS_TEXT_EDITOR != 0
+  val mode = a[4] as Int
+  when (mode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE) {
+    WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE, WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE -> if (editor) keyboard()
+    WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED ->
+      if (editor && mode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) keyboard()
+  }
+}
+
+/** The keyboard's service, with no keyboard to show: one that is needed is told. */
+private val inputMethod: Map<String, Answer> =
+  mapOf(
+    "addClient" to { _ -> null },
+    "startInputOrWindowGainedFocusAsync" to { a -> focused(a); null },
+    "showSoftInput" to { _ -> keyboard(); true },
+    "hideSoftInput" to { _ -> false },
+    "getImeTrackerService" to { _ -> Fake(emptyMap()).implement(com.android.internal.inputmethod.IImeTracker::class.java, emptyMap()) },
+  )
+
+/** Autofill on a phone whose user has chosen no service for it. The app waits five seconds for an answer that doesn't come. */
+private val autofill: Map<String, Answer> =
+  mapOf("addClient" to 0, "isServiceSupported" to 1, "isServiceEnabled" to 0, "getAutofillServiceComponentName" to 0).mapValues { (_, code) ->
+    { a: Array<out Any?> -> a.firstNotNullOf { it as? com.android.internal.os.IResultReceiver }.send(code, Bundle()) }
+  }
+
 /** The services an app's process asks while it starts and draws. Any other answers defaults. */
-fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<String, Answer>> {
+fun services(app: App, config: Configuration, stack: Stack, permissions: Permissions): Map<String, Map<String, Answer>> {
   val screen = Rect(0, 0, WIDTH, HEIGHT)
   val mode = Display.Mode(1, WIDTH, HEIGHT, 60f)
   val display =
@@ -106,7 +137,15 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
         out.mergedConfiguration.setConfiguration(config, config)
         0
       },
+      "remove" to { a -> windows.remove(a[0]) },
+      "updateRequestedVisibleTypes" to { a ->
+        val shown = a[1] as Int
+        if (shown and WindowInsets.Type.ime() != 0) keyboard()
+        val bars = WindowInsets.Type.systemBars()
+        if (shown and bars != bars) StoodIn.add(StoodIn.OUTSIDE, "the system bars: hidden, and the window is laid out as if they weren't")
+      },
     )
+  val system = android.content.res.Resources.getSystem()
   val provider = mapOf<String, Answer>("call" to { _ -> Bundle() })
   return mapOf(
     "package" to app.answers,
@@ -122,15 +161,29 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
             noReleaseNeeded = true
           }
         },
-      ) + Running(app, stack).answers,
+        // The framework met something that should never happen: told, with where in the run's output, and gone on from.
+        "handleApplicationWtf" to { a ->
+          println("wtf, ${a[1]}: ${(a[3] as android.app.ApplicationErrorReport.CrashInfo).stackTrace}")
+          StoodIn.add(StoodIn.SERVICE, "android.app.IActivityManager.handleApplicationWtf")
+          false
+        },
+        // The app was installed a moment ago: this is its first process.
+        "getHistoricalProcessExitReasons" to { _ -> ParceledListSlice.emptyList<android.os.Parcelable>() },
+      ) + Running(app, stack, permissions).answers + permissions.process,
+    "permissionmgr" to permissions.answers,
     "activity_task" to stack.answers,
-    // No network, and none to come: a request is taken, and never fulfilled.
+    "content" to Observers().answers,
+    "clipboard" to Clipboard().answers,
+    "input_method" to inputMethod,
+    "autofill" to autofill,
+    // A phone in flight mode: no network, and none to come. A request is taken, and never fulfilled.
     "connectivity" to listOf("requestNetwork", "listenForNetwork", "pendingRequestForNetwork", "getDefaultRequest").associateWith { _ -> { a: Array<out Any?> ->
       val wanted = a.firstNotNullOfOrNull { it as? android.net.NetworkCapabilities } ?: android.net.NetworkCapabilities()
       val kind = Class.forName("android.net.NetworkRequest\$Type")
       android.net.NetworkRequest::class.java.declaredConstructors.first { it.parameterCount == 4 }.apply { isAccessible = true }
         .newInstance(wanted, -1, requests.incrementAndGet(), field(kind, "LISTEN").get(null))
-    } },
+    } } + listOf("getActiveNetwork", "getActiveNetworkInfo", "getNetworkCapabilities", "getProxyForNetwork").associateWith { _ -> { _: Array<out Any?> -> null } } +
+      mapOf("isActiveNetworkMetered" to { _ -> true }),
     "mount" to mapOf("getVolumeList" to { _ -> arrayOf(sharedStorage(File(app.info.dataDir).resolveSibling("sdcard"))) }),
     // An accessibility service is on, as simee's is on a device: Compose keeps its nodes current only then.
     "accessibility" to mapOf(
@@ -138,6 +191,8 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
       "getEnabledAccessibilityServiceList" to { _ -> listOf(service()) },
       "getInstalledAccessibilityServiceList" to { _ -> ParceledListSlice(listOf(service())) },
       "getRecommendedTimeoutMillis" to { _ -> 0L },
+      "getFocusStrokeWidth" to { _ -> system.getDimensionPixelSize(system.getIdentifier("accessibility_focus_highlight_stroke_width", "dimen", "android")) },
+      "getFocusColor" to { _ -> system.getColor(system.getIdentifier("accessibility_focus_highlight_color", "color", "android"), null) },
     ),
     // The one input device a phone always has: the virtual keyboard, with no characters of its own.
     "input" to mapOf(
@@ -161,12 +216,15 @@ fun services(app: App, config: Configuration, stack: Stack): Map<String, Map<Str
             val made = Class.forName("android.hardware.OverlayProperties").declaredConstructors.first { it.parameterTypes.contentEquals(arrayOf(java.lang.Long.TYPE)) }
             made.apply { isAccessible = true }.newInstance(0L)
           },
+        // The screen shows no more colors than sRGB has.
+        "getPreferredWideGamutColorSpaceId" to { _ -> android.graphics.ColorSpace.Named.SRGB.ordinal },
         "getStableDisplaySize" to { _ -> Point(WIDTH, HEIGHT) },
       ),
     "window" to
       mapOf(
         "openSession" to { _ -> Fake(session).implement(android.view.IWindowSession::class.java, session) },
         "getCurrentAnimatorScale" to { _ -> 1f },
+        "hasNavigationBar" to { _ -> true },
         "getInitialDisplayDensity" to { _ -> DPI },
         "getBaseDisplayDensity" to { _ -> DPI },
       ),
