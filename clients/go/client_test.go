@@ -424,7 +424,7 @@ func TestStartHasTheCLIStartAServerOnlyWhenNoneAnswers(t *testing.T) {
 	must(t, os.Rename(s.path, s.path+".later")) // Nothing at the path until `simee` ran.
 	dir := filepath.Dir(s.path)
 	stub := filepath.Join(dir, "simee")
-	script := "#!/bin/sh\necho \"$*|$SIMEE_REQUIRE_SERVER|$SIMEE_SOCKET\" >> " + dir + "/ran\nmv \"$SIMEE_SOCKET.later\" \"$SIMEE_SOCKET\"\n"
+	script := "#!/bin/sh\n[ \"$1\" = --version ] && echo simee 0.5.1 && exit\necho \"$*|$SIMEE_REQUIRE_SERVER|$SIMEE_SOCKET\" >> " + dir + "/ran\nmv \"$SIMEE_SOCKET.later\" \"$SIMEE_SOCKET\"\n"
 	must(t, os.WriteFile(stub, []byte(script), 0o755))
 	for range 2 { // The second client finds the server.
 		c, err := Connect(t.Context(), Options{Endpoint: s.path, Start: stub})
@@ -436,7 +436,7 @@ func TestStartHasTheCLIStartAServerOnlyWhenNoneAnswers(t *testing.T) {
 	must(t, err)
 	check(t, "runs", string(ran), "--autostart form-factors|1|"+s.path+"\n")
 
-	must(t, os.WriteFile(stub, []byte("#!/bin/sh\necho see serve.log >&2\nexit 1\n"), 0o755))
+	must(t, os.WriteFile(stub, []byte("#!/bin/sh\n[ \"$1\" = --version ] && echo simee 0.5.1 && exit\necho see serve.log >&2\nexit 1\n"), 0o755))
 	_, err = Connect(t.Context(), Options{Endpoint: dir + "/none.sock", Start: stub})
 	if err == nil || !strings.Contains(err.Error(), "starting one failed: exit status 1: see serve.log") {
 		t.Fatalf("got %v", err)
