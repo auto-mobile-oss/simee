@@ -109,7 +109,7 @@ rm "$work/user.bazelrc"
 run FAKE_GROTZ_EXIT=34 -- android
 check "builds here when grotz fails, and lists that build's APKs" \
   "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && grep -q '^cquery --config=android --output' "$work/log" &&
-    grep -q 'grotz failed' "$work/stderr" && [ "$(wc -l <"$work/stdout")" -eq 4 ] && echo ok)"
+    grep -q 'grotz failed' "$work/stderr" && [ "$(wc -l <"$work/stdout")" -eq 5 ] && echo ok)"
 run FAKE_GROTZ_EXIT=1 -- android
 check "a build that fails on grotz isn't tried again here" "$([ "$(wc -l <"$work/log")" -eq 1 ] && echo ok)"
 rm "$rc"
