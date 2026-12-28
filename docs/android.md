@@ -674,7 +674,8 @@ lavapipe (and then loads the renderer's own `lib64/vulkan/lvp_icd.json`, not the
 Each boot on Linux prints the device that draws and how its memory reaches the guest, for example
 `emu: rendering on llvmpipe (LLVM 22.1.8, 256 bits), memory shared as OpaqueFd`. The renderer asks
 for opaque file descriptors, which simee's lavapipe and SwiftShader both offer.
-`EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf` asks for dma-bufs instead. A driver that
+`EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf` asks for dma-bufs instead. On lavapipe they need a
+`/dev/udmabuf` that `emu` may open (the `kvm` group's on Ubuntu); without it the renderer aborts. A driver that
 doesn't offer what is asked stops the boot with the reason (#4159): Android would boot to a black screen.
 
 ### Which images get the Vulkan-only renderer
