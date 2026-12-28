@@ -95,8 +95,9 @@ fn a_host_screenshot_shows_the_app_that_was_opened() {
     // The share of pixels that differ by more than 8 in some color.
     let differ = |a: &sim_core::frame::Frame, b: &sim_core::frame::Frame| {
         assert_eq!((a.width, a.height), (b.width, b.height));
-        let far = |(x, y): &(&[u8], &[u8])| x[..3].iter().zip(&y[..3]).any(|(x, y)| x.abs_diff(*y) > 8);
-        a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)).filter(far).count() as f64 / (a.rgba.len() / 4) as f64
+        let far = |(x, y): &(&[u8; 4], &[u8; 4])| x[..3].iter().zip(&y[..3]).any(|(x, y)| x.abs_diff(*y) > 8);
+        let (a, b) = (a.rgba.as_chunks::<4>().0, b.rgba.as_chunks::<4>().0);
+        a.iter().zip(b).filter(far).count() as f64 / a.len() as f64
     };
     // Tried again while the screen moves; a clock or a status icon may change in between.
     let settled = |what: &str| {
