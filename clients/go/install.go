@@ -26,7 +26,7 @@ import (
 
 // Version is the simee release this client was made for, the one Install installs unless
 // Options.Version names another. A test keeps it equal to the workspace's version.
-const Version = "0.5.1"
+const Version = "0.6.0"
 
 const (
 	releases = "https://github.com/auto-mobile-oss/simee/releases/download/v"
