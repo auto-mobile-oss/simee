@@ -121,7 +121,9 @@ the result itself.
 | Links | `amp-<id>://` opens the app at the spec's `links`. An id with anything but lowercase letters, digits and single dashes, or one that ends like a digest, gets the digest in its scheme too |
 | Signature | APK Signature Schemes v2 and v3, with an RSA key simee makes on first use in `prototype-apps/` in its state directory, readable by you alone. Deleting it means uninstalling the apps before a new stamp installs |
 
-`--asset id=path` gives an image or font the spec names; the result lists the ones not given in `assets_missing`.
+`--asset id=path` gives an image, font, video, audio or captions file the spec names; the result lists the ones
+not given in `assets_missing`. The limits are `show`'s, so an app holds at most 128 MiB of media. Video and audio
+are stored unpacked, so a player can seek in them.
 A stamped spec can be up to 4 MiB.
 
 simee picks the template from the capabilities the spec needs, out of a table in `sim_core::prototype_template`, and
@@ -133,9 +135,9 @@ of `prototype-template/` beside simee or one directory up and the checkout's `on
 
 It is refused, with nothing written, when:
 
-- the spec needs a capability the template doesn't list in its `capabilities.json` (its network, shaders and media);
+- the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders);
 - `requires.background` names work that needs a foreground service;
-- an asset is video, audio, captions or a shader;
+- an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
 
 What this doesn't do yet:

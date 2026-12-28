@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
+use crate::asset::media_cap;
 use crate::bundle::{asset_references, sha256_hex};
 use crate::capability::{Renderer, required_capabilities};
 
@@ -164,8 +165,8 @@ fn permissions(spec: &Value) -> Result<Vec<String>, String> {
     Ok(out.into_iter().collect())
 }
 
-/// Checks the files given for a spec, by id and type, and returns the ids of images and fonts it names
-/// that weren't given: the app draws a placeholder, or the default font, for those.
+/// Checks the files given for a spec, by id and type, and returns the ids of the files it names that
+/// weren't given: the app draws a placeholder or the default font for those, and a player stops with an error.
 pub fn check_assets(spec: &Value, given: &[(&str, &str)]) -> Result<Vec<String>, String> {
     for (id, mime) in given {
         // The id is a file name in the app.
@@ -173,8 +174,8 @@ pub fn check_assets(spec: &Value, given: &[(&str, &str)]) -> Result<Vec<String>,
         if !id.split('.').all(part) {
             return Err(format!("asset `{id}`: in an app an id is letters, digits, `_`, `-` and single dots between them"));
         }
-        if !mime.starts_with("image/") && !mime.starts_with("font/") {
-            return Err(format!("asset `{id}` is {mime}: the template app shows images and fonts only"));
+        if !["image/", "font/"].iter().any(|k| mime.starts_with(k)) && media_cap(mime).is_none() {
+            return Err(format!("asset `{id}` is {mime}: the template app opens images, fonts, video, audio and captions only"));
         }
     }
     Ok(asset_references(spec).into_iter().filter(|id| !given.iter().any(|(g, _)| g == id)).collect())
@@ -316,9 +317,18 @@ mod tests {
         );
         assert_eq!(check_assets(&spec, &[("logo", "image/png"), ("extra", "font/ttf")]).unwrap(), ["hero.png"]);
         for (id, mime, why) in
-            [("../logo", "image/png", "letters"), ("a..b", "image/png", "letters"), ("logo", "video/mp4", "images and fonts")]
+            [("../logo", "image/png", "letters"), ("a..b", "image/png", "letters"), ("logo", "text/x-shader", "captions only")]
         {
             assert!(check_assets(&spec, &[(id, mime)]).unwrap_err().contains(why), "{id}");
         }
+    }
+
+    #[test]
+    fn a_players_files_are_named_and_taken() {
+        let player = json!({"kind": "video", "source": {"asset": "clip"}});
+        let node = json!({"type": "videoPlayer", "player": "main", "captions": [{"source": {"asset": "words"}}]});
+        let spec = spec("a", json!({"media": {"players": {"main": player}}, "root": node}));
+        assert_eq!(check_assets(&spec, &[("words", "text/vtt")]).unwrap(), ["clip"]);
+        assert!(check_assets(&spec, &[("words", "text/vtt"), ("clip", "video/mp4")]).unwrap().is_empty());
     }
 }
