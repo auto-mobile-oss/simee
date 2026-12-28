@@ -67,7 +67,7 @@ pub(super) fn write_mp4(job: &Job<'_>) -> Result<Report, String> {
         let written = |e: std::io::Error| format!("writing {}: {e}", job.out.display());
         File::open(&tmp).and_then(|f| f.sync_all()).map_err(written)?;
         let bytes = std::fs::metadata(&tmp).map_err(written)?.len();
-        crate::inspect::publish(&tmp, job.out, job.replace).map_err(|e| match e.kind() {
+        sim_api_core::owner_files::publish(&tmp, job.out, job.replace).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists if !job.replace => {
                 format!("{} already exists: pick another name, or pass `replace: true`", job.out.display())
             }

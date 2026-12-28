@@ -420,6 +420,11 @@ pub fn declared(method: &str, platform: Platform) -> Option<Declared> {
     })
 }
 
+/// The paths `method` runs by on `platform`: the declared ones, else native only.
+pub(crate) fn paths(method: &str, platform: Platform) -> Declared {
+    declared(method, platform).unwrap_or(Declared { native: Support::All, stock: Support::Missing, mutating: mutating(method) })
+}
+
 /// Whether `method` takes `backend` on any platform.
 pub fn is_declared(method: &str) -> bool {
     DECLARED.iter().any(|(m, _, _, _)| *m == method)
@@ -476,9 +481,7 @@ pub fn run<C, N, S>(
     native: (impl FnOnce(&mut C) -> Result<N, String>, impl FnOnce(&mut C, N) -> Result<Value, String>),
     stock: (impl FnOnce(&mut C) -> Result<S, String>, impl FnOnce(&mut C, S) -> Result<Value, String>),
 ) -> Result<Value, String> {
-    let declared =
-        declared(method, platform).unwrap_or(Declared { native: Support::All, stock: Support::Missing, mutating: mutating(method) });
-    sim_api_core::backend::run(method, platform, &declared, p, ctx, os, native, stock)
+    sim_api_core::backend::run(method, platform, &paths(method, platform), p, ctx, os, native, stock)
 }
 
 /// The fields of `method`'s result that legitimately differ between its two paths, which the
@@ -647,8 +650,7 @@ mod tests {
                         include_str!("host_app.rs"),
                         include_str!("host_test.rs"),
                         include_str!("android_car_prepare.rs"),
-                        include_str!("system_alert.rs"),
-                        include_str!("record/mod.rs")
+                        include_str!("system_alert.rs")
                     )
                 }
             };
@@ -659,6 +661,10 @@ mod tests {
                     Platform::Android => include_str!("android_app_state.rs"),
                 };
                 assert!(module.contains("crate::backend::run(\n        method,"), "{m} on {} doesn't call backend::run", platform.as_str());
+                continue;
+            }
+            // They run in `simee-api-record`, whose own test reads its source.
+            if matches!(*m, "record_start" | "record_stop") {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).

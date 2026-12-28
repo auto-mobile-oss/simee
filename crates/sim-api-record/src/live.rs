@@ -190,10 +190,8 @@ mod tests {
     use super::*;
 
     /// A fresh directory of this test's own.
-    fn tmp(tag: &str) -> crate::TestStore<std::path::PathBuf> {
-        let dir = crate::TestStore::new(&format!("record-live-{tag}"), |dir| dir);
-        std::fs::create_dir_all(&*dir).unwrap();
-        dir
+    fn tmp(tag: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("record-live-{tag}"))
     }
 
     fn fake_adb(dir: &Path, body: &str) -> Adb {

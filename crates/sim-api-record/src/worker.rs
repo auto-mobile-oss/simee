@@ -15,13 +15,13 @@ use sim_recording::recording::queue;
 
 /// The store a worker of this host drains.
 fn store() -> Result<RecordingStore, String> {
-    Ok(RecordingStore::new(crate::perf::host_store()?.root().join("recordings")))
+    Ok(RecordingStore::new(sim_api_core::perf_store::host_store()?.root().join("recordings")))
 }
 
 /// What a long-lived front end does at startup: when recordings wait for the transcode (`segments`,
 /// or `transcoding` from a crash; never `transcode_off`; or a WebM whose audio a transcode kept, #1904), a worker thread drains them if no
 /// process holds the lock. Never waits.
-pub(crate) fn startup_scan() {
+pub fn startup_scan() {
     let Ok(store) = store() else { return };
     if crate::transcode::has_work(&store).unwrap_or(false) {
         crate::transcode::kick(store.root().to_owned());
@@ -30,7 +30,7 @@ pub(crate) fn startup_scan() {
 
 /// `simee transcode-worker`: drains the queue here, in the foreground; 0 when it ran or another
 /// worker holds the lock.
-pub(crate) fn run_foreground() -> Result<i32, String> {
+pub fn run_foreground() -> Result<i32, String> {
     let store = store()?;
     let env = crate::transcode::Env::host()?;
     crate::transcode::drain(&store, &env)?;
@@ -40,7 +40,7 @@ pub(crate) fn run_foreground() -> Result<i32, String> {
 /// Starts `exe transcode-worker` in the background (its own process group, at background
 /// priority) when recordings wait and no worker holds the lock; whether it did. The caller does
 /// not wait for it.
-pub(crate) fn spawn_detached(exe: &Path) -> io::Result<bool> {
+pub fn spawn_detached(exe: &Path) -> io::Result<bool> {
     let store = store().map_err(io::Error::other)?;
     if !crate::transcode::has_work(&store)? {
         return Ok(false);

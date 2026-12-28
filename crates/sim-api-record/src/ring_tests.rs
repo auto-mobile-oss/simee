@@ -546,6 +546,7 @@ impl Rig {
     fn with_limits(limits: sim_recording::recording::queue::Limits) -> Rig {
         let root = sim_core::scratch::Scratch::new("simee-record-ring");
         let rec = Recorders::with_limits(
+&crate::test_host::HOST,
             root.join("recordings"),
             Arc::new(crate::stream::SystemClock),
             Arc::new(CountingMedia::default()),

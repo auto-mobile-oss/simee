@@ -749,7 +749,7 @@ impl Recorders {
                 if let Ok(limits) = &self.limits {
                     let _ = self.store.prune(limits.quota);
                 }
-                if self.transcode_worker && crate::holds_across_calls() {
+                if self.transcode_worker && self.host.holds_across_calls() {
                     crate::transcode::kick(self.store.root().to_owned());
                 }
                 Ok(v)
@@ -944,7 +944,7 @@ fn write_logs(
 
 /// The rings of this process together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RingUsage {
+pub struct RingUsage {
     pub devices: u64,
     pub budget: u64,
     pub resident: u64,

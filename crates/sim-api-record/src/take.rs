@@ -80,6 +80,7 @@ pub(super) struct Setup {
     pub preset: Preset,
     /// Whether to start the transcode worker when the take ends (off in tests).
     pub transcode_worker: bool,
+    pub host: &'static dyn crate::Host,
 }
 
 pub(super) struct Take {
@@ -97,6 +98,7 @@ pub(super) struct Take {
     max_size_requested: u32,
     preset: Preset,
     transcode_worker: bool,
+    host: &'static dyn crate::Host,
     token: String,
     lease_until: Mutex<Option<Instant>>,
     /// When `max_duration` is up; set once it records.
@@ -182,6 +184,7 @@ impl Take {
             max_size_requested: setup.max_size_requested,
             preset: setup.preset,
             transcode_worker: setup.transcode_worker,
+            host: setup.host,
             token: setup.token,
             lease_until: Mutex::new(setup.lease_until),
             ends_at: Mutex::default(),
@@ -571,7 +574,7 @@ impl Take {
         self.progress().ended = true;
         // After the live lock: the worker skips a recording someone is still writing.
         // A short-lived process (the foreground CLI) can't finish a job: it hands it to a detached worker.
-        if self.transcode_worker && self.preset != Preset::Off && crate::holds_across_calls() {
+        if self.transcode_worker && self.preset != Preset::Off && self.host.holds_across_calls() {
             crate::transcode::kick(self.store.root().to_owned());
         }
     }

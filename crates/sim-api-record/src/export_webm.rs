@@ -126,7 +126,7 @@ pub(super) fn private_tmp(out: &Path) -> Result<(PathBuf, File), String> {
     if out.is_dir() {
         return Err(format!("{} is a directory: name the file to write", out.display()));
     }
-    let tmp = crate::inspect::temp_beside(out)?;
+    let tmp = sim_api_core::owner_files::temp_beside(out)?;
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -151,7 +151,7 @@ pub(super) fn write_webm(job: &Job<'_>) -> Result<Report, String> {
     drop(sink);
     let report = done.and_then(|extra| {
         let bytes = std::fs::metadata(&tmp).map_err(|e| format!("writing {}: {e}", job.out.display()))?.len();
-        crate::inspect::publish(&tmp, job.out, job.replace).map_err(|e| match e.kind() {
+        sim_api_core::owner_files::publish(&tmp, job.out, job.replace).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists if !job.replace => {
                 format!("{} already exists: pick another name, or pass `replace: true`", job.out.display())
             }

@@ -459,7 +459,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         }
         let video_gone = std::cell::Cell::new(false);
         let mut entries = 0u64;
-        let written = crate::inspect::write_file_owner_only(job.out, job.replace, |w| {
+        let written = sim_api_core::owner_files::write_file_owner_only(job.out, job.replace, |w| {
             let mut tar = Builder::new(&mut *w);
             tar.append_bytes(&format!("{top}/manifest.json"), mtime, &manifest)?;
             entries += 1;

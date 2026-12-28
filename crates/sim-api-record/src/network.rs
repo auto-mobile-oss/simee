@@ -14,15 +14,16 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use sim_netshape::proxy::{Flow, FlowObserver};
 
-use super::Recorders;
+use super::{Host, Recorders};
 
 /// The tap for `device`'s proxy, feeding the process's recorders.
 #[cfg(feature = "inspect")]
-pub(crate) fn tap(device: &str) -> Arc<dyn FlowObserver> {
-    Arc::new(Tap { device: device.to_owned(), recorders: None })
+pub fn tap(host: &'static dyn Host, device: &str) -> Arc<dyn FlowObserver> {
+    Arc::new(Tap { device: device.to_owned(), host, recorders: None })
 }
 
 struct Tap {
+    host: &'static dyn Host,
     device: String,
     /// The registry to feed: the process's own when `None` (a test gives its own).
     recorders: Option<Arc<Recorders>>,
@@ -30,7 +31,7 @@ struct Tap {
 
 impl Tap {
     fn recorders(&self) -> Option<&Arc<Recorders>> {
-        self.recorders.as_ref().or_else(|| super::global().ok())
+        self.recorders.as_ref().or_else(|| super::global(self.host).ok())
     }
 }
 
@@ -103,5 +104,5 @@ pub(super) fn line(f: &Flow, mono_now: u64, wall_ms_now: u64) -> (u64, Value) {
 
 #[cfg(test)]
 pub(super) fn tap_for(device: &str, recorders: &Arc<Recorders>) -> Arc<dyn FlowObserver> {
-    Arc::new(Tap { device: device.to_owned(), recorders: Some(recorders.clone()) })
+    Arc::new(Tap { host: &super::test_host::HOST, device: device.to_owned(), recorders: Some(recorders.clone()) })
 }

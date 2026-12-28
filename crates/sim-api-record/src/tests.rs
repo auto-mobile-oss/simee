@@ -605,7 +605,7 @@ impl Drop for Child {
 fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_deleted() {
     let rig = Rig::new();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "record::tests::a_child_recorder_for_the_crash_test", "--nocapture", "--test-threads=1"])
+        .args(["--exact", "tests::a_child_recorder_for_the_crash_test", "--nocapture", "--test-threads=1"])
         .env("SIMEE_RECORD_CHILD_ROOT", rig.root.0.path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1037,7 +1037,7 @@ mod with_a_stream {
 
 mod segmenter {
     use super::*;
-    use crate::record::segments::Segmenter;
+    use crate::segments::Segmenter;
 
     fn unit(data: Vec<u8>, keyframe: bool, pts_ms: u64) -> Arc<AccessUnit> {
         Arc::new(AccessUnit { data, pts: ms(pts_ms), keyframe, heartbeat: false, encode_time: Duration::ZERO })
@@ -1330,6 +1330,7 @@ mod owners {
 
     fn limited(rig: &Rig, limits: Limits) -> Arc<Recorders> {
         Recorders::with_limits(
+&crate::test_host::HOST,
             rig.root.0.join("recordings"),
             rig.clock.clone(),
             rig.media.clone(),
@@ -1391,7 +1392,7 @@ mod owners {
             std::thread::sleep(ms(150));
             drop(probe);
         });
-        match owner::acquire(&rig.rec.store, "pixel").unwrap() {
+        match owner::acquire(&crate::test_host::HOST, &rig.rec.store, "pixel").unwrap() {
             owner::Role::Owner(guard) => assert_eq!(guard.info().pid, std::process::id()),
             owner::Role::Client(info) => panic!("a dead owner's file was taken for an owner: {info:?}"),
         }
@@ -1402,11 +1403,11 @@ mod owners {
     #[test]
     fn a_start_that_reaches_a_process_that_let_go_of_the_device_takes_the_lock_again_first() {
         let rig = Rig::new();
-        let Role::Owner(guard) = owner::acquire(&rig.rec.store, "pixel").unwrap() else { panic!("the first asker owns") };
+        let Role::Owner(guard) = owner::acquire(&crate::test_host::HOST, &rig.rec.store, "pixel").unwrap() else { panic!("the first asker owns") };
         let socket = guard.info().socket.clone();
         rig.rec.own("pixel", guard).unwrap();
         // A client that connected while this process owned the device.
-        let mut client = crate::Client::connect(&socket).expect("connects");
+        let mut client = crate::test_host::HOST.connect(&socket).expect("connects");
         // The last take ended and the lock went, as `release_if_idle` does, with the server still answering.
         let released = rig.rec.owned().remove("pixel").expect("owned");
         std::mem::forget(released._server);
@@ -1423,7 +1424,7 @@ mod owners {
     #[test]
     fn letting_go_of_an_idle_device_checks_takes_and_calls_under_one_hold_of_the_registry() {
         let rig = Rig::new();
-        let Role::Owner(guard) = owner::acquire(&rig.rec.store, "pixel").unwrap() else { panic!("the first asker owns") };
+        let Role::Owner(guard) = owner::acquire(&crate::test_host::HOST, &rig.rec.store, "pixel").unwrap() else { panic!("the first asker owns") };
         rig.rec.own("pixel", guard).unwrap();
         // A start that finds the registry locked is mid-claim. While the takes are being read, it
         // must not be able to claim the device and then lose the lock to a stale answer.
@@ -1460,9 +1461,9 @@ mod owners {
             owner::IDENTITY => Ok(json!({"build": "0.0.0+other"})),
             _ => panic!("`{m}` ran on an owner of another build"),
         });
-        let _server = owner::serve(&socket, handler).unwrap();
+        let _server = owner::serve(&crate::test_host::HOST, &socket, handler).unwrap();
         let info = owner::Info { pid: std::process::id(), started_unix_ms: 1, socket, build: "0.0.0+other".into() };
-        let err = owner::call(&info, "record_status", &json!({})).unwrap_err();
+        let err = owner::call(&crate::test_host::HOST, &info, "record_status", &json!({})).unwrap_err();
         assert!(err.contains("another") || err.contains("not this process's"), "{err}");
     }
 
@@ -1477,7 +1478,7 @@ mod owners {
         assert!(owner::find(&rig.rec.store, "pixel").is_none(), "no lock holder");
         let started = rig.start(json!({}));
         let live = owner::find(&rig.rec.store, "pixel").expect("the starter wrote its own");
-        assert_eq!((live.pid, live.build == crate::forward::build()), (std::process::id(), true));
+        assert_eq!((live.pid, live.build == crate::test_host::HOST.build()), (std::process::id(), true));
         rig.call("record_stop", json!({"id": id_of(&started)})).unwrap();
     }
 
@@ -1486,7 +1487,7 @@ mod owners {
     fn a_killed_owner_leaves_a_partial_take_after_recover_and_the_next_starter_owns() {
         let rig = Rig::new();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "record::tests::a_child_recorder_for_the_crash_test", "--nocapture", "--test-threads=1"])
+            .args(["--exact", "tests::a_child_recorder_for_the_crash_test", "--nocapture", "--test-threads=1"])
             .env("SIMEE_RECORD_CHILD_ROOT", rig.root.0.path())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1642,6 +1643,7 @@ mod owners {
     fn a_bad_quota_variable_is_said_not_ignored() {
         let rig = Rig::new();
         let rec = Recorders::with_limits(
+&crate::test_host::HOST,
             rig.root.0.join("recordings"),
             rig.clock.clone(),
             rig.media.clone(),
@@ -1705,21 +1707,22 @@ mod owners {
         let id = id_of(&a.start(json!({})));
         let info = owner::find(&a.rec.store, "pixel").unwrap();
         let sent = owner::call(
+&crate::test_host::HOST,
             &info,
             FEED,
             &json!({"device": "pixel", "track": "events", "mono_ns": sim_hostclock::mono_ns(), "line": {"type": "tap"}, "dropped": 7}),
         )
         .unwrap();
         assert_eq!(sent, json!({"fed": 1}));
-        let err = owner::call(&info, FEED, &json!({"device": "pixel", "track": "logs", "mono_ns": 1, "line": {}})).unwrap_err();
+        let err = owner::call(&crate::test_host::HOST, &info, FEED, &json!({"device": "pixel", "track": "logs", "mono_ns": 1, "line": {}})).unwrap_err();
         assert!(err.contains("isn't fed to recordings"), "{err}");
-        assert!(owner::call(&info, FEED, &json!({"device": "pixel", "track": "events", "mono_ns": 1, "line": 3})).is_err());
+        assert!(owner::call(&crate::test_host::HOST, &info, FEED, &json!({"device": "pixel", "track": "events", "mono_ns": 1, "line": 3})).is_err());
         assert!(
-            owner::call(&info, "devices", &json!({})).unwrap_err().contains("isn't served on owner.sock"),
+            owner::call(&crate::test_host::HOST, &info, "devices", &json!({})).unwrap_err().contains("isn't served on owner.sock"),
             "only the owner's methods are served"
         );
         for method in ["help", "form_factors"] {
-            let err = owner::call(&info, method, &json!({})).unwrap_err();
+            let err = owner::call(&crate::test_host::HOST, &info, method, &json!({})).unwrap_err();
             assert!(err.contains(&format!("`{method}` isn't served on owner.sock")), "{err}");
         }
         let stopped = b.call("record_stop", &json!({"id": id}), &mut devices).unwrap();
@@ -1747,7 +1750,7 @@ mod flows {
     use sim_netshape::proxy::{Flow as ProxyFlow, Proxy};
 
     use super::*;
-    use crate::record::network::{line, tap_for};
+    use crate::network::{line, tap_for};
 
     fn proxy(rig: &Rig, device: &str) -> (Proxy, PathBuf) {
         let dir = rig.root.0.join(format!("proxy-{device}"));
@@ -1874,7 +1877,7 @@ mod flows {
 
     #[test]
     fn rows_without_a_seq_pass_and_a_closed_row_replaces_its_open_one() {
-        use crate::record::export::one_row_per_seq;
+        use crate::export::one_row_per_seq;
         let got = one_row_per_seq(vec![
             json!({"url": "a"}),
             json!({"seq": 1, "url": "ws"}),
@@ -1962,6 +1965,7 @@ mod flows {
         let info = owner::find(&a.rec.store, "pixel").unwrap();
         let line = json!({"method": "GET", "url": "https://api.test/x", "dur_ns": 1});
         let fed = owner::call(
+&crate::test_host::HOST,
             &info,
             FEED,
             &json!({"device": "pixel", "track": "network", "mono_ns": take.origin_mono_ns, "line": line, "dropped": 3}),
@@ -2107,24 +2111,6 @@ mod events_hook {
         for method in ["screen", "screenshot", "devices", "apps", "record_start", "perf_series", "stream_start", "logs", "info"] {
             assert_eq!(track_of(method), None, "{method} isn't an event");
         }
-    }
-
-    /// Every input method that acts has a track (#4189): one the catalog's input group gains without
-    /// a mapping here would vanish from recordings, plans and replays.
-    #[test]
-    fn every_input_method_that_acts_has_a_track() {
-        use crate::catalog::{Effect, Group, effect, group};
-        let missing: Vec<&str> = crate::METHODS
-            .iter()
-            .map(|(m, ..)| *m)
-            .filter(|m| group(m) == Some(Group::Input) && effect(m) != Some(Effect::Read) && track_of(m).is_none())
-            .collect();
-        assert!(missing.is_empty(), "input methods with no events track: {missing:?}");
-        for method in ["scroll", "pinch", "multi_touch", "drag_path", "drag_and_drop", "act", "global_action"] {
-            assert_eq!(track_of(method), Some("input"), "{method}");
-        }
-        // A read in the input group stays out.
-        assert_eq!(track_of("clipboard_get"), None);
     }
 
     #[test]
@@ -2345,46 +2331,6 @@ mod events_hook {
         let stale = events::pack(events::unpack(word).0, false, u64::MAX >> 9);
         assert!(rig.rec.seen.compare_exchange(word, stale, Ordering::AcqRel, Ordering::Acquire).is_err());
         assert_eq!(events::unpack(events::pack(7, true, 99)), (7, true, 99));
-    }
-
-    #[cfg(unix)]
-    /// The dispatcher itself: a real `tap` on a fake running device, with a fake take on it.
-    #[test]
-    fn the_dispatcher_writes_the_event_of_a_real_call_and_nothing_for_a_read_or_another_device() {
-        use sim_android::testing::fake_emulator;
-        use sim_core::form_factor::FormFactor;
-
-        let root = sim_core::scratch::Scratch::short("sa-ev");
-        let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
-        std::fs::create_dir_all(&sdk).unwrap();
-        std::fs::write(sdk.join("system.img"), b"s").unwrap();
-        std::fs::write(sdk.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").unwrap();
-        let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
-        let mut android = sim_android::Android::new(env);
-        android.running_dir = Some(root.join("running"));
-        android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).unwrap();
-        let _fake = fake_emulator(&android, "fold");
-        let mut session = crate::methods::Session::with_android(android);
-
-        let rig = Rig::new();
-        let mut fold = |_: &Value, _: bool| Ok(target("fold", Platform::Android, DeviceState::Booted));
-        let id = id_of(&rig.rec.call("record_start", &json!({}), &mut fold).unwrap());
-        events::REGISTRY.with(|r| *r.borrow_mut() = Some(rig.rec.clone()));
-        let call = |s: &mut crate::methods::Session, m: &str, p: Value| crate::methods::call(s, m, &p);
-        call(&mut session, "tap", json!({"device": "fold", "x": 10, "y": 20})).unwrap();
-        call(&mut session, "screen", json!({"device": "fold"})).unwrap();
-        let failed = call(&mut session, "tap", json!({"device": "no-such-device", "x": 1, "y": 1}));
-        assert!(failed.is_err());
-        events::REGISTRY.with(|r| *r.borrow_mut() = None);
-        rig.rec.call("record_stop", &json!({"id": id}), &mut fold).unwrap();
-        let rows: Vec<Value> = std::fs::read_to_string(rig.dir("fold", &id).join("events.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        let seen: Vec<(&str, Option<bool>)> = rows.iter().map(|r| (r["type"].as_str().unwrap(), r["ok"].as_bool())).collect();
-        assert_eq!(seen, [("tap", Some(true))], "the tap on the recorded device only: {rows:?}");
-        assert_eq!(rows[0]["args"], json!({"device": "fold", "x": 10, "y": 20}));
     }
 }
 

@@ -118,7 +118,7 @@ impl Recorders {
         }
         let reveal = opt_bool(p, "reveal")?.unwrap_or(false);
         let replace = opt_bool(p, "replace")?.unwrap_or(true);
-        crate::inspect::refuse_existing(Path::new(path), replace)?;
+        sim_api_core::owner_files::refuse_existing(Path::new(path), replace)?;
         let range = range(p)?;
         let (device, manifest) = self.read(id)?;
         if manifest.state.is_live() {
@@ -165,7 +165,7 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
     let opts = har::Options { redacted: !job.reveal, range: job.range };
     let device = &job.manifest.device.id;
     let (file, report) = har::build(&flows, &job.manifest.clock, device, env!("CARGO_PKG_VERSION"), &opts);
-    let bytes = crate::inspect::write_owner_only(job.out, &file, job.replace)?;
+    let bytes = sim_api_core::owner_files::write_owner_only(job.out, &file, job.replace)?;
     Ok(Report {
         bytes,
         warnings,
@@ -319,7 +319,7 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         attachments: m.attachments.clone(),
         segments: segments(dir),
     };
-    let bytes = crate::inspect::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range), job.replace)?;
+    let bytes = sim_api_core::owner_files::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range), job.replace)?;
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
 }
 
@@ -395,6 +395,6 @@ fn write_automobile_plan(job: &Job<'_>) -> Result<Report, String> {
             plan.withheld
         ));
     }
-    let bytes = crate::inspect::write_bytes_owner_only(job.out, plan.yaml.as_bytes(), job.replace)?;
+    let bytes = sim_api_core::owner_files::write_bytes_owner_only(job.out, plan.yaml.as_bytes(), job.replace)?;
     Ok(Report { bytes, warnings, extra: json!({"steps": plan.steps, "skipped": plan.skipped}) })
 }

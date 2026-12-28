@@ -6,7 +6,7 @@
 //! keeps the lock, the info file and the socket path for as long as it lives) or finds the owner's
 //! [`Info`] (the caller is a [`Role::Client`]). The OS releases a dead owner's lock, so [`find`]
 //! ignores an `owner.json` nobody holds the lock behind. The socket speaks the API's JSON lines
-//! ([`crate::Client`] on one end, `serve_stream` on the other). The Windows form (a named pipe)
+//! ([`Host::connect`] on one end, [`Host::serve`] on the other). The Windows form (a named pipe)
 //! isn't built: a Windows process still takes the lock and records, but serves no one, and a call
 //! to another process's owner says so ([`call`]).
 
@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sim_core::perf::private_file;
 use sim_recording::recording::RecordingStore;
+
+use super::Host;
 
 const LOCK: &str = "owner.lock";
 const INFO: &str = "owner.json";
@@ -94,7 +96,7 @@ fn socket_path(dir: &Path) -> io::Result<PathBuf> {
 }
 
 /// Takes `device`'s owner lock, or finds the process that holds it.
-pub(super) fn acquire(store: &RecordingStore, device: &str) -> io::Result<Role> {
+pub(super) fn acquire(host: &'static dyn Host, store: &RecordingStore, device: &str) -> io::Result<Role> {
     let dir = store.device_dir(device)?;
     sim_core::perf::private_dir(store.root())?;
     sim_core::perf::private_dir(&dir)?;
@@ -107,7 +109,7 @@ pub(super) fn acquire(store: &RecordingStore, device: &str) -> io::Result<Role> 
                 // A file here is a dead owner's: gone before the new one's is written.
                 let _ = std::fs::remove_file(dir.join(INFO));
                 let info =
-                    Info { pid: std::process::id(), started_unix_ms: super::wall_ns() / 1_000_000, socket, build: crate::forward::build() };
+                    Info { pid: std::process::id(), started_unix_ms: super::wall_ns() / 1_000_000, socket, build: host.build() };
                 let bytes = serde_json::to_vec(&info).map_err(io::Error::other)?;
                 let tmp = dir.join(format!(".{INFO}.tmp"));
                 std::fs::write(&tmp, bytes)?;
@@ -122,7 +124,7 @@ pub(super) fn acquire(store: &RecordingStore, device: &str) -> io::Result<Role> 
                 // An exclusive holder owns it. Its file may be the dead owner's before it writes its own:
                 // one whose process is gone is not an answer.
                 Err(std::fs::TryLockError::WouldBlock) => {
-                    if let Some(info) = read_info(&dir).filter(|i| crate::inspect::alive(i.pid)) {
+                    if let Some(info) = read_info(&dir).filter(|i| sim_api_core::process::alive(i.pid)) {
                         return Ok(Role::Client(info));
                     }
                 }
@@ -151,7 +153,7 @@ pub(super) fn find(store: &RecordingStore, device: &str) -> Option<Info> {
     }
     // Read after the lock is seen held: a new owner replaces its predecessor's file just after
     // taking the lock, and a file read before that is the dead one's.
-    read_info(&dir).filter(|i| crate::inspect::alive(i.pid))
+    read_info(&dir).filter(|i| sim_api_core::process::alive(i.pid))
 }
 
 /// What the owner answers to `identity`: its build.
@@ -159,17 +161,17 @@ pub(super) const IDENTITY: &str = "identity";
 
 /// Sends `method` to the owner on `info`'s socket; its result, or its error as it said it. The
 /// owner must be this build: the two sides share a protocol only within one.
-pub(super) fn call(info: &Info, method: &str, params: &Value) -> Result<Value, String> {
+pub(super) fn call(host: &'static dyn Host, info: &Info, method: &str, params: &Value) -> Result<Value, String> {
     #[cfg(not(unix))]
     {
-        let _ = (method, params);
+        let _ = (host, method, params);
         Err(format!(
             "unsupported: the recorder owner (pid {}) is another process, and the Windows form of owner.sock (a named pipe with the owner-only access list) isn't built yet",
             info.pid
         ))
     }
     #[cfg(unix)]
-    call_unix(info, method, params)
+    call_unix(host, info, method, params)
 }
 
 /// How many times, 20 ms apart, a call tries the owner's socket before giving up.
@@ -185,7 +187,7 @@ pub(super) mod test_hooks {
 }
 
 #[cfg(unix)]
-fn call_unix(info: &Info, method: &str, params: &Value) -> Result<Value, String> {
+fn call_unix(host: &'static dyn Host, info: &Info, method: &str, params: &Value) -> Result<Value, String> {
     let mut last = String::new();
     // The owner may still be binding; a dead one's socket refuses at once.
     #[cfg(not(test))]
@@ -193,9 +195,9 @@ fn call_unix(info: &Info, method: &str, params: &Value) -> Result<Value, String>
     #[cfg(test)]
     let attempts = test_hooks::CONNECT_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst);
     for _ in 0..attempts {
-        match crate::Client::connect(&info.socket) {
+        match host.connect(&info.socket) {
             Ok(mut client) => {
-                let ours = crate::forward::build();
+                let ours = host.build();
                 let theirs = client.call(IDENTITY, &Value::Null)?;
                 if theirs["build"] != ours.as_str() {
                     return Err(format!(
@@ -228,7 +230,7 @@ impl Drop for Server {
 
 /// Serves `path` (owner-only) with `handler`, a thread per connection, until the [`Server`] drops.
 #[cfg(unix)]
-pub(super) fn serve(path: &Path, handler: Arc<Handler>) -> io::Result<Server> {
+pub(super) fn serve(host: &'static dyn Host, path: &Path, handler: Arc<Handler>) -> io::Result<Server> {
     use sim_core::hostfs::PermissionsExt;
     crate::transport::check_socket_path(path)?;
     // We hold the owner lock: a file here is a dead owner's.
@@ -248,7 +250,7 @@ pub(super) fn serve(path: &Path, handler: Arc<Handler>) -> io::Result<Server> {
                     let handler = handler.clone();
                     if stream.set_nonblocking(false).is_ok() {
                         let _ = std::thread::Builder::new().name("simee-record-owner-conn".into()).spawn(move || {
-                            crate::serve_stream(stream, false, |m, p| handler(m, p));
+                            host.serve(stream, &mut |m, p| handler(m, p));
                         });
                     }
                 }
@@ -262,7 +264,7 @@ pub(super) fn serve(path: &Path, handler: Arc<Handler>) -> io::Result<Server> {
 /// Serves no one: the Windows form isn't built. This process records, and the device's other
 /// processes are told so when they call it ([`call`]).
 #[cfg(not(unix))]
-pub(super) fn serve(_: &Path, _: Arc<Handler>) -> io::Result<Server> {
+pub(super) fn serve(_: &'static dyn Host, _: &Path, _: Arc<Handler>) -> io::Result<Server> {
     Ok(Server { stop: Arc::new(AtomicBool::new(false)) })
 }
 

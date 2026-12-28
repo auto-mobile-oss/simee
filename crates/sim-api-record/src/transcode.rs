@@ -110,7 +110,7 @@ pub(crate) fn host_lock(root: &Path) -> io::Result<Option<TranscodeLock>> {
 static HOST_LOAD: AtomicUsize = AtomicUsize::new(0);
 
 /// Marks a boot or a settle running in this process while it lives; the worker waits for none.
-pub(crate) struct HostLoad(());
+pub struct HostLoad(());
 
 impl Drop for HostLoad {
     fn drop(&mut self) {
@@ -119,7 +119,7 @@ impl Drop for HostLoad {
 }
 
 /// The load `method` puts on the host, when it is a boot or a settle.
-pub(crate) fn host_load(method: &str) -> Option<HostLoad> {
+pub fn host_load(method: &str) -> Option<HostLoad> {
     matches!(method, "boot" | "boot_many" | "settle").then(|| {
         HOST_LOAD.fetch_add(1, Ordering::AcqRel);
         HostLoad(())
@@ -398,7 +398,7 @@ pub(crate) fn drain(store: &RecordingStore, env: &Env) -> Result<usize, String> 
 /// The next recording waiting for a worker that no running take owns and `tried` doesn't hold.
 fn next_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Option<Manifest>, String> {
     let next = store.list(None).map_err(|e| e.to_string())?.into_iter().find(|m| {
-        is_pending(m) && !tried.contains(&(m.device.id.clone(), m.id.clone())) && !crate::record::has_live_owner(store, &m.device.id, &m.id)
+        is_pending(m) && !tried.contains(&(m.device.id.clone(), m.id.clone())) && !crate::has_live_owner(store, &m.device.id, &m.id)
     });
     Ok(next)
 }
@@ -408,7 +408,7 @@ fn next_audio_pending(store: &RecordingStore, tried: &[(String, String)]) -> Res
     let next = store.list(None).map_err(|e| e.to_string())?.into_iter().find(|m| {
         is_audio_pending(m)
             && !tried.contains(&(m.device.id.clone(), m.id.clone()))
-            && !crate::record::has_live_owner(store, &m.device.id, &m.id)
+            && !crate::has_live_owner(store, &m.device.id, &m.id)
     });
     Ok(next)
 }
@@ -511,7 +511,7 @@ pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<
     let Some(_lock) = host_lock(store.root())? else { return Ok(0) };
     let mut marked = 0;
     for m in store.list(None)?.into_iter().filter(is_pending) {
-        if crate::record::has_live_owner(store, &m.device.id, &m.id) {
+        if crate::has_live_owner(store, &m.device.id, &m.id) {
             continue;
         }
         let warning = format!("transcode_off:{why}");
@@ -648,12 +648,12 @@ pub mod tear {
     /// Another process's live take: holds the lock that marks the recording's directory as being
     /// written, until the file is dropped or unlocked.
     pub fn hold_live(root: &Path, device: &str, id: &str) -> io::Result<File> {
-        crate::record::hold_live(&RecordingStore::new(root.to_owned()), device, id)
+        crate::hold_live(&RecordingStore::new(root.to_owned()), device, id)
     }
 
-    /// [`crate::record::has_live_owner`] for the recording `id` of `device`.
+    /// [`crate::has_live_owner`] for the recording `id` of `device`.
     pub fn has_live_owner(root: &Path, device: &str, id: &str) -> bool {
-        crate::record::has_live_owner(&RecordingStore::new(root.to_owned()), device, id)
+        crate::has_live_owner(&RecordingStore::new(root.to_owned()), device, id)
     }
 }
 
@@ -673,7 +673,7 @@ pub(crate) fn kick(root: PathBuf) {
 /// For a shutdown: waits up to [`SHUTDOWN_WAIT`] for this process's worker to kill its ffmpeg and
 /// requeue the job. Without it the process exits first, leaving ffmpeg running and the recording
 /// `transcoding` with no warning, for the next startup to treat as a crash.
-pub(crate) fn wait_for_shutdown() {
+pub fn wait_for_shutdown() {
     if let Some(kicker) = KICKER.get() {
         kicker.wait_idle(SHUTDOWN_WAIT);
     }

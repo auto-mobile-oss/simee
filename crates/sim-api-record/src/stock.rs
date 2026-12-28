@@ -276,7 +276,7 @@ impl Chain {
 const STOP_WAIT: Duration = Duration::from_secs(600);
 /// How long the server's exit waits for stops that are running: as long as one stop may take (a
 /// stock stop was measured at 135 s and more, and leaving earlier leaves the recording crashed).
-const SHUTDOWN_WAIT: Duration = STOP_WAIT;
+pub const SHUTDOWN_WAIT: Duration = STOP_WAIT;
 
 /// A stop in progress, which a second `record_stop` of the same take waits on.
 #[derive(Default)]
@@ -814,7 +814,7 @@ impl Recorders {
         if let Ok(limits) = &self.limits {
             let _ = self.store.prune(limits.quota);
         }
-        if self.transcode_worker && crate::holds_across_calls() {
+        if self.transcode_worker && self.host.holds_across_calls() {
             crate::transcode::kick(self.store.root().to_owned());
         }
         let (_, manifest) = self.read(id)?;

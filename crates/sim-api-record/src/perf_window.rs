@@ -4,7 +4,7 @@
 //! the store has them, or the frame metrics where the sampler missed a second).
 //!
 //! The samples come from a thread of this process that, while a take is running, reads each
-//! recorded device's frame rollup once a second ([`crate::frames::record_devices`]) and hands the
+//! recorded device's frame rollup once a second ([`Host::frame_sampler`]) and hands the
 //! recording's metrics ([`PERF_METRICS`]) to the takes through [`Sink`]. It is not the perf
 //! store's sampler (`SIMEE_PERF_SAMPLE`): the store gets nothing from it, and a recording needs no
 //! store. The copy is a copy: the store keeps its own retention and is only read.
@@ -22,7 +22,7 @@ use sim_recording::recording::events::{Line, Sample, encode};
 use sim_recording::recording::track::{TrackWriter, index_path};
 use sim_trace::frames::SeriesSink;
 
-use super::Recorders;
+use super::{Host, Recorders};
 
 /// The samples file, in a recording's directory.
 pub(super) const FILE: &str = "perf/samples.jsonl";
@@ -47,9 +47,9 @@ impl SeriesSink for Sink {
 }
 
 /// Starts the sampler thread: it idles while no take of `recorders` runs.
-pub(super) fn spawn(recorders: Weak<Recorders>) {
+pub(super) fn spawn(host: &'static dyn Host, recorders: Weak<Recorders>) {
     let _ = std::thread::Builder::new().name("simee-record-perf".into()).spawn(move || {
-        let mut session = crate::Session::default();
+        let mut sample = host.frame_sampler();
         let sink = Sink { recorders: recorders.clone() };
         loop {
             std::thread::sleep(EVERY);
@@ -58,7 +58,7 @@ pub(super) fn spawn(recorders: Weak<Recorders>) {
             drop(rec);
             if !devices.is_empty() {
                 let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-                crate::frames::record_devices(&mut session, unix_ms, EVERY.as_secs_f64(), &devices, &sink);
+                sample(unix_ms, EVERY.as_secs_f64(), &devices, &sink);
             }
         }
     });

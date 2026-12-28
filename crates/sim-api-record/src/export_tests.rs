@@ -420,7 +420,7 @@ fn a_file_that_appears_while_writing_is_not_replaced() {
     let (tmp, out) = (dir.join("a.tmp"), dir.join("a.har"));
     std::fs::write(&tmp, "new").unwrap();
     std::fs::write(&out, "theirs").unwrap();
-    let e = crate::inspect::publish(&tmp, &out, false).unwrap_err();
+    let e = sim_api_core::owner_files::publish(&tmp, &out, false).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "theirs");
 }
@@ -442,7 +442,7 @@ fn two_concurrent_writers_to_one_path_leave_exactly_one_whole_file() {
                     s.spawn(move || {
                         let data = vec![byte; 1 << 20];
                         barrier.wait();
-                        (byte, crate::inspect::write_bytes_owner_only(out, &data, false))
+                        (byte, sim_api_core::owner_files::write_bytes_owner_only(out, &data, false))
                     })
                 })
                 .collect();

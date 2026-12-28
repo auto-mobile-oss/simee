@@ -1,0 +1,139 @@
+//! Recordings (`simee-api-record`, #4336), as this crate's process: its [`Host`], and the crate's
+//! functions with that host given. The record methods sit below this crate, so what they need of its
+//! session, server and catalog is filled in here.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::Value;
+use sim_api_core::transport::Stream;
+use sim_api_record::{FrameSampler, Host, Peer};
+use sim_core::backend::Declared;
+use sim_core::platform::Platform;
+use sim_trace::frames::SeriesSink;
+
+use crate::methods::Session;
+use crate::stream::Target;
+
+#[cfg(all(test, unix))]
+pub(crate) use sim_api_record::hold_live_for_test;
+pub(crate) use sim_api_record::{
+    FEED, METHODS, OWNER_ROUTED, audio, auto_attach, has_live_owner, host_usage, is_method, options, ring_usage, run_transcode_worker, running,
+    spawn_transcode_worker, startup_scan, stop_all,
+};
+pub use sim_api_record::{Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec};
+
+/// This process, as the recordings see it.
+pub(crate) struct ApiHost;
+
+/// The one [`ApiHost`]: takes, rings and the owner's socket outlive a call.
+pub(crate) static HOST: ApiHost = ApiHost;
+
+impl Host for ApiHost {
+    fn lookup(&self, p: &Value, screen: bool) -> Result<Target, String> {
+        crate::stream::lookup(&mut Session::default(), p, screen)
+    }
+
+    fn frame_sampler(&self) -> Box<FrameSampler> {
+        let mut session = Session::default();
+        Box::new(move |unix_ms: u64, window_s: f64, devices: &[String], sink: &dyn SeriesSink| {
+            crate::frames::record_devices(&mut session, unix_ms, window_s, devices, sink);
+        })
+    }
+
+    fn build(&self) -> String {
+        crate::forward::build()
+    }
+
+    fn connect(&self, socket: &Path) -> std::io::Result<Box<dyn Peer>> {
+        Ok(Box::new(Owner(crate::Client::connect(socket)?)))
+    }
+
+    fn serve(&self, stream: Stream, answer: &mut dyn FnMut(&str, &Value) -> Result<Value, String>) {
+        crate::serve_stream(stream, false, answer);
+    }
+
+    fn holds_across_calls(&self) -> bool {
+        crate::holds_across_calls()
+    }
+
+    fn read_only(&self, method: &str, p: &Value) -> bool {
+        crate::catalog::call_effect(method, p).is_some_and(crate::catalog::Effect::read_only)
+    }
+
+    fn declared(&self, method: &str, platform: Platform) -> Declared {
+        crate::backend::paths(method, platform)
+    }
+
+    fn hermetic(&self) -> bool {
+        cfg!(test)
+    }
+}
+
+/// A connection to another process's recorder owner.
+struct Owner(crate::Client);
+
+impl Peer for Owner {
+    fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        self.0.call(method, params)
+    }
+}
+
+/// Runs one record method on this process's recordings.
+pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    sim_api_record::call(&HOST, s, method, p)
+}
+
+/// Hands a line this process saw to whoever records `device` ([`sim_api_record::feed_line`]).
+pub(crate) fn feed_line(device: &str, track: &str, mono_ns: u64, body: Value) -> bool {
+    sim_api_record::feed_line(&HOST, device, track, mono_ns, body)
+}
+
+/// A recording's directory and manifest, for a reader in this process that opens its files itself:
+/// the desktop's player builds its frame index there (#1054). A recording whose writer died is
+/// marked `partial` first, as `recording` does.
+pub fn open_recording(id: &str) -> Result<(std::path::PathBuf, sim_recording::recording::Manifest), String> {
+    sim_api_record::open_recording(&HOST, id)
+}
+
+/// Gives this process's recorders what starts a device's log sources for a recording that wants
+/// its logs (`record_start {logs}`, the default), in place of simee's own (Android's `adb logcat`,
+/// iOS's `log stream`; #1043): a host process that reads a device's logs itself hands them over
+/// this way.
+pub fn set_log_sources(sources: Arc<LogSources>) -> Result<(), String> {
+    sim_api_record::set_log_sources(&HOST, sources)
+}
+
+/// Records input a front end sent without the API: `kind` (`tap`, `swipe`, `key`...) on
+/// `device`, begun at `t_ns` on the host's monotonic clock (`sim_hostclock::mono_ns`) and lasting
+/// `d_ns`. A no-op when nobody records the device; delivered to its owner, here or in another
+/// process, when someone does. Returns whether a recorder exists.
+pub fn note_input(device: &str, kind: &str, args: Value, t_ns: u64, d_ns: u64) -> bool {
+    sim_api_record::events::note_input(&HOST, device, kind, args, t_ns, d_ns)
+}
+
+/// The events track's hook in the dispatcher.
+pub(crate) mod events {
+    use super::{HOST, Session, Value};
+
+    pub(crate) use sim_api_record::events::track_of;
+
+    /// What the dispatcher holds across a call: the host-clock start, or nothing.
+    pub(crate) fn begin(method: &str) -> Option<u64> {
+        sim_api_record::events::begin(&HOST, method)
+    }
+
+    /// Writes the event of a call [`begin`] stamped.
+    pub(crate) fn end(s: &mut Session, method: &str, p: &Value, started: u64, ok: bool) {
+        sim_api_record::events::end(&HOST, s, method, p, started, ok);
+    }
+}
+
+/// The capture proxy's tap on a recording.
+#[cfg(feature = "inspect")]
+pub(crate) mod network {
+    /// The tap for `device`'s proxy, feeding the process's recorders.
+    pub(crate) fn tap(device: &str) -> std::sync::Arc<dyn sim_netshape::proxy::FlowObserver> {
+        sim_api_record::network::tap(&super::HOST, device)
+    }
+}

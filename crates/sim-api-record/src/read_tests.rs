@@ -290,18 +290,6 @@ fn secrets_are_redacted_unless_reveal_and_q_cannot_find_them() {
 }
 
 #[test]
-fn reveal_is_danger_and_nothing_else_is() {
-    use crate::catalog::{Effect, call_effect};
-    assert_eq!(call_effect("recording_events", &json!({"reveal": true})), Some(Effect::Danger));
-    for read in [json!({}), json!({"reveal": false}), json!({"reveal": null})] {
-        assert_eq!(call_effect("recording_events", &read), Some(Effect::Read), "{read}");
-    }
-    assert_eq!(call_effect("recording_frame", &json!({"t_ns": 1})), Some(Effect::Read));
-    assert!(crate::reveals_secrets("recording_events", &json!({"reveal": true})));
-    assert!(!crate::reveals_secrets("recording_frame", &json!({"reveal": true})));
-}
-
-#[test]
 fn bad_calls_say_what_is_wrong() {
     let rig = Rig::new();
     let (id, _) = events_fixture(&rig);
@@ -539,7 +527,7 @@ mod real {
     use sim_encode::{Encoder, EncoderConfig, OpenH264Encoder, Picture, PixelOrder};
 
     use super::*;
-    use crate::record::segments::Segmenter;
+    use crate::segments::Segmenter;
 
     const W: u32 = 128;
     const H: u32 = 96;

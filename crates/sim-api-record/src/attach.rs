@@ -327,7 +327,7 @@ fn copy_tree(src: &Path, dest: &Path, depth: usize, budget: &mut Budget) -> Resu
 /// `perf_root` is the perf store's directory, `recordings/` in it. Called after the store commits a
 /// record, in whichever process committed it; it only reads the store's files, and any failure is
 /// reported on stderr and never the commit's.
-pub(crate) fn auto_attach(perf_root: &Path, m: &perf_record::Manifest) {
+pub fn auto_attach(perf_root: &Path, m: &perf_record::Manifest) {
     let Some(kind) = kind_of_record(&m.kind, &m.format) else { return };
     let store = RecordingStore::new(perf_root.join("recordings"));
     // No recordings directory (the common case) is nothing to do, quickly.

@@ -226,6 +226,8 @@ pub mod prefs;
 pub(crate) use sim_api_core::procgroup;
 pub(crate) use sim_api_core::progress;
 mod record;
+#[cfg(test)]
+mod record_tests;
 mod refuse_early;
 mod relocate;
 mod route;
@@ -273,7 +275,7 @@ mod thumbnail;
 mod tooling_host;
 mod touch_latency;
 mod trace;
-mod transcode;
+use sim_api_record::transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use transcode::tear as tear_transcode;

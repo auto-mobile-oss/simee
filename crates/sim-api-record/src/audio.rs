@@ -36,7 +36,7 @@ pub type AudioSources = dyn Fn(&str, Platform) -> Result<AudioSource, String> + 
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The host's sources: an iOS device's stream tap, an Android device's emu tee (#1058).
-pub(crate) fn host_sources(device: &str, platform: Platform) -> Result<AudioSource, String> {
+pub fn host_sources(device: &str, platform: Platform) -> Result<AudioSource, String> {
     match platform {
         Platform::Ios => ios_source(device),
         Platform::Android => android_source(device),
@@ -179,7 +179,7 @@ fn read(
                 continue;
             }
             Ok(Some(Item::Status { status, .. })) => {
-                let message = status.message(crate::audio_permission::app().as_deref());
+                let message = status.message(sim_camera::tcc::responsible().map(|r| r.label()).as_deref());
                 if matches!(status, Status::SilentWhilePlaying { .. }) {
                     silent = Some(message);
                 } else {

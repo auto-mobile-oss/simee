@@ -1781,6 +1781,7 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-record",
  "simee-api-stream",
  "simee-api-tooling",
  "simee-apple-tooling",
@@ -1834,6 +1835,28 @@ dependencies = [
  "simee-emu-proto",
  "simee-netshape",
  "simee-winpipe",
+]
+
+[[package]]
+name = "simee-api-record"
+version = "0.5.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "simee-a11y",
+ "simee-android",
+ "simee-api-core",
+ "simee-api-stream",
+ "simee-audio",
+ "simee-camera",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-encode",
+ "simee-hostclock",
+ "simee-netshape",
+ "simee-recording",
+ "simee-trace",
 ]
 
 [[package]]

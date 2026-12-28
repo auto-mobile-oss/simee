@@ -12,13 +12,12 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
-use super::{Fed, OWNER_TTL, Recorders, global, owner};
-use crate::methods::Session;
-use crate::stream::Target;
+use super::{Fed, Host, OWNER_TTL, Recorders, global, owner};
+use crate::stream::{Ctx, Target};
 
 /// The track a method's event goes to, or `None` for a method that isn't an event (reads, and
 /// whatever acts on the host rather than on a device).
-pub(crate) fn track_of(method: &str) -> Option<&'static str> {
+pub fn track_of(method: &str) -> Option<&'static str> {
     Some(match method {
         "tap" | "swipe" | "touch" | "key" | "type" | "select" | "button" | "rotary" | "watch_gesture" | "remote_swipe" | "touchpad"
         | "stylus" | "pointer" | "xr" | "vision" => "input",
@@ -133,7 +132,7 @@ impl Recorders {
     pub(crate) fn end_call(&self, lookup: &mut crate::stream::Lookup<'_>, method: &str, p: &Value, started: u64, ok: bool) {
         let Some(track) = track_of(method) else { return };
         // `keyboard` without `hide`, `system_alert` without `press`: a read is no event.
-        if crate::catalog::call_effect(method, p).is_some_and(crate::catalog::Effect::read_only) {
+        if self.host.read_only(method, p) {
             return;
         }
         let d_ns = (self.mono)().saturating_sub(started);
@@ -158,29 +157,29 @@ impl Recorders {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// A test's own registry for the calls its thread dispatches.
     pub(crate) static REGISTRY: std::cell::RefCell<Option<std::sync::Arc<Recorders>>> = const { std::cell::RefCell::new(None) };
 }
 
-fn registry() -> Option<std::sync::Arc<Recorders>> {
-    #[cfg(test)]
+fn registry(host: &'static dyn Host) -> Option<std::sync::Arc<Recorders>> {
+    #[cfg(any(test, feature = "testing"))]
     if let Some(own) = REGISTRY.with(|r| r.borrow().clone()) {
         return Some(own);
     }
-    global().ok().cloned()
+    global(host).ok().cloned()
 }
 
 /// What the dispatcher holds across a call: the host-clock start, or nothing.
-pub(crate) fn begin(method: &str) -> Option<u64> {
+pub fn begin(host: &'static dyn Host, method: &str) -> Option<u64> {
     track_of(method)?;
-    registry()?.begin_call(method)
+    registry(host)?.begin_call(method)
 }
 
 /// Writes the event of a call [`begin`] stamped.
-pub(crate) fn end(s: &mut Session, method: &str, p: &Value, started: u64, ok: bool) {
-    let Some(recorders) = registry() else { return };
+pub fn end<C: Ctx>(host: &'static dyn Host, s: &mut C, method: &str, p: &Value, started: u64, ok: bool) {
+    let Some(recorders) = registry(host) else { return };
     let mut find = |p: &Value, screen: bool| -> Result<Target, String> { crate::stream::lookup(s, p, screen) };
     recorders.end_call(&mut find, method, p, started, ok);
 }
@@ -189,10 +188,10 @@ pub(crate) fn end(s: &mut Session, method: &str, p: &Value, started: u64, ok: bo
 /// `device`, begun at `t_ns` on the host's monotonic clock (`sim_hostclock::mono_ns`) and lasting
 /// `d_ns`. A no-op when nobody records the device; delivered to its owner, here or in another
 /// process, when someone does. Returns whether a recorder exists.
-pub fn note_input(device: &str, kind: &str, args: Value, t_ns: u64, d_ns: u64) -> bool {
+pub fn note_input(host: &'static dyn Host, device: &str, kind: &str, args: Value, t_ns: u64, d_ns: u64) -> bool {
     // A watcher of the device reads after it (#2119).
     sim_a11y::watch::pokes::poke(device, sim_a11y::watch::Cause::simee(kind));
-    let Some(recorders) = registry() else { return false };
+    let Some(recorders) = registry(host) else { return false };
     if !recorders.any_recorder() {
         return false;
     }

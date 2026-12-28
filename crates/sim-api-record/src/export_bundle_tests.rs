@@ -214,15 +214,11 @@ fn a_canceled_export_leaves_nothing_and_an_earlier_file_stays_as_it_was() {
 }
 
 #[test]
-fn bundle_is_a_known_format_and_recording_export_has_its_own_format_enum() {
+fn bundle_is_a_known_format() {
     let rig = Rig::new();
     let (id, _) = fixture(&rig);
     let err = rig.call("recording_export", json!({"id": id, "format": "zip", "path": rig.root.join("x").to_str().unwrap()})).unwrap_err();
     assert!(err.ends_with("(known: har, perfetto, automobile_plan, webm, mp4, bundle)"), "{err}");
-    let schema = crate::schema::input_schema("recording_export").unwrap();
-    assert_eq!(schema["properties"]["format"]["enum"], json!(["har", "perfetto", "automobile_plan", "webm", "mp4", "bundle"]), "{schema}");
-    let shot = crate::schema::input_schema("screenshot").unwrap();
-    assert_eq!(shot["properties"]["format"]["enum"], json!(["png", "jpeg", "raw", "hash"]), "screenshot's `format` is its own");
 }
 
 /// Gives the fixture's recording a directory attachment: a nested file, an empty directory, and

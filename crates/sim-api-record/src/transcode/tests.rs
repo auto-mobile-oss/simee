@@ -403,7 +403,7 @@ fn progress_reaches_the_status_while_ffmpeg_runs() {
         // Pass 1 of 2 is at 500 000 us of a 6 s span.
         let p = progress_of(&id).unwrap();
         assert!(p > 0.0 && p < 0.5, "{p}");
-        let status = crate::record::status::of_manifest(&rig.manifest("dev", &id), false);
+        let status = crate::status::of_manifest(&rig.manifest("dev", &id), false);
         assert_eq!(status["video"]["progress"].as_f64().map(|p| p > 0.0), Some(true), "{status}");
         fs::write(format!("{}.go", rig.script.display()), b"").unwrap();
         assert_eq!(worker.join().unwrap(), Outcome::Committed);
@@ -510,7 +510,7 @@ fn a_busy_host_makes_the_job_wait() {
 
 #[test]
 fn transcode_is_a_record_start_video_option() {
-    let preset = |v: serde_json::Value| crate::record::options(&serde_json::json!({"device": "d", "video": v})).map(|o| o.preset());
+    let preset = |v: serde_json::Value| crate::options(&serde_json::json!({"device": "d", "video": v})).map(|o| o.preset());
     assert_eq!(preset(serde_json::json!({})).unwrap(), Preset::Size);
     assert_eq!(preset(serde_json::json!({"transcode": "fast"})).unwrap(), Preset::Fast);
     assert_eq!(preset(serde_json::json!({"transcode": "off"})).unwrap(), Preset::Off);
@@ -1180,7 +1180,7 @@ fn drain_jobs_runs_the_given_job_once_per_pending_recording_and_skips_a_live_own
     let rig = Rig::new();
     let first = rig.recording("dev", VideoState::Segments);
     let owned = rig.recording("owned", VideoState::Segments);
-    let _live = crate::record::hold_live_for_test(&rig.store.dir("owned", &owned).unwrap()).unwrap();
+    let _live = crate::hold_live_for_test(&rig.store.dir("owned", &owned).unwrap()).unwrap();
     let ran = Mutex::new(Vec::new());
     let job = |device: &str, id: &str, audio: bool| {
         ran.lock().unwrap().push((device.to_owned(), id.to_owned(), audio));
