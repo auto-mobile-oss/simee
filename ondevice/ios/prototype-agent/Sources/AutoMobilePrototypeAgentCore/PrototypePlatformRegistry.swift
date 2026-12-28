@@ -438,6 +438,8 @@ struct PrototypePlatformJob: Sendable {
     let timeoutMs: Int
     /// Whether the call may wait for the user without a deadline; see `runPlatform`.
     var waitsForUser = false
+    /// The calls this one cancelled. It waits for them to end, since they may hold a sheet it needs.
+    var supersedes: [String] = []
 }
 
 enum PrototypePlatformCommand {

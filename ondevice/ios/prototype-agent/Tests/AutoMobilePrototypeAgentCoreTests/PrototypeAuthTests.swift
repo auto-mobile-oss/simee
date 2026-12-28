@@ -298,6 +298,18 @@ final class PrototypeAuthTests: XCTestCase {
         XCTAssertEqual(store.sessions.count, 1)
     }
 
+    func testASecondSignInIntoTheSamePlaceTakesTheSheetOver() async throws {
+        let shown = try Shown(Store(), SteppedClock())
+        try await shown.start("auth.signIn", into: "/data/session")
+        let first = try XCTUnwrap(shown.auth.chooser)
+        try await shown.start("auth.signIn", into: "/data/session")
+        let second = try XCTUnwrap(shown.auth.chooser)
+        XCTAssertFalse(first === second)
+        try second.choose(XCTUnwrap(second.accounts.first).id)
+        await shown.driver.settled()
+        XCTAssertEqual(shown.outcomes(), ["cancelled", "success"])
+    }
+
     func testSigningOutRemovesTheSessionAndWhatTheSignInWrote() async throws {
         let store = Store()
         let shown = try Shown(store, SteppedClock())

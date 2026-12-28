@@ -153,15 +153,18 @@ final class PrototypePlatformDriver {
     }
 
     func perform(_ commands: [PrototypePlatformCommand]) {
+        var ending: [String: Task<Void, Never>] = [:]
         for command in commands {
             switch command {
-            case let .cancel(id): cancel(id)
-            case let .start(job): start(job)
+            case let .cancel(id):
+                ending[id] = calls[id]
+                cancel(id)
+            case let .start(job): start(job, after: job.supersedes.compactMap { ending[$0] })
             }
         }
     }
 
-    private func start(_ job: PrototypePlatformJob) {
+    private func start(_ job: PrototypePlatformJob, after superseded: [Task<Void, Never>]) {
         let id = job.call.callId
         started[id] = clock.nowMilliseconds
         if Self.hasDeadline(job.call.call), !job.waitsForUser {
@@ -177,6 +180,7 @@ final class PrototypePlatformDriver {
             : nil
         let realtime = realtime
         calls[id] = Task { [weak self] in
+            for older in superseded { await older.value }
             guard !Task.isCancelled else { return }
             let result: PlatformCallResult
             let name = job.call.moduleName
