@@ -3356,13 +3356,14 @@ type OpenUrlParams struct {
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	// One of "auto", "app".
-	Route *string `json:"route,omitzero"`
-	Set   *string `json:"set,omitzero"`
+	Route  *string `json:"route,omitzero"`
+	Secret *bool   `json:"secret,omitzero"`
+	Set    *string `json:"set,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// OpenUrl calls `open_url`: Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers "Open in ...?" Platforms: Android, iOS.
+// OpenUrl calls `open_url`: Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers "Open in ...?". secret: only its host is logged Platforms: Android, iOS.
 func (c *Client) OpenUrl(ctx context.Context, params OpenUrlParams) (result map[string]any, err error) {
 	err = c.do(ctx, "open_url", params, params.Extra, true, &result)
 	return result, err
@@ -3392,7 +3393,7 @@ type InstallParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Install calls `install`: Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer Platforms: Android, iOS.
+// Install calls `install`: Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped, reason}); reset_data clears its data too, and with `existing` (an installed app's id) needs no build. signing_sha256: the certificates it must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer Platforms: Android, iOS.
 func (c *Client) Install(ctx context.Context, params InstallParams) (result map[string]any, err error) {
 	err = c.do(ctx, "install", params, params.Extra, true, &result)
 	return result, err
@@ -4047,6 +4048,7 @@ type ContentParams struct {
 	// One of "ios", "android".
 	Platform   *string        `json:"platform,omitzero"`
 	Projection []string       `json:"projection,omitzero"`
+	Secret     *bool          `json:"secret,omitzero"`
 	Sort       *string        `json:"sort,omitzero"`
 	User       any            `json:"user,omitzero"`
 	Values     map[string]any `json:"values,omitzero"`
@@ -4055,7 +4057,7 @@ type ContentParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Content calls `content`: Query, insert into, update, delete from or call a content provider, for the system user or `user` (an id or current). uri is content://authority[/path]. query takes projection (a list of column names), where (a SQL selection) and sort, and returns {columns, count, rows: [{column: string|null}]}: every value is a string as `content` prints it (a blob is BLOB) and NULL is null; on stock, which reads the printed text, give projection when a value may contain `, name=`, which without it reads as the next column (native keeps each row whole). insert takes values (name to string, number, boolean or null; a whole number past 32 bits is a long, a fraction a double, `{type: s|i|l|d|b, value}` forces a type); update takes values and where; delete takes where (none removes every row); each returns {output}. call takes method, arg and extras (typed as values, no null) and returns {result, bundle: {key: string|null}}, the printed Bundle's top-level entries (null for `Result: null`; a value that itself prints `, key=` outside matched brackets splits early: result keeps the whole text). The shell user can reach only exported or shell-granted providers (a refusal is an error); `content` often exits 0 on failure, so its output is read for the error. backend: stock is the guest's `content` command over adb (API 24+; user current is resolved with `am get-current-user` first); native is simee's guest agent (the app_process server `settings` uses) calling the provider's IContentProvider directly, API 30+, as shell (uid 2000, com.android.shell) where stock `content` calls as its real caller (root under a root adbd); a provider that refuses the agent with a SecurityException acted on nothing, so auto runs stock for that call and says why; command is the content line or the provider call. Neither path caps a query's rows. Not on iOS Platforms: Android.
+// Content calls `content`: Query, insert into, update, delete from or call a content provider, for the system user or `user` (an id or current). uri is content://authority[/path]; secret as open_url's. query takes projection (a list of column names), where (a SQL selection) and sort, and returns {columns, count, rows: [{column: string|null}]}: every value is a string as `content` prints it (a blob is BLOB) and NULL is null; on stock, which reads the printed text, give projection when a value may contain `, name=`, which without it reads as the next column (native keeps each row whole). insert takes values (name to string, number, boolean or null; a whole number past 32 bits is a long, a fraction a double, `{type: s|i|l|d|b, value}` forces a type); update takes values and where; delete takes where (none removes every row); each returns {output}. call takes method, arg and extras (typed as values, no null) and returns {result, bundle: {key: string|null}}, the printed Bundle's top-level entries (null for `Result: null`; a value that itself prints `, key=` outside matched brackets splits early: result keeps the whole text). The shell user can reach only exported or shell-granted providers (a refusal is an error); `content` often exits 0 on failure, so its output is read for the error. backend: stock is the guest's `content` command over adb (API 24+; user current is resolved with `am get-current-user` first); native is simee's guest agent (the app_process server `settings` uses) calling the provider's IContentProvider directly, API 30+, as shell (uid 2000, com.android.shell) where stock `content` calls as its real caller (root under a root adbd); a provider that refuses the agent with a SecurityException acted on nothing, so auto runs stock for that call and says why; command is the content line or the provider call. Neither path caps a query's rows. Not on iOS Platforms: Android.
 func (c *Client) Content(ctx context.Context, params ContentParams) (result ContentResult, err error) {
 	err = c.do(ctx, "content", params, params.Extra, true, &result)
 	return result, err
@@ -4859,6 +4861,7 @@ type IntentParams struct {
 	Package *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
+	Secret   *bool   `json:"secret,omitzero"`
 	Type     *string `json:"type,omitzero"`
 	User     any     `json:"user,omitzero"`
 	Wait     *bool   `json:"wait,omitzero"`
@@ -4866,7 +4869,7 @@ type IntentParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Intent calls `intent`: Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, data or component; bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, bool, int, long, float, uri, component, int_array, long_array, float_array, string_array, int_list, long_list, float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; wait (start only) is `am start -W` and answers the launch's status, activity, launch_state and total_time_ms. An `am` error (no activity to resolve, a protected broadcast, no such service) is an error; a broadcast answers its result code. Two paths: native (API 30+) is simee's guest agent, which builds the intent from typed fields and makes the binder calls `am` makes (startActivityAsUser, startActivityAndWait for wait, broadcastIntent, startService) and reports them as `command`; stock is adb's `am` and reports its command line. Both answer the same fields and `am`'s errors. A broadcast is native only below API 34: from 34 the system drops a result for a caller with no app, so auto runs stock there (which waits for the receivers) and native refuses. dry_run sends nothing (extras are ignored; #4966): `handlers` are the activities ({package, activity}), services or manifest receivers that would take it, and for a start `resolved` is what would open, `preferred` the handler that opens without asking and `chooser` whether the system would ask which app Platforms: Android.
+// Intent calls `intent`: Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, data or component (secret: data as open_url's); bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, bool, int, long, float, uri, component, int_array, long_array, float_array, string_array, int_list, long_list, float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; wait (start only) is `am start -W` and answers the launch's status, activity, launch_state and total_time_ms. An `am` error (no activity to resolve, a protected broadcast, no such service) is an error; a broadcast answers its result code. Two paths: native (API 30+) is simee's guest agent, which builds the intent from typed fields and makes the binder calls `am` makes (startActivityAsUser, startActivityAndWait for wait, broadcastIntent, startService) and reports them as `command`; stock is adb's `am` and reports its command line. Both answer the same fields and `am`'s errors. A broadcast is native only below API 34: from 34 the system drops a result for a caller with no app, so auto runs stock there (which waits for the receivers) and native refuses. dry_run sends nothing (extras are ignored; #4966): `handlers` are the activities ({package, activity}), services or manifest receivers that would take it, and for a start `resolved` is what would open, `preferred` the handler that opens without asking and `chooser` whether the system would ask which app Platforms: Android.
 func (c *Client) Intent(ctx context.Context, params IntentParams) (result IntentResult, err error) {
 	err = c.do(ctx, "intent", params, params.Extra, true, &result)
 	return result, err
