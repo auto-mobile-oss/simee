@@ -9,7 +9,8 @@ name: Release
 # opens) runs the same dry run, as does a PR that changes this workflow or scripts/release/, so a
 # target that can't build or launch fails on the PR instead of after the merge (v0.5.0's
 # x86_64-apple-darwin link and its arm64 binary that needed macOS 26 both showed only after its
-# tag). Other PRs that touch Cargo.toml start the run and skip at `version`.
+# tag). The merge ships that dry run's files when it has the very same source tree, and builds only when it
+# doesn't (scripts/release/reuse-dry-run.sh). Other PRs that touch Cargo.toml start the run and skip at `version`.
 #
 # Every step is safe to rerun: scripts/publish.sh skips crates already on crates.io, and an
 # existing GitHub release gets its assets replaced.
@@ -45,6 +46,14 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       # release: build, package and upload. dry-run: build and package only. skip: nothing to do.
       mode: ${{ steps.v.outputs.mode }}
+      # The dry run whose files this release ships; empty when it builds them.
+      reuse: ${{ steps.reuse.outputs.run }}
+      build: ${{ steps.v.outputs.mode != 'skip' && steps.reuse.outputs.run == '' }}
+    permissions:
+      contents: read
+      # For the pull request of this commit, and its dry run.
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,6 +100,27 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" | tee -a "$GITHUB_OUTPUT"
+      - id: reuse
+        if: steps.v.outputs.mode == 'release' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          found="$(scripts/release/reuse-dry-run.sh)"
+          echo "$found" | tee -a "$GITHUB_OUTPUT"
+          run="${found#run=}"
+          if [ -n "$run" ]; then
+            echo "Ships the files of its dry run, [$run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run): the same source tree" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # The tree every job of a dry run checks out: the pull request merged with main as it is now.
+      - if: steps.v.outputs.mode == 'dry-run' && github.event_name == 'pull_request'
+        run: git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/tree"
+      - if: steps.v.outputs.mode == 'dry-run' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-tree
+          path: ${{ runner.temp }}/tree
+          if-no-files-found: error
 
   # The `simee` CLI and the `emu` emulator. macOS: Apple silicon, and Intel (#240) where `emu`
   # lists, creates and provisions AVDs but can't boot one (its VMM is Hypervisor.framework's arm64
@@ -100,7 +130,7 @@ jobs:
   # Intel is compiled on Apple silicon, whose hosted runners take about half as long; `launch` starts it on an Intel Mac.
   build:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: true
       matrix:
@@ -275,7 +305,7 @@ jobs:
   # `build`'s Linux leg would add to every release. Whatever fails here, `linux-archive` ships the plain one and warns.
   profile:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-22.04
     continue-on-error: true
     # Its steps' own limits, all reached, are under this one: a job that runs out of time isn't a failure that may be ignored.
@@ -345,7 +375,7 @@ jobs:
   # The Linux x86_64 archive: `build`'s, with `profile`'s `emu` in it when that one passed its tests and booted.
   linux-archive:
     needs: [version, build, profile]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
@@ -406,7 +436,7 @@ jobs:
   # with a notice otherwise: docs/release-packages.md.
   desktop:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -515,7 +545,7 @@ jobs:
   desktop-windows:
     needs: [version, build, desktop]
     # Another leg of `desktop` that failed doesn't stop it.
-    if: ${{ !cancelled() && needs.version.outputs.mode != 'skip' && needs.build.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.outputs.build == 'true' && needs.build.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -583,7 +613,7 @@ jobs:
   # and C sources the crates embed, which a Linux build skips.
   package:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -601,7 +631,7 @@ jobs:
   # it.
   launch:
     needs: [version, build]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -631,7 +661,7 @@ jobs:
   # A failure is red in the dry run; like the rest of the desktop, it doesn't hold up a release.
   desktop-launch:
     needs: [version, desktop]
-    if: ${{ !cancelled() && needs.version.outputs.mode != 'skip' }}
+    if: ${{ !cancelled() && needs.version.outputs.build == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -666,7 +696,7 @@ jobs:
   # script before it installs anything. Publishing waits for it.
   install:
     needs: [version, build, linux-archive]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -834,7 +864,7 @@ jobs:
   # `image-push`.
   image:
     needs: [version, linux-archive]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     uses: ./.github/workflows/oci-image.yml
     with:
       version: ${{ needs.version.outputs.version }}
@@ -843,7 +873,10 @@ jobs:
   # repository auto-mobile-oss/simee, workflow release.yml, environment crates-io.
   publish:
     needs: [version, build, launch, install, package]
-    if: needs.version.outputs.mode == 'release'
+    # With `reuse` those jobs were skipped here: they passed in the dry run, on the same source tree.
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.mode == 'release' && (needs.version.outputs.reuse != ''
+      || (needs.build.result == 'success' && needs.launch.result == 'success' && needs.install.result == 'success' && needs.package.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: crates-io
@@ -871,25 +904,37 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # The dry run's files.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          run-id: ${{ needs.version.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
           pattern: dist-*
           merge-multiple: true
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
+          run-id: ${{ needs.version.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
           pattern: desktop-*
           merge-multiple: true
           path: desktop-dist
+      - name: Every file is the one its .sha256 names
+        run: |
+          for dir in dist desktop-dist; do
+            [ -d "$dir" ] || continue
+            (cd "$dir" && for sum in *.sha256; do sha256sum -c "$sum"; done)
+          done
       - name: Add the desktop assets
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          DESKTOP: ${{ needs.desktop.result }}, its Windows packages ${{ needs.desktop-windows.result }}
+          DESKTOP: ${{ needs.version.outputs.reuse != '' && 'the dry run' || needs.desktop.result }}, its Windows packages ${{ needs.version.outputs.reuse != '' && 'too' || needs.desktop-windows.result }}
         run: |
           # The Windows CLI zip with simee-desktop.exe replaces build's CLI-only one.
           if [ -d desktop-dist ]; then cp -f desktop-dist/* dist/; fi
@@ -938,14 +983,17 @@ jobs:
   # owner sets it (docs/release-packages.md "Container image").
   image-push:
     needs: [version, image, github-release]
-    if: ${{ !cancelled() && vars.PUBLISH_OCI_IMAGE == 'true' && needs.version.outputs.mode == 'release' && needs.image.result == 'success' && needs.github-release.result == 'success' }}
+    if: ${{ !cancelled() && vars.PUBLISH_OCI_IMAGE == 'true' && needs.version.outputs.mode == 'release' && (needs.version.outputs.reuse != '' || needs.image.result == 'success') && needs.github-release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       packages: write
+      actions: read
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          run-id: ${{ needs.version.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
           name: oci-image
       - env:
           GH_TOKEN: ${{ github.token }}
