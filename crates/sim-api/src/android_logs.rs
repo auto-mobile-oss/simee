@@ -1036,38 +1036,53 @@ pub(crate) fn watch_request(p: &Value) -> Result<(Option<sim_core::log_feed::Cur
 }
 
 fn watch(sh: &impl Shell, p: &Value, poll: Duration) -> Result<Value, String> {
-    use sim_core::log_feed::{Cursor, page};
+    use sim_core::log_feed::{Cursor, Start, page};
     let (cursor, wait, filters) = watch_request(p)?;
-    let deadline = Instant::now() + wait;
-    let (year, now) = guest_now(sh)?;
+    let began = Instant::now();
+    let deadline = began + wait;
+    let (year, now, boot) = guest_now(sh)?;
     let today = (year, month_day(&now).0, month_day(&now).1);
-    let mut from = cursor;
+    let first = cursor.is_none();
+    let known = cursor.as_ref().map(|c| c.boot.clone()).unwrap_or_default();
+    let mut from = cursor.map_or(Start::Now, |c| c.start(&boot, &now));
     loop {
-        let got = page(&watch_read(sh, &filters, from.as_ref(), today)?, from.as_ref(), WATCH_LINES);
-        // Without a cursor the first call only says where the log stands; a wait there would watch for nothing.
-        let started = from.is_none();
+        let lines = watch_read(sh, &filters, &from, today)?;
+        let got = page(&lines, &from, WATCH_LINES, (&now, began.elapsed()));
+        // Without a cursor the first call only says where the log stands; a wait there would watch
+        // for nothing. After a reboot or a clock set back, that is the news.
+        let anew = !matches!(from, Start::After(_));
         let at = Instant::now();
-        if started || !got.lines.is_empty() || at >= deadline {
+        if anew || !got.lines.is_empty() || at >= deadline {
             // An empty log has no stamp to stand at: the guest's clock is where it stands.
-            let cursor = got.cursor.or(from).unwrap_or(Cursor { time: now, seen: 0 });
+            let mut cursor = got.cursor.unwrap_or(Cursor { time: now, seen: 0, boot: String::new() });
+            cursor.boot = if boot.is_empty() { known } else { boot };
             let more = got.lines.len() == WATCH_LINES;
             let mut out = json!({"cursor": cursor.encode(), "lines": got.lines});
             if more {
                 out["more"] = Value::Bool(true);
             }
+            if anew && !first {
+                out["missed"] = Value::Bool(true);
+            }
+            if matches!(from, Start::Oldest) {
+                out["rebooted"] = Value::Bool(true);
+            }
             return Ok(out);
         }
-        from = got.cursor;
+        from = got.cursor.map_or(from, Start::After);
         sleep(poll.min(deadline - at));
     }
 }
 
-/// The guest's year and its clock as a logcat stamp (`MM-DD HH:MM:SS.000`).
-fn guest_now(sh: &impl Shell) -> Result<(u32, String), String> {
-    let out = sh.run("date", &["+%Y %m-%d %H:%M:%S".to_owned()])?;
-    let bad = || format!("the guest's `date` printed {:?}, not `<year> <MM-DD> <HH:MM:SS>`", out.trim());
-    let (year, rest) = out.trim().split_once(' ').ok_or_else(bad)?;
-    Ok((year.parse().map_err(|_| bad())?, format!("{rest}.000")))
+/// The guest's year, its clock as a logcat stamp (`MM-DD HH:MM:SS.000`) and its boot id (empty when it
+/// can't be read), in one command.
+fn guest_now(sh: &impl Shell) -> Result<(u32, String, String), String> {
+    let script = format!("date '+%Y %m-%d %H:%M:%S'; cat {} 2>/dev/null; :", sim_android::inspect::BOOT_ID);
+    let out = sh.run("sh", &["-c".to_owned(), script])?;
+    let (date, boot) = out.trim().split_once('\n').unwrap_or((out.trim(), ""));
+    let bad = || format!("the guest's `date` printed {date:?}, not `<year> <MM-DD> <HH:MM:SS>`");
+    let (year, rest) = date.trim().split_once(' ').ok_or_else(bad)?;
+    Ok((year.parse().map_err(|_| bad())?, format!("{rest}.000"), sim_core::log_feed::boot_id(boot).to_owned()))
 }
 
 fn month_day(stamp: &str) -> (u32, u32) {
@@ -1075,23 +1090,20 @@ fn month_day(stamp: &str) -> (u32, u32) {
     (n(0..2), n(3..5))
 }
 
-/// One `logcat -d` in the guest: from the cursor's time (`-T`, which repeats the lines at it), or
-/// the newest [`WATCH_START`] lines without one. Filtered as `logs` filters (an app by uid, or on
+/// One `logcat -d` in the guest: from the cursor's time (`-T`, which repeats the lines at it), the
+/// newest [`WATCH_START`] lines to see where the log stands, or all it holds after a reboot. Filtered as `logs` filters (an app by uid, or on
 /// API 30 by the uid column).
-fn watch_read(
-    sh: &impl Shell,
-    filters: &Filters,
-    from: Option<&sim_core::log_feed::Cursor>,
-    today: (u32, u32, u32),
-) -> Result<Vec<String>, String> {
+fn watch_read(sh: &impl Shell, filters: &Filters, from: &sim_core::log_feed::Start, today: (u32, u32, u32)) -> Result<Vec<String>, String> {
+    use sim_core::log_feed::Start;
     let mut args = match from {
-        Some(c) => vec![
+        Start::After(c) => vec![
             "-c".to_owned(),
             r#"t=$1; shift; exec logcat -d -v threadtime -T "$t" "$@""#.to_owned(),
             "sh".to_owned(),
             c.since_arg(today),
         ],
-        None => vec!["-c".to_owned(), r#"exec logcat -d -v threadtime -t "$@""#.to_owned(), "sh".to_owned(), WATCH_START.to_string()],
+        Start::Now => vec!["-c".to_owned(), r#"exec logcat -d -v threadtime -t "$@""#.to_owned(), "sh".to_owned(), WATCH_START.to_string()],
+        Start::Oldest => vec!["-c".to_owned(), r#"exec logcat -d -v threadtime "$@""#.to_owned(), "sh".to_owned()],
     };
     let app = filters.app.as_deref().map(|app| app_filter(sh, app, &mut args)).transpose()?.unwrap_or(AppKeep::Guest);
     args.extend(filters.spec());

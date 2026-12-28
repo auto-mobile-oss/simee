@@ -691,7 +691,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "stream_start",
-        "{stream_id: string, whip_resource: string, lease_ttl_s: number, device: string, input?: boolean, input_note?: string}",
+        "{stream_id: string, whip_resource: string, whep_url?: string, lease_ttl_s: number, device: string, shared: boolean, reason?: string,
+            fps: number, max_size: number|null, bitrate: number, bitrate_note?: string, screen_note?: string, input?: boolean, input_note?: string}",
     ),
     ("stream_status", "{...@stream}"),
     ("stream_stop", "{...@stream, deleted: boolean, delete_error?: string}"),
@@ -1352,11 +1353,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{stand_ins: [{app: string, feature: string, instead: string, evidence: string, at: string}],
             backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean}"),
+    ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean, rebooted?: boolean}"),
     (
         "failures_watch",
         "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\"|\"watchdog\", tag: string, process: string|null, pid: number|null,
-            package: string|null, summary: string|null, report: string, path?: string}], missed_possible?: boolean, incomplete?: string}",
+            package: string|null, summary: string|null, report: string, path?: string}], missed_possible?: boolean, rebooted?: boolean, incomplete?: string}",
     ),
     (
         "info",
