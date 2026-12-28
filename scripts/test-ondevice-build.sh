@@ -167,12 +167,13 @@ cat >"$work/bin/swift" <<'STUB'
 #!/bin/sh
 echo "swift $*" >>"$FAKE_BAZEL_LOG"
 STUB
-mkdir -p "$work/ondevice/ios/control-proxy" "$work/ondevice/ios/prototype-agent"
-printf '#!/bin/sh\n' | tee "$work/bin/xcodegen" >"$work/ondevice/ios/prototype-agent/contract-swift.sh"
-chmod +x "$work/bin/swift" "$work/bin/xcodegen" "$work/ondevice/ios/prototype-agent/contract-swift.sh"
+mkdir -p "$work/ondevice/ios/control-proxy"
+printf '#!/bin/sh\n' >"$work/bin/xcodegen"
+chmod +x "$work/bin/swift" "$work/bin/xcodegen"
 run DEVELOPER_DIR=/none ONDEVICE_JOBS=5 -- --test ios:iphone
-check "ONDEVICE_JOBS caps xcodebuild and swift test" \
-  "$(grep -q '^xcodebuild .* -jobs 5 ' "$work/log" && grep -q '^swift test --jobs 5 ' "$work/log" && echo ok)"
+check "ONDEVICE_JOBS caps xcodebuild, swift test and the prototype agent's compile" \
+  "$(grep -q '^xcodebuild .* -jobs 5 ' "$work/log" && grep -q '^swift test --jobs 5 ' "$work/log" &&
+    grep -q '^xcrun .* swiftc .* -j 5 ' "$work/log" && echo ok)"
 
 mkdir -p "$work/home/.gradle"
 printf '%s\n' "# comment" "${key[@]/=/ = }" >"$work/home/.gradle/gradle.properties"

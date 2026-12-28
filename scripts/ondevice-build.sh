@@ -246,7 +246,7 @@ prototype_agent_swift() {
 # effects: the Mac tests never see its UIKit half, and this needs no Metal Toolchain. Its contract
 # must be written.
 check_prototype_agent() {
-  local dir sdk swift=() f
+  local dir sdk swift=() f jobs=${xcode_jobs[1]:-$(getconf _NPROCESSORS_ONLN)}
   mkdir -p "$1"
   dir=$(cd "$1" && pwd)
   sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
@@ -256,7 +256,7 @@ check_prototype_agent() {
   (
     cd "$dir"
     xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$sdk" -swift-version 6 \
-      -warnings-as-errors -Onone -enable-batch-mode -j "$(getconf _NPROCESSORS_ONLN)" -module-name AutoMobilePrototypeAgent \
+      -warnings-as-errors -Onone -enable-batch-mode -j "$jobs" -module-name AutoMobilePrototypeAgent \
       -parse-as-library -c "${swift[@]}" "$dir/PrototypeEffectsMetallib.swift"
   ) >&2
 }
