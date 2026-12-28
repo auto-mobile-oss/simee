@@ -693,12 +693,13 @@ enum Cmd {
     /// host path in it; prints its sizes. Android: an AVD's simee disks; iOS: a simulator's data
     /// directory, without its caches.
     Export { device: String, to: String },
-    /// Move a shut-down Android virtual device to another AVD directory, on any volume. Shows the
+    /// Move a shut-down device to another directory, on any volume: an Android virtual device to an
+    /// AVD directory, a simulator to a device set (it gets a new UDID, which is printed). Shows the
     /// plan (sizes, free space, what the file system can do); with `--run`, moves it. A move that
     /// was interrupted is finished by the same command.
     Relocate {
         device: String,
-        /// The AVD directory to move it to, as `--avd-dir` takes it.
+        /// The directory to move it to, as `--avd-dir` or `--ios-device-set` takes it.
         to: String,
         /// Move it; without this, only the plan is shown.
         #[arg(long)]
@@ -8035,7 +8036,8 @@ fn relocate_text(r: &Value) -> String {
     let size = |k: &str| r[k].as_u64().map_or_else(|| "unknown".to_owned(), sim_core::storage::human_bytes);
     let (from, to) = (text(&r["from"]), text(&r["to"]));
     if r["executed"] == json!(true) {
-        return format!("moved {} to {to}\n{}", text(&r["device"]), text(&r["note"]));
+        let udid = r["udid"].as_str().map(|u| format!("its UDID is now {u}\n")).unwrap_or_default();
+        return format!("moved {} to {to}\n{udid}{}", text(&r["device"]), text(&r["note"]));
     }
     let how = match (r["resumes"] == json!(true), r["clones"] == json!(true), r["keeps_holes"] == json!(true)) {
         (true, ..) => "finishes a move that was interrupted",
