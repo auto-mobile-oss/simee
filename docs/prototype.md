@@ -51,9 +51,9 @@ What this doesn't do:
 - `show` and `prototype_export` still take a spec of at most 1 MiB, on both platforms. `save` takes
   4 MiB and is Android only. The iOS viewer loads and shares a larger spec, but reports its size
   instead of drawing it.
-- No renderer plays a saved prototype's media yet. CtrlProxy keeps the files with the prototype, but
-  neither viewer app (ProtoViewer on Android, the prototype library on iOS) has the `media` module, so
-  both refuse to import a spec that uses it, as they did before.
+- Only CtrlProxy plays a saved prototype's media: it keeps the files with the prototype and its
+  `videoPlayer` reads them there. Neither viewer app (ProtoViewer on Android, the prototype library on iOS)
+  has the `media` module, so both refuse to import a spec that uses it, as they did before.
 - ProtoViewer reads a bundle of at most 20 MiB plus 64 KiB, the limit without media, because it holds
   what another app or a link sends it in memory.
 - Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
@@ -273,7 +273,8 @@ also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, nam
 the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
 An image is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
 full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM: such an
-item has no size, duration or thumbnail there. No node plays a video item yet.
+item has no size, duration or thumbnail there. No node plays a video item yet: a
+`videoPlayer` whose source names one stops with `source_not_found`.
 
 Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
 left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
@@ -598,6 +599,40 @@ not a row of `docs/benchmarks.md`: a size, measured once, for the owner's condit
 Not there yet: the stamped app shell template (it links no HTTP stack by an explicit rule and
 MapLibre brings OkHttp, so a map-capable template needs the owner's call, #4684).
 
+## The `videoPlayer` node
+
+A `videoPlayer` node plays an uploaded MP4 inside the prototype (#4078): with Media3's ExoPlayer in CtrlProxy
+and the stamped app shell, and with `AVPlayer` in the iOS agent. ProtoViewer has no player: it doesn't
+advertise `prototype_platform_media_v1` and refuses a spec that needs it.
+
+- **What it does.** Play, pause, seek, rate, volume, mute and loop, by the `media.*` calls, by the node's own
+  controls (a play button, the time and a seek bar) or, with `autoplay: "whenVisible"`, by which player of a list
+  shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
+  `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
+  it, by a slider for one, seeks once it has rested for 250 ms.
+- **What it plays.** Uploads, and the media saved with a prototype that CtrlProxy opens from its shortcut: a source
+  is `{asset}`, or `{data}` that names one. A URL is refused with
+  `blocked_egress` before any player exists, because playing one through the network switch and the egress
+  policy isn't written yet. Media3 is linked without an HTTP client and gets files and packaged assets only.
+  iOS refuses WebM and Ogg with `unsupported_format` and says why: AVFoundation can't open them.
+- **Decoders.** At most three players hold a decoder at once; another one takes the place of the one unused
+  longest, which keeps its position and loads again when it is played. A player gives up its decoder and its
+  surface when its node leaves the screen (a declared one when the spec drops it), when the prototype is
+  dismissed or replaced, and when it fails. Players pause while the app is in the background.
+- **Where it lives.** `ondevice/android/prototype-video-media3` is the only module that links Media3;
+  `prototype-compose` knows an interface (`PrototypeVideoEngine`), which its tests drive with a fake. On iOS the
+  same split is `PrototypeMediaModule` in the core and `AVPlayerPrototypeVideoEngine` beside the UI.
+- **Simulating.** `prototype {action: simulate}` takes `media.ended` and `media.error` for a real player. It no longer
+  moves a player's clock (`media.statusChanged` with `advanceMs`), and queues, which only the fake players
+  had, are refused in both agents (`prototype_platform_media_queue_v1`).
+- **What it adds to the apps.** CtrlProxy's APK went from 30,524,521 to 33,080,425 B (+2,555,904 B, 2.44 MiB) and
+  the app shell's from 22,899,375 to 25,524,911 B (+2,625,536 B, 2.50 MiB): Media3's classes and what they bring,
+  nearly all of it dex. ProtoViewer's grew by 40,960 B, the shared renderer's part without Media3. Measured
+  2026-12-27 on the plain Bazel builds of this change and of f3773751d; those builds don't shrink code (R8), so a
+  shrunk one would add less.
+- **Not there.** Captions (`media.setCaptions` is refused), the samples `tone440` and others, queues, HLS, DASH
+  and a media session. The contract has no field or call for fullscreen, so there is none.
+
 ## The on-device models
 
 After changing the contract, run `cargo xtask prototype-models`: it rewrites the Kotlin and Swift models
@@ -612,7 +647,7 @@ a new capability is one row there, with the renderers that have it.
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
 (file names are AutoMobile's, by the corpus groups they decide):
 
-- video, audio and captions reach the device but nothing plays them yet: no `videoPlayer` runtime is ported on either platform
+- media: `videoPlayer` plays one uploaded file ("The `videoPlayer` node" above); queues, captions, the built-in samples and media from a URL don't play yet
 - strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`sensitive_sinks.rs`, the 42 `library-sensitive/` fixtures) and sensitive platform modules (`platform.rs`, the 7 `library-modules/` fixtures) are too, the request action rules (`request_checks.rs`: URLs, forbidden and line-broken headers, bodies, `into`, `append`, keyed writes, data actions, generated values, reserved names) and the `storage.keys` cross references are ported, and the rest of `strict-*` (style polish, motion) belongs to the groups below
 - the capability gate table is ported (`gates.rs`, `platform_gates.rs`: AutoMobile's 73 gates in its order, then the 40 it generates from `platformModules`; the refusal names the gate capabilities sorted, then the declared ones; 138 fixtures: 115 `strict-gate-*`, 12 `realtime-*`, 4 `routes-*`, 2 `request-upload-*`, 2 `glass-*`, `share-no-capability`, `adaptive-unsupported` and `custom-shader-without-capability`); the preflight-only capabilities (anchors, chromeless fullscreen, dead taps, the large budget) are not gates and are not computed
 - platform calls are ported (`platform.rs`: the call table, declared modules, permissions and background modes, arguments, the share, `links.open` and `permissions.request` argument rules, `into`, user gestures, and the strict policy's share and map marker asset inventory; 217 fixtures: 93 `platform-*`, 43 `share-*`, 27 `notify-*`, 18 `open-*`, 12 `gesture-*` and 24 others); the platform root blocks are ported too (`platform_blocks.rs`, in AutoMobile's `ROOT_BLOCK_CHECKS` order: realtime channels with their URL, header, protocol, callback, `statusKey`, reconnect and route rules, the auth, commerce, location, sensors and notifications blocks, media players and queues, `videoPlayer`, `map`, `webView`, captions, `castButton`, `cameraPreview` and `requires`; 126 fixtures: 54 `realtime-*`, 32 `media-*`, 13 `webview-*`, 7 `camera-*`, 5 `map-*` and 15 others); so are the other platform uses (`platform.rs`, AutoMobile's `useError` in scan order: `platform.on` handlers against the module's events and the sensors block, `{platform}` reads and `{platform:/...}` placeholders against each module's state keys (realtime channels, media players, notification channels), `equals`/`notEquals` against the union of a key's per-platform values, `{event}` scope, the commerce catalog, camera preview and webView call rules, and reserved emit names; 53 fixtures: 32 `platform-*`, 5 `notify-*`, 3 `media-*`, 3 `sensors-*`, 2 `commerce-*`, 2 `realtime-*`, 2 `webview-*` and 4 others); the realtime, notifications and media call rules are too (`realtime.rs`, `notify.rs`, `media.rs`, slotted into `module_call_error`; the timer and chat scroll rules are `timers.rs` and `chat_scroll.rs`); the auth call rules are not
