@@ -111,7 +111,13 @@ fn image_id(build_prop: &str, api: u32) -> String {
 /// one made before that (#5610) is made again.
 fn stamp(profile: &ApiProfile) -> String {
     let real: Vec<String> = profile.real_critical.iter().map(|(c, m)| format!("{c}.{m}")).collect();
-    format!("api={} layoutlib={} dex=mapped critical={} real={}\n", profile.api, profile.layoutlib, rewritten(profile).join(","), real.join(","))
+    format!(
+        "api={} layoutlib={} dex=mapped critical={} real={}\n",
+        profile.api,
+        profile.layoutlib,
+        rewritten(profile).join(","),
+        real.join(",")
+    )
 }
 
 /// The classes [`patch_jars`] rewrites.

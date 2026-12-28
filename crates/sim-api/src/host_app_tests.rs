@@ -143,7 +143,15 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
         &req,
         &LINUX_X86_64,
         vec![StoodIn::library("libmine.so")],
-        &Ready { runtime, framework, resources: "/fw/res.apk".into(), native, sandbox: None, stubs: root.join("missing.so"), apk: "/a.apk".into() },
+        &Ready {
+            runtime,
+            framework,
+            resources: "/fw/res.apk".into(),
+            native,
+            sandbox: None,
+            stubs: root.join("missing.so"),
+            apk: "/a.apk".into(),
+        },
     )
     .expect("answers")
 }

@@ -131,7 +131,9 @@ mod tests {
 
     #[test]
     fn a_list_that_is_not_one_is_refused() {
-        for text in ["", "a\tb\t()V\n", "a\tb\t()V\t2\n", "a\tb\tV\t0\n", "a\tb\t()\t0\n", "a\tb\t(V\t0\n", "\tb\t()V\t0\n", "a\tb\t()V\t0\tc\n"] {
+        for text in
+            ["", "a\tb\t()V\n", "a\tb\t()V\t2\n", "a\tb\tV\t0\n", "a\tb\t()\t0\n", "a\tb\t(V\t0\n", "\tb\t()V\t0\n", "a\tb\t()V\t0\tc\n"]
+        {
             assert!(parse(text).is_err(), "{text:?}");
         }
         assert!(parse(&"a\tb\t()V\t0\n".repeat(MOST + 1)).is_err());
