@@ -496,6 +496,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     {
         return Some(Effect::Read);
     }
+    // `prototype_export` of a shown prototype (`id`) reads the server's own record; with `path` it writes a file.
+    if method == "prototype_export"
+        && params.get("id").is_some_and(serde_json::Value::is_string)
+        && ["spec", "assets", "path"].iter().all(|k| params.get(k).is_none_or(serde_json::Value::is_null))
+    {
+        return Some(Effect::Read);
+    }
     if method == "manufacturer_profile" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("list" | "describe")) {
         return Some(Effect::Read);
     }
@@ -998,6 +1005,9 @@ mod tests {
         assert_eq!(call_effect("install", &json!({"path": "/a.apk", "allow_destructive_recovery": false})), effect("install"));
         assert_eq!(call_effect("install", &json!({"existing": "com.a", "reset_data": true})), Some(Effect::Destroy));
         assert_eq!(call_effect("install", &json!({"existing": "com.a"})), effect("install"));
+        assert_eq!(call_effect("prototype_export", &json!({"id": "home", "format": "web"})), Some(Effect::Read));
+        assert_eq!(call_effect("prototype_export", &json!({"id": "home", "path": "/tmp/a"})), effect("prototype_export"));
+        assert_eq!(call_effect("prototype_export", &json!({"spec": "/tmp/a"})), effect("prototype_export"));
         assert_eq!(call_effect("tooling_policy", &json!({})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"download": null})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"apply": "never"})), Some(Effect::Set));

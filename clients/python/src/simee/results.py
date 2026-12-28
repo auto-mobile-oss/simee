@@ -5476,6 +5476,8 @@ class _PrototypeExportResult(TypedDict):
 
 
 class PrototypeExportResult(_PrototypeExportResult, total=False):
+    device: str
+    device_revision: float
     frame: str
     icons_missing: List[str]
     images_missing: List[str]
@@ -5483,6 +5485,8 @@ class PrototypeExportResult(_PrototypeExportResult, total=False):
     package: str
     path: str
     requires: List[str]
+    revision: float
+    revisions: List[float]
     source: str
 
 

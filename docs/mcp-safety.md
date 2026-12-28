@@ -192,7 +192,8 @@ How `devices` is applied:
   them, not set them.
 - `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`
   and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
-  counts only runs on devices that are still on the host and the client's. `farm_status` leaves out the others' devices (with who
+  counts only runs on devices that are still on the host and the client's. `prototype_export` with an `id`, and the
+  resources that read through it, know only the prototypes shown on those: another's is answered as one never shown. `farm_status` leaves out the others' devices (with who
   holds them) and queued boots, and counts only the client's in `headroom`'s `booted`, `held` and `reusable`; `running`, `limits` and
   what the host admits stay the whole host's, since the ceiling judges by them. `streams`, `traces`, `camera_links`, `perf_metrics`,
   `perf_records`, `perf_baselines`, `mem_artifacts`, `highlight`, `environment`, `gym_check`, `scene_describe`,

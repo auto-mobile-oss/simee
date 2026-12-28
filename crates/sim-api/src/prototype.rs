@@ -50,6 +50,7 @@ use crate::params::{need_str, str_param};
 
 mod assets;
 mod host;
+mod kept;
 mod link;
 mod media;
 mod preview;
@@ -58,6 +59,7 @@ use assets::{Asset, assets, upload};
 pub(crate) use assets::{app_files, images};
 use host::Host;
 use host::mocks::{self, Mocks};
+pub(crate) use kept::{Kept, kept};
 use link::{Link, LinkError};
 
 /// How long `await_event` waits when `timeout_ms` doesn't say.
