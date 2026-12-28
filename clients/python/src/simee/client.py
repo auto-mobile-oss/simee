@@ -152,10 +152,10 @@ class Client(Methods):
     def __init__(
         self,
         endpoint: Optional[str] = None,
+        *,
         timeout: Optional[float] = None,
         heartbeat: float = HEARTBEAT_S,
         start: Union[bool, str] = False,
-        *,
         executable: Optional[PathArg] = None,
         version: Optional[str] = None,
         install: bool = False,
@@ -274,17 +274,17 @@ class Client(Methods):
     def _find(self) -> Found:
         def install() -> Found:
             return install_simee(
-                self._install_dir,
-                self._version,
-                self._replace,
-                self._directories.get("download_dir"),
-                self._release_url,
+                install_dir=self._install_dir,
+                version=self._version,
+                replace=self._replace,
+                download_dir=self._directories.get("download_dir"),
+                release_url=self._release_url,
             )
 
         if self._install and self._install_dir:
             return install()
         try:
-            found = find_simee(self._executable, self._install_dir)
+            found = find_simee(executable=self._executable, install_dir=self._install_dir)
         except NotInstalled:
             if not self._install:
                 raise
