@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sim_core::doctor::{self as core, Facts};
 use sim_core::support::{self, Host, HostOs, Kvm, Version};
+use sim_core::volume::{Use, Volume};
 
 use crate::bounded;
 
@@ -250,7 +251,9 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         disk,
         ports: [5554, 5555].into_iter().map(|port| core::Port { port, busy: busy(port) }).collect(),
     };
-    let findings = core::findings(&facts);
+    let volumes = volumes();
+    let mut findings = core::findings(&facts);
+    findings.extend(volumes.iter().flat_map(|(uses, v)| uses.iter().flat_map(|u| sim_core::volume::findings(*u, v))));
     let health = sim_host::global().report(sim_host::Thresholds::default());
     let health = serde_json::to_value(health).ok();
     Ok(json!({
@@ -285,6 +288,11 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         "features": support::evaluate(&host),
         "floors": support::FLOORS,
         "directories": directories(),
+        "volumes": volumes.iter().map(|(uses, v)| {
+            let mut row = serde_json::to_value(v).unwrap_or_default();
+            row["uses"] = json!(uses);
+            row
+        }).collect::<Vec<_>>(),
         "findings": findings,
         "summary": core::summary(&findings),
     }))
@@ -323,6 +331,30 @@ pub(crate) fn directories() -> Vec<sim_core::dirs::Row> {
     rows
 }
 
+/// The file systems simee's directories are on, each tried once, and what each is used for.
+fn volumes() -> Vec<(Vec<Use>, Volume)> {
+    let dirs = [
+        (Use::Avd, Some(emu_avd::Env::from_env().avd_home)),
+        (Use::Sdk, emu_avd::SdkChoice::from_env().root),
+        (Use::State, sim_core::state_dir::state_dir()),
+        (Use::Cache, sim_core::dirs::cache_dir()),
+    ];
+    volumes_of(dirs.into_iter().filter_map(|(u, d)| Some((u, d?))))
+}
+
+fn volumes_of(dirs: impl Iterator<Item = (Use, std::path::PathBuf)>) -> Vec<(Vec<Use>, Volume)> {
+    let mut out: Vec<(Option<u64>, Vec<Use>, Volume)> = Vec::new();
+    for (u, dir) in dirs {
+        // One that isn't there yet will be on its parent's.
+        let on = dir.ancestors().find_map(|p| std::fs::metadata(p).ok()).map(|m| sim_core::hostfs::MetadataExt::dev(&m));
+        match out.iter_mut().find(|(d, _, v)| d.is_some() && *d == on && v.problem.is_none()) {
+            Some((_, uses, _)) => uses.push(u),
+            None => out.push((on, vec![u], emu_avd::volume::measure(&dir))),
+        }
+    }
+    out.into_iter().map(|(_, uses, v)| (uses, v)).collect()
+}
+
 /// The directory AVDs are usually in and how many it has, when that isn't `home`, where simee
 /// looks: changing the option moves none, so they seem gone.
 fn avds_left(home: &Path, usual: &Path) -> Option<(String, usize)> {
@@ -345,6 +377,16 @@ mod tests {
         assert!(!has_hypervisor_entitlement(&yes.replace("<true/>", "<false/>")));
         assert!(!has_hypervisor_entitlement("<plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>"));
         assert!(!has_hypervisor_entitlement(""));
+    }
+
+    #[test]
+    fn directories_on_one_file_system_are_tried_once() {
+        let dir = sim_core::scratch::Scratch::new("simee-doctor-volumes");
+        let dirs = [(Use::Avd, dir.join("a")), (Use::State, dir.join("b"))];
+        let v = volumes_of(dirs.into_iter());
+        assert!(v.len() == 1 || cfg!(windows), "{v:?}");
+        assert_eq!((v[0].0[0], &v[0].1.problem), (Use::Avd, &None));
+        assert_eq!(std::fs::read_dir(&*dir).expect("dir").count(), 0, "nothing is left");
     }
 
     #[test]

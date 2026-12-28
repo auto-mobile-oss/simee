@@ -530,6 +530,11 @@ impl VirtioPci {
             (0x14, 1) => {
                 if v == 0 {
                     s.core.reset();
+                    // A driver that ends without vectors writes nothing more before it frees its rings, so its reset can't
+                    // wait for that. One that resumes has MSI-X back on by now.
+                    if !self.router.lock().enabled {
+                        s.core.forget();
+                    }
                     let mut m = self.router.lock();
                     if !s.core.keeps() {
                         m.forget_vectors();
@@ -559,6 +564,11 @@ impl VirtioPci {
             }
             (0x1a, 2) => {
                 self.forget(&mut s);
+                // Over PCI a driver can't clear `queue_enable`. What Linux does as it takes a running queue away (it frees the
+                // rings right after, as when the guest suspends) is this.
+                if v == u32::from(NO_VECTOR) {
+                    s.core.set_ready(sel, false);
+                }
                 let mut m = self.router.lock();
                 let v = m.valid(v);
                 if let Some(qv) = m.queue_vectors.get_mut(sel) {
@@ -1258,7 +1268,8 @@ mod tests {
     /// vectors are still the driver's, and one interrupt comes for what the reset may have hidden.
     #[test]
     fn a_resuming_guest_keeps_the_vectors_and_an_ending_driver_does_not() {
-        struct Gpu;
+        #[derive(Default)]
+        struct Gpu(Arc<std::sync::atomic::AtomicU32>);
         impl VirtioDevice for Gpu {
             fn device_id(&self) -> u32 {
                 16
@@ -1274,7 +1285,9 @@ mod tests {
                 Ok(())
             }
             fn notify(&mut self, _queue: u16) {}
-            fn reset(&mut self) {}
+            fn reset(&mut self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             fn keep(&mut self) -> bool {
                 true
             }
@@ -1282,7 +1295,10 @@ mod tests {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
         let msi = Arc::new(TestMsi::default());
         let bars = VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 };
-        let f = VirtioPci::new(Box::new(Gpu), mem, Arc::new(TestLine::default()), msi.clone(), bars);
+        let gpu = Gpu::default();
+        let told = gpu.0.clone();
+        let resets = || told.load(std::sync::atomic::Ordering::SeqCst);
+        let f = VirtioPci::new(Box::new(gpu), mem, Arc::new(TestLine::default()), msi.clone(), bars);
         f.config_write(f.msix_cap + 2, &(u16::from(MSIX_ENABLE) << 8).to_le_bytes());
         msix_entry(&f, 1, 0x42);
         let c = Common(&f);
@@ -1312,6 +1328,69 @@ mod tests {
         assert_eq!([c.r(0x10, 2), c.r(0x1a, 2)], [u64::from(NO_VECTOR); 2]);
         assert_eq!(c.r(0x1c, 2), 0, "no queue");
         assert!(msi.take().is_empty());
+        // Without MSI-X (`pci=nomsi`) a driver that ends only resets.
+        up(true);
+        let before = resets();
+        c.set_status(0);
+        assert_eq!(resets(), before, "it may resume");
+        up(true);
+        f.config_write(f.msix_cap + 2, &0u16.to_le_bytes());
+        let before = resets();
+        c.set_status(0);
+        assert_eq!(resets(), before + 1, "at once");
+    }
+
+    /// Linux's virtio-input driver suspends without a reset: it takes its queues' vectors away and frees the rings.
+    #[test]
+    fn a_running_queue_that_loses_its_vector_is_taken_down() {
+        struct Input(Arc<Mutex<Vec<usize>>>);
+        impl VirtioDevice for Input {
+            fn device_id(&self) -> u32 {
+                18
+            }
+            fn features(&self) -> u64 {
+                0
+            }
+            fn num_queues(&self) -> usize {
+                2
+            }
+            fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
+            fn activate(&mut self, _act: crate::virtio::Activation) -> Result<(), String> {
+                Ok(())
+            }
+            fn notify(&mut self, _queue: u16) {}
+            fn reset(&mut self) {}
+            fn taken_down(&mut self, queue: usize) {
+                self.0.lock().expect("lock").push(queue);
+            }
+        }
+        let down = Arc::new(Mutex::new(Vec::new()));
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let bars = VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 };
+        let msi = Arc::new(TestMsi::default());
+        let f = VirtioPci::new(Box::new(Input(down.clone())), mem, Arc::new(TestLine::default()), msi, bars);
+        let c = Common(&f);
+        let vector = |queue, v: u16| {
+            c.w(0x16, 2, queue);
+            c.w(0x1a, 2, u64::from(v));
+        };
+        c.w(0x08, 4, 1);
+        c.w(0x0c, 4, F_VERSION_1 >> 32);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+        // Queue 1 stays unused.
+        vector(0, NO_VECTOR);
+        c.w(0x20, 8, RAM_BASE + 0x1000);
+        c.w(0x1c, 2, 1);
+        vector(0, 1);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
+        vector(0, 2);
+        assert!(down.lock().expect("lock").is_empty(), "another vector is no end");
+        vector(1, NO_VECTOR);
+        vector(0, NO_VECTOR);
+        vector(0, NO_VECTOR);
+        assert_eq!(*down.lock().expect("lock"), [0], "once, and only the one in use");
+        c.w(0x16, 2, 0);
+        assert_eq!(c.r(0x1c, 2), 0);
     }
 
     /// A device with nothing but shared memory regions.
