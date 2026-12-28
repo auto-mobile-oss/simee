@@ -256,7 +256,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "pool_set" => Set,
         "pool_drain" | "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434), a heartbeat keeps it held (#5119).
-        "sessions" | "device_incidents" => Read,
+        "sessions" | "session_status" | "device_incidents" => Read,
         "session_open" | "session_close" | "session_heartbeat" => Act,
         // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
         "sdk_request" => Danger,
@@ -823,6 +823,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "session_open"
         | "session_close"
         | "session_heartbeat"
+        | "session_status"
         | "sessions"
         | "device_incidents"
         | "system_alert_policy" => Host,
