@@ -88,6 +88,14 @@ EXPORT uint8_t Java_simee_host_Natives_oneClock(env e, object c, object clock) {
   return answer(e, clock, m, 4);
 }
 
+// How long this process's other threads have run, together, in ms. Called on the main thread.
+EXPORT int64_t Java_simee_host_Natives_othersRan(env e, object c) {
+  struct timespec all, own;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &all);
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &own);
+  return (all.tv_sec - own.tv_sec) * 1000 + (all.tv_nsec - own.tv_nsec) / 1000000;
+}
+
 static int64_t no_handle(env e, object c, object name) { return 0; }
 EXPORT uint8_t Java_simee_host_Natives_noHandles(env e, object c, object properties) {
   method m = {"native_find", "(Ljava/lang/String;)J", (void *)no_handle};
