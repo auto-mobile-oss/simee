@@ -192,8 +192,20 @@ fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>)
         images: root.as_deref().map(images).unwrap_or_default(),
         emu: launches.as_ref().map(|l| core::Emu { chosen: chosen.display().to_string(), launches: l.display().to_string() }),
         sign_hint,
+        jdk: root.is_some().then(jdk),
     };
     (facts, launches)
+}
+
+/// The JDK the on-device programs are built with.
+fn jdk() -> core::JdkReport {
+    let places = sim_android::jdk::Places::from_env();
+    let survey = places.survey();
+    core::JdkReport {
+        other_on_path: survey.used.as_ref().and_then(|j| places.other_on_path(j)),
+        used: survey.used.as_ref().map(sim_android::jdk::Jdk::describe),
+        rejected: survey.rejected.into_iter().map(|r| (r.from.to_owned(), r.problem)).collect(),
+    }
 }
 
 /// Everything `doctor` returns.
