@@ -164,9 +164,13 @@ Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, c
 `map` one. The app stamped from a template is about its size.
 
 R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
-`base` was 25,533,103 B. A prototype names its icons in its spec, where R8 can't see them, so
+`base` was 25,557,679 B. A prototype names its icons in its spec, where R8 can't see them, so
 `prototype-app-shell/icon_keep_rules.py` writes the rules that keep them from the contract's `iconName`, and the
 `shrunk_icons` tests fail when a template lacks one.
+
+The licenses of the libraries in an app, full texts included, are in the APK as `assets/licenses.txt`
+(`unzip -p app.apk assets/licenses.txt`), which stamping keeps (#5713). A template's build fails when it links a
+library whose license nobody read (docs/bazel.md "License notices").
 
 A spec whose template isn't built is refused with that template's name. An APK says in its `capabilities.json`
 which template it is. simee takes `--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process
@@ -716,12 +720,14 @@ mismatch and on a fixture that now matches but is still listed
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
 | `tabBar`, `bottomNav` | `UITabBar` |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
+| `menu` | the system's menu, opened at its parent; before iOS 17.4 the Material one |
+| `dialog` | laid out as the system's alert, which takes no content from a spec and gives its buttons no test ids |
 | `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
 
 Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
 option already chosen still runs `onTap`. The tag of a tab bar names the bar, and
-its items go by their labels; `onScroll: minimize` leaves their icons, still named. A list item's trailing switch, dialogs, menus and sheets are
-still drawn as Material. Android's look is Material 3 either way.
+its items go by their labels; `onScroll: minimize` leaves their icons, still named. A list item's trailing switch and
+sheets are still drawn as Material. Android's look is Material 3 either way.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
 it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where

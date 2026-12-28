@@ -71,7 +71,7 @@ the same host) and exits 4.
   8-CPU host; that wait is part of the protocol, not an error.
 - **`--no-quiet-gate`** skips the gate, for CI smoke runs and a developer's check that a script
   works. The record says `quiet_gate: disabled (--no-quiet-gate)` and the run is not publishable.
-  `software-mode.yml`'s KVM leg and `bench-linux.yml` pass it: a hosted runner is a shared VM that
+  `bench-linux.yml` passes it: a hosted runner is a shared VM that
   has just built the workspace and is never quiet. Runner data is published only as [Shared hosted machines](#shared-hosted-machines) says
   ([#453](https://github.com/auto-mobile-oss/simee/issues/453)): `summarize.py check` calls it not
   publishable, so it stays in the workflow's artifact, the history and research notes
@@ -109,6 +109,7 @@ Each result `<name>-<time>.json` has a sibling `<name>-<time>.host.json` (the sa
 | `memory_start`, `memory_end` | macOS: memory pressure (`normal`, `warn`, `critical`), MB stored in and occupied by the compressor, swapouts, swap used MB |
 | `renderers` | the Android boot, frame, idle and screenshot scripts: per arm, what each boot's own log says it drew with (`vulkan=lavapipe gles=swangle on llvmpipe ...`, `on Apple M3 Max`), and for emu the library it loaded, its release and SHA-256; an arm that changed renderer between rounds is not publishable ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)) |
 | `publishable`, `not_publishable`, `noisy` | the verdict and its reasons |
+| `judged`, `left_out` | how many values (a measure of an arm) were judged, and how many went to the `-causes.json` file; `check` prints both |
 
 The load at the end of a run includes the benchmark's own work, so it is recorded, not judged.
 
@@ -147,6 +148,20 @@ A result is publishable when it passed the gate (not `--no-quiet-gate` or `--loa
 at the end. `python3 -I scripts/bench/summarize.py check bench/results/*.host.json` prints each
 result's verdict and exits 1 if any is not. A noisy or unpublishable run is kept (its JSON says why)
 and stays out of `docs/benchmarks.md`'s tables and the README; re-run it on a quieter host.
+
+### A script that names what it publishes
+
+A benchmark that takes a call apart reports hundreds of steps, some of a hundredth of a millisecond, and one noisy step
+would keep every run out. Such a script may name the values it publishes (`summarize.finish`'s `published`; so far
+only `prototype-frame.py`, its `PUBLISHED`):
+
+- The list is fixed before the run: it is in the script, and a run with uncommitted changes is not publishable.
+- Each value on it is judged by the same budgets as everywhere. One that is noisy, or was not measured, blocks the whole
+  run. It is not taken off the list for that run's sake.
+- Every other value goes to `<result>-causes.json`. It is for finding causes, is not judged, and is never published or
+  quoted, in `docs/benchmarks.md`, the README or anywhere else.
+
+Every other script is judged on all it measures.
 
 ## Shared hosted machines
 

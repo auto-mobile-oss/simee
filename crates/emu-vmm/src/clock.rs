@@ -365,7 +365,7 @@ impl std::fmt::Display for ClockError {
         match self {
             ClockError::NotApplied(s) => write!(
                 f,
-                "nothing was applied: no hypervisor clock drives this guest (Hypervisor.framework does, and simee's x86 board on KVM; arm64 KVM, simee's own x86-64 CPU and QEMU don't); the model says {}",
+                "nothing was applied: no hypervisor clock drives this guest (Hypervisor.framework does, and simee's x86 board on KVM; arm64 KVM and simee's own x86-64 CPU don't); the model says {}",
                 s.to_line()
             ),
             ClockError::Failed(why) => f.write_str(why),
@@ -721,7 +721,7 @@ impl GuestClock {
     /// The counter offset the vCPUs run with (`host_ticks = CNTVCT + offset`, or will at their
     /// next pass) and the counter's frequency, for the console's `clock vtimer` (#1043): what a
     /// recorder maps a guest counter reading onto the host's clock with. `None` while unbound
-    /// (arm64 KVM and software mode program no offset), and on x86, whose TSC isn't the host's
+    /// (arm64 KVM and simee's own x86-64 CPU program no offset), and on x86, whose TSC isn't the host's
     /// monotonic clock.
     pub fn vtimer(&self) -> Option<(u64, u64)> {
         let b = self.bound().filter(|b| b.backend.times_the_host())?;

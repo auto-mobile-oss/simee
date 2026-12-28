@@ -107,80 +107,26 @@ environment to change it. A certificate held in a cloud HSM (Azure Trusted Signi
 
 ## Homebrew formula
 
-The tap, `kaeawc/homebrew-tap`, is a separate repository that release.yml does not update; its
-`update-simee.yml` rewrites `Formula/simee.rb` after a release. The formula installs the desktop
-with the CLI from the release's desktop archive, as a `resource` per platform and architecture,
-so the CLI tarball stays as it is. On macOS `simee.app` goes into the keg's prefix
-(`Cellar/simee/<version>/simee.app`), the `<exe dir>/../simee.app` that `simee ui` checks first,
-since the CLI runs from `libexec`. On Linux x86_64 `simee-desktop` goes into `libexec` beside
-`simee`; the formula has no Linux arm64 desktop resource yet (`simee ui` downloads that one). The change to `Formula/simee.rb`:
+The tap, [`kaeawc/homebrew-tap`](https://github.com/kaeawc/homebrew-tap), is a separate repository
+that release.yml does not update. Its `update-simee.yml` looks for a new release every hour,
+rewrites the download section of `Formula/simee.rb` from the release's `.sha256` files, checks that
+formula on macOS and Linux, and pushes it only if the check passes. The check upgrades from the
+formula before it, installs afresh, compares every installed file with the release and verifies the
+signatures.
 
-```ruby
-  on_macos do
-    on_arm do
-      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-aarch64-apple-darwin.tar.gz"
-      sha256 "<sha256 of simee-v0.4.0-aarch64-apple-darwin.tar.gz>"
+The formula installs the desktop with the CLI from the release's desktop archive, as a `resource`
+per platform and architecture, so the CLI tarball stays as it is. On macOS `simee.app` goes into the
+keg's prefix (`Cellar/simee/<version>/simee.app`), the `<exe dir>/../simee.app` that `simee ui`
+checks first, since the CLI runs from `libexec`. On Linux `simee-desktop` goes into `libexec` beside
+`simee`.
 
-      resource "desktop" do
-        url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-aarch64-apple-darwin.tar.gz"
-        sha256 "<sha256 of simee-desktop-v0.4.0-aarch64-apple-darwin.tar.gz>"
-      end
-    end
-  end
+Homebrew writes its own absolute path into the install name of every dylib in a keg and signs the
+file again. In 0.5.1 and 0.6.0 that broke the signature of `simee.app`, which seals the camera shim's
+dylibs, and failed for one of them whose header had no room. Two things keep the files as released:
 
-  on_linux do
-    on_arm do
-      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "<sha256 of simee-v0.4.0-aarch64-unknown-linux-gnu.tar.gz>"
-    end
-    on_intel do
-      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "<sha256 of simee-v0.4.0-x86_64-unknown-linux-gnu.tar.gz>"
-
-      resource "desktop" do
-        url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
-        sha256 "<sha256 of simee-desktop-v0.4.0-x86_64-unknown-linux-gnu.tar.gz>"
-      end
-    end
-  end
-
-  def install
-    # simee finds emu beside itself (and stages it as emulator/emu), so the release's files stay
-    # together in libexec. bin gets scripts that exec them there: a symlink would make simee look
-    # for emu in bin. emu keeps the release's signature with the Hypervisor.framework entitlement.
-    libexec.install Dir["*"]
-    bin.write_exec_script libexec/"simee"
-    bin.write_exec_script libexec/"emu"
-
-    # The desktop, where `simee ui` looks: <libexec>/../simee.app on macOS, beside simee on Linux.
-    # Not every platform has one (Linux arm64), so the resource is optional here.
-    return unless resources.any? { |r| r.name == "desktop" }
-
-    resource("desktop").stage do
-      if OS.mac?
-        # The archive's one entry is simee.app/, and Homebrew stages inside a lone top-level
-        # directory: what is here is the bundle's Contents.
-        (prefix/"simee.app").install Dir["*"]
-      else
-        libexec.install "simee-desktop"
-      end
-    end
-  end
-```
-
-The `test` block can add `assert_predicate prefix/"simee.app", :exist? if OS.mac?`. Before
-this snippet goes into the tap, `update-simee.yml` needs a desktop pass of its own: today its URL
-pattern (`/download/v[^/]+/simee-v[^-]+-`) doesn't match `simee-desktop-v…`, and its sha256
-pattern would give each desktop resource the CLI tarball's digest, so the next bump would leave
-the resource on the old version with a wrong checksum. The pass rewrites each `resource "desktop"`
-url to `simee-desktop-v<version>-<target>.tar.gz`, takes its sha256 from that asset's own
-`.sha256` file, and skips the bump when a desktop asset is missing from the release. If the formula gains an Intel macOS CLI, its
-`on_intel` block takes the `x86_64-apple-darwin` desktop archive as its resource.
-
-Check a first install with `codesign --verify --deep --strict "$(brew --prefix simee)/simee.app"`:
-Homebrew rewrites the install names of Mach-O files in a keg it pours from source, which would
-break the signature of the app's camera shim dylibs. If it fails there, the cask below is the
-way to a signed app until the shims' install names are ones Homebrew leaves alone.
+- the formula says `preserve_rpath`, so Homebrew leaves install names that start with `@rpath` alone;
+- every dylib simee ships has such a name. `scripts/release/macos-sign.sh` refuses any other, in
+  dry runs too.
 
 ## Homebrew cask (optional)
 

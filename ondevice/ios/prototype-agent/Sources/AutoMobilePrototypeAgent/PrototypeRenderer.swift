@@ -546,12 +546,12 @@
             case "datePicker":
                 PrototypeDatePickerView(node: node, model: model)
             case "dialog":
-                PrototypeDialogView(
-                    node: node,
-                    model: model,
-                    title: interpolated(node.title),
-                    text: node.text.map(interpolated)
-                )
+                let title = interpolated(node.title), text = node.text.map(interpolated)
+                if platformInputs {
+                    PrototypePlatformDialogView(node: node, model: model, title: title, text: text)
+                } else {
+                    PrototypeDialogView(node: node, model: model, title: title, text: text)
+                }
             // These bodies are reached only from the hoisted modal layer.
             case "tooltip":
                 PrototypeTooltipBubble(node: node, model: model)

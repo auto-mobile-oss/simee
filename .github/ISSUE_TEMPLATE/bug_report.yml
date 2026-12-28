@@ -7,6 +7,8 @@ body:
       value: |
         Title it `area: what happens`, for example `emu: adb shows the device offline after a snapshot restore`.
 
+        A maintainer reads this and decides whether to take it. A security problem goes [here, privately](https://github.com/auto-mobile-oss/simee/security/advisories/new) instead.
+
         This repository is public. Remove tokens, home folder paths, device identifiers and anything private from logs and screenshots.
   - type: textarea
     id: what-happens

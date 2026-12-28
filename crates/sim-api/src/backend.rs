@@ -382,6 +382,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("shutdown", Platform::Ios, Support::All, Support::All),
     ("erase", Platform::Ios, Support::All, Support::All),
     ("delete", Platform::Ios, Support::All, Support::All),
+    // A simulator moved to another device set (#5613): CoreSimulator's clone into it, or `simctl clone`'s.
+    // Android's moves files itself and refuses `backend`.
+    ("relocate", Platform::Ios, Support::All, Support::All),
     // `add_files` (#3047). Android: both push over adb and run `add_media`'s scan and media store
     // read; native asks simee's guest agent (the provider's `scan_file` call and a query as shell,
     // from API 30, the agent's floor), stock runs the guest's `content` command. iOS: native copies
@@ -617,6 +620,7 @@ mod tests {
                         include_str!("ios.rs"),
                         include_str!("ios/text.rs"),
                         include_str!("ios/ready.rs"),
+                        include_str!("ios/relocate.rs"),
                         include_str!("ios/shake.rs"),
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
