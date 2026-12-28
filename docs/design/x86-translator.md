@@ -484,9 +484,27 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
 
 Every link that goes backward or leaves the page, and every indirect jump, polls one word. Between polls, guest
 addresses only go up inside one page, so **at most 4,096 guest instructions run before an interrupt, stop or
-stop-the-world request is seen**. A string instruction polls every page. Estimated: under 1 µs usually, and
-under 1 ms when each of 4,096 instructions takes the slow path. A signal would cost 2.5 to 4.8 µs and could land between any two
+stop-the-world request is seen**. A string instruction polls every page. An access whose page has to be walked for looks too, and
+leaves when somebody waits: a page of loads that all miss would take a millisecond. The interpreter comes back after every
+instruction, and after 128 elements of a string instruction that go one at a time. A signal would cost 2.5 to 4.8 µs and could land between any two
 host instructions; a poll reaches a running thread in 52 to 158 ns (measured).
+
+**How long an interrupt waits**, from another thread's call until that thread sees the handler's first store, for guests that never halt
+(`crates/emu-x86soft/tests/delay.rs`, 20,000 interrupts each, three runs on each of two hosted runners, a Xeon Platinum 8573C and an EPYC
+9V74, 2026-12-28, run 52379045121). The limits, fixed before the first run: 99.9 % within 1 ms, the longest within 1 ms and the host's own
+longest pause, a short loop's median within 1 µs.
+
+| Guest | Median | 99.9 % | Longest |
+|---|---|---|---|
+| A short loop | 0.83 to 0.93 µs | 7.7 to 12.2 µs | 46 µs |
+| A page of loads or `pop rsp` that all miss the TLB | 2.0 to 3.2 µs | 40 to 49 µs | 584 µs |
+| A page of locked accesses over two lines | 13 to 15 µs | 61 to 81 µs | 532 µs |
+| A page of `nop` that is written before each pass | 3.1 to 3.4 µs | 35 to 64 µs | 552 µs |
+| `rep movsb` to the next byte | 17 to 20 µs | 40 to 52 µs | 111 µs |
+
+Before misses looked, `pop rsp` waited up to 0.6 ms in the median and 3.8 ms at most, and `rep movsb` to the next byte 0.3 to 0.4 ms in the median.
+Not explained: in the twelve runs before these, three had a wait of 1.07 to 3.00 ms for the page that is written each time, and nothing was
+changed for it.
 
 With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
 `popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
@@ -1308,8 +1326,8 @@ comparison. Where the lab has an arm, the target is that arm plus about 20%, for
 | 15 | Android (#4841) | bench and soak scripts | 9 to 14 | 200 boots, 8 hours, the image matrix, both kinds of link | below |
 
 **Reached with piece 11:** a miss with a walk takes 65 ns instead of 117 on an EPYC 9V74 (57 to 87 on the other CPUs), and a null system call
-13 ns instead of 347. Finding blocks takes 6% of a boot, not yet under 5%. The measurements of a block's exit, a return and the
-longest poll gap come with their code in a later change.
+13 ns instead of 347. Finding blocks takes 6% of a boot, not yet under 5%. The longest poll gap is in section 3,
+"Interrupts". The measurements of a block's exit and a return come in a later change.
 
 **Start at once: 1 to 5.** Piece 1 is types only and lands first. 2, 3, 4 and 5 then share no file, and each
 has a test that needs none of the others: 3 checks KVM against itself, 4 runs bytes written by hand, 5 compares and
