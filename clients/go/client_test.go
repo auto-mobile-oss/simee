@@ -136,7 +136,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-var opened = object{"session": "s1", "device": "emulator-5554", "owner": "session:s1"}
+var opened = object{"session": "s1", "device": "emulator-5554", "owner": "ci", "lease": object{"owner": "session:s1"}}
 
 func ok(request) answer { return answer{} }
 
