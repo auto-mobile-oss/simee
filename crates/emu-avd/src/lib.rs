@@ -17,6 +17,7 @@ pub mod clone;
 pub mod debug_boot;
 pub mod display_link;
 pub mod golden;
+pub mod golden_clone;
 pub mod gpu;
 mod ini;
 pub mod init_wait;
@@ -1314,8 +1315,7 @@ impl Env {
     pub fn clone_avd(&self, golden: &str, name: &str) -> Result<PathBuf> {
         let src = self.load(golden)?;
         let src_disks = state_dir(&src.dir);
-        let userdata = src_disks.join("userdata.img");
-        if !userdata.is_file() {
+        if !golden_clone::has_user_data(&src_disks) {
             return Err(Error::Config(format!("{golden} has no simee user data yet (boot it once with emu, then stop it)")));
         }
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
@@ -1325,6 +1325,7 @@ impl Env {
         if !try_lock_settled(&lock) {
             return Err(Error::Config(format!("{golden} is running; stop it before cloning it")));
         }
+        self.finish_clone(&src)?;
         let sysdir = src.get("image.sysdir.1").unwrap_or_default().to_owned();
         self.create_avd(&NewAvd::new(name, &sysdir))?;
         let dir = self.avd_home.join(format!("{name}.avd"));

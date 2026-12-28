@@ -10,6 +10,9 @@
 //!
 //! An orderly stop or a guest reset before boot completed keeps the disks too: the machine is gone
 //! by then, so they are as whole as at any later stop.
+//!
+//! A golden's clone the drive doesn't have yet (`emu_avd::golden_clone`) starts under the same names. Its
+//! first boot is long over, so it is kept at once, while the guest boots ([`NewDisks::cloned`]).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -34,10 +37,7 @@ pub enum DiskCache {
 const GIVE_UP: Duration = Duration::from_secs(20 * 60);
 
 /// The name `disk` has until its device's first boot is over.
-pub fn made_at(disk: &Path) -> PathBuf {
-    let name = disk.file_name().unwrap_or_default().to_string_lossy();
-    disk.with_file_name(format!(".{name}.first-boot"))
-}
+pub use emu_avd::golden_clone::made_at;
 
 /// The file a boot opens for `disk`, when that isn't `disk` itself.
 pub fn opened(disk: &Path) -> Option<PathBuf> {
@@ -84,11 +84,22 @@ pub struct NewDisks {
     /// What every disk's flush asks (`emu_vmm::MachineConfig::disk_fsync`).
     flushes: Arc<AtomicBool>,
     booted: (Mutex<bool>, Condvar),
+    /// What says the disks are a golden's clone ([`NewDisks::cloned`]): removed once they have their names.
+    mark: Option<PathBuf>,
 }
 
 impl NewDisks {
     /// `pending`: the disks this boot makes, by their real names, the user data first; none on a later boot.
     pub fn new(cache: DiskCache, pending: Vec<PathBuf>) -> Arc<NewDisks> {
+        NewDisks::made(cache, pending, None)
+    }
+
+    /// `pending`: a golden's clone, which `mark` says it is. There is no boot to wait for.
+    pub fn cloned(cache: DiskCache, pending: Vec<PathBuf>, mark: PathBuf) -> Arc<NewDisks> {
+        NewDisks::made(cache, pending, Some(mark))
+    }
+
+    fn made(cache: DiskCache, pending: Vec<PathBuf>, mark: Option<PathBuf>) -> Arc<NewDisks> {
         let on = match cache {
             DiskCache::Always => true,
             DiskCache::Never => false,
@@ -98,7 +109,8 @@ impl NewDisks {
             cache,
             pending: Mutex::new(pending),
             flushes: Arc::new(AtomicBool::new(on)),
-            booted: (Mutex::new(false), Condvar::new()),
+            booted: (Mutex::new(mark.is_some()), Condvar::new()),
+            mark,
         })
     }
 
@@ -137,7 +149,7 @@ impl NewDisks {
     /// The first boot is over: [`NewDisks::try_keep`], saying so when it fails. A later call tries again.
     pub fn keep(&self) {
         if let Err(e) = self.try_keep() {
-            eprintln!("emu: warning: the new device's disks aren't kept yet, so a crash now would start its first boot over: {e}");
+            eprintln!("emu: warning: the new device's disks aren't kept yet, so a crash now would start it over: {e}");
         }
     }
 
@@ -148,13 +160,14 @@ impl NewDisks {
         if pending.is_empty() {
             return Ok(());
         }
+        let sync = |disk: &PathBuf| File::options().write(true).open(made_at(disk))?.sync_all();
+        // What is there already, while the guest's flushes still cost nothing: one of them would wait for all of it.
+        pending.iter().try_for_each(sync)?;
         if self.cache != DiskCache::Never {
             self.flushes.store(true, Ordering::Release);
         }
-        for disk in pending.iter() {
-            // On macOS this empties the drive's own cache too (F_FULLFSYNC), once.
-            File::options().write(true).open(made_at(disk))?.sync_all()?;
-        }
+        // On macOS this empties the drive's own cache too (F_FULLFSYNC).
+        pending.iter().try_for_each(sync)?;
         while let Some(disk) = pending.first() {
             std::fs::rename(made_at(disk), disk)?;
             // Best effort, as a directory can't always be synced; without it the names come a little later.
@@ -162,6 +175,9 @@ impl NewDisks {
                 let _ = File::open(dir).and_then(|d| d.sync_all());
             }
             pending.remove(0);
+        }
+        if let Some(mark) = &self.mark {
+            let _ = std::fs::remove_file(mark);
         }
         Ok(())
     }
@@ -267,6 +283,24 @@ mod tests {
         }
         assert!(!clear(&refs(&d)).expect("clear"));
         assert!(d.iter().all(|p| std::fs::read(p).expect("kept") == b"mine" && !made_at(p).exists()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_goldens_clone_is_kept_without_waiting_for_a_boot() {
+        let (dir, d) = disks("cloned");
+        make(&d);
+        let mark = dir.join(emu_avd::golden_clone::MARK);
+        std::fs::write(&mark, b"this boot").expect("mark");
+        let new = NewDisks::cloned(DiskCache::AfterFirstBoot, d.to_vec(), mark.clone());
+        assert!(!new.flushes().load(Ordering::Acquire), "not before the drive has what the clone wrote");
+        new.watch();
+        let limit = std::time::Instant::now() + Duration::from_secs(20);
+        while new.pending() || mark.exists() {
+            assert!(std::time::Instant::now() < limit, "never kept");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(new.flushes().load(Ordering::Acquire) && d.iter().all(|p| p.is_file()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
