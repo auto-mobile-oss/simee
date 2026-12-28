@@ -1036,7 +1036,7 @@ At most 3600 each; a running server keeps the windows it started with.
 - **One service for the socket and MCP**: `simee service install ... -- --mcp-http` runs `simee serve` with an MCP
   listener at the file's `mcp.http` ([mcp.md](mcp.md#one-process-for-the-socket-and-mcp)).
 - **Goldens** are not built by an apply: build them with `golden_ensure` (iOS) or by creating an AVD of the
-  image (Android). The file names an iOS golden by its simulator's name or UDID, an Android one by its image
+  image with `emu -create-avd NAME -sysdir DIR` (Android; `simee create` makes none), as the service's user and with the file's `avd_dir`. The file names an iOS golden by its simulator's name or UDID, an Android one by its image
   (`android-36`, `system-images;android-36;default;x86_64`) or its own name.
 - **Pools stay warm by themselves**: `simee serve` and `simee mcp` run `pool_run` every 30 s while a pool
   exists. Several servers can run at once; each pool's lock lets one work on it.

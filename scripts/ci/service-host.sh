@@ -28,8 +28,9 @@ trap finish EXIT
 sudo install -m 755 "$simee" "$(dirname "$simee")/emu" /usr/local/bin/
 sudo install -d -o "$USER" "$state" "$state/avd"
 # The device the pool names, made as the service's user in the service's directories.
-prepare() { env SIMEE_IN_PROCESS=1 SIMEE_STATE_DIR="$state" ANDROID_AVD_HOME="$state/avd" /usr/local/bin/simee "$@"; }
-prepare create svc-1 --platform android --system-image 36 --ram-mb 2048
+prepare() { env SIMEE_IN_PROCESS=1 SIMEE_STATE_DIR="$state" ANDROID_AVD_HOME="$state/avd" /usr/local/bin/"$@"; }
+# emu's own command, which keeps the image's golden; `simee create` makes none.
+prepare emu -create-avd svc-1 -sysdir "$(dirname "$(find "$sdk/system-images/android-36" -name system.img | head -1)")"
 
 # config GOLDENS: the whole host in one file.
 config() {
@@ -129,4 +130,4 @@ echo "== uninstall"
 sudo /usr/local/bin/simee service uninstall --systemd --command serve
 [ ! -e "/etc/systemd/system/$unit.service" ] || fail "the unit's file is still there"
 [ -n "$(emulator)" ] || fail "uninstalling the service stopped the device"
-prepare shutdown svc-1
+prepare simee shutdown svc-1
