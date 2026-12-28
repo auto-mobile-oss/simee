@@ -28,7 +28,7 @@ trap finish EXIT
 sudo install -m 755 "$simee" "$(dirname "$simee")/emu" /usr/local/bin/
 sudo install -d -o "$USER" "$state" "$state/avd"
 # The device the pool names, made as the service's user in the service's directories.
-prepare() { env SIMEE_IN_PROCESS=1 SIMEE_STATE_DIR="$state" ANDROID_AVD_HOME="$state/avd" /usr/local/bin/"$@"; }
+prepare() { env PATH="/usr/local/bin:$PATH" SIMEE_IN_PROCESS=1 SIMEE_STATE_DIR="$state" ANDROID_AVD_HOME="$state/avd" "$@"; }
 # emu's own command, which keeps the image's golden; `simee create` makes none.
 prepare emu -create-avd svc-1 -sysdir "$(dirname "$(find "$sdk/system-images/android-36" -name system.img | head -1)")"
 
