@@ -1226,6 +1226,9 @@ mod tests {
         }
         let Err(e @ Error::Lacks(_)) = start(&Model::ANDROID, &[F::SSE4_2, F::SHA, F::SSE4_1]) else { panic!("two are asked for") };
         assert!(e.to_string().contains("offers the guest SSE4_1, SSE4_2, which this host's CPU lacks"), "{e}");
+        for name in ["`kvm64`", "`host`", "`x86-64-v2-AES`"] {
+            assert!(e.to_string().contains(name), "{e}");
+        }
         for f in [F::SHA, F::AES] {
             assert!(start(&Model::ANDROID, &[f]).is_ok());
             assert!(matches!(start(&Model::ANDROID_SHA_AES, &[f]), Err(Error::Lacks(_))), "{f:?}");

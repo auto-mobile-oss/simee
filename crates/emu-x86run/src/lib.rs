@@ -71,7 +71,7 @@ pub enum Error {
     Unavailable(String),
     /// The host's CPU doesn't have these of the instructions that the guest is offered.
     #[error(
-        "simee's own x86-64 CPU offers the guest {0}, which this host's CPU lacks. If this host is a virtual machine, give it a CPU model that has them, such as the host's own"
+        "simee's own x86-64 CPU offers the guest {0}, which this host's CPU lacks. If this host is a virtual machine, its CPU type is probably an old one, such as Proxmox's `kvm64`: set it to `host` or `x86-64-v2-AES`"
     )]
     Lacks(String),
     /// The system refused to run code from a memory file: what it answered.
