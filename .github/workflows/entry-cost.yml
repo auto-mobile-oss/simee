@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - uses: ./.github/actions/enable-kvm
-      - run: cargo test --locked --release -p simee-emu-x86diff --test generated -- --nocapture agree
+      - run: cargo test --locked --release -p simee-emu-x86diff --test generated -- --nocapture agree reads_its_slot
         env:
           EMU_X86DIFF_NEEDS_KVM: 1
           EMU_X86DIFF_CASES: "10000"
