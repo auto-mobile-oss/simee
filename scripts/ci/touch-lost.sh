@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-off, not for merging: does adb work on a device whose first boot is on a host without an adb key (#5662)?
+# One-off, not for merging: what a watch and a TV draw under input, to choose the scenes of #5623.
 #   touch-lost.sh API TAG ROUNDS
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 BENCH_EMU=$PWD/bin/fix/emu BENCH_SIMEE=$PWD/bin/fix/simee
@@ -7,28 +7,56 @@ export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 BENCH_EMU=$PWD/bin/fix/emu BENCH_SIMEE
 bench_opt --no-quiet-gate
 android_env
 image_dir "system-images/android-$1/$2/x86_64"
-port=5760 out=$PWD/out
+port=5760 out=$PWD/out serial=emulator-5760
 android_port "$port"
-bench_start adb-key
+bench_start scenes
 emu_ready
-serial=emulator-$port
-try() { # ROUND ARM: a new device on a host without a key, booted twice
-  local r=$1 arm=$2 avd=key-$2-$1 b res state
-  BENCH_EMU=$PWD/bin/$arm/emu
-  "$BENCH_ADB" kill-server >/dev/null 2>&1
-  export HOME=$RUNNER_TEMP/home-$arm-$r
-  mkdir -p "$HOME"
-  avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
-  "$BENCH_EMU" -avd "$avd" -dry-run >/dev/null 2>&1
-  echo "KEYS $r $arm after a dry run: $(find "$HOME" -name 'adbkey*' | wc -l)"
-  for b in 1 2; do
-    res=works
-    BOOT_TIMEOUT=100 android_boot emu "$avd" "$port" "$out/$r-$arm-$b-emu.log" -accel on -gpu lavapipe || res=no-adb
-    state=$("$BENCH_ADB" devices | awk -v s="$serial" '$1 == s { print $2 }')
-    echo "RESULT $r $arm boot=$b $res state=$state boot_s=${BOOT_S:-none} $(grep -o 'boot completed in .*' "$out/$r-$arm-$b-emu.log" | tr ' ' _) wrote=$(grep -c "which the host didn't have" "$out/$r-$arm-$b-emu.log")"
-    android_stop "$BOOT_PID" "$port"
+"$BENCH_ADB" start-server >/dev/null 2>&1
+sh_() { with_timeout "$BENCH_ADB" -s "$serial" shell "$@" | tr -d '\r'; }
+case $2 in *tv*) lcd=1920x1080@320 ;; *wear*) lcd=454x454@320 ;; *) lcd=720x1280@320 ;; esac
+frames() { # every process that drew since the last reset
+  sh_ dumpsys gfxinfo | awk '/^\*\* Graphics info for pid/ { p = $7 } /^Total frames rendered/ { if ($4 > 0) print p, $4 }' | xargs
+}
+shot() { with_timeout "$BENCH_SIMEE" screenshot "$avd" "$out/$1.png" >/dev/null 2>&1; }
+reset() { for p in $(sh_ dumpsys gfxinfo | awk '/^\*\* Graphics info for pid/ { gsub(/\[|\]/, "", $7); print $7 }' | sort -u); do sh_ dumpsys gfxinfo "$p" reset >/dev/null; done; }
+scene() { # NAME COMMAND...
+  local n=$1 a t
+  shift
+  reset
+  a=$(cpu_s "$BOOT_PID") t=$(cut -d' ' -f1 /proc/uptime)
+  "$@"
+  echo "SCENE $arm $n cores=$(awk -v a="$a" -v b="$(cpu_s "$BOOT_PID")" -v s="$t" -v e="$(cut -d' ' -f1 /proc/uptime)" 'BEGIN { printf "%.3f", (b - a) / (e - s) }') frames: $(frames)"
+  shot "$arm-$n"
+}
+keys() { local i k; for i in 1 2 3 4 5; do for k in "$@"; do sh_ input keyevent "$k"; sleep 0.5; done; done; }
+drag() { # X0 Y0 X1 Y1 in percent of the screen, there and back, 8 times
+  local w=${lcd%%x*} h=${lcd#*x} i
+  h=${h%@*}
+  for i in 1 2 3 4 5 6 7 8; do
+    sh_ input swipe $((w * $1 / 100)) $((h * $2 / 100)) $((w * $3 / 100)) $((h * $4 / 100)) 250; sleep 1
+    sh_ input swipe $((w * $3 / 100)) $((h * $4 / 100)) $((w * $1 / 100)) $((h * $2 / 100)) 250; sleep 1
   done
 }
-for r in $(seq 1 "$3"); do
-  if [ $((r % 2)) = 1 ]; then try "$r" main; try "$r" fix; else try "$r" fix; try "$r" main; fi
+for arm in stock sleep; do
+  avd=scene-$arm
+  avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"
+  mode=emu; [ "$arm" = sleep ] || mode=emu:EMU_GUEST_WAITS=stock
+  BOOT_TIMEOUT=300 android_boot "$mode" "$avd" "$port" "$out/$arm-emu.log" -accel on -gpu lavapipe || { echo "NOBOOT $arm"; "$BENCH_ADB" devices; tail -5 "$out/$arm-emu.log"; android_stop "$BOOT_PID" "$port"; continue; }
+  echo "BOOT $arm $BOOT_S s; $(grep -c 'sleeps while it waits' "$out/$arm-emu.log") libraries sleep"
+  sleep 90
+  shot "$arm-home"
+  echo "HOME $arm $(sh_ cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1); focus: $(sh_ dumpsys window | grep -m1 mCurrentFocus)"
+  echo "SETTINGS $arm $(sh_ cmd package resolve-activity --brief -a android.settings.SETTINGS | tail -1)"
+  scene idle sleep 30
+  if [[ $2 = *tv* ]]; then scene home-keys keys DPAD_RIGHT DPAD_RIGHT DPAD_LEFT DPAD_LEFT DPAD_DOWN DPAD_UP
+  else scene home-vertical drag 50 85 50 25; sh_ input keyevent HOME; sleep 2; scene home-horizontal drag 85 50 15 50; fi
+  sh_ am start -W -a android.settings.SETTINGS | grep -E "Status|Activity|TotalTime|Error" | xargs
+  sleep 10
+  shot "$arm-settings-open"
+  if [[ $2 = *tv* ]]; then scene settings-keys keys DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_UP DPAD_UP DPAD_UP
+  else scene settings-drag drag 50 80 50 25; fi
+  echo "FOCUS $arm $(sh_ dumpsys window | grep -m1 mCurrentFocus)"
+  echo "CRASHES $arm $(sh_ logcat -d -b crash | grep -E '^.*Process: ' | sed 's/.*Process: //' | sort | uniq -c | xargs)"
+  sh_ logcat -d -b crash | head -200 >"$out/$arm-crash.txt"
+  android_stop "$BOOT_PID" "$port"
 done
