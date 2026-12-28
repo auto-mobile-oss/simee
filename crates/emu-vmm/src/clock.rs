@@ -17,7 +17,7 @@
 //! A guest whose clock no command touched never waits at the gate: a vCPU's pass is two atomic
 //! loads, and its timer waits compute as before (`GuestClock::is_plain`).
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use emu_proto::guest_time::{self, GuestTime, Rate, Release, Status, StepPlan};
@@ -453,8 +453,42 @@ struct Slumber {
     told: AtomicU64,
     /// When someone last wanted the guest awake.
     roused: Mutex<Option<Instant>>,
+    /// The guest's input devices.
+    inputs: Mutex<Vec<Weak<Unread>>>,
     /// How far the RTC's next alarm is, in nanoseconds of guest time (`None`: none set).
     alarm: Mutex<Option<NextAlarm>>,
+}
+
+/// Whether an input device has something for the guest that came after its driver was suspended: nobody reads it until the guest wakes.
+#[derive(Debug, Default)]
+pub struct Unread {
+    away: AtomicBool,
+    came: AtomicBool,
+}
+
+impl Unread {
+    /// The driver takes its queue away. Call before the device stops filling it.
+    pub(crate) fn driver_gone(&self) {
+        self.came.store(false, Ordering::SeqCst);
+        self.away.store(true, Ordering::SeqCst);
+    }
+
+    /// The driver is back, and reads what waits.
+    pub(crate) fn driver_back(&self) {
+        self.away.store(false, Ordering::SeqCst);
+    }
+
+    /// Input was queued. Call before [`GuestClock::rouse`].
+    pub(crate) fn queued(&self) {
+        if self.away.load(Ordering::SeqCst) {
+            self.came.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether something waits, said once: a driver that is gone for good mustn't keep the guest awake.
+    fn take(&self) -> bool {
+        self.came.swap(false, Ordering::SeqCst) && self.away.load(Ordering::SeqCst)
+    }
 }
 
 /// See [`GuestClock::set_alarm`].
@@ -506,12 +540,27 @@ impl GuestClock {
     pub fn fell_asleep(&self) {
         /// More than Linux takes from suspending its drivers to the sleep itself.
         const FALLING_ASLEEP: Duration = Duration::from_secs(1);
-        locked(&self.sleep.roused).take_if(|at| at.elapsed() >= FALLING_ASLEEP);
+        let mut unread = false;
+        locked(&self.sleep.inputs).retain(|input| {
+            input.upgrade().is_some_and(|input| {
+                unread |= input.take();
+                true
+            })
+        });
+        // However long the rest of the suspend took, input that the guest hasn't read wakes it.
+        if !unread {
+            locked(&self.sleep.roused).take_if(|at| at.elapsed() >= FALLING_ASLEEP);
+        }
         self.set_asleep(true);
     }
 
     pub fn woke(&self) {
         self.set_asleep(false);
+    }
+
+    /// `input` wakes the guest with what it couldn't read before it slept.
+    pub(crate) fn wake_for(&self, input: &Arc<Unread>) {
+        locked(&self.sleep.inputs).push(Arc::downgrade(input));
     }
 
     /// Has [`GuestClock::sleep`] look again.

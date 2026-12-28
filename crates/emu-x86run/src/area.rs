@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use emu_x86cache::{Block, PageId};
+use emu_x86cache::{Block, CacheId, PageId};
 use emu_x86cpu::{CodeMode, CpuState, Segment, efer, offset, rflags, seg};
 use emu_x86dec::{Feature, Model};
 use emu_x86gen::{Key, Tally, area};
@@ -275,8 +275,8 @@ pub struct Area {
     /// What [`Area::learn_calls`] last went by.
     calls: Option<[u64; 6]>,
     pub(crate) here: Box<fault::Here>,
-    /// The stamp of the [`CodeMemory`](crate::CodeMemory) it ran from last, or 0.
-    pub(crate) code: u64,
+    /// The [`CodeMemory`](crate::CodeMemory) it ran from last.
+    pub(crate) code: Option<CacheId>,
     pub(crate) mark: Mark,
 }
 
@@ -338,7 +338,7 @@ impl Area {
             unmade: 0,
             calls: None,
             here: Box::new(here),
-            code: 0,
+            code: None,
             mark: Mark::new(),
         };
         // SAFETY: the state's place in the area, which nothing refers to yet.
@@ -908,21 +908,20 @@ impl Area {
     /// Has indirect jumps to `key.pc` in `key.mode` go to `block`, of the code memory the area ran from last. Only once its page
     /// has a number ([`Area::set_page`]); without one, or before the area ran, nothing is stored.
     ///
-    /// Panics when the block isn't in that code memory.
+    /// Panics when the block is another code memory's.
     pub fn set_jump(&mut self, key: &Key, block: Block) {
-        if self.code == 0 {
-            return;
-        }
-        assert!((block.entry as usize) < self.here.code.len(), "a block outside the cache");
+        let Some(code) = self.code else { return };
+        assert!(block.of() == code, "a block of another cache");
+        assert!((block.entry() as usize) < self.here.code.len(), "a block outside the cache");
         let table = self.table_for(key.mode);
         if !self.code_pages(table).note_jump(key.pc) {
             return;
         }
-        self.mark.found(block.id);
+        self.mark.found(block.id());
         let (view, _, jumps) = self.code_tables(table);
         let at = jumps + self.jump_place(view, jumps, key.pc);
         self.put_in(view, at, key.pc);
-        self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry) << 32);
+        self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry()) << 32);
     }
 
     /// The address that each entry of `va`'s line of a jump cache is for, and where it is, the first place first.

@@ -2,9 +2,11 @@
 //! and the runtime (or system image) for a [`Requirement`], picked from what the host lists as
 //! installed. There is no defaults source yet, so an omitted field takes what `create` itself
 //! picks: a phone, the first listed device type of the form factor the runtime runs, and the
-//! newest installed release that satisfies `os`. A field the requirement names is never swapped
-//! for another.
+//! newest installed release that satisfies `os`. A family is its newest type an installed runtime
+//! runs, and `api_level_min` the lowest image that satisfies it. A field the requirement names is
+//! never swapped for another.
 
+use super::family::{find_family, generation, unknown};
 use super::{Hardware, OsSpec, Precision, Refusal, Requirement, Version, form_factor_of};
 use crate::device::{DeviceTypeInfo, RuntimeInfo, runtime_runs};
 use crate::form_factor::{FormFactor, Kind, runtime_fits, runtime_order};
@@ -54,8 +56,29 @@ pub fn find_type<'a>(types: &'a [DeviceTypeInfo], platform: Platform, name: &str
     by(|t| &t.identifier).or_else(|| by(|t| &t.model)).or_else(|| by(|t| &t.name))
 }
 
+/// The API level a system image's package (`system-images;android-35;google_apis;arm64-v8a`) or a
+/// device row's `android-35` names; `None` for a preview's letter and on iOS.
+pub fn api_of(runtime: &str) -> Option<u64> {
+    let level = |s: &str| s.strip_prefix("android-")?.split('.').next()?.parse().ok();
+    runtime.split(';').find_map(level)
+}
+
+/// The types of the family called `name`, the newest first.
+fn family_types<'a>(types: &'a [DeviceTypeInfo], platform: Platform, name: &str) -> Result<Vec<&'a DeviceTypeInfo>, Refusal> {
+    let here = || types.iter().filter(|t| t.platform == platform);
+    let mut found: Vec<_> = here().filter(|t| find_family(platform, &t.identifier, name).is_some()).collect();
+    if found.is_empty() {
+        return Err(unknown(platform, name, here().map(|t| t.identifier.as_str())));
+    }
+    found.sort_by_key(|t| std::cmp::Reverse(generation(platform, &t.identifier, &t.model)));
+    Ok(found)
+}
+
 /// Whether runtime `r` satisfies `os`.
 pub fn runtime_satisfies(os: &OsSpec, r: &RuntimeInfo) -> bool {
+    if let Some(ok) = api_of(&r.identifier).and_then(|api| os.matches_api(api)) {
+        return ok;
+    }
     release(r).is_some_and(|(version, precision)| match r.platform {
         Platform::Ios => os.matches(&version),
         Platform::Android => os.matches_evidence(&version, precision),
@@ -66,15 +89,19 @@ pub fn runtime_satisfies(os: &OsSpec, r: &RuntimeInfo) -> bool {
 /// `host_abi` breaks a tie between two images of one release.
 pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTypeInfo], host_abi: &str) -> Result<Provision, Refusal> {
     let platform = req.platform;
-    let exact = match &req.hardware {
-        Some(Hardware::Exact(name)) => Some(find_type(types, platform, name).ok_or_else(|| {
+    req.os.as_ref().map_or(Ok(()), |os| os.check(platform))?;
+    // What the requirement names, best first.
+    let named = match &req.hardware {
+        Some(Hardware::Family(name)) => Some(family_types(types, platform, name)?),
+        Some(Hardware::Exact(name)) => Some(vec![find_type(types, platform, name).ok_or_else(|| {
             Refusal::unsupported(
                 format!("no device here has the hardware {name:?} and no device type is called that (`device_types` lists them)"),
                 Some("hardware"),
             )
-        })?),
+        })?]),
         _ => None,
     };
+    let best = named.as_ref().and_then(|types| types.first().copied());
     let archetype = match &req.hardware {
         Some(Hardware::Archetype(a)) => Some(a.0),
         _ => None,
@@ -82,10 +109,10 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
     let form_factor = req
         .form_factor
         .or(archetype)
-        .or_else(|| exact.and_then(|t| t.form_factor))
+        .or_else(|| best.and_then(|t| t.form_factor))
         .or_else(|| req.sub_platform.and_then(|s| form_factor_of(platform, s)))
         .unwrap_or(FormFactor::Phone);
-    if archetype.is_some_and(|a| a != form_factor) || exact.and_then(|t| t.form_factor).is_some_and(|f| f != form_factor) {
+    if archetype.is_some_and(|a| a != form_factor) || best.and_then(|t| t.form_factor).is_some_and(|f| f != form_factor) {
         return Err(Refusal::invalid(format!("the hardware named is not a {}", form_factor.as_str()), "form_factor"));
     }
     let kind = Kind::new(platform, form_factor).map_err(|e| Refusal::invalid(e.to_string(), "form_factor"))?;
@@ -95,28 +122,39 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
             "sub_platform",
         ));
     }
-    let runs = |r: &RuntimeInfo| -> Option<Option<String>> {
-        match (platform, exact) {
-            (Platform::Android, t) => Some(t.map(|t| t.identifier.clone())),
-            (Platform::Ios, Some(t)) => runtime_runs(r, Some(&t.identifier)).then(|| Some(t.identifier.clone())),
+    // The hardware a runtime would run, and its place among those named.
+    let runs = |r: &RuntimeInfo| -> Option<(usize, Option<String>)> {
+        match (platform, &named) {
+            (Platform::Android, _) => Some((0, best.map(|t| t.identifier.clone()))),
+            (Platform::Ios, Some(named)) => {
+                let i = named.iter().position(|t| runtime_runs(r, Some(&t.identifier)))?;
+                Some((i, Some(named[i].identifier.clone())))
+            }
             (Platform::Ios, None) => types
                 .iter()
                 .find(|t| t.platform == platform && t.form_factor == Some(form_factor) && runtime_runs(r, Some(&t.identifier)))
-                .map(|t| Some(t.identifier.clone())),
+                .map(|t| (0, Some(t.identifier.clone()))),
         }
     };
-    let (runtime, hardware) = runtimes
+    let lowest = matches!(req.os, Some(OsSpec::ApiLevelMin(_)));
+    let (runtime, (_, hardware)) = runtimes
         .iter()
         .filter(|r| r.available && r.platform == platform && runtime_fits(platform, form_factor, &r.identifier))
         .filter(|r| req.os.as_ref().is_none_or(|os| runtime_satisfies(os, r)))
         .filter_map(|r| runs(r).map(|hardware| (r, hardware)))
-        .max_by(|(a, _), (b, _)| match platform {
-            Platform::Android => runtime_order(platform, &a.identifier, &b.identifier, host_abi),
-            // Of two runtimes of one version, the one that runs more types is the general one.
-            Platform::Ios => {
-                let rank = |r: &RuntimeInfo| if r.supported_device_types.is_empty() { usize::MAX } else { r.supported_device_types.len() };
-                super::compare(&a.version, &b.version).unwrap_or(std::cmp::Ordering::Equal).then(rank(a).cmp(&rank(b)))
-            }
+        .max_by(|(a, (i, _)), (b, (j, _))| {
+            j.cmp(i).then_with(|| match platform {
+                Platform::Android if lowest && api_of(&a.identifier) != api_of(&b.identifier) => {
+                    api_of(&b.identifier).cmp(&api_of(&a.identifier))
+                }
+                Platform::Android => runtime_order(platform, &a.identifier, &b.identifier, host_abi),
+                // Of two runtimes of one version, the one that runs more types is the general one.
+                Platform::Ios => {
+                    let rank =
+                        |r: &RuntimeInfo| if r.supported_device_types.is_empty() { usize::MAX } else { r.supported_device_types.len() };
+                    super::compare(&a.version, &b.version).unwrap_or(std::cmp::Ordering::Equal).then(rank(a).cmp(&rank(b)))
+                }
+            })
         })
         .ok_or_else(|| {
             let have: Vec<&str> = runtimes.iter().filter(|r| r.platform == platform && r.available).map(|r| r.name.as_str()).collect();
@@ -124,7 +162,10 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
                 format!(
                     "no installed {} runtime fits a {} with {}; installed: {}",
                     platform.label(),
-                    exact.map_or(form_factor.as_str(), |t| t.name.as_str()),
+                    match &req.hardware {
+                        Some(Hardware::Family(name)) => name,
+                        _ => best.map_or(form_factor.as_str(), |t| t.name.as_str()),
+                    },
                     req.os.as_ref().map_or_else(|| "any release".to_owned(), describe),
                     if have.is_empty() { "none".to_owned() } else { have.join(", ") }
                 ),
@@ -139,6 +180,8 @@ fn describe(os: &OsSpec) -> String {
         OsSpec::Exact(v) => format!("release {v}"),
         OsSpec::Major(m) => format!("major release {m}"),
         OsSpec::Minimum(v) => format!("release {v} or newer"),
+        OsSpec::ApiLevel(n) => format!("API level {n}"),
+        OsSpec::ApiLevelMin(n) => format!("API level {n} or higher"),
     }
 }
 
@@ -249,6 +292,47 @@ mod tests {
         let pad = Requirement { hardware: Some(Hardware::Archetype(Archetype(FormFactor::Tablet))), ..ios() };
         assert_eq!(pick(&pad).unwrap().hardware.as_deref(), Some(PAD));
         assert_eq!(pick(&Requirement { form_factor: Some(FormFactor::Watch), ..ios() }).unwrap_err().code, Code::MissingRuntime);
+    }
+
+    #[test]
+    fn a_family_is_the_newest_type_a_runtime_runs() {
+        const MINI: &str = "com.apple.CoreSimulator.SimDeviceType.iPad-mini-6th-generation";
+        const NEWER: &str = "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro";
+        let (mut runtimes, mut types) = host();
+        for (id, model) in [(MINI, "iPad14,1"), (NEWER, "iPad16,1")] {
+            types.push(DeviceTypeInfo { model: model.into(), ..ty(Platform::Ios, id, id, FormFactor::Tablet) });
+        }
+        let mini = |os| Requirement { hardware: Some(Hardware::Family("ipad MINI".into())), os, ..ios() };
+        runtimes[0].supported_device_types.push(MINI.into());
+        runtimes[2].supported_device_types.push(MINI.into());
+        let pick = |req: &Requirement, runtimes: &[RuntimeInfo]| provision(req, runtimes, &types, "arm64-v8a");
+        let p = pick(&mini(None), &runtimes).unwrap();
+        assert_eq!(
+            (p.form_factor, p.hardware.as_deref(), p.runtime.ends_with("iOS-27-2")),
+            (FormFactor::Tablet, Some(MINI), true),
+            "nothing runs the newer"
+        );
+        runtimes[0].supported_device_types.push(NEWER.into());
+        let p = pick(&mini(None), &runtimes).unwrap();
+        assert_eq!((p.hardware.as_deref(), p.runtime.ends_with("iOS-26-5")), (Some(NEWER), true), "the type before the release");
+        assert_eq!(pick(&mini(Some(OsSpec::Major(27))), &runtimes).unwrap().hardware.as_deref(), Some(MINI));
+        let phone = Requirement { form_factor: Some(FormFactor::Phone), ..mini(None) };
+        assert_eq!(pick(&phone, &runtimes).unwrap_err().code, Code::InvalidRequirement);
+        let e = pick(&Requirement { hardware: Some(Hardware::Family("iPad nano".into())), ..ios() }, &runtimes).unwrap_err();
+        assert!(e.code == Code::UnsupportedHardware && e.message.contains("iPad Air, iPad mini, iPhone, iPhone Duo, iPhone Pro"), "{e}");
+    }
+
+    #[test]
+    fn an_api_level_picks_its_image_and_a_minimum_the_lowest() {
+        let os = |os| pick(&Requirement { os: Some(os), ..Requirement::new(Platform::Android) });
+        for (spec, api) in [(OsSpec::ApiLevel(36), 36), (OsSpec::ApiLevelMin(34), 35), (OsSpec::ApiLevelMin(36), 36)] {
+            assert_eq!(os(spec).unwrap().runtime, format!("system-images;android-{api};google_apis;arm64-v8a"));
+        }
+        let e = os(OsSpec::ApiLevel(34)).unwrap_err();
+        assert!(e.code == Code::MissingRuntime && e.message.contains("API level 34"), "{e}");
+        assert_eq!(pick(&Requirement { os: Some(OsSpec::ApiLevel(36)), ..ios() }).unwrap_err().code, Code::InvalidRequirement);
+        assert_eq!(api_of("system-images;android-37.0;android-wear-signed;arm64-v8a"), Some(37));
+        assert_eq!((api_of("android-34"), api_of("system-images;android-Baklava;google_apis;arm64-v8a")), (Some(34), None));
     }
 
     #[test]

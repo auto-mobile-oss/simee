@@ -190,8 +190,8 @@ How `devices` is applied:
   comparison (`device:<name>`) names are judged the same way.
 - `farm_ceiling` and `perf_retention` hold for every device on the host: a client with a device list may read
   them, not set them.
-- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`
-  and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
+- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`,
+  `requirement_resolve` and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
   counts only runs on devices that are still on the host and the client's. `farm_status` leaves out the others' devices (with who
   holds them) and queued boots, and counts only the client's in `headroom`'s `booted`, `held` and `reusable`; `running`, `limits` and
   what the host admits stay the whole host's, since the ceiling judges by them. `streams`, `traces`, `camera_links`, `perf_metrics`,

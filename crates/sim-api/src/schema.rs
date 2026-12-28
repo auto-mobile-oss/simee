@@ -283,6 +283,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "buffer" | "regex" if method == "logs" => Str,
         // Android's kill and exec (#414)
         "force" => Bool,
+        // shutdown's write-out of the guest's files (#5618)
+        "sync" if method == "shutdown" => Bool,
         "max_bytes" => Int,
         // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
         "video" => Obj,
@@ -365,7 +367,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "park" if method == "pool_set" => Bool,
         // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
         // its idle window (#5119), a session's id, closed ones too.
-        "requirements" if method == "session_open" => Obj,
+        "requirements" if matches!(method, "session_open" | "requirement_resolve") => Obj,
         "one_shot" if method == "session_open" => Bool,
         "idle_s" if method == "session_open" => Int,
         // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?, inline_token?}, served by `simee mcp --http`.
@@ -406,6 +408,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "replace" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
+        "allow_plaintext" => Bool,
         "fps" | "max_size" | "bitrate" => Int,
         // screenshot's format (#200): png, jpeg, raw, hash; and JPEG's quality.
         "format" => Str,
@@ -1014,6 +1017,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("mem_meminfo", &["app"]),
     ("prefs_read", &["app"]),
     ("session_open", &["ttl_s", crate::WITHIN]),
+    ("requirement_resolve", &[crate::WITHIN]),
     ("plan_runs", &[crate::WITHIN]),
     ("farm_status", &[crate::WITHIN]),
 ];
