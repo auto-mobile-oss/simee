@@ -83,6 +83,50 @@ impl AsRef<Path> for Scratch {
     }
 }
 
+/// A file that takes what is free on a small file system of its own, for tests of a full disk
+/// (`scripts/check-volumes.sh` mounts one). Removed on drop.
+#[derive(Debug)]
+pub struct Ballast(PathBuf);
+
+impl Ballast {
+    /// Fills the file system `dir` is on until it has only about `leave` bytes. Panics when it takes
+    /// more than 1 GiB: that is no small file system, but somebody's disk.
+    pub fn fill(dir: &Path, leave: u64) -> Ballast {
+        use std::io::Write;
+        // Given back at the end by its removal: a full APFS can't shorten a file.
+        let room = dir.join("room");
+        std::fs::write(&room, vec![0xa5u8; leave as usize]).expect("room");
+        let ballast = Ballast(dir.join("ballast"));
+        let mut file = std::fs::File::create_new(&ballast.0).unwrap_or_else(|e| panic!("{}: {e}", ballast.0.display()));
+        let mut len = 0u64;
+        for piece in [1 << 20, 4096, 512] {
+            let block = vec![0xa5u8; piece];
+            while file.write_all(&block).is_ok() {
+                len += piece as u64;
+                assert!(len < 1 << 30, "not a small file system: {}", dir.display());
+            }
+        }
+        let _ = file.sync_all();
+        std::fs::remove_file(&room).expect("some space again");
+        // A file system may take a moment to give it back.
+        for _ in 0..100 {
+            let back = std::fs::write(&room, vec![0u8; leave as usize / 2]);
+            let _ = std::fs::remove_file(&room);
+            if back.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        ballast
+    }
+}
+
+impl Drop for Ballast {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
