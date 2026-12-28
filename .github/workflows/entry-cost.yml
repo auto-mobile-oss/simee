@@ -1,0 +1,32 @@
+name: x86 string counters
+# Throwaway (simee#5799): the counters of generated.rs's string tests, with the interpreter's 128 elements a step and with a page's worth.
+on:
+  push:
+    branches: [x86-entry-cost/4837-strings]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+jobs:
+  strings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/rust-toolchain
+      - name: Counters
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          go() { echo "arm $1"; cargo test --locked --release -p simee-emu-x86run --test generated -- --nocapture --test-threads 1 repeated_ strings 2>&1 | tee "$1.log" | grep -E '^test |Seen|panicked|test result|error'; }
+          f=crates/emu-x86interp/src/string.rs
+          go 128 || true
+          grep -q 'const AT_ONCE: usize = 128;' $f
+          sed -i 's/const AT_ONCE: usize = 128;/const AT_ONCE: usize = 4096;/' $f
+          go 4096 || true
+          git show a549f4e9a^:crates/emu-x86run/tests/generated.rs > crates/emu-x86run/tests/generated.rs
+          go old-4096 || true
