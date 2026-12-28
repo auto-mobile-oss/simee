@@ -1,5 +1,5 @@
 //! What this host offers a container, and which backend `choose` would pick for an x86_64 or
-//! arm64 guest: `cargo run -p simee-emu-container --example probe`. KVM and TCG are reported as
+//! arm64 guest: `cargo run -p simee-emu-container --example probe`. KVM and software mode are reported as
 //! unavailable here (the real checks live in `apps/emu`), so the answer is the container's.
 #[cfg(unix)]
 use simee_emu_container::probe::{FsView, probe};

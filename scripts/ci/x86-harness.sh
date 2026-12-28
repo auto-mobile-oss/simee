@@ -5,7 +5,7 @@
 #   scripts/ci/x86-harness.sh <emu> <simee> <phone|tablet|foldable|tv|watch|auto> <auto-mobile checkout> <output dir>
 #
 # The image is Google's API 36 one for the form factor (the car's is 36.1), the AVD the one `simee
-# create --form-factor` makes. EMU_X86_BOARD=qemu runs it on QEMU's board instead of simee's own. Prints
+# create --form-factor` makes. Prints
 # a line per step with the form factor in front, then a table with what each failure means
 # (x86-harness-verdict.py, x86-harness-expected.tsv), and fails on a failure that list doesn't expect.
 # <output dir>/result.tsv is the row for the table of all form factors.
@@ -27,9 +27,7 @@ case $ff in
 esac
 mkdir -p "$out/tmp"
 out=$(cd "$out" && pwd)
-export EMU_X86_BOARD=${EMU_X86_BOARD:-native}
-# A QEMU that can't run: the native board must not look for one.
-[ "$EMU_X86_BOARD" = qemu ] || export EMU_QEMU=/nonexistent
+export EMU_X86_BOARD=native
 adb=${ANDROID_HOME:?}/platform-tools/adb
 fail() {
   echo "::error::$ff: $1"

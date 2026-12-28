@@ -20,7 +20,6 @@ pub mod license;
 pub mod local;
 pub(crate) mod manifest;
 mod pinned;
-pub mod qemu;
 pub mod renderer;
 pub mod stage;
 pub mod tracing;

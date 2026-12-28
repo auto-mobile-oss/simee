@@ -328,10 +328,7 @@ impl Asked {
 
 fn refused(e: io::Error) -> Error {
     match e.raw_os_error() {
-        Some(libc::EACCES | libc::EPERM) => Error::Unavailable(format!(
-            "this host doesn't let a program run code from a memfd ({e}), which simee's own x86-64 CPU needs. \
-             `sysctl vm.memfd_noexec` is probably 2: set it to 0 or 1. A security policy can forbid it too."
-        )),
+        Some(libc::EACCES | libc::EPERM) => Error::NoCode(e),
         _ => Error::Os("making memory for translated code", e),
     }
 }
@@ -342,8 +339,10 @@ mod tests {
 
     #[test]
     fn the_error_names_the_setting() {
-        let e = refused(io::Error::from_raw_os_error(libc::EACCES)).to_string();
-        assert!(e.contains("vm.memfd_noexec"), "{e}");
+        for errno in [libc::EACCES, libc::EPERM] {
+            let e = refused(io::Error::from_raw_os_error(errno));
+            assert!(matches!(e, Error::NoCode(_)) && e.to_string().contains("vm.memfd_noexec"), "{e}");
+        }
         assert!(matches!(refused(io::Error::from_raw_os_error(libc::ENOMEM)), Error::Os(..)));
     }
 

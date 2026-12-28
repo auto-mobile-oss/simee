@@ -59,8 +59,8 @@ impl Adb {
     }
 }
 
-/// What an emulated CPU's `model name` starts with: simee's own (`emu_x86cpu`'s brand string), and QEMU's TCG, which `emu`
-/// runs with `-cpu max`.
+/// What an emulated CPU's `model name` starts with: simee's own (`emu_x86cpu`'s brand string), and QEMU's TCG with
+/// `-cpu max`, as the stock emulator may have it and `emu` had up to v0.6.0.
 const EMULATED: [&str; 2] = ["simee virtual x86-64 CPU", "QEMU TCG CPU"];
 
 /// Whether the guest's CPU is emulated, from its first `model name` line (`/proc/cpuinfo`): only

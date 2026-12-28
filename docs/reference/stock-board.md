@@ -202,7 +202,7 @@ boots are not yet checked.
 
 ## The x86_64 board, seen from the guest
 
-`scripts/ci/x86-guest-compare.sh` boots API 36 `default` x86_64 on simee's own board, on QEMU and on
+`scripts/ci/x86-guest-compare.sh` boots API 36 `default` x86_64 on simee's own board and on
 stock (emulator 37.3.10), and `scripts/ci/x86-guest-differences.toml` lists every difference with its
 reason (#4822; first run 2026-12-25). From stock's tables and sysfs there:
 
