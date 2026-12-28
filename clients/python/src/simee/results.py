@@ -1832,6 +1832,7 @@ class DisplayProfileResultPrevious(TypedDict):
 class DoctorResult(TypedDict):
     arch: str
     chip: Dict[str, Any]
+    directories: List[DoctorResultDirectoriesItem]
     encoder: DoctorResultEncoder
     features: List[DoctorResultFeaturesItem]
     findings: List[DoctorResultFindingsItem]
@@ -1843,6 +1844,12 @@ class DoctorResult(TypedDict):
     summary: DoctorResultSummary
     volumes: List[DoctorResultVolumesItem]
     xcode: Dict[str, Any]
+
+
+class DoctorResultDirectoriesItem(TypedDict):
+    name: str
+    path: Optional[str]
+    set_by: str
 
 
 class DoctorResultEncoder(TypedDict):
@@ -2943,10 +2950,17 @@ class HostTestResultRuntime(TypedDict):
 class IdentityResult(TypedDict):
     app: str
     build: str
+    directories: List[IdentityResultDirectoriesItem]
     env: str
     exe: Optional[str]
     state_dir: Optional[str]
     version: str
+
+
+class IdentityResultDirectoriesItem(TypedDict):
+    name: str
+    path: Optional[str]
+    set_by: str
 
 
 class _ImeActionResult(TypedDict):
