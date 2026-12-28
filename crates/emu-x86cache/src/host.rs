@@ -1,14 +1,96 @@
 //! What the cache asks of the runtime.
 
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use emu_x86gen::Key;
 
 use crate::BlockId;
 
-/// Point the displacement at offset `at` to offset `to`: one store of [`emu_x86math::patch`].
+/// Declares a struct whose fields only this crate can set, so that a value of it is one that this crate made: the runtime runs what it says
+/// without a look. With the feature `forge`, which only tests turn on, the fields are public.
+macro_rules! made_here {
+    ($(#[$about:meta])* pub struct $name:ident $(<$life:lifetime>)? { $($(#[$field_about:meta])* $field:ident: $type:ty,)* }) => {
+        #[cfg(not(feature = "forge"))]
+        $(#[$about])*
+        pub struct $name $(<$life>)? { $($(#[$field_about])* pub(crate) $field: $type,)* }
+
+        #[cfg(feature = "forge")]
+        $(#[$about])*
+        pub struct $name $(<$life>)? { $($(#[$field_about])* pub $field: $type,)* }
+    };
+}
+pub(crate) use made_here;
+
+/// Which cache something is of: an offset says nothing in the code memory of another. No two in the process are equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheId(NonZeroU64);
+
+impl CacheId {
+    /// Another one than all before.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> CacheId {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        CacheId(NonZeroU64::new(NEXT.fetch_add(1, Ordering::Relaxed)).expect("fewer than 2^64 caches"))
+    }
+
+    /// Not 0.
+    pub fn number(self) -> u64 {
+        self.0.get()
+    }
+}
+
+made_here! {
+/// Point the displacement at offset `at` to offset `to`: one store of [`emu_x86math::patch`]. Only a [`Cache`](crate::Cache) makes one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patch {
-    pub at: u32,
-    pub to: u32,
+    of: CacheId,
+    at: u32,
+    to: u32,
+}
+}
+
+impl Patch {
+    pub fn of(self) -> CacheId {
+        self.of
+    }
+
+    pub fn at(self) -> u32 {
+        self.at
+    }
+
+    pub fn to(self) -> u32 {
+        self.to
+    }
+}
+
+made_here! {
+/// A block's code, which goes at offset `at`, where no thread can be. Only a [`Cache`](crate::Cache) makes one: the bytes are the generator's.
+#[derive(Clone, Copy, Debug)]
+pub struct NewCode<'a> {
+    of: CacheId,
+    id: BlockId,
+    at: u32,
+    code: &'a [u8],
+}
+}
+
+impl<'a> NewCode<'a> {
+    pub fn of(&self) -> CacheId {
+        self.of
+    }
+
+    pub fn id(&self) -> BlockId {
+        self.id
+    }
+
+    pub fn at(&self) -> u32 {
+        self.at
+    }
+
+    pub fn code(&self) -> &'a [u8] {
+        self.code
+    }
 }
 
 /// The memory that holds the code, and the vCPUs' tables. The cache only says what to do to them.
@@ -24,10 +106,12 @@ pub struct Patch {
 /// - it took the order to [`Host::forget`], or
 /// - there was a [`Host::serialize`] since, or it is on another CPU: that call may have passed it by while it slept.
 pub trait Host {
-    /// Stores a new block's code at offset `at`, where no thread can be, and then takes note that the code of every block up to `id`
-    /// is stored: a vCPU looks at that before it serializes, to know what it has done so for.
-    fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    /// Stores a new block's code, and then takes note that the code of every block up to this one is stored: a vCPU looks at that before
+    /// it serializes, to know what it has done so for.
+    fn write(&self, new: NewCode<'_>);
     /// The code at offset `at`, of a block that is there. Called without the lock: a field that is patched meanwhile is as before or after.
+    ///
+    /// These bytes come back in a [`NewCode`], for a copy of the block, and nothing can tell whether they are the ones that were stored.
     fn read(&self, at: u32, into: &mut [u8]);
     /// Block `id` is a copy of the living block of `from`: for a report of what went wrong. Called with the lock held.
     fn copied(&self, _id: BlockId, _from: Key) {}

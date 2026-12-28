@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 
 use super::{OsSpec, Refusal};
+use crate::platform::Platform;
 
 /// How much of an Android release the image's metadata proves. API level and package revision
 /// are not release-version precision.
@@ -87,10 +88,30 @@ impl OsSpec {
     pub fn canonical(&self) -> Result<OsSpec, Refusal> {
         Ok(match self {
             OsSpec::Major(0) => return Err(Refusal::invalid("os.major must be a positive integer", "os.major")),
-            OsSpec::Major(m) => OsSpec::Major(*m),
+            OsSpec::ApiLevel(0) | OsSpec::ApiLevelMin(0) => return Err(Refusal::invalid("an API level is a positive integer", "os")),
+            OsSpec::Major(_) | OsSpec::ApiLevel(_) | OsSpec::ApiLevelMin(_) => self.clone(),
             OsSpec::Exact(v) => OsSpec::Exact(Version::parse(v, "os.exact")?.canonical()),
             OsSpec::Minimum(v) => OsSpec::Minimum(Version::parse(v, "os.minimum")?.canonical()),
         })
+    }
+
+    /// Refuses an API level for a platform that has none.
+    pub fn check(&self, platform: Platform) -> Result<(), Refusal> {
+        match (self, platform) {
+            (OsSpec::ApiLevel(_) | OsSpec::ApiLevelMin(_), Platform::Ios) => {
+                Err(Refusal::invalid("os.api_level and os.api_level_min are Android's: iOS takes exact, major or minimum", "os"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether an Android API level satisfies the predicate; `None` for one about the release.
+    pub fn matches_api(&self, api: u64) -> Option<bool> {
+        match self {
+            OsSpec::ApiLevel(want) => Some(api == *want),
+            OsSpec::ApiLevelMin(want) => Some(api >= *want),
+            _ => None,
+        }
     }
 
     /// Whether a release satisfies the predicate (numeric comparison; a non-version never does).
@@ -104,6 +125,8 @@ impl OsSpec {
             OsSpec::Major(m) => v.major() == *m,
             OsSpec::Exact(want) => Version::parse(want, "os").is_ok_and(|w| *v == w),
             OsSpec::Minimum(want) => Version::parse(want, "os").is_ok_and(|w| *v >= w),
+            // A release doesn't say its API level (12 is 31 and 32): `matches_api` answers.
+            OsSpec::ApiLevel(_) | OsSpec::ApiLevelMin(_) => false,
         }
     }
 
