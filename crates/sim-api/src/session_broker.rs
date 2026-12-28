@@ -566,6 +566,7 @@ fn open_session(
         started_at_ms: now_ms,
         deadline,
         remote: None,
+        within: Within::of(p),
     };
     let mut tried = Vec::new();
     loop {
@@ -615,12 +616,13 @@ struct Look {
     open_devices: Vec<String>,
 }
 
-fn look(t: &mut dyn Methods, store: &Store, req: &Requirement) -> Result<Look, String> {
+fn look(t: &mut dyn Methods, store: &Store, req: &Requirement, within: Within<'_>) -> Result<Look, String> {
     let goldens = match state::goldens(t, req.platform, None) {
         Err(e) if req.state.is_some() => return Err(e),
         listed => listed.unwrap_or_default(),
     };
-    let (kept, devices): (Vec<Listed>, Vec<Listed>) = list_devices(t, req.platform)?.into_iter().partition(|d| is_golden(d, &goldens));
+    let (kept, devices): (Vec<Listed>, Vec<Listed>) =
+        list_devices(t, req.platform)?.into_iter().filter(|d| within.may_take(&d.id)).partition(|d| is_golden(d, &goldens));
     let records = store.read()?;
     let open_devices = in_sessions(&records).into_iter().map(str::to_owned).collect();
     // The rows name a runtime, not its release: that is read only when the requirement asks for one.
@@ -682,8 +684,9 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         None => crate::pool_runner::host(t, pool),
     };
     let wait_ms = |turn: &Turn| turn.waits().then(|| deadline.now().saturating_sub(open.started_at_ms));
-    let Look { want, runtimes, matches, golden, mut baselines, open_devices } = look(t, open.store, req)?;
+    let Look { want, runtimes, matches, golden, mut baselines, open_devices } = look(t, open.store, req, open.within)?;
     if matches.is_empty() {
+        open.within.may_make()?;
         let host = host(t);
         if host.verdict != Verdict::Admit {
             return Err(host_busy(host.verdict, &host.held_by.into_iter().collect::<Vec<_>>(), Vec::new()));
@@ -827,6 +830,29 @@ struct Opening<'a> {
     started_at_ms: u64,
     deadline: &'a Deadline<'a>,
     remote: Option<Remote>,
+    within: Within<'a>,
+}
+
+/// The devices a call may take, and whether it may make one ([`crate::WITHIN`]); `None`: any.
+#[derive(Clone, Copy)]
+struct Within<'a>(Option<&'a Value>);
+
+impl Within<'_> {
+    fn of(p: &Value) -> Within<'_> {
+        Within(p.get(crate::WITHIN))
+    }
+
+    fn may_take(self, id: &str) -> bool {
+        self.0.is_none_or(|w| w["devices"].as_array().is_some_and(|ids| ids.iter().any(|d| d == id)))
+    }
+
+    /// The refusal of a call that would have to make a device and may not.
+    fn may_make(self) -> Result<(), String> {
+        if self.0.is_none_or(|w| w["create"] == true) {
+            return Ok(());
+        }
+        Err(refuse(Code::UnsupportedHardware, "no device this client may touch meets the requirement, and it may not make one"))
+    }
 }
 
 /// Stores the session of a device made ready. Its idle window and its client's first heartbeat run
@@ -947,6 +973,7 @@ fn open_remote(
                     started_at_ms: now_ms,
                     deadline,
                     remote,
+                    within: Within(None),
                 },
                 &target,
                 ready,

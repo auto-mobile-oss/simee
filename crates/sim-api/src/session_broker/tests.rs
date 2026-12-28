@@ -720,6 +720,22 @@ fn session_open_takes_a_family_and_an_api_level() {
     assert!(err.starts_with("unsupported_hardware:") && err.contains("pixel_tablet"), "{err}");
 }
 
+/// A client limited to some devices is told of its own only.
+#[test]
+fn requirement_resolve_keeps_to_the_devices_it_is_told() {
+    let dir = state_dir("resolve-within");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Shutdown")]);
+    let mut within = |devices: Value, create: bool| {
+        let p = json!({"requirements": {"platform": "android"}, crate::WITHIN: {"devices": devices, "create": create}});
+        super::resolve::resolve(&mut t, &dir, &p, false).expect("answers")
+    };
+    let own = within(json!(["b"]), false);
+    assert_eq!((&own["device"], own["matches"].as_array().map(Vec::len)), (&json!("b"), Some(1)), "though `a` runs");
+    let none = within(json!([]), false);
+    assert_eq!((&none["refusal"]["code"], &none["matches"], &none["create"]), (&json!("unsupported_hardware"), &json!([]), &Value::Null));
+    assert!(within(json!([]), true)["create"].is_object());
+}
+
 #[test]
 fn requirement_resolve_says_what_an_open_does_and_does_nothing() {
     let dir = state_dir("resolve");
@@ -1208,6 +1224,34 @@ fn a_state_that_was_not_restored_fails_the_open_and_gives_the_device_back() {
         assert!(t.leases.is_empty() && t.devices["a"] == "Shutdown", "{answer}: off again, and free");
         assert!(Store::new(&dir).read().expect("store").is_empty());
     }
+}
+
+#[test]
+fn a_session_held_to_some_devices_takes_or_makes_no_other() {
+    let dir = state_dir("within");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Shutdown")]);
+    let within = |devices: Value, create: bool| {
+        let mut p = want();
+        p[crate::WITHIN] = json!({"devices": devices, "create": create});
+        p
+    };
+    let err = t.open(&dir, &within(json!([]), false)).expect_err("none is its own");
+    assert!(err.starts_with("unsupported_hardware:") && err.contains("may not make one"), "{err}");
+    assert!(t.leases.is_empty() && t.called("create").is_empty() && t.called("boot").is_empty());
+    assert_eq!(t.open(&dir, &within(json!(["b"]), false)).expect("b")["device"], "b", "though `a` runs");
+    let err = t.open(&dir, &within(json!(["b"]), false)).expect_err("held");
+    assert!(err.starts_with("device_cap:"), "{err}");
+    let made = t.open(&dir, &within(json!([]), true)).expect("a new one");
+    assert_eq!((&made["created"], t.called("create").len()), (&json!(true), 1));
+    assert!(!t.leases.contains_key("a"));
+    // A golden that isn't in the list is none.
+    let mut t = Fake::new(&[("GOLD", "Shutdown")]);
+    t.platform = "ios";
+    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true}]);
+    let mut p = json!({"requirements": {"platform": "ios", "state": "golden-17"}});
+    p[crate::WITHIN] = json!({"devices": [], "create": true});
+    assert!(t.open(&state_dir("within-golden"), &p).expect_err("another's").starts_with("state_unavailable:"));
+    assert!(t.called("clone").is_empty());
 }
 
 #[test]

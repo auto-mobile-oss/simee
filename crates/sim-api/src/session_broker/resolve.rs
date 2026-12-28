@@ -11,13 +11,14 @@ use sim_core::broker::requirement;
 use sim_core::platform::Platform;
 use sim_host::Verdict;
 
-use super::{Halt, Listed, Look, Store, check, held, host_busy, look, order, pool_platform, prepare, refuse, requirement_of};
+use super::{Halt, Listed, Look, Store, Within, check, held, host_busy, look, order, pool_platform, prepare, refuse, requirement_of};
 
 /// `no_set`: the iOS device set the call uses is the namespace's own, and nothing has made it yet.
 pub(super) fn resolve(t: &mut dyn Methods, state: &Path, p: &Value, no_set: bool) -> Result<Value, String> {
     let wire = p.get("requirements").ok_or("missing `requirements`: requirement_resolve needs {platform, form_factor?, hardware?, os?}")?;
+    let within = Within::of(p);
     let mut out = json!({"matches": []});
-    let refused = if no_set { answer(&mut NoSet(t), state, wire, &mut out) } else { answer(t, state, wire, &mut out) };
+    let refused = if no_set { answer(&mut NoSet(t), state, wire, within, &mut out) } else { answer(t, state, wire, within, &mut out) };
     if let Err(e) = refused {
         // Anything but a refusal of `session_open`'s is this call's own failure.
         let code = Code::ALL.into_iter().find(|c| e.starts_with(&format!("{}: ", c.as_str()))).ok_or_else(|| e.clone())?;
@@ -30,11 +31,11 @@ pub(super) fn resolve(t: &mut dyn Methods, state: &Path, p: &Value, no_set: bool
 }
 
 /// Fills `out` as far as the resolution gets; the error is the refusal.
-fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, out: &mut Value) -> Result<(), String> {
+fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, within: Within<'_>, out: &mut Value) -> Result<(), String> {
     let req = requirement_of(wire)?;
     out["requirement"] = json!(req);
     check(&req)?;
-    let Look { want, matches, golden, open_devices, .. } = look(t, &Store::new(state), &req)?;
+    let Look { want, matches, golden, open_devices, .. } = look(t, &Store::new(state), &req, within)?;
     out["requirement"] = json!(want);
     let mut matches: Vec<&Listed> = matches.iter().collect();
     order(&mut matches, state, want.platform);
@@ -51,6 +52,7 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, out: &mut Value) -> R
         out["matches"].as_array_mut().into_iter().for_each(|list| list.push(row.clone()));
     }
     if matches.is_empty() {
+        within.may_make()?;
         out["create"] = match golden.and_then(|g| g.golden) {
             Some(golden) => json!({"clone_of": golden}),
             None => {
