@@ -381,20 +381,21 @@ fn logs_stop_stream_is_not_read_only() {
 /// The farm's ceiling (#207) holds every boot of this user's simee processes, so a client limited
 /// to some devices that sets it is asked first; reading it isn't, and an unrestricted client isn't.
 #[test]
-fn a_device_limited_client_confirms_setting_the_farm_ceiling() {
-    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
-    let limited = Arc::new(Safety::new(policy, None));
-    let set = limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1}));
-    let Verdict::Confirm(c, _) = set else { panic!("a limited client's farm_ceiling must be confirmed") };
-    assert!(c.message.contains("\"ceiling\":1") && c.message.contains("every boot"), "{}", c.message);
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1, "confirm": true})), Verdict::Confirm(..)));
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"android": 1})), Verdict::Confirm(..)), "a cap too");
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({})), Verdict::Go(..)), "a read");
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": null})), Verdict::Go(..)), "a read");
-    let open = Safety::default();
-    assert!(matches!(open.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1})), Verdict::Go(..)), "any device: its own call");
-    assert!(may_confirm("farm_ceiling") && !may_confirm("farm_status"));
-    assert!(confirm_sentence("farm_ceiling").contains("limited to some devices"));
+fn a_device_limited_client_reads_the_farm_ceiling_and_never_sets_it() {
+    let (_, backend, guarded) = limited(r#""phone""#);
+    for (method, args) in
+        [("farm_ceiling", json!({"ceiling": 1})), ("farm_ceiling", json!({"android": 0})), ("perf_retention", json!({"raw_h": 1}))]
+    {
+        let refused = guarded.call(method, &args).expect_err("host-wide");
+        assert!(refused.starts_with(REFUSED) && refused.contains("every device on this host"), "{refused}");
+    }
+    assert_eq!(backend.total(), 0);
+    for (method, args) in [("farm_ceiling", json!({})), ("farm_ceiling", json!({"ceiling": null})), ("perf_retention", json!({}))] {
+        guarded.call(method, &args).expect("a read");
+    }
+    let (_, _, anyone) = limited(r#""phone", "*""#);
+    anyone.call("farm_ceiling", &json!({"ceiling": 1})).expect("no limit: its own call");
+    assert!(!may_confirm("farm_ceiling"));
 }
 
 /// The tooling approval policy (#863): anything that may loosen it asks (a class set to `auto` or
@@ -1328,8 +1329,8 @@ struct Farm(std::sync::Mutex<Value>);
 impl Farm {
     fn new() -> Farm {
         Farm(std::sync::Mutex::new(json!([
-            {"session": "s1", "owner": "session:s1", "state": "open", "device": "U-A", "installed": ["com.mine"]},
-            {"session": "s2", "owner": "session:s2", "state": "open", "device": "U-B", "installed": ["com.theirs"]},
+            {"session": "s1", "owner": "ci", "lease": {"owner": "session:s1"}, "state": "open", "device": "U-A", "installed": ["com.mine"]},
+            {"session": "s2", "owner": "ci", "lease": {"owner": "session:s2"}, "state": "open", "device": "U-B", "installed": ["com.theirs"]},
         ])))
     }
 }
@@ -1353,7 +1354,7 @@ fn a_session_clears_only_its_own_installed_app_without_a_confirmation() {
     let farm = Farm::new();
     let safety = Safety::default();
     let open = |safety: &Safety, client: &str, id: &str| {
-        let opened = json!({"session": id, "owner": format!("session:{id}")});
+        let opened = json!({"session": id, "owner": "ci", "lease": {"owner": format!("session:{id}")}});
         safety.done(client, "session_open", &Prepared::default(), &json!({}), &opened);
     };
     open(&safety, "agent", "s1");
@@ -1378,6 +1379,7 @@ fn a_session_clears_only_its_own_installed_app_without_a_confirmation() {
 
     for (client, extra, why) in [
         ("agent", json!({"owner": null}), "in no session"),
+        ("agent", json!({"owner": "ci"}), "a name a client gave its session"),
         ("agent", json!({"owner": "session:s9"}), "a session that isn't there"),
         ("agent", json!({"owner": "session:s2", "device": "U-B", "existing": "com.theirs"}), "another client's session, by its owner"),
         ("other", json!({}), "this client's session, from another client"),
@@ -1440,9 +1442,17 @@ fn a_client_limited_to_some_devices_clears_only_there() {
     let mine = json!({"device": "U-A", "existing": "com.mine", "reset_data": true, "owner": "session:s1"});
     let limited = |only: &str| {
         let safety = Safety::default().scoped(|p| p.devices = Some(vec![only.into()]));
-        safety.done("agent", "session_open", &Prepared::default(), &json!({}), &json!({"session": "s1", "owner": "session:s1"}));
+        safety.done(
+            "agent",
+            "session_open",
+            &Prepared::default(),
+            &json!({}),
+            &json!({"session": "s1", "owner": "ci", "lease": {"owner": "session:s1"}}),
+        );
         safety.check(&farm, "agent", "install", &mine)
     };
     assert!(matches!(limited("U-A"), Verdict::Go(_)));
     assert!(matches!(limited("U-B"), Verdict::Refuse(_)));
 }
+
+mod reach;

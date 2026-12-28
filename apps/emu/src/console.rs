@@ -341,7 +341,7 @@ fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Opti
     const AWAKE_NS: u64 = 4 * 60 * 1_000_000_000;
     const CHANCES: usize = 6;
     let clock = &info.clock;
-    if ns < LONG_STEP_NS || !clock.may_sleep() || clock.is_frozen() {
+    if ns < LONG_STEP_NS || !clock.may_sleep() || !clock.is_bound() || clock.is_frozen() {
         return Ok((clock.step(ns)?, None));
     }
     // One at a time: each puts back the charger and the screen it found.
@@ -2841,6 +2841,10 @@ mod tests {
                 Ok(())
             }
         }
+        let unbound = console(FormFactor::Phone);
+        unbound.clock.allow_sleep();
+        let refused = run(&unbound, "clock step 1h");
+        assert!(refused.starts_with("KO: nothing was applied"), "{refused}");
         let info = console(FormFactor::Phone);
         let _gate = info.clock.bind(std::sync::Arc::new(Host(std::time::Instant::now())), 1);
         let long = run(&info, "clock step 1h");

@@ -1054,6 +1054,24 @@ impl Android {
             .map_err(|e| e.to_string())
     }
 
+    /// What moving AVD `name` to the AVD home `home` would do (`emu_avd::Env::plan_relocate`).
+    pub fn plan_relocate(&self, name: &str, home: &Path) -> Result<emu_avd::relocate::Plan, String> {
+        self.env.plan_relocate(name, home).map_err(|e| e.to_string())
+    }
+
+    /// Moves the stopped AVD `name` to the AVD home `home` (`emu_avd::Env::relocate`), its head
+    /// unit stopped first as [`Android::delete`] does. `name` may be one an interrupted move has
+    /// already taken out of this home.
+    pub fn relocate(&self, name: &str, home: &Path) -> Result<emu_avd::relocate::Moved, String> {
+        if let Ok(d) = self.device(name) {
+            if d.running.is_some() {
+                return Err(format!("{} is running; shut it down first", d.info.name));
+            }
+            d.stop_head_unit(self).map_err(|e| format!("{}'s head unit: {e}; not moving it", d.info.name))?;
+        }
+        self.env.relocate(name, home, self.running_dir.as_deref(), &|pid| self.stock.host_args(pid)).map_err(|e| e.to_string())
+    }
+
     /// Shuts `device` down ([`Device::shutdown`]), stopping its head unit (`car_start`) and that
     /// forward first, best effort: one that can't be stopped doesn't keep the device up.
     pub fn shutdown(&self, device: &Device) -> Result<(), String> {
