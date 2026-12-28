@@ -1731,7 +1731,20 @@ in them changed. What a recording needs of its process is the `Host` trait (a se
 identity, the wire of `owner.sock`, the catalog), which `record.rs` implements. Owner-only files,
 process groups, the performance store's folder and the native/stock runner went to `sim-api-core`
 first, because both sides use them. Tests that need the method table are `sim-api`'s
-`record_tests.rs`. The build times before and after are not measured yet.
+`record_tests.rs`.
+
+The edit rebuild of `cargo test -p simee-api --no-run -j 4 --timings` (one comment line appended to
+`crates/sim-api/src/lib.rs`), before at `origin/main` (`d9da5c9b7`) and after in turn, three runs each,
+on a shared 16-CPU Mac (Apple M3 Max), 2026-12-28. Its load was 16 to 57, so only CPU seconds are
+compared (a development log, not the quiet-host protocol):
+
+| CPU seconds (user + system) | Before | After | Change |
+|---|---|---|---|
+| No incremental output, as CI builds | 100.2, 94.6, 93.7 (median 94.6) | 90.8, 87.0, 87.1 (median 87.1) | -7.5 s (-8%) |
+| Incremental, as a local build (before at `6c5eccc2d`) | 16.6, 16.0, 16.2 (median 16.2) | 15.2, 15.0, 15.1 (median 15.1) | -1.1 s (-7%) |
+
+The incremental rebuild took 8.4 s of wall time (median) both before and after, so a local edit
+doesn't feel the split.
 
 ## Critical path and feature unification (2026-12-17, #4293)
 
