@@ -2547,6 +2547,7 @@ version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "rustix",
+ "serde",
  "serde_json",
  "signal-hook",
  "simee-core",

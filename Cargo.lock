@@ -3372,6 +3372,7 @@ dependencies = [
  "base64 0.23.1",
  "interprocess",
  "rustix",
+ "serde",
  "serde_json",
  "signal-hook",
  "simee-core",
