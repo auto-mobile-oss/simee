@@ -56,11 +56,15 @@ fn files_links_and_property_lists_follow_the_device() {
     let mut big = vec![b'x'; CHUNK + 40];
     big.extend_from_slice(OLD.as_bytes());
     let big = write("big.txt", &big);
-    crate::hostfs::symlink(Path::new(&format!("{OLD}/data/x")), &s.join("link")).expect("link");
-    crate::hostfs::symlink(Path::new("Library/other.txt"), &s.join("relative")).expect("link");
+    // Windows makes no symbolic links here.
+    if cfg!(unix) {
+        crate::hostfs::symlink(Path::new(&format!("{OLD}/data/x")), &s.join("link")).expect("link");
+        crate::hostfs::symlink(Path::new("Library/other.txt"), &s.join("relative")).expect("link");
+    }
 
-    let report = repath().apply(s.path(), &|rel| rel.ends_with(".csstore")).expect("apply");
-    assert_eq!(report, Report { files: 3, links: 1, dropped: 1, left: vec!["Library/tasks.sqlite".into()] });
+    let mut report = repath().apply(s.path(), &|rel| rel.ends_with(".csstore")).expect("apply");
+    report.left.iter_mut().for_each(|l| *l = l.replace('\\', "/"));
+    assert_eq!(report, Report { files: 3, links: usize::from(cfg!(unix)), dropped: 1, left: vec!["Library/tasks.sqlite".into()] });
     let now = binary::read(&std::fs::read(records).expect("read")).expect("plist");
     assert_eq!(now.get("path").and_then(Plist::as_str), Some(format!("{NEW}/data/Library").as_str()));
     let inner = now.get(&format!("{NEW}/key")).and_then(Plist::as_array).expect("the key too");
@@ -71,8 +75,10 @@ fn files_links_and_property_lists_follow_the_device() {
     assert_eq!(std::fs::read(db).expect("db"), database, "a database is left as it is");
     assert_eq!(std::fs::read_to_string(log).expect("log"), OLD, "logs are history");
     assert!(!store.exists() && other.exists());
-    assert_eq!(std::fs::read_link(s.join("link")).expect("link"), Path::new(&format!("{NEW}/data/x")));
-    assert_eq!(std::fs::read_link(s.join("relative")).expect("link"), Path::new("Library/other.txt"));
+    if cfg!(unix) {
+        assert_eq!(std::fs::read_link(s.join("link")).expect("link"), Path::new(&format!("{NEW}/data/x")));
+        assert_eq!(std::fs::read_link(s.join("relative")).expect("link"), Path::new("Library/other.txt"));
+    }
 }
 
 #[test]
@@ -87,6 +93,7 @@ fn a_copy_is_compared_entry_by_entry() {
         true => Ok(()),
         false => Err(format!("{} differs", y.display())),
     };
+    let differs = || same_tree(&a, &b, &bytes).expect_err("they differ").replace('\\', "/");
     assert_eq!(same_tree(&a, &b, &bytes), Ok(()));
     assert_eq!(size(&a).expect("size").0, 1);
     // What the service is still deleting is no part of the device.
@@ -96,12 +103,12 @@ fn a_copy_is_compared_entry_by_entry() {
     std::fs::write(b.join("d/._f"), "attributes").expect("write");
     assert_eq!(same_tree(&a, &b, &bytes), Ok(()));
     std::fs::write(b.join("d/._g"), "a file").expect("write");
-    assert!(same_tree(&a, &b, &bytes).expect_err("a file more").contains("d/._g"));
+    assert!(differs().contains("d/._g"), "a file more");
     std::fs::remove_file(b.join("d/._g")).expect("remove");
     std::fs::write(b.join("d/f"), "soup").expect("write");
-    assert!(same_tree(&a, &b, &bytes).expect_err("other bytes").contains("d/f"));
+    assert!(differs().contains("d/f"), "other bytes");
     std::fs::remove_file(b.join("d/f")).expect("remove");
-    assert!(same_tree(&a, &b, &bytes).expect_err("a file less").contains("d/f"));
+    assert!(differs().contains("d/f"), "a file less");
 }
 
 const UDID: &str = "1020C43E-2BEA-4A56-A238-49C26ACA1F4A";
