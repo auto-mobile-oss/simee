@@ -107,11 +107,37 @@ keep_good() {
   sudo dmsetup resume simee-hard
 }
 
+stop() {
+  timeout 120 "$simee" shutdown hard >/dev/null
+  while [ -n "$(pid_of)" ]; do sleep 0.1; done
+}
+
 boot first
-# What a wiped device wouldn't have.
-sh 'settings put global simee_hard kept; sync'
-"$simee" shutdown hard
-while [ -n "$(pid_of)" ]; do sleep 0.1; done
+# What a wiped device wouldn't have. Android writes settings out a moment after they are put.
+sh 'settings put global simee_hard kept'
+sleep 10
+sh sync
+stop
+boot second
+[ "$(sh 'settings get global simee_hard')" = kept ] || {
+  echo "::error::the setting this test looks for wasn't kept by an orderly stop"
+  exit 1
+}
+
+# What `simee shutdown` itself loses when the guest hasn't synced: reported, no failure.
+{
+  echo "| Written, then \`simee shutdown\` | Still there |"
+  echo "|---|---|"
+} | tee "$table"
+for wait_s in 0 2 10; do
+  # shellcheck disable=SC2016 # the guest's shell expands it
+  sh 'settings put global simee_n '"s$wait_s"'; echo '"s$wait_s"' >/data/local/tmp/unsynced; echo'
+  sleep "$wait_s"
+  stop
+  boot "unsynced-$wait_s"
+  echo "| a setting and a file, $wait_s s before | setting $(sh 'settings get global simee_n' | grep -qx "s$wait_s" && echo yes || echo no), file $(sh 'cat /data/local/tmp/unsynced' | grep -qx "s$wait_s" && echo yes || echo no) |" | tee -a "$table"
+done
+stop
 
 # shellcheck disable=SC2016 # the guest's shell expands it
 write='rm -rf /data/local/tmp/w; mkdir /data/local/tmp/w; cd /data/local/tmp/w; i=0
@@ -120,9 +146,10 @@ while true; do
   echo "$(sha256sum f$i)"; settings put global simee_n $i &
 done'
 {
+  echo
   echo "| Round | Ended | Boot after it | Reported files whole | Result |"
   echo "|---|---|---|---|---|"
-} | tee "$table"
+} | tee -a "$table"
 bad=0 lost=0 total=0
 keep_good
 for ((r = 1; r <= rounds; r++)); do
