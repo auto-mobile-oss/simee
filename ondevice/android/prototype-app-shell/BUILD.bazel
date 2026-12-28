@@ -1,6 +1,7 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
+load("//bazel/android:notices.bzl", "third_party_notices")
 load(":shell.bzl", "SHELL_DEPS", "SHELL_PROGUARD_SPECS", "SHELL_TEST_DEPS")
 
 # docs/bazel.md "On-device Android".
@@ -12,12 +13,22 @@ android_app_module(
     proguard_specs = SHELL_PROGUARD_SPECS,
     # The `base` template's own: its name, modules and capabilities.
     extra_srcs = glob(["src/base/kotlin/**"]),
-    assets = glob(["src/base/assets/**"]),
+    assets = glob(["src/base/assets/**"]) + [":notices"],
     assets_dir = "src/base/assets",
     compose = True,
     serialization = True,
     robolectric_sdks = [26, 35],
     test_deps = SHELL_TEST_DEPS,
+    deps = SHELL_DEPS,
+)
+
+# The libraries in the APK and their license texts, which stamping keeps (#5713).
+third_party_notices(
+    name = "notices",
+    out = "src/base/assets/licenses.txt",
+    licenses = ["//ondevice/android/protoviewer:reviewed_licenses"],
+    notices = "notices.json",
+    text_of = "The simee prototype app",
     deps = SHELL_DEPS,
 )
 

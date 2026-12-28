@@ -53,8 +53,21 @@ class AppShellCapabilitiesTest {
     assertTrue(platform.capabilities.containsAll(APP_SHELL_UNWIRED_CAPABILITIES))
   }
 
+  @Test
+  fun `the template carries its libraries' license texts`() {
+    val licenses = asset("licenses.txt")
+    assertTrue("androidx.media3:media3-exoplayer " in licenses)
+    assertTrue("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" in licenses)
+    val map = APP_SHELL_TEMPLATE == "map"
+    assertEquals(map, "org.maplibre.gl:android-sdk " in licenses)
+    assertEquals(map, "Copyright (c) 2021 MapLibre contributors" in licenses)
+  }
+
+  private fun asset(name: String) =
+    activity.assets.open(name).bufferedReader().use { it.readText() }
+
   private fun packagedCapabilities(): List<String> {
-    val packaged = activity.assets.open("capabilities.json").bufferedReader().use { it.readText() }
+    val packaged = asset("capabilities.json")
     val root = Json.parseToJsonElement(packaged).jsonObject
     assertEquals(APP_SHELL_TEMPLATE, root.getValue("template").jsonPrimitive.content)
     return root.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content }

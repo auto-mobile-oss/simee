@@ -173,6 +173,13 @@ class Notices(unittest.TestCase):
         mit = self.notice("<licenses><license><name>MIT</name></license></licenses>")
         self.assertEqual(notices.problems([mit], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a's license isn't reviewed: MIT"])
 
+    def test_the_text_names_each_library_and_has_each_license_it_needs_once(self):
+        ok = self.notice(self.apache + "<developers><developer><name>Ann</name></developer></developers>")
+        licenses = {l: {"name": l, "url": f"https://{l}.example", "content": f"text of {l}\n"} for l in ("Apache-2.0", "MIT")}
+        text = notices.as_text("The app", [ok, {**ok, "uniqueId": "g:b"}], licenses)
+        self.assertIn("\ng:a 1, Ann: Apache-2.0\ng:b 1, Ann: Apache-2.0\n", text)
+        self.assertEqual((text.count("text of Apache-2.0"), text.count("text of MIT")), (1, 0))
+
     def test_code_inside_an_artifact_has_its_licenses_at_the_version_they_were_read(self):
         with mock.patch.dict(notices.WITHIN, {"g:a": ("1", ["LicenseRef-Inside"])}):
             got = self.notice(self.apache)

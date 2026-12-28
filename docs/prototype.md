@@ -168,6 +168,10 @@ R8 shrinks their code, not their resources, which stamping finds by name, and re
 `prototype-app-shell/icon_keep_rules.py` writes the rules that keep them from the contract's `iconName`, and the
 `shrunk_icons` tests fail when a template lacks one.
 
+The licenses of the libraries in an app, full texts included, are in the APK as `assets/licenses.txt`
+(`unzip -p app.apk assets/licenses.txt`), which stamping keeps (#5713). A template's build fails when it links a
+library whose license nobody read (docs/bazel.md "License notices").
+
 A spec whose template isn't built is refused with that template's name. An APK says in its `capabilities.json`
 which template it is. simee takes `--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process
 serving the call, then the newest of `prototype-template/` beside simee or one directory up and the checkout's
