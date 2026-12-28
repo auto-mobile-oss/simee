@@ -1,4 +1,5 @@
 //! The agent's lines over a process's streams, with the app played by a thread.
+#![allow(clippy::unwrap_used)]
 
 use super::*;
 use std::io::{PipeReader, PipeWriter, pipe};

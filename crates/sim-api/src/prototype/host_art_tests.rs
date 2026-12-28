@@ -1,4 +1,5 @@
 //! Prototypes on host ART with the app played by a thread at the other end of its socket.
+#![allow(clippy::unwrap_used)]
 
 use std::io::{BufRead, BufReader, Write};
 
@@ -40,11 +41,15 @@ fn app(spec: Value, mut reply: Answers, of: Stamped, used: &Use) -> Option<Strin
                 }
             }
             "patch_prototype" => {
-                let mut sent = 0;
+                let (mut sent, mut landed) = (0, true);
                 for answer in reply(&request).unwrap() {
+                    landed &= answer["success"] != false;
                     sent = say(answer);
                 }
-                if request["ops"][0]["value"] == "crash" {
+                if request["ops"][0]["value"] == "vanish" {
+                    return Some("signal 9".into());
+                }
+                if landed && request["ops"][0]["value"] == "crash" {
                     say(json!({"type": "host", "event": "failed", "error": "the app crashed on main"}));
                     return Some("the app crashed on main".into());
                 }
@@ -58,6 +63,11 @@ fn app(spec: Value, mut reply: Answers, of: Stamped, used: &Use) -> Option<Strin
         }
     }
     None
+}
+
+/// Closes the socket for every handle to it, as the end of a process does.
+fn close(socket: File) {
+    std::os::unix::net::UnixStream::from(std::os::fd::OwnedFd::from(socket)).shutdown(std::net::Shutdown::Both).ok();
 }
 
 /// `prototype` calls on host ART whose apps answer as [`keeping`] does with `typed`.
@@ -79,15 +89,19 @@ impl Bench {
             let (spec, reply) = (spec.clone(), Box::new(keeping(self.typed.clone())));
             // The real one ends when its process does, which a test's thread learns from the flag.
             let socket = of.socket.try_clone().unwrap();
-            let watched = used.clone();
+            let (watched, gone) = (used.clone(), of.socket.try_clone().unwrap());
             std::thread::spawn(move || {
                 while !watched.stop.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                let socket = std::os::unix::net::UnixStream::from(std::os::fd::OwnedFd::from(socket));
-                socket.shutdown(std::net::Shutdown::Both).ok();
+                close(socket);
             });
-            Ok((std::thread::spawn(move || app(spec, reply, of, &used)), Vec::new()))
+            let app = move || {
+                let ended = app(spec, reply, of, &used);
+                close(gone);
+                ended
+            };
+            Ok((std::thread::spawn(app), Vec::new()))
         };
         act(&self.apps, &How { stamp: &|_, _| Ok(()), start: &start }, plan, &p)
     }
@@ -109,7 +123,8 @@ fn named(id: &str) -> Value {
 /// built on an old revision, one that conflicts with what the user did, one on top of that, and one that needs a restart.
 #[test]
 fn the_same_calls_get_the_same_answers_as_on_a_device() {
-    let typed = vec![(3, "count", json!(9))];
+    // Before the fifth request: the show, the first patch, what the device holds, and that patch again come first.
+    let typed = vec![(5, "count", json!(9))];
     let calls = [
         json!({"action": "show", "spec": form()}),
         set(1, "count", json!(3)),
@@ -182,6 +197,17 @@ fn an_app_that_fails_with_a_patch_is_told_and_gone() {
     }
     let e = b.call(patch).unwrap_err();
     assert!(e.contains("no app on host ART shows \"fails\" (the app crashed on main)") && e.contains("`show` starts one"), "{e}");
+}
+
+#[test]
+fn an_app_that_ends_during_a_call_is_told_with_its_reason() {
+    let b = Bench::new(vec![]);
+    b.call(json!({"action": "show", "spec": named("vanishes")})).unwrap();
+    let mut patch = set(1, "name", json!("vanish"));
+    patch["id"] = json!("vanishes");
+    let e = b.call(patch).unwrap_err();
+    assert!(e.contains("(signal 9)") && e.contains("`show` starts one"), "{e}");
+    assert!(ids(&b.apps).is_empty());
 }
 
 #[test]

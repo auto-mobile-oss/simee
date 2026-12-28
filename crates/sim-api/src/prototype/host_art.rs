@@ -39,6 +39,8 @@ const START: Duration = Duration::from_secs(60);
 const ANSWER: Duration = Duration::from_secs(10);
 /// How long a landed patch waits for the screen to come to rest: the app says so within 1.5 s though it never does.
 const SCREEN: Duration = Duration::from_secs(4);
+/// How long an app whose connection closed has to end: what the process left says more than the closed connection does.
+const LAST_WORDS: Duration = Duration::from_secs(3);
 
 const NO_STOCK: &str = "prototype on host-art has no stock path: no stock tool runs an app on a host's ART";
 
@@ -89,6 +91,24 @@ impl Running {
         self.used.stop.store(true, Ordering::SeqCst);
         let _ = self.thread.join();
     }
+
+    /// Why an app that no longer answers ended; one that still runs is ended.
+    fn lost(self) -> String {
+        let end = Instant::now() + LAST_WORDS;
+        while !self.thread.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !self.thread.is_finished() {
+            self.end();
+            return "its connection was lost, so it was ended".into();
+        }
+        self.why()
+    }
+
+    /// Why a finished app ended.
+    fn why(self) -> String {
+        self.thread.join().unwrap_or_else(|_| Some("its thread failed".into())).unwrap_or_else(|| "it was ended".into())
+    }
 }
 
 /// The running apps by their prototype's id, and why the last one of an id ended by itself.
@@ -103,8 +123,9 @@ impl Apps {
     fn reap(&mut self) {
         let gone: Vec<String> = self.running.iter().filter(|(_, r)| r.thread.is_finished()).map(|(id, _)| id.clone()).collect();
         for id in gone {
-            let why = self.running.remove(&id).and_then(|r| r.thread.join().unwrap_or_else(|_| Some("its thread failed".into())));
-            self.ended.insert(id, why.unwrap_or_else(|| "it was ended".into()));
+            if let Some(app) = self.running.remove(&id) {
+                self.ended.insert(id, app.why());
+            }
         }
     }
 
@@ -249,13 +270,19 @@ fn ids(apps: &Mutex<Apps>) -> BTreeSet<String> {
 
 /// A call about `id`'s app, as about a device that shows it. An app that has ended is not started again: its state is gone.
 fn on_app(apps: &Mutex<Apps>, id: &str, plan: &Plan) -> Result<Value, String> {
-    let (used, ended) = {
+    let used = {
         let mut apps = lock(apps);
         apps.reap();
-        (apps.running.get(id).map(|r| Busy::new(&r.used)), apps.ended.get(id).cloned())
+        apps.running.get(id).map(|r| Busy::new(&r.used))
     };
     let gone = || {
-        let why = ended.clone().map(|e| format!(" ({e})")).unwrap_or_default();
+        // Asked for a connection though it ran: the one it had was lost, and there is no other.
+        let lost = lock(apps).running.remove(id);
+        if let Some(lost) = lost {
+            let why = lost.lost();
+            lock(apps).ended.insert(id.into(), why);
+        }
+        let why = lock(apps).ended.get(id).map(|e| format!(" ({e})")).unwrap_or_default();
         format!(
             "prototype: no app on host ART shows \"{id}\"{why}. `show` starts one, with the spec's own state. It runs in the server that \
              started it: keep one with `simee serve` or `simee mcp`"
@@ -265,7 +292,14 @@ fn on_app(apps: &Mutex<Apps>, id: &str, plan: &Plan) -> Result<Value, String> {
         return Err(gone());
     }
     let key = key(id);
-    run_shared(&device_state(&key), &key, plan, || Err(gone()))
+    let shared = device_state(&key);
+    let answer = run_shared(&shared, &key, plan, || Err(gone()));
+    if !lock(apps).running.contains_key(id) {
+        let mut state = lock(&shared);
+        state.clients.remove(&key);
+        state.shown.remove(&key);
+    }
+    answer
 }
 
 /// `prototype_stamp`'s app for the call's spec, at `to`.
@@ -321,8 +355,7 @@ fn show_app(apps: &Mutex<Apps>, how: &How<'_>, plan: Plan, p: &Value) -> Result<
     let (agent, said) = match greeted {
         Ok(up) => up,
         Err(e) => {
-            // What the process left says more than the closed socket does, when it ended by itself.
-            let end = Instant::now() + Duration::from_secs(3);
+            let end = Instant::now() + LAST_WORDS;
             while !app.thread.is_finished() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(10));
             }

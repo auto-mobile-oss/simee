@@ -5567,6 +5567,7 @@ class PrototypeResult(_PrototypeResult, total=False):
     device: Dict[str, Any]
     device_revision: Optional[float]
     dismissed: List[str]
+    ended: List[str]
     event: Optional[PrototypeResultEvent]
     fired: Optional[float]
     id: str
@@ -5581,13 +5582,17 @@ class PrototypeResult(_PrototypeResult, total=False):
     prototypes: Union[List[PrototypeResultPrototypesItem], Dict[str, Any]]
     queued: str
     removed: List[str]
+    restarted: bool
     revision: float
     saved: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]]
+    screen: Optional[PrototypeResultScreen]
     sha256: str
     simulated: bool
+    stood_in: List[Dict[str, Any]]
     supported_commands: Optional[List[str]]
     timed_out: bool
     uploaded: List[str]
+    via: Literal["host_art", "ctrlproxy", "prototype_agent"]
     waited_ms: float
 
 
@@ -5628,6 +5633,14 @@ class PrototypeResultPrototypesItemRevisionsItem(TypedDict):
     operation: Literal["show", "patch"]
     revision: float
     time_ms: float
+
+
+class PrototypeResultScreen(TypedDict):
+    drawn: bool
+    first_frame_ms: Optional[float]
+    last_frame_ms: Optional[float]
+    settled: bool
+    texts: List[str]
 
 
 class PrototypeStampResult(TypedDict):

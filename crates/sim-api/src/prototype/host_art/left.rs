@@ -88,6 +88,8 @@ pub(super) fn kill_group(pid: u32) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use std::cell::RefCell;
     use std::collections::HashMap;
 
