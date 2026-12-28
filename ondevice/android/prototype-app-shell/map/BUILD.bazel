@@ -1,6 +1,7 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
-load("//ondevice/android/prototype-app-shell:shell.bzl", "SHELL_DEPS", "SHELL_TEST_DEPS")
+load("//ondevice/android/prototype-app-shell:shell.bzl", "SHELL_DEPS", "SHELL_PROGUARD_SPECS", "SHELL_TEST_DEPS")
 
 # The `map` template (#4684): the app shell of the directory above and MapLibre, for a prototype with a
 # `map` node. Its own are its name, application id, module, capabilities and stamp points.
@@ -9,6 +10,7 @@ android_app_module(
     application_id = "dev.jasonpearson.automobile.app.template.map",
     min_sdk = 26,
     debuggable = False,
+    proguard_specs = SHELL_PROGUARD_SPECS,
     manifest = ":manifest",
     extra_srcs = ["//ondevice/android/prototype-app-shell:shell_srcs"],
     res = ["//ondevice/android/prototype-app-shell:shell_res"],
@@ -22,6 +24,28 @@ android_app_module(
         "@maven//:org_maplibre_gl_android_sdk",
     ],
     deps = SHELL_DEPS + ["//ondevice/android/prototype-map-maplibre"],
+)
+
+sh_test(
+    name = "shrunk_icons",
+    srcs = ["//ondevice/android/prototype-app-shell:shrunk_icons_test.sh"],
+    args = [
+        "$(location //ondevice/android/prototype-app-shell:icon_keep_rules.py)",
+        "$(location //:ondevice/schemas/prototype-spec-contract.json)",
+        "$(locations :map)",
+    ],
+    data = [
+        "//ondevice/android/prototype-app-shell:icon_keep_rules.py",
+        ":map",
+        "//:ondevice/schemas/prototype-spec-contract.json",
+    ],
+)
+
+sh_test(
+    name = "attach_entry",
+    srcs = ["//ondevice/android/prototype-app-shell:attach_entry_test.py"],
+    args = ["$(locations :map)"],
+    data = [":map"],
 )
 
 genrule(
