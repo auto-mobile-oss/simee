@@ -884,10 +884,8 @@ impl GuestRam {
             let n = (self.ptr.addr() + off + len as usize).div_ceil(page) - first;
             let mut entries = vec![0u8; n * 8];
             std::fs::File::open("/proc/self/pagemap").ok()?.read_exact_at(&mut entries, first as u64 * 8).ok()?;
-            Some(
-                entries.chunks_exact(8).filter(|e| own_page(u64::from_ne_bytes((*e).try_into().unwrap_or_default()))).count() as u64
-                    * page as u64,
-            )
+            let (entries, _) = entries.as_chunks::<8>();
+            Some(entries.iter().filter(|e| own_page(u64::from_ne_bytes(**e))).count() as u64 * page as u64)
         }
     }
 }
