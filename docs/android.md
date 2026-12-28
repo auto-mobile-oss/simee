@@ -959,8 +959,13 @@ for the current Android SDK License). So an SDK set up by Android Studio or `sdk
 flag, a later simee run isn't asked again, and the stock tools see simee's acceptance. A revised
 license text has a new hash and asks again. `-dry-run` names the license and needs no acceptance.
 
-**A JDK, for Gradle projects (#4396).** simee itself needs none, and `emu -provision-package` installs
-Android packages only. Building an app with Gradle (`simee build-app`, `./gradlew assembleDebug`,
+**A JDK, for what runs on the device (#5575).** `observe`, `watch`, UI actions and simee's own path for settings
+run small Java programs on the device, which simee compiles on the host once per version. That needs a JDK, 11 or
+later: the first of `SIMEE_JAVAC`, `JAVA_HOME`, the `PATH` and Android Studio's own whose `java -version` answers.
+The SDK's `d8` is run with the same one, although by itself it takes the `PATH`'s `java`. `simee doctor` says which JDK
+is used and what was wrong with any it skipped. Booting and the rest need none.
+
+**A JDK, for Gradle projects (#4396).** `emu -provision-package` installs Android packages only. Building an app with Gradle (`simee build-app`, `./gradlew assembleDebug`,
 `connectedDebugAndroidTest`) needs a JDK on the `PATH` or in `JAVA_HOME`: JDK 17, which the Android
 Gradle plugin has needed since 8.0. `sudo apt-get install -y openjdk-17-jdk-headless` on Debian and Ubuntu,
 `brew install --cask temurin@17` on a Mac, `winget install EclipseAdoptium.Temurin.17.JDK` on Windows. A

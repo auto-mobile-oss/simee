@@ -63,6 +63,7 @@ fn every_warning_and_failure_has_a_fix() {
     let mut broken_android = Android::default();
     broken_android.sdk_warnings.push("ANDROID_HOME is /nope, which isn't a directory".into());
     broken_android.adb = Some(Tool { path: "adb".into(), version: None });
+    broken_android.jdk = Some(JdkReport { rejected: vec![("JAVA_HOME".into(), "there is no /x/bin/java".into())], ..JdkReport::default() });
     broken_android.renderer = Renderer {
         problem: Some("none".into()),
         sdk_over_simee: Some(("/sdk/emulator/lib64".into(), "/sdk/simee/renderer/2/lib64".into())),
@@ -401,4 +402,23 @@ fn avds_left_in_the_usual_place_are_named() {
     let row = find(&all, "avds_elsewhere");
     assert_eq!(row.status, Level::Info);
     assert!(row.finding.starts_with("2 AVDs in /h/.android/avd aren't used") && row.finding.contains("/new"), "{}", row.finding);
+}
+
+#[test]
+fn the_jdk_row_says_which_is_used_and_what_was_skipped() {
+    let with = |jdk| findings(&Facts { android: Android { jdk: Some(jdk), ..healthy_android() }, ..mac() });
+    let used = Some("Java 21.0.13 at /jdk/bin/java, from PATH".to_owned());
+    let stale = vec![("JAVA_HOME".to_owned(), "there is no /gone/bin/java".to_owned())];
+
+    let all =
+        with(JdkReport { used: used.clone(), other_on_path: Some(("/usr/bin/java".into(), "1.8.0_392".into())), ..JdkReport::default() });
+    assert_eq!((find(&all, "jdk").status, find(&all, "jdk_path").status), (Level::Ok, Level::Info));
+    let all = with(JdkReport { used, rejected: stale.clone(), ..JdkReport::default() });
+    let row = find(&all, "jdk_skipped");
+    assert_eq!(row.status, Level::Warn);
+    assert!(row.finding.contains("JAVA_HOME: there is no /gone/bin/java") && row.finding.contains("simee uses Java 21"), "{}", row.finding);
+    let all = with(JdkReport { rejected: stale, ..JdkReport::default() });
+    assert_eq!(find(&all, "jdk").status, Level::Warn);
+    assert!(find(&all, "jdk").finding.contains("/gone/bin/java"));
+    assert!(findings(&mac()).iter().all(|f| f.id != "jdk"), "not asked without an SDK");
 }
