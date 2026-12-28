@@ -209,7 +209,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   answers. It is removed on a clean exit and on the SIGINT/SIGTERM drain; a file left by a process that is gone is
   replaced, and one naming a running process is refused. Removing it makes the server drain and exit.
   `--launcher-pid PID` with `--orphan-idle SECS` (default 900) drains the server, as SIGTERM does (exit code 143), once
-  that process is gone and no connection has been made or open for `SECS` (Unix only). `simee mcp --http` takes the
+  that process is gone and no connection has been made or open, nor an MCP session open with `--mcp-http`, for `SECS` (Unix only). `simee mcp --http` takes the
   same flags ([mcp.md](mcp.md) "Private daemon").
 - **Auto-start** (#116, opt-in). With `--autostart` (or `SIMEE_AUTOSTART=1`), a command whose
   method may be forwarded and that finds nothing serving the socket (no file, or a stale one)
