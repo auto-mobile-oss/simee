@@ -1,4 +1,5 @@
 """The connection: one JSON request per line, one JSON response per line (docs/api.md)."""
+
 import itertools
 import json
 import os
@@ -7,9 +8,10 @@ import subprocess
 import sys
 import threading
 import weakref
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from types import TracebackType
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Type, TypeVar, Union
+from typing import Any, Callable, Optional, TypeVar, Union
 
 from ._methods import Methods
 from .errors import (
@@ -57,11 +59,11 @@ def default_endpoint(state_dir: Optional[PathArg] = None) -> str:
         h = 0xCBF29CE484222325
         for byte in state.encode():
             h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-        return "/tmp/simee-%08x.sock" % h
+        return f"/tmp/simee-{h:08x}.sock"
     return os.path.join(os.environ.get("TMPDIR") or "/tmp", "simee.sock")
 
 
-def _start_server(endpoint: str, simee: str, directories: Dict[str, str]) -> None:
+def _start_server(endpoint: str, simee: str, directories: dict[str, str]) -> None:
     """Have the CLI start `simee serve` on `endpoint`, as its own `--autostart` does: detached, one
     server for commands started together, its log and PID in `<state dir>/serve/`. `directories` are
     the variables that name the caller's.
@@ -71,7 +73,13 @@ def _start_server(endpoint: str, simee: str, directories: Dict[str, str]) -> Non
     try:
         # Any command a server answers will do; `form-factors` needs no device.
         done = subprocess.run(
-            [simee, "--autostart", "form-factors"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=START_S
+            [simee, "--autostart", "form-factors"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=START_S,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ConnectError(f"no simee server at {endpoint}, and starting one failed: {e}") from e
@@ -116,7 +124,7 @@ def _heartbeat(endpoint: str, session: str, every: float, stop: threading.Event)
         client.close()
 
 
-def _stop_all(beats: Dict[str, threading.Event]) -> None:
+def _stop_all(beats: dict[str, threading.Event]) -> None:
     for session in list(beats):
         beats.pop(session).set()
 
@@ -199,14 +207,16 @@ class Client(Methods):
         self._lock = threading.Lock()
         self._heartbeat = heartbeat
         # The open sessions' heartbeats, by session id. A client nobody closed stops them when it goes.
-        self._beats: Dict[str, threading.Event] = {}
+        self._beats: dict[str, threading.Event] = {}
         weakref.finalize(self, _stop_all, self._beats)
 
     def __enter__(self) -> "Client":
         self.connect()
         return self
 
-    def __exit__(self, exc_type: Optional[Type[BaseException]], exc: Optional[BaseException], tb: Optional[TracebackType]) -> None:
+    def __exit__(
+        self, exc_type: Optional[type[BaseException]], exc: Optional[BaseException], tb: Optional[TracebackType]
+    ) -> None:
         self.close()
 
     def connect(self) -> None:
@@ -234,8 +244,8 @@ class Client(Methods):
     def _start_found(self) -> None:
         """Start a server with the simee the options name, installing it first when they ask for that."""
         found = self._find()
-        flags: List[str] = []
-        variables: Dict[str, str] = {}
+        flags: list[str] = []
+        variables: dict[str, str] = {}
         for option, variable, flag, _ in DIRECTORIES:
             if option in self._directories:
                 variables[variable] = self._directories[option]
@@ -243,18 +253,33 @@ class Client(Methods):
         if flags:
             # An older simee would ignore the variables and write elsewhere. It refuses the flags.
             try:
-                done = subprocess.run([found.path, *flags, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=START_S)
+                done = subprocess.run(
+                    [found.path, *flags, "--version"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=START_S,
+                    check=False,
+                )
             except (OSError, subprocess.TimeoutExpired) as e:
                 raise NotInstalled(f"{found.path} doesn't run: {e}") from e
             if done.returncode != 0:
                 why = done.stderr.decode(errors="replace").strip().split("\n")[0]
-                raise SimeeTooOld(f"{found.path} (simee {found.version}) doesn't take {', '.join(self._directories)}: {why}")
+                raise SimeeTooOld(
+                    f"{found.path} (simee {found.version}) doesn't take {', '.join(self._directories)}: {why}"
+                )
         _start_server(self.endpoint, found.path, variables)
         self.found = found
 
     def _find(self) -> Found:
         def install() -> Found:
-            return install_simee(self._install_dir, self._version, self._replace, self._directories.get("download_dir"), self._release_url)
+            return install_simee(
+                self._install_dir,
+                self._version,
+                self._replace,
+                self._directories.get("download_dir"),
+                self._release_url,
+            )
 
         if self._install and self._install_dir:
             return install()
@@ -265,7 +290,9 @@ class Client(Methods):
                 raise
             return install()
         if self._version and found.version != self._version:
-            raise OtherVersionInstalled(f"{found.path} ({found.by}) is simee {found.version}, not {self._version}", found.path, found.version)
+            raise OtherVersionInstalled(
+                f"{found.path} ({found.by}) is simee {found.version}, not {self._version}", found.path, found.version
+            )
         return found
 
     def _check_directories(self) -> None:
@@ -282,9 +309,11 @@ class Client(Methods):
         rows = identity.get("directories") if isinstance(identity, dict) else None
         if not isinstance(rows, list):
             version = identity.get("version") if isinstance(identity, dict) else None
-            raise SimeeTooOld(f"the server at {self.endpoint} (simee {version or 'of an unknown version'}) doesn't say which directories it uses")
+            raise SimeeTooOld(
+                f"the server at {self.endpoint} (simee {version or 'of an unknown version'}) doesn't say which directories it uses"
+            )
         paths = {row.get("name"): row.get("path") for row in rows if isinstance(row, dict)}
-        differences: Dict[str, Tuple[str, Optional[str]]] = {}
+        differences: dict[str, tuple[str, Optional[str]]] = {}
         for option, _, _, name in DIRECTORIES:
             asked = self._directories.get(option)
             if asked is None or option in UNLISTED:
@@ -296,7 +325,9 @@ class Client(Methods):
             if uses is None or (absolute(uses) != asked and os.path.realpath(uses) != os.path.realpath(asked)):
                 differences[option] = (asked, uses)
         if differences:
-            each = "; ".join(f"{option} is {uses or 'not set'}, not {asked}" for option, (asked, uses) in differences.items())
+            each = "; ".join(
+                f"{option} is {uses or 'not set'}, not {asked}" for option, (asked, uses) in differences.items()
+            )
             raise DirectoriesDiffer(f"the server at {self.endpoint} uses other directories: {each}", differences)
 
     def _open(self) -> Any:
@@ -339,7 +370,9 @@ class Client(Methods):
         data, self._buf = self._buf[:size], self._buf[size:]
         return data
 
-    def call_binary(self, method: str, params: Optional[Dict[str, Any]] = None, binary: bool = True) -> Tuple[Any, Optional[bytes]]:
+    def call_binary(
+        self, method: str, params: Optional[dict[str, Any]] = None, binary: bool = True
+    ) -> tuple[Any, Optional[bytes]]:
         """Call `method`; with `binary`, ask for a result's bytes raw (`screenshot`'s PNG).
 
         Returns `(result, data)`. `data` is the raw bytes when the server attached them (the
@@ -369,10 +402,10 @@ class Client(Methods):
             self._stop_heartbeat(str((params or {}).get("session")))
         return result, data
 
-    def _exchange(self, method: str, params: Dict[str, Any], binary: bool) -> Tuple[Dict[str, Any], Optional[bytes]]:
+    def _exchange(self, method: str, params: dict[str, Any], binary: bool) -> tuple[dict[str, Any], Optional[bytes]]:
         """Send one request on the open connection and read its response, and the raw bytes after it."""
         request_id = next(self._ids)
-        request: Dict[str, Any] = {"id": request_id, "method": method, "params": params}
+        request: dict[str, Any] = {"id": request_id, "method": method, "params": params}
         if binary:
             request["binary"] = True
         self._conn.sendall(json.dumps(request).encode() + b"\n")
@@ -390,7 +423,7 @@ class Client(Methods):
             stop.set()
 
     @staticmethod
-    def _parse(line: bytes, request_id: int) -> Dict[str, Any]:
+    def _parse(line: bytes, request_id: int) -> dict[str, Any]:
         try:
             reply = json.loads(line)
         except ValueError as e:
@@ -401,7 +434,7 @@ class Client(Methods):
             raise ProtocolError(f"the reply answers request {reply.get('id')!r}, not {request_id}")
         return reply
 
-    def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
+    def call(self, method: str, params: Optional[dict[str, Any]] = None) -> Any:
         """Call `method` with `params` and return its result; a failure raises `ApiError`."""
         return self.call_binary(method, params, binary=False)[0]
 
@@ -430,7 +463,7 @@ class Client(Methods):
                 params["cursor"] = answer.get("cursor")
 
     @contextmanager
-    def session(self, requirements: Dict[str, Any]) -> Iterator["Session"]:
+    def session(self, requirements: dict[str, Any]) -> Iterator["Session"]:
         """Open a broker session (`session_open`) and close it (`session_close`) on exit.
 
         `requirements` is `session_open`'s (`{"platform": "android"}`). The session holds the
@@ -462,7 +495,7 @@ class Session:
         # `owner` may be a name the client gave the session; the lease's is what its calls carry.
         self.owner: str = (opened.get("lease") or {}).get("owner") or opened.get("owner") or f"session:{self.id}"
 
-    def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
+    def call(self, method: str, params: Optional[dict[str, Any]] = None) -> Any:
         """`client.call`, with this session's device and owner filled in where the call has none."""
         full = {"device": self.device, "owner": self.owner}
         full.update(params or {})

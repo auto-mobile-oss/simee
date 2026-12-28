@@ -364,7 +364,10 @@ fn named_files(tool: &str, value: &Value) -> Vec<PathBuf> {
     let named: Vec<&Value> = match fields {
         Some(fields) => fields.iter().filter_map(|f| value.get(*f)).collect(),
         // Before 2026-07-28 a list is under `result`.
-        None => value.as_array().or_else(|| value["result"].as_array()).into_iter().flatten().collect(),
+        // `crash_reports {wait_ms}` has it under `reports`.
+        None => {
+            value.as_array().or_else(|| value["result"].as_array()).or_else(|| value["reports"].as_array()).into_iter().flatten().collect()
+        }
     };
     let paths = named.into_iter().filter_map(Value::as_str).map(PathBuf::from);
     paths.filter(|p| p.is_absolute() && file_size(p).is_some()).take(LINKS).collect()
@@ -514,6 +517,8 @@ mod tests {
         assert_eq!((&read["blob"], &read["mimeType"]), (&json!("AJ+Slg=="), &json!("video/mp4")));
         let reports = shaped(&outputs, "crash_reports", json!([movie, "/nowhere/x.ips"]));
         assert_eq!(reports["content"].as_array().unwrap().len(), 2, "the text and the one that is there: {reports}");
+        let drained = shaped(&outputs, "crash_reports", json!({"reports": [movie], "pending": false, "unreported": []}));
+        assert_eq!(drained["content"].as_array().unwrap().len(), 2, "{drained}");
         // A path the client gave to be read, a link and a failure name nothing.
         assert_eq!(shaped(&outputs, "mic_source", json!({"path": movie}))["content"].as_array().unwrap().len(), 1);
         #[cfg(unix)]
