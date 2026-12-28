@@ -386,7 +386,7 @@ class Methods:
         return self.call("app_import", {k: v for k, v in params.items() if v is not None})
 
     def shutdown(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, force: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, sync: Optional[bool] = None, **extra: Any) -> Optional[_r.ShutdownResult]:
-        """Shut down. Android: the guest writes its files to its disks first, for at most 5 s (sync: false skips it); when it couldn't, the device stops anyway and the answer has synced: false and sync_error. A setting Android hasn't written out yet can still be lost. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL) Platforms: Android, iOS."""
+        """Shut down. Android: writes the guest's files out first, up to 5 s (sync: false skips it); synced: false, sync_error: it couldn't. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "backend": backend, "force": force, "platform": platform, "set": set, "sync": sync}
         params.update(extra)
         return self.call("shutdown", {k: v for k, v in params.items() if v is not None})

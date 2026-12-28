@@ -1276,7 +1276,7 @@ type ShutdownParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Shutdown calls `shutdown`: Shut down. Android: the guest writes its files to its disks first, for at most 5 s (sync: false skips it); when it couldn't, the device stops anyway and the answer has synced: false and sync_error. A setting Android hasn't written out yet can still be lost. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL) Platforms: Android, iOS.
+// Shutdown calls `shutdown`: Shut down. Android: writes the guest's files out first, up to 5 s (sync: false skips it); synced: false, sync_error: it couldn't. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL) Platforms: Android, iOS.
 func (c *Client) Shutdown(ctx context.Context, params ShutdownParams) (result *ShutdownResult, err error) {
 	err = c.do(ctx, "shutdown", params, params.Extra, true, &result)
 	return result, err
