@@ -1785,8 +1785,9 @@ on this repository) and GitHub's hosted runners. `mac-route` runs
 `scripts/ci/linux-pool-routing.sh` (the base branch's copy), which counts the jobs already queued
 or running on each pool in the open pull request runs and fills the free places:
 
-- `linux` runs on Fly while a Fly runner is free (its `target` stays warm), else on Namespace while
-  a place is free, else hosted.
+- `linux` runs on Fly while a Fly runner is free (its `target` stays warm), else hosted. It never runs on
+  Namespace: `scripts/check-volumes.sh` mounts images on loop devices, and both jobs that reached it there
+  (2026-12-28) failed with "failed to setup loop device".
 - `kvm-arm64-smoke`, `mac-cross-lint`, `linux-tls-off`, `linux-lint` and `windows-cross-lint`, in
   that order (the job that loses most on a hosted runner first), run on Namespace while places are
   free, else hosted. A running Namespace job whose usual time ends within 25 s counts as free, as its
@@ -1806,10 +1807,9 @@ A Namespace runner behaves like a hosted one here: the jobs' hosted steps (ci-se
 ffmpeg) run there. The image is Ubuntu 26.04, as GitHub's `ubuntu-latest` is: that cache's build
 scripts and test binaries need its glibc (2.43; on the 24.04 image a restored test binary failed
 to load). `linux` tells the Fly runners apart by name (`startsWith(runner.name, 'simee-fly')`),
-since `runner.environment` is `self-hosted` on both, and on Namespace it asks for a cache volume
-only as a real disk for `TMPDIR` (storage_dedupe's tests fail on the image's `/tmp`): on the
-trial plan a volume holding a build came back empty on every rerun, so each job builds from
-GitHub's dependency cache, with twice a hosted runner's cores.
+since `runner.environment` is `self-hosted` on both. On the trial plan a cache volume holding a build came
+back empty on every rerun, so each Namespace job builds from GitHub's dependency cache, with twice a hosted
+runner's cores.
 
 ## mek
 

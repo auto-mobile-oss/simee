@@ -11,6 +11,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
     include_str!("../app/src/HostApp.kt"),
+    include_str!("../app/src/Live.kt"),
     include_str!("../app/src/Natives.kt"),
     include_str!("../app/src/Permissions.kt"),
     include_str!("../app/src/Properties.kt"),
@@ -168,6 +169,7 @@ echo '{"event":"done"}' >> "$R"
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             strict: Some("service a.B.c\n"),
+            live: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
         .expect("runs");
@@ -180,5 +182,57 @@ echo '{"event":"done"}' >> "$R"
         assert_eq!(args[8], "/x/missing.so");
         assert!(read("given-steps").contains(&*screenshot(&work, 0).to_string_lossy()), "its picture stays in the run's folder");
         assert_eq!(read("given-reviewed"), "service a.B.c\n");
+    }
+
+    /// The program's side of a run that stays: its standard input is the socket, both ways, and it ends with it.
+    #[test]
+    fn an_app_that_stays_gets_the_socket_and_ends_when_the_other_end_does() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+        let dir = Scratch::new("emu-hostart-live");
+        fake_runtime(&dir);
+        sim_core::script::write_script(
+            &dir.join("bin/dalvikvm64"),
+            r#"while [ "$1" != --main ]; do shift; done
+printf '%s\n' "$@" > args
+read -r line
+echo "got $line" >&0
+cat > /dev/null
+"#,
+        );
+        let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
+        let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
+        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let theirs = std::fs::File::from(OwnedFd::from(theirs));
+        let host = std::thread::spawn(move || {
+            let mut line = String::new();
+            writeln!(&ours, "hi").expect("writes");
+            BufReader::new(&ours).read_line(&mut line).expect("reads");
+            line
+        });
+        let out = run(&Request {
+            host: Host {
+                runtime: &runtime,
+                framework: &framework(),
+                resources: Path::new("/fw/framework-res.apk"),
+                native: &native,
+                sandbox: None,
+                canceled: &|| false,
+            },
+            stubs: Path::new("/x/missing.so"),
+            work: &work,
+            apk: Path::new("/x/app.apk"),
+            activity: None,
+            steps: &[],
+            strict: None,
+            live: Some(Live { socket: &theirs, token: "t0" }),
+            limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
+        })
+        .expect("runs");
+        assert_eq!(out.ending, Ending::Completed, "{}", String::from_utf8_lossy(&out.output));
+        assert_eq!(host.join().expect("host"), "got hi\n");
+        let args = std::fs::read_to_string(work.join("args")).expect("args");
+        assert!(args.ends_with("/x/missing.so\n\nt0\n"), "no list of stand-ins, and the token: {args}");
     }
 }

@@ -3,18 +3,19 @@
 
     waaagh build run --alone -- python3 -I scripts/bench/prototype-frame.py --simee target/release/simee \\
         --template unshrunk=/path/a.apk --template r8=/path/b.apk [--specs small,chat,network] [--rounds 5]
-        [--cold-rounds 1] [--sdk DIR] [--out DIR] [--no-quiet-gate] [--quick]
+        [--cold-rounds 1] [--patch] [--sdk DIR] [--out DIR] [--no-quiet-gate] [--quick]
     python3 -I scripts/bench/prototype-frame.py --read RESULT.spans.jsonl      # the table of a run again
 
 Each round, for every spec (`crates/sim-prototype/testdata/bench`, `prototype_specs.py`) and every template, in an
 order that turns with the round: `prototype_stamp` makes the spec an app and `host_app` starts it, through one
-`simee serve` of this run's own. Three cases, never mixed:
+`simee serve` of this run's own. The cases, never mixed:
 
   cold    nothing kept: simee's compiled native half, the framework read out of the image, the app's copy
   new     what an agent's next spec meets: the caches are there, the spec and its app are new
   again   the same app once more, in a new process
 
-There is no case for a new spec handed to a running app: on host ART no such path exists (docs/prototype.md).
+  patch   (with --patch) a text on the first screen changed in the running app: `prototype` on `host-art`, which needs a
+          template that takes its agent's streams. The frames are recorded there, not turned into pixels.
 
 The parts of a case come from simee's own spans (`SIMEE_CALL_SPANS`, crates/sim-api/src/call_spans.rs): the host's
 steps, and in the app's process the program's (crates/emu-hostart/app/src/Spans.kt) and the sections the framework and
@@ -44,7 +45,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 SPECS = os.path.join(REPO, 'crates/sim-prototype/testdata/bench')
 PHASES = ['validate', 'send', 'load', 'render']
-CASES = ['cold', 'new', 'again']
+CASES = ['cold', 'new', 'again', 'patch']
+
+
+# What a patch changes, on each spec's first screen.
+CHANGED = {'small': '/state/minutes', 'chat': '/data/channels/0/name', 'network': '/data/posts/0/text'}
+# How many patches an app gets before one counts.
+PATCHES_BEFORE = 2
 
 
 def load(name):
@@ -209,11 +216,34 @@ def rows(run):
     return out
 
 
+def patched(answer, spans):
+    """[(measure, ms)] of a patch to a running app, each from the request's arrival at simee."""
+    start = one(spans, 'request')['start_ns']
+    check, sent = one(spans, 'patch.check'), [s for s in spans if s['name'] == 'patch.app'][-1]
+    screen = answer['screen']
+    if not screen or not screen['drawn']:
+        raise SystemExit(f'the app drew no frame for the patch: {json.dumps(answer)[:2000]}')
+    before = ms(sent['start_ns'] - start)
+    return [('first frame with the change', before + screen['first_frame_ms']), ('last frame with the change', before + screen['last_frame_ms']),
+            ('simee: patch checked', ms(check['end_ns'] - check['start_ns'])), ('app: answer', ms(sent['end_ns'] - sent['start_ns'])),
+            ('whole call, the screen at rest', ms(one(spans, 'request')['end_ns'] - start))]
+
+
+def change(spec, where, number):
+    """A patch of `spec` at the pointer `where`, as (ops, the text the screen then has)."""
+    now = spec
+    for key in where.split('/')[1:]:
+        now = now[int(key)] if isinstance(now, list) else now[key]
+    new = 20 + number if isinstance(now, int) else f'{now} {number}'
+    return [{'op': 'replace', 'path': where, 'value': new}], str(new)
+
+
 def table(samples, arms):
     """Markdown: a row a measure in the order they came, a column an arm, each cell the median and the best."""
+    samples = [s for s in samples if s['arm'] in arms]
     names = []
     for phase in PHASES:
-        names += [phase] + sorted({s['metric'] for s in samples if s['metric'].startswith(phase + ': ')},
+        names += [phase] * any(s['metric'] == phase for s in samples) + sorted({s['metric'] for s in samples if s['metric'].startswith(phase + ': ')},
                                   key=lambda m: -max(s['value'] for s in samples if s['metric'] == m))
     names += [m for m in dict.fromkeys(s['metric'] for s in samples) if m not in names]
     lines = [f'| ms, median (best) | {" | ".join(arms)} |', '| --- |' + ' ---: |' * len(arms)]
@@ -256,12 +286,16 @@ def report(records):
     """(samples, arms, trace) of a run's records: {round, arm, stamp, start}."""
     samples, by_arm = [], {}
     for r in records:
+        if 'patch' in r:
+            samples += [{'round': r['round'], 'arm': r['arm'], 'metric': name, 'value': round(value, 3), 'load1': r.get('load1')}
+                        for name, value in patched(r['answer'], r['patch'])]
+            continue
         run = analyze(r['stamp'], r['start'])
         by_arm.setdefault(r['arm'], []).append((run['first_frame'], r))
         samples += [{'round': r['round'], 'arm': r['arm'], 'metric': name, 'value': round(value, 3), 'load1': r.get('load1')}
                     for name, value in rows(run)]
-    arms = list(by_arm)
-    middle = [(arm, sorted(by_arm[arm], key=lambda x: x[0])[len(by_arm[arm]) // 2][1]) for arm in arms]
+    arms = list(dict.fromkeys(s['arm'] for s in samples))
+    middle = [(arm, sorted(by_arm[arm], key=lambda x: x[0])[len(by_arm[arm]) // 2][1]) for arm in by_arm]
     return samples, arms, trace([(arm, [c for c in (r['stamp'], r['start']) if c]) for arm, r in middle])
 
 
@@ -276,7 +310,8 @@ class Server:
         self.log = open(os.path.join(work, 'serve.log'), 'w')
         env = dict(env, SIMEE_CALL_SPANS=self.spans, SIMEE_STATE_DIR=os.path.join(work, 'state'))
         self.process = subprocess.Popen([simee, 'serve', '--socket', path], env=env, stdout=self.log, stderr=self.log)
-        self.at = 0
+        # A server before this one may have written there.
+        self.at = os.path.getsize(self.spans) if os.path.exists(self.spans) else 0
         for _ in range(200):
             self.peer = socket.socket(socket.AF_UNIX)
             try:
@@ -380,6 +415,30 @@ def measure(args, templates, specs, work, keep):
                 run(round_, spec, template, ['new', 'again'], number)
     finally:
         server.stop()
+    if args.patch:
+        for template, path in templates.items():
+            # `prototype` takes the template its server was started with.
+            server = Server(os.path.abspath(args.simee), work, dict(env, SIMEE_PROTOTYPE_TEMPLATE=path))
+            try:
+                for spec in specs:
+                    own = dict(texts[spec], id=f'{texts[spec]["id"]}-live')
+                    shown, _ = server.call('prototype', {'device': 'host-art', 'action': 'show', 'spec': own, 'assets': images[spec]})
+                    revision = shown['revision']
+                    # The first patches are the ones that compile and load what a change needs: a case of a user's too, but another.
+                    for round_ in range(1 - PATCHES_BEFORE, args.rounds + 1):
+                        ops, new = change(own, CHANGED[spec], round_ + PATCHES_BEFORE)
+                        answer, spans = server.call('prototype', {'device': 'host-art', 'action': 'patch', 'id': own['id'], 'patch': ops, 'base_revision': revision})
+                        revision = answer['revision']
+                        record = {'round': round_, 'arm': f'{spec} {template} patch', 'answer': answer, 'patch': spans, 'load1': round(os.getloadavg()[0], 2)}
+                        values = patched(answer, spans)
+                        if not any(new in t for t in answer['screen']['texts']):
+                            raise SystemExit(f'{spec}: the screen does not say {new!r}: {answer["screen"]["texts"][:40]}')
+                        print(f'{record["arm"]} {round_}: {values[0][1]:.1f} ms', file=sys.stderr)
+                        if round_ > 0:
+                            records.append(record)
+                            keep.write(json.dumps(record) + '\n')
+            finally:
+                server.stop()
     return records
 
 
@@ -390,6 +449,7 @@ def main():
     p.add_argument('--specs', default='small,chat,network')
     p.add_argument('--rounds', type=int, default=5)
     p.add_argument('--cold-rounds', type=int, default=3)
+    p.add_argument('--patch', action='store_true', help='also patches each app while it runs')
     p.add_argument('--quick', action='store_true', help='one round of each, for a check that it works')
     p.add_argument('--sdk', default=os.environ.get('ANDROID_HOME') or os.path.expanduser('~/Library/Android/sdk' if sys.platform == 'darwin' else '~/Android/Sdk'))
     p.add_argument('--out', default='bench-results')
@@ -422,7 +482,7 @@ def main():
     summary = summarize.finish('prototype-frame', samples, before, summarize.host(), base + '.json', ' '.join(sys.argv[1:]), arms, args.note)
     text = [f'## {case}\n\n{table(samples, [a for a in arms if a.endswith(" " + case)])}\n' for case in CASES if any(a.endswith(' ' + case) for a in arms)]
     text.append('The three largest parts:\n')
-    text += [f'- {arm}: ' + ', '.join(f'{name} {value:.0f} ms' for name, value in largest(samples, arm)) for arm in arms]
+    text += [f'- {arm}: ' + ', '.join(f'{name} {value:.0f} ms' for name, value in largest(samples, arm)) for arm in arms if not arm.endswith(' patch')]
     text += ['', *summary.split('\n\n', 1)[1].splitlines()]
     with open(base + '.md', 'w') as f:
         f.write('\n'.join(text) + '\n')
