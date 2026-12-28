@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# A power cut right after an image's golden was made (#3273): scripts/ci/golden-cut.sh <emu> <output dir> <label>
+# A power cut right after an image's golden was made (#3273): scripts/ci/golden-cut.sh <emu> <output dir> <label> <seconds from the golden to the cut>
 #
 # The golden is a copy of its builder's user data, which emu synced when it stopped. After the cut the two must be the same.
 set -euo pipefail
-emu=$(realpath "$1") out=$2 label=$3
+emu=$(realpath "$1") out=$2 label=$3 wait=$4
 mkdir -p "$out"
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/golden.XXXXXX") loop=""
 export ANDROID_AVD_HOME=$work/disk/avd
@@ -20,6 +20,7 @@ sudo chown "$(id -u):$(id -g)" "$work/disk"
 mkdir "$ANDROID_AVD_HOME"
 image=${ANDROID_HOME:?}/system-images/android-36/default/x86_64
 "$emu" -create-avd one -sysdir "$image" -require-golden -cores 4 -memory 2048 -lcd 720x1280@320 2>&1 | tee "$out/$label-build.log" | tail -8
+sleep "$wait"
 sudo dmsetup suspend --nolockfs --noflush simee-golden
 cp --sparse=always "$work/disk.img" "$work/cut.img"
 sudo dmsetup resume simee-golden
@@ -35,7 +36,7 @@ attach
 (cd "$work/disk" && find avd -name '*.img' -path '*golden*' -exec sha256sum {} + && find avd -name '*.img' -path '*one.avd/simee*' -exec sha256sum {} +) | sort -k2 >"$out/$label-after.txt" || true
 find "$ANDROID_AVD_HOME" -ls >"$out/$label-files.txt" 2>&1 || true
 {
-  echo "### $label"
+  echo "### $label, cut $wait s after the golden"
   echo '```'
   echo "before the cut:"
   cut -c1-12,65- "$out/$label-before.txt"
