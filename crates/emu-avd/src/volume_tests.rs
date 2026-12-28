@@ -29,9 +29,13 @@ fn the_largest_device_is_the_one_whose_files_take_the_most() {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(&at, uneven(len)).unwrap();
     }
-    // A hole takes nothing, where the file system keeps one.
-    let hole = File::create(dir.join("small.avd/hole")).unwrap();
-    hole.set_len(2 << 20).unwrap();
+    // A hole takes nothing, where the file system keeps one. On Windows `allocated_bytes` is the length, hole and
+    // all, so a hole that counts must leave the small device the smaller one.
+    let len = if cfg!(unix) { 2 << 20 } else { 1 << 20 };
+    let hole = dir.join("small.avd/hole");
+    File::create(&hole).unwrap().set_len(len).unwrap();
+    let read = std::fs::read(&hole).unwrap();
+    assert!(read.len() as u64 == len && read.iter().all(|b| *b == 0), "a hole reads as zeros");
     let d = largest_device(&dir).unwrap();
     assert_eq!(d.name, "big");
     assert!(d.bytes >= 3 << 20, "{d:?}");
