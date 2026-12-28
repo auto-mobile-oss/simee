@@ -126,11 +126,13 @@ mod tests {
 
     #[test]
     fn an_outcome_is_one_result_or_one_known_error() {
+        // `/a.png` has no drive, so it isn't absolute on Windows.
+        let at = |name: String| std::env::temp_dir().join(name);
         for (call, outcome) in [
             ("commerce.purchase", json!({"result": {"status": "purchased"}})),
             ("test.echo", json!({"result": null})),
             ("share.open", json!({"result": {"outcome": "shared", "target": "Mail"}})),
-            ("mediaLibrary.pick", json!({"result": {"files": vec![format!("/{}.png", "p".repeat(100)); 64]}})),
+            ("mediaLibrary.pick", json!({"result": {"files": vec![at(format!("{}.png", "p".repeat(100))); 64]}})),
             ("camera.capture", json!({"error": {"code": "cancelled"}})),
             ("auth.signIn", json!({"result": {"userId": "u2"}})),
             ("auth.signIn", json!({"error": {"code": "unavailable"}})),
@@ -147,7 +149,7 @@ mod tests {
             ("test.echo", json!({"error": {"code": "timeout", "message": "m".repeat(201)}}), "200 characters"),
             ("test.echo", json!({"result": "r".repeat(4096)}), "over the 4096-byte limit"),
             ("share.open", json!({"result": {"outcome": "shared", "simulated": true}}), "share.open result"),
-            ("mediaLibrary.pick", json!({"result": {"files": ["/a.gif"]}}), "1 to 64 absolute paths"),
+            ("mediaLibrary.pick", json!({"result": {"files": [at("a.gif".into())]}}), "1 to 64 absolute paths"),
             ("auth.signIn", json!({"result": {"userId": "u2", "token": "t"}}), "auth.signIn result"),
             ("auth.signIn", json!({"result": {"userId": 2}}), "auth.signIn result"),
         ] {

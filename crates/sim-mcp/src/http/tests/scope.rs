@@ -335,6 +335,19 @@ mod one_process {
         assert_ended(&reply, "s-one", "closed");
     }
 
+    /// The token's calls carry the lease's owner, not a name the client gave the session.
+    #[test]
+    fn a_token_acts_as_the_owner_of_the_sessions_lease() {
+        let farm = Farm::new("front-owner");
+        let mut named = opened("s-one", "phone-a");
+        named["owner"] = json!("nightly");
+        named["lease"] = json!({"owner": "session:s-one"});
+        farm.fake.answer("session_open", Ok(named));
+        let answer = farm.running.front().call("session_open", &json!({"mcp": {}}), &mut |m, p| farm.fake.call(m, p)).expect("opens");
+        farm.scoped(&token_of(&answer)).call("tools/call", json!({"name": "screenshot", "arguments": {}}));
+        assert_eq!(farm.fake.called("screenshot")[0]["owner"], "session:s-one");
+    }
+
     #[test]
     fn a_bad_ask_takes_no_device_and_no_ask_makes_no_token() {
         let farm = Farm::new("front-bad");

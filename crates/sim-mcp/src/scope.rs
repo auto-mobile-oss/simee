@@ -2,8 +2,8 @@
 //! inline_token?}` over `simee mcp --http` also mints a bearer token that works on the MCP endpoint for that session's
 //! device only.
 //!
-//! A scoped token carries the server's default policy ([`Safety::scoped`]) narrowed three ways,
-//! never widened:
+//! A scoped token carries the rules of the client that opened the session ([`Safety::scoped_for`]; the
+//! server's default for a client with none of its own) narrowed three ways, never widened:
 //!
 //! - its devices are the session's device alone, so the policy's guard refuses every other
 //!   device and hides it from lists;
@@ -64,6 +64,7 @@ pub fn is_fleet(tool: &str) -> bool {
         "clone",
         "import",
         "rename",
+        "relocate",
         "erase",
         "boot_many",
         "reclaim",
@@ -405,8 +406,9 @@ pub(crate) struct Scoping {
 }
 
 impl Scoping {
-    /// Runs `session_open` through `call`, with a token when it asks for one.
-    fn open(&self, params: &Value, call: CallMethod<'_>) -> Result<Value, String> {
+    /// Runs `session_open` through `call`, with a token when it asks for one. `client`: whose rules the
+    /// token starts from (`None`: the server's default).
+    fn open(&self, client: Option<&str>, params: &Value, call: CallMethod<'_>) -> Result<Value, String> {
         let mut params = params.clone();
         let ask = match params.as_object_mut().and_then(|fields| fields.remove("mcp")) {
             Some(Value::Null) | None => return call("session_open", &params),
@@ -422,8 +424,18 @@ impl Scoping {
         let minted = (|| {
             let session = opened["session"].as_str().ok_or("session_open answered no session")?;
             let device = opened["device"].as_str().ok_or("session_open answered no device")?;
-            let owner = opened["owner"].as_str().ok_or("session_open answered no owner")?;
-            let (scope, file) = self.scopes.mint(Target { session, device, owner }, &ask, &self.base, Some(dir))?;
+            // The lease's: `owner` may be a name the client gave the session, which proves nothing.
+            let owner = opened["lease"]["owner"].as_str().or(opened["owner"].as_str()).ok_or("session_open answered no owner")?;
+            let own = match client {
+                Some(client) if !self.base.may_open(&*self.inner, client, device, opened["created"] == true)? => {
+                    return Err(format!("this client's device policy doesn't allow device `{device}`, so no token can be scoped to it"));
+                }
+                // The device was judged just now, by its name and by who made it too.
+                Some(client) => Some(self.base.scoped_for(client, |p| p.devices = None)),
+                None => None,
+            };
+            let base = own.as_ref().unwrap_or(&self.base);
+            let (scope, file) = self.scopes.mint(Target { session, device, owner }, &ask, base, Some(dir))?;
             Ok::<_, String>((scope, file))
         })();
         match minted {
@@ -452,7 +464,7 @@ impl Scoping {
 impl McpFront for Scoping {
     fn call(&self, method: &str, params: &Value, call: CallMethod<'_>) -> Result<Value, String> {
         match method {
-            "session_open" => self.open(params, call),
+            "session_open" => self.open(None, params, call),
             "session_close" => {
                 // Revoked first: the token is dead before the device is reset, even if the reset fails.
                 if let Some(session) = params["session"].as_str() {
@@ -474,6 +486,10 @@ impl McpFront for Scoping {
 impl Backend for Scoping {
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
         McpFront::call(self, method, params, &mut |method, params| self.inner.call(method, params))
+    }
+
+    fn open_session(&self, client: &str, params: &Value) -> Result<Value, String> {
+        self.open(Some(client), params, &mut |method, params| self.inner.call(method, params))
     }
 
     fn permits(&self, method: &str, params: &Value) -> Result<(), String> {

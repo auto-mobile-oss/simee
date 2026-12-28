@@ -834,7 +834,7 @@ attributes to a whole file, and it is mostly prose, so `merge=ours` would
 drop a prose edit and `-diff` would hide it in review. A bot that rebases runs `cargo xtask docs`
 after the rebase and commits the result.
 
-`cargo xtask docs` also regenerates the clients' files (`clients/methods.json`, the Python wrappers;
+`cargo xtask docs` also regenerates the clients' files (`clients/methods.json`, the Python and Go wrappers;
 [Client libraries](clients.md)), which `generated_clients_are_current` checks the same way.
 
 ## Linters
