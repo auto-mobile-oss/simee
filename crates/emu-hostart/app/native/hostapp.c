@@ -10,6 +10,16 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#endif
 
 typedef void *object;
 typedef struct { const char *name, *signature; void *function; } method;
@@ -82,6 +92,45 @@ EXPORT int64_t Java_simee_host_Natives_othersRan(env e, object c) {
   clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &all);
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &own);
   return (all.tv_sec - own.tv_sec) * 1000 + (all.tv_nsec - own.tv_nsec) / 1000000;
+}
+
+// Whether another thread of this process runs now or waits for a core to run on: on a busy host one with work to do may
+// get no time for a while, and othersRan doesn't move. Called on the main thread.
+EXPORT uint8_t Java_simee_host_Natives_othersReady(env e, object c) {
+  uint8_t ready = 0;
+#if defined(__APPLE__)
+  thread_act_array_t threads;
+  mach_msg_type_number_t n = 0;
+  if (task_threads(mach_task_self(), &threads, &n) != KERN_SUCCESS) return 0;
+  mach_port_t own = mach_thread_self();
+  for (mach_msg_type_number_t i = 0; i < n; i++) {
+    struct thread_basic_info info;
+    mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
+    if (!ready && threads[i] != own && thread_info(threads[i], THREAD_BASIC_INFO, (thread_info_t)&info, &size) == KERN_SUCCESS)
+      ready = info.run_state == TH_STATE_RUNNING;
+    mach_port_deallocate(mach_task_self(), threads[i]);
+  }
+  mach_port_deallocate(mach_task_self(), own);
+  vm_deallocate(mach_task_self(), (vm_address_t)threads, n * sizeof *threads);
+#else
+  // The main thread's id is the process's. A thread's state follows its name, which may hold a bracket itself.
+  DIR *threads = opendir("/proc/self/task");
+  if (!threads) return 0;
+  for (struct dirent *t; !ready && (t = readdir(threads));) {
+    char path[300], line[256];
+    if (t->d_name[0] == '.' || atoi(t->d_name) == getpid()) continue;
+    snprintf(path, sizeof path, "/proc/self/task/%s/stat", t->d_name);
+    int f = open(path, O_RDONLY | O_CLOEXEC);
+    if (f < 0) continue;
+    ssize_t got = read(f, line, sizeof line - 1);
+    close(f);
+    line[got > 0 ? got : 0] = 0;
+    const char *name = strrchr(line, ')');
+    ready = name && name[1] && name[2] == 'R';
+  }
+  closedir(threads);
+#endif
+  return ready;
 }
 
 static int64_t no_handle(env e, object c, object name) { return 0; }

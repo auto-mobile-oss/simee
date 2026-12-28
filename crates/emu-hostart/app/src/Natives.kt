@@ -33,6 +33,9 @@ object Natives {
   /** How many ms this process's threads but the calling one have run, together. */
   @JvmStatic external fun othersRan(): Long
 
+  /** Whether one of them runs now or waits for a core: on a busy host a thread with work to do may get no time. */
+  @JvmStatic external fun othersReady(): Boolean
+
   /** SystemProperties.find() finds nothing: layoutlib 15 ends the process there ("supported only on device"). */
   @JvmStatic external fun noHandles(systemProperties: Class<*>): Boolean
 

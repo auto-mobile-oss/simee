@@ -1,6 +1,6 @@
 //! `prototype_export` (#2533): a prototype spec as Jetpack Compose or SwiftUI source, or as AutoMobile's
-//! embed envelope, with `sim_prototype`'s exporters, or as a web page to open in a browser. It runs on the host
-//! and reads no device.
+//! embed envelope, with `sim_prototype`'s exporters, or as a web page to open in a browser. The spec is given, or
+//! is a revision `prototype` kept when it showed one (`id`). It runs on the host and reads no device.
 
 use std::path::Path;
 
@@ -11,7 +11,9 @@ use sim_prototype::embed_export::{NoGlyphs, export_embed};
 use sim_prototype::swiftui_export::export_swiftui;
 use sim_prototype::web_page::{PageImage, render_page};
 
+use crate::methods::{Session, resolve};
 use crate::params::{need_str, opt_bool, str_param};
+use crate::prototype::{Kept, kept};
 
 pub(crate) const METHODS: &[&str] = &["prototype_export"];
 
@@ -19,9 +21,38 @@ pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
 }
 
-pub(crate) fn call(p: &Value) -> Result<Value, String> {
-    let spec = p.get("spec").filter(|v| !v.is_null()).ok_or("missing `spec`: a prototype spec (an object, JSON text or a file path)")?;
+pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let bad = |why: &str| Err(coded("bad_request", why));
+    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    need_str(p, "format")?;
+    let Some(id) = str_param(p, "id") else {
+        // A `device` isn't refused: the API clients name their session's in every call.
+        if given("revision") {
+            return bad("`revision` is a shown prototype's: it goes with `id`");
+        }
+        return export(p, None);
+    };
+    if given("spec") {
+        return bad("give `spec` or `id`, not both");
+    }
+    if given("assets") {
+        return bad("`assets` goes with `spec`: a shown prototype's images are the ones its device was sent");
+    }
+    let revision = match p.get("revision").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => match v.as_u64() {
+            Some(n) if n > 0 => Some(n),
+            _ => return bad("`revision` must be a positive whole number; leave it out for the latest"),
+        },
+    };
+    let device = if given("device") { Some(resolve(s, p)?.1) } else { None };
+    export(p, Some(kept(id, device.as_deref(), revision, p.get(crate::WITHIN))?))
+}
+
+/// The spec of `shown`, or else the call's own, in the call's format.
+fn export(p: &Value, shown: Option<Kept>) -> Result<Value, String> {
     let format = need_str(p, "format")?;
+    let given = p.get("spec").filter(|v| !v.is_null());
     let package = str_param(p, "package");
     if package.is_some() && format != "compose" {
         return Err("`package` is the Kotlin package of format compose only".into());
@@ -38,12 +69,16 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
     let overwrite = opt_bool(p, "overwrite")?.unwrap_or(false);
     // The format is checked before the spec is read.
     if !["compose", "swiftui", "embed", "web"].contains(&format) {
-        return Err(format!("`format` is compose, swiftui, embed or web, not `{format}`"));
+        return Err(coded("bad_request", format!("`format` is compose, swiftui, embed or web, not `{format}`")));
     }
-    if format == "web" && path.is_none() {
-        return Err(coded("bad_request", "format web needs `path`, an absolute path for the page: it is over 200 KB"));
-    }
-    let spec = crate::prototype::load_spec(spec, false)?;
+    let spec = match (&shown, given) {
+        (Some(shown), _) => shown.spec.clone(),
+        (None, Some(spec)) => crate::prototype::load_spec(spec, false)?,
+        (None, None) => {
+            let why = "missing `spec`, a prototype spec (an object, JSON text or a file path), or `id`, a prototype this server has shown";
+            return Err(coded("bad_request", why));
+        }
+    };
     let mut out = json!({"id": spec.get("id"), "format": format});
     let source = match format {
         "compose" => {
@@ -57,9 +92,14 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
             e.source
         }
         "web" => {
-            let files = crate::prototype::images(p.get("assets"))?;
+            let files = match &shown {
+                Some(shown) => shown.images.clone(),
+                None => crate::prototype::images(p.get("assets"))?,
+            };
+            // As AutoMobile: the frame of the platform that showed it.
+            let frame = str_param(p, "frame").or(shown.as_ref().filter(|s| s.on_ios).map(|_| "iphone-16"));
             let images: Vec<PageImage<'_>> = files.iter().map(|(id, mime, bytes)| PageImage { id, mime, bytes }).collect();
-            let page = render_page(&spec, str_param(p, "frame"), &images).map_err(|e| e.to_string())?;
+            let page = render_page(&spec, frame, &images).map_err(|e| coded("bad_request", e))?;
             (out["frame"], out["warnings"]) = (json!(page.frame), json!(page.warnings));
             (out["icons_missing"], out["images_missing"]) = (json!(page.icons_missing), json!(page.images_missing));
             page.html
@@ -70,6 +110,12 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
             e.text
         }
     };
+    if let Some(shown) = shown {
+        (out["device"], out["revision"], out["revisions"]) = (json!(shown.device), json!(shown.revision), json!(shown.revisions));
+        if let Some(revision) = shown.device_revision {
+            out["device_revision"] = json!(revision);
+        }
+    }
     out["bytes"] = json!(source.len());
     out["sha256"] = json!(sim_core::desktop_fetch::sha256_hex(source.as_bytes()).map_err(|e| e.to_string())?);
     match path {
@@ -100,6 +146,10 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    fn call(p: &Value) -> Result<Value, String> {
+        super::call(&mut Session::default(), p)
+    }
+
     fn spec() -> Value {
         json!({"id": "home", "window": {"placement": {"type": "fullscreen"}}, "root": {"type": "text", "text": "Hello"}})
     }
@@ -118,6 +168,34 @@ mod tests {
         assert_eq!(envelope["format"], sim_prototype::embed_export::EMBED_FORMAT);
         let out = call(&json!({"spec": spec(), "format": "compose", "package": "com.example.home"})).unwrap();
         assert!(out["source"].as_str().unwrap().contains("package com.example.home"));
+    }
+
+    #[test]
+    fn a_web_page_without_a_path_is_the_source() {
+        // As a session's client sends it, with its own device.
+        let out = call(&json!({"spec": spec(), "format": "web", "device": "d"})).unwrap();
+        assert!(out["source"].as_str().unwrap().starts_with("<!doctype html>") && out.get("path").is_none());
+    }
+
+    #[test]
+    fn one_shown_on_ios_is_in_an_iphone_unless_a_frame_is_named() {
+        let frame = |on_ios: bool, p: Value| {
+            let kept = Kept {
+                spec: spec(),
+                images: vec![],
+                device: "d".into(),
+                on_ios,
+                revision: 2,
+                device_revision: Some(7),
+                revisions: vec![2],
+            };
+            let out = export(&p, Some(kept)).unwrap();
+            assert_eq!((&out["device_revision"], &out["images_missing"]), (&json!(7), &json!([])));
+            out["frame"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(frame(true, json!({"format": "web"})), "iphone-16");
+        assert_eq!(frame(false, json!({"format": "web"})), "pixel-9");
+        assert_eq!(frame(true, json!({"format": "web", "frame": "pixel-9"})), "pixel-9");
     }
 
     #[test]
@@ -167,7 +245,10 @@ mod tests {
             (json!({"spec": spec(), "format": "swiftui", "package": "a.b"}), "compose only"),
             (json!({"spec": spec(), "format": "compose", "package": "A b"}), "invalid package"),
             (json!({"spec": spec(), "format": "compose", "path": "Home.kt"}), "must be absolute"),
-            (json!({"spec": spec(), "format": "web"}), "needs `path`"),
+            (json!({"spec": spec(), "id": "home", "format": "web"}), "not both"),
+            (json!({"spec": spec(), "revision": 1, "format": "web"}), "goes with `id`"),
+            (json!({"id": "home", "assets": [], "format": "web"}), "goes with `spec`"),
+            (json!({"id": "home", "revision": 0, "format": "web"}), "positive whole number"),
             (json!({"spec": spec(), "format": "web", "path": absolute, "frame": "pixel-1"}), "pixel-9"),
             (json!({"spec": spec(), "format": "embed", "frame": "pixel-9"}), "format web only"),
             (json!({"spec": {"id": 3}, "format": "compose"}), "invalid spec at"),

@@ -148,8 +148,22 @@ object HostApp {
       check(Natives.oneClock(SystemClock::class.java)) { "SystemClock was not put on System.nanoTime()'s clock" }
       Natives.clockAnswered = true
     }
+    noMemoryReports()
     System.setProperty("java.io.tmpdir", work.path)
     if (Looper.myLooper() == null) @Suppress("DEPRECATION") Looper.prepareMainLooper()
+  }
+
+  /**
+   * Android reports a process's memory to statsd after a garbage collection. There is no statsd here, and on a Mac no
+   * /proc to read it from: the report would end the app at its first collection. API 35 has no such flag.
+   */
+  private fun noMemoryReports() {
+    val flags = runCatching { Class.forName("com.android.libcore.readonly.Flags") }.getOrNull() ?: return
+    val held = runCatching { field(flags, "FEATURE_FLAGS") }.getOrNull() ?: return
+    val real = held.get(null)
+    held.set(null, java.lang.reflect.Proxy.newProxyInstance(held.type.classLoader, arrayOf(held.type)) { _, m, args ->
+      if (m.name == "nativeMetrics") false else m.invoke(real, *(args ?: arrayOf()))
+    })
   }
 
   /**
