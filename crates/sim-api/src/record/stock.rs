@@ -367,6 +367,11 @@ pub(super) struct StockTake {
 }
 
 impl StockTake {
+    /// Whether its files are still being made. One whose chain is busy (a pull) is.
+    pub(super) fn running(&self) -> bool {
+        self.chain.try_lock().map_or(true, |c| c.failed.is_none())
+    }
+
     /// This take's chain, moved to what `now` says, and its logs written.
     fn tick(&self, now: Instant) {
         // A stop holds the chain while it finalizes and pulls: a tick doesn't wait behind it.
