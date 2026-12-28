@@ -1298,6 +1298,8 @@ shell)
     "m=/data/local/tmp/simee-messages-off;") exec "$d/adb-shell-messages-off" "$@";;
     "pm") exec "$d/adb-shell-pm" "$@";;
     "ps") exec "$d/adb-shell-ps" "$@";;
+    # A guest that never finishes writing while `sync.hangs` is there.
+    "sync") [ ! -e "$d/sync.hangs" ] || exec sleep 30; exit 0;;
     "settings") exec "$d/adb-shell-settings" "$@";;
     "sh") exec "$d/adb-shell-sh" "$@";;
     "su") exec "$d/adb-shell-su" "$@";;

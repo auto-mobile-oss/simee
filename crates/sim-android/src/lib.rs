@@ -423,6 +423,8 @@ pub fn device_types() -> Vec<DeviceTypeInfo> {
 
 /// How long an emulator may take to go, not counting its disks.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(15);
+/// How long a shutdown waits for the guest to write out what it holds in memory ([`Android::sync_guest`]).
+pub const SYNC_WAIT: Duration = Duration::from_secs(5);
 /// How long it may write its disks out: a stop on a slow drive took 23 s with 400 MB to write (#5616).
 const WRITE_OUT_WAIT: Duration = Duration::from_secs(600);
 
@@ -1115,6 +1117,17 @@ impl Android {
     pub fn shutdown(&self, device: &Device) -> Result<(), String> {
         let _ = device.stop_head_unit(self);
         device.shutdown()
+    }
+
+    /// Has the running guest write what it holds in memory to its disks (`sync`), for a stop that
+    /// follows: the emulator ends the machine as a power cut does, so what the guest hasn't written is
+    /// lost. Never takes longer than `limit`, also when adb or the guest doesn't answer: the error then
+    /// says so, and the stop goes on without it.
+    pub fn sync_guest(&self, device: &Device, limit: Duration) -> Result<(), String> {
+        let (android, on) = (self.clone(), device.clone());
+        // On its own thread: finding adb and starting its server have no limit of their own.
+        sim_core::device_stuck::bounded(limit, move || on.adb(&android)?.shell("sync", limit).map(drop))
+            .unwrap_or_else(|| Err(format!("{} didn't finish writing to its disks within {limit:?}", device.info.name)))
     }
 
     /// `adb`, from the SDK's platform-tools or the PATH.
@@ -4271,6 +4284,23 @@ mod tests {
         let _ = other.wait();
         assert!(alive, "the unrelated process was not signaled");
         assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signaling"), "{err}");
+    }
+
+    #[test]
+    fn a_guest_that_never_finishes_its_sync_holds_nothing_up_past_the_limit() {
+        let f = fixture("synchang");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let adb = crate::testing::fake_adb(&f.android);
+        let _emulator = fake_emulator(&f.android, "phone");
+        let d = f.android.device("phone").expect("phone");
+        f.android.sync_guest(&d, Duration::from_secs(20)).expect("synced");
+        assert_eq!(adb.calls(), ["shell sync"]);
+        adb.put("sync.hangs", b"");
+        let (limit, started) = (Duration::from_millis(500), Instant::now());
+        let err = f.android.sync_guest(&d, limit).expect_err("it hangs");
+        // The fake hangs for 30 s: well under that, on a busy host too.
+        assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+        assert!(err.contains("500ms"), "{err}");
     }
 
     #[test]

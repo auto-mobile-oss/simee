@@ -1920,12 +1920,16 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             }))
         }
         "shutdown" => {
+            // The guest's files first (#5618): the emulator ends the machine as a power cut does.
+            let sync = opt_bool(p, "sync")?.unwrap_or(true) && d.running.is_some();
+            let unsynced = if sync { android.sync_guest(&d, sim_android::SYNC_WAIT).err() } else { None };
             // A device that isn't running is already shut down (#4205).
-            let out = sim_core::already::settle(null(android.shutdown(&d)), sim_core::already::not_running);
-            if out.is_ok() {
-                crate::android_screen_lock::forget(&d);
-            }
-            out
+            let out = sim_core::already::settle(null(android.shutdown(&d)), sim_core::already::not_running)?;
+            crate::android_screen_lock::forget(&d);
+            Ok(match unsynced {
+                Some(why) if out.is_null() => json!({"synced": false, "sync_error": why}),
+                _ => out,
+            })
         }
         // Parking freezes the guest's clock over emu's console (#2717).
         "park" => crate::android_park::park(&android, &d, p, |check| settle(&android, &d, check)),
@@ -5204,6 +5208,46 @@ mod tests {
         assert!(run(&mut s, "uninstall", json!({"bundle_id": "bad name"})).is_err());
         assert!(off(&mut s, "screenshot").expect_err("not running").contains("isn't running"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_shutdown_has_the_guest_write_its_files_first() {
+        let synced = |adb: &FakeAdb| adb.calls().iter().filter(|c| *c == "shell sync").count();
+        let rig = |tag: &str| {
+            let (mut s, root, adb, emulator) = session_with(tag, |android, _| {
+                android.create("dev", "system-images;android-36;google_apis;x86_64", None).expect("dev");
+            });
+            drop(emulator);
+            let dev = sim_android::testing::fake_exiting_emulator(s.android.backend(), "dev");
+            (s, root, adb, dev)
+        };
+        let stopped = |e: &FakeEmulator| e.console.lock().expect("console").iter().any(|l| l == "kill");
+        let off = |s: &mut Session, extra: Value| {
+            let mut p = json!({"device": "dev", "platform": "android"});
+            p.as_object_mut().expect("params").extend(extra.as_object().cloned().unwrap_or_default());
+            call(s, "shutdown", &p)
+        };
+
+        let (mut s, _root, adb, dev) = rig("syncs");
+        assert_eq!(off(&mut s, json!({})), Ok(Value::Null));
+        assert!(stopped(&dev) && synced(&adb) == 1, "{:?}", adb.calls());
+        // Off already: nobody to ask.
+        assert_eq!(off(&mut s, json!({})), Ok(json!({"already": true})));
+        assert_eq!(synced(&adb), 1);
+
+        let (mut s, _root, adb, dev) = rig("nosync");
+        assert!(off(&mut s, json!({"sync": "no"})).expect_err("not a bool").contains("sync"));
+        assert!(!stopped(&dev), "a bad parameter stops nothing");
+        assert_eq!(off(&mut s, json!({"sync": false})), Ok(Value::Null));
+        assert!(stopped(&dev) && synced(&adb) == 0, "{:?}", adb.calls());
+
+        // adb can't reach it: it stops all the same, and the answer says what may be lost.
+        let (mut s, _root, adb, dev) = rig("syncfail");
+        adb.adb_error("error: device offline");
+        let r = off(&mut s, json!({})).expect("stopped");
+        assert!(stopped(&dev));
+        assert_eq!(r["synced"], false, "{r}");
+        assert!(r["sync_error"].as_str().is_some_and(|e| e.contains("offline")), "{r}");
     }
 
     #[test]

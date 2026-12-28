@@ -278,6 +278,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "buffer" | "regex" if method == "logs" => Str,
         // Android's kill and exec (#414)
         "force" => Bool,
+        // shutdown's write-out of the guest's files (#5618)
+        "sync" if method == "shutdown" => Bool,
         "max_bytes" => Int,
         // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
         "video" => Obj,

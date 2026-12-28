@@ -822,8 +822,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "shutdown",
-        "device; iOS: backend?(auto|native|stock), set?, force?",
-        "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
+        "device; Android: sync?; iOS: backend?(auto|native|stock), set?, force?",
+        "Shut down. Android: the guest writes its files to its disks first, for at most 5 s (sync: false skips it); when \
+         it couldn't, the device stops anyway and the answer has synced: false and sync_error. A setting Android hasn't \
+         written out yet can still be lost. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
          true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how \
          many), killed (of those, by SIGKILL)",
     ),
@@ -6194,7 +6196,12 @@ impl Booter for Fleet {
         std::thread::scope(|scope| {
             for id in ids {
                 scope.spawn(move || {
-                    let _ = dispatch(&mut self.session(), "shutdown", &json!({"device": id, "platform": platform.as_str()}));
+                    // A boot that was called off: nothing in the guest to keep, and often no adb yet.
+                    let mut params = json!({"device": id, "platform": platform.as_str()});
+                    if platform == Platform::Android {
+                        params["sync"] = json!(false);
+                    }
+                    let _ = dispatch(&mut self.session(), "shutdown", &params);
                 });
             }
         });
