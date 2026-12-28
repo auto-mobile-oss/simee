@@ -96,11 +96,18 @@ pub(super) fn assets(v: Option<&Value>) -> Result<Vec<Asset>, String> {
 /// A file's id, type and bytes.
 pub(super) type Image = (String, &'static str, Vec<u8>);
 
-/// The files of `assets` for an app of their own (`prototype_stamp`), which holds images and fonts but no media.
+/// The files of `assets` for an app of their own (`prototype_stamp`), media read whole: they go in one APK.
 pub(crate) fn app_files(v: Option<&Value>) -> Result<Vec<Image>, String> {
     let file = |a: Asset| match a.content {
         Content::Whole(bytes) => Ok((a.id, a.kind.mime, bytes)),
-        Content::Media { .. } => Err(format!("prototype: asset `{}` is {}: the template app plays no media", a.id, a.kind.mime)),
+        Content::Media { path, sha256, .. } => {
+            let failed = |e: std::io::Error| format!("prototype: can't read asset `{}` ({}): {e}", a.id, path.display());
+            let bytes = std::fs::read(&path).map_err(failed)?;
+            if sim_core::desktop_fetch::sha256_hex(&mut bytes.as_slice()).map_err(failed)? != sha256 {
+                return Err(format!("prototype: asset `{}` ({}) changed while it was read", a.id, path.display()));
+            }
+            Ok((a.id, a.kind.mime, bytes))
+        }
     };
     assets(v)?.into_iter().map(file).collect()
 }

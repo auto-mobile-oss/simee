@@ -1504,11 +1504,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another \
          package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, \
          by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or \
-         #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images and \
-         fonts the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path \
+         #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images, \
+         fonts, video, audio and captions the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path \
          (absolute), by default the one beside simee or in the checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
          simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
-         template can't do (named), media assets, and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
+         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
          maps, which need a template of their own (#4684), https links, iOS",
     ),
     (
