@@ -67,7 +67,10 @@ if [ "$(uname)" = Darwin ]; then
     name=${spec%%=*}
     mkdir "$work/$name"
     hdiutil create -quiet -size 200m -fs "${spec#*=}" -volname "simee-$name" "$work/$name.dmg"
-    hdiutil attach -quiet -nobrowse -owners on -mountpoint "$work/$name" "$work/$name.dmg"
+    # exFAT has no owners: with them on, its files may be nobody's, and closed to this user.
+    owners=on
+    [ "$name" != exfat ] || owners=off
+    hdiutil attach -quiet -nobrowse -owners "$owners" -mountpoint "$work/$name" "$work/$name.dmg"
     mounted+=("$work/$name")
     add "$name"
   done

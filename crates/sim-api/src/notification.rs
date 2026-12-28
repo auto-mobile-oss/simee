@@ -37,6 +37,8 @@ const OPENS: usize = 4;
 /// The most rows one iOS `clear_all` swipes away.
 const MAX_CLEARED: usize = 100;
 const REPLY: &str = "Reply";
+/// The most characters of a style's text an error names.
+const MAX_NAMED: usize = 80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -148,23 +150,53 @@ fn text<'a>(n: &'a Value, field: &str) -> Option<&'a str> {
 }
 
 fn item(n: &Value) -> Item<'_> {
-    Item { key: text(n, "key"), app: text(n, "bundle_id"), title: text(n, "title"), text: text(n, "text") }
+    let mut drawn: Vec<&str> = ["big_text", "conversation_title"].into_iter().filter_map(|k| text(n, k)).collect();
+    drawn.extend(list(n, "lines").filter_map(Value::as_str));
+    drawn.extend(list(n, "entries").flat_map(|e| [text(e, "sender"), text(e, "text")]).flatten());
+    Item { key: text(n, "key"), app: text(n, "bundle_id"), title: text(n, "title"), text: text(n, "text"), drawn }
 }
 
-/// The title the shade shows for a listed notification: a conversation's own, where the list has the
-/// last sender after it (`Lunch club: Bob`).
-fn shown_title(n: &Value) -> Option<&str> {
-    text(n, "conversation").filter(|t| !t.is_empty()).or_else(|| text(n, "title"))
+fn list<'a>(n: &'a Value, field: &str) -> impl Iterator<Item = &'a Value> {
+    n[field].as_array().into_iter().flatten()
+}
+
+/// What a row may show for `n`, title and text, most telling first: its style's content, which its
+/// own title and text may leave out (#5637). A conversation shows its last message.
+fn drawn_as(n: &Value) -> Vec<(Option<&str>, Option<&str>)> {
+    let mut out = Vec::new();
+    if let Some(last) = list(n, "entries").last() {
+        let said = text(last, "text");
+        out.extend([text(last, "sender"), text(n, "conversation_title")].into_iter().flatten().map(|t| (Some(t), said)));
+    }
+    let first = list(n, "lines").next().and_then(Value::as_str);
+    out.extend([text(n, "big_text"), first].into_iter().flatten().map(|t| (text(n, "title"), Some(t))));
+    out
 }
 
 /// What tells two listed notifications apart to a person looking at the shade.
 fn reads_as(a: &Value, b: &Value) -> bool {
-    shown_title(a) == shown_title(b) && a["text"] == b["text"]
+    ["title", "text", "big_text", "lines", "conversation_title", "entries"].iter().all(|k| a[k] == b[k])
 }
 
 /// A notification in an error: its title, else its text.
-fn name(title: Option<&str>, text: Option<&str>) -> String {
+fn called(title: Option<&str>, text: Option<&str>) -> String {
     format!("`{}`", title.or(text).unwrap_or("(no title)"))
+}
+
+/// [`called`] for a listed one, and what its style draws that neither says.
+fn name(n: &Value) -> String {
+    let (title, body) = (text(n, "title"), text(n, "text"));
+    let own = called(title, body);
+    let drawn = match list(n, "entries").last() {
+        Some(e) => [text(e, "sender"), text(e, "text")].into_iter().flatten().collect::<Vec<_>>().join(": "),
+        None => text(n, "big_text").or_else(|| list(n, "lines").next()?.as_str()).unwrap_or_default().to_owned(),
+    };
+    let said = |s: &str| title.is_some_and(|t| t.contains(s)) || body.is_some_and(|t| t.contains(s));
+    if drawn.is_empty() || said(&drawn) || list(n, "entries").last().and_then(|e| text(e, "text")).is_some_and(said) {
+        return own;
+    }
+    let short: String = drawn.chars().take(MAX_NAMED).collect();
+    format!("{own} (`{short}{}`)", if short.len() < drawn.len() { "…" } else { "" })
 }
 
 struct Tray<'a> {
@@ -363,7 +395,7 @@ impl<'a> Tray<'a> {
         })?;
         self.waited_ms = self.io.now_ms().saturating_sub(self.start);
         let hit = hit.ok_or_else(|| {
-            let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(|n| name(text(n, "title"), text(n, "text"))).collect();
+            let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(name).collect();
             format!("no notification matches after {} ms; the device lists {}", req.timeout_ms, list_or_none(&names))
         })?;
         let mut out = json!({"notification": hit});
@@ -401,12 +433,17 @@ impl<'a> Tray<'a> {
         if alike(reads_as).any(|o| o["bundle_id"] != n["bundle_id"]) {
             return Err("another app's notification reads the same, and the shade can't tell them apart: dismiss that one first".into());
         }
-        let own_title = !alike(|a, b| shown_title(a) == shown_title(b)).any(|o| o["group_summary"] != json!(true));
+        let own_title = !alike(|a, b| a["title"] == b["title"]).any(|o| o["group_summary"] != json!(true));
+        // One of the app's that has the same title and text but draws something else: its row could
+        // be taken for this one, so only what the style draws names it.
+        let twin =
+            alike(|a, b| a["title"] == b["title"] && a["text"] == b["text"] && !reads_as(a, b)).any(|o| o["group_summary"] != json!(true));
         let mut opened: Vec<String> = Vec::new();
         let mut last = Vec::new();
         for _ in 0..MAX_MOVES {
             let frame = self.read()?;
-            let row = tray::shade_row(&frame, shown_title(n), text(n, "text"), own_title);
+            let row = drawn_as(n).into_iter().find_map(|(title, text)| tray::shade_row(&frame, title, text, false));
+            let row = row.or_else(|| tray::shade_row(&frame, text(n, "title"), text(n, "text"), own_title).filter(|_| !twin));
             // Its own group first; without a row, any group may hold it.
             let groups: Vec<&Node> = match row {
                 Some(r) => r.group.into_iter().collect(),
@@ -435,7 +472,7 @@ impl<'a> Tray<'a> {
             self.act(window, &scroller.key, "scroll_forward", json!({}))?;
             self.io.sleep_ms(2 * POLL_MS);
         }
-        Err(format!("the notification service lists {}, but the shade shows no row for it", name(text(n, "title"), text(n, "text"))))
+        Err(format!("the notification service lists {}, but the shade shows no row for it", name(n)))
     }
 
     fn button_android(&mut self, n: &Value, label: &str) -> Result<(), String> {
@@ -461,7 +498,7 @@ impl<'a> Tray<'a> {
 
     /// Dismisses `n` and waits until the service no longer lists it.
     fn dismiss_android(&mut self, n: &Value) -> Result<(), String> {
-        let title = name(text(n, "title"), text(n, "text"));
+        let title = name(n);
         let (frame, window, key) = self.row_android(n)?;
         let row = node(&frame, window, &key)?;
         // Two that read the same can go in either order.
@@ -582,7 +619,7 @@ impl<'a> Tray<'a> {
             tray::append_page(&mut seen, next.clone());
             page = next;
         }
-        let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(|r| name(r.title.as_deref(), r.text.as_deref())).collect();
+        let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(|r| called(r.title.as_deref(), r.text.as_deref())).collect();
         Err(format!("no notification matches after {} ms; Notification Center shows {}", req.timeout_ms, list_or_none(&names)))
     }
 
@@ -596,7 +633,7 @@ impl<'a> Tray<'a> {
         }
         let alone = |r: &TrayRow| !r.stacked && r.title == row.title && r.text == row.text;
         let single = self.until(STEP_MS, |t| Ok(tray::tray_rows(&t.read()?).into_iter().find(alone)))?;
-        single.ok_or_else(|| format!("the stack of {} didn't open", name(row.title.as_deref(), row.text.as_deref())))
+        single.ok_or_else(|| format!("the stack of {} didn't open", called(row.title.as_deref(), row.text.as_deref())))
     }
 
     /// Opens the notification. iOS 27 answers the first tap with an Open button beside the row.
@@ -617,7 +654,7 @@ impl<'a> Tray<'a> {
             }
             self.io.sleep_ms(2 * POLL_MS);
         }
-        Err(format!("{} was tapped, but Notification Center is still up", name(row.title.as_deref(), row.text.as_deref())))
+        Err(format!("{} was tapped, but Notification Center is still up", called(row.title.as_deref(), row.text.as_deref())))
     }
 
     /// Holds the row for its buttons and presses the one that says `label`; answers its own label.
@@ -657,7 +694,7 @@ impl<'a> Tray<'a> {
             Ok(None)
         })?;
         gone.ok_or_else(|| {
-            format!("{} was swiped away, but Notification Center still shows it", name(row.title.as_deref(), row.text.as_deref()))
+            format!("{} was swiped away, but Notification Center still shows it", called(row.title.as_deref(), row.text.as_deref()))
         })
     }
 

@@ -37,8 +37,6 @@ struct Phone {
     /// The titles a closed group or stack holds.
     grouped: Vec<&'static str>,
     expanded: bool,
-    /// Conversations with a title of their own: that title, and the last sender the list adds to it.
-    senders: Vec<(&'static str, &'static str)>,
     /// The row held open, whose buttons show; its reply field and what it holds.
     held: Option<String>,
     field: bool,
@@ -215,10 +213,8 @@ impl Io for Phone {
                     self.notes.push(note);
                 }
                 let list = self.notes.iter().map(|(title, text, clearable, buttons)| {
-                    let sender = self.senders.iter().find(|s| s.0 == *title);
-                    let listed = sender.map_or((*title).to_owned(), |s| format!("{title}: {}", s.1));
-                    json!({"key": format!("0|a.chat|{title}"), "bundle_id": "a.chat", "title": listed, "text": text, "ongoing": !clearable,
-                        "conversation": sender.map(|s| s.0), "clearable": clearable, "group_summary": false, "actions": buttons})
+                    json!({"key": format!("0|a.chat|{title}"), "bundle_id": "a.chat", "title": title, "text": text, "ongoing": !clearable,
+                        "clearable": clearable, "group_summary": false, "actions": buttons})
                 });
                 let mut list: Vec<Value> = list.collect();
                 if !self.grouped.is_empty() {
@@ -339,18 +335,6 @@ fn android_replies_in_the_rows_field() {
     assert_eq!((&r["button"], f.typed.as_deref(), f.field, f.open), (&json!("Reply"), Some("At noon"), false, false));
 }
 
-/// The list has a group conversation as `Lunch club: Bob`; its row in the shade says `Lunch club`.
-#[test]
-fn android_finds_a_conversations_row_by_its_own_title() {
-    let club = || Phone { senders: vec![("Lunch club", "Bob")], ..Phone::showing(&[("Lunch club", "Booked"), ("Ada", "Booked")]) };
-    let mut f = club();
-    let r = f.call(json!({"action": "reply", "title": "Lunch club: Bob", "reply": "At noon"})).expect("sent");
-    assert_eq!((&r["notification"]["conversation"], f.typed.as_deref()), (&json!("Lunch club"), Some("At noon")));
-    let mut f = club();
-    f.call(json!({"action": "dismiss", "title": "lunch club"})).expect("gone");
-    assert_eq!(f.notes.iter().map(|n| n.0).collect::<Vec<_>>(), ["Ada"]);
-}
-
 #[test]
 fn android_clears_what_can_be_cleared() {
     let mut f = Phone { grouped: vec!["Ada", "Bob"], ..Phone::showing(&TWO) };
@@ -415,4 +399,68 @@ fn ios_dismisses_clears_and_replies() {
     assert_eq!((&r["button"], f.typed.as_deref(), f.field, f.open), (&json!("Reply"), Some("At noon"), false, false));
     let e = iphone(&TWO).call(json!({"action": "tap", "title": "Ada", "button": "Archive"})).expect_err("no such button");
     assert!(e.contains("no button `Archive`; it shows Reply"), "{e}");
+}
+
+/// Three of an app's notifications whose own title and text are a count (#5637): the summary, a
+/// conversation and an inbox.
+struct Styled(Phone);
+
+fn styled() -> Vec<Value> {
+    let note = |key: &str, summary: bool, more: Value| {
+        let mut n = json!({"key": key, "bundle_id": "a.shop", "title": "1 new update", "text": "ada@example.com", "clearable": true,
+            "group_summary": summary, "actions": [], "big_text": null, "lines": [], "conversation_title": null, "entries": []});
+        n.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+        n
+    };
+    let said =
+        json!([{"sender": "Bo", "text": "Order 5518 is packed"}, {"sender": "Ada Lovelace", "text": "Order 5519 is out for delivery"}]);
+    vec![
+        note("g", true, json!({})),
+        note("chat", false, json!({"entries": said})),
+        note("inbox", false, json!({"lines": ["Order 5520 is late"]})),
+    ]
+}
+
+impl Io for Styled {
+    fn observe(&mut self) -> Result<Value, String> {
+        self.0.observe()
+    }
+    fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        if method == "notifications" {
+            // The conversation goes when its row does.
+            let all = styled().into_iter().filter(|n| n["key"] != "chat" || self.0.notes.iter().any(|n| n.0 == "Ada Lovelace"));
+            return Ok(json!({"notifications": all.collect::<Vec<_>>(), "backend_used": "native"}));
+        }
+        self.0.send(method, call)
+    }
+    fn now_ms(&mut self) -> u64 {
+        self.0.now
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        self.0.now += ms;
+    }
+    fn canceled(&mut self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn android_finds_and_acts_on_what_a_style_draws() {
+    let shown: [(&str, &str); 2] = [("1 new update", "ada@example.com"), ("Ada Lovelace", "Order 5519 is out for delivery")];
+    let mut f = Styled(Phone::showing(&shown));
+    let mut call = |p: Value| {
+        let req = Request::parse(&p).expect("reads");
+        run(&mut f, Platform::Android, &p, &req).map(|v| (v, f.0.notes.len()))
+    };
+    for (contains, key) in [("5519", "chat"), ("ada lovelace", "chat"), ("5518", "chat"), ("5520", "inbox")] {
+        let (r, _) = call(json!({"action": "find", "contains": contains})).expect(contains);
+        assert_eq!(r["notification"]["key"], key, "{contains}");
+    }
+    let e = call(json!({"action": "find", "contains": "9999", "timeout_ms": 200})).expect_err("none");
+    assert!(e.contains("`1 new update` (`Ada Lovelace: Order 5519 is out for delivery`)") && e.contains("(`Order 5520 is late`)"), "{e}");
+    // The row that reads as another's title and text is not the inbox's.
+    let e = call(json!({"action": "tap", "contains": "5520"})).expect_err("no row of its own");
+    assert!(e.contains("the shade shows no row for it"), "{e}");
+    let (_, left) = call(json!({"action": "dismiss", "contains": "5519"})).expect("dismissed");
+    assert_eq!(left, 1, "its own row, not the one that shows the count");
 }

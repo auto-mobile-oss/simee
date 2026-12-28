@@ -2092,7 +2092,7 @@ fn a_conversation_is_driven(call: &mut dyn FnMut(&str, serde_json::Value) -> ser
     use serde_json::json;
     playground_press(call, "post_message");
     let n = &playground_lists(call, 1)[0];
-    assert_eq!((&n["title"], &n["text"], &n["conversation"]), (&json!("Ada"), &json!("Lunch at noon?"), &json!(null)), "{n}");
+    assert_eq!((&n["title"], &n["text"], &n["conversation_title"]), (&json!("Ada"), &json!("Lunch at noon?"), &json!(null)), "{n}");
     assert_eq!((&n["actions"], &n["clearable"]), (&json!(["Reply"]), &json!(true)), "{n}");
     let ada = |action: &str| json!({"action": action, "bundle_id": PLAYGROUND, "title": "Ada", "backend": backend});
     let mut reply = ada("reply");
@@ -2139,7 +2139,7 @@ fn playground_notifications_are_found_opened_answered_and_cleared() {
         playground_press(call, "post_group");
         let n = &playground_lists(call, 1)[0];
         assert_eq!(
-            (&n["title"], &n["text"], &n["conversation"]),
+            (&n["title"], &n["text"], &n["conversation_title"]),
             (&json!("Lunch club: Grace"), &json!("Booked a table"), &json!("Lunch club")),
             "{n}"
         );
