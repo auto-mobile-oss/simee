@@ -254,7 +254,8 @@ final class PrototypeAudioRecorderTests: XCTestCase {
         func spec(_ button: String, on: String = "{}") throws -> PrototypeSpec {
             try decodeSpec("""
             {"id":"p","window":{"placement":{"type":"fullscreen"}},"data":{},
-             "requires":{"platform":["audioRecorder"]},"platform":{"on":\(on)},
+             "requires":{"platform":["audioRecorder"],"permissions":[{"name":"microphone","purpose":"To record."}]},
+             "platform":{"on":\(on)},
              "root":{"type":"column","children":[\(button)]}}
             """)
         }
