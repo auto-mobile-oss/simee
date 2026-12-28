@@ -169,7 +169,7 @@ fn kind(clone: bool, first: bool) -> &'static str {
 /// has no `launchd_sim` bootstrap record.
 fn first_boot(platform: Platform, id: &str, set: Option<&Path>, android: &Android) -> bool {
     match platform {
-        Platform::Android => android.device(id).ok().and_then(|d| d.state_dir()).is_some_and(|d| !d.join("userdata.img").exists()),
+        Platform::Android => android.device(id).ok().and_then(|d| d.state_dir()).is_some_and(|d| !emu_avd::golden_clone::has_user_data(&d)),
         Platform::Ios => set.is_some_and(|set| !set.join(id).join("data/var/run/launchd_bootstrap.plist").exists()),
     }
 }

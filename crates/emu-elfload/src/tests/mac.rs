@@ -138,13 +138,32 @@ fn write_of_thread_pointer() {
     }
 }
 
+/// A library's own `svc`, without the C library: the answer is the kernel's, and nothing but x0 changes.
 #[test]
 fn supervisor_call() {
-    if ends("mac::supervisor_call", "made.so called the instruction svc (a Linux system call), which the host doesn't have") {
+    let run = |before: &[u32], number: u32, after: &[u32]| {
         let mut m = Made::new();
-        m.code(&[0xd400_0001]);
-        on_load(&load(&m).unwrap());
+        // movz x8, #number; svc #0; and ret at the end
+        m.code(&[before, &[0xd280_0008 | number << 5, 0xd400_0001], after, &[0xd65f_03c0]].concat());
+        on_load(&load(&m).unwrap())
+    };
+    assert_eq!(run(&[], 172, &[]), std::process::id() as i32, "getpid");
+    // movn x0, #0
+    assert_eq!(run(&[0x9280_0000], 57, &[]), -9, "close(-1) is EBADF, below 0");
+    // movz x1, #7 and x17, #5; then add x0, x1, x17; add x0, x0, x8
+    assert_eq!(run(&[0xd280_00e1, 0xd280_00b1], 178, &[0x8b11_0020, 0x8b08_0000]), 7 + 5 + 178, "the other registers stay");
+    if ends("mac::supervisor_call", "syscall: the number 219 is not supported on the host") {
+        run(&[], 219, &[]);
     }
+}
+
+/// A Mac ends a process that reads the size of its caches' lines, as every library that changes code does.
+#[test]
+fn the_size_of_a_cache_line() {
+    let mut m = Made::new();
+    // mrs x0, CTR_EL0; mrs x9, CTR_EL0; sub x9, x9, x0; add x0, x0, x9; ret
+    m.code(&[0xd53b_0020, 0xd53b_0029, 0xcb00_0129, 0x8b09_0000, 0xd65f_03c0]);
+    assert_eq!(on_load(&load(&m).unwrap()), 0x4_0004);
 }
 
 #[test]

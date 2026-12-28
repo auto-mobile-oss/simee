@@ -107,7 +107,9 @@ bench_load_start clones=0
 pid=${BENCH_PIDS[0]%%|*}
 t0=$SECONDS
 bench_stop_pid "$pid" 30
-kill -0 "$pid" 2>/dev/null && echo alive
+# Still there when bench_stop_pid couldn't tell it is ours (no `ps`): it would burn a core for good. It is this
+# shell's own child, so its pid can't have gone to another program.
+kill -KILL "$pid" 2>/dev/null && echo alive
 echo "$BENCH_LOAD $((SECONDS - t0))"
 SH
 burn=$(bash "$work/burn.sh" "$here/bench/lib.sh" "$work" 2>/dev/null)

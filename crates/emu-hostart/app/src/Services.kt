@@ -47,9 +47,26 @@ private fun sharedStorage(at: File): android.os.storage.StorageVolume {
   }.toTypedArray()) as android.os.storage.StorageVolume
 }
 
-/** No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. */
-class Offline(os: libcore.io.Os) : libcore.io.ForwardingOs(os) {
+/**
+ * No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. And /data, which SQLite
+ * libraries ask the block size of and apps the free space of, is the disk the app's files are on.
+ */
+class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
+  override fun statvfs(path: String?): android.system.StructStatVfs = super.statvfs(if (path == "/data") data else path)
+
+  override fun open(path: String?, flags: Int, mode: Int): java.io.FileDescriptor {
+    // A Mac has none of /proc: the loader makes what an app's libraries get of it too.
+    val made = if (Natives.hasLoader && path != null && path.startsWith("/proc/") && flags and android.system.OsConstants.O_ACCMODE == 0) Natives.proc(path) else -1
+    if (made >= 0) return java.io.FileDescriptor().apply { set("descriptor", made) }
+    return super.open(if (path == "/proc/self/cmdline" || path == "/proc/${android.os.Process.myPid()}/cmdline") "$data/cmdline" else path, flags, mode)
+  }
+
+  override fun gettid(): Int = if (Natives.hasLoader) Natives.threadId() else super.gettid()
+
   override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<java.net.InetAddress> {
+    // An address in numbers, which nobody has to be asked for, and this phone itself.
+    if (hints != null && hints.ai_flags and android.system.OsConstants.AI_NUMERICHOST != 0) return super.android_getaddrinfo(node, hints, netId)
+    if (node == null || node == "localhost") return arrayOf(java.net.InetAddress.getLoopbackAddress())
     StoodIn.add(StoodIn.OUTSIDE, "the network: a name to look up")
     throw android.system.GaiException("android_getaddrinfo", android.system.OsConstants.EAI_NODATA)
   }
@@ -149,6 +166,15 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
   val provider = mapOf<String, Answer>("call" to { _ -> Bundle() })
   return mapOf(
     "package" to app.answers,
+    "notification" to
+      mapOf<String, Answer>(
+        // In the run's output too: it often says why an app went no further.
+        "enqueueTextToast" to { a ->
+          println("toast: ${a[2]}")
+          StoodIn.add(StoodIn.OUTSIDE, "a toast: said in the output, not shown")
+          true
+        },
+      ),
     "activity" to
       mapOf<String, Answer>(
         "getContentProvider" to { a ->
@@ -166,6 +192,27 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
           println("wtf, ${a[1]}: ${(a[3] as android.app.ApplicationErrorReport.CrashInfo).stackTrace}")
           StoodIn.add(StoodIn.SERVICE, "android.app.IActivityManager.handleApplicationWtf")
           false
+        },
+        // The one process there is, in front.
+        "getRunningAppProcesses" to { _ ->
+          listOf(android.app.ActivityManager.RunningAppProcessInfo(app.info.processName, android.os.Process.myPid(), arrayOf(app.name)).apply {
+            uid = app.info.uid
+            importance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+          })
+        },
+        // This process, whose memory is not the phone's to count: what its Java objects take. And a phone with memory to spare.
+        "getProcessMemoryInfo" to { a ->
+          val used = Runtime.getRuntime().run { totalMemory() - freeMemory() } / 1024
+          Array((a[0] as IntArray).size) { android.os.Debug.MemoryInfo().apply { dalvikPss = used.toInt(); dalvikPrivateDirty = used.toInt() } }
+        },
+        "getMemoryInfo" to { a ->
+          (a[0] as android.app.ActivityManager.MemoryInfo).apply {
+            totalMem = 8L shl 30
+            advertisedMem = totalMem
+            availMem = 4L shl 30
+            threshold = 256L shl 20
+          }
+          null
         },
         // The app was installed a moment ago: this is its first process.
         "getHistoricalProcessExitReasons" to { _ -> ParceledListSlice.emptyList<android.os.Parcelable>() },

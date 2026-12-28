@@ -211,7 +211,7 @@ on 27.2). Glass buttons come out slightly lighter than in the simulator. The cau
 shader compiler. In this order:
 
 1. Done: the walk on iOS 26.5. The fakes needed small additions, not a rewrite.
-2. Next, a `host_app`-style method for iOS, with simee's own tree reader. Run `uses` against each new runtime first: it names
+2. Next, `host_app` for iOS ([design/host-app-ios.md](../design/host-app-ios.md)). Run `uses` against each new runtime first: it names
    the interfaces that moved, though not the changes in behavior.
 
 Tests that need the share sheet, a picker, web views, the keyboard, notifications or StoreKit stay on a

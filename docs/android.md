@@ -2681,8 +2681,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   the last moments can still be in the drive's cache when the power goes. The power cuts were tested on Linux, none on a Mac.
 - **What `-disk-cache auto` costs.** Boots take about as long as with `unsafe`. Large
   writes on Linux wait for the drive: an install, push or copy of a gigabyte can take a few times as long on a slow one, and hardly
-  longer on a fast one. Making a device from its image's golden on Linux waits until the drive has the copy, a second or more where
-  the file system has no copy-on-write files (ext4); that wait is to go before the next release (#5786). On a Mac the difference was
+  longer on a fast one. Making a device from its image's golden doesn't wait for the drive on Linux: its next start
+  puts the copy there while it boots, and makes it again from the golden if the host stopped before that (#5786). On a Mac the difference was
   small. This comes from shared machines and a Mac in use, so [benchmarks.md](benchmarks.md) has no row for it yet.
 - **To go back,** start `emu` with `-disk-cache unsafe`, or set `SIMEE_DISK_CACHE=unsafe` for every device simee boots. An existing
   device can change at any start. What a power cut then takes is in [farm.md](farm.md#with-no-notice).
