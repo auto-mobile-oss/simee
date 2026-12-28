@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# One device, booted where storage options put it (#5611, #5613, #5614):
+# One device, booted where storage options put it (#5611, #5612, #5613, #5614):
 #
 #   scripts/ci/storage-boot.sh <simee> <output dir>
 #
 # Linux with KVM, root through sudo, and ANDROID_HOME with an API 36 image.
 #   1. Every directory simee has an option for is redirected. The device is made, booted, written to and shut
 #      down, and nothing may appear in the home, temporary and runtime directories but what other tools own.
-#   2. `simee relocate` moves it to a volume of its own with XFS, then to one with exFAT, which has no holes,
+#   2. Android's own tools see the same devices as simee: `adb` the running one, `avdmanager` (in the SDK, with
+#      ANDROID_AVD_HOME as docs/api.md says) simee's, and simee and `emu` the one `avdmanager` makes (#5612).
+#   3. `simee relocate` moves it to a volume of its own with XFS, then to one with exFAT, which has no holes,
 #      sockets or private files. On each it boots with its data, and nothing is left where it was.
 set -euo pipefail
 simee=$(realpath "${1:?simee}") out=${2:?output dir}
@@ -59,11 +61,35 @@ strays() {
 serial() { "$adb" devices | sed -n 's/^\(emulator-[0-9]*\).*/\1/p'; }
 sh_in() { "$adb" -s "$(serial)" shell "$@" | tr -d '\r'; }
 
+# has WHAT NAME COMMAND...: the command's output names it.
+has() {
+  local what=$1 name=$2 got
+  shift 2
+  got=$("$@" 2>&1) || fail "$what failed: $got"
+  grep -qw -- "$name" <<<"$got" || fail "$what doesn't show $name: $got"
+}
+# In a home of its own: what these tools write there isn't simee's.
+tools() {
+  local manager=$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager home=$work/tools-home
+  mkdir "$home"
+  has "adb devices" "$(serial)" "$adb" devices
+  has "avdmanager list avd" "Name: one" env HOME="$home" ANDROID_AVD_HOME="$SIMEE_AVD_DIR" "$manager" list avd
+  has "avdmanager list avd" "$SIMEE_AVD_DIR/one.avd" env HOME="$home" ANDROID_AVD_HOME="$SIMEE_AVD_DIR" "$manager" list avd
+  env HOME="$home" ANDROID_AVD_HOME="$SIMEE_AVD_DIR" "$manager" create avd -n theirs \
+    -k "system-images;android-36;google_apis;x86_64" -d pixel_7 </dev/null
+  has "simee list" theirs "$simee" list
+  has "emu -list-avds" theirs "$(dirname "$simee")/emu" -list-avds
+  has "emu -list-avds" one "$(dirname "$simee")/emu" -list-avds
+  "$simee" delete theirs
+  [ ! -e "$SIMEE_AVD_DIR/theirs.avd" ] || fail "simee left files of the AVD that avdmanager made"
+}
+
 "$simee" create one --platform android --system-image 36 --ram-mb 2048
 "$simee" boot one --timeout 300
 sh_in "settings put global simee_storage kept"
 "$simee" screenshot one "$out/first.png"
 strays running
+tools
 # Android writes a changed setting to its file up to 2 s later. The file is written right before the shutdown,
 # with no `sync`: that it lasts is simee's to see to.
 sleep 3
@@ -76,7 +102,7 @@ done
 {
   echo "| Where | File system | The device |"
   echo "|---|---|---|"
-  echo "| redirected directories | $(stat -f -c %T "$SIMEE_AVD_DIR") | made and booted; nothing written elsewhere |"
+  echo "| redirected directories | $(stat -f -c %T "$SIMEE_AVD_DIR") | made and booted; nothing written elsewhere; adb and avdmanager see it |"
 } | tee "$out/table.md"
 
 # moved NAME MKFS...: to a new volume, and up there with its data.

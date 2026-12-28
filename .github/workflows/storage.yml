@@ -1,7 +1,7 @@
 name: Storage
 
 # A device booted with every directory redirected, then moved to other file systems and booted there
-# (scripts/ci/storage-boot.sh; #5611, #5613, #5614), and the checks of scripts/check-volumes.sh on macOS's
+# (scripts/ci/storage-boot.sh; #5611, #5612, #5613, #5614), and the checks of scripts/check-volumes.sh on macOS's
 # file systems, which ci.yml's Linux jobs run on Linux's.
 
 on:
@@ -63,6 +63,9 @@ jobs:
           target/release/simee tooling setup --platform android --plan --json > plan.json
           token=$(python3 -I -c 'import json; print(json.load(open("plan.json"))["plan_token"])')
           target/release/simee tooling setup --platform android --plan-token "$token"
+          # The runner's own avdmanager, in this SDK: it uses the one it is in.
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          cp -R /usr/local/lib/android/sdk/cmdline-tools/latest "$ANDROID_HOME/cmdline-tools/latest"
           df -h "$RUNNER_TEMP"
       - name: Boot it everywhere
         run: scripts/ci/storage-boot.sh target/release/simee storage
