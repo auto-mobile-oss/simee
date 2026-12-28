@@ -24,6 +24,7 @@ cp "$here/ondevice-build.sh" "$here/ondevice-test-failures.py" "$work/scripts/"
 cat >"$work/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_BAZEL_LOG"
+[[ " $* " != *" build "*" --config=rbe-android "* || -z ${FAKE_GROTZ_EXIT:-} ]] || exit "$FAKE_GROTZ_EXIT"
 case " $* " in
   " test "*) [ -z "${FAKE_BAZEL_FAILS:-}" ] || { bash "$FAKE_BAZEL_FAILS"; exit 3; } ;;
   *" cquery "*//ondevice/ios:fixtures*)
@@ -73,6 +74,32 @@ check "no release key: nothing is signed" "$(grep -q ' sign ' "$work/log" || ech
 run BAZEL_FLAGS=--config=cache -- --bazel --test android
 check "--test runs the modules' tests, with BAZEL_FLAGS" \
   "$(grep -q '^test --config=android --config=cache //ondevice/android:apks .*//ondevice/android/protocol:tests .*//ondevice/android/control-proxy:tests$' "$work/log" && echo ok)"
+
+# grotz (#4433): used when its address is known and the caller names no config, with a build here when it fails.
+rc="$work/home/.config/simee/grotz.bazelrc"
+mkdir -p "${rc%/*}"
+echo 'build:rbe --remote_executor=grpcs://example.invalid' >"$rc"
+run -- android
+check "builds on grotz when its address is in the home directory" \
+  "$(grep -qx -- "--bazelrc=$rc build --config=android --config=rbe-android //ondevice/android:apks" "$work/log" &&
+    grep -q -- "^--bazelrc=$rc cquery --config=android --config=rbe-android " "$work/log" && echo ok)"
+run BAZEL_FLAGS=--config=ci -- android
+check "--config=ci doesn't keep a build off grotz" "$(grep -q -- ' build --config=android --config=rbe-android --config=ci ' "$work/log" && echo ok)"
+run SIMEE_GROTZ=off -- android
+check "SIMEE_GROTZ=off builds here" "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && echo ok)"
+run BAZEL_FLAGS=--config=cache -- android
+check "a caller's own config is left alone" "$(grep -qx 'build --config=android --config=cache //ondevice/android:apks' "$work/log" && echo ok)"
+echo 'build:rbe --remote_executor=grpcs://example.invalid' >"$work/user.bazelrc"
+run -- android
+check "a checkout's own user.bazelrc comes first" "$(grep -qx 'build --config=android --config=rbe-android //ondevice/android:apks' "$work/log" && echo ok)"
+rm "$work/user.bazelrc"
+run FAKE_GROTZ_EXIT=34 -- android
+check "builds here when grotz fails, and lists that build's APKs" \
+  "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && grep -q '^cquery --config=android --output' "$work/log" &&
+    grep -q 'grotz failed' "$work/stderr" && [ "$(wc -l <"$work/stdout")" -eq 4 ] && echo ok)"
+run FAKE_GROTZ_EXIT=1 -- android
+check "a build that fails on grotz isn't tried again here" "$([ "$(wc -l <"$work/log")" -eq 1 ] && echo ok)"
+rm "$rc"
 
 # A failed run names its failed tests from their reports, whatever Bazel showed (#5027).
 logs="$work/bazel-testlogs/ondevice/android"

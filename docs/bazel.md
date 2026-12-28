@@ -29,6 +29,9 @@ build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/<laptop|ci>
 build:rbe --remote_executor=grpcs://<app>.fly.dev
 ```
 
+`scripts/ondevice-build.sh` also reads these four lines from `~/.config/simee/grotz.bazelrc` (mode 600), so one
+file serves every checkout and worktree on a machine. A `user.bazelrc` in the checkout comes first.
+
 CI is `.github/workflows/bazel.yml`. It runs on main and on pull requests that touch the crates
 or the Bazel files, using the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part
 of `ci-ok`. Its summary gives Bazel's time. A push to main and a manual run (`workflow_dispatch`)
@@ -203,6 +206,12 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   as the host has cores, with the Build Tools API and incremental compilation on, and Android's
   resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
   only what Kotlin's incremental compiler says changed.
+- **On grotz, from Linux or a Mac** (#4431, #4433). With grotz's address on the machine ("Using grotz"),
+  `scripts/ondevice-build.sh android` compiles and tests there with `--config=rbe-android`; only Bazel's own server
+  runs here. That config makes every tool Linux's: the platform tools run on (`--host_platform`), the JDK and the
+  Android build tools (`SIMEE_ANDROID_SDK_TOOLS=linux`, `bazel/android/sdk.bzl`). `SIMEE_GROTZ=off` builds here, a
+  `--config=cache` or `rbe` in `BAZEL_FLAGS` replaces the choice, and when grotz fails or can't be reached the script builds here by itself. The
+  release key's signing always runs here. By hand: `bazel --bazelrc=$HOME/.config/simee/grotz.bazelrc build --config=android --config=rbe-android //ondevice/android:apks`.
 - **Maven versions.** `ondevice/android/maven.MODULE.bazel` is where they are: every artifact the
   BUILD files name and every one those need, each at one version for the whole build.
   `maven_install.json` is its lock. To bump one, or every one a BOM names, run
