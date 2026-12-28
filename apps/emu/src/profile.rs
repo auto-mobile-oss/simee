@@ -1,4 +1,4 @@
-//! Which display a boot on x86_64 Linux gives the guest (#1655), on simee's own board or in QEMU: the
+//! Which display a boot on x86_64 Linux gives the guest (#1655): the
 //! AVD's own, or the `software-lite` profile's 540x960 at 30 Hz.
 //!
 //! Without KVM (software mode) the guest's CPU and SwiftShader's frames share the host's few cores, and a 30 Hz
