@@ -19,30 +19,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  lock:
-    # A pull request from a fork gets a read-only token. Only collaborators can open one.
-    if: github.event_name == 'issues' || github.event.pull_request.head.repo.full_name == github.repository
+  issue:
+    if: github.event_name == 'issues'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      issues: write # locks and unlocks
-      pull-requests: write # the same on a pull request
+      issues: write # locks and unlocks an issue
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          ISSUE: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}
         run: |
           set -euo pipefail
-          state=closed
-          if [[ $EVENT == issues ]]; then
-            state=$(gh api "repos/$REPO/issues/$NUMBER" --jq .state)
-          fi
+          state=$(gh api "$ISSUE" --jq .state)
           if [[ $state == closed ]]; then
-            gh api -X PUT "repos/$REPO/issues/$NUMBER/lock" --silent
-            echo "#$NUMBER: locked"
+            gh api -X PUT "$ISSUE/lock" --silent
           else
-            gh api -X DELETE "repos/$REPO/issues/$NUMBER/lock" --silent
-            echo "#$NUMBER: unlocked"
+            gh api -X DELETE "$ISSUE/lock" --silent
           fi
+          echo "$ISSUE: $state"
+
+  pull-request:
+    # A pull request from a fork gets a read-only token. Only collaborators can open one.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # locks a pull request; issues: write alone is refused there
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          THREAD: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}
+        run: gh api -X PUT "$THREAD/lock" --silent
