@@ -88,8 +88,7 @@ options:
                     second, 10 times by default; any failure ends the launch)
   -quit-after-boot T
                     exit 0 as soon as the guest reports boot completed (T, a positive number of
-                    seconds, is checked; as in stock, it never ends a boot early). Not in QEMU
-                    (EMU_X86_BOARD=qemu on x86_64 Linux)
+                    seconds, is checked; as in stock, it never ends a boot early)
   -delay-adb        hold adb clients (the device shows offline) until the guest reports boot
                     completed, as stock's help says (stock 37.2.13 doesn't hold vsock adbd)
   -shell            the guest console on this terminal: stdin goes to it, its output to stdout,
@@ -145,9 +144,7 @@ options:
                     the same
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
-                    (simee's own CPU); -no-accel is -accel off. EMU_X86_BOARD=qemu runs the guest
-                    in QEMU instead, on KVM or in its TCG, for one release, and has -provision
-                    fetch a QEMU
+                    (simee's own CPU); -no-accel is -accel off
   -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
                     sync once when the machine stops) or fsync; SIMEE_DISK_CACHE sets it
                     for a boot without the flag
@@ -186,7 +183,7 @@ options:
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
                     these, #535); the NAT and eth0 are unchanged. Apple silicon,
-                    and x86_64 Linux (not in QEMU)
+                    and x86_64 Linux
   -bt-netsim GROUP  bridge Bluetooth to GROUP's netsimd (#435): devices in one group discover and
                     pair with each other, as stock emulators on one host do. emu joins the group's
                     netsimd or starts the SDK's (emulator/netsimd); it stops itself 15 s after its

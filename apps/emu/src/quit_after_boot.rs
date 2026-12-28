@@ -30,21 +30,6 @@ pub fn parse(value: &str) -> Result<u32, String> {
     value.parse::<u32>().ok().filter(|&s| s > 0).ok_or_else(|| BAD_VALUE.to_string())
 }
 
-/// The QEMU board (`EMU_X86_BOARD=qemu`) doesn't act on the flag. `refusal` says so when it was
-/// asked for: `Ok` after that line on stderr, or with `-strict-flags` an error, since booting anyway
-/// would leave the script that asked waiting on a guest that never exits.
-#[cfg_attr(not(soft), allow(dead_code))]
-pub fn on_qemu_board(refusal: Option<&str>, strict: bool) -> Result<(), String> {
-    match (refusal, strict) {
-        (None, _) => Ok(()),
-        (Some(why), true) => Err(format!("-strict-flags: {why} (without -strict-flags it is ignored with a warning)")),
-        (Some(why), false) => {
-            eprintln!("emu: ignored: {why}");
-            Ok(())
-        }
-    }
-}
-
 /// What ended the wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -94,17 +79,6 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
-
-    /// The QEMU board can't honor the flag: `-strict-flags` refuses it rather than booting a guest
-    /// that never exits; without it the flag is ignored.
-    #[test]
-    fn strict_flags_refuses_it_on_the_qemu_board() {
-        let why = "-quit-after-boot isn't available on the QEMU board";
-        let refused = on_qemu_board(Some(why), true).expect_err("strict");
-        assert!(refused.starts_with("-strict-flags: -quit-after-boot isn't available on the QEMU board"), "{refused}");
-        assert_eq!(on_qemu_board(Some(why), false), Ok(()));
-        assert_eq!(on_qemu_board(None, true), Ok(()));
-    }
 
     /// Stock 37.2.13 refused `0` (and `abc`) with this text and status 1.
     #[test]

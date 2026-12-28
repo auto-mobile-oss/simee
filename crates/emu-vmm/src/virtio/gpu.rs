@@ -76,9 +76,8 @@ mod cmd {
 }
 
 /// Where the guest sees host-visible blobs: virtio shared memory region 1, a window of `size`
-/// bytes the device maps blobs into at offsets the guest picks. Emu's own machines map a blob into
-/// the VM at the region's guest-physical address (`super::blob_window`); a vhost-user
-/// frontend owns the region itself and is sent the blob's fd to map (`SHMEM_MAP`).
+/// bytes the device maps blobs into at offsets the guest picks. Emu's machines map a blob into
+/// the VM at the region's guest-physical address (`super::blob_window`).
 pub trait ShmWindow: Send + Sync {
     /// Whether [`ShmWindow::map`] needs the blob's host mapping (`stream_renderer_resource_map`).
     /// A window that maps blobs by fd doesn't, and a renderer with exportable blobs refuses it.

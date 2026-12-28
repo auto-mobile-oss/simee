@@ -194,7 +194,7 @@ pub mod flags {
     pub const USE_GLES: u64 = 1 << 4;
     pub const USE_VK: u64 = 1 << 5;
     /// Host-visible blobs allocated so they can be exported as fds (`Renderer::export_blob`):
-    /// what a frontend in another process needs to map them into its guest.
+    /// what maps them into a guest for longer than the renderer keeps them.
     pub const USE_EXTERNAL_BLOB: u64 = 1 << 6;
     /// Host-visible blobs from system memory (shm) rather than the Vulkan driver, which has to import it
     /// (`VK_EXT_external_memory_host`). On macOS that memory has no name (`shm.rs`).
@@ -938,7 +938,7 @@ impl Renderer {
     }
 
     /// A host-visible blob's memory as a file descriptor of the given [`handle`] type, for
-    /// another process to map (a vhost-user frontend's `SHMEM_MAP`). Needs the renderer
+    /// anyone to map for as long as they like. Needs the renderer
     /// initialized with [`flags::USE_EXTERNAL_BLOB`] or [`flags::USE_SYSTEM_BLOB`]. The renderer
     /// hands over the blob's own descriptor and keeps none (gfxstream's
     /// `VirtioGpuResource::ExportBlob` releases it), so a blob exports once: keep the fd for as

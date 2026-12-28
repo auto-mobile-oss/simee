@@ -1300,7 +1300,7 @@ permissions), `runner-scope`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-d
 a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
 scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
 the scope of representative paths. The Windows jobs scope by `plan`'s `windows` output, and
-`software-mode.yml` its runs on main with `paths` (`ci-scope.py check` keeps them whole).
+`linux-x86-boot.yml` its runs on main with `paths` (`ci-scope.py check` keeps them whole).
 
 **Skipping the Mac.** `lint-test` runs on a pull request only when `mac`, `desktop_mac`,
 `streaming_mac` or `ondevice` is true (`lint` alone no longer starts it) **and** the pull request
@@ -1395,7 +1395,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `post-merge-mac.yml` | `lint-test` (macOS tests, lints, desktop and on-device build, scoped to the pushed range) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | push to main, on a free `simee-mac` runner else hosted `macos-26` |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
-| `software-mode.yml` | `boot (kvm)`, `boot (tcg)`: QEMU (`EMU_X86_BOARD=qemu`) on KVM and in TCG; simee's own board is `linux-x86-boot.yml`, which pull requests run | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
+| `linux-x86-boot.yml` | `boot`, `android`, `user (kvm)`, `user (soft)`: simee's own x86 board on KVM, and without KVM on simee's own CPU; its `user` job is the documented setup, create, boot and shutdown | not counted yet | pull requests that touch the board or its scripts, push to main that reaches its build (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
@@ -1430,7 +1430,7 @@ without the rest:
 
 ```sh
 gh workflow run post-merge-desktop-linux.yml --ref "$BRANCH"
-gh workflow run software-mode.yml --ref "$BRANCH" -f mode=tcg   # or kvm; both by default
+gh workflow run linux-x86-boot.yml --ref "$BRANCH"
 gh run list --workflow post-merge-desktop-linux.yml --branch "$BRANCH" --limit 1
 ```
 
@@ -1439,7 +1439,7 @@ running and one pending run per ref, the nightly run in its own group), so every
 a run is checked. A red post-merge run doesn't stop merging: one worklane takes it and fixes
 forward on a branch, running just that workflow there until it is green, while the other
 pull requests keep merging. Release only from a main SHA whose post-merge workflows are green:
-those that ran for it, and for the path-filtered ones (`software-mode.yml`, `website.yml`) that
+those that ran for it, and for the path-filtered ones (`linux-x86-boot.yml`, `website.yml`) that
 didn't, the latest run before it.
 
 A red run of one of these workflows on main (a `push` or the nightly `schedule`; a cancelled run
@@ -1529,26 +1529,23 @@ entries, and a pull request then restores an older `rust-cache` entry or none an
 dependencies (#1768). The rules:
 
 - One job saves each `shared-key`, and only on main (`save-if`; never a dispatched run). Every other job that reads the key
-  sets `save-if: false`. `software-mode.yml` builds the same crates in two matrix legs, so only
+  sets `save-if: false`. `linux-x86-boot.yml`'s `user` job builds the same crates in two matrix legs, so only
   the `kvm` leg saves.
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
   dependency or toolchain change (any workspace `Cargo.toml`, so several times a day) adds a new
   entry beside the old one; a toolchain or Chrome pin change does the same to the
   rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
   `emu-release` builds cold, #1977). So does a change
-  to the Windows system image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
-  (`qemu-<version>-<arch>-<OS>-v<N>`).
+  to the Windows system image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB).
   `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
   rust-cache's key without its two hashes, rustup's host, Chrome's OS and arch, the system image's
-  tag and ABI, QEMU's arch and OS, on main's ref) it keeps the most
+  tag and ABI, on main's ref) it keeps the most
   recently created entry. Golden images prune themselves and are left alone. The family is the key
   without what changes with its inputs, so images with a different tag or ABI never delete each
-  other (two that differ only by API level are one family: the newer replaces the older). The
-  workflows that save QEMU (`software-mode.yml`, `bench-linux.yml`) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
-  the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
+  other (two that differ only by API level are one family: the newer replaces the older). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml`, `verify.yml` and
+  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `linux-x86-boot.yml`, `verify.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
   run (a pending one a newer push replaced: it never started) start none, so a push gets three
@@ -1578,7 +1575,7 @@ dependencies (#1768). The rules:
   build (769 MB, 13 min cold, 2 min warm) had none before that, and
   `release.yml`'s desktop builds run every few days, at a version bump. Add an
   entry only with room under 8 GB for it beside the others. For the same reason the website's
-  wasm build (`website.yml`) has no `rust-cache` entry, and `software-mode.yml` and
+  wasm build (`website.yml`) has no `rust-cache` entry, and `linux-x86-boot.yml` and
   `bench-linux.yml` provision the Android SDK with `emu -provision` on every run instead of
   caching it (#1977). `windows-x86-boot.yml` caches only the image's `kernel-ranchu` and
   `source.properties` (about 20 MB), not the 1.8 GB system image.

@@ -69,6 +69,16 @@ use emu_x86walk::Access;
 pub enum Error {
     #[error("{0}")]
     Unavailable(String),
+    /// The host's CPU doesn't have these of the instructions that the guest is offered.
+    #[error(
+        "simee's own x86-64 CPU offers the guest {0}, which this host's CPU lacks. If this host is a virtual machine, give it a CPU model that has them, such as the host's own"
+    )]
+    Lacks(String),
+    /// The system refused to run code from a memory file: what it answered.
+    #[error(
+        "this host doesn't let a program run code from a memory file ({0}), which simee's own x86-64 CPU needs. `sysctl vm.memfd_noexec` is probably 2: root can set it to 0 or 1 on the host, which nobody can from inside a container. A security policy can forbid it too"
+    )]
+    NoCode(std::io::Error),
     #[error("{0}: {1}")]
     Os(&'static str, std::io::Error),
 }

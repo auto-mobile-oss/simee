@@ -1214,25 +1214,27 @@ mod tests {
     #[test]
     fn a_host_that_lacks_what_the_guest_is_offered_is_an_error() {
         use Feature as F;
-        let start = |offered: &Model, lacks: Option<F>| {
-            let has = |f| Some(f) != lacks;
+        let start = |offered: &Model, lacks: &[F]| {
+            let has = |f| !lacks.contains(&f);
             let (area, vector) = (Area::on(offered, has, false).map(|_| ()), Vector::on(offered, has).map(|_| ()));
             assert_eq!(area.is_ok(), vector.is_ok(), "{lacks:?}");
             area
         };
         for f in [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B] {
-            let Err(Error::Unavailable(why)) = start(&Model::ANDROID, Some(f)) else { panic!("{f:?} isn't asked for") };
-            assert!(why.contains(&format!("{f:?}")), "{why}");
+            let Err(Error::Lacks(what)) = start(&Model::ANDROID, &[f]) else { panic!("{f:?} isn't asked for") };
+            assert_eq!(what, format!("{f:?}"));
         }
+        let Err(e @ Error::Lacks(_)) = start(&Model::ANDROID, &[F::SSE4_2, F::SHA, F::SSE4_1]) else { panic!("two are asked for") };
+        assert!(e.to_string().contains("offers the guest SSE4_1, SSE4_2, which this host's CPU lacks"), "{e}");
         for f in [F::SHA, F::AES] {
-            assert!(start(&Model::ANDROID, Some(f)).is_ok());
-            assert!(matches!(start(&Model::ANDROID_SHA_AES, Some(f)), Err(Error::Unavailable(_))), "{f:?}");
+            assert!(start(&Model::ANDROID, &[f]).is_ok());
+            assert!(matches!(start(&Model::ANDROID_SHA_AES, &[f]), Err(Error::Lacks(_))), "{f:?}");
         }
         for f in [F::RDRAND, F::RDSEED] {
-            assert!(start(&Model::ANDROID_SHA_AES, Some(f)).is_ok());
-            assert!(matches!(start(&Model::ANDROID_SHA_AES.with(&[f]), Some(f)), Err(Error::Unavailable(_))), "{f:?}");
+            assert!(start(&Model::ANDROID_SHA_AES, &[f]).is_ok());
+            assert!(matches!(start(&Model::ANDROID_SHA_AES.with(&[f]), &[f]), Err(Error::Lacks(_))), "{f:?}");
         }
-        assert!(start(&Model::ANDROID_ALL, None).is_ok());
+        assert!(start(&Model::ANDROID_ALL, &[]).is_ok());
     }
 
     /// Of a vCPU that never runs.

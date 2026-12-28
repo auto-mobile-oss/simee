@@ -324,8 +324,6 @@ A directory option can name a place on an external drive or an attached volume. 
 - An Android device whose drive goes away while it runs stops within a few seconds, and `emu` says why. Other devices go on. With the
   drive back, boot it again.
 
-An x86-64 device on QEMU (`-accel off` with that board) isn't stopped: QEMU handles its disks itself.
-
 ## Slow disks
 
 simee works on spinning disks and throttled network volumes; boots and stops take longer there. `simee shutdown` waits while a device
