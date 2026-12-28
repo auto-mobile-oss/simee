@@ -5426,20 +5426,24 @@ type ProfileVmResultTopItem struct {
 
 // PrototypeExportResult is part of a result.
 type PrototypeExportResult struct {
-	Bytes float64 `json:"bytes"`
+	Bytes          float64  `json:"bytes"`
+	Device         *string  `json:"device,omitzero"`
+	DeviceRevision *float64 `json:"device_revision,omitzero"`
 	// One of "compose", "swiftui", "embed", "web".
-	Format        string   `json:"format"`
-	Frame         *string  `json:"frame,omitzero"`
-	IconsMissing  []string `json:"icons_missing,omitzero"`
-	Id            any      `json:"id"`
-	ImagesMissing []string `json:"images_missing,omitzero"`
-	Name          *string  `json:"name,omitzero"`
-	Package       *string  `json:"package,omitzero"`
-	Path          *string  `json:"path,omitzero"`
-	Requires      []string `json:"requires,omitzero"`
-	Sha256        string   `json:"sha256"`
-	Source        *string  `json:"source,omitzero"`
-	Warnings      []string `json:"warnings"`
+	Format        string    `json:"format"`
+	Frame         *string   `json:"frame,omitzero"`
+	IconsMissing  []string  `json:"icons_missing,omitzero"`
+	Id            any       `json:"id"`
+	ImagesMissing []string  `json:"images_missing,omitzero"`
+	Name          *string   `json:"name,omitzero"`
+	Package       *string   `json:"package,omitzero"`
+	Path          *string   `json:"path,omitzero"`
+	Requires      []string  `json:"requires,omitzero"`
+	Revision      *float64  `json:"revision,omitzero"`
+	Revisions     []float64 `json:"revisions,omitzero"`
+	Sha256        string    `json:"sha256"`
+	Source        *string   `json:"source,omitzero"`
+	Warnings      []string  `json:"warnings"`
 }
 
 // PrototypeLaunchResult is part of a result.

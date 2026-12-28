@@ -10,6 +10,7 @@
 // The opengles pipe's channel reads the renderer's Mach-O code to size its objects.
 #[cfg(target_os = "macos")]
 mod channel;
+pub mod device;
 mod direct;
 #[cfg(target_os = "linux")]
 mod elf;
@@ -405,6 +406,7 @@ extern "C" fn on_debug(_: *mut c_void, d: *mut Debug) {
     if msg.contains("Failed to initialize global Vulkan emulation") {
         VULKAN_FAILED.store(true, Ordering::Relaxed);
     }
+    device::note(&msg);
     // 1 error, 2 warn, 3 info, 4 debug.
     if kind <= 2 || (kind == 3 && VERBOSE.load(Ordering::Relaxed)) {
         eprintln!("gfxstream: {}", msg.trim_end());

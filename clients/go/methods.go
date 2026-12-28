@@ -2570,19 +2570,24 @@ func (c *Client) SdkRequest(ctx context.Context, params SdkRequestParams) (resul
 type PrototypeExportParams struct {
 	// One of "compose", "swiftui", "embed", "web".
 	Format    string           `json:"format"`
-	Spec      any              `json:"spec"`
 	Assets    []map[string]any `json:"assets,omitzero"`
+	Device    *string          `json:"device,omitzero"`
 	Frame     *string          `json:"frame,omitzero"`
+	Id        *string          `json:"id,omitzero"`
 	Overwrite *bool            `json:"overwrite,omitzero"`
 	Package   *string          `json:"package,omitzero"`
 	Path      *string          `json:"path,omitzero"`
+	// One of "ios", "android".
+	Platform *string `json:"platform,omitzero"`
+	Revision *int    `json:"revision,omitzero"`
+	Spec     any     `json:"spec,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// PrototypeExport calls `prototype_export`: A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it needs path, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB) and also returns frame, icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. `prototype {action: serve}` is a page that follows a shown prototype Platforms: Android, iOS.
+// PrototypeExport calls `prototype_export`: A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web package mounts. The spec is checked first. Instead of spec, id is a prototype `prototype` has shown from this server, as last shown or patched, or at a kept revision (dismissed ones too); device picks one shown on several (with spec it says nothing), and device, revision, revisions (the kept ones) and device_revision come back too. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it is over 200 KB, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB; by id, those its device was sent, and an iOS prototype's default frame is iphone-16) and also returns frame, icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. `prototype {action: serve}` is a page that follows a shown prototype Platforms: Android, iOS.
 func (c *Client) PrototypeExport(ctx context.Context, params PrototypeExportParams) (result PrototypeExportResult, err error) {
-	err = c.do(ctx, "prototype_export", params, params.Extra, false, &result)
+	err = c.do(ctx, "prototype_export", params, params.Extra, true, &result)
 	return result, err
 }
 
