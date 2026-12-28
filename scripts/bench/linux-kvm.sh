@@ -209,7 +209,7 @@ case $gpu in *[!a-z0-9_]*) bench_die "--gpu $gpu: expected a mode such as swifts
 read -r -a arm_list <<<"$arms"
 [ ${#arm_list[@]} -gt 0 ] || bench_die "--arms needs one or more of emu, native and stock"
 for a in "${arm_list[@]}"; do
-  case $a in emu | native | stock | stock-lavapipe) ;; *) bench_die "--arms: $a is not emu, native, stock or stock-lavapipe" ;; esac
+  case $a in emu | native | native-fsync | stock | stock-lavapipe) ;; *) bench_die "--arms: $a is not emu, native, stock or stock-lavapipe" ;; esac
 done
 [ "$devices" -ge 1 ] || bench_die "--devices needs 1 or more"
 [ "$devices" = 1 ] || [ "$io$taps$scroll_apk" = 00 ] || bench_die "--devices $devices measures boots, memory and idle CPU only: no --io, --taps or --scroll-apk"
@@ -299,7 +299,7 @@ bench_log "runner profile recorded (load $(load1))"
 
 # The arms' columns: emu keeps `emu-kvm`, the name the nightly history records.
 label_of() {
-  case $1 in stock) echo "SDK emulator" ;; stock-lavapipe) echo "SDK emulator on lavapipe" ;; native) echo emu-native ;; *) echo emu-kvm ;; esac
+  case $1 in stock) echo "SDK emulator" ;; stock-lavapipe) echo "SDK emulator on lavapipe" ;; native) echo emu-native ;; native-fsync) echo emu-native-fsync ;; *) echo emu-kvm ;; esac
 }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 # pss_mb PID...: proportional set size of each process and its descendants, MB.
@@ -371,7 +371,8 @@ arm_how() {
       [ "$arm" = stock ] || extra+=(-gpu lavapipe)
       ;;
     # A QEMU that can't run: this arm must not start one.
-    native) how="emu:EMU_X86_BOARD=native,EMU_QEMU=/nonexistent" ;;
+    native) how="emu:EMU_X86_BOARD=native,EMU_QEMU=/nonexistent,SIMEE_DISK_CACHE=unsafe" ;;
+    native-fsync) how="emu:EMU_X86_BOARD=native,EMU_QEMU=/nonexistent,SIMEE_DISK_CACHE=fsync" ;;
     *) how="emu:EMU_X86_BOARD=qemu${EMU_QEMU:+,EMU_QEMU=$EMU_QEMU}" ;;
   esac
   arm_boot=$how
