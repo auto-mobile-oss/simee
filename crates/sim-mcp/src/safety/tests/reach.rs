@@ -307,8 +307,10 @@ fn a_session_is_opened_on_the_clients_devices_only() {
         (r#""*""#, Value::Null),
     ] {
         let (host, _, client) = guarded(devices);
-        client.call("session_open", &json!({"requirements": {"platform": "ios"}})).expect(devices);
-        assert_eq!(host.ran("session_open").expect("ran")[sim_api::WITHIN], within, "{devices}");
+        for method in ["session_open", "requirement_resolve"] {
+            client.call(method, &json!({"requirements": {"platform": "ios"}})).expect(devices);
+            assert_eq!(host.ran(method).expect("ran")[sim_api::WITHIN], within, "{devices} {method}");
+        }
         if !within.is_null() {
             let steered = json!({"requirements": {}, sim_api::WITHIN: {"devices": [OTHER]}});
             assert!(client.call("session_open", &steered).is_err_and(|e| e.starts_with(REFUSED)), "the server says it, not the client");

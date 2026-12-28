@@ -12,7 +12,7 @@ use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
 use sim_core::broker::disposition::Outcome;
 use sim_core::broker::receipt::{AcquisitionPhases, Baseline, ResetBaseline, ResetBaselineKind};
-use sim_core::broker::requirement::{self, Requirement};
+use sim_core::broker::requirement::{self, Provision, Requirement};
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
@@ -82,6 +82,9 @@ pub(super) struct Target<'a> {
     pub booted: bool,
     /// The broker made it for this session.
     pub created: bool,
+    /// The device type or AVD profile it is of, and on Android its image's API level.
+    pub device_type: Option<&'a str>,
+    pub api_level: Option<u64>,
     /// The state directory its pool and baseline are in; `None` for a hosted device.
     pub pools: Option<&'a Path>,
 }
@@ -134,11 +137,16 @@ fn rows<T: serde::de::DeserializeOwned>(t: &mut dyn Methods, method: &str, platf
     serde_json::from_value(v).map_err(|e| format!("{method}: {e}"))
 }
 
+/// What to create for `req` when no device matches it.
+pub(super) fn plan(t: &mut dyn Methods, req: &Requirement) -> Result<Provision, String> {
+    let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
+    requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi())
+        .map_err(|r| refuse(r.code.into(), format!("no device matches the requirement and none can be created: {}", r.message)))
+}
+
 /// Creates the device `req` asks for, named after the session, and returns its `devices` row.
 pub(super) fn create(t: &mut dyn Methods, req: &Requirement, session: &str) -> Result<Listed, String> {
-    let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
-    let plan = requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi())
-        .map_err(|r| refuse(r.code.into(), format!("no device matches the requirement and none can be created: {}", r.message)))?;
+    let plan = plan(t, req)?;
     let mut p = json!({"name": session, "platform": req.platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
     let (hardware, runtime) = match req.platform {
         Platform::Ios => ("device_type", "runtime"),

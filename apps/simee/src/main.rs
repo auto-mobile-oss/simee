@@ -1523,6 +1523,8 @@ enum Cmd {
         #[arg(long)]
         confirm: bool,
     },
+    /// What `session-open` would do with a requirement (JSON), as JSON: the device it would take or create, or why none.
+    RequirementResolve { requirements: String },
     /// Open a broker session on a device matching a requirement (JSON), as JSON. It is released, its device
     /// reset, 2 minutes after the last command run with `--owner session:<id>` ends, or `--idle-s` after.
     SessionOpen {
@@ -5513,6 +5515,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
+        Cmd::RequirementResolve { requirements } => {
+            let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
+            let found = call("requirement_resolve", json!({"requirements": requirements}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&found)?)?
+        }
         Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, system_alert_policy, request_id } => {
             let policy = system_alert_policy.map(|mode| json!({"mode": mode}));
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;

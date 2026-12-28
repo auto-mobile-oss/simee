@@ -73,8 +73,21 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "link_status"
         | "storage_mark"
         | "golden_ensure" => Reach::Resolved,
-        "devices" | "devices_usage" | "memory_sample" | "farm_status" | "links" | "recordings" | "sessions" | "session_watch" | "pools"
-        | "golden_list" | "plan_runs" | "device_incidents" | "inspect_ca" | "scene_get" => Reach::Filtered,
+        "devices"
+        | "devices_usage"
+        | "memory_sample"
+        | "farm_status"
+        | "links"
+        | "recordings"
+        | "sessions"
+        | "session_watch"
+        | "pools"
+        | "golden_list"
+        | "plan_runs"
+        | "device_incidents"
+        | "inspect_ca"
+        | "scene_get"
+        | "requirement_resolve" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
         | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
         "boot_many" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare" | "apk_check" => Reach::Named,
@@ -384,11 +397,11 @@ impl Limit<'_> {
     pub fn narrowed(&self, method: &str, params: &Value) -> Result<Option<Value>, String> {
         let mut params = params.clone();
         match method {
-            "session_open" | "plan_runs" | "farm_status" => {
+            "session_open" | "requirement_resolve" | "plan_runs" | "farm_status" => {
                 let mine: Vec<String> =
                     self.names(call_set(&params))?.into_iter().filter(|(id, name)| self.touches(id, name)).map(|(id, _)| id).collect();
                 params[sim_api::WITHIN] = json!({"devices": mine});
-                if method == "session_open" {
+                if matches!(method, "session_open" | "requirement_resolve") {
                     // It names the devices it makes after the session, so only `@created` (or `*`) covers them.
                     params[sim_api::WITHIN]["create"] = json!(self.policy.allows_new_name(""));
                 }

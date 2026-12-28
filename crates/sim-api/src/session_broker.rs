@@ -62,7 +62,7 @@ use sim_core::broker::liveness::{HEARTBEAT_MS, Lapse, MAX_ONE_SHOT_IDLE_MS, Rule
 use sim_core::broker::pool::{Platform as PoolPlatform, Verdict};
 use sim_core::broker::provider::{Health, Providers, Reservation};
 use sim_core::broker::receipt::{
-    Acquisition, AcquisitionOutcome, Admission, DEFAULT_RETENTION_DAYS, Release, RevertCounts, SessionReceipt,
+    Acquisition, AcquisitionOutcome, Admission, Baseline, DEFAULT_RETENTION_DAYS, Release, RevertCounts, SessionReceipt,
 };
 use sim_core::broker::recovery::{self, Action, DeviceRow, LeaseRow, LeaseState, Liveness, ReleaseOutcome};
 use sim_core::broker::requirement::{self, Archetype, Hardware, Requirement, from_automobile_v1};
@@ -84,7 +84,8 @@ use queue::{Halt, Turn};
 use request::{Request, Underway};
 pub(crate) use state::goldens;
 
-pub(crate) const METHODS: &[&str] = &["session_open", "session_close", "session_heartbeat", "session_status", "session_watch", "sessions"];
+pub(crate) const METHODS: &[&str] =
+    &["requirement_resolve", "session_open", "session_close", "session_heartbeat", "session_status", "session_watch", "sessions"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -415,13 +416,21 @@ fn satisfies(req: &Requirement, d: &Listed, runtimes: &[RuntimeInfo]) -> bool {
                 return false;
             }
         }
+        Some(Hardware::Family(name)) => {
+            if text("device_type_id").and_then(|v| requirement::find_family(req.platform, v, name)).is_none() {
+                return false;
+            }
+        }
         Some(Hardware::Archetype(a)) if text("form_factor") != Some(a.0.as_str()) => return false,
         Some(Hardware::Archetype(_)) => {}
     }
-    match (&req.os, text("os_version")) {
-        (None, _) => true,
-        (Some(os), Some(v)) => os.matches(v),
-        (Some(os), None) => runtimes
+    let Some(os) = &req.os else { return true };
+    if let Some(ok) = text("runtime_id").and_then(requirement::api_of).and_then(|api| os.matches_api(api)) {
+        return ok;
+    }
+    match text("os_version") {
+        Some(v) => os.matches(v),
+        None => runtimes
             .iter()
             .find(|r| Some(r.identifier.as_str()) == text("runtime_id"))
             .is_some_and(|r| requirement::runtime_satisfies(os, r)),
@@ -435,16 +444,27 @@ fn requirement_of(wire: &Value) -> Result<Requirement, String> {
         .map_err(|r| refuse(r.code.into(), &r.message))
 }
 
+/// Refuses `apps` and `state` no device could meet.
+fn check(req: &Requirement) -> Result<(), String> {
+    prepare::check_apps(req)?;
+    if req.state.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(refuse(Code::InvalidRequirement, "state must name a baseline: a `device_snapshot`, or on iOS a golden"));
+    }
+    Ok(())
+}
+
 /// Makes the namespace's own device set, `<state>/ios-set`, when an iOS open finds it is the
 /// environment's `set` and nothing has made it (#5505). Any other missing set stays refused: only
 /// `create` makes a set somebody named, so a mistyped one fails (#409).
 fn make_own_set(state: &Path, set: Option<&str>, p: &Value) -> Result<(), String> {
-    let Some(set) = set else { return Ok(()) };
-    let ios = p.get("requirements").is_some_and(|w| requirement_of(w).is_ok_and(|r| r.platform == Platform::Ios));
-    if !ios || !is_own_set(state, set) {
-        return Ok(());
-    }
+    let Some(set) = set.filter(|set| lacks_own_set(state, set, p)) else { return Ok(()) };
     std::fs::create_dir_all(set).map_err(|e| format!("the device set {set}: {e}"))
+}
+
+/// Whether an iOS requirement is asked of the namespace's own device set before anything made it.
+fn lacks_own_set(state: &Path, set: &str, p: &Value) -> bool {
+    let ios = p.get("requirements").is_some_and(|w| requirement_of(w).is_ok_and(|r| r.platform == Platform::Ios));
+    ios && is_own_set(state, set) && !Path::new(set).is_dir()
 }
 
 /// Whether `set`, as a call resolves it, is the one a namespace with this state directory derives.
@@ -621,10 +641,7 @@ fn open_session(
         return Err(refuse(Code::InvalidRequirement, NO_TTL));
     }
     let limit_s = seconds("timeout_s", DEFAULT_TIMEOUT_S)?;
-    prepare::check_apps(&req)?;
-    if req.state.as_deref().is_some_and(|s| s.trim().is_empty()) {
-        return Err(refuse(Code::InvalidRequirement, "state must name a baseline: a `device_snapshot`, or on iOS a golden"));
-    }
+    check(&req)?;
     let deadline = &Deadline { clock, at_ms: now_ms + limit_s * 1000, limit_s };
     // The lease outlasts the open, whose end sets it to the session's own ([`Lease`]).
     let opening_ttl_s = (limit_s + 60).min(MAX_S);
@@ -650,7 +667,7 @@ fn open_session(
         started_at_ms: now_ms,
         deadline,
         remote: None,
-        within: p.get(crate::WITHIN),
+        within: Within::of(p),
     };
     let mut tried = Vec::new();
     loop {
@@ -684,26 +701,31 @@ struct Tried {
     app: Option<String>,
 }
 
-/// One look for a device: the session, or why there is none now.
-fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut Vec<Tried>) -> Result<Value, Halt> {
-    let (req, deadline, owner) = (open.req, open.deadline, open.owner);
-    let ahead = turn.ahead()?;
-    if ahead.choosing {
-        return Err(Halt::Busy { code: Code::DeviceCap, why: "a session ahead is choosing its device".into(), devices: Vec::new() });
-    }
-    let host = |t: &mut dyn Methods| match &ahead.boots {
-        Some(why) => crate::pool_runner::Host { verdict: Verdict::Hold, held_by: Some(why.clone()), room: None },
-        None => crate::pool_runner::host(t, pool_platform(req.platform)),
-    };
-    let wait_ms = |turn: &Turn| turn.waits().then(|| deadline.now().saturating_sub(open.started_at_ms));
+/// What there is for a requirement, as `session_open` and `requirement_resolve` both find it.
+struct Look {
+    /// The requirement with its hardware's name as the device rows have it.
+    want: Requirement,
+    /// Read only when the requirement asks for a release.
+    runtimes: Vec<RuntimeInfo>,
+    /// The devices that satisfy it, held or not.
+    matches: Vec<Listed>,
+    /// The golden its `state` names.
+    golden: Option<Baseline>,
+    /// How each match can be put at its `state`.
+    baselines: BTreeMap<String, Baseline>,
+    /// The devices open sessions have.
+    open_devices: Vec<String>,
+}
+
+fn look(t: &mut dyn Methods, store: &Store, req: &Requirement, within: Within<'_>) -> Result<Look, String> {
     let goldens = match state::goldens(t, req.platform, None) {
-        Err(e) if req.state.is_some() => return Err(e.into()),
+        Err(e) if req.state.is_some() => return Err(e),
         listed => listed.unwrap_or_default(),
     };
     let (kept, devices): (Vec<Listed>, Vec<Listed>) =
-        list_devices(t, req.platform)?.into_iter().filter(|d| open.may_take(&d.id)).partition(|d| is_golden(d, &goldens));
-    let records = open.store.read()?;
-    let open_devices = in_sessions(&records);
+        list_devices(t, req.platform)?.into_iter().filter(|d| within.may_take(&d.id)).partition(|d| is_golden(d, &goldens));
+    let records = store.read()?;
+    let open_devices = in_sessions(&records).into_iter().map(str::to_owned).collect();
     // The rows name a runtime, not its release: that is read only when the requirement asks for one.
     let runtimes = if req.os.is_some() { prepare::runtimes(t, req.platform)? } else { Vec::new() };
     let mut want = req.clone();
@@ -719,9 +741,9 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
             _ => Some(Hardware::Exact(ty.identifier.clone())),
         };
     }
-    let pool = pool_platform(req.platform);
-    let out_of_service = crate::pool_runner::out_of_service(&open.store.state, pool);
-    let mut matches: Vec<&Listed> = devices.iter().filter(|d| satisfies(&want, d, &runtimes) && !out_of_service.contains(&d.id)).collect();
+    let out_of_service = crate::pool_runner::out_of_service(&store.state, pool_platform(req.platform));
+    let mut matches: Vec<Listed> =
+        devices.into_iter().filter(|d| satisfies(&want, d, &runtimes) && !out_of_service.contains(&d.id)).collect();
     // Only a device that can be put at the state the requirement names will do.
     let mut golden = None;
     let mut baselines = BTreeMap::new();
@@ -737,14 +759,35 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         }
         matches.retain(|d| baselines.contains_key(&d.id));
         if matches.is_empty() && golden.is_none() {
-            return Err(state::unavailable(req, name, &join_reasons(&notes)).into());
+            return Err(state::unavailable(req, name, &join_reasons(&notes)));
         }
     }
+    Ok(Look { want, runtimes, matches, golden, baselines, open_devices })
+}
+
+/// The order an open takes devices in: a pool's idle ones, the longest idle first, then the booted
+/// ones, since a reuse costs no boot.
+fn order(candidates: &mut [&Listed], state: &Path, platform: Platform) {
+    let idle = crate::pool_runner::idle_members(state, pool_platform(platform));
+    candidates.sort_by_key(|d| (idle.iter().position(|i| *i == d.id).unwrap_or(idle.len()), !d.booted));
+}
+
+/// One look for a device: the session, or why there is none now.
+fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut Vec<Tried>) -> Result<Value, Halt> {
+    let (req, deadline, owner) = (open.req, open.deadline, open.owner);
+    let pool = pool_platform(req.platform);
+    let ahead = turn.ahead()?;
+    if ahead.choosing {
+        return Err(Halt::Busy { code: Code::DeviceCap, why: "a session ahead is choosing its device".into(), devices: Vec::new() });
+    }
+    let host = |t: &mut dyn Methods| match &ahead.boots {
+        Some(why) => crate::pool_runner::Host { verdict: Verdict::Hold, held_by: Some(why.clone()), room: None },
+        None => crate::pool_runner::host(t, pool),
+    };
+    let wait_ms = |turn: &Turn| turn.waits().then(|| deadline.now().saturating_sub(open.started_at_ms));
+    let Look { want, runtimes, matches, golden, mut baselines, open_devices } = look(t, open.store, req, open.within)?;
     if matches.is_empty() {
-        if !open.may_make() {
-            let why = "no device this client may touch meets the requirement, and it may not make one";
-            return Err(refuse(Code::UnsupportedHardware, why).into());
-        }
+        open.within.may_make()?;
         let host = host(t);
         if host.verdict != Verdict::Admit {
             return Err(host_busy(host.verdict, &host.held_by.into_iter().collect::<Vec<_>>(), Vec::new()));
@@ -778,12 +821,9 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
     }
     let mut candidates: Vec<&Listed> = matches
         .iter()
-        .copied()
-        .filter(|d| !open_devices.contains(&d.id.as_str()) && !ahead.devices.contains(&d.id) && !tried.iter().any(|x| x.id == d.id))
+        .filter(|d| !open_devices.contains(&d.id) && !ahead.devices.contains(&d.id) && !tried.iter().any(|x| x.id == d.id))
         .collect();
-    // A pool's idle device first, the longest idle before the others, then the booted ones: a reuse costs no boot.
-    let idle = crate::pool_runner::idle_members(&open.store.state, pool);
-    candidates.sort_by_key(|d| (idle.iter().position(|i| *i == d.id).unwrap_or(idle.len()), !d.booted));
+    order(&mut candidates, &open.store.state, req.platform);
     let mut verdict = Verdict::Admit;
     let mut reasons: Vec<String> = tried.iter().map(|x| x.why.clone()).collect();
     for d in candidates {
@@ -873,6 +913,8 @@ fn target_of<'a>(d: &'a Listed, open: &Opening<'a>, created: bool) -> Target<'a>
         owner: open.owner,
         booted: d.booted,
         created,
+        device_type: d.row["device_type_id"].as_str(),
+        api_level: d.row["runtime_id"].as_str().and_then(requirement::api_of),
         pools: Some(&open.store.state),
     }
 }
@@ -889,17 +931,28 @@ struct Opening<'a> {
     started_at_ms: u64,
     deadline: &'a Deadline<'a>,
     remote: Option<Remote>,
-    /// The devices it may take, and whether it may make one ([`crate::WITHIN`]); `None`: any.
-    within: Option<&'a Value>,
+    within: Within<'a>,
 }
 
-impl Opening<'_> {
-    fn may_take(&self, id: &str) -> bool {
-        self.within.is_none_or(|w| w["devices"].as_array().is_some_and(|ids| ids.iter().any(|d| d == id)))
+/// The devices a call may take, and whether it may make one ([`crate::WITHIN`]); `None`: any.
+#[derive(Clone, Copy)]
+struct Within<'a>(Option<&'a Value>);
+
+impl Within<'_> {
+    fn of(p: &Value) -> Within<'_> {
+        Within(p.get(crate::WITHIN))
     }
 
-    fn may_make(&self) -> bool {
-        self.within.is_none_or(|w| w["create"] == true)
+    fn may_take(self, id: &str) -> bool {
+        self.0.is_none_or(|w| w["devices"].as_array().is_some_and(|ids| ids.iter().any(|d| d == id)))
+    }
+
+    /// The refusal of a call that would have to make a device and may not.
+    fn may_make(self) -> Result<(), String> {
+        if self.0.is_none_or(|w| w["create"] == true) {
+            return Ok(());
+        }
+        Err(refuse(Code::UnsupportedHardware, "no device this client may touch meets the requirement, and it may not make one"))
     }
 }
 
@@ -936,6 +989,8 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
                 completed_at_ms: Some(done),
                 phases: ready.phases,
                 baseline: ready.baseline,
+                device_type: target.device_type.map(str::to_owned),
+                api_level: target.api_level,
                 reset_baseline: ready.reset_baseline,
             }),
             release: None,
@@ -1008,6 +1063,8 @@ fn open_remote(
         owner: &owner,
         booted: true,
         created: false,
+        device_type: None,
+        api_level: None,
         pools: None,
     };
     let opened = match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
@@ -1025,7 +1082,7 @@ fn open_remote(
                     started_at_ms: now_ms,
                     deadline,
                     remote,
-                    within: None,
+                    within: Within(None),
                 },
                 &target,
                 ready,
@@ -1565,6 +1622,10 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             make_own_set(&state, set.as_deref(), p)?;
             open(s, &state, p, unix_now_ms())
         }
+        "requirement_resolve" => {
+            let set = crate::methods::environment_set(s).ok().flatten();
+            resolve::resolve(s, &state, p, set.is_some_and(|set| lacks_own_set(&state, &set, p)))
+        }
         "session_close" => close(s, &state, p, unix_now_ms()),
         "session_heartbeat" => heartbeat(&state, p, unix_now_ms()),
         "session_status" => status(s, &state, p, unix_now_ms()),
@@ -1584,6 +1645,7 @@ mod live;
 mod prepare;
 mod queue;
 mod request;
+mod resolve;
 pub(crate) mod saved;
 mod state;
 #[cfg(test)]

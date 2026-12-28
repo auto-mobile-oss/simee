@@ -494,6 +494,7 @@ const NEVER: &[&str] = &[
     "pool_drain",
     "pool_delete",
     "device_incidents",
+    "requirement_resolve",
     "session_status",
     "session_watch",
     "sessions",

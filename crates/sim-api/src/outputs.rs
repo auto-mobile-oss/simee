@@ -411,7 +411,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "device_types",
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
-            screen_scale: number, platform: string, form_factor: string|null}]",
+            screen_scale: number, platform: string, form_factor: string|null, families?: [string]}]",
     ),
     ("create", "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, device_picked?: string, system_image_picked?: string}"),
     ("delete", "null"),
@@ -1616,6 +1616,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("pool_set", r#"{name: string, created: boolean, path: string, pool: {platform: "android"|"ios", candidates: [string], warm_min: number, max?: number, idle_ttl_s: number, max_uses: number, park: boolean, quarantine_after: number, reset: string, requirements?: object}}"#),
     ("pool_drain", r#"{name: string, draining: boolean, drained: [string], assigned: [string], quarantined: [string], cleanup_pending: [string], errors: [string]}"#),
     ("pool_delete", r#"{name: string, shut_down: [string], deleted: [string], removed: [string]}"#),
+    (
+        "requirement_resolve",
+        r#"{requirement?: object, matches: [{device: string, booted: boolean, held: boolean, hardware?: string, form_factor?: string, runtime?: string, api_level?: number}],
+            device?: string, create?: {hardware?: string, form_factor?: string, runtime?: string, api_level?: number, clone_of?: string},
+            refusal?: {code: string, message: string, retryable: boolean, retry_after_ms?: number}}"#,
+    ),
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
