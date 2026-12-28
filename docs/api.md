@@ -539,6 +539,7 @@ began with has exited, or a simulator an earlier call found booted no longer is,
 | `missing_runtime` | host | no | yes | a runtime, SDK component or tool the call needs is missing |
 | `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
 | `host_resource` | host | yes | yes | the host is out of disk, memory or ports, or has no hypervisor |
+| `volume_missing` | host | yes | yes | the drive a directory option or a device is on isn't mounted; nothing was written there |
 | `app_not_installed` | app | no | yes | the app isn't installed on the device |
 | `app_unavailable` | app | no | yes | an app `session_open` asks for isn't on the device and couldn't be installed |
 | `app_install_failed` | app | no | yes | installing the app failed |
@@ -3744,7 +3745,9 @@ reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads
   alerts are answered, each once two reads 250 ms apart (8 at most) agree on its text and its buttons' places, and the gate
   waits 250 ms after a press before it reads again; an alert still showing after its answer is left. Answers `system_alerts {mode, before, after}`, each
   `{answered: [{kind, title, message, button, button_kind}], warnings, reads}`. The reads and presses are
-  `system_alert`'s, by the call's `backend`; a press goes by the path that read the alert. The policy lives in the
+  `system_alert`'s, by the call's `backend`; a press goes by the path that read the alert. A device with an open broker session has
+  that session's policy instead: given to `session_open`, or set here with the session's `lease.owner`, kept with the session
+  and gone when it ends (#5512). Any other policy lives in the
   memory of the process serving the API and ends with it: the CLI forwards to a matching `simee serve` when one
   listens (so the policy outlasts the call), and run in-process (`--local`, or no server) a policy ends with its call,
   so a front end that keeps no server passes `system_alerts` on the action.

@@ -395,7 +395,13 @@ impl Env {
     }
 
     pub fn load(&self, name: &str) -> Result<Avd> {
-        self.load_in(name, self.content_dir(name)?)
+        let dir = self.content_dir(name)?;
+        if !dir.is_dir()
+            && let Some(m) = sim_core::mounts::missing(&dir)
+        {
+            return Err(Error::Config(m.error(&format!("AVD `{name}`"))));
+        }
+        self.load_in(name, dir)
     }
 
     /// [`Env::load`] for an AVD whose directory the caller resolved ([`Env::content_dir`]).

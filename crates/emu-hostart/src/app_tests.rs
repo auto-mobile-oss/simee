@@ -157,6 +157,7 @@ echo '{"event":"done"}' >> "$R"
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             strict: Some("service a.B.c\n"),
+            sandbox: None,
             timeout: Duration::from_secs(20),
             output_limit: 1024,
             on_start: &|_| {},

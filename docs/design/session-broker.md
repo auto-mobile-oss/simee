@@ -595,6 +595,11 @@ As built (#5467, #5516, #5517): ends and names.
   still `session:<id>` (`lease.owner`), which the calls in the session carry: a name others can read in
   `sessions` gives no right to the device.
 
+As built (#5512): `system_alert_policy` is a field of the session's record, as `system_alert_policy` answers it. The
+actions on a device look there first, so nothing has to be restored on a reattach or cleared at an end. While a session is open on
+a device, a policy set outside it (in a server's memory) doesn't apply, and one set with the session's `lease.owner` is
+the session's.
+
 As built (#5461): `session_watch {cursor?, session?, wait_ms?}`, and the MCP resources `simee://sessions` and
 `simee://sessions/{session}`.
 

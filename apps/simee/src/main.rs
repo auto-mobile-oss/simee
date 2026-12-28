@@ -1512,6 +1512,9 @@ enum Cmd {
         /// A name to find the session by: `simee sessions --label`.
         #[arg(long)]
         label: Option<String>,
+        /// How system alerts are answered while the session is open: report, allow, deny or allow_once (`system-alert-policy` sets matches).
+        #[arg(long, value_name = "MODE")]
+        system_alert_policy: Option<String>,
         /// A random UUID (version 4) of yours: the same command run again returns the session it opened instead of a second one.
         #[arg(long)]
         request_id: Option<String>,
@@ -3606,6 +3609,11 @@ fn real_main() -> Result<()> {
             safety.set_read_only();
         }
     }
+    // Before anything is written: a directory option may name a drive that isn't mounted (#5615).
+    // `doctor` runs, to say so.
+    if !matches!(cli.command, Cmd::Doctor { .. }) {
+        sim_core::mounts::refuse(sim_core::mounts::OWN).map_err(anyhow::Error::msg)?;
+    }
     let log_file = host.as_ref().and_then(|(_, c)| c.log_file.as_deref());
     let keep_applied = |name| host.as_ref().map_or(Ok(()), |(path, config)| host_cli::keep_applied(name, path, config));
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
@@ -5379,7 +5387,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, request_id } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, system_alert_policy, request_id } => {
+            let policy = system_alert_policy.map(|mode| json!({"mode": mode}));
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
@@ -5388,7 +5397,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     "session_open",
                     one_shot(
                         "session_open",
-                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label, "request_id": request_id})
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label, "system_alert_policy": policy, "request_id": request_id})
                     )
                 )?)?
             )?

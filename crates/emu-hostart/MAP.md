@@ -14,3 +14,4 @@ Android's runtime (ART) on a plain Linux host or an Apple silicon Mac, no emulat
 - `run.rs` (a test run: inputs checked, with several jobs one short process lists the classes, `sim_core::host_test::shard` splits them, the shards run side by side in their own scratch directories and their results merge; tests in `run/tests.rs` over a fake `dalvikvm64`)
 - `runner.rs` (the JUnit runner as a checked-in dex, `runner/SimeeRunner.dex`, built from `runner/SimeeRunner.java` by `runner/build.sh` (javac and D8, both pinned); a test fails while the source's SHA-256 differs from the recorded one)
 - `runtime.rs` (an installed runtime directory opened only when every file a run loads is there)
+- `sandbox.rs` (what confines an app's process, #5573: `sandbox-exec` over `app/confine.sb` and the run's paths on a Mac, tried before each run and an error where it can't be set up; tests in `sandbox_tests.rs`)

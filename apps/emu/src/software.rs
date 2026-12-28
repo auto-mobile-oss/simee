@@ -292,10 +292,21 @@ fn run_own(
     // fallible runs between here and `run`, which claims it.
     inst.start_native_renderer(opts)?;
     let named = std::env::var(BOARD_VAR).ok();
+    let drive = crate::drive::Drive::start(inst.avd_dir(), {
+        let stop = stop.clone();
+        move || emu_vmm::request_stop(&stop)
+    });
     loop {
         let out = emu_vmm::x86::android::run_on(cpu, cfg, stop.clone()).map_err(|e| {
+            if let Some(why) = drive.lost() {
+                return anyhow::Error::msg(why);
+            }
             if cpu == Cpu::Kvm && is_kvms(&e) { anyhow::Error::msg(without_kvm_hint(&format!("{e:#}"), named.as_deref())) } else { e }
         })?;
+        let lost = drive.lost();
+        if lost.is_some() {
+            stop.store(true, Ordering::SeqCst);
+        }
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
             // Not on a reset: a capture goes on through a guest reboot. Writes out what is queued and
             // finishes a WAV's sizes.
@@ -303,6 +314,11 @@ fn run_own(
         }
         if opts.verbose {
             crate::print_stopped(&out, inst.logcat.as_ref());
+        }
+        if let Some(why) = lost {
+            emu_vmm::teardown_step(Some(crate::EXITING), opts.verbose);
+            eprintln!("emu: {why}");
+            return Ok(1);
         }
         match out.reason {
             emu_vmm::StopReason::Reset if !stop.load(Ordering::SeqCst) => {

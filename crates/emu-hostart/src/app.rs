@@ -17,6 +17,7 @@ use sim_core::host_test::Ending;
 
 use crate::launch::{self, Leftovers};
 use crate::runtime::Runtime;
+use crate::sandbox::Sandbox;
 use crate::{Error, Result, lock};
 
 /// The program.
@@ -117,6 +118,8 @@ pub struct Request<'a> {
     pub steps: &'a [Step],
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
+    /// What confines the app's code to `work`; without one it runs as this user.
+    pub sandbox: Option<&'a Sandbox>,
     pub timeout: Duration,
     pub output_limit: usize,
     pub on_start: &'a (dyn Fn(u32) + Sync),
@@ -126,6 +129,30 @@ pub struct Request<'a> {
 /// Where step `i` puts its picture.
 pub fn screenshot(work: &Path, i: usize) -> PathBuf {
     work.join(format!("step-{i}.png"))
+}
+
+/// A picture a step left in `work`.
+pub fn read_screenshot(work: &Path, i: usize) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    let path = screenshot(work, i);
+    let mut png = Vec::new();
+    launch::open_plain(&path).and_then(|f| f.take(MAX_SCREENSHOT).read_to_end(&mut png)).map_err(Error::io(&path))?;
+    Ok(png)
+}
+
+/// The most of a picture read: its pixels, uncompressed, are under it.
+const MAX_SCREENSHOT: u64 = 32 << 20;
+
+/// What a run reads outside its folder: the runtime, the framework, layoutlib, the program's native half and the app.
+fn reads(req: &Request<'_>) -> Vec<PathBuf> {
+    let f = req.framework;
+    let mut paths = vec![req.runtime.root().to_owned(), req.native.dir.clone(), req.apk.to_owned()];
+    paths.extend(req.runtime.boot_dir().map(Path::to_owned));
+    paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
+    paths.extend(f.native_lib.parent().map(Path::to_owned));
+    paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
+    paths.extend([req.resources.to_owned(), req.resources.with_file_name("platform.xml")]);
+    paths
 }
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
@@ -145,6 +172,10 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     if let Some(reviewed) = req.strict {
         args.push(text(&put("reviewed.txt", reviewed.as_bytes())?));
     }
+    let confine = |command: &Command| match req.sandbox {
+        Some(sandbox) => sandbox.confine(command, req.work, &reads(req), req.canceled),
+        None => Err(Error::Setup("no sandbox".into())),
+    };
     launch::run(&launch::Request {
         runtime: req.runtime,
         work: req.work,
@@ -153,6 +184,7 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
         runner_args: &args,
         libraries: Some(&req.native.dir),
         cwd: Some(req.work),
+        confine: if req.sandbox.is_some() { Some(&confine) } else { None },
         timeout: req.timeout,
         output_limit: req.output_limit,
         on_start: req.on_start,

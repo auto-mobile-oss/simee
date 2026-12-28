@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use emu_hostart::app;
 use emu_hostart::runtime::Runtime;
+use emu_hostart::sandbox::Sandbox;
 use serde_json::{Value, json};
 use sim_core::host_app::{self, Step, StoodIn};
 use sim_core::host_art::{Build, Framework};
@@ -39,6 +40,8 @@ struct Request {
     lines: Vec<String>,
     steps: Vec<Step>,
     strict: bool,
+    /// Whether the app's code is confined to the run's folder, with no network.
+    sandbox: bool,
     timeout: Duration,
     install: bool,
     system_image: Option<PathBuf>,
@@ -76,6 +79,7 @@ impl Request {
             steps,
             lines,
             strict: opt_bool(p, "strict")?.unwrap_or(false),
+            sandbox: opt_bool(p, "sandbox")?.unwrap_or(true),
             timeout: Duration::from_secs(timeout_s),
             install: opt_bool(p, "install")?.unwrap_or(false),
             system_image: optional_path(p, "system_image")?,
@@ -90,12 +94,14 @@ pub(crate) fn options(p: &Value) -> Result<u64, String> {
 }
 
 pub(crate) fn call(p: &Value) -> Result<Value, String> {
-    run_with(&Host::real(), &app::find_compiler, p)
+    run_with(&Host::real(), &app::find_compiler, &Sandbox::of_host, p)
 }
 
 type Compiler<'a> = &'a dyn Fn() -> emu_hostart::Result<PathBuf>;
 
-fn run_with(host: &Host, compiler: Compiler<'_>, p: &Value) -> Result<Value, String> {
+type FindSandbox<'a> = &'a dyn Fn() -> emu_hostart::Result<Sandbox>;
+
+fn run_with(host: &Host, compiler: Compiler<'_>, sandbox: FindSandbox<'_>, p: &Value) -> Result<Value, String> {
     let req = Request::parse(p)?;
     crate::backend::run(
         "host_app",
@@ -103,7 +109,7 @@ fn run_with(host: &Host, compiler: Compiler<'_>, p: &Value) -> Result<Value, Str
         p,
         &mut (),
         |_| None,
-        (|_: &mut ()| check(host, &req), |_: &mut (), found| act(host, compiler, &req, found)),
+        (|_: &mut ()| check(host, sandbox, &req), |_: &mut (), found| act(host, compiler, &req, found)),
         (
             |_: &mut ()| {
                 Err::<(), String>("host_app has no stock path yet: do the steps on a booted device with launch, act and observe".into())
@@ -120,9 +126,10 @@ struct Found {
     image: PathBuf,
     /// The APK's own native libraries, which won't load.
     libraries: Vec<StoodIn>,
+    sandbox: Option<Sandbox>,
 }
 
-fn check(host: &Host, req: &Request) -> Result<Found, String> {
+fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, String> {
     let build = host.support()?;
     if !req.apk.is_file() {
         return Err(format!("apk {} isn't a file", req.apk.display()));
@@ -132,9 +139,10 @@ fn check(host: &Host, req: &Request) -> Result<Found, String> {
     if req.strict && !unknown.is_empty() {
         return Err(format!("strict: the APK has native libraries host ART doesn't load yet (issue 5573): {}", unknown.join(", ")));
     }
+    let sandbox = if req.sandbox { Some(sandbox().map_err(|e| e.to_string())?) } else { None };
     let runtime = host.installed_runtime(build, req.install)?;
     let image = host.image(build.profile, req.system_image.as_deref(), req.install)?;
-    Ok(Found { build, runtime, image, libraries })
+    Ok(Found { build, runtime, image, libraries, sandbox })
 }
 
 fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Result<Value, String> {
@@ -145,7 +153,7 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Resu
     let framework = host.open_framework(&found.image, profile)?;
     let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
     let native = app::native(&host.sdk_root.join("simee/host-art/host-app"), compiler, canceled).map_err(text)?;
-    launch(host, req, found.build, found.libraries, &Ready { runtime, framework, resources, native })
+    launch(host, req, found.build, found.libraries, &Ready { runtime, framework, resources, native, sandbox: found.sandbox })
 }
 
 /// Everything a run needs, installed and built.
@@ -154,6 +162,7 @@ struct Ready {
     framework: Framework,
     resources: PathBuf,
     native: app::Native,
+    sandbox: Option<Sandbox>,
 }
 
 fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<StoodIn>, with: &Ready) -> Result<Value, String> {
@@ -172,6 +181,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         activity: req.activity.as_deref(),
         steps: &req.steps,
         strict: req.strict.then(host_app::reviewed).as_deref(),
+        sandbox: with.sandbox.as_ref(),
         timeout: req.timeout,
         output_limit: OUTPUT_KEPT,
         on_start: &|_| {},
@@ -193,6 +203,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         "ok": status == "done",
         "steps": steps,
         "exact": report.exact() && libraries.iter().all(|l| l.harmless().is_some()),
+        "sandboxed": with.sandbox.is_some(),
         "screen": {"width": host_app::WIDTH, "height": host_app::HEIGHT, "dpi": host_app::DPI},
         "runtime": {"release": build.release, "api": build.profile.api},
         "pid": out.pid,
@@ -244,8 +255,7 @@ fn step_json(work: &std::path::Path, i: usize, req: &Request, done: &host_app::S
         v["elements"] = json!(sim_core::a11y::flatten(&tree));
     }
     if let (Step::Screenshot(path), true) = (&req.steps[i], done.ok) {
-        let file = app::screenshot(work, i);
-        let png = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let png = app::read_screenshot(work, i).map_err(|e| e.to_string())?;
         let shot = crate::params::inline_bytes(|| {
             crate::params::png_result(host_app::WIDTH, host_app::HEIGHT, png, &path.as_ref().map_or(json!({}), |p| json!({"path": p})))
         })?;
