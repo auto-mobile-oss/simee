@@ -1548,9 +1548,8 @@ spread is 19 s. "Now" is slower on the wall than "after"; this run did not look 
 `simee-api-tooling`, 6.5 s, and other code since), and the 3-run spread is 19 s. The test unit
 keeps falling as leaves leave: 79.4 s, 67.7 s, 62.3 s.
 
-The next piece to move below it is `record` with `scene_record`, `scene_play` and `transcode`:
-about 20,400 lines with their tests, 17% of `sim-api`'s 117,700 (by line count; the share of the
-62 s is an estimate of about 10 s, not a measurement). It is tracked in #4336.
+`record` and `transcode` moved next (step 2e). `scene_record` and `scene_play` still wait for the
+scene code they use to move first (#4336).
 
 ### Split step 2a: `sim-api-camera` (#3423)
 
@@ -1723,6 +1722,16 @@ to `crates/sim-api/src/lib.rs`, then the same command, three runs:
 
 The win is smaller than steps 2b and 2c (about 4% of an edit rebuild against 15%), as the moved
 module is a fifth the size of theirs. The clean build row is unchanged within the VM's spread.
+
+### Split step 2e: `simee-api-record` (#4336)
+
+`record` and `transcode` (about 20,900 lines with their tests) moved to a crate below `sim-api`:
+`record/mod.rs` is its `lib.rs`. `sim-api`'s `record.rs` re-exports what its callers use, so no path
+in them changed. What a recording needs of its process is the `Host` trait (a session, the build's
+identity, the wire of `owner.sock`, the catalog), which `record.rs` implements. Owner-only files,
+process groups, the performance store's folder and the native/stock runner went to `sim-api-core`
+first, because both sides use them. Tests that need the method table are `sim-api`'s
+`record_tests.rs`. The build times before and after are not measured yet.
 
 ## Critical path and feature unification (2026-12-17, #4293)
 

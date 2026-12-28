@@ -3,7 +3,7 @@
 //! at the call's start with the call's span as `d`, and `note_input` does the same for input a
 //! front end sends without the API (the desktop's `Hid` calls and `display.sock` lines).
 //!
-//! Lines go through [`Recorders::feed`], which appends to this process's takes or queues the line
+//! Lines go through `Recorders::feed`, which appends to this process's takes or queues the line
 //! for the device's owner in another process. Arguments are written raw; they are redacted on the
 //! way out (`recording_events`, the exports), as the design says.
 

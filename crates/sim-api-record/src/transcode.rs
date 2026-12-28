@@ -2,14 +2,14 @@
 //! docs/design/record-playback.md section 5).
 //!
 //! The queue is the directories: a recording whose `video.state` is `segments` or `transcoding`
-//! (and that is not `transcode_off`) is pending. [`drain`] takes the host lock, runs the host's
+//! (and that is not `transcode_off`) is pending. `drain` takes the host lock, runs the host's
 //! ffmpeg over each one at low priority, and rescans until nothing is pending. A job writes
 //! `video.webm.part`, checks it ([`sim_recording::webm::check`]), renames it to `video.webm`, sets
 //! `video.state: "webm"` through [`RecordingStore::update`] and only then removes `video/`. A
 //! failure keeps the segments, sets `video.state: "failed"` and adds `transcode_failed:<reason>`.
 //! An ffmpeg that simee itself stopped because the process is shutting down (SIGINT or SIGTERM:
 //! the group is killed) isn't the recording's failure: it goes back to `segments` with a
-//! `transcode_interrupted` warning and the next worker retries it, up to [`MAX_INTERRUPTS`] times.
+//! `transcode_interrupted` warning and the next worker retries it, up to `MAX_INTERRUPTS` times.
 //! An ffmpeg that a signal ended on its own (a segfault, an abort, the out-of-memory killer) is a
 //! crash: `failed`, with the signal named. A worker that finds the process-group id of an ffmpeg
 //! its predecessor left behind (killed without a shutdown) stops that group first. A host with no
@@ -18,11 +18,11 @@
 //! are fsynced before the manifest says `webm`, and `video/` goes only after that.
 //!
 //! Audio a job kept after an I/O failure (`audio_kept:`: the WebM committed, `audio/` left) is
-//! retried by [`retry_audio`] on a worker's next pass (#1904): the video is copied, not
+//! retried by `retry_audio` on a worker's next pass (#1904): the video is copied, not
 //! re-encoded, `audio/` goes only after a successful mux (which clears the warning), and each
-//! failed attempt adds `audio_retry_failed:<reason>`, up to [`MAX_AUDIO_RETRIES`].
+//! failed attempt adds `audio_retry_failed:<reason>`, up to `MAX_AUDIO_RETRIES`.
 //!
-//! The host lock is [`host_lock`] (`recordings/transcode.lock`, [`sim_recording::recording::queue`]);
+//! The host lock is `host_lock` (`recordings/transcode.lock`, [`sim_recording::recording::queue`]);
 //! who starts a worker (the startup scan, the detached child of the foreground `simee record
 //! start`) is `record/worker.rs`.
 
@@ -668,7 +668,7 @@ pub(crate) fn kick(root: PathBuf) {
     KICKER.get_or_init(Kicker::default).kick(root, work);
 }
 
-/// For a shutdown: waits up to [`SHUTDOWN_WAIT`] for this process's worker to kill its ffmpeg and
+/// For a shutdown: waits up to `SHUTDOWN_WAIT` for this process's worker to kill its ffmpeg and
 /// requeue the job. Without it the process exits first, leaving ffmpeg running and the recording
 /// `transcoding` with no warning, for the next startup to treat as a crash.
 pub fn wait_for_shutdown() {

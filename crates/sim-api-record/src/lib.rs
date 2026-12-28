@@ -4,14 +4,14 @@
 //!
 //! A take is a subscription to the device's shared encoder ([`sim_encode::hub`]: a stream to the
 //! same device shares its encode, and a second recorder adds none), muxed into 2 s fMP4 segments
-//! under `recordings/<device>/<id>/video/` while its manifest is kept current ([`take`],
-//! [`segments`]). Takes live in this process's registry ([`Recorders`]) and a device has one
-//! owner process ([`owner`]: `owner.lock`, `owner.json`, `owner.sock`; #1064): the process that
+//! under `recordings/<device>/<id>/video/` while its manifest is kept current (`take`,
+//! `segments`). Takes live in this process's registry (`Recorders`) and a device has one
+//! owner process (`owner`: `owner.lock`, `owner.json`, `owner.sock`; #1064): the process that
 //! starts the first take on a device owns it, and every other process sends `record_start`,
 //! `record_stop`, `record_status`, `record_mark` and `recording_delete` to it. Events and flows
-//! from other processes reach it through `record_feed` ([`feed`]). Files are read and deleted
+//! from other processes reach it through `record_feed` (`feed`). Files are read and deleted
 //! through [`sim_recording::recording::RecordingStore`]; the host's quota and transcode queue are
-//! [`sim_recording::recording::queue`]'s, drained by [`worker`].
+//! [`sim_recording::recording::queue`]'s, drained by `worker`.
 //!
 //! The lease is the holder's: `record_start` answers with a random `lease_token`, and only
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
