@@ -37,7 +37,7 @@ def boot(emu, cpu, cores, log):
     env = {**os.environ, "EMU_TIMEOUT_MULTIPLIER": "10"}
     if cpu == "qemu":
         env["EMU_X86_BOARD"] = "qemu"
-    cmd = [emu, "-avd", "bench", "-port", "5554", "-cores", str(cores), "-memory", "2048", "-no-audio", "-verbose"]
+    cmd = [emu, "-avd", "bench", "-port", "5554", "-cores", str(cores), "-memory", "2048", "-no-window", "-no-audio", "-no-boot-anim", "-verbose"]
     began, (all0, steal0) = time.monotonic(), stat()
     with open(log, "wb") as to:
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=to, stderr=to, env=env)
