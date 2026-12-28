@@ -68,7 +68,7 @@ CI runs all three in the `mac-cross-lint` job on `ubuntu-latest` (#2858), whenev
 rustdoc link shows there with no macOS queue, and a pull request's `lint-test` runs no rustdoc
 (main's and the nightly run's still do, on the build with aws-lc's C and CryptoKit). The job is in
 `ci-ok`. What it can't see is the Mac's: `--no-default-features` leaves out `tls` and `inspect`
-(three files combine them with a macOS cfg: sim-api's `inspect.rs` and `record/mod.rs`,
+(three files combine them with a macOS cfg: sim-api's `inspect.rs` and sim-api-record's `lib.rs`,
 sim-netshape's `mock.rs`), so `lint-test`'s native clippy stays. Its rust-cache entry is
 `mac-cross`, saved only by main.
 
@@ -227,7 +227,7 @@ compiled to a clear "not on Windows yet" answer instead of being left out of the
 
 CI checks it before the merge from Linux (`windows-cross-lint`, the command below), and the
 `windows` jobs run its tests on every push to main, nightly, by hand and on a pull request that
-touches a Windows-only file or carries the `ci:windows` label (#4219).
+touches a Windows-only file, adds Rust code about files or paths, or carries the `ci:windows` label (#4219).
 
 Check it from any host, without Windows: `rustup target add x86_64-pc-windows-msvc`, then
 `cargo install cargo-xwin` (it fetches the MSVC headers and libraries; no Visual Studio) and
@@ -1220,7 +1220,8 @@ and tested after it (#4219): `windows-cross-lint` runs the workspace clippy for
 `x86_64-pc-windows-msvc` on Linux (`cargo xwin clippy`, the command in "Windows"), so a change that
 breaks the Windows build or its lints fails a Linux job in `ci-ok`'s needs. `windows` and
 `windows-openh264`, the tests on a hosted Windows runner, start on a pull request only for a
-Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it) or
+Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it), for Rust
+code that adds a line about files or paths (`std::fs`, `PathBuf`, `.display()` and the like, since 2026-12-28), or for
 the `ci:windows` label (`scripts/ci/windows-scope.sh`; a label added after the last push takes effect
 on the next push or "Re-run all jobs"), beside the Linux jobs ([build.md](build.md#windows-beside-the-linux-jobs-2026-12-23)). Every push to main (coalesced like the rest of `ci.yml`), the nightly
 run and a manual run start them whatever changed. `ci-ok` waits for both when they start.
@@ -1544,8 +1545,7 @@ dependencies (#1768). The rules:
   recently created entry. Golden images prune themselves and are left alone. The family is the key
   without what changes with its inputs, so images with a different tag or ABI never delete each
   other (two that differ only by API level are one family: the newer replaces the older). The
-  workflows that save QEMU (`software-mode.yml`, `bench-linux.yml`; `bench-linux-matrix.yml` only
-  restores) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
+  workflows that save QEMU (`software-mode.yml`, `bench-linux.yml`) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
@@ -1785,8 +1785,9 @@ on this repository) and GitHub's hosted runners. `mac-route` runs
 `scripts/ci/linux-pool-routing.sh` (the base branch's copy), which counts the jobs already queued
 or running on each pool in the open pull request runs and fills the free places:
 
-- `linux` runs on Fly while a Fly runner is free (its `target` stays warm), else on Namespace while
-  a place is free, else hosted.
+- `linux` runs on Fly while a Fly runner is free (its `target` stays warm), else hosted. It never runs on
+  Namespace: `scripts/check-volumes.sh` mounts images on loop devices, and both jobs that reached it there
+  (2026-12-28) failed with "failed to setup loop device".
 - `kvm-arm64-smoke`, `mac-cross-lint`, `linux-tls-off`, `linux-lint` and `windows-cross-lint`, in
   that order (the job that loses most on a hosted runner first), run on Namespace while places are
   free, else hosted. A running Namespace job whose usual time ends within 25 s counts as free, as its
@@ -1806,10 +1807,9 @@ A Namespace runner behaves like a hosted one here: the jobs' hosted steps (ci-se
 ffmpeg) run there. The image is Ubuntu 26.04, as GitHub's `ubuntu-latest` is: that cache's build
 scripts and test binaries need its glibc (2.43; on the 24.04 image a restored test binary failed
 to load). `linux` tells the Fly runners apart by name (`startsWith(runner.name, 'simee-fly')`),
-since `runner.environment` is `self-hosted` on both, and on Namespace it asks for a cache volume
-only as a real disk for `TMPDIR` (storage_dedupe's tests fail on the image's `/tmp`): on the
-trial plan a volume holding a build came back empty on every rerun, so each job builds from
-GitHub's dependency cache, with twice a hosted runner's cores.
+since `runner.environment` is `self-hosted` on both. On the trial plan a cache volume holding a build came
+back empty on every rerun, so each Namespace job builds from GitHub's dependency cache, with twice a hosted
+runner's cores.
 
 ## mek
 

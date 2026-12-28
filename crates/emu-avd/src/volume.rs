@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sim_core::volume::{Locks, Volume};
+use sim_core::volume::{DeviceSize, Locks, Volume};
 
 use crate::clone::{self, CloneKind};
 
@@ -96,7 +96,45 @@ pub fn measure(dir: &Path) -> Volume {
     v.case_sensitive = room.file("CaSe").ok().map(|_| !room.0.join("cAsE").exists());
     v.rename = rename(&room).ok();
     v.fsync = room.file("sync").ok().map(|(_, f)| f.sync_all().is_ok());
+    if v.clones == Some(false) {
+        v.write_bytes_per_s = speed(&room).ok();
+    }
     v
+}
+
+/// Bytes a second, from a file of [`SIZE`] written and synced.
+fn speed(room: &Room) -> io::Result<u64> {
+    let (_, f) = room.file("speed")?;
+    let block = uneven(1 << 20);
+    let start = std::time::Instant::now();
+    for _ in 0..SIZE / block.len() as u64 {
+        io::Write::write_all(&mut &f, &block)?;
+    }
+    f.sync_all()?;
+    Ok((SIZE as f64 / start.elapsed().as_secs_f64().max(1e-6)) as u64)
+}
+
+/// The device in AVD directory `home` whose files take the most space.
+pub fn largest_device(home: &Path) -> Option<DeviceSize> {
+    let avds = std::fs::read_dir(home).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "avd"));
+    let sized = avds.filter_map(|p| Some(DeviceSize { name: p.file_stem()?.to_str()?.to_owned(), bytes: taken(&p) }));
+    sized.max_by_key(|d| d.bytes)
+}
+
+/// The space the files under `dir` take, links not followed.
+fn taken(dir: &Path) -> u64 {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let of = |e: std::fs::DirEntry| match e.metadata() {
+        Ok(m) if m.is_dir() => taken(&e.path()),
+        Ok(m) if m.is_file() => sim_core::hostfs::allocated_bytes(&m),
+        _ => 0,
+    };
+    entries.map(of).sum()
+}
+
+/// `len` bytes that aren't all one: a file system that compresses would store those in nothing.
+fn uneven(len: u32) -> Vec<u8> {
+    (0..len / 4).flat_map(|i| i.wrapping_mul(0x9E37_79B1).to_le_bytes()).collect()
 }
 
 fn clones(room: &Room) -> io::Result<bool> {
@@ -113,8 +151,7 @@ fn holes(room: &Room) -> io::Result<(bool, Option<bool>)> {
     sparse.sync_all()?;
     let holes = emu_sparse::allocated_bytes(&sparse)? < SIZE / 2;
     let (_, full) = room.file("full")?;
-    // Not all one byte: a file system that compresses would store that in nothing.
-    let block: Vec<u8> = (0..1_u32 << 18).flat_map(|i| i.wrapping_mul(0x9E37_79B1).to_le_bytes()).collect();
+    let block = uneven(1 << 20);
     io::Write::write_all(&mut &full, &block)?;
     full.sync_all()?;
     let punch = match emu_sparse::punch_hole(&full, 0, block.len() as u64) {

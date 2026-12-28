@@ -379,8 +379,8 @@ VM, so absolute times move between runs; the comparison is within one run.
 ## Android: software mode (Linux without KVM)
 
 Everything in this section ran the guest's CPU in QEMU, not what emu runs without KVM today. Since #4841
-that is simee's own x86-64 CPU, which has no publishable numbers yet
-([benchmarks-pending.md](benchmarks-pending.md)). With `EMU_X86_BOARD=qemu` in the environment, `emu` runs what was
+that is simee's own x86-64 CPU, whose numbers so far are [from shared hosted machines](#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841);
+a quiet host's are [owed](benchmarks-pending.md). With `EMU_X86_BOARD=qemu` in the environment, `emu` runs what was
 measured here.
 
 The CPU decision for hosts with no hardware virtualization

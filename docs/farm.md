@@ -1036,7 +1036,7 @@ At most 3600 each; a running server keeps the windows it started with.
 - **One service for the socket and MCP**: `simee service install ... -- --mcp-http` runs `simee serve` with an MCP
   listener at the file's `mcp.http` ([mcp.md](mcp.md#one-process-for-the-socket-and-mcp)).
 - **Goldens** are not built by an apply: build them with `golden_ensure` (iOS) or by creating an AVD of the
-  image (Android). The file names an iOS golden by its simulator's name or UDID, an Android one by its image
+  image with `emu -create-avd NAME -sysdir DIR` (Android; `simee create` makes none), as the service's user and with the file's `avd_dir`. The file names an iOS golden by its simulator's name or UDID, an Android one by its image
   (`android-36`, `system-images;android-36;default;x86_64`) or its own name.
 - **Pools stay warm by themselves**: `simee serve` and `simee mcp` run `pool_run` every 30 s while a pool
   exists. Several servers can run at once; each pool's lock lets one work on it.
@@ -1050,6 +1050,9 @@ At most 3600 each; a running server keeps the windows it started with.
   members booted, and a session would find room under the ceiling or a running device nobody holds.
   `capacity` counts neither the per-form-factor caps nor the host's load: `admission_check` does.
 
+`scripts/ci/service-host.sh` checks all of this on Linux: a unit and one file, `/readyz` while a golden is missing and while
+the ceiling is full, and a session that goes on after the server is killed. The macOS unit has not been checked that way.
+
 Set `mcp.http` in the file for `--command mcp`: without it `simee mcp` speaks on stdin, which a service
 doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--http` beside them.
 
@@ -1057,7 +1060,8 @@ doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--ht
 
 A spot instance gets about two minutes' notice, a power cut none. No EC2 instance was measured for this
 section: what it says was tested on Linux machines with KVM, where the notice came from a stand-in for the
-metadata service and the power cut was a disk cut off from its machine.
+metadata service and the power cut was a disk cut off from its machine. Shutting everything down was tested with up to 8
+devices at once.
 
 ### Shut everything down in time
 
@@ -1082,7 +1086,9 @@ A running server boots its pools' warm devices again within 30 s, so stop the se
 - `simee-spot.service` runs `simee-spot-watch`, which asks the EC2 instance metadata every 5 s whether the instance will be
   taken away, and then stops the server and the devices. simee itself never talks to the metadata service.
 
-Set `User=` in `simee-devices.service` to the user the devices run as, and the path of `simee`, then:
+Set `User=` in `simee-devices.service` to the user the devices run as, and the path of `simee`. If the devices were
+started with a `HOME`, `ANDROID_AVD_HOME` or `SIMEE_*` directory of their own, give the unit the same with `Environment=`: it
+finds no device otherwise. Then:
 
 ```bash
 sudo install -m 755 packaging/systemd/simee-spot-watch /usr/local/bin/

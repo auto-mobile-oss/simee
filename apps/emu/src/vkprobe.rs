@@ -160,6 +160,7 @@ fn probe_command(exe: &Path, flag: &str, lib64: &Path, icd: Icd, inherited: impl
     if let Some(emulator_dir) = lib64.parent() {
         c.envs(emu_gfxstream::driver_environment(emulator_dir, icd));
     }
+    c.envs(emu_gfxstream::shader_cache(std::env::var_os(sim_core::dirs::CACHE_ENV)));
     c
 }
 

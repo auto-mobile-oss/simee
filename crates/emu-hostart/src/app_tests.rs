@@ -11,6 +11,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
     include_str!("../app/src/HostApp.kt"),
+    include_str!("../app/src/Live.kt"),
     include_str!("../app/src/Natives.kt"),
     include_str!("../app/src/Permissions.kt"),
     include_str!("../app/src/Properties.kt"),
@@ -19,12 +20,14 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Screen.kt"),
     include_str!("../app/src/Services.kt"),
     include_str!("../app/src/Shared.kt"),
+    include_str!("../app/src/Spans.kt"),
     include_str!("../app/src/Stack.kt"),
     include_str!("../app/src/StoodIn.kt"),
     include_str!("../app/src/Windows.kt"),
     include_str!("../app/keep.txt"),
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Loading.kt"),
+    include_str!("../app/fixture/Playing.kt"),
 ];
 
 #[test]
@@ -53,7 +56,8 @@ fn every_native_the_program_declares_is_in_the_c_file() {
     for name in declared {
         // The two that stay unregistered show what an unregistered native looks like.
         let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
-        assert_eq!(here, !name.starts_with("missing"), "{name}");
+        // The loader's is `emu-elfload`'s.
+        assert_eq!(here, !name.starts_with("missing") && name != "loader", "{name}");
     }
 }
 
@@ -78,9 +82,10 @@ fn an_apks_libraries_are_listed_once_whatever_the_abi() {
         zip.write_all(b"x").expect("bytes");
     }
     zip.finish().expect("zip");
-    assert_eq!(libraries(&apk).expect("reads"), ["liba.so", "libz.so"]);
+    assert_eq!(not_loaded_with(false, &apk).expect("reads"), ["liba.so", "libz.so"]);
+    assert_eq!(not_loaded_with(true, &apk).expect("reads"), ["liba.so"], "there is an arm64 libz.so");
     std::fs::write(&apk, "no zip").expect("file");
-    assert!(libraries(&apk).expect_err("not a zip").to_string().contains("not an APK"));
+    assert!(not_loaded(&apk).expect_err("not a zip").to_string().contains("not an APK"));
 }
 
 #[cfg(unix)]
@@ -106,6 +111,7 @@ mod on_unix {
         for name in LOADED_BY_NAME {
             assert!(made.dir.join(format!("lib{name}.{EXTENSION}")).is_file(), "{name}");
         }
+        assert_eq!(std::fs::read(made.dir.join(LOADER_FILE)).ok().as_deref(), LOADER);
     }
 
     /// The real source with this host's compiler, when it has one.
@@ -163,6 +169,7 @@ echo '{"event":"done"}' >> "$R"
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             strict: Some("service a.B.c\n"),
+            live: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
         .expect("runs");
@@ -175,5 +182,57 @@ echo '{"event":"done"}' >> "$R"
         assert_eq!(args[8], "/x/missing.so");
         assert!(read("given-steps").contains(&*screenshot(&work, 0).to_string_lossy()), "its picture stays in the run's folder");
         assert_eq!(read("given-reviewed"), "service a.B.c\n");
+    }
+
+    /// The program's side of a run that stays: its standard input is the socket, both ways, and it ends with it.
+    #[test]
+    fn an_app_that_stays_gets_the_socket_and_ends_when_the_other_end_does() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+        let dir = Scratch::new("emu-hostart-live");
+        fake_runtime(&dir);
+        sim_core::script::write_script(
+            &dir.join("bin/dalvikvm64"),
+            r#"while [ "$1" != --main ]; do shift; done
+printf '%s\n' "$@" > args
+read -r line
+echo "got $line" >&0
+cat > /dev/null
+"#,
+        );
+        let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
+        let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
+        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let theirs = std::fs::File::from(OwnedFd::from(theirs));
+        let host = std::thread::spawn(move || {
+            let mut line = String::new();
+            writeln!(&ours, "hi").expect("writes");
+            BufReader::new(&ours).read_line(&mut line).expect("reads");
+            line
+        });
+        let out = run(&Request {
+            host: Host {
+                runtime: &runtime,
+                framework: &framework(),
+                resources: Path::new("/fw/framework-res.apk"),
+                native: &native,
+                sandbox: None,
+                canceled: &|| false,
+            },
+            stubs: Path::new("/x/missing.so"),
+            work: &work,
+            apk: Path::new("/x/app.apk"),
+            activity: None,
+            steps: &[],
+            strict: None,
+            live: Some(Live { socket: &theirs, token: "t0" }),
+            limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
+        })
+        .expect("runs");
+        assert_eq!(out.ending, Ending::Completed, "{}", String::from_utf8_lossy(&out.output));
+        assert_eq!(host.join().expect("host"), "got hi\n");
+        let args = std::fs::read_to_string(work.join("args")).expect("args");
+        assert!(args.ends_with("/x/missing.so\n\nt0\n"), "no list of stand-ins, and the token: {args}");
     }
 }

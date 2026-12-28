@@ -3,6 +3,7 @@
 
 mod a11y;
 mod action_traces;
+mod bench_specs;
 mod bundle;
 mod capability_gates;
 mod compose_export;

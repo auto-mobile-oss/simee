@@ -29,6 +29,9 @@ build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/<laptop|ci>
 build:rbe --remote_executor=grpcs://<app>.fly.dev
 ```
 
+`scripts/ondevice-build.sh` also reads these four lines from `~/.config/simee/grotz.bazelrc` (mode 600), so one
+file serves every checkout and worktree on a machine. A `user.bazelrc` in the checkout comes first.
+
 CI is `.github/workflows/bazel.yml`. It runs on main and on pull requests that touch the crates
 or the Bazel files, using the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part
 of `ci-ok`. Its summary gives Bazel's time. A push to main and a manual run (`workflow_dispatch`)
@@ -51,7 +54,7 @@ six or more `ondevice-android` jobs overlapped. Every job stopped in the same mi
 took 24 to 42 minutes instead of 2 to 15. The machine was idle: no CPU, disk or network traffic, and about 160 calls
 open. It answered again when Bazel gave up on those calls, after the 10 minutes `.bazelrc` allowed. More or bigger
 machines don't help with that. `--config=cache` now allows a cache call 60 s, Bazel's default, so the same stop should cost
-about a minute; `--config=rbe` keeps 10 minutes, for actions that run on grotz. Bazel fails a build whose first call, for
+about a minute; that holds for `--config=rbe` too, since the limit doesn't count the time an action runs. Bazel fails a build whose first call, for
 the server's capabilities, is never answered.
 
 ## What it covers
@@ -176,7 +179,7 @@ and CI's `ondevice-android` job use nothing else. There is no Gradle build: #473
 ("What went with Gradle" below).
 
 ```bash
-bazel build --config=android //ondevice/android:apks             # the 10 debug APKs CI uploads
+bazel build --config=android //ondevice/android:apks             # the 11 debug APKs CI uploads
 bazel test --config=android //ondevice/android/protocol:tests    # one module's unit tests
 scripts/ondevice-build.sh --test android             # CI's job: the APKs, copied to ondevice/out/android, and the tests
 scripts/ondevice-bazel-pin.py com.squareup.okhttp3:okhttp:5.5.1   # bump (or add) a Maven artifact and re-pin
@@ -203,6 +206,14 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   as the host has cores, with the Build Tools API and incremental compilation on, and Android's
   resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
   only what Kotlin's incremental compiler says changed.
+- **On grotz, from Linux or a Mac** (#4431, #4433). With grotz's address on the machine ("Using grotz"),
+  `scripts/ondevice-build.sh android` compiles and tests there with `--config=rbe-android`; only Bazel's own server
+  runs here. That config makes every tool Linux's: the platform tools run on (`--host_platform`), the JDK and the
+  Android build tools (`SIMEE_ANDROID_SDK_TOOLS=linux`, `bazel/android/sdk.bzl`). `SIMEE_GROTZ=off` builds here, a
+  `--config=cache` or `rbe` in `BAZEL_FLAGS` replaces the choice, and when grotz fails or can't be reached the script builds here by itself. The
+  release key's signing always runs here. By hand: `bazel --bazelrc=$HOME/.config/simee/grotz.bazelrc build --config=android --config=rbe-android //ondevice/android:apks`.
+  Every APK and all tests, on 2026-12-28, each once: nothing cached 703 s from a Mac (`--jobs=64`), and 1,043 s from a GitHub runner
+  with `--jobs=32`; nothing changed 55 s; control-proxy changed 341 s (both from that runner).
 - **Maven versions.** `ondevice/android/maven.MODULE.bazel` is where they are: every artifact the
   BUILD files name and every one those need, each at one version for the whole build.
   `maven_install.json` is its lock. To bump one, or every one a BOM names, run
@@ -274,9 +285,9 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
   friend paths into two modules, as control-proxy's tests do.
 - **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
-  prototype renderer, the saved-prototype store, the template app, ProtoViewer or CtrlProxy packages a
+  prototype renderer, the saved-prototype store, the template apps, ProtoViewer or CtrlProxy packages a
   module or a library it must not, however deep: ProtoViewer must stay free of CtrlProxy's accessibility and
-  input code and of Media3 (#4078), and CtrlProxy of MapLibre (#4098), for three. Each module's `dependency_boundary` lists what it may have (`bazel/android/boundary.bzl`).
+  input code and of Media3 (#4078), and CtrlProxy of MapLibre (#4098), for three. Each module's `dependency_boundary` lists what it may have (`bazel/android/boundary.bzl`); the `map` template's names the HTTP artifacts it may package because MapLibre is built on them (#4684), and fails too when one of them is no longer there.
 - **Switches for the tests.** `--test_arg=--jvm_flag=-Dname=value` sets a system property in the test's JVM
   and `--test_env=NAME=value` an environment variable. A test that writes to the checkout also needs
   `--strategy=TestRunner=local` (outside Bazel's sandbox) and an absolute path.

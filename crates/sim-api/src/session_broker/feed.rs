@@ -2,7 +2,7 @@
 //! (`sim_core::broker::session_feed`), beside `failures_watch` and `perf_watch`. [`super::Store::update`]
 //! notes an event with the change that is one, so the two are never apart and a restart loses none.
 //! While somebody watches, the devices of open sessions are looked at every 2 s: nothing else would find
-//! that one exited before the session's next call.
+//! that one exited before the session's next call ([`super::after_failed`]).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -109,7 +109,7 @@ fn event_json(e: &Noted, r: &Record) -> Value {
 
 /// Fails the open sessions whose device is gone. What is due for release is the scans' to release: a
 /// reset would hold this call for minutes.
-fn look(t: &mut dyn Methods, store: &Store) {
+pub(super) fn look(t: &mut dyn Methods, store: &Store) {
     let Ok(records) = store.read() else { return };
     let open: Vec<&Record> = records.iter().filter(|r| r.state == State::Open && r.remote.is_none()).collect();
     if open.is_empty() {

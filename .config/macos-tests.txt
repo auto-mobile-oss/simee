@@ -12,6 +12,7 @@ simee-android
 simee-api
 simee-api-camera
 simee-api-core
+simee-api-record
 simee-api-stream
 simee-api-tooling
 simee-apple-tooling
@@ -24,6 +25,7 @@ simee-coresim
 simee-emu
 simee-emu-avd
 simee-emu-container
+simee-emu-elfload
 simee-emu-hostart
 simee-emu-gfxstream
 simee-emu-hvf

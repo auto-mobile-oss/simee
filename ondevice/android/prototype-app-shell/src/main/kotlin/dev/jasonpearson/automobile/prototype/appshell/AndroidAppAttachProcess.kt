@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
  * Application-context-only listener and delivery scope, retained until Android kills the process.
  */
 internal object AndroidAppAttachProcess {
+  val entrance = AttachEntrance()
   private var process: AppAttachProcess? = null
 
   // Activity lifecycle callbacks and the attach agent are confined to Main.immediate.
@@ -24,7 +25,7 @@ internal object AndroidAppAttachProcess {
     }
     val application = context.applicationContext
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    val token = asset(application, "attach-token")
+    val token = entrance.token { asset(application, "attach-token") }
     val allowPhysicalDevice = asset(application, "attach-allow-physical-device") == "true"
     val log: (String) -> Unit = { Log.w("PrototypeAppShell", it) }
     val journalFile = File(application.filesDir, "attach-journal.json")
@@ -38,12 +39,14 @@ internal object AndroidAppAttachProcess {
             Thread(it, "attach-journal").apply { isDaemon = true }
           },
         startListener = { agent ->
-          AppAttachServer.start(
-            application.packageName,
-            agent,
-            scope,
-            policy = AttachDevicePolicy(AndroidAttachDeviceEnvironment, allowPhysicalDevice),
-          )
+          entrance.open(agent, scope) {
+            AppAttachServer.start(
+              application.packageName,
+              agent,
+              scope,
+              policy = AttachDevicePolicy(AndroidAttachDeviceEnvironment, allowPhysicalDevice),
+            )
+          }
         },
       )
       .also { process = it }

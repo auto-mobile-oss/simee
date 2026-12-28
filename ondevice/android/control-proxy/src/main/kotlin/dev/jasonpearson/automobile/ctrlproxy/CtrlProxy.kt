@@ -57,6 +57,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaAssetSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaItemController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUploadController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePurchases
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRecordingFiles
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRefreshCoalescer
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureValueStores
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeStoragePersistence
@@ -247,7 +248,7 @@ class CtrlProxy : AccessibilityService() {
 
   // Kept as a Lazy so teardown closes the service-owned modules only if they were ever created.
   private val prototypePlatformDelegate = lazy {
-    withInjectedMedia(
+    withDeviceMedia(
       dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeRuntimePlatform(
         this,
         dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard(
@@ -571,6 +572,9 @@ class CtrlProxy : AccessibilityService() {
     PrototypeDeviceMedia(prototypeMediaItems, AndroidPrototypeMediaProbe()) {
       prototypeImages.invalidate(it)
     }
+  }
+  internal val prototypeRecordingFiles by lazy {
+    PrototypeRecordingFiles(File(cacheDir, "prototype-recordings"))
   }
   internal val prototypeMediaItemController by lazy {
     PrototypeMediaItemController(
@@ -1091,6 +1095,7 @@ class CtrlProxy : AccessibilityService() {
         // Service start: drop anything a previous process left in the cache directory.
         prototypeAssets.purgeLeftovers()
         prototypeDeviceMedia.purgeLeftovers()
+        prototypeRecordingFiles.purgeLeftovers()
       }
       overlayManager.setPrototypeAttached(prototypeController.isShowing)
 

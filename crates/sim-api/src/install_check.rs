@@ -85,20 +85,23 @@ pub(crate) fn ios_build(app: &Path) -> Result<(String, String), String> {
     let info = crate::app_info::info_plist(&plist).map_err(|e| format!("{}/Info.plist: {e}", app.display()))?;
     let id = info["CFBundleIdentifier"].as_str().ok_or_else(|| format!("{}/Info.plist has no CFBundleIdentifier", app.display()))?;
     let exe = info["CFBundleExecutable"].as_str().ok_or_else(|| format!("{}/Info.plist has no CFBundleExecutable", app.display()))?;
-    let binary =
-        crate::app_info::read_executable(app, exe).ok_or_else(|| format!("{}: can't read its executable `{exe}`", app.display()))?;
+    let (mut binary, len) = crate::app_info::open_executable(app, exe)?;
     let seal_path = app.join("_CodeSignature/CodeResources");
     let seal = match std::fs::read(&seal_path) {
         Ok(seal) => seal,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((id.to_owned(), every_file(app)?)),
         Err(e) => return Err(format!("{}: {e}", seal_path.display())),
     };
-    Ok((id.to_owned(), identity::digest(&[("Info.plist", &plist), ("executable", &binary), ("CodeResources", &seal)])))
+    let mut digest = identity::Hasher::default();
+    digest.part("Info.plist", &plist);
+    digest.part_from("executable", len, &mut binary).map_err(|e| format!("{}: {e}", app.join(exe).display()))?;
+    digest.part("CodeResources", &seal);
+    Ok((id.to_owned(), digest.finish()))
 }
 
 /// The digest of every file under `dir`: each one's path relative to `dir` (`/`-separated, sorted)
-/// with its contents' SHA-256, a link with its target (never followed), one file in memory at a
-/// time.
+/// with its contents' SHA-256, a link with its target (never followed), a piece of one file in
+/// memory at a time.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn every_file(dir: &Path) -> Result<String, String> {
     let mut files = Vec::new();
@@ -114,7 +117,11 @@ fn every_file(dir: &Path) -> Result<String, String> {
                 let target = std::fs::read_link(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?;
                 files.push((format!("link {name}"), identity::digest(&[("target", target.to_string_lossy().as_bytes())])));
             } else {
-                files.push((format!("file {name}"), identity::digest(&[("file", &read(&entry.path())?)])));
+                let named = |e: std::io::Error| format!("{}: {e}", entry.path().display());
+                let mut file = std::fs::File::open(entry.path()).map_err(named)?;
+                let mut digest = identity::Hasher::default();
+                digest.part_from("file", file.metadata().map_err(named)?.len(), &mut file).map_err(named)?;
+                files.push((format!("file {name}"), digest.finish()));
             }
         }
     }
@@ -435,12 +442,33 @@ mod tests {
         std::fs::write(app.join("_CodeSignature/CodeResources"), b"seal").expect("seal");
         let (_, sealed) = ios_build(&app).expect("sealed");
         assert_ne!(unsigned, sealed, "the seal names every other file");
+        let whole = identity::digest(&[("Info.plist", plist.as_bytes()), ("executable", b"exe"), ("CodeResources", b"seal")]);
+        assert_eq!(sealed, whole, "read in pieces or whole, the identity is the same, so records stay good");
         std::fs::write(app.join("Demo"), b"exe2").expect("rebuilt");
         assert_ne!(ios_build(&app).expect("rebuilt").1, sealed);
         std::fs::write(app.join("Demo"), b"exe").expect("back");
         assert_eq!(ios_build(&app).expect("same").1, sealed, "the same bytes are the same build");
         std::fs::remove_file(app.join("Demo")).expect("rm");
         assert!(ios_build(&app).expect_err("no executable").contains("executable"));
+    }
+
+    /// #5636: signed or not, an app with an executable over 512 MiB (sparse here) has an identity.
+    #[cfg(unix)] // elsewhere the file would fill the disk
+    #[test]
+    fn an_ios_build_with_an_executable_over_512_mib_has_an_identity() {
+        let dir = sim_core::scratch::Scratch::new("install-check-large");
+        let app = dir.path().join("Demo.app");
+        std::fs::create_dir_all(app.join("_CodeSignature")).expect("dirs");
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.example.demo</string>
+            <key>CFBundleExecutable</key><string>Demo</string></dict></plist>"#;
+        std::fs::write(app.join("Info.plist"), plist).expect("plist");
+        std::fs::File::create(app.join("Demo")).and_then(|f| f.set_len((512 << 20) + 1)).expect("exe");
+        let (id, unsigned) = ios_build(&app).expect("unsigned");
+        std::fs::write(app.join("_CodeSignature/CodeResources"), b"seal").expect("seal");
+        let (_, sealed) = ios_build(&app).expect("sealed");
+        assert_eq!(id, "com.example.demo");
+        assert_ne!(unsigned, sealed);
     }
 
     #[test]

@@ -43,11 +43,35 @@ const (
 type Options struct {
 	// Endpoint is the server's socket; DefaultEndpoint when empty.
 	Endpoint string
-	// Start is the `simee` executable that starts a server when none answers (`"simee"` looks on
-	// PATH); empty starts none. The server keeps running when the client is gone.
+	// Start starts a server when none answers: `"simee"` with the simee Find finds, a path with
+	// that one. Empty starts none. The server keeps running when the client is gone.
 	Start string
 	// Heartbeat is how often an open session's heartbeat is sent (default 2 s).
 	Heartbeat time.Duration
+
+	// Executable is a path to simee that Find uses, over every other place.
+	Executable string
+	// Install lets Connect install simee, as the function Install does, when it has to start one
+	// and finds none; with InstallDir set, when that directory has none. Off, nothing is ever
+	// downloaded.
+	Install bool
+	// InstallDir is the directory with the `simee` binary: where Find looks first and Install puts it.
+	InstallDir string
+	// Version is the release to install (default: the constant Version). Set, a simee of another
+	// version is never used to start a server.
+	Version string
+	// Replace lets an install replace another version in the install directory.
+	Replace bool
+	// ReleaseURL is the directory with the release's files, for a mirror (default: the GitHub
+	// release). https, or http to a loopback address.
+	ReleaseURL string
+
+	// The directories of the simee that is started (docs/api.md "Directories"); an empty one is left
+	// to simee. A server that runs already with others is a DirectoriesDifferError. Install keeps
+	// the release's archive in DownloadDir too.
+	StateDir, CacheDir, DownloadDir, RunDir string
+	// Where devices and the platforms' tools are. IOSDeviceSet and XcodeDir matter on a Mac only.
+	AVDDir, AndroidSDKDir, IOSDeviceSet, XcodeDir string
 }
 
 // Client is a connection to a simee server. It is safe for concurrent use and runs one call at a
@@ -66,6 +90,9 @@ type Client struct {
 // link is what a client and its sessions' clients share.
 type link struct {
 	options Options
+	// The directories the caller set.
+	directories []directory
+
 	busy    chan struct{} // Holds one token while a call runs.
 	conn    io.ReadWriteCloser
 	replies *bufio.Reader
@@ -78,14 +105,16 @@ type link struct {
 // DefaultEndpoint is `$SIMEE_SOCKET`, else `simee.sock` in an absolute `$SIMEE_STATE_DIR`, else
 // `$TMPDIR/simee.sock`, as the server picks it. On Windows the default pipe is named for the
 // account's SID, which this package does not look up: set SIMEE_SOCKET there.
-func DefaultEndpoint() (string, error) {
+func DefaultEndpoint() (string, error) { return endpointIn(os.Getenv("SIMEE_STATE_DIR")) }
+
+func endpointIn(state string) (string, error) {
 	if given := os.Getenv("SIMEE_SOCKET"); given != "" {
 		return given, nil
 	}
 	if runtime.GOOS == "windows" {
 		return "", errors.New("set SIMEE_SOCKET to the server's pipe name: the default one is named for your SID")
 	}
-	if state := os.Getenv("SIMEE_STATE_DIR"); filepath.IsAbs(state) {
+	if filepath.IsAbs(state) {
 		path := strings.TrimSuffix(state, "/") + "/simee.sock"
 		longest := 103
 		if runtime.GOOS == "linux" {
@@ -107,10 +136,26 @@ func DefaultEndpoint() (string, error) {
 }
 
 // Connect opens a connection to the server, starting one first when none answers and
-// options.Start names the executable.
+// options.Start says so. It downloads nothing unless options.Install is set.
 func Connect(ctx context.Context, options Options) (*Client, error) {
+	if options.Start == "" && (options.Install || options.Executable != "") {
+		return nil, errors.New(`Options.Install and Options.Executable need Start: "simee": they are about what starts a server`)
+	}
+	if options.Install && (options.Executable != "" || options.Start != "simee") {
+		return nil, errors.New("Options.Install can't be used with the path of a simee: use InstallDir")
+	}
+	directories, err := options.directories()
+	if err != nil {
+		return nil, err
+	}
 	if options.Endpoint == "" {
-		endpoint, err := DefaultEndpoint()
+		state := os.Getenv("SIMEE_STATE_DIR")
+		for _, d := range directories {
+			if d.option == "StateDir" {
+				state = d.path
+			}
+		}
+		endpoint, err := endpointIn(state)
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +164,7 @@ func Connect(ctx context.Context, options Options) (*Client, error) {
 	if options.Heartbeat <= 0 {
 		options.Heartbeat = heartbeatEvery
 	}
-	l := &link{options: options, busy: make(chan struct{}, 1), beats: map[string]context.CancelFunc{}}
+	l := &link{options: options, directories: directories, busy: make(chan struct{}, 1), beats: map[string]context.CancelFunc{}}
 	if err := l.connect(ctx); err != nil {
 		return nil, err
 	}
@@ -144,7 +189,14 @@ func (l *link) connect(ctx context.Context) error {
 	}
 	conn, err := dial(ctx, l.options.Endpoint)
 	if l.options.Start != "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
-		if err = startServer(ctx, l.options); err == nil {
+		simee, missing := executable(ctx, l.options)
+		if missing == nil {
+			missing = takesDirectories(ctx, simee, l.directories)
+		}
+		if missing != nil {
+			return missing
+		}
+		if err = l.startServer(ctx, simee.Path); err == nil {
 			conn, err = dial(ctx, l.options.Endpoint)
 		}
 	}
@@ -152,6 +204,10 @@ func (l *link) connect(ctx context.Context) error {
 		return &ConnectError{l.options.Endpoint, err}
 	}
 	l.conn, l.replies = conn, bufio.NewReaderSize(conn, 1<<16)
+	if err := l.checkDirectories(ctx); err != nil {
+		l.disconnect()
+		return err
+	}
 	return nil
 }
 
@@ -172,12 +228,15 @@ func dial(ctx context.Context, endpoint string) (io.ReadWriteCloser, error) {
 
 // startServer has the CLI start `simee serve` on the endpoint, as its own `--autostart` does:
 // detached, one server for commands started together, its log and PID in `<state dir>/serve/`.
-func startServer(ctx context.Context, options Options) error {
+func (l *link) startServer(ctx context.Context, simee string) error {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
 	// Any command a server answers will do; `form-factors` needs no device.
-	cmd := exec.CommandContext(ctx, options.Start, "--autostart", "form-factors")
-	cmd.Env = append(os.Environ(), "SIMEE_SOCKET="+options.Endpoint, "SIMEE_REQUIRE_SERVER=1", "SIMEE_IN_PROCESS=")
+	cmd := exec.CommandContext(ctx, simee, "--autostart", "form-factors")
+	cmd.Env = append(os.Environ(), "SIMEE_SOCKET="+l.options.Endpoint, "SIMEE_REQUIRE_SERVER=1", "SIMEE_IN_PROCESS=")
+	for _, d := range l.directories {
+		cmd.Env = append(cmd.Env, d.variable+"="+d.path)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -286,25 +345,8 @@ func (l *link) exchange(ctx context.Context, method string, params map[string]an
 	if err := l.connect(ctx); err != nil {
 		return nil, nil, err
 	}
-	l.lastID++
-	request := map[string]any{"id": l.lastID, "method": method, "params": params}
-	if binary {
-		request["binary"] = true
-	}
-	line, err := json.Marshal(request)
+	reply, data, err := l.send(ctx, method, params, binary)
 	if err != nil {
-		return nil, nil, err
-	}
-	// A canceled call's reply is never read, so its connection ends with it.
-	conn := l.conn
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	reply, data, err := l.roundTrip(append(line, '\n'))
-	if !stop() {
-		l.disconnect()
-		return nil, nil, ctx.Err()
-	}
-	if err != nil {
-		l.disconnect()
 		return nil, nil, err
 	}
 	if !*reply.OK {
@@ -312,6 +354,32 @@ func (l *link) exchange(ctx context.Context, method string, params map[string]an
 	}
 	l.noteSession(method, params, reply.Result)
 	return reply.Result, data, nil
+}
+
+// send is one request and its reply on the open connection, which ends when that fails.
+func (l *link) send(ctx context.Context, method string, params map[string]any, binary bool) (none response, _ []byte, _ error) {
+	l.lastID++
+	request := map[string]any{"id": l.lastID, "method": method, "params": params}
+	if binary {
+		request["binary"] = true
+	}
+	line, err := json.Marshal(request)
+	if err != nil {
+		return none, nil, err
+	}
+	// A canceled call's reply is never read, so its connection ends with it.
+	conn := l.conn
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	reply, data, err := l.roundTrip(append(line, '\n'))
+	if !stop() {
+		l.disconnect()
+		return none, nil, ctx.Err()
+	}
+	if err != nil {
+		l.disconnect()
+		return none, nil, err
+	}
+	return reply, data, nil
 }
 
 func (l *link) roundTrip(request []byte) (reply response, data []byte, err error) {

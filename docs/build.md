@@ -874,7 +874,7 @@ ci.yml runs each lane once between the two jobs and has no check step of its own
 | lane (job) | steps |
 |---|---|
 | `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
-| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160), the Python client's `unittest` |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160), the Python client's `unittest`, `python-client.sh --require` (added later, #4126) |
 | `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
 | `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
 | `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |
@@ -1069,6 +1069,8 @@ What the numbers show, for each way of cutting the overflow that was considered:
   while another held all four places (runs 51446828904, 51476883860 and 51476905647), and in each a
   place came free 30, 80 and 70 s later. So when every place is taken and no job waits for one, the script now
   sends `linux` to Namespace, where it gets the next place. If a job already waits, `linux` goes hosted as before.
+  Undone on 2026-12-28: `linux` now also runs `scripts/check-volumes.sh`, which can't set up a loop device on
+  Namespace's machines (2 of the 2 jobs that reached it), so `linux` never goes there and the lint jobs have all the places.
 - **Lint jobs on a Fly runner (measured 2026-12-20, no).** `linux-lint` and `linux-tls-off` ran on the
   Fly runners from a scratch pull request (a `runs-on` change and the Fly steps of `linux`, not merged),
   each with its own `CARGO_TARGET_DIR` on the volume (`/work/_work/simee/<job>/target`) so it cannot
@@ -1548,9 +1550,8 @@ spread is 19 s. "Now" is slower on the wall than "after"; this run did not look 
 `simee-api-tooling`, 6.5 s, and other code since), and the 3-run spread is 19 s. The test unit
 keeps falling as leaves leave: 79.4 s, 67.7 s, 62.3 s.
 
-The next piece to move below it is `record` with `scene_record`, `scene_play` and `transcode`:
-about 20,400 lines with their tests, 17% of `sim-api`'s 117,700 (by line count; the share of the
-62 s is an estimate of about 10 s, not a measurement). It is tracked in #4336.
+`record` and `transcode` moved next (step 2e). `scene_record` and `scene_play` still wait for the
+scene code they use to move first (#4336).
 
 ### Split step 2a: `sim-api-camera` (#3423)
 
@@ -1723,6 +1724,29 @@ to `crates/sim-api/src/lib.rs`, then the same command, three runs:
 
 The win is smaller than steps 2b and 2c (about 4% of an edit rebuild against 15%), as the moved
 module is a fifth the size of theirs. The clean build row is unchanged within the VM's spread.
+
+### Split step 2e: `simee-api-record` (#4336)
+
+`record` and `transcode` (about 20,900 lines with their tests) moved to a crate below `sim-api`:
+`record/mod.rs` is its `lib.rs`. `sim-api`'s `record.rs` re-exports what its callers use, so no path
+in them changed. What a recording needs of its process is the `Host` trait (a session, the build's
+identity, the wire of `owner.sock`, the catalog), which `record.rs` implements. Owner-only files,
+process groups, the performance store's folder and the native/stock runner went to `sim-api-core`
+first, because both sides use them. Tests that need the method table are `sim-api`'s
+`record_tests.rs`.
+
+The edit rebuild of `cargo test -p simee-api --no-run -j 4 --timings` (one comment line appended to
+`crates/sim-api/src/lib.rs`), before at `origin/main` (`d9da5c9b7`) and after in turn, three runs each,
+on a shared 16-CPU Mac (Apple M3 Max), 2026-12-28. Its load was 16 to 57, so only CPU seconds are
+compared (a development log, not the quiet-host protocol):
+
+| CPU seconds (user + system) | Before | After | Change |
+|---|---|---|---|
+| No incremental output, as CI builds | 100.2, 94.6, 93.7 (median 94.6) | 90.8, 87.0, 87.1 (median 87.1) | -7.5 s (-8%) |
+| Incremental, as a local build (before at `6c5eccc2d`) | 16.6, 16.0, 16.2 (median 16.2) | 15.2, 15.0, 15.1 (median 15.1) | -1.1 s (-7%) |
+
+The incremental rebuild took 8.4 s of wall time (median) both before and after, so a local edit
+doesn't feel the split.
 
 ## Critical path and feature unification (2026-12-17, #4293)
 

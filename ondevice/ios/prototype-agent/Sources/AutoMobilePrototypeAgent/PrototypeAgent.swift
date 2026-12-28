@@ -360,7 +360,7 @@ final class PrototypeAgent: NSObject {
             self?.updateAccessibility(session: session)
             self?.applyInterfaceStyle(session: session)
         }
-        model.onSignInChooserChange = { [weak self] in
+        model.onOwnSheetChange = { [weak self] in
             guard let self else { return }
             updateAccessibility(session: self.model.session)
         }
@@ -430,8 +430,13 @@ final class PrototypeAgent: NSObject {
     }
 
     @objc
-    private func flushStorageNotification(_: Notification) {
+    private func flushStorageNotification(_ notification: Notification) {
         model.flushStorage()
+        switch notification.name {
+        case UIApplication.didEnterBackgroundNotification: model.enteredBackground(true)
+        case UIApplication.willEnterForegroundNotification: model.enteredBackground(false)
+        default: break
+        }
     }
 
     /// Selector delivery matches keyboard notifications and stays on the UIKit main actor.
@@ -555,7 +560,7 @@ final class PrototypeAgent: NSObject {
     /// XCUITest snapshot honours; SwiftUI's `accessibilityHidden` inside one hosting view is not.
     private func updateAccessibility(session: PrototypeSession, force: Bool = false) {
         let flags = PrototypeHostAccessibility(
-            session: session, windowShown: window?.isHidden == false, signInOpen: model.signInChooser != nil
+            session: session, windowShown: window?.isHidden == false, ownSheetOpen: model.ownSheetOpen
         )
         guard force || flags != appliedAccessibility else { return }
         appliedAccessibility = flags
@@ -776,7 +781,7 @@ final class PrototypeAgent: NSObject {
         if !PrototypeCameraPreview.ids(spec.authoredRoot).isEmpty {
             return result(false, PrototypeCameraPreview.unsupported)
         }
-        if let refusal = model.platformRegistry.authRefusal(for: spec) { return result(false, refusal) }
+        if let refusal = model.platformRegistry.keychainRefusal(for: spec) { return result(false, refusal) }
         // The host resolves element anchors to bounds (#9316); drawing one that it did not
         // would silently misplace the node, so the show is refused and nothing changes.
         if let path = spec.root.unresolvedAnchorPath() {

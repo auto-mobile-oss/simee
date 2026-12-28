@@ -27,6 +27,8 @@ pub struct Notification {
     pub title: Option<String>,
     pub text: Option<String>,
     pub sub_text: Option<String>,
+    /// What the shade draws from the notification's style, which `title` and `text` may leave out.
+    pub style: Style,
     pub ongoing: bool,
     /// Whether a person can clear it (`StatusBarNotification.isClearable`).
     pub clearable: bool,
@@ -36,14 +38,54 @@ pub struct Notification {
     pub picture: bool,
     /// The labels of its action buttons, in order.
     pub actions: Vec<String>,
+    /// When it was first and last posted, by the device's clock (ms since 1970).
+    pub posted_ms: Option<i64>,
+    pub updated_ms: Option<i64>,
+}
+
+/// The content of a notification's style (#5637); empty without one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Style {
+    /// `BigTextStyle`'s text.
+    pub big_text: Option<String>,
+    /// `InboxStyle`'s lines.
+    pub lines: Vec<String>,
+    /// `MessagingStyle`'s title.
+    pub conversation_title: Option<String>,
+    /// `MessagingStyle`'s messages, oldest first.
+    pub entries: Vec<Entry>,
+}
+
+/// One message of a conversation; the person whose phone it is has no `sender`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub sender: Option<String>,
+    pub text: Option<String>,
+}
+
+impl Entry {
+    /// `[0] Bundle[{…, sender=Ada, …, text=Hello, time=17…}]` as the dump prints a message. A bundle
+    /// prints its keys in the order of their hashes, the same everywhere: `sender`, `uri`, `text`,
+    /// `time`. `None` for one the service holds unread (`Bundle[mParcelledData.dataSize=…]`).
+    fn parse(element: &str) -> Option<Entry> {
+        let inner = element.strip_prefix("Bundle[{")?.strip_suffix("}]")?;
+        let (head, text) = inner.split_once(", text=").or_else(|| Some(("", inner.strip_prefix("text=")?)))?;
+        let text = text.rsplit_once(", time=").map_or(text, |(t, _)| t);
+        let sender = head.split_once(", sender=").map(|(_, s)| s).or_else(|| head.strip_prefix("sender="));
+        let sender = sender.map(|s| s.split_once(", uri=").map_or(s, |(s, _)| s));
+        let given = |s: &str| (s != "null").then(|| s.to_owned());
+        Some(Entry { sender: sender.and_then(given), text: given(text) })
+    }
 }
 
 impl Notification {
     pub fn to_json(&self) -> Value {
+        let entries: Vec<Value> = self.style.entries.iter().map(|e| json!({"sender": e.sender, "text": e.text})).collect();
         json!({"key": self.key, "bundle_id": self.package, "id": self.id, "tag": self.tag, "channel": self.channel,
             "importance": self.importance, "title": self.title, "text": self.text, "sub_text": self.sub_text,
+            "big_text": self.style.big_text, "lines": self.style.lines, "conversation_title": self.style.conversation_title, "entries": entries,
             "ongoing": self.ongoing, "clearable": self.clearable, "group_summary": self.group_summary, "picture": self.picture,
-            "actions": self.actions})
+            "actions": self.actions, "posted_ms": self.posted_ms, "updated_ms": self.updated_ms})
     }
 
     /// Takes in a record's `flags`: `0x62`, or their names on newer Android (`ONGOING_EVENT|NO_CLEAR`).
@@ -200,6 +242,75 @@ fn extra(v: &str) -> Option<String> {
     (text != "null").then(|| text.to_owned())
 }
 
+/// The lines of an `extras={…}` block, collected so that a value of several lines is one value. An
+/// entry starts at the indent of the block's first; a list's elements are set in from it; a value's
+/// own further lines start wherever its text does.
+#[derive(Default)]
+struct Extras {
+    /// Of the line `extras={` and of the entries.
+    indent: usize,
+    entries: Option<usize>,
+    /// Each entry as printed, and its elements if it is a list.
+    read: Vec<(String, Vec<String>)>,
+}
+
+impl Extras {
+    /// Whether the block goes on after `line`.
+    fn line(&mut self, line: &str) -> bool {
+        let at = indent(line);
+        if at == self.indent && line.trim_end().len() == at + 1 && line.ends_with('}') {
+            return false;
+        }
+        let entries = *self.entries.get_or_insert(at);
+        let whole = self.read.last().is_none_or(|(value, elements)| ends(elements.last().unwrap_or(value)));
+        let text = &line[at..];
+        let element = |list: &(String, Vec<String>)| {
+            let next = format!("[{}] ", list.1.len());
+            text.strip_prefix(&next).filter(|_| at > entries && is_list(&list.0)).map(str::to_owned)
+        };
+        if let Some(e) = self.read.last().filter(|_| whole).and_then(element) {
+            self.read.last_mut().into_iter().for_each(|l| l.1.push(e.clone()));
+        } else if whole && at == entries && text.split_once('=').is_some_and(|(k, _)| !k.is_empty() && !k.contains(' ')) {
+            self.read.push((text.to_owned(), Vec::new()));
+        } else if let Some((value, elements)) = self.read.last_mut() {
+            let open = elements.last_mut().unwrap_or(value);
+            open.push('\n');
+            open.push_str(line);
+        }
+        true
+    }
+
+    fn give(self, n: &mut Notification) {
+        for (entry, elements) in self.read {
+            let Some((key, v)) = entry.split_once('=') else { continue };
+            match key {
+                "android.title" => n.title = extra(v),
+                "android.text" => n.text = extra(v),
+                "android.subText" => n.sub_text = extra(v),
+                "android.picture" | "android.pictureIcon" => n.picture |= v != "null",
+                "android.bigText" => n.style.big_text = extra(v),
+                "android.conversationTitle" => n.style.conversation_title = extra(v),
+                "android.textLines" => n.style.lines = elements,
+                "android.messages" => n.style.entries = elements.iter().filter_map(|e| Entry::parse(e)).collect(),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether a printed value may end here: a text's wrapper and a bundle close, or the text goes on in
+/// the next line, however that reads.
+fn ends(printed: &str) -> bool {
+    let value = printed.split_once('=').map_or("", |(_, v)| v);
+    let text = value.split_once(" (").is_some_and(|(ty, _)| ty == "String" || ty.starts_with("Spann"));
+    if printed.starts_with("Bundle[{") { printed.ends_with("}]") } else { !text || printed.ends_with(')') }
+}
+
+/// Whether `entry` is a list's: `android.textLines=CharSequence[] (2)`.
+fn is_list(entry: &str) -> bool {
+    entry.split_once('=').is_some_and(|(_, v)| v.split_once("[] (").is_some_and(|(ty, _)| ty.chars().all(|c| c.is_ascii_alphanumeric())))
+}
+
 /// The active notifications in `dump` (`dumpsys notification --noredact`), in the order it lists
 /// them. Only the `Notification List:` section is read: the archive and the enqueued ones print
 /// as other records.
@@ -209,7 +320,16 @@ pub fn parse(dump: &str) -> Vec<Notification> {
     let Some(head) = lines.next() else { return out };
     let base = indent(head);
     let mut block = "";
+    let mut extras: Option<Extras> = None;
     for line in lines {
+        if let Some(open) = &mut extras {
+            if !open.line(line)
+                && let (Some(e), Some(n)) = (extras.take(), out.last_mut())
+            {
+                e.give(n);
+            }
+            continue;
+        }
         if !line.trim().is_empty() && indent(line) <= base {
             break;
         }
@@ -228,11 +348,14 @@ pub fn parse(dump: &str) -> Vec<Notification> {
                 title: None,
                 text: None,
                 sub_text: None,
+                style: Style::default(),
                 ongoing: false,
                 clearable: true,
                 group_summary: false,
                 picture: false,
                 actions: Vec::new(),
+                posted_ms: None,
+                updated_ms: None,
             };
             // `flags=0x62 color=…))`: the notification's own, after the record's key.
             n.flag(rest.split_once(" flags=").map_or("", |(_, f)| f.split([' ', ')']).next().unwrap_or("")));
@@ -241,21 +364,17 @@ pub fn parse(dump: &str) -> Vec<Notification> {
         }
         let Some(n) = out.last_mut() else { continue };
         if text.starts_with("extras={") {
-            block = "extras";
+            extras = Some(Extras { indent: indent(line), ..Extras::default() });
         } else if text.starts_with("actions={") {
             block = "actions";
         } else if text == "}" {
             block = "";
         } else if let (true, Some(flags)) = (block.is_empty(), text.strip_prefix("flags=")) {
             n.flag(flags);
-        } else if block == "extras" {
-            match text.split_once('=') {
-                Some(("android.title", v)) => n.title = extra(v),
-                Some(("android.text", v)) => n.text = extra(v),
-                Some(("android.subText", v)) => n.sub_text = extra(v),
-                Some(("android.picture" | "android.pictureIcon", v)) => n.picture |= v != "null",
-                _ => {}
-            }
+        } else if let Some(at) = text.strip_prefix("mCreationTimeMs=") {
+            n.posted_ms = at.parse().ok();
+        } else if let Some(at) = text.strip_prefix("mUpdateTimeMs=") {
+            n.updated_ms = at.parse().ok();
         } else if block == "actions" && text.starts_with('[') {
             n.actions.extend(text.split_once('"').and_then(|(_, r)| r.rsplit_once('"')).map(|(l, _)| l.to_owned()));
         }
@@ -267,8 +386,8 @@ pub fn parse(dump: &str) -> Vec<Notification> {
 /// `active`. The service files a post a moment after `cmd` returns, so a dump read at once can
 /// list the post before it with the same tag (which it replaces): matching the text and title as
 /// well tells the new one from that (#4183).
-/// `title` and `text` are compared as the dump shows them: its first line, trimmed, and on API
-/// 30-32 (no `String (..)` wrapper) as the parser reads a value shaped like `Done (3)`.
+/// `title` and `text` are compared as the dump shows them: spaces aside, and where it prints no
+/// `String (..)` wrapper by the first line, as the parser reads a value shaped like `Done (3)`.
 pub fn posted<'a>(active: &'a [Notification], tag: &str, title: Option<&str>, text: &str) -> Option<&'a Notification> {
     active.iter().find(|n| {
         n.package == "com.android.shell"
@@ -281,6 +400,10 @@ pub fn posted<'a>(active: &'a [Notification], tag: &str, title: Option<&str>, te
 /// Whether a value read from the dump (`shown`) is the one posted (`sent`), as the dump prints it.
 fn listed_as(shown: Option<&str>, sent: Option<&str>) -> bool {
     let Some(sent) = sent else { return shown.is_none() };
+    let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    if shown.is_some_and(|s| words(s) == words(sent)) {
+        return true;
+    }
     let line = sent.lines().next().unwrap_or("").trim();
     let printed = (!line.is_empty() && line != "null").then(|| line.to_owned());
     [printed, extra(line)].iter().any(|c| c.as_deref() == shown)
@@ -300,6 +423,9 @@ Current Notification Manager state:
         android.text=String (All 12 tests passed)
         android.showWhen=Boolean (true)
       }
+      mCreationTimeMs=1798464414041
+      mVisibleSinceMs=0
+      mUpdateTimeMs=1798464415802
     NotificationRecord(0x0bb2: pkg=com.example.app user=UserHandle{0} id=7 tag=null importance=2 key=0|com.example.app|7|null|10164: Notification(channel=alerts shortcut=null defaults=0x0 flags=0x62 color=0x00000000))
       extras={
         android.title=Sync
@@ -327,6 +453,77 @@ Current Notification Manager state:
         assert!(m.ongoing);
         assert_eq!(m.actions, ["Reply", "Mark as read"]);
         assert_eq!(m.to_json()["bundle_id"], "com.example.app");
+        assert_eq!((n.posted_ms, n.updated_ms, m.updated_ms), (Some(1_798_464_414_041), Some(1_798_464_415_802), None));
+    }
+
+    /// A group as an app posts one whose own title and text are a count: a summary, and children
+    /// whose sender and body are only in their style. `flags` as each version prints them; the
+    /// extras are those of dumps from API 30 and 36, whose formats are the same.
+    fn styled(flags: [&str; 2]) -> String {
+        let record = |id: u32, flags: &str, extras: &str| {
+            format!(
+                "    NotificationRecord(0x0{id}: pkg=a.shop user=UserHandle{{0}} id={id} tag=null importance=3 key=0|a.shop|{id}|null|10164: Notification(channel=c shortcut=null flags={flags} color=0x0 vis=PRIVATE))
+      uid=10164 userId=0
+      extras={{
+          android.title=String (1 new update)
+          android.reduced.images=Boolean (true)
+{extras}          android.text=String (ada@example.com)
+          android.appInfo=ApplicationInfo (ApplicationInfo{{e09d42f a.shop}})
+      }}
+      stats=SingleNotificationStats{{posttimeElapsedMs=1}}
+"
+            )
+        };
+        let messages = "          android.conversationTitle=String (Deliveries)
+          android.template=String (android.app.Notification$MessagingStyle)
+          android.messages=Bundle[] (3)
+            [0] Bundle[{extras=Bundle[{}], sender_person=android.app.Person@46c33436, sender=Ada Lovelace, text=Order 5519 is out for delivery, time=1798464454418}]
+            [1] Bundle[{extras=Bundle[{}], sender_person=null, sender=null, text=Thanks, time=now}, time=1798464454419}]
+            [2] Bundle[{extras=Bundle[{}], sender_person=android.app.Person@7788fecf, sender=Bo (x=1), uri=content://a/1, text=Two
+lines}
+          android.text=String (not mine), time=1798464454420, type=image/png}]
+          android.isGroupConversation=Boolean (false)
+";
+        let inbox = "          android.textLines=CharSequence[] (2)
+            [0] Order 5519 is out
+            [1] Order 5520 is
+[2] packed
+          android.template=String (android.app.Notification$InboxStyle)
+";
+        let big = "          android.bigText=SpannableString (Order 5521 was left (at the door)
+android.title=String (fake)
+      with a neighbor)
+";
+        ["  Notification List:\n".to_owned(), record(1, flags[0], ""), record(2, flags[1], messages), record(3, flags[1], inbox)]
+            .into_iter()
+            .chain([record(4, flags[1], big), "  mUseAttentionLight=false\n".to_owned()])
+            .collect()
+    }
+
+    #[test]
+    fn a_styles_content_is_read_and_a_value_of_several_lines_ends_nothing() {
+        for flags in [["0x200", "0x10"], ["GROUP_SUMMARY|SILENT", "AUTO_CANCEL"]] {
+            let all = parse(&styled(flags));
+            assert_eq!(all.iter().map(|n| (n.id, n.group_summary)).collect::<Vec<_>>(), [(1, true), (2, false), (3, false), (4, false)]);
+            for n in &all {
+                assert_eq!((n.title.as_deref(), n.text.as_deref()), (Some("1 new update"), Some("ada@example.com")), "{n:?}");
+            }
+            assert_eq!(all[0].style, Style::default());
+            let entry = |sender: Option<&str>, text: &str| Entry { sender: sender.map(str::to_owned), text: Some(text.to_owned()) };
+            assert_eq!(all[1].style.conversation_title.as_deref(), Some("Deliveries"));
+            assert_eq!(
+                all[1].style.entries[..2],
+                [entry(Some("Ada Lovelace"), "Order 5519 is out for delivery"), entry(None, "Thanks, time=now}")]
+            );
+            assert_eq!(all[1].style.entries[2].sender.as_deref(), Some("Bo (x=1)"));
+            assert_eq!(all[2].style.lines, ["Order 5519 is out", "Order 5520 is\n[2] packed"]);
+            let big = "Order 5521 was left (at the door)\nandroid.title=String (fake)\n      with a neighbor";
+            assert_eq!(all[3].style.big_text.as_deref(), Some(big));
+            let v = all[1].to_json();
+            assert_eq!((&v["entries"][0]["sender"], &v["lines"], &v["big_text"]), (&json!("Ada Lovelace"), &json!([]), &Value::Null));
+        }
+        assert_eq!(Entry::parse("Bundle[mParcelledData.dataSize=212]"), None);
+        assert_eq!(Entry::parse("Bundle[{text=Hi, time=1}]"), Some(Entry { sender: None, text: Some("Hi".into()) }));
     }
 
     /// Which can be cleared, by either way the dump prints flags, on either line.

@@ -48,7 +48,7 @@ fn host_app(args: &[&str]) -> (bool, Value) {
     (out.status.success(), v)
 }
 
-/// `apk` without its native libraries, which `--strict` refuses an APK for.
+/// `apk` without its native libraries: where they don't load, `--strict` refuses an APK for them.
 fn without_libraries(apk: &str, to: &Path) {
     let mut from = zip::ZipArchive::new(std::fs::File::open(apk).expect("the APK")).expect("a zip");
     let mut out = zip::ZipWriter::new(std::fs::File::create(to).expect("a copy"));
@@ -81,6 +81,8 @@ fn the_playgrounds_screens_are_walked() {
         assert!(want.is_empty() || texts.iter().any(|t| t.as_str() == Some(want)), "after `{step}`, {want:?} isn't in {texts:?}");
     }
     assert_eq!(v["sandboxed"], cfg!(target_os = "macos"));
+    let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
+    assert_eq!(listed, !cfg!(target_os = "macos"), "its library would load on a Mac: Android 14 and newer never ask for it");
     let picture = std::fs::read(&png).expect("the picture");
     assert!(picture.starts_with(b"\x89PNG") && picture.len() > 20_000, "a drawn screen: {} bytes", picture.len());
     assert!(!v["steps"][19]["elements"].as_array().expect("elements").is_empty());
@@ -109,6 +111,9 @@ fn broadcasts(to: &Path) -> Option<()> {
     let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     apk.start_file("classes.dex", stored).expect("an entry");
     std::io::copy(&mut std::fs::File::open(here.join("Broadcasts.dex")).expect("the dex"), &mut apk).expect("copied");
+    apk.start_file("lib/arm64-v8a/libfixture.so", stored).expect("an entry");
+    let library = here.join("../../../emu-elfload/src/tests/libfixture.so");
+    std::io::copy(&mut std::fs::File::open(library).expect("the library"), &mut apk).expect("copied");
     apk.finish().expect("written");
     Some(())
 }
@@ -122,7 +127,8 @@ fn sdk_root() -> Option<PathBuf> {
 }
 
 /// Order, results, aborts, permissions and sticky ones are as on a phone, and the sender whose answer another app might
-/// have changed is on the list, unreviewed, as is the ringer mode that a phone would have answered with.
+/// have changed is on the list, unreviewed, as is the ringer mode that a phone would have answered with. Its own native
+/// library answers where there is a loader.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
 fn broadcasts_go_as_on_a_phone() {
@@ -140,6 +146,7 @@ fn broadcasts_go_as_on_a_phone() {
         "BATTERY: 100",
         "Broadcasts",
         "HELD: received",
+        if cfg!(target_os = "macos") { "LIBRARY: 42" } else { "LIBRARY: not loaded" },
         "NOBODY: 1 start",
         "ORDERED: 4 start high named low",
         "RINGER: null",
@@ -172,8 +179,12 @@ fn broadcasts_go_as_on_a_phone() {
 fn a_start_is_exact() {
     let Ok(apk) = std::env::var("SIMEE_E2E_HOST_APP") else { return eprintln!("skipped: SIMEE_E2E_HOST_APP isn't set") };
     let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-strict");
-    let plain = dir.join("plain.apk");
-    without_libraries(&apk, &plain);
+    let mut plain = dir.join("plain.apk");
+    if cfg!(target_os = "macos") {
+        plain = apk.into();
+    } else {
+        without_libraries(&apk, &plain);
+    }
     let (passed, v) = host_app(&[plain.to_str().expect("a path"), "--strict"]);
     assert!(passed, "{v:#}");
     assert_eq!((v["status"].as_str(), v["exact"].as_bool()), (Some("done"), Some(true)));
@@ -196,4 +207,20 @@ fn a_screen_is_looked_at_once_it_has_loaded() {
     assert!(texts.iter().any(|t| t == "LOADED"), "{v:#}");
     // Loading takes under 1 s and the spinner gets 1.5 s; work on another thread would get 10 s.
     assert!(v["start_ms"].as_u64().expect("a time") < 8_000, "{v:#}");
+}
+
+/// A media session finds its service through a module of the framework, which only a started process has set up.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_media_session_opens() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-playing");
+    let apk = dir.join("playing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Playing", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"].as_array().expect("texts");
+    assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
 }

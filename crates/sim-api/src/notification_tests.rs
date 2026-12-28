@@ -43,6 +43,8 @@ struct Phone {
     typed: Option<String>,
     /// iOS 27's first tap, and a short swipe: the button drawn out beside a row.
     drawn: Option<(&'static str, String)>,
+    /// API 30: the reader takes the action that closes the shade and does nothing.
+    keeps_shade: bool,
     /// A swipe or a dismissal that changes nothing.
     stuck: bool,
     /// Until when a banner takes the swipe that opens Notification Center.
@@ -213,7 +215,7 @@ impl Io for Phone {
                     self.notes.push(note);
                 }
                 let list = self.notes.iter().map(|(title, text, clearable, buttons)| {
-                    json!({"key": format!("0|a.chat|{title}"), "bundle_id": "a.chat", "title": title, "text": text, "ongoing": !clearable,
+                    json!({"key": format!("0|a.chat|{title}"), "updated_ms": text.len(), "bundle_id": "a.chat", "title": title, "text": text, "ongoing": !clearable,
                         "clearable": clearable, "group_summary": false, "actions": buttons})
                 });
                 let mut list: Vec<Value> = list.collect();
@@ -233,6 +235,7 @@ impl Io for Phone {
                 return Err("stale: window 5 has no node `cell` now".into());
             }
             "exec" if call["args"][1] == "expand-notifications" => self.open = true,
+            "global_action" if self.keeps_shade => {}
             "global_action" | "exec" | "button" => self.open = false,
             "act" => self.act(call["key"].as_str().unwrap_or_default(), call["action"].as_str().unwrap_or_default(), &call["args"]),
             "swipe" if call["y1"] != call["y2"] => {}
@@ -277,6 +280,10 @@ fn a_call_is_read_before_anything_is_sent() {
     assert!(bad(json!({"action": "dismiss", "title": "Ada", "button": "Reply"})).contains("`button` is for"));
     assert!(bad(json!({"action": "find", "title": "Ada", "timeout_ms": 60_001})).contains("at most 60000"));
     assert!(Request::parse(&json!({"action": "clear_all"})).is_ok());
+    assert!(bad(json!({"action": "find", "title": "Ada", "absent": true})).contains("are for wait"));
+    assert!(bad(json!({"action": "wait", "cursor": "f3|"})).contains("notifications_watch"));
+    assert!(bad(json!({"action": "wait", "timeout_ms": 300_001})).contains("at most 300000"));
+    assert!(Request::parse(&json!({"action": "wait", "absent": true, "timeout_ms": 300_000})).is_ok());
 }
 
 #[test]
@@ -318,6 +325,14 @@ fn android_dismisses_by_the_reader_or_a_swipe_and_reads_it_gone() {
     let mut f = Phone { notes: vec![("Ride", "On the way", false, &[])], ..Phone::default() };
     let e = f.call(json!({"action": "dismiss", "title": "Ride"})).expect_err("ongoing");
     assert!(e.contains("its app keeps it there") && !f.open, "{e}");
+}
+
+#[test]
+fn android_closes_a_shade_the_readers_action_leaves_open() {
+    let mut f = Phone { keeps_shade: true, ..Phone::showing(&TWO) };
+    let r = f.call(json!({"action": "dismiss", "title": "Ada"})).expect("gone");
+    assert_eq!((f.open, r.get("warning")), (false, None));
+    assert_eq!(f.methods(), ["global_action", "act", "global_action", "exec"]);
 }
 
 #[test]
@@ -399,4 +414,104 @@ fn ios_dismisses_clears_and_replies() {
     assert_eq!((&r["button"], f.typed.as_deref(), f.field, f.open), (&json!("Reply"), Some("At noon"), false, false));
     let e = iphone(&TWO).call(json!({"action": "tap", "title": "Ada", "button": "Archive"})).expect_err("no such button");
     assert!(e.contains("no button `Archive`; it shows Reply"), "{e}");
+}
+
+/// Three of an app's notifications whose own title and text are a count (#5637): the summary, a
+/// conversation and an inbox.
+struct Styled(Phone);
+
+fn styled() -> Vec<Value> {
+    let note = |key: &str, summary: bool, more: Value| {
+        let mut n = json!({"key": key, "bundle_id": "a.shop", "title": "1 new update", "text": "ada@example.com", "clearable": true,
+            "group_summary": summary, "actions": [], "big_text": null, "lines": [], "conversation_title": null, "entries": []});
+        n.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+        n
+    };
+    let said =
+        json!([{"sender": "Bo", "text": "Order 5518 is packed"}, {"sender": "Ada Lovelace", "text": "Order 5519 is out for delivery"}]);
+    vec![
+        note("g", true, json!({})),
+        note("chat", false, json!({"entries": said})),
+        note("inbox", false, json!({"lines": ["Order 5520 is late"]})),
+    ]
+}
+
+impl Io for Styled {
+    fn observe(&mut self) -> Result<Value, String> {
+        self.0.observe()
+    }
+    fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        if method == "notifications" {
+            // The conversation goes when its row does.
+            let all = styled().into_iter().filter(|n| n["key"] != "chat" || self.0.notes.iter().any(|n| n.0 == "Ada Lovelace"));
+            return Ok(json!({"notifications": all.collect::<Vec<_>>(), "backend_used": "native"}));
+        }
+        self.0.send(method, call)
+    }
+    fn now_ms(&mut self) -> u64 {
+        self.0.now
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        self.0.now += ms;
+    }
+    fn canceled(&mut self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn android_finds_and_acts_on_what_a_style_draws() {
+    let shown: [(&str, &str); 2] = [("1 new update", "ada@example.com"), ("Ada Lovelace", "Order 5519 is out for delivery")];
+    let mut f = Styled(Phone::showing(&shown));
+    let mut call = |p: Value| {
+        let req = Request::parse(&p).expect("reads");
+        run(&mut f, Platform::Android, &p, &req).map(|v| (v, f.0.notes.len()))
+    };
+    for (contains, key) in [("5519", "chat"), ("ada lovelace", "chat"), ("5518", "chat"), ("5520", "inbox")] {
+        let (r, _) = call(json!({"action": "find", "contains": contains})).expect(contains);
+        assert_eq!(r["notification"]["key"], key, "{contains}");
+    }
+    let e = call(json!({"action": "find", "contains": "9999", "timeout_ms": 200})).expect_err("none");
+    assert!(e.contains("`1 new update` (`Ada Lovelace: Order 5519 is out for delivery`)") && e.contains("(`Order 5520 is late`)"), "{e}");
+    // The row that reads as another's title and text is not the inbox's.
+    let e = call(json!({"action": "tap", "contains": "5520"})).expect_err("no row of its own");
+    assert!(e.contains("the shade shows no row for it"), "{e}");
+    let (_, left) = call(json!({"action": "dismiss", "contains": "5519"})).expect("dismissed");
+    assert_eq!(left, 1, "its own row, not the one that shows the count");
+}
+
+/// #5630: one that was there doesn't end a wait, in the shade or by the call's start.
+#[test]
+fn android_waits_for_an_arrival_and_not_for_one_that_was_there() {
+    let arriving =
+        |at, note: (&'static str, &'static str)| Phone { later: Some((at, (note.0, note.1, true, &[]))), ..Phone::showing(&TWO) };
+    let mut f = arriving(1_200, ("Ada K", "Late"));
+    let r = f.call(json!({"action": "wait", "contains": "Ada"})).expect("arrives");
+    assert_eq!((&r["action"], &r["notification"]["text"], f.open), (&json!("wait"), &json!("Late"), false));
+    assert!(r["waited_ms"].as_u64().is_some_and(|w| (1_200..2_000).contains(&w)) && f.methods().is_empty(), "{r}");
+    // From a cursor taken before it came: at once, however long ago that was.
+    let before = Phone::showing(&TWO).call(json!({"action": "wait", "absent": true, "timeout_ms": 0})).expect("none")["cursor"].clone();
+    let mut f = Phone::showing(&[TWO[0], TWO[1], ("Eve", "Hi")]);
+    let r = f.call(json!({"action": "wait", "cursor": before})).expect("since then");
+    assert_eq!((&r["notification"]["title"], &r["waited_ms"]), (&json!("Eve"), &json!(0)));
+    let r = f.call(json!({"action": "wait", "cursor": r["cursor"], "timeout_ms": 0})).expect_err("nothing since that one");
+    assert!(r.contains("arrived since the cursor: none"), "{r}");
+    // The same key posted again, as a chat's next message.
+    let r = Phone::showing(&[TWO[0], ("Bob", "Ship it now")]).call(json!({"action": "wait", "title": "Bob", "cursor": before}));
+    assert_eq!(r.expect("again")["notification"]["text"], "Ship it now");
+    let e = arriving(700, ("Eve", "Hi")).call(json!({"action": "wait", "title": "Ada", "timeout_ms": 1_000})).expect_err("only Eve");
+    assert!(e.contains("no notification matched in 1000 ms") && e.contains("the call: `Eve`"), "{e}");
+}
+
+#[test]
+fn android_waits_for_none_to_arrive() {
+    let ask = json!({"action": "wait", "absent": true, "contains": "sync", "timeout_ms": 3_000});
+    let later = |note| Phone { later: Some((800, note)), ..Phone::showing(&[("Sync", "Old")]) };
+    let mut f = later(("Eve", "Hi", true, &[]));
+    let r = f.call(ask.clone()).expect("another one");
+    assert_eq!((&r["absent"], &r["waited_ms"], r.get("notification")), (&json!(true), &json!(3_000), None));
+    let e = later(("Sync now", "Done", true, &[])).call(ask).expect_err("arrived");
+    assert!(e.contains("arrived after 1000 ms: `Sync now` of a.chat, key `0|a.chat|Sync now`"), "{e}");
+    let e = iphone(&TWO).call(json!({"action": "wait"})).expect_err("no list there");
+    assert!(e.contains("Android's for now"), "{e}");
 }

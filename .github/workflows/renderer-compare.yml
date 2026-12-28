@@ -5,8 +5,9 @@ name: Renderer compare
 # runs it and a 720x1280 readback (scripts/bench/renderer-compare.sh, which runs
 # scripts/bench/host-paths.sh's renderer item for each lib64, interleaved per round). The fork arm
 # is an overlay: a copy of Google's lib64 with only libgfxstream_backend replaced, as
-# crates/emu-sdk/src/fork.rs installs it. A hosted runner can't boot emu (macOS arm64 runners have
-# no nested virtualization), so this microbenchmark is the comparison a hosted runner can make.
+# crates/emu-sdk/src/fork.rs installs it. This is the comparison a macOS runner can make: it can't boot
+# emu (no nested virtualization on arm64). On Linux, driver-compare.yml compares renderers and drivers in
+# a booted Android.
 # A hosted runner is a shared VM: the runs pass --no-quiet-gate, record the runner's CPU, cores and
 # load, and their numbers are labeled "GitHub runner, not publishable" (summarize.py check calls a
 # run without the quiet gate not publishable). They are the artifact and the job summary, never a

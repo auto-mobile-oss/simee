@@ -2378,10 +2378,10 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Find, tap, dismiss or answer a notification, or clear them all; the shade is closed after.
+    /// Find, wait for, tap, dismiss or answer a notification, or clear them all; the shade is closed after.
     Notification {
         device: String,
-        /// find, tap, dismiss, reply or clear_all.
+        /// find, wait (Android: for one that arrives), tap, dismiss, reply or clear_all.
         action: String,
         /// Android: its key, from `simee notifications`.
         #[arg(long)]
@@ -2393,7 +2393,7 @@ enum Cmd {
         title: Option<String>,
         #[arg(long)]
         text: Option<String>,
-        /// Part of its title or text.
+        /// Part of its title or text; on Android also of what its style draws (a big text, a line, a message or its sender).
         #[arg(long)]
         contains: Option<String>,
         /// The label of the action button to press (tap, reply).
@@ -2402,9 +2402,29 @@ enum Cmd {
         /// The text to answer with (reply).
         #[arg(long)]
         reply: Option<String>,
+        /// wait: what arrived after this cursor of `simee notifications-watch`, not after the call's start.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// wait: succeed when none arrives in all of `--timeout-ms`.
+        #[arg(long)]
+        absent: bool,
         /// How long to wait for it (default 5000).
         #[arg(long)]
         timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android's notifications as a feed: where the list stands, or what it gained and lost after `--cursor`.
+    NotificationsWatch {
+        device: String,
+        #[arg(long)]
+        bundle_id: Option<String>,
+        #[arg(long)]
+        cursor: Option<String>,
+        /// How long to wait for a change (at most 60000; default none).
+        #[arg(long)]
+        wait_ms: Option<u64>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -2871,7 +2891,7 @@ enum Cmd {
         /// The APK to write.
         #[arg(long, short)]
         output: std::path::PathBuf,
-        /// The template APK (default: the one beside simee, or in the checkout's ondevice/out/android).
+        /// The template APK (default: the one the spec needs, `base` or `map`, beside simee or in the checkout's ondevice/out/android).
         #[arg(long)]
         template: Option<std::path::PathBuf>,
         /// The app's name (default: the spec's id in words).
@@ -6121,10 +6141,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "listener": listener, "listener_access": listener_access, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notification_policy", p)?)?)?;
         }
-        Cmd::Notification { device, action, key, bundle_id, title, text, contains, button, reply, timeout_ms, backend } => {
+        Cmd::Notification { device, action, key, bundle_id, title, text, contains, button, reply, cursor, absent, timeout_ms, backend } => {
             let p = json!({"device": device, "action": action, "key": key, "bundle_id": bundle_id, "title": title, "text": text,
-                "contains": contains, "button": button, "reply": reply, "timeout_ms": timeout_ms, "backend": backend});
+                "contains": contains, "button": button, "reply": reply, "cursor": cursor,
+                "absent": absent.then_some(true), "timeout_ms": timeout_ms, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notification", p)?)?)?;
+        }
+        Cmd::NotificationsWatch { device, bundle_id, cursor, wait_ms, backend } => {
+            let p = json!({"device": device, "bundle_id": bundle_id, "cursor": cursor, "wait_ms": wait_ms, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("notifications_watch", p)?)?)?;
         }
         Cmd::Notifications { device, bundle_id, backend } => {
             let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;

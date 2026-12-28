@@ -147,30 +147,63 @@ the result itself.
 | Links | `amp-<id>://` opens the app at the spec's `links`. An id with anything but lowercase letters, digits and single dashes, or one that ends like a digest, gets the digest in its scheme too |
 | Signature | APK Signature Schemes v2 and v3, with an RSA key simee makes on first use in `prototype-apps/` in its state directory, readable by you alone. Deleting it means uninstalling the apps before a new stamp installs |
 
-`--asset id=path` gives an image or font the spec names; the result lists the ones not given in `assets_missing`.
+`--asset id=path` gives an image, font, video, audio or captions file the spec names; the result lists the ones
+not given in `assets_missing`. The limits are `show`'s, so an app holds at most 128 MiB of media. Video and audio
+are stored unpacked, so a player can seek in them.
 A stamped spec can be up to 4 MiB.
 
 simee picks the template from the capabilities the spec needs, out of a table in `sim_core::prototype_template`, and
-says which it was in `template.name`. There is one today, `base`: `prototype-app-shell-base-debug.apk`, which
-`scripts/ondevice-build.sh android` builds. A spec with a `map` needs the `map` template, which doesn't exist yet
-(#4684), and is refused by that name. An APK says in its `capabilities.json` which template it is. simee takes
-`--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process serving the call, then the newest
-of `prototype-template/` beside simee or one directory up and the checkout's `ondevice/out/android/`.
+says which it was in `template.name`. `scripts/ondevice-build.sh android` builds both:
+
+| Template | APK | For |
+| --- | --- | --- |
+| `base` | `prototype-app-shell-base-debug.apk`, 5,503,433 B | every spec without a map. It links no HTTP client |
+| `map` | `prototype-app-shell-map-debug.apk`, 23,834,837 B | a spec with a `map` (#4684): the same shell with MapLibre, whose HTTP client refuses every request ("The `map` node on Android" below) |
+
+Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
+`map` one. The app stamped from a template is about its size.
+
+R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
+`base` was 25,533,103 B. A prototype names its icons in its spec, where R8 can't see them, so
+`prototype-app-shell/icon_keep_rules.py` writes the rules that keep them from the contract's `iconName`, and the
+`shrunk_icons` tests fail when a template lacks one.
+
+A spec whose template isn't built is refused with that template's name. An APK says in its `capabilities.json`
+which template it is. simee takes `--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process
+serving the call, then the newest of `prototype-template/` beside simee or one directory up and the checkout's
+`ondevice/out/android/`.
 
 It is refused, with nothing written, when:
 
-- the spec needs a capability the template doesn't list in its `capabilities.json` (its network, shaders and media);
+- the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders; a map, when
+  `--template` names `base`);
+- the spec records: an app doesn't have `audioRecorder` yet, and the error names `prototype_platform_audioRecorder_v1`;
 - `requires.background` names work that needs a foreground service;
-- an asset is video, audio, captions or a shader;
+- an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
 
 What this doesn't do yet:
 
-- No `map` template (#4684).
-- No release ships the template (#2459), so today it takes a checkout that has built it.
+- No release ships the templates (#2459), so today it takes a checkout that has built them.
 - No `https` links, and nothing lists or expires stamped apps.
 - The window behind the first frame, after the splash screen, stays light.
 - Android only.
+
+### Where a start's time goes
+
+`scripts/bench/prototype-frame.py` times the way from a spec to its first rendered frame on [host ART](host-app.md), in
+four phases: *validate* (the JSON, the contract, limits and capability gates), *send* (the app stamped and signed, its
+mappable copy, the sandbox check, the process started), *load* (the runtime, the framework, the APK, the activity, the
+spec read again in the app) and *render* (composition, layout, drawing, pixels). What no step covers is a row of its own.
+
+```bash
+python3 -I scripts/bench/prototype-frame.py --template unshrunk=<template.apk> --template r8=<other.apk>
+```
+
+It runs three specs of its own (a small app, a team chat, a professional network) three ways: `cold` with none of
+simee's caches, `new` as an agent's next spec finds them, and `again` for the same app in a new process. With `--patch` it also
+times a patch to each app [while it runs](#with-no-device-host-art): the whole call, and from the request's arrival in the app to
+the first and last frame with the change.
 
 ## Showing one on a device
 
@@ -185,8 +218,41 @@ What this doesn't do yet:
 | `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |
 | `assets` | images, fonts, shaders, video, audio, captions | images, video, audio, captions |
 
+Prototypes on iOS have been checked on iOS 27.2 simulators only.
+
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
+
+### With no device: host ART
+
+On an Apple silicon Mac, `device: host-art` shows a spec with no emulator (#5769, experimental). `show` stamps the spec into
+[an app of its own](#as-an-android-app-of-its-own) and runs it with [host_app](host-app.md)'s runtime and sandbox. The app stays, so a
+patch changes the running app:
+
+```json
+{"device": "host-art", "action": "show", "spec": "/specs/home.json"}
+{"device": "host-art", "action": "patch", "id": "home", "patch": [{"op": "replace", "path": "/data/title", "value": "Hello"}]}
+```
+
+The patches, revisions and conflicts are the ones every device has, checked by the same code, and the answers are the same. `via`
+says which way a call went: `host_art`, `ctrlproxy` or `prototype_agent`.
+
+| Change | What happens |
+| --- | --- |
+| `/data`, `/state` or a whole node (`replaceNode`) | `patch` changes the running app; it keeps the rest of its state |
+| anything else: the window, the theme, storage, the requirements, an asset, the label | `patch` refuses it and says so; `show` the new spec, which starts a new app with the spec's own state (`restarted: true`) |
+
+- A patch's `screen` says when the change was on the screen: `first_frame_ms` and `last_frame_ms` count from the request's arrival in
+  the app, `texts` is what the screen says then, and `settled` is false for an animation that goes on. It is null when the app
+  didn't say in time. The frames are drawn by Android's own code and recorded, not turned into pixels.
+- It takes `show`, `patch`, `dismiss`, `status`, `inspect` and `await_event`. Mock backends, requests through the host, saved
+  prototypes, device media and `simulate` need a device.
+- At most two apps run at once, each one process for one stamped app. A third `show` ends the one unused the longest and names it in
+  `ended`. One that no call was about for 5 minutes ends too, and the next call says why it is gone.
+- The apps belong to the server that started them (`simee serve` or `simee mcp`) and end with it, also when it is killed: each ends
+  itself when its socket closes. One that doesn't is ended by the next `show` of any simee, which knows it by its PID and start time.
+- The app has no network, and can't open a socket. The one it is started with goes to simee alone, and what comes back over it is
+  untrusted: a line over 16 MiB, or 32 MiB between two calls, ends the connection.
 
 ### Video, audio and captions
 
@@ -272,6 +338,7 @@ device. It works the same way on Android and on iOS simulators:
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
 | `call: mediaLibrary.pick` or `camera.capture` with `outcome: {result: {files: [...]}}` | the next one gets those host files, as device media items (below) |
+| `call: audioRecorder.stop` with `outcome: {result: {files: [...]}}` | the next one gets that audio file as its recording ("Voice notes" below) |
 
 A simulated value holds over later readings of the device, in that prototype alone, until `{}` or the
 next `show`. `status` reports the module's mode as `simulated`, and events and call results made
@@ -282,7 +349,7 @@ changes nothing.
 
 A pick or a capture gives a prototype *device media items* (#4055). An item is an object in `/data`:
 `{asset, kind, mimeType, width, height, bytes, durationMs, name, source, createdAt, thumbnail}`, without
-the fields it has no value for. `asset` is its id, `media:` and a UUID the device mints, and `thumbnail`
+the fields it has no value for. `source` is `injected` for a host's file and `microphone` for a voice note. `asset` is its id, `media:` and a UUID the device mints, and `thumbnail`
 that id with `/thumb`: a JPEG of at most 512 pixels. A spec shows one with `{"type": "image", "asset":
 {"data": "/photo/asset"}}`, a tab with `"image": {"data": "/photo/thumbnail"}`, a repeat row with
 `"asset": "{item.thumbnail}"`. simee refuses a spec or a patch that names a `media:` id itself.
@@ -307,14 +374,14 @@ a spec with a `cameraPreview` is refused.
 | --- | --- |
 | `list` | `items`, oldest first |
 | `pull` with `item` and `path` | writes the item's bytes, or its thumbnail's, to an absolute host path; returns `bytes` and `sha256` |
-| `inject` with `files` | makes items without a call; `into: "/data/photo"` writes the item there, or the list of several |
+| `inject` with `files` | makes items without a call, from the files above or from `.m4a`, `.mp3` or `.ogg` audio; `into: "/data/photo"` writes the item there, or the list of several |
 | `remove` with `item` | deletes one |
 
 The files travel as [video and audio](#video-audio-and-captions) do, with `item: true` in the `begin`, which
 also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, name}` then moves the upload into
 the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
-An image is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
-full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM: such an
+An image or a recording is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
+full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM or Ogg: such an
 item has no size, duration or thumbnail there. No node plays a video item yet: a
 `videoPlayer` whose source names one stops with `source_not_found`.
 
@@ -326,6 +393,43 @@ CtrlProxy and the prototype agent of `prototype_launch` take items and advertise
 `prototype_platform_mediaLibrary_v1`, `_camera_v1`, `_camera_capture_v1` and `_media_items_v1`. ProtoViewer, the iOS
 Viewer, saved prototypes and stamped apps don't: no host hands those files, and they have no other way to
 get a picture.
+
+### Voice notes
+
+A spec with `audioRecorder` in `requires.platform` and the `microphone` permission records what the device
+hears (#4055). `audioRecorder.start` opens the microphone, `audioRecorder.stop` with `"into": "/data/note"`
+writes the recording there as a device media item (mono AAC, `audio/mp4`, `source: microphone`), and
+`audioRecorder.cancel` throws it away. `media {op: pull}` copies it to the host.
+
+- `/platform/audioRecorder` has `status`, `level` (the loudest sample since the last reading, 0 to 1) and
+  `elapsedMs`, ten times a second while it records. `audioRecorder.statusChanged` fires when the status changes, not for each reading.
+- `maxDurationMs` is at most 300000, five minutes, which is also the default. At the limit the microphone
+  closes and the recording waits for `stop`; another `start` drops it.
+- One recording runs at a time on the device. A second `start` fails with `too_many_in_flight`, and a `stop` with
+  nothing recorded with `unavailable`.
+- When the prototype leaves the screen or the device locks, the microphone closes and the recording waits for
+  `stop`. `start` is `unavailable` until it is back.
+- A dismissal, another `show`, a lost connection and a patch that leaves no `audioRecorder.stop` in the spec
+  close the microphone and delete an unfinished recording. A `persistent` prototype records on without a connection,
+  up to the limit.
+- Without the permission `start` fails with `permission_denied`, and the status says so. CtrlProxy can't show
+  Android's dialog from an overlay: grant it with `adb shell pm grant dev.jasonpearson.automobile.ctrlproxy
+  android.permission.RECORD_AUDIO`. On iOS the app the agent runs in is asked, so its Info.plist needs
+  `NSMicrophoneUsageDescription`; without it, or without an audio input, the module isn't there.
+
+To do without a microphone, answer the calls:
+
+```json
+{"action": "simulate", "id": "draft", "call": "audioRecorder.start", "outcome": {"result": {}}}
+{"action": "simulate", "id": "draft", "call": "audioRecorder.stop", "outcome": {"result": {"files": ["/Users/me/note.m4a"]}}}
+```
+
+The first shows `recording` and opens no microphone. The second takes exactly one `.m4a`, `.mp3` or `.ogg` file, and ends a real
+recording if one runs. The level can't be simulated. On simee's own Android emulator `mic_source {source:
+"tone"}` gives the guest a sound to record.
+
+CtrlProxy and the agent of `prototype_launch` advertise `prototype_platform_audioRecorder_v1`. ProtoViewer, the
+iOS Viewer, saved prototypes and stamped apps don't record.
 
 ## Bluetooth Low Energy
 
@@ -469,7 +573,7 @@ Real identity providers are not planned here.
 ## Selling with the built-in fake store
 
 A spec with a `commerce` block and `commerce` in `requires.platform` can sell its catalog's products
-without any store on Android (#4094); iOS doesn't have it yet. `commerce.purchase {productId}` opens a sheet that the runtime draws in the
+without any store (#4094). `commerce.purchase {productId}` opens a sheet that the runtime draws in the
 prototype's own window: titled "Simulated purchase", marked "No real charge", with the product's title, its
 price as the block writes it ("7 days free, then 4.99 USD per month"), Cancel and Confirm. It copies no
 store's look and asks for no payment details. The buttons carry the ids `__purchaseSheet/cancel` and
@@ -483,7 +587,7 @@ store's look and asks for no payment details. The buttons carry the ids `__purch
   purchase, the call fails with `platform_error` and nothing is bought.
 - **What can't be bought** fails with `platform_error` before any sheet opens: a product the catalog
   doesn't list, or one already held ("pro is already owned"). A second purchase while the sheet is open is
-  `too_many_in_flight`.
+  `too_many_in_flight`, unless its `into` is the first one's ("A second call into the same place" below).
 - **Subscriptions end** after the trial and one `period`, with `change: "expire"`; they don't renew by
   themselves. A day is 24 hours, a month 30 days and a year 365. One without a `period` doesn't end by itself. The
   time counts while the prototype is away, and what ended then is reported at the next show.
@@ -508,9 +612,19 @@ It names no way to settle a deferred or pending purchase, so the host does, with
 A transaction id names a simulated purchase and proves nothing: there is no receipt and no token. Logs don't
 carry it, and a failed write is reported by the error's type alone.
 
-`status` reports the module's mode as `fake`. CtrlProxy and the Android app shell have it, not ProtoViewer,
-an embedded prototype view or, so far, the iOS prototype agent. Google Play Billing and StoreKit are not
-planned here.
+`status` reports the module's mode as `fake`. It is where the fake sign-in is: CtrlProxy, the Android app
+shell and the iOS prototype agent (Keychain service `dev.automobile.prototype.commerce#<id>`, with the same
+limits), not ProtoViewer or an embedded prototype view. Google Play Billing and StoreKit are not planned
+here.
+
+## A second call into the same place
+
+A platform call whose `into` equals, contains or sits inside that of a call still open ends the older one, as a
+newer `request` does, on both platforms (#5642). The older call's `prototype_platform` event says `cancelled`;
+it writes nothing to `into`, `<into>__meta` or `statusKey`, and neither `onSuccess` nor `onError` runs. An
+open sheet closes and the newer call shows its own. This holds even when the newer call then can't start, for
+example with `invalid_args`. Calls without an `into`, or into separate places, leave each other alone, so a
+second sign-in without one is still `too_many_in_flight`.
 
 ## Input and errors
 
@@ -605,16 +719,18 @@ in a module of its own, `ondevice/android/prototype-map-maplibre`, on the owner'
 2026-12-20: an optional module for ProtoViewer and apps stamped from it, never in CtrlProxy; a plain
 offline style; no bundled tile source or key; the APK size recorded (below).
 
-- **Who links it.** `protoviewer` does. `control-proxy` never does: its `:dependency_boundary` test
+- **Who links it.** `protoviewer` and the `map` template of stamped apps (`prototype-app-shell/map`)
+  do. `control-proxy` never does: its `:dependency_boundary` test
   (`//ondevice/android:dependency_boundaries`) fails when the app packages anything of
   `org.maplibre.gl` or the module, and `PrototypeRuntimeIsolationTest` fails if MapLibre loads in it
-  or it registers `map` or advertises a `prototype_platform_map*` capability. The app shell template
-  does not link it yet (#4684).
+  or it registers `map` or advertises a `prototype_platform_map*` capability. The `base` template's
+  boundary test forbids OkHttp, so MapLibre too; the `map` template's allows the HTTP artifacts
+  MapLibre brings, by name, and no others (#4684).
 - **What it advertises.** A host that registers `PrototypeMapModule(MapLibrePrototypeEngine())`
   advertises `prototype_platform_map_v1` and, from the module's `callCapabilities`,
-  `prototype_platform_map_maplibre_v1`. They come from the registered module, so they are not in
-  `prototype-capabilities.json`'s Android list. A host without the module refuses a spec with a `map`
-  node: `Unsupported capabilities: prototype_platform_map_v1`. A `backend: "google"` map is refused
+  `prototype_platform_map_maplibre_v1`. They come from the registered module, so of
+  `prototype-capabilities.json`'s Android lists only the `map` template's (`app_shell_map`) has them. A
+  host without the module refuses a spec with a `map` node: `Unsupported capabilities: prototype_platform_map_v1`. A `backend: "google"` map is refused
   everywhere (`prototype_platform_map_google_v1`).
 - **What draws what.** MapLibre draws the base map, the camera and the polylines. Compose draws each
   marker over it at the point MapLibre projects its coordinate to, so a marker is a real
@@ -683,8 +799,7 @@ growth. The growth of the Bazel build's APKs was not measured: they hold all fou
 libraries, and compress them. These are APK bytes, not Play's per-device download size, and
 not a row of `docs/benchmarks.md`: a size, measured once, for the owner's condition.
 
-Not there yet: the stamped app shell template (it links no HTTP stack by an explicit rule and
-MapLibre brings OkHttp, so a map-capable template needs the owner's call, #4684).
+The stamped apps' `map` template has all four ABIs too: "As an Android app of its own" above has both templates' sizes.
 
 ## The `videoPlayer` node
 

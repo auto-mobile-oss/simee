@@ -241,7 +241,7 @@ fn sync_file(at: &Path) -> io::Result<()> {
 }
 
 /// Best effort: not every file system syncs a directory.
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
     }
