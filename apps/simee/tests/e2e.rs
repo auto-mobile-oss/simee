@@ -950,7 +950,8 @@ fn playground_notifications_are_found_opened_answered_and_cleared() {
     assert_eq!(up["matched"], true, "{up}");
     call("tap", json!({"selector": {"elementId": "notifications_clear"}}));
     call("tap", json!({"selector": {"elementId": "notifications_post_plain"}, "search_ms": 10_000}));
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    // So does the permission prompt.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while call("wait_for", json!({"for": "text_equals", "text": "Posted: plain", "timeout_ms": 500}))["matched"] != true {
         if call("system_alert", json!({}))["alert"]["kind"] == "permission" {
             call("system_alert", json!({"press": "accept"}));
@@ -969,7 +970,8 @@ fn playground_notifications_are_found_opened_answered_and_cleared() {
     let mut reply = mine("reply", "Ada");
     reply["reply"] = json!("At noon");
     let sent = call("notification", reply);
-    assert_eq!(sent["button"], "Reply", "{sent}");
+    // Its only action, so the field opens with no Reply button to press.
+    assert_eq!(sent["notification"]["title"], "Ada", "{sent}");
     front(&mut call);
     shows(&mut call, "Reply: At noon");
     post(&mut call, "message");

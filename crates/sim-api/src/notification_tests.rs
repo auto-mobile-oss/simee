@@ -43,6 +43,9 @@ struct Phone {
     typed: Option<String>,
     /// iOS 27's first tap, and a short swipe: the button drawn out beside a row.
     drawn: Option<(&'static str, String)>,
+    /// iOS 27's Notification Center: a hold is a tap, and View opens a notification, straight at the
+    /// field of its only action.
+    views: bool,
     /// A swipe or a dismissal that changes nothing.
     stuck: bool,
     /// Reads a closed shade is still sliding away for.
@@ -133,12 +136,14 @@ impl Phone {
             ("click", k) if k.contains("end/") || k.contains("Send") => self.field = false,
             ("click", k) if k.contains("swipe-action") => match self.drawn.take() {
                 Some(("Clear", t)) => self.remove(&t),
+                Some(("View", _)) => self.field = true,
                 _ => self.open = false,
             },
             ("click", k) if k.contains("expand_button") => self.expanded = true,
             ("click", _) if title.as_deref().is_some_and(|t| self.grouped.contains(&t)) && !self.expanded => self.expanded = true,
             ("click", _) if self.ios && title.is_some() && !self.stuck => self.drawn = title.map(|t| ("Open", t)),
             ("click", _) if title.is_some() => self.open = false,
+            ("long_click", _) if self.views => self.drawn = title.map(|t| ("Open", t)),
             ("expand" | "long_click", _) => self.held = title,
             ("dismiss", _) => self.remove(&title.unwrap_or_default()),
             other => panic!("{other:?}"),
@@ -246,11 +251,14 @@ impl Io for Phone {
             "global_action" | "exec" | "button" => self.open = false,
             "act" => self.act(call["key"].as_str().unwrap_or_default(), call["action"].as_str().unwrap_or_default(), &call["args"]),
             "swipe" if call["y1"] != call["y2"] => {}
+            // The Send button is at 300, 700.
+            "tap" if self.field && call["x"] == 320 && call["y"] == 720 => self.field = false,
             "swipe" => {
                 let at = call["y1"].as_i64().unwrap_or(0) as i32;
                 let first = if self.ios { 200 } else { 100 };
                 let title = self.notes[((at - first) / 100) as usize].0;
-                if self.ios { self.drawn = Some(("Clear", title.to_owned())) } else { self.remove(title) }
+                let button = if self.views { "View" } else { "Clear" };
+                if self.ios { self.drawn = Some((button, title.to_owned())) } else { self.remove(title) }
             }
             other => panic!("{other} {call}"),
         }
@@ -409,6 +417,18 @@ fn ios_dismisses_clears_and_replies() {
     assert_eq!((&r["button"], f.typed.as_deref(), f.field, f.open), (&json!("Reply"), Some("At noon"), false, false));
     let e = iphone(&TWO).call(json!({"action": "tap", "title": "Ada", "button": "Archive"})).expect_err("no such button");
     assert!(e.contains("no button `Archive`; it shows Reply"), "{e}");
+}
+
+/// iOS 27: a hold only draws the row aside, and View opens the reply's field with no Reply button.
+#[test]
+fn ios_replies_through_view_where_a_hold_opens_nothing() {
+    let mut f = Phone { views: true, ..iphone(&TWO) };
+    let r = f.call(json!({"action": "reply", "title": "Bob", "reply": "At noon"})).expect("sent");
+    assert_eq!((r.get("button"), f.typed.as_deref(), f.field, f.open), (None, Some("At noon"), false, false));
+    // Notification Center, the hold, the swipe, View, the text, Send, Home.
+    assert_eq!(f.methods(), ["global_action", "act", "swipe", "act", "act", "tap", "button"]);
+    let e = Phone { views: true, ..iphone(&TWO) }.call(json!({"action": "tap", "title": "Ada", "button": "Archive"})).expect_err("none");
+    assert!(e.contains("no button `Archive`"), "{e}");
 }
 
 /// Three of an app's notifications whose own title and text are a count (#5637): the summary, a

@@ -3638,7 +3638,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
          contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
          timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply \
-         presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all \
+         presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all \
          dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
          unless it was open (iOS closes it with Home), and find on Android opens nothing. \
          Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \
