@@ -1,23 +1,33 @@
 name: Temporary lock trial
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [synchronize]
 permissions: {}
 jobs:
-  issues-only:
+  pull-requests-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # trial
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          THREAD: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}
+        run: |
+          gh api "$THREAD" --jq '"RESULT locked=\(.locked)"'
+          gh api "$THREAD/comments" -f body="Test: can a workflow comment on a locked pull request?" --jq '"RESULT comment \(.id) ok"' || echo "RESULT comment failed"
+          gh api -X PUT "$THREAD/lock" --silent && echo "RESULT lock ok" || echo "RESULT lock failed"
+  both:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write # trial
+      pull-requests: write # trial
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
+          THREAD: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}
         run: |
-          for n in 1 17 "$PR"; do
-            gh api "repos/$REPO/issues/$n" --jq '"\(.number) locked=\(.locked)"'
-            gh api -X PUT "repos/$REPO/issues/$n/lock" --silent && echo "$n lock ok"
-            gh api "repos/$REPO/issues/$n/comments" -f body="Test: can a workflow still comment on a locked conversation? (2026-12-28)" --jq '"\(.id) comment ok"'
-          done
-          true
+          gh api "$THREAD" --jq '"RESULT locked=\(.locked)"'
+          gh api "$THREAD/comments" -f body="Test: can a workflow comment on a locked pull request?" --jq '"RESULT comment \(.id) ok"' || echo "RESULT comment failed"
+          gh api -X PUT "$THREAD/lock" --silent && echo "RESULT lock ok" || echo "RESULT lock failed"
