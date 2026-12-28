@@ -409,6 +409,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "replace" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
+        "allow_plaintext" => Bool,
         "fps" | "max_size" | "bitrate" => Int,
         // screenshot's format (#200): png, jpeg, raw, hash; and JPEG's quality.
         "format" => Str,

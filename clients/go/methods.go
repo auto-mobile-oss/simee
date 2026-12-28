@@ -1984,14 +1984,15 @@ func (c *Client) Signposts(ctx context.Context, params SignpostsParams) (result 
 
 // StreamStartParams is what Client.StreamStart takes.
 type StreamStartParams struct {
-	Device     string `json:"device"`
-	WhipUrl    string `json:"whip_url"`
-	Audio      *bool  `json:"audio,omitzero"`
-	Bitrate    *int   `json:"bitrate,omitzero"`
-	Fps        *int   `json:"fps,omitzero"`
-	Input      *bool  `json:"input,omitzero"`
-	MaxSize    *int   `json:"max_size,omitzero"`
-	OwnEncoder *bool  `json:"own_encoder,omitzero"`
+	Device         string `json:"device"`
+	WhipUrl        string `json:"whip_url"`
+	AllowPlaintext *bool  `json:"allow_plaintext,omitzero"`
+	Audio          *bool  `json:"audio,omitzero"`
+	Bitrate        *int   `json:"bitrate,omitzero"`
+	Fps            *int   `json:"fps,omitzero"`
+	Input          *bool  `json:"input,omitzero"`
+	MaxSize        *int   `json:"max_size,omitzero"`
+	OwnEncoder     *bool  `json:"own_encoder,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
@@ -2000,7 +2001,7 @@ type StreamStartParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// StreamStart calls `stream_start`: Stream the screen as H.264 over WebRTC to a WHIP endpoint (plaintext http to a loopback host only, e.g. MediaMTX's `http://127.0.0.1:8889/<path>/whip`), with token as its bearer token; max_size caps the longest side (0: full size), bitrate is in bit/s; input offers the `simee-input` data channel, whose touches, keys, text, buttons, rotations, folds and scrolls reach the device (a server that refuses the data channel, as MediaMTX does, gets the stream without it: the result's input is false and input_note says why). One stream per device and URL, living in this process (`simee serve`) on a 30 s lease that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size) and, when not shared, the reason (and, with input, whether it is on). Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only); audio isn't streamed yet Platforms: Android, iOS.
+// StreamStart calls `stream_start`: Stream the screen as H.264 over WebRTC to a WHIP endpoint, with token as its bearer token: https, its certificate checked against the public authorities, or plaintext http to a loopback host (MediaMTX's `http://127.0.0.1:8889/<path>/whip`). allow_plaintext: true takes plaintext http to another host too, for a trusted network and never with a token; redirects are held to the same. The media server must be reachable by UDP; max_size caps the longest side (0: full size), bitrate is in bit/s; input offers the `simee-input` data channel, whose touches, keys, text, buttons, rotations, folds and scrolls reach the device (a server that refuses the data channel, as MediaMTX does, gets the stream without it: the result's input is false and input_note says why). One stream per device and URL, living in this process (`simee serve`) on a 30 s lease that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size) and, when not shared, the reason (and, with input, whether it is on). Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only); audio isn't streamed yet Platforms: Android, iOS.
 func (c *Client) StreamStart(ctx context.Context, params StreamStartParams) (result StreamStartResult, err error) {
 	err = c.do(ctx, "stream_start", params, params.Extra, true, &result)
 	return result, err

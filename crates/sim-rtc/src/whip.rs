@@ -8,9 +8,10 @@
 //! - bearer tokens: §4.7
 //!
 //! Plaintext `http://` is refused to any host that isn't loopback unless
-//! [`WhipOptions::allow_insecure_http`] is set: the token and the DTLS fingerprints that
-//! authenticate the media would cross the network in the clear. That check also applies to the
-//! `Location` and to redirects, so a server can't send the token somewhere else in the clear.
+//! [`WhipOptions::allow_plaintext`] is set: the DTLS fingerprints that authenticate the media would
+//! cross the network in the clear. With a bearer token it is refused even then. Every request is
+//! checked as it is sent ([`check_transport`]), the `Location` and redirects included, so a server
+//! can't send the token somewhere else in the clear.
 
 use std::time::Duration;
 
@@ -25,10 +26,26 @@ const MAX_REDIRECTS: usize = 3;
 pub struct WhipOptions {
     /// Sent as `Authorization: Bearer <token>` on every request.
     pub bearer_token: Option<String>,
-    /// Allow plaintext `http://` to hosts that aren't loopback (a trusted LAN).
-    pub allow_insecure_http: bool,
+    /// Allow plaintext `http://` to hosts that aren't loopback (a trusted LAN), without a token.
+    pub allow_plaintext: bool,
     /// The deadline for each request, from connect to the end of the body.
     pub timeout: Duration,
+    /// The one certificate authority (DER) to trust for `https`, in place of the public ones: a
+    /// test server's own. Certificates and names are checked against it all the same.
+    #[cfg(feature = "testing")]
+    pub test_ca: Option<Vec<u8>>,
+}
+
+impl WhipOptions {
+    #[cfg(feature = "testing")]
+    fn ca(&self) -> Option<&[u8]> {
+        self.test_ca.as_deref()
+    }
+
+    #[cfg(not(feature = "testing"))]
+    fn ca(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 /// Debug that never prints the bearer token.
@@ -36,7 +53,7 @@ impl std::fmt::Debug for WhipOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WhipOptions")
             .field("bearer_token", &self.bearer_token.as_ref().map(|_| "<redacted>"))
-            .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("allow_plaintext", &self.allow_plaintext)
             .field("timeout", &self.timeout)
             .finish()
     }
@@ -44,7 +61,13 @@ impl std::fmt::Debug for WhipOptions {
 
 impl Default for WhipOptions {
     fn default() -> Self {
-        WhipOptions { bearer_token: None, allow_insecure_http: false, timeout: Duration::from_secs(15) }
+        WhipOptions {
+            bearer_token: None,
+            allow_plaintext: false,
+            timeout: Duration::from_secs(15),
+            #[cfg(feature = "testing")]
+            test_ca: None,
+        }
     }
 }
 
@@ -76,8 +99,7 @@ pub struct WhipClient {
 
 impl WhipClient {
     /// A client for this endpoint. Refuses, before any network traffic, a URL that isn't
-    /// `http(s)`, `https` (no TLS client yet), and plaintext to a host that isn't loopback unless
-    /// allowed.
+    /// `http(s)` and one [`check_transport`] refuses.
     pub fn new(endpoint: &str, options: WhipOptions) -> Result<WhipClient> {
         let endpoint = Url::parse(endpoint)?;
         if let Some(token) = &options.bearer_token
@@ -101,7 +123,6 @@ impl WhipClient {
             if matches!(r.status, 307 | 308) {
                 let to = r.header("location").ok_or_else(|| Error::Protocol(format!("{} redirect without a Location", r.status)))?;
                 url = url.join(to)?;
-                check_transport(&url, &self.options)?;
                 continue;
             }
             if r.status != 201 {
@@ -145,7 +166,6 @@ impl WhipClient {
 
     /// DELETE the session. A `404` counts as done: the server already dropped it.
     pub fn delete(&self, resource: &Url) -> Result<()> {
-        check_transport(resource, &self.options)?;
         let r = self.send("DELETE", resource, &[], b"")?;
         match r.status {
             200..=299 | 404 => Ok(()),
@@ -153,27 +173,34 @@ impl WhipClient {
         }
     }
 
+    /// The one place a request leaves from, so nothing goes where the policy doesn't allow.
     fn send(&self, method: &str, url: &Url, headers: &[(&str, &str)], body: &[u8]) -> Result<Response> {
+        check_transport(url, &self.options)?;
         let auth = self.options.bearer_token.as_ref().map(|t| format!("Bearer {t}"));
         let mut all: Vec<(&str, &str)> = headers.to_vec();
         if let Some(auth) = &auth {
             all.push(("Authorization", auth));
         }
-        http::request(method, url, &all, body, self.options.timeout)
+        http::request_with(method, url, &all, body, self.options.timeout, self.options.ca())
     }
 }
 
-/// The transport policy: no `https` yet, and plaintext only to loopback unless allowed.
+/// The transport policy: `https` anywhere; plaintext to loopback, or elsewhere when allowed, but
+/// never elsewhere with a token.
 pub fn check_transport(url: &Url, options: &WhipOptions) -> Result<()> {
     match url.scheme() {
-        Scheme::Https => Err(Error::Unsupported(format!(
-            "{url}: https WHIP endpoints need a TLS client, which isn't built yet; use http to a \
-             loopback host (or a trusted LAN host with allow_insecure_http)"
+        #[cfg(feature = "tls")]
+        Scheme::Https => Ok(()),
+        #[cfg(not(feature = "tls"))]
+        Scheme::Https => Err(http::no_tls(url)),
+        Scheme::Http if url.is_loopback() => Ok(()),
+        Scheme::Http if options.bearer_token.is_some() => Err(Error::Insecure(format!(
+            "{url} is plaintext http to a host that isn't loopback, and the token is never sent in the clear: use https, or \
+             leave the token out"
         ))),
-        Scheme::Http if url.is_loopback() || options.allow_insecure_http => Ok(()),
+        Scheme::Http if options.allow_plaintext => Ok(()),
         Scheme::Http => Err(Error::Insecure(format!(
-            "{url} is plaintext http to a host that isn't loopback; set allow_insecure_http for a \
-             trusted LAN"
+            "{url} is plaintext http to a host that isn't loopback: use https, or on a trusted network allow_plaintext: true"
         ))),
     }
 }
@@ -189,17 +216,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_insecure_and_tls_endpoints_before_connecting() {
+    fn refuses_insecure_endpoints_before_connecting() {
         let opts = WhipOptions::default();
         for ok in ["http://127.0.0.1:8889/sim/whip", "http://localhost:8889/x", "http://[::1]:1/x"] {
             WhipClient::new(ok, opts.clone()).expect(ok);
         }
         for lan in ["http://192.168.1.20:8889/sim/whip", "http://media.example.com/whip"] {
             assert!(matches!(WhipClient::new(lan, opts.clone()), Err(Error::Insecure(_))), "{lan}");
-            let allowed = WhipOptions { allow_insecure_http: true, ..opts.clone() };
-            WhipClient::new(lan, allowed).expect(lan);
+            assert!(WhipClient::new(lan, opts.clone()).expect_err(lan).to_string().contains("allow_plaintext: true"));
+            let allowed = WhipOptions { allow_plaintext: true, ..opts.clone() };
+            WhipClient::new(lan, allowed.clone()).expect(lan);
+            let token = WhipOptions { bearer_token: Some("s3cret".into()), ..allowed };
+            let e = WhipClient::new(lan, token).expect_err("a token in the clear").to_string();
+            assert!(e.contains("never sent in the clear") && !e.contains("s3cret"), "{e}");
         }
-        assert!(matches!(WhipClient::new("https://127.0.0.1/whip", opts.clone()), Err(Error::Unsupported(_))));
+        for https in ["https://127.0.0.1/whip", "https://media.example.com/whip"] {
+            let client = WhipClient::new(https, WhipOptions { bearer_token: Some("t".into()), ..opts.clone() });
+            #[cfg(feature = "tls")]
+            client.expect(https);
+            #[cfg(not(feature = "tls"))]
+            assert!(matches!(client, Err(Error::Unsupported(_))), "{https}");
+        }
         assert!(matches!(WhipClient::new("ws://127.0.0.1/whip", opts.clone()), Err(Error::InvalidInput(_))));
         let bad_token = WhipOptions { bearer_token: Some("a\nb".into()), ..opts };
         assert!(matches!(WhipClient::new("http://127.0.0.1/w", bad_token), Err(Error::InvalidInput(_))));

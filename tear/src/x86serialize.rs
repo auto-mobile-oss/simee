@@ -42,7 +42,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use emu_x86cache::{
-    Block, BlockId, Cache, Claim, Evictions, Grace, Host as Code, Inside, Link, Linked, Patch, Polled, Refused, Source, Waiting,
+    Block, BlockId, Cache, Claim, Evictions, Grace, Host as Code, Inside, Link, Linked, NewCode, Patch, Polled, Refused, Source, Waiting,
 };
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Unit};
@@ -596,7 +596,7 @@ type Outcome = Result<(), Failure>;
 
 /// What the cache asks of the runtime. With the cache's lock held, so no step that takes it can come in between.
 impl Code for Machine {
-    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
+    fn write(&self, NewCode { id, at, code, .. }: NewCode<'_>) {
         self.write_block(id, at, code);
     }
 
@@ -608,7 +608,7 @@ impl Code for Machine {
     fn patch(&self, p: Patch) {
         let now = self.tick();
         let mut images = self.images.borrow_mut();
-        let to = images.get(&p.to).map(|i| Block { id: i.id, entry: p.to });
+        let to = images.get(&p.to).map(|i| Block { of: p.of, id: i.id, entry: p.to });
         match images.range_mut(..=p.at).next_back() {
             Some((_, image)) if self.planted(DEAD_EXIT) && image.dead && to.is_none() => {}
             Some((entry, image)) if p.at == entry + EXIT && (to.is_some() || p.to == entry + STUB) => image.goes.push((now, to)),
@@ -808,7 +808,7 @@ impl Machine {
     /// vCPU `v` gets to a block on the CPU it is on. `link`: by one that was stored then.
     fn arrive(&self, v: usize, to: Block, link: Option<u64>, behind: bool) -> Outcome {
         let c = self.cpu_of(v);
-        let Block { id, entry } = to;
+        let Block { id, entry, .. } = to;
         let images = self.images.borrow();
         let Some(image) = images.get(&entry).filter(|i| i.id == id) else {
             return Err(fail("freed", format!("vCPU {v} goes to block {} at {entry:#x}, which isn't there any more", id.0)));
