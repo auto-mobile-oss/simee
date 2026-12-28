@@ -4,8 +4,8 @@
 //! longer than all else that makes a device. So [`fill`] doesn't wait there. It leaves the
 //! disks under names that say so ([`made_at`]), beside [`MARK`], which was on the drive before them and
 //! names the host's boot. While that boot lasts the disks are what was written, whoever was killed:
-//! the host's memory has what the drive hasn't. The device's next start syncs them while the guest runs
-//! and gives them their names ([`finish`] does it for whoever else needs them). In another boot of
+//! the host's memory has what the drive hasn't. The device's next start syncs them while the guest boots
+//! and gives them their names after that ([`finish`] does it for whoever else needs them). In another boot of
 //! the host nothing says how much of them arrived, so they are cloned again ([`Env::settle_clone`]).
 //!
 //! A disk under its real name is on the drive, and is never replaced here.
