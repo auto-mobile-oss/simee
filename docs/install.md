@@ -77,10 +77,10 @@ scoop install simee && simee ui               # Windows
 
 | Host | Install (command line `simee`, `emu`; the desktop where the package has it) | Other downloads |
 | --- | --- | --- |
-| macOS, Apple silicon | `brew install kaeawc/tap/simee` | `simee-v<version>-aarch64-apple-darwin.tar.gz` (command line), `simee-v<version>-aarch64-apple-darwin.dmg` (desktop), or `brew install --cask kaeawc/tap/simee-desktop` for the app in `/Applications` |
+| macOS, Apple silicon | `brew install kaeawc/tap/simee` | `simee-v<version>-aarch64-apple-darwin.tar.gz` (command line), `simee-v<version>-aarch64-apple-darwin.dmg` (desktop) |
 | macOS, Intel | `simee-v<version>-x86_64-apple-darwin.tar.gz` | `simee-v<version>-x86_64-apple-darwin.dmg` (desktop) |
 | Linux x86_64 | `brew install kaeawc/tap/simee` | `simee-v<version>-x86_64-unknown-linux-gnu.tar.gz`, `simee-desktop-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux arm64 | `brew install kaeawc/tap/simee` (the desktop: `simee ui` downloads it) | `simee-v<version>-aarch64-unknown-linux-gnu.tar.gz`, `simee-desktop-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux arm64 | `brew install kaeawc/tap/simee` | `simee-v<version>-aarch64-unknown-linux-gnu.tar.gz`, `simee-desktop-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | Windows x86_64 (Android only) | `scoop install simee` (and a "simee" Start menu entry) | `simee-v<version>-x86_64-pc-windows-msvc.zip`, or `simee-v<version>-x86_64-pc-windows-msvc.msi` |
 
 `simee ui` looks for the desktop beside the CLI first (where a package that includes it puts it), then in
@@ -116,8 +116,8 @@ blocked. On macOS 15 and later:
    beside the message about `simee`. Confirm with your password.
 3. Open `simee` again and choose **Open**. macOS remembers the choice.
 
-macOS 14 and earlier also accept Control-click → **Open** in Finder. A Homebrew cask install skips
-none of this while the app is unsigned; the formula's copy (`brew install kaeawc/tap/simee`, opened
+macOS 14 and earlier also accept Control-click → **Open** in Finder. Homebrew's
+copy (`brew install kaeawc/tap/simee`, opened
 with `simee ui`) is not quarantined, so it opens without asking. The command-line `emu` from a tarball can need the same
 Open Anyway the first time it runs (it is ad-hoc signed with the hypervisor entitlement), or
 `xattr -d com.apple.quarantine emu` on the extracted file. [The install line](#the-install-line)

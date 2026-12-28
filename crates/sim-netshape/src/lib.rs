@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_library_is_named_by_rpath_and_a_program_not_at_all() {
-        let flags = name_flags(Path::new("/Users/runner/Library/Caches/simee/netshape/uitrace-tvos-00ff.dylib"));
+        let flags = name_flags(Path::new("/c/uitrace-tvos-00ff.dylib"));
         assert_eq!(flags, ["-install_name", "@rpath/uitrace-tvos-00ff.dylib", "-Wl,-headerpad_max_install_names"]);
         assert!(name_flags(Path::new("/c/scproxy-00ff")).is_empty());
     }
