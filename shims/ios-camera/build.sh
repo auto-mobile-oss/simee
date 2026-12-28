@@ -25,9 +25,11 @@ frameworks=(-framework Foundation -framework UIKit -framework AVFoundation -fram
 # refuse an inserted arm64-only dylib) and joined with lipo.
 for arch in arm64 x86_64; do
   cc=(xcrun --sdk iphonesimulator clang -target "$arch-apple-ios17.0-simulator" -O2 -Wall -Werror)
-  "${cc[@]}" -dynamiclib -install_name @rpath/libsimee-camera.dylib \
+  # Room in the header for a package manager that writes a longer install name (Homebrew did).
+  dylib=(-dynamiclib "-Wl,-headerpad_max_install_names")
+  "${cc[@]}" "${dylib[@]}" -install_name @rpath/libsimee-camera.dylib \
     "$here/loader.c" -o "$tmp/libsimee-camera.$arch.dylib"
-  "${cc[@]}" -dynamiclib -fobjc-arc -install_name @rpath/libsimee-camera-hooks.dylib "${frameworks[@]}" \
+  "${cc[@]}" "${dylib[@]}" -fobjc-arc -install_name @rpath/libsimee-camera-hooks.dylib "${frameworks[@]}" \
     "$here/hooks.m" -o "$tmp/libsimee-camera-hooks.$arch.dylib"
   "${cc[@]}" -fobjc-arc "${frameworks[@]}" "$here/fixture/main.m" -o "$tmp/CameraFixture.$arch"
 done

@@ -13,6 +13,10 @@
 #                                                    # anything else goes up in one zip
 #   scripts/release/macos-sign.sh cleanup            # delete the temporary keychain
 #
+# `binary` and `app` first refuse a dylib whose install name isn't @rpath/...: Homebrew's formula keeps
+# only those as released and rewrites any other, which breaks the signature around it. This check
+# needs no secret, so every dry run makes it.
+#
 # Without a Developer ID (no APPLE_DEVELOPER_ID_P12) `emu` is ad-hoc signed with the hypervisor
 # entitlement, as `make emu-dist` does, the app keeps desktop-app.sh's ad-hoc signature and the
 # rest is left as built. Without the notary key notarization is skipped.
@@ -34,6 +38,21 @@ notice() { echo "::notice::$*"; }
 
 sign() {
   codesign --force --timestamp --options runtime --sign "$identity" "$@"
+}
+
+# Fails when one of the files is a dylib with another install name than @rpath/<name>.
+check_names() {
+  local file names bad=0
+  for file in "$@"; do
+    [[ $file == *.dylib ]] || continue
+    # One line per architecture; the others name the file and end in a colon.
+    names=$(otool -D "$file" | grep -v ':$' | sort -u)
+    if [[ $names != @rpath/* || $names == *$'\n'* ]]; then
+      echo "macos-sign: $file has the install name '$names': link it with -install_name @rpath/<file>" >&2
+      bad=1
+    fi
+  done
+  return "$bad"
 }
 
 cmd=${1:-}
@@ -77,11 +96,15 @@ case $cmd in
     codesign --display --entitlements - "$path"
     ;;
   binary)
+    check_names "$@"
     [[ -n $identity ]] || exit 0
     sign "$@"
     ;;
   app)
     app=${1:?usage: macos-sign.sh app <simee.app>}
+    find "$app/Contents" -type f -name '*.dylib' -print0 | while IFS= read -r -d '' lib; do
+      check_names "$lib"
+    done
     [[ -n $identity ]] || exit 0
     # Nested code first, then the bundle, which seals them (no --deep: it would sign each
     # dylib with the app's entitlements).
