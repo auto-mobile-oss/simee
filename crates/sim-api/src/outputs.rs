@@ -455,7 +455,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{ready: boolean, reasons: [string],
             capacity: {ios: {free: number|null, max: number|null}, android: {free: number|null, max: number|null}}}",
     ),
-    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, android_boots: number|null, ios_boots: number|null, by_form_factor: {name: number}}"),
+    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, android_boots: number|null, ios_boots: number|null, by_form_factor: {*: number}}"),
     (
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
@@ -1958,7 +1958,7 @@ fn join(alts: Vec<Value>) -> Value {
 }
 
 /// Whether `value` satisfies `schema`, for the keywords [`output_schema`] writes (`type`, `enum`,
-/// `anyOf`, `properties`, `required`, `items`): what an MCP client checks a result against.
+/// `anyOf`, `properties`, `additionalProperties`, `required`, `items`): what an MCP client checks a result against.
 #[cfg(test)]
 pub(crate) fn conforms(schema: &Value, value: &Value) -> bool {
     if let Some(any) = schema.get("anyOf").and_then(Value::as_array) {
@@ -1993,6 +1993,11 @@ pub(crate) fn conforms(schema: &Value, value: &Value) -> bool {
         }
         if let Some(props) = props
             && !obj.iter().all(|(k, v)| props.get(k).is_none_or(|s| conforms(s, v)))
+        {
+            return false;
+        }
+        if let Some(rest) = schema.get("additionalProperties").filter(|s| s.is_object())
+            && !obj.iter().filter(|(k, _)| props.is_none_or(|p| !p.contains_key(*k))).all(|(_, v)| conforms(rest, v))
         {
             return false;
         }

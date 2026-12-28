@@ -9796,17 +9796,15 @@
             "type": "integer"
           },
           "by_form_factor": {
+            "additionalProperties": {
+              "type": "integer"
+            },
             "examples": [
-              [
-                "frames.fps p50 >= 55 error",
-                "cpu.pct mean <= 80"
-              ]
+              {
+                "tablet": 1
+              }
             ],
-            "type": [
-              "string",
-              "object",
-              "array"
-            ]
+            "type": "object"
           },
           "ceiling": {
             "type": "integer"
@@ -9842,14 +9840,9 @@
             ]
           },
           "by_form_factor": {
-            "properties": {
-              "name": {
-                "type": "number"
-              }
+            "additionalProperties": {
+              "type": "number"
             },
-            "required": [
-              "name"
-            ],
             "type": "object"
           },
           "ceiling": {

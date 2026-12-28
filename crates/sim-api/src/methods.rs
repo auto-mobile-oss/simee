@@ -9762,6 +9762,27 @@ pub(crate) mod tests {
         crate::lease::act_in_test("release", "farm-lease-b", "alice");
     }
 
+    /// `by_form_factor` is a map, with whatever form factors have a limit (#5635).
+    #[test]
+    fn farm_ceilings_replies_and_parameters_fit_its_published_schemas() {
+        let dir = farm_dir("ceiling-schema");
+        let mut s = Session { fake_farm_dir: Some(dir.to_path_buf()), ..Session::default() };
+        let output = crate::outputs::output_schema("farm_ceiling").expect("an output schema");
+        let input = crate::schema::input_schema("farm_ceiling").expect("an input schema");
+        for (p, limits) in [
+            (json!({}), json!({})),
+            (json!({"by_form_factor": {"tablet": 1, "phone": 2}}), json!({"tablet": 1, "phone": 2})),
+            (json!({"by_form_factor": {"tablet": 0}}), json!({"phone": 2})),
+        ] {
+            assert!(crate::outputs::conforms(&input, &p), "{p} against {input}");
+            let reply = call(&mut s, "farm_ceiling", &p).expect("farm_ceiling");
+            assert_eq!(reply["by_form_factor"], limits);
+            assert!(crate::outputs::conforms(&output, &reply), "{reply} against {output}");
+        }
+        assert!(!crate::outputs::conforms(&input, &json!({"by_form_factor": "tablet"})), "text was never taken");
+        assert!(!crate::outputs::conforms(&output, &json!({"by_form_factor": {"tablet": "one"}})));
+    }
+
     #[test]
     fn platform_and_form_factor_caps_hold_boots_independently_and_farm_status_lists_them() {
         let dir = farm_dir("caps");
