@@ -349,7 +349,7 @@ impl<'a> Tray<'a> {
     /// Puts the tray away, if it is still up: what was tapped may have closed it.
     fn close(&mut self) -> Result<(), String> {
         if !self.open()? {
-            return Ok(());
+            return self.gone();
         }
         if self.platform == Platform::Ios {
             self.send("button", json!({"button": "home"}))?;
@@ -357,7 +357,24 @@ impl<'a> Tray<'a> {
             // The reader's action is API 31 and later.
             self.statusbar("collapse")?;
         }
-        self.until(STEP_MS, |t| Ok((!t.open()?).then_some(())))?.ok_or_else(|| "they were told to close".to_owned())
+        self.until(STEP_MS, |t| Ok((!t.open()?).then_some(())))?.ok_or_else(|| "they were told to close".to_owned())?;
+        self.gone()
+    }
+
+    /// Waits until Android's closed shade has slid away: until then it takes the next tap. A stock
+    /// read is of the window under it, and takes longer than the shade does.
+    fn gone(&mut self) -> Result<(), String> {
+        if self.platform == Platform::Ios || self.stock {
+            return Ok(());
+        }
+        let mut last = None;
+        self.until(STEP_MS, |t| {
+            let parts = tray::shade_parts(&t.read()?);
+            let still = parts.is_empty() || last.as_ref() == Some(&parts);
+            last = Some(parts);
+            Ok(still.then_some(()))
+        })
+        .map(drop)
     }
 
     /// Types `reply` into the field `field` finds once it shows, and presses the button `send` finds.

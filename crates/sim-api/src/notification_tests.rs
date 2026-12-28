@@ -45,6 +45,8 @@ struct Phone {
     drawn: Option<(&'static str, String)>,
     /// A swipe or a dismissal that changes nothing.
     stuck: bool,
+    /// Reads a closed shade is still sliding away for.
+    sliding: i32,
     /// Until when a banner takes the swipe that opens Notification Center.
     banner: u64,
     /// The cells' keys have changed since the first read of them.
@@ -175,6 +177,14 @@ impl Io for Phone {
                     0,
                     window(SHADE, vec![n("com.android.systemui:id/notification_stack_scroller", "", [0, 0, 400, 800], &[], rows)]),
                 );
+            }
+            if !self.open && self.sliding > 0 {
+                self.sliding -= 1;
+                let shade =
+                    n("com.android.systemui:id/notification_stack_scroller", "", [0, -100 * (9 - self.sliding), 400, 800], &[], vec![]);
+                let mut leaving = window(SHADE, vec![shade]);
+                leaving["focused"] = json!(false);
+                windows.insert(0, leaving);
             }
             return Ok(frame("android", source, windows));
         }
@@ -463,4 +473,13 @@ fn android_finds_and_acts_on_what_a_style_draws() {
     assert!(e.contains("the shade shows no row for it"), "{e}");
     let (_, left) = call(json!({"action": "dismiss", "contains": "5519"})).expect("dismissed");
     assert_eq!(left, 1, "its own row, not the one that shows the count");
+}
+
+/// The shade takes taps until it has slid away, so a call that closed it answers after that.
+#[test]
+fn a_closed_shade_is_waited_for() {
+    // The first read finds the shade closed, and sliding away from an earlier call.
+    let mut f = Phone { sliding: 6, ..Phone::showing(&[("Ada", "Lunch at noon?")]) };
+    f.call(json!({"action": "dismiss", "title": "Ada"})).expect("gone");
+    assert_eq!((f.open, f.sliding), (false, 0));
 }

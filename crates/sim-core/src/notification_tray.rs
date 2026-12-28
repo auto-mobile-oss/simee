@@ -119,6 +119,13 @@ pub fn shade_open(frame: &ObserveFrame) -> bool {
     roots.flat_map(Node::walk).any(|n| SHADE.contains(&id(n)))
 }
 
+/// Where the shade's parts are, open or on their way out: a closed shade slides away for a moment
+/// after it lost the focus, and takes the taps meant for what is under it. A banner's row stays put.
+pub fn shade_parts(frame: &ObserveFrame) -> Vec<Option<Bounds>> {
+    let roots = frame.windows.iter().filter(|w| w.app.as_deref() == Some(SYSTEM_UI)).filter_map(|w| w.root.as_ref());
+    roots.flat_map(Node::walk).filter(|n| SHADE.contains(&id(n))).map(|n| n.bounds).collect()
+}
+
 /// A notification's row in the shade.
 #[derive(Clone, Copy, Debug)]
 pub struct ShadeRow<'a> {

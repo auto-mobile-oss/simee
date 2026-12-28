@@ -196,8 +196,10 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
         w.insert("root".into(), tree);
         windows.push(w);
     }
-    // The window holding the focused node is the one being used; without one, the first app's.
-    let active = focus.as_ref().map(|(i, _)| *i).or_else(|| windows.iter().position(|w| w["kind"] != "system"));
+    // The window holding the focused node is the one being used; without one, the first app's. A dump
+    // of one window is the active one's, SystemUI's too (the open shade).
+    let app = || windows.iter().position(|w| w["kind"] != "system");
+    let active = focus.as_ref().map(|(i, _)| *i).or_else(app).or_else(|| (windows.len() == 1).then_some(0));
     for (i, w) in windows.iter_mut().enumerate() {
         w.insert("active".into(), json!(Some(i) == active));
         w.insert("focused".into(), json!(Some(i) == active));
