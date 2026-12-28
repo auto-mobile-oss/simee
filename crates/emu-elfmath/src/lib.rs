@@ -18,6 +18,9 @@
 //! - [`RelrWalk`] gives at most 63 addresses a word, each below 2^33;
 //! - [`branch`] encodes a jump that lands on its target ([`branch_target`] reads it back);
 //! - [`foreign`] names exactly the instructions that read or write `TPIDR_EL0` or call the kernel;
+//! - for x86-64 libraries, [`plus`], [`pc32`], [`dtpoff`] and [`tpoff`] return a value only when it is exact in 64 or 32
+//!   bits, [`kind`] names exactly the relocation types of Android's x86-64 libraries, and [`header_ok`] accepts a file
+//!   only for the machine asked for;
 //! - [`arguments`] counts what a JNI signature passes in general and in floating-point registers.
 //!
 //! Keep it inside the Rust that Aeneas translates (docs/verification.md "Writing a verified
@@ -34,6 +37,7 @@ mod image;
 mod jni;
 mod layout;
 mod relocate;
+mod x86_64;
 
 pub use arm64::{Foreign, branch, branch_target, foreign, thread_pointer_read};
 pub use bytes::{gnu_symbols, hash_symbols, strings_end, u32_at, u64_at};
@@ -41,10 +45,14 @@ pub use image::{MAX_IMAGE, PAGE, Segment, SegmentKind, code, fits, kind_at, page
 pub use jni::{Arguments, MOST_ARGUMENTS, Reader, arguments, in_registers, packed};
 pub use layout::{Array, Fill, Function, Item, LARGEST, Layout, Pages, Part, REACH, Room, Site, Slot, Template, Words};
 pub use relocate::RelrWalk;
+pub use x86_64::{
+    EM_AARCH64, EM_X86_64, Entry, Kind, Machine, Slot32, dtpoff, entry, header_ok, info_symbol, info_type, kind, machine_code, machine_of,
+    mapped_entry, pc32, plus, slot32, tpoff, uses_symbol,
+};
 
 /// This crate's files, by name in `src/`.
 #[cfg(feature = "source")]
-pub const SOURCES: [(&str, &str); 7] = [
+pub const SOURCES: [(&str, &str); 8] = [
     ("lib.rs", include_str!("lib.rs")),
     ("arm64.rs", include_str!("arm64.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
@@ -52,7 +60,10 @@ pub const SOURCES: [(&str, &str); 7] = [
     ("jni.rs", include_str!("jni.rs")),
     ("layout.rs", include_str!("layout.rs")),
     ("relocate.rs", include_str!("relocate.rs")),
+    ("x86_64.rs", include_str!("x86_64.rs")),
 ];
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_x86_64;
