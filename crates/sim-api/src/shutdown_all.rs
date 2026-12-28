@@ -52,12 +52,18 @@ struct Host {
     fleet: Arc<Fleet>,
     /// The caller may stop devices others hold.
     force: bool,
+    /// The simulators' device set, when the call names one.
+    set: Option<Value>,
 }
 
 impl Stopper for Host {
-    fn shut_down(&self, _: &Target, params: &Value) -> Result<Value, String> {
+    fn shut_down(&self, device: &Target, params: &Value) -> Result<Value, String> {
+        let mut params = params.clone();
+        if let (Platform::Ios, Some(set)) = (device.platform, &self.set) {
+            params["set"] = set.clone();
+        }
         let mut s = self.fleet.session();
-        let mut run = || crate::methods::call(&mut s, "shutdown", params);
+        let mut run = || crate::methods::call(&mut s, "shutdown", &params);
         // Without `force` the call meets the lease gate itself: a lease taken since the list still holds.
         if self.force { crate::lease::trusted(run) } else { run() }
     }
@@ -162,6 +168,10 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     if let Some(platform) = platform {
         ask["platform"] = json!(platform.as_str());
     }
+    let set = p.get("set").filter(|v| !v.is_null()).cloned();
+    if let Some(set) = &set {
+        ask["set"] = set.clone();
+    }
     let rows = crate::methods::call(s, "devices", &ask)?;
     let sessions = match crate::state_dir() {
         Some(state) => crate::session_broker::open_devices(&state)?,
@@ -179,7 +189,7 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
             }
         }
     }
-    let host = Arc::new(Host { fleet: Fleet::of(s), force });
+    let host = Arc::new(Host { fleet: Fleet::of(s), force, set });
     let mut said = |row: &Value| {
         crate::progress::call_progress(&format!(
             "{}: {}",

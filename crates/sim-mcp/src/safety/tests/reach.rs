@@ -166,7 +166,11 @@ fn every_method_keeps_a_limited_client_to_its_devices() {
                 let shown = client.call(method, &json!({})).expect(method).to_string();
                 assert!(!shown.contains(OTHER) && !shown.contains("desk"), "{method}: {shown}");
             }
-            Reach::HostWide => refused(if *method == "farm_ceiling" { json!({"ceiling": 1}) } else { json!({"raw_h": 1}) }),
+            Reach::HostWide => refused(match *method {
+                "farm_ceiling" => json!({"ceiling": 1}),
+                "shutdown_all" => json!({}),
+                _ => json!({"raw_h": 1}),
+            }),
             Reach::Makes => refused(json!({"name": "desk-2"})),
             Reach::Inventory | Reach::Nothing => {}
         }

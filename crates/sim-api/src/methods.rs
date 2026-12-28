@@ -832,7 +832,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "shutdown_all",
-        "within_s?, force?, sync?, platform?",
+        "within_s?, force?, platform?; Android: sync?; iOS: set?",
         "Shut every running device of this host down at once and say what became of each, within within_s (10-3600, default 90). \
          A device a session or a lease holds, and one the stock emulator runs, is left running and named with its reason; force: \
          true stops those too. Physical and hosted devices are never touched. Answers {devices, stopped, left, stopping, failed, \

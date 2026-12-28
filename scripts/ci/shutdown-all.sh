@@ -100,7 +100,15 @@ trap 'kill "$metadata"' EXIT
 sudo systemctl daemon-reload
 "$simee" boot-many all-1 all-2 -j 2 --timeout 300
 # One is somebody's: the unit's --force stops it too.
+"$simee" serve >"$out/serve.log" 2>&1 &
+server=$!
+for _ in $(seq 50); do
+  [ ! -S "$SIMEE_STATE_DIR/simee.sock" ] || break
+  sleep 0.1
+done
 "$simee" call device_lease '{"device": "all-2", "action": "acquire", "owner": "test", "ttl_s": 3600, "persist": true}'
+kill -TERM "$server"
+wait "$server" || true
 sudo systemctl start simee-devices.service simee-spot.service
 sleep 5
 [ "$(running)" = 2 ] || fail "a device stopped with no notice"

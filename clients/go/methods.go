@@ -1285,6 +1285,7 @@ func (c *Client) Shutdown(ctx context.Context, params ShutdownParams) (result *S
 type ShutdownAllParams struct {
 	Force    *bool   `json:"force,omitzero"`
 	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
 	Sync     *bool   `json:"sync,omitzero"`
 	WithinS  *int    `json:"within_s,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.

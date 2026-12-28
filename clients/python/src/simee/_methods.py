@@ -391,9 +391,9 @@ class Methods:
         params.update(extra)
         return self.call("shutdown", {k: v for k, v in params.items() if v is not None})
 
-    def shutdown_all(self, *, force: Optional[bool] = None, platform: Optional[str] = None, sync: Optional[bool] = None, within_s: Optional[int] = None, **extra: Any) -> _r.ShutdownAllResult:
+    def shutdown_all(self, *, force: Optional[bool] = None, platform: Optional[str] = None, set: Optional[str] = None, sync: Optional[bool] = None, within_s: Optional[int] = None, **extra: Any) -> _r.ShutdownAllResult:
         """Shut every running device of this host down at once and say what became of each, within within_s (10-3600, default 90). A device a session or a lease holds, and one the stock emulator runs, is left running and named with its reason; force: true stops those too. Physical and hosted devices are never touched. Answers {devices, stopped, left, stopping, failed, within_s, ok}, each device {udid, name, platform, state: stopped|left|stopping|failed, ...}. Nothing is killed: one not down at the limit is `stopping` (writing: true while its emulator writes its disks out), goes on stopping by itself, and makes ok false. sync as `shutdown`'s. A running server's pools boot their warm devices again within 30 s: stop the server first (docs/farm.md). Needs no device Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"force": force, "platform": platform, "sync": sync, "within_s": within_s}
+        params: Dict[str, Any] = {"force": force, "platform": platform, "set": set, "sync": sync, "within_s": within_s}
         params.update(extra)
         return self.call("shutdown_all", {k: v for k, v in params.items() if v is not None})
 

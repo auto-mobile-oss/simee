@@ -756,13 +756,13 @@ enum Cmd {
         #[arg(long)]
         all: bool,
         /// With --all: how many seconds the devices get, 10 to 3600 (default 90).
-        #[arg(long, value_name = "SECONDS", requires = "all")]
+        #[arg(long, value_name = "SECONDS", conflicts_with = "device")]
         within: Option<u64>,
         /// With --all: only this platform's devices (`ios` or `android`).
-        #[arg(long, requires = "all")]
+        #[arg(long, conflicts_with = "device")]
         platform: Option<String>,
         /// With --all: print the result as JSON.
-        #[arg(long, requires = "all")]
+        #[arg(long, conflicts_with = "device")]
         json: bool,
         /// With --all: the devices others hold too. With one device, iOS: for a device stuck in Creating, Shutting Down or Unknown: ask the service whatever
         /// the state, then stop the device's own launchd_sim and its process tree (no other device's).

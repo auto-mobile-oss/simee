@@ -11872,7 +11872,12 @@
           "platform": {
             "type": "string"
           },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
           "sync": {
+            "description": "Android only",
             "type": "boolean"
           },
           "within_s": {
@@ -11969,7 +11974,7 @@
         ],
         "type": "object"
       },
-      "parameters": "within_s?, force?, sync?, platform?",
+      "parameters": "within_s?, force?, platform?; Android: sync?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"

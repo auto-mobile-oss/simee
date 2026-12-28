@@ -65,10 +65,12 @@ fn which_tools_name_which_devices() {
     // links by id or by a device and whose members `linked_members` finds, the performance
     // store's and the tooling's, which are the host's and not a device's, and `recording_delete`,
     // which names a recording by its id (the guard reads the device from its manifest), and
-    // `pool_drain` and `pool_delete`, which name a pool whose members are the runner's to shut down.
+    // `pool_drain` and `pool_delete`, which name a pool whose members are the runner's to shut down,
+    // and `shutdown_all`, which is every device's.
     for tool in CONFIRM.iter().filter(|t| {
         **t != "unlink"
             && **t != "recording_delete"
+            && **t != "shutdown_all"
             && !t.starts_with("pool_")
             && !t.starts_with("perf_")
             && !t.starts_with("mem_artifact")
