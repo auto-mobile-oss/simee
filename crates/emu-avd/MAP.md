@@ -15,6 +15,8 @@
 - `debug_boot.rs` (`emu -debug-boot`: the matching userdebug image, GPT and super-partition metadata, the debug ramdisk's cpio in a legacy LZ4 frame)
 - `display_link.rs` (the display link's `Stream`, `Listener` and `endpoint`: a Unix socket in `<avd>/simee/`, an owner-only named pipe on Windows)
 - `golden.rs` (a settled "golden" userdata per system image (#226): the first AVD boots and settles once, later AVDs start from a clone of its disks)
+- `golden_clone.rs` (a golden's disks in an AVD before the drive has them (#3273): cloned without waiting, under names that say so, synced by the device's next start, and cloned again when the host has restarted since)
+- `golden_clone_tests.rs` (tests of `golden_clone.rs`)
 - `gpu.rs` (`-gpu` modes and the AVD's `hw.gpu.mode`: which Vulkan ICD gfxstream runs on, with stock's fallbacks and their notices)
 - `ini.rs` (`parse_ini`, the SDK's `key=value` files with comments skipped and later keys winning)
 - `init_wait.rs` (the x86_64 images' first-stage `/init` without its 2 s wait for a `/dev/block/by-name/system` that never comes (#4826): the ramdisk archive with their own `/init`, two bytes changed; `EMU_INIT_WAIT=stock` or `simee.init.wait=stock` in `config.ini` boots it as shipped)

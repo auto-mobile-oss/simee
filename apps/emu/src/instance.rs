@@ -373,6 +373,10 @@ impl Instance {
             let disks = [userdata_image(avd, opts), cache_image(avd, opts), key_image(avd, opts)];
             let made = disks.each_ref().map(|d| crate::first_boot::made_at(d));
             wipe(&dir, &[disks, made].concat())?;
+            // Without its user data, what is left of a golden's clone would come back.
+            if opts.images.data.is_none() {
+                emu_avd::golden_clone::discard(&dir)?;
+            }
         }
         if opts.writable_system {
             for (image, own, copy) in writable_images(avd, opts) {
@@ -388,24 +392,29 @@ impl Instance {
         // file, created the same way when it is missing, as stock 37.2.13 creates it (#3592).
         let userdata = userdata_image(avd, opts);
         let (cache, key) = (cache_image(avd, opts), key_image(avd, opts));
+        let cloned = opts.images.data.is_none() && goldens_clone(avd, &dir, opts.read_only)?;
         let host_boot = emu_hvf::host::host_boot();
         if !opts.read_only
+            && !cloned
             && crate::first_boot::clear(&[&userdata, &cache, &key], host_boot.as_deref()).context("an interrupted first boot's disks")?
         {
             eprintln!("emu: the first boot of '{}' was interrupted: starting it over", avd.name);
         }
         // A first boot, as stock tells one: no user data yet (a new AVD, or `-wipe-data`).
         // One that `emu` was killed in goes on as a later boot does, on the disks it made.
-        let goes_on = crate::first_boot::goes_on(&userdata, host_boot.as_deref());
-        let first_boot = !goes_on && !userdata.exists();
+        let goes_on = !cloned && crate::first_boot::goes_on(&userdata, host_boot.as_deref());
+        let first_boot = !cloned && !goes_on && !userdata.exists();
         // The disks it makes get their names when it is over (`first_boot`). Under `-read-only` the
         // guest's writes are discarded, so what is made here is all there will be.
         let mut new_disks = Vec::new();
         let mut making = |disk: &Path| {
-            if goes_on && opts.read_only {
+            if (cloned || goes_on) && opts.read_only {
                 return crate::first_boot::opened(disk).unwrap_or_else(|| disk.to_path_buf());
             }
-            if !(first_boot || goes_on) || opts.read_only || disk.symlink_metadata().is_ok() {
+            if cloned && crate::first_boot::opened(disk).is_none() {
+                return disk.to_path_buf();
+            }
+            if !(first_boot || cloned || goes_on) || opts.read_only || disk.symlink_metadata().is_ok() {
                 return disk.to_path_buf();
             }
             new_disks.push(disk.to_path_buf());
@@ -423,10 +432,7 @@ impl Instance {
             }
             None
         } else if cfg!(hv) {
-            let mut env = emu_avd::Env::from_env();
-            if let Some(sdk) = &avd.sdk_root {
-                env.sdk_root = Some(sdk.clone());
-            }
+            let env = goldens_env(avd);
             let host = crate::authorize::Host { adb: env.sdk_adb(), android_dir: emu_avd::adbkey::android_dir() };
             crate::authorize::decide(&avd.sysdir, &dir, first_boot, opts.read_only, opts.debug_boot, host)
         } else {
@@ -643,7 +649,11 @@ impl Instance {
             console_log,
             logcat,
             first_boot_key,
-            new_disks: crate::first_boot::NewDisks::new(opts.disk_cache, new_disks),
+            new_disks: if cloned {
+                crate::first_boot::NewDisks::cloned(opts.disk_cache, new_disks, dir.join(emu_avd::golden_clone::MARK))
+            } else {
+                crate::first_boot::NewDisks::new(opts.disk_cache, new_disks)
+            },
         })
     }
 
@@ -2257,6 +2267,46 @@ fn system_ca(avd: &Avd, image: &Path) -> Option<std::result::Result<emu_avd::sys
 /// boot's writes to it stay in memory, as stock's do (it attaches the system image read-only).
 fn system_image(avd: &Avd, opts: &Opts) -> PathBuf {
     opts.images.system.clone().unwrap_or_else(|| avd.system_image())
+}
+
+/// Whether `avd` starts from a golden's clone the drive doesn't have yet (`emu_avd::golden_clone`), after
+/// making it whole again if the host restarted since. A `-read-only` start, which writes no disk and
+/// holds no lock, puts it on the drive first, unless another emu is doing so.
+#[cfg(boots)]
+fn goldens_clone(avd: &Avd, dir: &Path, read_only: bool) -> Result<bool> {
+    use emu_avd::golden_clone::{Found, Settled, found};
+    if read_only {
+        if found(dir) != Found::Nothing {
+            let lock = emu_avd::Unlocking(File::create(dir.join("instance.lock"))?);
+            if lock.try_lock().is_ok() {
+                goldens_env(avd).finish_clone(avd)?;
+            }
+        }
+        return Ok(found(dir) == Found::Whole);
+    }
+    match goldens_env(avd).settle_clone(avd)? {
+        Settled::Again(golden) => {
+            eprintln!("emu: the host stopped before '{}' was all on its drive: made it again from the golden {golden}", avd.name);
+        }
+        Settled::NoGolden => {
+            eprintln!(
+                "emu: warning: the host stopped before '{}' was all on its drive, and its image has no golden now: it starts with a first boot",
+                avd.name
+            );
+        }
+        Settled::Nothing | Settled::Whole => {}
+    }
+    Ok(found(dir) == Found::Whole)
+}
+
+/// Where `avd`'s image keeps its goldens.
+#[cfg(boots)]
+fn goldens_env(avd: &Avd) -> emu_avd::Env {
+    let mut env = emu_avd::Env::from_env();
+    if let Some(sdk) = &avd.sdk_root {
+        env.sdk_root = Some(sdk.clone());
+    }
+    env
 }
 
 /// The user data disk a boot uses: `-data`, else `<avd>/simee/userdata.img` (#3592).
