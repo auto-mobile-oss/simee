@@ -68,6 +68,11 @@ every later AVD of that image from a clone of it (#226).
 - **Later AVDs.** `-create-avd NAME2` finds the golden, clones its disks into `NAME2/simee/` (a
   reflink where the file system has them, else a copy that keeps the image's holes; APFS clones the
   files) and returns: the first start of NAME2 is a warm boot.
+- **A clone and the drive.** A reflink is on the drive when `-create-avd` returns. A copy (ext4) isn't: writing it out takes a second or
+  more, so NAME2's next start does that while the guest boots (#3273, `crates/emu-avd/src/golden_clone.rs`). Until then its disks are
+  `.userdata.img.first-boot` and so on, beside `golden-clone`, which holds the host's boot id. If the host has restarted since, the start
+  clones the golden again, the one the image has now, and says so; if there is none any more, NAME2 has a first boot. So a device that
+  was made and never started depends on its golden across a restart of the host. `simee clone` and an export put the disks on the drive first.
 - **Where, and the key.** `<avd home>/.simee-golden/<api>_<tag>_<abi>_<id>/` holds the disks and
   `golden.ini`; it is on the AVDs' file system so reflinks work, and `emu -list-avds` doesn't see
   it. `<id>` is the BLAKE3 of the image's identity, computed as #170's bundles compute it (API
