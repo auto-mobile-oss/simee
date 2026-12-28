@@ -24,6 +24,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Windows.kt"),
     include_str!("../app/keep.txt"),
     include_str!("../app/fixture/Broadcasts.kt"),
+    include_str!("../app/fixture/Loading.kt"),
 ];
 
 #[test]
