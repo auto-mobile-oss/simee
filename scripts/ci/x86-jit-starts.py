@@ -34,6 +34,8 @@ class Starts(soak.Soak):
         return None
 
     def graphics(self, count):
+        if self.emu is None:
+            self.start()
         self.until = self.work_end
         assert self.is_root, "the image gives no root"
         assert self.install(), "the app isn't installed"
@@ -55,6 +57,9 @@ class Starts(soak.Soak):
             print(f"START {n} {'ok' if fine else 'BAD'} pid {pid} compiled {jit} in {time.monotonic() - at:.1f} s: {ok} {note}", flush=True)
             if n == 1:
                 self.until = self.work_end
+                if jit is None:
+                    print("TRACE", self.shell("ls -l /data/anr; cat /data/anr/trace_* 2>/dev/null | grep -i -E 'jit|compil' | head -30"), flush=True)
+                    raise SystemExit("stopped: no count of compiled methods")
                 print("DEXOPT", " ".join(self.shell(f"dumpsys package dexopt | grep -A 4 '\\[{APP}\\]'").split()), flush=True)
         took = time.monotonic() - began
         self.until = self.work_end
