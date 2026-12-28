@@ -1005,6 +1005,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             into?: string, removed?: [string], device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
             preview?: {running: boolean, url?: string, page_url?: string, port?: number}, connected?: boolean, supported_commands?: [string]|null,
+            via?: "host_art"|"ctrlproxy"|"prototype_agent", restarted?: boolean, ended?: [string], stood_in?: [object],
+            screen?: {drawn: boolean, first_frame_ms: number|null, last_frame_ms: number|null, settled: boolean, texts: [string]}|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",
             device_revision: number|null, time_ms: number, bytes: number}], events: {pending: number, last_sequence: number|null, dropped: number}|null}]|object,
             backend_used: "native"}"#,
@@ -1439,15 +1441,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "notifications",
-        r#"{count: number, notifications: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}], backend_used: "native"|"stock", fallback_reason?: string} | {count: number, notifications: [{app: string|null, title: string|null, text: string|null, time: string|null, stacked: boolean}], warning?: string, backend_used?: "native"}"#,
+        r#"{count: number, notifications: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null}], backend_used: "native"|"stock", fallback_reason?: string} | {count: number, notifications: [{app: string|null, title: string|null, text: string|null, time: string|null, stacked: boolean}], warning?: string, backend_used?: "native"}"#,
+    ),
+    (
+        "notifications_watch",
+        r#"{cursor: string, added: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null, again: boolean}], removed: [{key: string, bundle_id: string|null}], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification",
-        r#"{action: "find"|"tap"|"dismiss"|"reply"|"clear_all", notification?: object, button?: string, cleared?: [object], kept?: number, waited_ms: number, warning?: string, backend_used?: "native"|"stock", fallback_reason?: string}"#,
+        r#"{action: "find"|"wait"|"tap"|"dismiss"|"reply"|"clear_all", notification?: object, cursor?: string, absent?: boolean, button?: string, cleared?: [object], kept?: number, waited_ms: number, warning?: string, backend_used?: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification_post",
-        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}, backend_used: "native"|"stock", fallback_reason?: string} | {via: "push", bundle_id: string, note: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
+        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null}, backend_used: "native"|"stock", fallback_reason?: string} | {via: "push", bundle_id: string, note: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification_policy",

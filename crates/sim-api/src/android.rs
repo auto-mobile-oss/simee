@@ -1765,6 +1765,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("logs_watch", |p| crate::android_logs::watch_request(p).map(drop)),
     ("stand_ins", |p| crate::android_stand_ins::app(p).map(drop)),
     ("notification_post", |p| crate::android_app_ops::post_request(p).map(drop)),
+    ("notifications_watch", |p| crate::android_app_ops::watch_request(p).map(drop)),
     ("port_reverse", |p| crate::android_net::reverse_request(p).map(drop)),
     ("cert_install", |p| crate::certs::android_request("cert_install", p).map(drop)),
     ("cert_remove", |p| crate::certs::android_request("cert_remove", p).map(drop)),
@@ -3207,7 +3208,7 @@ mod tests {
             "wear" => json!({"ambient": "on"}),
             "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
             "notification_policy" => json!({"bundle_id": "com.example.app"}),
-            "notifications" => json!({}),
+            "notifications" | "notifications_watch" => json!({}),
             "notification_post" => json!({"text": "hello", "tag": "probe"}),
             "notification" => json!({"action": "find", "title": "hello"}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
@@ -3434,7 +3435,10 @@ mod tests {
             // `app_ops` and `notification_policy` (#2472), and `tasks`' dump (#2483): the agent runs
             // their service commands on the fake guest; every other method's agent ops answer from
             // its own tables.
-            if matches!(*method, "app_ops" | "notification_policy" | "notifications" | "notification_post" | "tasks") {
+            if matches!(
+                *method,
+                "app_ops" | "notification_policy" | "notifications" | "notifications_watch" | "notification_post" | "tasks"
+            ) {
                 agent.shell_through(&root.join("sdk/platform-tools/adb"));
             } else {
                 agent.shell_off();

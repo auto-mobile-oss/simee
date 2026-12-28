@@ -133,8 +133,6 @@ def make_policy(order, usual, soon, ns_slots, fly_slots, fly_lint=(), fly_keep=1
         a = {"linux-coverage": "fly"}
         if fly_free:
             a["linux"], fly_free = "fly", fly_free - 1
-        elif ns_free:
-            a["linux"], ns_free = "ns", ns_free - 1
         else:
             a["linux"] = "hosted"
         for n in order:
