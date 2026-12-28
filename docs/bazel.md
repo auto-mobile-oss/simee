@@ -294,8 +294,8 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `debuggable` is false that way (rules_android made every `fastbuild` app debuggable);
   `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
-  Gradle allows); `bazel/rules_android-r8-memory.patch` tells Bazel that R8 may take 8 GB, so two don't run
-  side by side on a 16 GB machine; `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
+  Gradle allows); `bazel/rules_android-r8-memory.patch` gives R8 a 2 GB heap, not 8, and tells
+  Bazel what it takes ("Memory on a 16 GB machine" below); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
   friend paths into two modules, as control-proxy's tests do.
 - **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
   prototype renderer, the saved-prototype store, the template apps, ProtoViewer or CtrlProxy packages a
