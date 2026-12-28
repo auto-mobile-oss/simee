@@ -480,8 +480,6 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-
     use super::*;
     use crate::irq::TestLine;
     use crate::ram_reports::Reports;
@@ -1008,6 +1006,7 @@ mod tests {
     #[test]
     #[ignore = "fills the file system it is given: scripts/check-volumes.sh"]
     fn a_really_full_disk() {
+        use std::fs::File;
         use std::io::Write as _;
         let dir = PathBuf::from(std::env::var_os("SIMEE_TEST_FULL_DISK").expect("SIMEE_TEST_FULL_DISK"));
         let (path, ballast) = (dir.join("full.img"), dir.join("ballast"));
