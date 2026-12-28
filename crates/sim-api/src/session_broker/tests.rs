@@ -915,7 +915,8 @@ fn requirement_resolve_says_what_an_open_does_and_does_nothing() {
     }
 }
 
-/// A namespace's device set isn't made by asking (#5505).
+/// A namespace's device set isn't made by asking (#5505). A set's path is a Mac's: Windows paths are refused.
+#[cfg(unix)]
 #[test]
 fn requirement_resolve_answers_before_a_namespaces_set_is_made() {
     let dir = state_dir("resolve-set");
