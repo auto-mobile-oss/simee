@@ -890,17 +890,18 @@ impl Area {
     /// Runs from `at` until generated code needs something. The state is exact when it returns, and every register is the host's
     /// again but GS base.
     ///
-    /// Panics when a stub was called or a fault happened where `blocks` has no point: that is a mistake of the generator, and
-    /// the guest's state is lost.
+    /// Panics when `at` is another code memory's, and when a stub was called or a fault happened where `blocks` has no point:
+    /// that is a mistake of the generator, and the guest's state is lost.
     pub fn run(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, at: Block) -> Left {
+        assert!(at.of() == code.id(), "a block of another cache");
         self.adopt_code(code);
-        self.mark.found(at.id);
+        self.mark.found(at.id());
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
         self.learn_calls();
         self.obey(memory);
-        self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
+        self.go(code, memory, blocks, code.address(at.entry()), false, simee_x86run_enter)
     }
 
     /// [`Area::run`] from the block that the jump cache has for RIP. `None` when it has none, or somebody wants the vCPU.
@@ -958,9 +959,10 @@ impl Area {
             code.entering(&self.pages, &mut self.mark);
             fault::guarded(&self.here, || {
                 // SAFETY: GS base is this area's current view, which `ready` set, and the entry keeps the ABI's registers. The
-                // rest nothing here checks, and is the promise of whoever wrote the code (`CodeMemory::write`) and named the
-                // block: that `at` is a block's entry (or one of the stubs, which are ours), and that translated code reaches only
-                // the area, the return stack and host pages a `HostPage` named, whose owner is still there (`Memory::unmap`).
+                // rest nothing here checks: that `at` is a block's entry (or one of the stubs, which are ours), and that translated code
+                // reaches only the area, the return stack and host pages a `HostPage` named, whose owner is still there (`Memory::unmap`).
+                // Code gets here in a `NewCode` and blocks are named by a `Block`, both of this memory's cache, and safe code
+                // outside `emu_x86cache` and `emu_x86gen` can make neither.
                 unsafe { enter() }
             });
             enter = simee_x86run_enter;
@@ -1087,11 +1089,11 @@ impl Area {
 
     /// Forgets the code memory it ran from before, if this is another.
     fn adopt_code(&mut self, code: &CodeMemory) {
-        if self.code == code.stamp() {
+        if self.code == Some(code.id()) {
             return;
         }
         self.forget_code();
-        self.code = code.stamp();
+        self.code = Some(code.id());
         let done = self.mark.done;
         self.mark = Mark::new();
         self.mark.done = done;

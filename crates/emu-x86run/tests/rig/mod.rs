@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
-use emu_x86cache::{Block, BlockId};
+use emu_x86cache::{Block, BlockId, NewCode};
 use emu_x86cpu::CodeMode;
 use emu_x86dec::Model;
 use emu_x86gen::{FlagsAt, Key, Point, area};
@@ -156,11 +156,17 @@ impl Rig {
         self.next += (code.len() as u32).next_multiple_of(16);
         let mut blocks = self.blocks.0.lock().expect("the blocks");
         let id = BlockId(blocks.len() as u32);
-        self.code.write_block(id, entry, code);
+        let of = self.code.id();
+        self.code.write_block(NewCode { of, id, at: entry, code });
         self.written.resize(entry as usize, 0xcc);
         self.written.extend(code);
         blocks.push(Entered { start: entry, len: code.len() as u32, key, points });
-        Block { id, entry }
+        Block { of, id, entry }
+    }
+
+    /// The same place in another code memory.
+    pub fn in_other(code: &CodeMemory, block: Block) -> Block {
+        Block { of: code.id(), ..block }
     }
 
     /// How much code there is.
