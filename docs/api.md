@@ -2758,8 +2758,13 @@ encoded and the WHIP session is connected (the shape below; the values are place
   stays listed, `state: "ended"` with its `reason`, until its lease lapses.
 - **Stopping.** `stream_stop` ends the encode loop, sends the WHIP DELETE and returns the last
   status with `deleted`.
-- **Errors.** A URL the publisher refuses (`https`, plaintext to a host that isn't loopback, not
-  http), a device that isn't booted, the WHIP server refusing the token (401/403), `audio: true`
+- **Endpoints.** `https` to any host, its certificate checked against the public authorities (a server with
+  a private CA's certificate is refused), or plaintext `http` to a loopback host. `allow_plaintext: true` takes plaintext `http` to another host as well, for a
+  trusted network: whoever is on the way can read and change the session's setup. A `token` is never sent
+  that way: such a URL with a token is refused, also with `allow_plaintext`, and a redirect to one ends the
+  call. The media itself goes by UDP, encrypted (DTLS-SRTP), from the address this host routes to the
+  endpoint from, so the media server must be reachable by UDP; there is no STUN, TURN or TCP candidate.
+- **Errors.** A URL the publisher refuses (plaintext to a host that isn't loopback, not http), a device that isn't booted, the WHIP server refusing the token (401/403), `audio: true`
   (#265), and a build without an encoder (a Linux `simee` built without `--features openh264`, or an iOS device on a Linux host) fail `stream_start`, leaving nothing
   running. The token is never echoed.
 - **Input.** `input: true` offers the `simee-input` data channel; its events reach the device's

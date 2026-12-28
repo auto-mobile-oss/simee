@@ -398,6 +398,8 @@ fn global<C: Ctx>() -> &'static Arc<Streams> {
 pub struct Options {
     pub whip_url: String,
     pub token: Option<String>,
+    /// Plaintext `http` to a host that isn't loopback, which carries no token.
+    pub allow_plaintext: bool,
     pub settings: Settings,
     pub want: Want,
 }
@@ -407,6 +409,7 @@ impl std::fmt::Debug for Options {
         f.debug_struct("Options")
             .field("whip_url", &self.whip_url)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("allow_plaintext", &self.allow_plaintext)
             .field("settings", &self.settings)
             .field("want", &self.want)
             .finish()
@@ -465,15 +468,16 @@ fn want(p: &Value) -> Result<Want, String> {
 }
 
 /// `stream_start`'s parameters; the URL is checked as the publisher would check it (a scheme it
-/// speaks, plaintext only to loopback), before anything starts.
+/// speaks, plaintext elsewhere than loopback only when allowed and with no token), before anything starts.
 pub fn options(p: &Value) -> Result<Options, String> {
     let settings = settings(p)?;
     let whip_url = need_str(p, "whip_url")?.to_owned();
     let token = str_param(p, "token").filter(|t| !t.is_empty()).map(str::to_owned);
-    let whip = sim_rtc::WhipOptions { bearer_token: token.clone(), ..sim_rtc::WhipOptions::default() };
+    let allow_plaintext = opt_bool(p, "allow_plaintext")?.unwrap_or(false);
+    let whip = sim_rtc::WhipOptions { bearer_token: token.clone(), allow_plaintext, ..sim_rtc::WhipOptions::default() };
     let client = sim_rtc::WhipClient::new(&whip_url, whip).map_err(|e| format!("bad whip_url `{whip_url}`: {e}"))?;
     // One stream per destination: the URL as the client reads it.
-    Ok(Options { whip_url: client.endpoint().to_string(), token, settings, want: want(p)? })
+    Ok(Options { whip_url: client.endpoint().to_string(), token, allow_plaintext, settings, want: want(p)? })
 }
 
 fn encoder_config(s: &Settings) -> EncoderConfig {
@@ -1182,6 +1186,7 @@ fn connect(
         .ok_or("the encoder's first access unit has no SPS")?;
     let mut rtc = PublisherConfig::new(options.whip_url.clone());
     rtc.whip.bearer_token = options.token.clone();
+    rtc.whip.allow_plaintext = options.allow_plaintext;
     rtc.profile = profile;
     rtc.start_bitrate_bps = Some(u64::from(config.bitrate_bps));
     rtc.max_bitrate_bps = u64::from(config.max_bitrate_bps.unwrap_or(config.bitrate_bps));
@@ -2194,8 +2199,12 @@ mod tests {
         refused(json!({"whip_url": URL, "audio": true}), "#265");
         refused(json!({}), "whip_url");
         refused(json!({"whip_url": "ws://127.0.0.1/whip"}), "bad whip_url");
+        #[cfg(not(feature = "tls"))]
         refused(json!({"whip_url": "https://127.0.0.1/whip"}), "https");
-        refused(json!({"whip_url": "http://192.168.1.20:8889/sim/whip", "token": "s3cret"}), "plaintext");
+        let lan = "http://192.168.1.20:8889/sim/whip";
+        refused(json!({"whip_url": lan}), "allow_plaintext: true");
+        refused(json!({"whip_url": lan, "token": "s3cret"}), "never sent in the clear");
+        refused(json!({"whip_url": lan, "token": "s3cret", "allow_plaintext": true}), "never sent in the clear");
         refused(json!({"whip_url": URL, "fps": 0}), "fps");
         refused(json!({"whip_url": URL, "fps": "fast"}), "whole number");
         refused(json!({"whip_url": URL, "max_size": 8}), "max_size");
@@ -2213,6 +2222,16 @@ mod tests {
         let linux = fixture_with(FakeWhip::default(), FakeMedia { unavailable: true, ..FakeMedia::default() });
         assert!(linux.start(json!({"whip_url": URL})).expect_err("no encoder").starts_with("unsupported"));
         assert_eq!(linux.call("streams", json!({})).expect("streams"), json!([]));
+    }
+
+    #[test]
+    fn a_stream_leaves_the_host_over_plaintext_when_told_and_over_https() {
+        let f = fixture();
+        let lan = "http://192.168.1.20:8889/sim/whip";
+        f.start(json!({"whip_url": lan, "allow_plaintext": true})).expect("a LAN endpoint");
+        assert_eq!(f.whip.log(), [format!("POST {lan}")]);
+        #[cfg(feature = "tls")]
+        f.start(json!({"whip_url": "https://media.example.com/sim/whip", "token": "s3cret"})).expect("https");
     }
 
     const OTHER_URL: &str = "http://127.0.0.1:8889/other/whip";

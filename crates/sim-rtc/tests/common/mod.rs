@@ -60,29 +60,63 @@ type Handler = Box<dyn Fn(&Request) -> Reply + Send + Sync>;
 
 pub struct FakeServer {
     pub addr: SocketAddr,
+    scheme: &'static str,
     pub requests: Arc<Mutex<Vec<Request>>>,
 }
 
 impl FakeServer {
     pub fn start(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> FakeServer {
+        FakeServer::serving("http", handler, |mut conn, recorded, handler| serve(&mut conn, recorded, handler))
+    }
+
+    /// [`FakeServer::start`] over TLS, with the certificate in `fixtures/tls`.
+    #[cfg(feature = "tls")]
+    pub fn start_tls(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> FakeServer {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+        let cert = CertificateDer::from_pem_slice(include_bytes!("../fixtures/tls/server.pem")).expect("certificate");
+        let key = PrivateKeyDer::from_pem_slice(include_bytes!("../fixtures/tls/server.key")).expect("key");
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .expect("server config");
+        let config = Arc::new(config);
+        FakeServer::serving("https", handler, move |conn, recorded, handler| {
+            let session = rustls::ServerConnection::new(config.clone()).expect("session");
+            let mut conn = rustls::StreamOwned::new(session, conn);
+            serve(&mut conn, recorded, handler);
+            conn.conn.send_close_notify();
+            let _ = conn.flush();
+        })
+    }
+
+    fn serving(
+        scheme: &'static str,
+        handler: impl Fn(&Request) -> Reply + Send + Sync + 'static,
+        serve: impl Fn(TcpStream, &Mutex<Vec<Request>>, &Handler) + Send + Sync + 'static,
+    ) -> FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
         let handler: Arc<Handler> = Arc::new(Box::new(handler));
+        let serve = Arc::new(serve);
         thread::spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { return };
                 let recorded = recorded.clone();
-                let handler = handler.clone();
+                let (handler, serve) = (handler.clone(), serve.clone());
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
                 thread::spawn(move || serve(conn, &recorded, &handler));
             }
         });
-        FakeServer { addr, requests }
+        FakeServer { addr, scheme, requests }
     }
 
     pub fn url(&self, path: &str) -> String {
-        format!("http://{}{path}", self.addr)
+        format!("{}://{}{path}", self.scheme, self.addr)
     }
 
     pub fn requests(&self) -> Vec<Request> {
@@ -102,8 +136,7 @@ impl FakeServer {
     }
 }
 
-fn serve(mut conn: TcpStream, recorded: &Mutex<Vec<Request>>, handler: &Handler) {
-    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+fn serve(conn: &mut (impl Read + Write), recorded: &Mutex<Vec<Request>>, handler: &Handler) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let head_end = loop {
@@ -152,10 +185,16 @@ pub struct Viewer {
 
 /// A WHIP server whose POST handler answers with a str0m receiver.
 pub fn whip_server() -> (FakeServer, Receiver<Viewer>) {
+    let (handler, viewers) = whip_handler();
+    (FakeServer::start(handler), viewers)
+}
+
+/// [`whip_server`]'s handler.
+pub fn whip_handler() -> (impl Fn(&Request) -> Reply + Send + Sync + 'static, Receiver<Viewer>) {
     let (viewers_tx, viewers) = mpsc::channel();
     let viewers_tx = Mutex::new(viewers_tx);
     let sessions = AtomicUsize::new(0);
-    let server = FakeServer::start(move |req| match req.method.as_str() {
+    let handler = move |req: &Request| match req.method.as_str() {
         "POST" => {
             if req.header("content-type") != Some("application/sdp") {
                 return Reply::new(415);
@@ -175,8 +214,8 @@ pub fn whip_server() -> (FakeServer, Receiver<Viewer>) {
         "PATCH" => Reply::new(204).header("ETag", "\"2\""),
         "DELETE" => Reply::new(200),
         _ => Reply::new(405),
-    });
-    (server, viewers)
+    };
+    (handler, viewers)
 }
 
 pub fn receiver(offer: SdpOffer) -> (String, Viewer) {
