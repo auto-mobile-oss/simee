@@ -137,13 +137,13 @@ pub struct Listed<'a> {
 
 impl Listed<'_> {
     /// Whether `row` may draw it. One without a title has another in its place, the app's.
-    fn reads_as(&self, row: &TrayRow, list: &[Listed<'_>]) -> bool {
+    fn reads_as(&self, row: &TrayRow, rows: &[TrayRow], list: &[Listed<'_>]) -> bool {
         let agree = |listed: Option<&str>, drawn: &Option<String>| match (listed, drawn) {
             (Some(l), Some(d)) => same(l, d),
             (Some(_), None) => false,
             (None, _) => true,
         };
-        self.of(row, list) && agree(self.title, &row.title) && agree(self.text, &row.text) && self.aged_as(row)
+        self.of(row, rows, list) && agree(self.title, &row.title) && agree(self.text, &row.text) && self.aged_as(row)
     }
 
     /// Whether its age may be what the row says: the minutes, rounded down, in the device's language,
@@ -157,10 +157,12 @@ impl Listed<'_> {
     }
 
     /// Whether its app may be the row's. A name that is no listed app's is drawn in the device's
-    /// language, and may be that of any app.
-    fn of(&self, row: &TrayRow, list: &[Listed<'_>]) -> bool {
+    /// language, and may be that of any app but those `rows` draw by the name listed.
+    fn of(&self, row: &TrayRow, rows: &[TrayRow], list: &[Listed<'_>]) -> bool {
         let Some(drawn) = row.app.as_deref() else { return true };
-        self.app.is_some_and(|a| same(a, drawn)) || !list.iter().any(|n| n.app.is_some_and(|a| same(a, drawn)))
+        let named = |app: Option<&str>, drawn: &str| app.is_some_and(|a| same(a, drawn));
+        let elsewhere = || rows.iter().any(|r| r.app.as_deref().is_some_and(|d| named(self.app, d)));
+        named(self.app, drawn) || (!elsewhere() && !list.iter().any(|n| named(n.app, drawn)))
     }
 }
 
@@ -189,7 +191,7 @@ pub fn place(rows: &[TrayRow], list: &[Listed<'_>], ends: (bool, bool), fresh: u
     if can.iter().any(BTreeSet::is_empty) {
         // Drawn another way (grouped by app, or not at all; still moving): by what they read alone.
         for (row, can) in rows.iter().zip(&mut can) {
-            let may = |n: &Listed<'_>| if row.stacked { n.of(row, list) } else { n.reads_as(row, list) };
+            let may = |n: &Listed<'_>| if row.stacked { n.of(row, rows, list) } else { n.reads_as(row, rows, list) };
             *can = (0..list.len()).filter(|i| may(&list[*i])).collect();
         }
     }
@@ -258,9 +260,9 @@ fn fit(
                 return Vec::new();
             }
             if row.stacked {
-                return if stack.len() > 1 && list[stack[0]].reads_as(row, list) { vec![0] } else { Vec::new() };
+                return if stack.len() > 1 && list[stack[0]].reads_as(row, rows, list) { vec![0] } else { Vec::new() };
             }
-            let reads = |at: usize| rows[g.rows.clone()].iter().zip(&stack[at..]).all(|(row, i)| list[*i].reads_as(row, list));
+            let reads = |at: usize| rows[g.rows.clone()].iter().zip(&stack[at..]).all(|(row, i)| list[*i].reads_as(row, rows, list));
             let ends = 0..=stack.len() - len;
             ends.filter(|at| (!g.first || *at == 0) && (!g.last || at + len == stack.len()) && reads(*at)).collect()
         };

@@ -144,6 +144,10 @@ fn rows_drawn_another_way_go_by_what_they_read() {
     assert_eq!(place(&[row("NACHRICHTEN", "Order", "A", false)], &list(&["/A"]), (false, false), 0)[0], BTreeSet::from([0]));
     // Mail's row isn't Chat's, though Chat has no row there.
     assert_eq!(place(&[row("MAIL", "Order", "A", false)], &both, (false, false), 0), [BTreeSet::from([1])]);
+    // Nor is one of an app whose name isn't known, where Chat's own are drawn by its name.
+    let unnamed = Listed { bundle_id: "a.phone", app: None, ..mail };
+    let rows = [row("PHONE", "Order", "A", false), row("CHAT", "Order", "A", false)];
+    assert_eq!(place(&rows, &[both[0], unnamed], (false, false), 0)[0], BTreeSet::from([1]));
     // One with no title, whose row has the app's name there.
     let untitled = Listed { bundle_id: "a.chat", app: Some("Chat"), text: Some("A"), ..Listed::default() };
     assert_eq!(place(&[row("CHAT", "Chat", "A", false)], &[untitled], (false, false), 0)[0], BTreeSet::from([0]));
