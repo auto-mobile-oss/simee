@@ -121,7 +121,7 @@ case ${1:?what to do} in
     sudo tee /etc/systemd/system/simee-devices.service.d/here.conf >/dev/null <<EOF
 [Service]
 User=$(id -un)
-Environment=SIMEE_STATE_DIR=$SIMEE_STATE_DIR ANDROID_AVD_HOME=$ANDROID_AVD_HOME ANDROID_HOME=$ANDROID_HOME
+Environment=HOME=$HOME SIMEE_STATE_DIR=$SIMEE_STATE_DIR ANDROID_AVD_HOME=$ANDROID_AVD_HOME ANDROID_HOME=$ANDROID_HOME
 EOF
     sudo systemctl daemon-reload
     # shellcheck disable=SC2046 # one word per device
