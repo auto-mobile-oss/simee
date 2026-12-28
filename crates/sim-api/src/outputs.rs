@@ -1003,6 +1003,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             into?: string, removed?: [string], device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
             preview?: {running: boolean, url?: string, page_url?: string, port?: number}, connected?: boolean, supported_commands?: [string]|null,
+            via?: "host_art"|"ctrlproxy"|"prototype_agent", restarted?: boolean, ended?: [string], stood_in?: [object],
+            screen?: {drawn: boolean, first_frame_ms: number|null, last_frame_ms: number|null, settled: boolean, texts: [string]}|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",
             device_revision: number|null, time_ms: number, bytes: number}], events: {pending: number, last_sequence: number|null, dropped: number}|null}]|object,
             backend_used: "native"}"#,
@@ -1347,7 +1349,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{changes: number|null, columns: [string], rows: [[any]], truncated: boolean, app: "untouched"|"stopped", running: boolean|null,
             through: "sqlite_locking", note: string}"#,
     ),
-    ("crash_reports", "[string]"),
+    (
+        "crash_reports",
+        "[string] | {reports: [string], pending: boolean|null, pending_unknown?: string, unreported: [{pid: number, process: string, reason: string}]}",
+    ),
     (
         "stand_ins",
         r#"{stand_ins: [{app: string, feature: string, instead: string, evidence: string, at: string}],

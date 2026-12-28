@@ -14,17 +14,17 @@ final class PrototypeAuthTests: XCTestCase {
     }
 
     /// Its error quotes the session, as a careless store's might.
-    private final class Store: PrototypeAuthSessionStore {
+    private final class Store: PrototypeModuleStore {
         var sessions: [String: String] = [:]
         var broken = false
         var last = ""
 
         func load(id: String) throws -> String? { sessions[id] }
 
-        func save(id: String, session: String) throws {
-            last = session
-            if broken { throw StoreFailure(description: "cannot store \(session)") }
-            sessions[id] = session
+        func save(id: String, text: String) throws {
+            last = text
+            if broken { throw StoreFailure(description: "cannot store \(text)") }
+            sessions[id] = text
         }
 
         func delete(id: String) throws -> Bool {
@@ -35,41 +35,6 @@ final class PrototypeAuthTests: XCTestCase {
 
     private struct Ids: PrototypeIdGenerator {
         func next() -> String { PrototypeAuthTests.secret }
-    }
-
-    /// Wall time and timers that only `advance` moves.
-    private final class SteppedClock: PrototypeClock {
-        final class Timer: PrototypeTimerHandle {
-            let at: Int
-            var fire: (() -> Void)?
-            init(at: Int, _ fire: @escaping () -> Void) {
-                self.at = at
-                self.fire = fire
-            }
-
-            func cancel() { fire = nil }
-        }
-
-        private(set) var nowMilliseconds = 0
-        private var timers: [Timer] = []
-
-        func schedule(afterMilliseconds delay: Int, _ fire: @escaping () -> Void) -> any PrototypeTimerHandle {
-            let timer = Timer(at: nowMilliseconds + delay, fire)
-            timers.append(timer)
-            return timer
-        }
-
-        func advance(_ milliseconds: Int) {
-            let end = nowMilliseconds + milliseconds
-            while let next = timers.filter({ $0.fire != nil && $0.at <= end }).min(by: { $0.at < $1.at }) {
-                nowMilliseconds = max(nowMilliseconds, next.at)
-                let fire = next.fire
-                next.fire = nil
-                fire?()
-            }
-            nowMilliseconds = end
-            timers.removeAll { $0.fire == nil }
-        }
     }
 
     /// One presentation, wired as `PrototypeModel` wires it.
@@ -298,6 +263,18 @@ final class PrototypeAuthTests: XCTestCase {
         XCTAssertEqual(store.sessions.count, 1)
     }
 
+    /// The session cancels a call when another writes to the same `into`.
+    func testASignInIntoTheSamePlaceReplacesTheOpenChooser() async throws {
+        let store = Store()
+        let shown = try Shown(store, SteppedClock())
+        try await shown.start("auth.signIn", into: "/data/who")
+        try await shown.signIn("u2", into: "/data/who")
+        XCTAssertEqual(shown.outcomes(), ["cancelled", "success"])
+        XCTAssertEqual(shown.platform, signedIn("u2"))
+        XCTAssertNil(shown.auth.chooser)
+        XCTAssertEqual(store.sessions.count, 1)
+    }
+
     func testSigningOutRemovesTheSessionAndWhatTheSignInWrote() async throws {
         let store = Store()
         let shown = try Shown(store, SteppedClock())
@@ -408,16 +385,16 @@ final class PrototypeAuthTests: XCTestCase {
     }
 
     func testAnAppWithoutAKeychainRefusesAuthByName() throws {
-        XCTAssertNil(KeychainPrototypeSecureValueStore.authSessions(client: Keychain(status: errSecMissingEntitlement)))
+        XCTAssertNil(KeychainPrototypeSecureValueStore.moduleStore("auth", client: Keychain(status: errSecMissingEntitlement)))
         for status in [errSecSuccess, errSecItemNotFound, errSecInteractionNotAllowed] {
-            XCTAssertNotNil(KeychainPrototypeSecureValueStore.authSessions(client: Keychain(status: status)))
+            XCTAssertNotNil(KeychainPrototypeSecureValueStore.moduleStore("auth", client: Keychain(status: status)))
         }
         let without = PrototypePlatformRegistry()
         XCTAssertFalse(without.capabilities.contains("prototype_platform_auth_v1"))
-        XCTAssertTrue(try without.authRefusal(for: Self.spec())?.contains("Keychain") == true)
+        XCTAssertTrue(try without.keychainRefusal(for: Self.spec())?.contains("Keychain") == true)
         let with = PrototypePlatformRegistry(modules: [PrototypeAuthModule(store: Store())])
         XCTAssertTrue(with.capabilities.contains("prototype_platform_auth_v1"))
-        XCTAssertNil(try with.authRefusal(for: Self.spec()))
+        XCTAssertNil(try with.keychainRefusal(for: Self.spec()))
         XCTAssertEqual(with.reportMode(for: "auth"), .fake)
     }
 
@@ -425,7 +402,7 @@ final class PrototypeAuthTests: XCTestCase {
         var session = PrototypeSession()
         session.show(try Self.spec())
         XCTAssertFalse(PrototypeHostAccessibility(session: session, windowShown: true).pageElementsHidden)
-        let open = PrototypeHostAccessibility(session: session, windowShown: true, signInOpen: true)
+        let open = PrototypeHostAccessibility(session: session, windowShown: true, ownSheetOpen: true)
         XCTAssertTrue(open.pageElementsHidden && open.topIsModal && open.coversApp)
         XCTAssertEqual(PrototypeHostLayer(hitRectKey: "modal.signIn"), .top)
     }

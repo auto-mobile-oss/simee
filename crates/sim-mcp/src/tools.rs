@@ -51,6 +51,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "prototype",
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
+    // Waits up to 60 s for the reports of processes that crashed, with `wait_ms` (#4283).
+    "crash_reports",
     // Waits up to 60 s for a sample after its cursor (#2469).
     "perf_watch",
     // Waits up to 60 s for a notification after its cursor (#5630).

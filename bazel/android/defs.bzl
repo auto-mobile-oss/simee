@@ -496,6 +496,7 @@ def android_app_module(
         version_code = 1,
         application_id_suffix = "",
         debuggable = True,
+        proguard_specs = [],
         deps = [],
         neverlink_deps = [],
         compose = False,
@@ -530,6 +531,7 @@ def android_app_module(
       version_code: versionCode.
       application_id_suffix: the debug build type's applicationIdSuffix.
       debuggable: the debug build type's isDebuggable.
+      proguard_specs: R8 rule files; with any, R8 shrinks the APK's code (never its resources).
       deps: implementation dependencies.
       neverlink_deps: compileOnly dependencies.
       compose: whether the Compose compiler applies.
@@ -618,6 +620,7 @@ def android_app_module(
         manifest = ":app_manifest",
         resource_files = native.glob(["src/main/res/**"], allow_empty = True) + res,
         manifest_values = manifest_values,
+        proguard_specs = proguard_specs,
         deps = [":lib"],
         visibility = ["//visibility:public"],
     )

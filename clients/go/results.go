@@ -1312,6 +1312,21 @@ type CrashAppResult struct {
 	WaitedMs       float64 `json:"waited_ms"`
 }
 
+// CrashReportsResult is part of a result.
+type CrashReportsResult struct {
+	Pending        *bool                              `json:"pending"`
+	PendingUnknown *string                            `json:"pending_unknown,omitzero"`
+	Reports        []string                           `json:"reports"`
+	Unreported     []CrashReportsResultUnreportedItem `json:"unreported"`
+}
+
+// CrashReportsResultUnreportedItem is part of a result.
+type CrashReportsResultUnreportedItem struct {
+	Pid     float64 `json:"pid"`
+	Process string  `json:"process"`
+	Reason  string  `json:"reason"`
+}
+
 // CreateResult is part of a result.
 type CreateResult struct {
 	Admission      *Admission `json:"admission,omitzero"`
@@ -5637,6 +5652,7 @@ type PrototypeResult struct {
 	Device            map[string]any          `json:"device,omitzero"`
 	DeviceRevision    *float64                `json:"device_revision,omitzero"`
 	Dismissed         []string                `json:"dismissed,omitzero"`
+	Ended             []string                `json:"ended,omitzero"`
 	Event             *PrototypeResultEvent   `json:"event,omitzero"`
 	Fired             *float64                `json:"fired,omitzero"`
 	Id                *string                 `json:"id,omitzero"`
@@ -5651,14 +5667,19 @@ type PrototypeResult struct {
 	Prototypes        json.RawMessage         `json:"prototypes,omitzero"`
 	Queued            *string                 `json:"queued,omitzero"`
 	Removed           []string                `json:"removed,omitzero"`
+	Restarted         *bool                   `json:"restarted,omitzero"`
 	Revision          *float64                `json:"revision,omitzero"`
 	Saved             json.RawMessage         `json:"saved,omitzero"`
+	Screen            *PrototypeResultScreen  `json:"screen,omitzero"`
 	Sha256            *string                 `json:"sha256,omitzero"`
 	Simulated         *bool                   `json:"simulated,omitzero"`
+	StoodIn           []map[string]any        `json:"stood_in,omitzero"`
 	SupportedCommands []string                `json:"supported_commands,omitzero"`
 	TimedOut          *bool                   `json:"timed_out,omitzero"`
 	Uploaded          []string                `json:"uploaded,omitzero"`
-	WaitedMs          *float64                `json:"waited_ms,omitzero"`
+	// One of "host_art", "ctrlproxy", "prototype_agent".
+	Via      *string  `json:"via,omitzero"`
+	WaitedMs *float64 `json:"waited_ms,omitzero"`
 }
 
 // PrototypeResultEvent is part of a result.
@@ -5701,6 +5722,15 @@ type PrototypeResultPrototypesItemRevisionsItem struct {
 	Operation string  `json:"operation"`
 	Revision  float64 `json:"revision"`
 	TimeMs    float64 `json:"time_ms"`
+}
+
+// PrototypeResultScreen is part of a result.
+type PrototypeResultScreen struct {
+	Drawn        bool     `json:"drawn"`
+	FirstFrameMs *float64 `json:"first_frame_ms"`
+	LastFrameMs  *float64 `json:"last_frame_ms"`
+	Settled      bool     `json:"settled"`
+	Texts        []string `json:"texts"`
 }
 
 // PrototypeStampResult is part of a result.

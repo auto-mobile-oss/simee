@@ -38,6 +38,8 @@ common:android --@rules_android//flags:android_platforms=@@//bazel/android:arm64
 # Merge the libraries' uses-permission into an app's manifest, as Gradle does (rules_android
 # drops them by default: ProtoViewer would lose prototype-compose's USE_BIOMETRIC).
 build --@rules_android//flags:merge_android_manifest_permissions
+# R8 reads the keep rules inside each library's jar, before the jars are merged and overwrite each other's.
+common:android --define=r8_extract_embedded_proguard_specs=true
 # rules_kotlin's and rules_android's tools generate code with protoc: use protobuf's prebuilt
 # protoc instead of compiling it and abseil from C++ sources.
 common --@protobuf//bazel/toolchains:prefer_prebuilt_protoc
@@ -70,13 +72,30 @@ build:cache --remote_timeout=60s
 
 # The same, with compiles and tests on grotz.
 build:rbe --config=cache
-# An action that runs on grotz may take longer than a cache call.
-build:rbe --remote_timeout=10m
+# The minute from build:cache holds here too: it limits cache calls and transfers, not how long an action runs.
 build:rbe --extra_execution_platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64
 build:rbe --jobs=16
 build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --remote_download_minimal
+
+# The on-device Android build with its compiles and tests on grotz, from Linux or a Mac (#4431, #4433). grotz is
+# Linux x86_64, so every tool is Linux's too: the platform tools run on, the Android build tools, the JDK.
+build:rbe-android --config=rbe
+build:rbe-android --host_platform=@toolchains_buildbuddy//platforms:linux_x86_64
+common:rbe-android --repo_env=SIMEE_ANDROID_SDK_TOOLS=linux
+# A Mac and a Linux client share results only when their actions are the same to the letter: the same name in
+# output paths (it comes from the client's CPU) and the same shell.
+build:rbe-android --cpu=k8
+build:rbe-android --host_cpu=k8
+build:rbe-android --shell_executable=/bin/bash
+# Every action on grotz: the strategies above, and --persistent_multiplex_android_tools, name workers on this
+# machine for Kotlin, Java, desugaring and dexing. This one comes before a strategy by mnemonic.
+build:rbe-android --strategy_regexp=.*=remote,local
+# scripts/ondevice-build.sh copies the APKs out.
+build:rbe-android --remote_download_outputs=toplevel
+# Both executors: a full build took 703 s, and 1,043 s with 32, which one executor keeps up with (2026-12-28, once each).
+build:rbe-android --jobs=64
 
 # The address, key and who is calling (never committed; laptop or ci):
 #   build:cache --remote_cache=grpcs://<app>.fly.dev

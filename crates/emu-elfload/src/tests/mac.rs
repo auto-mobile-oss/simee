@@ -53,12 +53,12 @@ fn on_load(l: &Library) -> i32 {
 }
 
 /// Runs this test again in a process of its own, which must end by naming `what`. True in that process.
-fn ends(test: &str, what: &str) -> bool {
+pub fn ends(test: &str, what: &str) -> bool {
     if std::env::var_os("SIMEE_CHILD").is_some() {
         return true;
     }
     let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-    let out = c.args(["--exact", &format!("tests::mac::{test}"), "--nocapture"]).env("SIMEE_CHILD", "1").output().unwrap();
+    let out = c.args(["--exact", &format!("tests::{test}"), "--nocapture"]).env("SIMEE_CHILD", "1").output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.code() == Some(97) && said.contains(what), "{:?}: {said}", out.status);
     false
@@ -131,7 +131,7 @@ fn read_into_zero_register() {
 
 #[test]
 fn write_of_thread_pointer() {
-    if ends("write_of_thread_pointer", "made.so called the instruction msr TPIDR_EL0") {
+    if ends("mac::write_of_thread_pointer", "made.so called the instruction msr TPIDR_EL0") {
         let mut m = Made::new();
         m.code(&[0xd51b_d040]);
         on_load(&load(&m).unwrap());
@@ -140,7 +140,7 @@ fn write_of_thread_pointer() {
 
 #[test]
 fn supervisor_call() {
-    if ends("supervisor_call", "made.so called the instruction svc (a Linux system call), which the host doesn't have") {
+    if ends("mac::supervisor_call", "made.so called the instruction svc (a Linux system call), which the host doesn't have") {
         let mut m = Made::new();
         m.code(&[0xd400_0001]);
         on_load(&load(&m).unwrap());
