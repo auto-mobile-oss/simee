@@ -37,9 +37,10 @@ another program, can't signal, trace or read the memory of another process (your
 shell's environment and none of your open files. The answer has `sandboxed: true`.
 
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
-  files and network. Use that only for an app of your own. Each run first starts a process confined the same way and has
-  it try to read, create and truncate a file outside, open a socket of each kind, attach to and signal this process,
-  set up io_uring and start a program; the run is refused if one of them works.
+  files and network. Use that only for an app of your own.
+- **Each run tests the sandbox first.** It starts a process confined the same way and has it try to read, create and
+  truncate a file outside, open a socket of each kind, attach to and signal this process, set up io_uring and start a
+  program; the run is refused if one of them works.
 - **On a Mac it is `sandbox-exec`.** Apple marks that program as deprecated and still ships it (seen in macOS 27.3.1).
 - **On Linux (x86-64) it is the kernel's own, no helper program and no root:** [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
   for files and a seccomp filter for system calls, both set in the app's process just before it starts. It needs
@@ -57,17 +58,25 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   names); `ptrace`, `process_vm_readv`, `pidfd_open` and `kcmp`; a signal to anything but the process itself, and
   `F_SETOWN`, `F_SETOWN_EX`, `FIOSETOWN` and `SIOCSPGRP`, which have the kernel send one; limits (`prlimit64`) of any
   process but itself; io_uring, file handles (`open_by_handle_at`), `execveat`, `memfd_create`, `userfaultfd`, `bpf` and
-  `perf_event_open`; System V shared memory, semaphores and message queues; `inotify` and `fanotify`; `setsid` and
-  `setpgid`, so that a child stays in the group the run's end stops; namespaces, mounts and kernel modules; and a
-  file's mode, owner, times, attributes, flags and extended attributes, by name (`setxattrat`, `removexattrat` and
-  `file_setattr` among them) or by a descriptor opened for reading (Landlock doesn't cover them). `clone3` answers "not implemented", which glibc takes as a cue to use `clone`,
-  whose namespace flags are refused. Calls of another architecture, and x32's, end the process.
-  `sandbox_allowed_x86_64.txt` names every x86-64 call of the kernel's table that the filter lets through; a call newer
-  than `sandbox_syscalls_x86_64.tbl` is let through until it is added there.
+  `perf_event_open`; System V shared memory, semaphores and message queues, and POSIX message queues (`mq_*`);
+  `inotify`, `fanotify` and `F_NOTIFY`; `F_SETLEASE`; `setsid` and `setpgid`, so that a child stays in the group the
+  run's end stops; namespaces, mounts (`open_tree`, `open_tree_attr`, `fchroot`) and kernel modules; `quotactl` and
+  `quotactl_fd`; and a file's mode, owner, times, attributes, flags, write hint and extended attributes, by name
+  (`setxattrat`, `removexattrat` and `file_setattr` among them) or by a descriptor opened for reading (Landlock doesn't
+  cover them). `clone3` answers "not implemented", which glibc takes as a cue to use `clone`, whose namespace flags are
+  refused. Calls of another architecture, and x32's, end the process.
+- **An `ioctl` is allowed for six commands and answers `ENOTTY` ("not a terminal", what a descriptor that doesn't know
+  a command says) for every other one:** `TCGETS` and `TIOCGWINSZ` (is this a terminal, and how wide), `FIONREAD` (how
+  much there is to read), and `FIONBIO`, `FIOCLEX` and `FIONCLEX` (descriptor flags). A command that changes a file or a
+  folder through a descriptor opened for reading (fs-verity, a file's version, flags and attributes, an encryption
+  policy, a subvolume) is no check of Landlock's, so the filter names what is allowed and not what isn't.
+- **A call the kernel's table doesn't have answers "not implemented" (`ENOSYS`)**, as a kernel that is too old for it
+  would, and glibc and ART take that. `sandbox_syscalls_x86_64.tbl` is that table and `sandbox_allowed_x86_64.txt` names
+  every call of it that the filter lets through; a test compares them, so a call added to the table shows in review.
 - **On macOS `host_app` hasn't been tested with System Integrity Protection on**, which is how macOS ships. The runs so
   far were on Macs with it off.
 - **What it doesn't stop.** An app can still see whether a file exists anywhere on the machine and read its size, times and
-  owner (Landlock has no right for that); read its own `/proc/PID`, whose `net` lists the machine's connections and
+  owner, and read its extended attributes (Landlock has no right for that); read its own `/proc/PID`, whose `net` lists the machine's connections and
   sockets (a thread's `task/TID/net` is in the same folder, so no narrower rule is possible); use as much processor
   time and memory as it likes until `--timeout-s`; start threads and child processes; start the program it runs in
   again, and the dynamic loader with a file of its own as the argument, which runs confined the same way (no other
