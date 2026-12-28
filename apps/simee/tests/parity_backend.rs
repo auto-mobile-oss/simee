@@ -1180,6 +1180,23 @@ fn lifecycle_native_and_stock_agree_on_ios() {
         assert_eq!((&copy["backend_used"], copy["relocated"].is_object()), (&json!(backend), true), "{copy}");
         let copy = [&copy["state"], &copy["runtime_id"], &copy["device_type_id"]].map(Clone::clone);
         drop(copied);
+        // Another copy, moved to a set of its own and back: a new UDID each time, and nothing left behind.
+        let sets = std::env::temp_dir().join(format!("{name}-set"));
+        let away = call("clone", &json!({"device": made.0, "name": format!("{name}-away"), "backend": backend})).expect("clone");
+        let mut at = Made(away["udid"].as_str().expect("udid").to_owned());
+        let home = std::path::PathBuf::from(std::env::var("HOME").expect("HOME")).join("Library/Developer/CoreSimulator/Devices");
+        for (from, to) in [("", &sets), (sets.to_str().expect("text"), &home)] {
+            let mut p = json!({"device": at.0, "to": to, "set": from, "backend": backend});
+            let plan = call("relocate", &p).expect("plan");
+            assert_eq!((&plan["executed"], &plan["blocked"]), (&json!(false), &Value::Null), "{plan}");
+            (p["dry_run"], p["plan_token"]) = (json!(false), plan["plan_token"].clone());
+            let moved = call("relocate", &p).unwrap_or_else(|e| panic!("{backend} relocate: {e}"));
+            assert_eq!((&moved["backend_used"], &moved["previous_udid"]), (&json!(backend), &json!(at.0)), "{moved}");
+            assert!(call("devices", &json!({"platform": "ios", "set": from})).expect("devices").to_string().find(&at.0).is_none());
+            at.0 = moved["udid"].as_str().expect("udid").to_owned();
+        }
+        drop(at);
+        std::fs::remove_dir_all(&sets).expect("the set made for the test");
         // Either path boots launchd with the environment asked for, and answers the same when the simulator already runs.
         let boot =
             json!({"device": made.0, "backend": backend, "env": {"SIMEE_PARITY": "booted here"}, "profile": "slim", "timeout_s": 240});

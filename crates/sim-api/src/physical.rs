@@ -432,6 +432,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("golden_ensure", NEEDS_CORESIMULATOR),
     ("golden_list", NEEDS_CORESIMULATOR),
     ("rename", NEEDS_CORESIMULATOR),
+    ("relocate", NEEDS_CORESIMULATOR),
     ("export", NEEDS_CORESIMULATOR),
     ("import", NEEDS_CORESIMULATOR),
     ("shutdown", NEEDS_CORESIMULATOR),

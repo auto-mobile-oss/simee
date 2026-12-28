@@ -860,3 +860,10 @@ jobs:
     uses: ./.github/workflows/windows-install.yml
     with:
       release: v${{ needs.version.outputs.version }}
+
+  # The Python and Go clients install this release on fresh Linux and macOS runners, start it and list the devices (#5622).
+  # Like windows-install, after the release exists.
+  client-install:
+    needs: [version, github-release]
+    if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.github-release.result == 'success' }}
+    uses: ./.github/workflows/client-install.yml
