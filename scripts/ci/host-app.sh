@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# needs: curl, unzip, sha1sum, a C compiler, cargo, and an Android SDK whose folder can be written (ANDROID_HOME)
+# simee's own Playground app on host ART, end to end, on a hosted Linux runner (#4487).
+#
+# It doesn't test the sandbox: Linux has none yet, so the app runs as this user (`--no-sandbox`, docs/host-app.md).
+# Only for an APK built from this repository, and only where no secret is left: `run` refuses to start beside one.
+#
+#   scripts/ci/host-app.sh start       `prepare` in the background, its output kept
+#   scripts/ci/host-app.sh prepare     compile the tests, fetch and install what a run needs; starts no app
+#   scripts/ci/host-app.sh wait        wait for `start`'s, print its output and fail if it failed
+#   scripts/ci/host-app.sh forget-key  end Bazel and delete each file that holds the remote cache's key
+#   scripts/ci/host-app.sh run APK     run the tests with that APK
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+# API 35's x86_64 image, whose framework matches the Linux runtime. The SHA-1 is the one Google's manifest publishes
+# (sys-img/android/sys-img2-3.xml). Under the Android SDK License: never in the Actions cache.
+image_url=https://dl.google.com/android/repository/sys-img/android/x86_64-35_r02.zip
+image_sha1=2d857d170c0d1b827149565da34b3383e5306f7f
+pins=crates/emu-sdk/src/hostart.rs
+
+sdk=${ANDROID_HOME:?"the folder of an SDK"}
+# `linux`'s features and profile over the whole workspace, so its cache entry's builds are the ones this uses.
+test=(cargo test --locked --workspace --features "simee/openh264,simee/hevc,simee/vp9,simee/av1" --profile ci --test e2e_host_app)
+
+die() {
+  echo "::error::host-app: $*"
+  exit 1
+}
+
+get() { curl -fsSL --retry 5 --retry-all-errors --max-time 600 -o "$2" "$1"; }
+
+image() {
+  local to="$sdk/system-images/android-35/default/x86_64" zip="$sdk/.downloads/host-app-image.zip"
+  # Each step says itself that it failed: `timed` runs this where `set -e` is off.
+  get "$image_url" "$zip" || die "the system image didn't download"
+  [[ $(sha1sum "$zip") == "$image_sha1 "* ]] || die "the system image isn't the one Google published"
+  { mkdir -p "$to" && unzip -qjo "$zip" x86_64/system.img -d "$to" && rm -f "$zip"; } || die "the system image didn't unpack"
+}
+
+# A pin of hostart.rs, fetched to where `--install` looks for a finished download; the install checks its size and SHA-256.
+pinned() {
+  local url sha
+  url=$(sed -n "/^pub const $1: Pinned/,/^};/s/.*url: \"\(.*\)\",/\1/p" "$pins")
+  sha=$(sed -n "/^pub const $1: Pinned/,/^};/s/.*sha256: \"\(.*\)\",/\1/p" "$pins")
+  [[ $url == https://* && ${#sha} == 64 ]] || die "no pin $1 in $pins"
+  get "$url" "$sdk/.downloads/${sha:0:16}-${url##*/}.part"
+}
+
+timed() {
+  local name=$1 from=$SECONDS
+  shift
+  "$@" || return
+  echo "host-app: $name took $((SECONDS - from)) s" >&2
+}
+
+prepare() {
+  mkdir -p "$sdk/.downloads"
+  local names=(compile image runtime layoutlib) pids=() i failed=()
+  timed compile "${test[@]}" --no-run &
+  pids+=($!)
+  timed image image &
+  pids+=($!)
+  timed runtime pinned RUNTIME &
+  pids+=($!)
+  timed layoutlib pinned LAYOUTLIB &
+  pids+=($!)
+  for i in "${!pids[@]}"; do wait "${pids[i]}" || failed+=("${names[i]}"); done
+  ((${#failed[@]} == 0)) || die "failed: ${failed[*]}"
+  timed install install
+}
+
+# An APK with nothing in it: `host-app` installs the runtime and builds what each run shares, then finds no app to start.
+install() {
+  local dir out
+  dir=$(mktemp -d)
+  # An empty zip is its end record alone.
+  printf 'PK\005\006' >"$dir/empty.apk"
+  head -c 18 /dev/zero >>"$dir/empty.apk"
+  if out=$(target/ci/simee host-app "$dir/empty.apk" --no-sandbox --install --json 2>&1); then die "an empty APK started: $out"; fi
+  rm -rf "$dir"
+  [[ -n $(find "$sdk/simee/host-art/framework" -type f -print -quit 2>/dev/null) ]] || die "nothing was installed: $out"
+}
+
+log=${RUNNER_TEMP:-/tmp}/host-app-prepare.log
+
+start() {
+  rm -f "$log" "$log.rc"
+  nohup bash -c '"$0" prepare >"$1" 2>&1; echo $? >"$1.rc"' "scripts/ci/host-app.sh" "$log" >/dev/null 2>&1 </dev/null &
+}
+
+wait_for_it() {
+  [[ -e $log ]] || die "it was never started"
+  local i
+  for ((i = 0; i < 1200; i++)); do
+    [[ -s $log.rc ]] && break
+    sleep 0.5
+  done
+  cat "$log"
+  [[ -s $log.rc ]] || die "compiling and fetching didn't end"
+  [[ $(<"$log.rc") == 0 ]] || die "compiling and fetching failed"
+}
+
+# Bazel's output base, from the link it leaves here: asking Bazel would start a server, and a new java.log.
+output_base() {
+  local out
+  out=$(readlink bazel-out) || return 0
+  echo "${out%/execroot/*}"
+}
+
+# The key is a request header, which Bazel's server writes to java.log (it is still there after a shutdown) and
+# `--announce_rc` to command.log.
+key_files() {
+  local base
+  base=$(output_base)
+  [[ ! -e user.bazelrc ]] || echo user.bazelrc
+  [[ -z $base ]] || find "$base" -maxdepth 1 \( -name 'java.log*' -o -name command.log \)
+  # And of any other server this user had.
+  find "$HOME/.cache/bazel" -maxdepth 3 \( -name 'java.log*' -o -name command.log \) 2>/dev/null || true
+}
+
+forget_key() {
+  local f
+  bazel shutdown
+  key_files | while IFS= read -r f; do rm -f "$f"; done
+  [[ -z $(key_files) ]] || die "files that may hold the key are still there: $(key_files | tr '\n' ' ')"
+}
+
+run() {
+  local apk=${1:-} log left
+  [[ -s $apk ]] || die "no APK at '$apk'"
+  # The app runs unconfined: nothing it could read may hold a secret.
+  left=$(key_files)
+  [[ -z $left ]] || die "files that may hold the remote cache's key are still there: ${left//$'\n'/ }"
+  [[ ! -e $HOME/.config/simee/grotz.bazelrc ]] || die "this user has grotz's key: ~/.config/simee/grotz.bazelrc"
+  ! pgrep -f 'A-server\.jar' >/dev/null || die "Bazel's server, which has the key in memory, still runs"
+  local name
+  for name in GH_TOKEN GITHUB_TOKEN GROTZ_KEY; do [[ -z ${!name:-} ]] || die "$name is set"; done
+  log=$(mktemp)
+  SIMEE_E2E_HOST_APP=$(realpath "$apk") timed tests "${test[@]}" -- --include-ignored --nocapture 2>&1 | tee "$log"
+  # A test that finds something missing says so and passes: here that is a failure.
+  ! grep -q skipped: "$log" || die "a test skipped itself: $(grep -m 1 skipped: "$log")"
+  grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log" || die "no test ran"
+}
+
+case ${1:-} in
+  start) start ;;
+  prepare) prepare ;;
+  wait) wait_for_it ;;
+  forget-key) forget_key ;;
+  run) run "${2:-}" ;;
+  *)
+    sed -n 's/^#   //p' "${BASH_SOURCE[0]}" >&2
+    exit 2
+    ;;
+esac

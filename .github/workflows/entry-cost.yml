@@ -1,5 +1,5 @@
-name: x86 string counters
-# Throwaway (simee#5799): the counters of generated.rs's string tests, with the interpreter's 128 elements a step and with a page's worth.
+name: x86 link fix
+# Throwaway (simee#5815): the coherence tests, and whether they still find the block cache's planted mistakes.
 on:
   push:
     branches: [x86-entry-cost/4837-strings]
@@ -10,23 +10,28 @@ env:
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
 jobs:
-  strings:
+  coherence:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, first, second]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 3
       - uses: ./.github/actions/rust-toolchain
-      - name: Counters
+      - name: Run
+        env:
+          PART: ${{ matrix.part }}
         run: |
-          grep -m1 'model name' /proc/cpuinfo
-          go() { echo "arm $1"; cargo test --locked --release -p simee-emu-x86run --test generated -- --nocapture --test-threads 1 repeated_ strings 2>&1 | tee "$1.log" | grep -E '^test |Seen|panicked|test result|error'; }
-          f=crates/emu-x86interp/src/string.rs
-          go 128 || true
-          grep -q 'const AT_ONCE: usize = 128;' $f
-          sed -i 's/const AT_ONCE: usize = 128;/const AT_ONCE: usize = 4096;/' $f
-          go 4096 || true
-          git show a549f4e9a^:crates/emu-x86run/tests/generated.rs > crates/emu-x86run/tests/generated.rs
-          go old-4096 || true
+          if [[ $PART == tests ]]; then
+            cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test copies --test litmus --test mmstress --test reclaim --test smp --test unmap -- --test-threads=1
+            SIMEE_X86_INVALIDATE_SEEDS=1000 SIMEE_X86_PRESSURE_SEEDS=5 cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test invalidate --test invalidate_smp --test pressure
+            exit
+          fi
+          mapfile -t all < <(grep -l 'crates/emu-x86cache/' crates/emu-x86soft/tests/mistakes/*.patch | xargs -n1 basename | sed 's/.patch$//')
+          half=$((${#all[@]} / 2))
+          if [[ $PART == first ]]; then names=("${all[@]:0:half}"); else names=("${all[@]:half}"); fi
+          scripts/x86-coherence-mistakes.sh "${names[@]}"

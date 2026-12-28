@@ -292,7 +292,8 @@ hosts mount it at once. simee can't see that a device runs on another host.
 The next host then boots the devices without downloading anything, also when the last one went away while they ran. PID files left by
 the old host don't count there, on Linux. On macOS, one that names a PID now used by another program can still make a device look
 running if your home folder moved along; remove `~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini` then. What a device loses
-when its host goes away depends on `emu -disk-cache`: with the default, up to everything since its last orderly stop.
+when its host goes away depends on `emu -disk-cache`: by default nothing its apps had synced, with `unsafe` up to everything since its
+last orderly stop.
 `scripts/ci/moved-volume.sh` tests this on Linux with namespaces standing in for the hosts.
 
 ## A full disk
@@ -338,9 +339,9 @@ time was small or none. Boot one at a time on such a disk (`--concurrency 1`), a
 (`--timeout`). simee doesn't measure the disk or lower the number itself. More than three devices at once weren't measured, and
 neither were iOS simulators on a slow disk.
 
-By default a guest's `fsync` doesn't wait for the drive, so a slow disk costs it nothing. With `emu -disk-cache fsync` it does:
-boots take about as long, but an app that syncs many small files waits for the disk each time. The default has a price when the
-host dies: [farm.md](farm.md#with-no-notice).
+A guest's `fsync` waits for the drive once the device's first boot is over: boots take about as long, but an app that syncs many
+small files waits for a slow disk each time. With `emu -disk-cache unsafe` it doesn't wait, which has a price when the host dies:
+[farm.md](farm.md#with-no-notice).
 
 To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
 
