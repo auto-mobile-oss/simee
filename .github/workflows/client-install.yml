@@ -35,4 +35,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Go
+        run: |
+          # The macOS image has Go in its tool cache only, not on PATH.
+          if ! command -v go; then
+            ls "$RUNNER_TOOL_CACHE/go"
+            newest=$(printf '%s\n' "$RUNNER_TOOL_CACHE"/go/*/*/bin | sort -V | tail -1)
+            test -x "$newest/go"
+            echo "$newest" >> "$GITHUB_PATH"
+          fi
       - run: scripts/ci/client-install.sh "$RUNNER_TEMP/simee-clients"
