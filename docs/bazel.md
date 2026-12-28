@@ -13,8 +13,8 @@ scripts/bazel-gen.py                               # rewrite the BUILD files aft
 ```
 
 `bazelisk`, or any `bazel` that reads `.bazelversion`, is the only thing to install. `--config=rbe-rust`
-needs a Linux x86_64 client. From a Mac, the test that runs locally (below) can't use the Linux
-tools that grotz built.
+needs a Linux x86_64 client for all of it. From a Mac, the test that runs locally (below) can't use the Linux
+tools that grotz built: leave it out, as `scripts/rust-grotz-test.sh` does.
 
 ## Using grotz
 
@@ -56,6 +56,28 @@ open. It answered again when Bazel gave up on those calls, after the 10 minutes 
 machines don't help with that. `--config=cache` now allows a cache call 60 s, Bazel's default, so the same stop should cost
 about a minute; that holds for `--config=rbe` too, since the limit doesn't count the time an action runs. Bazel fails a build whose first call, for
 the server's capabilities, is never answered.
+
+### Rust tests from a Mac
+
+```bash
+scripts/rust-grotz-test.sh          # the full unit tests on grotz, or here with cargo when grotz fails
+scripts/rust-grotz-test.sh --list   # which packages that covers, and which not
+```
+
+Compile with `cargo` while you work, which is faster for a small change, and run this before a push. It says at the end where the
+tests ran and what it left out: the packages Bazel doesn't build (the emulator's, mostly), the integration tests, clippy and
+all code for macOS, since grotz builds for Linux. `SIMEE_GROTZ=off` runs the same packages here.
+
+Measured on 2026-12-28 from a busy Mac, once each:
+
+| Changed | grotz, tests included | `cargo` here, compiling only |
+| --- | --- | --- |
+| Shared code | 147 s | 19 to 46 s |
+| Only the CLI | 32 to 36 s | 11 s |
+| Everything | 308 s | 368 s on two cores |
+
+The tests of the same packages then took `cargo` 1,071 to 1,285 s on one core; more cores weren't measured. Results are shared
+with CI: a Mac's first run found 726 of its 730 steps in grotz's cache.
 
 ### Backtraces from grotz
 
