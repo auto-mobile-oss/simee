@@ -309,5 +309,5 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
 - **Places on grotz.** A grotz machine runs 16 actions at once and shares its 16 cores among them, however many
   threads each has. An Android module's tests ask for two of those places (`min-cores` in `bazel/android/defs.bzl`): each
   JVM kept 1.0 to 2.0 cores busy (nine test processes one at a time on a Mac, 2026-12-28, once each). Set only `min-cores`: `max-cores` needs
-  cgroups v2, which grotz's machines lack. That grotz honours it: 24 actions that sleep 10 s took 23 s, and 71 s
+  cgroups v2, which grotz's machines lack. grotz honors it: 24 actions that sleep 10 s took 23 s, and 71 s
   with `min-cores` 8 (2026-12-28, once each).
