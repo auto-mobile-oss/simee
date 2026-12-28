@@ -254,7 +254,7 @@ removes again, and names what is missing. Its `volumes` rows (in `--json`) have 
 
 | Missing there | What happens |
 |---|---|
-| Clones | A device made from another copies its disks: slower, and it takes the space |
+| Clones | A device made from another copies its disks: slower, and it takes the space. `doctor` gives the size of the largest device there and about how long a copy of it takes |
 | Holes (exFAT, HFS+) | Every disk takes its full size at once |
 | Giving space back | Works; what a device frees stays taken |
 | File locks | `emu` starts no device there, because two emulators could corrupt its disks |
