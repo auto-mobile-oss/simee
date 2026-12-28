@@ -1,5 +1,14 @@
-# simee#5377, a pilot; nothing in it is counted. On simee's own CPU the launcher's window closes before the status bar is first drawn (24 of 24
-# boots), on KVM after it (54 of 54). Here KVM runs at full speed and SystemUI alone is stopped for a part of its first minute. The pilot says
-# how long it has to be stopped for that order to turn around: the counted run takes the smallest share that does it in all 3 boots. The image
-# is `google_apis`, which has `su`; `google_apis_playstore`, where the crash was counted, has none.
-kvm~60+kvm~75+kvm~88+kvm+soft 37.0:google_apis*3
+# simee#5377: does the API 37.0 launcher fail on a right CPU too, once SystemUI draws its status bar after the launcher closes its window? KVM at full
+# speed, with SystemUI alone stopped for 88% of its first minute; KVM as it is; simee's own CPU. 36 first boots each, image `google_apis` (it has `su`).
+# The pilot (run 52180250087, not counted) gave the 88%: the smallest of 60, 75 and 88 that turned the order around in all 3 boots.
+#
+# The rule, written before the pilot had any data.
+#   Counted boot   the launcher closes a window on a thread that has quit (ViewRootImpl.doDie in the dead-thread report) before the status bar is
+#                  first drawn.
+#   Hit            a counted boot whose launcher logs "Unexpected error while adding sync barrier" or dies with "barrier token has not been posted".
+#   A RACE OF THE GUEST'S   at least 2 hits on kvm~88: our CPU only brings the order about, by being slow at SystemUI's start.
+#   STILL OURS TO EXPLAIN   no hit on kvm~88 in 12 or more counted boots, and at least 1 hit on soft.
+#   NO VERDICT              anything else.
+kvm~88+kvm+soft 37.0:google_apis*12
+kvm~88+kvm+soft 37.0:google_apis*12
+kvm~88+kvm+soft 37.0:google_apis*12
