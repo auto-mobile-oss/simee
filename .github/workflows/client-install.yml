@@ -1,0 +1,38 @@
+name: Client install
+
+# The Python and Go clients on machines without simee (#5622): scripts/ci/client-install.sh says what must hold.
+# release.yml calls it after each release, whose version the clients of that commit pin. By hand, it checks the
+# release the branch's clients pin. Not in `ci-ok`.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  # Not the clients' sources: a release's pull request pins a version that isn't there yet.
+  pull_request:
+    paths:
+      - "scripts/ci/client-install.sh"
+      - "clients/python/examples/**"
+      - "clients/go/examples/**"
+      - ".github/workflows/client-install.yml"
+
+concurrency:
+  group: client-install-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/client-install.sh "$RUNNER_TEMP/simee-clients"

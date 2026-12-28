@@ -59,8 +59,8 @@ It finds the server the same way and, with `Options.Start`, starts one when none
 ## Find, install and start simee
 
 On macOS and Linux both clients find the `simee` to start, install a release of it when the program asks for that,
-and give it the directories the program names (#5622). **Installing works from the next release on**: each client pins the
-release it was made for (`simee.VERSION`, `simee.Version`), and v0.5.1, the latest, takes none of the directory options.
+and give it the directories the program names (#5622). Each client pins the release it was made for (`simee.VERSION`,
+`simee.Version`); v0.6.0 is the first with the directory options.
 
 ```python
 import simee
@@ -84,13 +84,15 @@ devices, err := client.Devices(ctx, simee.DevicesParams{})
 ```
 
 `find_simee` and `install_simee` (`simee.Find` and `simee.Install` in Go) do one step alone, without a server.
+[install.py](../clients/python/examples/install.py) and [install/main.go](../clients/go/examples/install/main.go) are
+whole programs; `client-install.yml` runs both on fresh Linux and macOS machines after each release.
 
 | Python | Go | What it is | Without it |
 | --- | --- | --- | --- |
 | `start` | `Start` | `True` (`"simee"` in Go): start a server when none answers. A path is the same as `executable` | nothing is started |
 | `executable` | `Executable` | the `simee` to use | the search below |
 | `install` | `Install` | install simee when it is missing | never downloads |
-| `version` | `Version` | the release to use or install (`0.5.2`) | the one the client was made for is installed; any version found is used |
+| `version` | `Version` | the release to use or install (`0.6.0`) | the one the client was made for is installed; any version found is used |
 | `replace` | `Replace` | another version in the install directory may be overwritten | that is an error |
 | `release_url` | `ReleaseURL` | a mirror: the directory that holds the release's archive and its `.sha256` | the GitHub release |
 | `install_dir` | `InstallDir` | where simee itself is: `simee`, `emu` and what comes with them. Give it a directory of its own | `SIMEE_INSTALL_DIR`, else `~/.simee/bin` |
