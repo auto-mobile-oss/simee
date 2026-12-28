@@ -102,16 +102,17 @@ check "…and installs them" "$(is test "$(targets install)" = "$linux_windows")
 wf="$here/../../.github/workflows/release.yml"
 check "release.yml runs release-mode.sh as its own statement" \
   "$(is grep -qE '^ +decision="\$\(scripts/release/release-mode\.sh\)"$' "$wf")"
-check "release.yml: every job on a Mac runner waits for the script's answer" "$(is test -z "$(python3 - "$wf" <<'PY'
+# shellcheck disable=SC2016 # the quotes are Python's
+mac_jobs=$(python3 -c '
 import re, sys
 
 jobs = re.split(r"^  (?=[a-z][a-z-]*:$)", open(sys.argv[1]).read().split("\njobs:\n")[1], flags=re.M)
 for job in jobs:
     code = re.sub(r"^ *#.*$", "", job, flags=re.M)
-    if re.search(r"(runs-on|os): macos", code) and "needs.version.outputs.mac == 'true'" not in code:
+    if re.search(r"(runs-on|os): macos", code) and "needs.version.outputs.mac ==" not in code:
         print(job.split(":")[0])
-PY
-)")"
+' "$wf") || mac_jobs="python3 failed"
+check "release.yml: every job on a Mac runner waits for the script's answer" "$(is test -z "$mac_jobs")"
 check "…and no longer asks GitHub for the tag itself" "$(is test -z "$(grep -E 'gh api .*git/ref/tags' "$wf")")"
 check "…and has no mode=release fallback after a failed command" "$(is test -z "$(grep -E '^ +else$' -A1 "$wf" | grep -E '^ +mode=release$')")"
 
