@@ -11,7 +11,8 @@
 //!   which the loader opens first;
 //! - `/dev/urandom`, which Java's random numbers read;
 //! - `/sys/devices/system/cpu`, which ART reads for the processors it may use;
-//! - `/proc/PID` of the process itself: `maps`, `task/*/stat`, which ART reads for its stack and its threads. No
+//! - `/proc/PID` of the process itself, whole: ART reads `maps` and `task/*/stat` for its stack and its threads, and a
+//!   thread's `task/TID` can't be named before the thread exists. It includes `net`, the machine's connections. No
 //!   other process's, which holds its memory and environment.
 
 use std::ffi::{CString, OsString};

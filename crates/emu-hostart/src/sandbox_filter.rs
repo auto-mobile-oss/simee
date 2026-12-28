@@ -43,14 +43,55 @@ const ENOSYS: u32 = 38;
 /// the process exists.
 const PID: u32 = 0xFFFF_FFFF;
 
+const AND_K: u16 = 0x54;
 const AF_UNIX: u32 = 1;
+const SOCK_STREAM: u32 = 1;
+const SOCK_SEQPACKET: u32 = 5;
+const SOCK_TYPE_MASK: u32 = 0xF;
+/// `fcntl` commands that make the kernel signal a process the descriptor names: `F_SETOWN` and `F_SETOWN_EX`.
+const F_SETOWN: u32 = 8;
+const F_SETOWN_EX: u32 = 15;
+/// `ioctl` commands: the same for a descriptor (`FIOSETOWN`, `SIOCSPGRP`), typing into a terminal (`TIOCSTI`), and a
+/// file's flags and extended attributes (`FS_IOC_SETFLAGS`, `FS_IOC_FSSETXATTR`).
+const FIOSETOWN: u32 = 0x8901;
+const SIOCSPGRP: u32 = 0x8902;
 const TIOCSTI: u32 = 0x5412;
+const FS_IOC_SETFLAGS: u32 = 0x4008_6602;
+const FS_IOC_FSSETXATTR: u32 = 0x401C_5820;
+const IOCTL_DENIED: &[u32] = &[FIOSETOWN, SIOCSPGRP, TIOCSTI, FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR];
+const FCNTL_DENIED: &[u32] = &[F_SETOWN, F_SETOWN_EX];
 /// `clone`'s flags that make a namespace: mount, cgroup, UTS, IPC, user, PID and network.
 const CLONE_NEW: u32 = 0x0002_0000 | 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
 
 /// x86-64 system call numbers, by what is denied for what.
 mod nr {
     pub const IOCTL: u32 = 16;
+    pub const FCNTL: u32 = 72;
+    pub const SHMGET: u32 = 29;
+    pub const SHMAT: u32 = 30;
+    pub const SHMCTL: u32 = 31;
+    pub const SEMGET: u32 = 64;
+    pub const SEMOP: u32 = 65;
+    pub const SEMCTL: u32 = 66;
+    pub const SHMDT: u32 = 67;
+    pub const MSGGET: u32 = 68;
+    pub const MSGSND: u32 = 69;
+    pub const MSGRCV: u32 = 70;
+    pub const MSGCTL: u32 = 71;
+    pub const SEMTIMEDOP: u32 = 220;
+    pub const INOTIFY_INIT: u32 = 253;
+    pub const INOTIFY_ADD_WATCH: u32 = 254;
+    pub const INOTIFY_RM_WATCH: u32 = 255;
+    pub const INOTIFY_INIT1: u32 = 294;
+    pub const FANOTIFY_INIT: u32 = 300;
+    pub const FANOTIFY_MARK: u32 = 301;
+    pub const PRLIMIT64: u32 = 302;
+    pub const SETPGID: u32 = 109;
+    pub const SETSID: u32 = 112;
+    pub const FCHMOD: u32 = 91;
+    pub const FCHOWN: u32 = 93;
+    pub const FSETXATTR: u32 = 190;
+    pub const FREMOVEXATTR: u32 = 199;
     pub const SOCKET: u32 = 41;
     pub const CONNECT: u32 = 42;
     pub const ACCEPT: u32 = 43;
@@ -199,7 +240,7 @@ const DENIED: &[u32] = &[
     // A memory file can be run, and Landlock sees no path in it.
     nr::MEMFD_CREATE,
     // A file's mode, owner, times and attributes by name: Landlock doesn't cover them, and a name can't be told to be in
-    // the run's folder. The same by descriptor stay, and a descriptor of a file outside needs a right that isn't given.
+    // the run's folder. By descriptor they're refused further down.
     nr::CHMOD,
     nr::FCHMODAT,
     nr::FCHMODAT2,
@@ -216,10 +257,46 @@ const DENIED: &[u32] = &[
     nr::KEYCTL,
     nr::ADD_KEY,
     nr::REQUEST_KEY,
+    // The same through a descriptor that was opened for reading: the runtime, the framework and the app's APK are read
+    // by it, and a change by descriptor needs no right that Landlock takes away. `utimensat` with no name is `futimens`.
+    nr::FCHMOD,
+    nr::FCHOWN,
+    nr::FSETXATTR,
+    nr::FREMOVEXATTR,
+    nr::UTIMENSAT,
+    // System V shared memory, semaphores and message queues belong to the machine, not to a path: another process of
+    // the user's can be read and written through them.
+    nr::SHMGET,
+    nr::SHMAT,
+    nr::SHMCTL,
+    nr::SHMDT,
+    nr::SEMGET,
+    nr::SEMOP,
+    nr::SEMCTL,
+    nr::SEMTIMEDOP,
+    nr::MSGGET,
+    nr::MSGSND,
+    nr::MSGRCV,
+    nr::MSGCTL,
+    // Watching a folder: Landlock has no right for it, and it tells of names as they appear.
+    nr::INOTIFY_INIT,
+    nr::INOTIFY_INIT1,
+    nr::INOTIFY_ADD_WATCH,
+    nr::INOTIFY_RM_WATCH,
+    nr::FANOTIFY_INIT,
+    nr::FANOTIFY_MARK,
+    // A new session or process group: the run is stopped by its group, and a child in another one would outlive it.
+    nr::SETSID,
+    nr::SETPGID,
 ];
 
 /// Calls whose first argument is a process, allowed for the process itself only.
 const SELF_ONLY: &[u32] = &[nr::KILL, nr::TGKILL, nr::RT_SIGQUEUEINFO, nr::RT_TGSIGQUEUEINFO];
+
+/// Calls whose answer depends on their arguments: allowed for some, refused for others.
+#[cfg(test)]
+const CONDITIONAL: &[u32] =
+    &[nr::IOCTL, nr::FCNTL, nr::CLONE, nr::SOCKETPAIR, nr::PRLIMIT64, nr::KILL, nr::TGKILL, nr::RT_SIGQUEUEINFO, nr::RT_TGSIGQUEUEINFO];
 
 /// The program and what to patch in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,6 +312,18 @@ fn stmt(code: u16, k: u32) -> Insn {
 
 fn jump(code: u16, k: u32, jt: u8, jf: u8) -> Insn {
     Insn { code, jt, jf, k }
+}
+
+/// A rule's body that fails with `EPERM` when argument `i` is any of `values` and allows the call otherwise.
+fn deny_if_in(i: u32, values: &[u32]) -> Vec<Insn> {
+    let mut body = vec![stmt(LD_W_ABS, arg(i))];
+    for (at, &v) in values.iter().enumerate() {
+        // The values after this one and the allow stand between it and the `EPERM`.
+        body.push(jump(JEQ_K, v, u8::try_from(values.len() - at).expect("a short list"), 0));
+    }
+    body.push(stmt(RET_K, ALLOW));
+    body.push(stmt(RET_K, errno(EPERM)));
+    body
 }
 
 impl Filter {
@@ -260,26 +349,31 @@ impl Filter {
         // `glibc` falls back to `clone` when it is told there is no `clone3`, whose flags a filter can't see.
         rule(&mut p, nr::CLONE3, vec![stmt(RET_K, errno(ENOSYS))]);
         rule(&mut p, nr::CLONE, vec![stmt(LD_W_ABS, arg(0)), jump(JSET_K, CLONE_NEW, 0, 1), stmt(RET_K, errno(EPERM)), stmt(RET_K, ALLOW)]);
-        // A pair of connected sockets of the process's own reaches nobody.
+        // A pair of connected stream sockets of the process's own reaches nobody; a datagram socket can send to any
+        // other that it names, by path or by abstract name.
         rule(
             &mut p,
             nr::SOCKETPAIR,
-            vec![stmt(LD_W_ABS, arg(0)), jump(JEQ_K, AF_UNIX, 1, 0), stmt(RET_K, errno(EPERM)), stmt(RET_K, ALLOW)],
-        );
-        // Typing into a terminal the process was given.
-        rule(&mut p, nr::IOCTL, vec![stmt(LD_W_ABS, arg(1)), jump(JEQ_K, TIOCSTI, 0, 1), stmt(RET_K, errno(EPERM)), stmt(RET_K, ALLOW)]);
-        // With no name it is `futimens`, on a descriptor. Its pointer is 64 bits.
-        rule(
-            &mut p,
-            nr::UTIMENSAT,
             vec![
+                stmt(LD_W_ABS, arg(0)),
+                jump(JEQ_K, AF_UNIX, 1, 0),
+                stmt(RET_K, errno(EPERM)),
                 stmt(LD_W_ABS, arg(1)),
-                jump(JEQ_K, 0, 0, 2),
-                stmt(LD_W_ABS, arg(1) + 4),
-                jump(JEQ_K, 0, 1, 0),
+                stmt(AND_K, SOCK_TYPE_MASK),
+                jump(JEQ_K, SOCK_STREAM, 2, 0),
+                jump(JEQ_K, SOCK_SEQPACKET, 1, 0),
                 stmt(RET_K, errno(EPERM)),
                 stmt(RET_K, ALLOW),
             ],
+        );
+        rule(&mut p, nr::IOCTL, deny_if_in(1, IOCTL_DENIED));
+        rule(&mut p, nr::FCNTL, deny_if_in(1, FCNTL_DENIED));
+        // Another process's limits: only the process itself, and the caller's own with 0.
+        pid_slots.push(p.len() + 3);
+        rule(
+            &mut p,
+            nr::PRLIMIT64,
+            vec![stmt(LD_W_ABS, arg(0)), jump(JEQ_K, 0, 2, 0), jump(JEQ_K, PID, 1, 0), stmt(RET_K, errno(EPERM)), stmt(RET_K, ALLOW)],
         );
         for &call in SELF_ONLY {
             // The index the PID goes in is the second instruction of the body, after the rule's own.
@@ -323,6 +417,7 @@ mod tests {
                 JEQ_K => pc += take(a == i.k),
                 JGE_K => pc += take(a >= i.k),
                 JSET_K => pc += take(a & i.k != 0),
+                AND_K => a &= i.k,
                 RET_K => return i.k,
                 c => panic!("unexpected instruction {c:#x}"),
             }
@@ -346,8 +441,8 @@ mod tests {
             assert_eq!(call(&f, n, [0, 0]), errno(EPERM), "call {n}");
         }
         assert_eq!(call(&f, nr::CLONE3, [0, 0]), errno(ENOSYS));
-        // read, write, openat, mmap, futex, exit_group, execve (Landlock decides that), fchmod.
-        for n in [0, 1, 257, 9, 202, 231, 59, 91] {
+        // read, write, openat, mmap, futex, exit_group, execve (Landlock decides that), fsync.
+        for n in [0, 1, 257, 9, 202, 231, 59, 74] {
             assert_eq!(call(&f, n, [0, 0]), ALLOW, "call {n}");
         }
     }
@@ -373,20 +468,49 @@ mod tests {
         for flag in [0x1000_0000, 0x4000_0000, 0x2000_0000, 0x0002_0000, 0x0200_0000, 0x0400_0000, 0x0800_0000] {
             assert_eq!(call(&f, nr::CLONE, [flag | 0x11, 0]), errno(EPERM), "flag {flag:#x}");
         }
-        assert_eq!(call(&f, nr::SOCKETPAIR, [AF_UNIX, 0]), ALLOW);
-        assert_eq!(call(&f, nr::SOCKETPAIR, [2, 0]), errno(EPERM));
-        assert_eq!(call(&f, nr::IOCTL, [0, TIOCSTI]), errno(EPERM));
+        assert_eq!(call(&f, nr::SOCKETPAIR, [2, SOCK_STREAM]), errno(EPERM), "another domain");
         assert_eq!(call(&f, nr::IOCTL, [0, 0x5401]), ALLOW);
+        assert_eq!(call(&f, nr::FCNTL, [0, 1]), ALLOW, "F_GETFD");
     }
 
     #[test]
-    fn times_are_set_on_a_descriptor_and_not_on_a_name() {
+    fn only_a_pair_of_streams_is_a_socket_that_reaches_nobody() {
         let f = of(1);
-        assert_eq!(call(&f, nr::UTIMENSAT, [5, 0]), ALLOW, "futimens");
-        for name in [0x1000, 1, 0x8000_0000] {
-            assert_eq!(call(&f, nr::UTIMENSAT, [5, name]), errno(EPERM), "{name:#x}");
+        // Stream and sequenced packets, with the flags `socketpair` takes in the type's high bits (CLOEXEC, NONBLOCK).
+        for ty in [SOCK_STREAM, SOCK_SEQPACKET, SOCK_STREAM | 0x8_0000, SOCK_SEQPACKET | 0x8_0800] {
+            assert_eq!(call(&f, nr::SOCKETPAIR, [AF_UNIX, ty]), ALLOW, "type {ty:#x}");
         }
-        assert_eq!(run(&f, AUDIT_ARCH_X86_64, nr::UTIMENSAT, [5, 1 << 32]), errno(EPERM), "a name whose low half is zero");
+        // Datagrams, raw, and the rest: 2 is `SOCK_DGRAM`, 3 `SOCK_RAW`.
+        for ty in [0, 2, 3, 4, 6, 10, 2 | 0x8_0000, 0xF] {
+            assert_eq!(call(&f, nr::SOCKETPAIR, [AF_UNIX, ty]), errno(EPERM), "type {ty:#x}");
+        }
+    }
+
+    #[test]
+    fn a_descriptor_that_signals_a_process_or_changes_a_file_is_refused() {
+        let f = of(1);
+        for cmd in IOCTL_DENIED {
+            assert_eq!(call(&f, nr::IOCTL, [0, *cmd]), errno(EPERM), "ioctl {cmd:#x}");
+        }
+        for cmd in FCNTL_DENIED {
+            assert_eq!(call(&f, nr::FCNTL, [0, *cmd]), errno(EPERM), "fcntl {cmd}");
+        }
+        // The neighbors: `F_SETFL`, `F_GETOWN`, `F_GETFL`, the terminal's size.
+        for cmd in [4, 9, 3, 0x5413] {
+            assert_eq!(call(&f, nr::FCNTL, [0, cmd]), ALLOW, "fcntl {cmd}");
+        }
+        assert_eq!(call(&f, nr::IOCTL, [0, 0x5413]), ALLOW);
+        assert_eq!(call(&f, nr::IOCTL, [0, 0x8008_6601]), ALLOW, "FS_IOC_GETFLAGS");
+    }
+
+    #[test]
+    fn limits_are_set_on_the_process_itself_only() {
+        let f = of(100);
+        assert_eq!(call(&f, nr::PRLIMIT64, [0, 0]), ALLOW, "the caller, as getrlimit does");
+        assert_eq!(call(&f, nr::PRLIMIT64, [100, 0]), ALLOW, "itself by number");
+        for other in [1, 99, 101, u32::MAX] {
+            assert_eq!(call(&f, nr::PRLIMIT64, [other, 0]), errno(EPERM), "{other}");
+        }
     }
 
     #[test]
@@ -402,7 +526,61 @@ mod tests {
     fn the_program_fits_what_the_kernel_takes() {
         let f = Filter::build();
         assert!(f.program.len() < 512, "{} instructions; the kernel takes 4096", f.program.len());
-        assert_eq!(f.pid_slots.len(), SELF_ONLY.len());
+        assert_eq!(f.pid_slots.len(), SELF_ONLY.len() + 1);
         assert!(f.pid_slots.iter().all(|&i| f.program[i].k == PID && f.program[i].code == JEQ_K));
+    }
+
+    /// The kernel's x86-64 calls, `number name` per line, from the committed copy of its table.
+    fn table() -> Vec<(u32, &'static str)> {
+        include_str!("sandbox_syscalls_x86_64.tbl")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|l| {
+                let (n, name) = l.split_once(' ').expect("a number and a name");
+                (n.parse().expect("a number"), name)
+            })
+            .collect()
+    }
+
+    /// What the filter does with each call of the kernel's table, one line each for the ones it doesn't refuse: a new
+    /// kernel's calls are allowed unless named, and a change here shows in review as a change to the list.
+    fn listing(f: &Filter) -> String {
+        let mut out = String::from(
+            "# What the filter lets through of the kernel's x86-64 calls (sandbox_syscalls_x86_64.tbl): `allowed` for every\n\
+             # argument, `conditional` for some. A call that isn't here is refused (`EPERM`, or `ENOSYS` for clone3).\n\
+             # Regenerate: SIMEE_BLESS=1 cargo nextest run -p simee-emu-hostart sandbox_filter\n",
+        );
+        for (n, name) in table() {
+            if CONDITIONAL.contains(&n) {
+                out += &format!("conditional {name}\n");
+            } else if call(f, n, [0, 0]) == ALLOW {
+                out += &format!("allowed {name}\n");
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_call_the_filter_lets_through_is_named() {
+        let f = of(1);
+        let now = listing(&f);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sandbox_allowed_x86_64.txt");
+        if std::env::var_os("SIMEE_BLESS").is_some() {
+            std::fs::write(&path, &now).expect("written");
+        }
+        let committed = include_str!("sandbox_allowed_x86_64.txt");
+        assert!(
+            committed == now,
+            "the calls the filter lets through changed: review the difference with git diff, after SIMEE_BLESS=1 cargo nextest run -p simee-emu-hostart sandbox_filter"
+        );
+    }
+
+    #[test]
+    fn what_the_filter_names_is_a_call_of_the_table() {
+        let numbers: Vec<u32> = table().iter().map(|t| t.0).collect();
+        let named = DENIED.iter().chain(SELF_ONLY).chain(CONDITIONAL).chain(&[nr::CLONE3]);
+        for n in named {
+            assert!(numbers.contains(n), "call {n} isn't in the kernel's table");
+        }
     }
 }

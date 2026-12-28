@@ -15,6 +15,7 @@ Android's runtime (ART) on a plain Linux host or an Apple silicon Mac, no emulat
 - `runner.rs` (the JUnit runner as a checked-in dex, `runner/SimeeRunner.dex`, built from `runner/SimeeRunner.java` by `runner/build.sh` (javac and D8, both pinned); a test fails while the source's SHA-256 differs from the recorded one)
 - `runtime.rs` (an installed runtime directory opened only when every file a run loads is there)
 - `sandbox.rs` (what confines an app's process, #5573: `sandbox-exec` over `app/confine.sb` and the run's paths on a Mac; on Linux x86-64 Landlock and seccomp applied between `fork` and `exec`; tried before each run and an error where it can't be set up; tests in `sandbox_tests.rs`, which builds `sandbox_probe.c`, the attacks it tries)
+- `sandbox_allowed_x86_64.txt` and `sandbox_syscalls_x86_64.tbl` (the kernel's x86-64 calls, and which of them the filter lets through; `sandbox_filter.rs`'s test compares them)
 - `sandbox_filter.rs` (Linux x86-64: the seccomp system call filter as data, a list of what is denied, with a BPF interpreter in its tests)
 - `sandbox_linux.rs` (Linux x86-64: the crate's one place with `unsafe`: Landlock, seccomp and `close_range` calls and the `pre_exec` that makes them, and the attempts of the test before each run)
 - `sandbox_plan.rs` (Linux x86-64: the Landlock ABI's rights, a rule for each path a run may reach and why, the program's loader and libraries; pure, tested on any host)

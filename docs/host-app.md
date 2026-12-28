@@ -53,18 +53,28 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   `/sys/devices/system/cpu` for the processors ART may use, and its own `/proc/PID` for its memory map and its threads.
   Another process's `/proc/PID`, with its memory and environment, is not there to read.
 - What the filter refuses (with `EPERM`) besides all of `socket`: connecting, binding and accepting on an inherited
-  socket; `ptrace`, `process_vm_readv`, `pidfd_open` and `kcmp`; a signal to anything but the process itself; io_uring,
-  file handles (`open_by_handle_at`), `execveat`, `memfd_create`, `userfaultfd`, `bpf` and `perf_event_open`; namespaces,
-  mounts and kernel modules; and a file's mode, owner, times and attributes by name, which Landlock doesn't cover.
-  `clone3` answers "not implemented", which glibc takes as a cue to use `clone`, whose namespace flags are refused.
-  Calls of another architecture, and x32's, end the process.
+  socket, and a pair of sockets that isn't of streams or sequenced packets (a datagram socket can send to any socket it
+  names); `ptrace`, `process_vm_readv`, `pidfd_open` and `kcmp`; a signal to anything but the process itself, and
+  `F_SETOWN`, `F_SETOWN_EX`, `FIOSETOWN` and `SIOCSPGRP`, which have the kernel send one; limits (`prlimit64`) of any
+  process but itself; io_uring, file handles (`open_by_handle_at`), `execveat`, `memfd_create`, `userfaultfd`, `bpf` and
+  `perf_event_open`; System V shared memory, semaphores and message queues; `inotify` and `fanotify`; `setsid` and
+  `setpgid`, so that a child stays in the group the run's end stops; namespaces, mounts and kernel modules; and a
+  file's mode, owner, times, attributes, flags and extended attributes, by name or by a descriptor opened for reading
+  (Landlock doesn't cover them). `clone3` answers "not implemented", which glibc takes as a cue to use `clone`,
+  whose namespace flags are refused. Calls of another architecture, and x32's, end the process.
+  `sandbox_allowed_x86_64.txt` names every x86-64 call of the kernel's table that the filter lets through; a call newer
+  than `sandbox_syscalls_x86_64.tbl` is let through until it is added there.
 - **On macOS `host_app` hasn't been tested with System Integrity Protection on**, which is how macOS ships. The runs so
   far were on Macs with it off.
 - **What it doesn't stop.** An app can still see whether a file exists anywhere on the machine and read its size, times and
-  owner (Landlock has no right for that), use as much processor time and memory as it likes until `--timeout-s`, and
-  start threads and child processes (but no other program), change the priority or processor of another process of
-  yours, and run code of its own that it writes into its own memory. Landlock before version 6 doesn't scope signals or
-  abstract sockets; the filter does the same on every version.
+  owner (Landlock has no right for that); read its own `/proc/PID`, whose `net` lists the machine's connections and
+  sockets (a thread's `task/TID/net` is in the same folder, so no narrower rule is possible); use as much processor
+  time and memory as it likes until `--timeout-s`; start threads and child processes; start the program it runs in
+  again, and the dynamic loader with a file of its own as the argument, which runs confined the same way (no other
+  program starts); change the priority or processor of another process of yours (`setpriority`, `sched_setaffinity`:
+  the runtime sets its own threads' by thread number, which a filter can't tell from another process's); and run code of
+  its own that it writes into its own memory. Landlock before version 6 doesn't scope signals or abstract sockets;
+  the filter does the same on every version.
 
 ## Native libraries
 

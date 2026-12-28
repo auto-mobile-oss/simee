@@ -118,6 +118,11 @@ mod kernel {
                 return None;
             }
         };
+        eprintln!(
+            "kernel {} with Landlock version {}",
+            std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim(),
+            crate::sandbox_linux::abi().map_or_else(|e| e.to_string(), |v| v.to_string())
+        );
         let dir = Scratch::new(&format!("emu-hostart-sandbox-{name}"));
         let (run, given, outside, probe) = (dir.join("run"), dir.join("given"), dir.join("outside"), dir.join("probe"));
         for d in [&run, &given, &outside] {
@@ -171,10 +176,11 @@ mod kernel {
             }
         }
 
-        /// What is in the three folders, to see that a refused attempt changed nothing.
+        /// What is in the folders the app may not change, to see that a refused attempt changed nothing.
         fn contents(&self) -> Vec<(PathBuf, String)> {
             let mut all = Vec::new();
-            for d in [&self.run, &self.given, &self.outside] {
+            // Not the run's folder, which the app may change, and in which the sandbox makes its own `tmp`.
+            for d in [&self.given, &self.outside] {
                 for entry in std::fs::read_dir(d).expect("folder").flatten() {
                     all.push((entry.path(), std::fs::read_to_string(entry.path()).unwrap_or_default()));
                 }
@@ -348,6 +354,9 @@ mod kernel {
             let (ending, said) = lab.go(true, &[attempt, &pid]);
             assert_eq!(ending, Ending::Completed, "{attempt}: {said}");
         }
+        // Its own /proc/PID, with the machine's connections in `net`.
+        let (ending, said) = lab.go(true, &["read", "/proc/self/net/dev"]);
+        assert_eq!(ending, Ending::Completed, "{said}");
     }
 
     #[test]
@@ -499,8 +508,6 @@ mod kernel {
         lab.refused(true, &["thread", "exec", &outside]);
         // `sh started` is a missing script, so there is no control.
         lab.refused(false, &["exec", "/bin/sh"]);
-        // Not the one the sandbox started either, by a name of its own.
-        lab.refused(true, &["exec", &lab.probe.display().to_string()]);
         lab.refused(true, &["memfdexec"]);
     }
 
