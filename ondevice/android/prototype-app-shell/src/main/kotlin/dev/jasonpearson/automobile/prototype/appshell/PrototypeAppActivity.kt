@@ -70,7 +70,7 @@ class PrototypeAppActivity : ComponentActivity() {
       links.attach(runtime::openLink)
     }
     // Main.immediate queues the launch URL under the interaction lock before composition starts.
-    deliverLink(intent, savedInstanceState)
+    if (!openedBefore(intent)) deliverLink(intent, savedInstanceState)
     embeddedHost.nextSequence = { attachTarget.nextSequence() }
     embeddedHost.eventSink = PrototypeEventSink { process.agent.emit(it) }
     val source = ApkPrototypeSource(assets)
@@ -87,6 +87,17 @@ class PrototypeAppActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     deliverLink(intent, null)
+  }
+
+  /** Whether the version before followed the link that opened this task; else remembers it. */
+  private fun openedBefore(intent: Intent): Boolean {
+    val url = intent.dataString ?: return false
+    val kept = getSharedPreferences("app-shell-link", MODE_PRIVATE)
+    val installed = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+    val opened = AppShellOpenedLink(taskId, url, installed)
+    if (opened.repeats(AppShellOpenedLink.saved(kept))) return true
+    opened.save(kept)
+    return false
   }
 
   private fun deliverLink(intent: Intent?, savedInstanceState: Bundle?) {
