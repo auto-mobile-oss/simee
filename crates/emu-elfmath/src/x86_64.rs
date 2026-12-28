@@ -164,14 +164,10 @@ pub fn dtpoff(value: u64, addend: i64, size: u64) -> Option<u64> {
 /// The word `R_X86_64_TPOFF64` writes. The thread pointer is at the end of the static thread-local area, which is
 /// `area` bytes, and the module's block starts `start` bytes into it; a symbol at `value` with `addend` is
 /// then at `start + value + addend` and the answer is that less `area`, a negative number, as two's complement.
-/// `None` when the variable is outside the area.
+/// `None` when the variable is outside the area, or `start + value + addend` doesn't fit in 64 bits.
 pub fn tpoff(start: u64, area: u64, value: u64, addend: i64) -> Option<u64> {
-    match plus(start, addend) {
-        Some(s) => {
-            if value > u64::MAX - s {
-                return None;
-            }
-            let at = s + value;
+    match start_plus(start, value, addend) {
+        Some(at) => {
             if at > area {
                 None
             } else if at == area {
@@ -182,6 +178,25 @@ pub fn tpoff(start: u64, area: u64, value: u64, addend: i64) -> Option<u64> {
             }
         }
         None => None,
+    }
+}
+
+/// `start + value + addend`, or `None` when that is below 0 or past 2^64. The sum is exact whatever the order of the
+/// additions: a negative addend comes off `value` first when it can, else off `start`, so that a result in range is never refused
+/// for a step that passed 2^64 or 0 on the way.
+fn start_plus(start: u64, value: u64, addend: i64) -> Option<u64> {
+    if addend >= 0 {
+        if value > u64::MAX - start { None } else { plus(start + value, addend) }
+    } else {
+        // -addend without the overflow of i64::MIN.
+        let back = (-(addend + 1)) as u64 + 1;
+        if value >= back {
+            let v = value - back;
+            if v > u64::MAX - start { None } else { Some(start + v) }
+        } else {
+            let need = back - value;
+            if need <= start { Some(start - need) } else { None }
+        }
     }
 }
 

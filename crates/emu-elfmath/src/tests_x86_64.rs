@@ -120,6 +120,23 @@ fn a_distance_from_the_thread_pointer_is_negative_and_inside_the_area() {
 }
 
 #[test]
+fn the_sum_is_exact_whatever_the_order_of_its_steps() {
+    // start 0, value 0x10, addend -0x10: the area's first byte, though start + addend alone is below 0.
+    assert_eq!(tpoff(0, 0x100, 0x10, -0x10), Some(0u64.wrapping_sub(0x100)));
+    assert_eq!(tpoff(0, 0x100, 0x10, -0x11), None, "one below");
+    // start + value passes 2^64 but the addend brings it back.
+    assert_eq!(tpoff(u64::MAX, u64::MAX, 1, -2), Some(u64::MAX), "one byte below the thread pointer");
+    assert_eq!(tpoff(u64::MAX, u64::MAX, 1, 0), None);
+    // A negative addend that value can't cover is taken off start.
+    assert_eq!(tpoff(0x20, 0x100, 0x10, -0x18), Some(0u64.wrapping_sub(0xe8)));
+    assert_eq!(tpoff(0x20, 0x100, 0, i64::MIN), None);
+    assert_eq!(tpoff(0, 0x100, 0x7fff_ffff_ffff_ffff, i64::MIN), None);
+    assert_eq!(tpoff(0x100, 0x100, u64::MAX, i64::MIN), None, "far above");
+    assert_eq!(tpoff(0x100, 0x100, 0x8000_0000_0000_0000, i64::MIN), Some(0), "value cancels i64::MIN, leaving start");
+    assert_eq!(tpoff(1, 0x100, 0, 1), Some(0u64.wrapping_sub(0xfe)), "a positive addend");
+}
+
+#[test]
 fn a_four_byte_write_is_aligned_and_in_a_variable() {
     assert_eq!(slot32(&SEGMENTS, 0x4e00).map(Slot32::at), Some(0x4e00));
     assert_eq!(slot32(&SEGMENTS, 0x51fc).map(Slot32::at), Some(0x51fc), "the last four bytes, which are .bss");

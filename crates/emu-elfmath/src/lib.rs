@@ -19,8 +19,9 @@
 //! - [`branch`] encodes a jump that lands on its target ([`branch_target`] reads it back);
 //! - [`foreign`] names exactly the instructions that read or write `TPIDR_EL0` or call the kernel;
 //! - for x86-64 libraries, [`plus`], [`pc32`], [`dtpoff`] and [`tpoff`] return a value only when it is exact in 64 or 32
-//!   bits, [`kind`] names exactly the relocation types of Android's x86-64 libraries, and [`header_ok`] accepts a file
-//!   only for the machine asked for;
+//!   bits, and each returns one whenever it is exact and in range; [`kind`] names exactly the ten relocation types of
+//!   Android's x86-64 libraries; [`header_ok`] accepts a file only for the machine asked for; [`slot32`], [`entry`] and
+//!   [`mapped_entry`] answer only places inside a segment of the right kind (variables for a write, code for a call);
 //! - [`arguments`] counts what a JNI signature passes in general and in floating-point registers.
 //!
 //! Keep it inside the Rust that Aeneas translates (docs/verification.md "Writing a verified

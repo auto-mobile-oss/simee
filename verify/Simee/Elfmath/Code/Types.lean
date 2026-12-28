@@ -188,13 +188,13 @@ inductive x86_64.RelocKind where
 | Irelative : x86_64.RelocKind
 
 /-- [simee_emu_elfmath::x86_64::Slot32]
-    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 190:0-192:1
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 205:0-207:1
     Visibility: public -/
 structure x86_64.Slot32 where
   «at» : Std.U64
 
 /-- [simee_emu_elfmath::x86_64::Entry]
-    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 219:0-221:1
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 234:0-236:1
     Visibility: public -/
 structure x86_64.Entry where
   «at» : Std.U64
