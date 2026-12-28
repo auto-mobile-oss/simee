@@ -1220,7 +1220,16 @@ fn host_environment(emulator_dir: &Path) -> Vec<(&'static str, OsString)> {
     if let Some(platform) = default_angle_platform() {
         vars.push(("ANGLE_DEFAULT_PLATFORM", platform.into()));
     }
+    vars.extend(shader_cache(std::env::var_os(sim_core::dirs::CACHE_ENV)));
     vars
+}
+
+/// Mesa's drivers (lavapipe, KosmicKrisp) keep compiled shaders in the home directory's cache. With simee's own cache
+/// redirected (`cache_dir`, `SIMEE_CACHE_DIR`) they go there, in `mesa_shader_cache` (#5611). Mesa makes no parents.
+pub fn shader_cache(cache_dir: Option<OsString>) -> Option<(&'static str, OsString)> {
+    let dir = std::path::absolute(cache_dir.filter(|d| !d.is_empty())?).ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(("MESA_SHADER_CACHE_DIR", dir.into_os_string()))
 }
 
 /// The ANGLE backend the renderer's host GLES runs on. On macOS ANGLE's default display is its
@@ -2890,6 +2899,13 @@ mod tests {
         };
         assert_eq!(default_angle_platform(), want);
         let vars = host_environment(Path::new("emulator"));
+        assert_eq!((shader_cache(None), shader_cache(Some("".into()))), (None, None), "Mesa's own place");
+        let cache = sim_core::scratch::Scratch::new("simee-shader-cache");
+        let to_come = cache.join("a/b");
+        // Compared as paths: Windows answers with its own separators.
+        let (name, at) = shader_cache(Some(to_come.clone().into())).expect("a cache directory");
+        assert_eq!((name, Path::new(&at)), ("MESA_SHADER_CACHE_DIR", to_come.as_path()));
+        assert!(to_come.is_dir());
         assert_eq!(
             vars.iter().find(|(k, _)| *k == "ANGLE_DEFAULT_PLATFORM").map(|(_, v)| v.to_string_lossy().into_owned()),
             want.map(str::to_string)
