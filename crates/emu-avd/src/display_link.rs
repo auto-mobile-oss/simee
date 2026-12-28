@@ -18,7 +18,7 @@ pub const SOCKET_PATH_LIMIT: usize = if cfg!(target_os = "macos") { 103 } else {
 /// Where the display server of the AVD in `avd_dir` listens: the socket's path, or the pipe's name.
 ///
 /// `<avd>/simee/display.sock` when that fits a socket address ([`SOCKET_PATH_LIMIT`]); under a deep
-/// AVD home (a farm's or CI's work directory) a short path no deeper than `/tmp/simee-<uid>/`,
+/// AVD home (a farm's or CI's work directory), or on a file system without sockets (exFAT), a short path no deeper than `/tmp/simee-<uid>/`,
 /// named by a hash of the AVD's canonical path so emu and every client agree without a file to
 /// read ([`short_endpoint`]). Only a name: [`prepare`] makes the directory the short path needs.
 pub fn endpoint(avd_dir: &Path) -> PathBuf {
@@ -27,13 +27,24 @@ pub fn endpoint(avd_dir: &Path) -> PathBuf {
         // Decided on the canonical path on both sides, so `/var/...` and `/private/var/...`
         // spellings of one AVD agree near the limit.
         let canonical = canonical(avd_dir);
-        let long = crate::state_dir(&canonical).join("display.sock");
-        if fits(&long) { long } else { short_endpoint(&canonical) }
+        if own_place(&canonical) { own_socket(&canonical) } else { short_endpoint(&canonical) }
     }
     #[cfg(windows)]
     {
         PathBuf::from(sim_core::pipe::display_endpoint(avd_dir))
     }
+}
+
+#[cfg(unix)]
+fn own_socket(canonical: &Path) -> PathBuf {
+    crate::state_dir(canonical).join("display.sock")
+}
+
+/// Whether the socket can be in the AVD's own directory. Told from the path and the file system's
+/// type alone, so emu and its clients agree without trying.
+#[cfg(unix)]
+fn own_place(canonical: &Path) -> bool {
+    fits(&own_socket(canonical)) && !crate::volume::no_sockets(canonical)
 }
 
 /// Whether `path` fits a Unix socket address.
@@ -66,7 +77,7 @@ fn short_dir() -> PathBuf {
 /// socket, nothing for a socket in `<avd>/simee/` (made by [`crate::private::private_state_dir`]).
 pub fn prepare(avd_dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    if !fits(&crate::state_dir(&canonical(avd_dir)).join("display.sock")) {
+    if !own_place(&canonical(avd_dir)) {
         return crate::private::private_dir(&short_dir());
     }
     let _ = avd_dir;

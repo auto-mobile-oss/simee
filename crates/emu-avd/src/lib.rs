@@ -31,6 +31,7 @@ pub mod system_ca;
 pub mod testing;
 pub mod unmodified;
 pub mod vendor_fix;
+pub mod volume;
 pub mod watch_adb;
 
 use std::collections::BTreeMap;
