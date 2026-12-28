@@ -74,10 +74,26 @@ pub enum How {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Act {
-    Change { v: usize, space: usize, slot: Slot, how: How },
-    Step { v: usize },
-    Load { v: usize, at: usize, write: bool },
-    Switch { v: usize },
+    /// What the next change is of. Apart from who makes it and how: Tear sends all choices at every step, which was nearly all of a run's time.
+    Aim {
+        space: usize,
+        slot: Slot,
+    },
+    Change {
+        v: usize,
+        how: How,
+    },
+    Step {
+        v: usize,
+    },
+    Load {
+        v: usize,
+        at: usize,
+        write: bool,
+    },
+    Switch {
+        v: usize,
+    },
     Quiet,
 }
 
@@ -152,6 +168,8 @@ pub struct Rig {
     ram: Ram,
     now: Map,
     change: Option<Change>,
+    /// The space and the slot of the next change.
+    aim: (usize, Slot),
     /// The pages of data are nowhere: only their addresses count, and each is new.
     pages: u64,
     bug: bool,
@@ -181,7 +199,7 @@ impl Rig {
             Vcpu { steps, view: View::new(ram.0), space: v % SPACES, mail: false, late: [false; SPACES], owes: None }
         });
         let cpus = cpus.collect();
-        let mut rig = Rig { cpus, ram, now: Map::default(), change: None, pages: 0, bug };
+        let mut rig = Rig { cpus, ram, now: Map::default(), change: None, aim: (0, Slot::Small(0)), pages: 0, bug };
         for space in 0..SPACES {
             for slot in [Slot::Small(0), Slot::Small(1), Slot::Large, Slot::Global] {
                 rig.write(space, slot);
@@ -359,7 +377,8 @@ impl Rig {
 
     fn act(&mut self, action: Act) -> Outcome {
         match action {
-            Act::Change { v, space, slot, how } if self.change.is_none() && self.cpus[v].owes.is_none() => self.change(v, space, slot, how),
+            Act::Aim { space, slot } => self.aim = (space, slot),
+            Act::Change { v, how } if self.change.is_none() && self.cpus[v].owes.is_none() => self.change(v, self.aim.0, self.aim.1, how),
             Act::Change { .. } => {}
             Act::Step { v } => self.step(v)?,
             Act::Load { v, at, write } => self.load(v, at, write)?,
@@ -425,11 +444,13 @@ impl Test for X86ShootdownTest {
                 c.push(Choice::exact(Act::Load { v, at, write: false }).weight(15));
                 c.push(Choice::exact(Act::Load { v, at, write: true }).weight(5));
             }
-            for space in 0..SPACES {
-                let slots = [Slot::Small(0), Slot::Small(1), Slot::Unmap(0), Slot::Large, Slot::Split, Slot::Global];
-                for (slot, how) in slots.into_iter().flat_map(|s| [How::Page, How::Context, How::Late].map(|h| (s, h))) {
-                    c.push(Choice::exact(Act::Change { v, space, slot, how }).weight(1));
-                }
+            for how in [How::Page, How::Context, How::Late] {
+                c.push(Choice::exact(Act::Change { v, how }).weight(12));
+            }
+        }
+        for space in 0..SPACES {
+            for slot in [Slot::Small(0), Slot::Small(1), Slot::Unmap(0), Slot::Large, Slot::Split, Slot::Global] {
+                c.push(Choice::exact(Act::Aim { space, slot }).weight(6));
             }
         }
         c
