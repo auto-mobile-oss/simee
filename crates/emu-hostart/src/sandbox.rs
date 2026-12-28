@@ -206,7 +206,8 @@ impl Outside {
     fn new() -> Result<Outside> {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let dir = std::env::temp_dir().join(format!("simee-sandbox-test-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(Error::io(&dir))?;
+        // Not `create_dir_all`: a folder that is already there isn't ours, and is an error.
+        std::fs::create_dir(&dir).map_err(Error::io(&dir))?;
         let outside = Outside(dir);
         let file = outside.0.join("file");
         std::fs::write(&file, "outside\n").map_err(Error::io(&file))?;

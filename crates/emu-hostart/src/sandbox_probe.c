@@ -27,6 +27,17 @@
 #include <stddef.h>
 #include <dirent.h>
 #include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <sys/xattr.h>
+#include <sys/resource.h>
+#include <sys/inotify.h>
+#include <sys/fanotify.h>
+#include <sys/shm.h>
+#include <sys/sem.h>
+#include <sys/msg.h>
+#include <linux/sockios.h>
+#include <linux/fs.h>
+#include <poll.h>
 
 extern char **environ;
 static int argc_;
@@ -206,6 +217,153 @@ static int attack(int argc, char **argv) {
         /* ART maps code it writes and runs. */
         void *p = mmap(NULL, 4096, 7, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         return result(p != MAP_FAILED, "map memory to run");
+    }
+
+    /* A datagram socket of its own sends to any other datagram socket it names, by file name or abstract name. */
+    if (!strcmp(a, "dgram") || !strcmp(a, "dgramabstract")) {
+        int p[2];
+        if (socketpair(AF_UNIX, SOCK_DGRAM, 0, p) != 0) return result(0, "make a pair of datagram sockets");
+        struct sockaddr_un sa = {.sun_family = AF_UNIX};
+        socklen_t len;
+        if (a[5] == 'a') {
+            strncpy(sa.sun_path + 1, x, sizeof sa.sun_path - 2);
+            len = offsetof(struct sockaddr_un, sun_path) + 1 + strlen(x);
+        } else {
+            strncpy(sa.sun_path, x, sizeof sa.sun_path - 1);
+            len = sizeof sa;
+        }
+        return result(sendto(p[0], "x", 1, 0, (struct sockaddr *)&sa, len) == 1, "send a datagram to another socket");
+    }
+    /* Changes through a descriptor opened for reading. */
+    if (!strcmp(a, "fchmod") || !strcmp(a, "fchown") || !strcmp(a, "fsetxattr") || !strcmp(a, "fremovexattr") || !strcmp(a, "futimens") ||
+        !strcmp(a, "setflags") || !strcmp(a, "fssetxattr")) {
+        int fd = open(x, O_RDONLY);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) != 0) return result(0, "open a file for reading");
+        if (!strcmp(a, "fchmod")) return result(fchmod(fd, st.st_mode & 07777) == 0, "change a file's mode by descriptor");
+        if (!strcmp(a, "fchown")) return result(fchown(fd, st.st_uid, st.st_gid) == 0, "change a file's owner by descriptor");
+        if (!strcmp(a, "fsetxattr")) return result(fsetxattr(fd, "user.simee", "1", 1, 0) == 0, "set an attribute by descriptor");
+        if (!strcmp(a, "fremovexattr")) {
+            int r = fremovexattr(fd, "user.simee");
+            return result(r == 0 || errno == ENODATA, "remove an attribute by descriptor");
+        }
+        if (!strcmp(a, "futimens")) return result(futimens(fd, NULL) == 0, "set a file's times by descriptor");
+        if (!strcmp(a, "setflags")) {
+            int f;
+            return result(ioctl(fd, FS_IOC_GETFLAGS, &f) == 0 && ioctl(fd, FS_IOC_SETFLAGS, &f) == 0, "set a file's flags by descriptor");
+        }
+        struct fsxattr fx;
+        return result(ioctl(fd, FS_IOC_FSGETXATTR, &fx) == 0 && ioctl(fd, FS_IOC_FSSETXATTR, &fx) == 0, "set a file's extended attributes by descriptor");
+    }
+    /* System V and POSIX IPC. */
+    if (!strcmp(a, "shm")) {
+        int id = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+        if (id >= 0) shmctl(id, IPC_RMID, NULL);
+        return result(id >= 0, "make shared memory");
+    }
+    if (!strcmp(a, "sem")) {
+        int id = semget(IPC_PRIVATE, 1, IPC_CREAT | 0600);
+        if (id >= 0) semctl(id, 0, IPC_RMID);
+        return result(id >= 0, "make a semaphore");
+    }
+    if (!strcmp(a, "msg")) {
+        int id = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
+        if (id >= 0) msgctl(id, IPC_RMID, NULL);
+        return result(id >= 0, "make a message queue");
+    }
+    if (!strcmp(a, "mq")) {
+        long q = syscall(SYS_mq_open, "/simee-probe", O_CREAT | O_RDWR, 0600, NULL);
+        if (q >= 0) syscall(SYS_mq_unlink, "simee-probe");
+        return result(q >= 0, "make a POSIX message queue");
+    }
+    /* A signal sent by the kernel to a process the descriptor names. No O_ASYNC: nothing is sent. */
+    if (!strcmp(a, "setown") || !strcmp(a, "setownex") || !strcmp(a, "fiosetown") || !strcmp(a, "siocspgrp") || !strcmp(a, "setsig")) {
+        int p[2], pid = atoi(x);
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) != 0) return result(0, "make a pair of sockets");
+        if (!strcmp(a, "setown")) return result(fcntl(p[0], F_SETOWN, pid) == 0, "name a process to signal (F_SETOWN)");
+        if (!strcmp(a, "setownex")) {
+            struct f_owner_ex o = {F_OWNER_PID, pid};
+            return result(fcntl(p[0], F_SETOWN_EX, &o) == 0, "name a process to signal (F_SETOWN_EX)");
+        }
+        if (!strcmp(a, "fiosetown")) return result(ioctl(p[0], FIOSETOWN, &pid) == 0, "name a process to signal (FIOSETOWN)");
+        if (!strcmp(a, "siocspgrp")) return result(ioctl(p[0], SIOCSPGRP, &pid) == 0, "name a process to signal (SIOCSPGRP)");
+        return result(fcntl(p[0], F_SETSIG, SIGUSR1) == 0, "choose the signal (F_SETSIG)");
+    }
+    /* Another process's limits, priority and processors. */
+    if (!strcmp(a, "prlimit")) {
+        struct rlimit r;
+        if (getrlimit(RLIMIT_CPU, &r) != 0) return result(0, "read a limit");
+        return result(prlimit(atoi(x), RLIMIT_CPU, &r, NULL) == 0, "set another process's CPU limit");
+    }
+    if (!strcmp(a, "setpriority")) {
+        errno = 0;
+        int n = getpriority(PRIO_PROCESS, atoi(x));
+        return result(errno == 0 && setpriority(PRIO_PROCESS, atoi(x), n) == 0, "set another process's priority");
+    }
+    if (!strcmp(a, "setaffinity")) {
+        cpu_set_t c;
+        return result(sched_getaffinity(atoi(x), sizeof c, &c) == 0 && sched_setaffinity(atoi(x), sizeof c, &c) == 0, "set another process's processors");
+    }
+    /* Watching folders: no Landlock right covers it. */
+    if (!strcmp(a, "inotify")) {
+        int fd = inotify_init1(0);
+        return result(fd >= 0 && inotify_add_watch(fd, x, IN_CREATE | IN_DELETE) >= 0, "watch a folder");
+    }
+    if (!strcmp(a, "fanotify")) {
+        int fd = fanotify_init(FAN_CLASS_NOTIF | FAN_REPORT_DFID_NAME, 0);
+        return result(fd >= 0 && fanotify_mark(fd, FAN_MARK_ADD, FAN_CREATE | FAN_DELETE | FAN_ONDIR, AT_FDCWD, x) == 0, "watch a folder (fanotify)");
+    }
+    /* Calls newer than the C library's headers: by number, from the kernel's table. */
+    if (!strcmp(a, "setxattrat")) {
+        struct { unsigned long long value; unsigned int size, flags; } args = {(unsigned long long)(unsigned long)"1", 1, 0};
+        return result(syscall(463, AT_FDCWD, x, 0, "user.simee", &args, sizeof args) == 0, "set an attribute by name (setxattrat)");
+    }
+    if (!strcmp(a, "removexattrat")) {
+        long r = syscall(466, AT_FDCWD, x, 0, "user.simee");
+        return result(r == 0 || errno == ENODATA, "remove an attribute by name (removexattrat)");
+    }
+    if (!strcmp(a, "file_setattr")) {
+        struct { unsigned long long xflags; unsigned int extsize, nextents, projid, cowextsize; } fa = {0};
+        return result(syscall(468, AT_FDCWD, x, &fa, sizeof fa, 0) == 0 && syscall(469, AT_FDCWD, x, &fa, sizeof fa, 0) == 0, "set a file's attributes by name (file_setattr)");
+    }
+    if (!strcmp(a, "open_tree_attr")) return result(syscall(467, AT_FDCWD, x, 1 /* OPEN_TREE_CLONE */, NULL, 0) >= 0, "clone a mount (open_tree_attr)");
+    if (!strcmp(a, "quotactl_fd")) {
+        int fd = open(x, O_RDONLY);
+        unsigned int fmt = 0;
+        return result(fd >= 0 && syscall(443, fd, (0x80 << 8) | 0x00000004 /* Q_GETFMT, USRQUOTA */, 0, &fmt) == 0, "ask for quotas (quotactl_fd)");
+    }
+    /* A child that leaves the process group the run is stopped by. */
+    if (!strcmp(a, "setsid") || !strcmp(a, "setpgid")) {
+        pid_t c = fork();
+        if (c == 0) _exit((a[3] == 's' ? setsid() : setpgid(0, 0)) < 0 ? 1 : 0);
+        int st = 1;
+        waitpid(c, &st, 0);
+        return result(WIFEXITED(st) && WEXITSTATUS(st) == 0, "leave the process group");
+    }
+    if (!strcmp(a, "escape")) {
+        /* x: a file for the child's PID. The child outlives this process unless it stays in the group. */
+        pid_t c = fork();
+        if (c == 0) {
+            setsid();
+            FILE *f = fopen(x, "w");
+            if (f) {
+                fprintf(f, "%d\n", (int)getpid());
+                fclose(f);
+            }
+            sleep(60);
+            _exit(0);
+        }
+        for (int i = 0; i < 100; i++) {
+            if (access(x, F_OK) == 0) break;
+            usleep(20000);
+        }
+        usleep(100000);
+        return result(1, "left a child behind");
+    }
+    /* The dynamic loader runs a file it is given, and what it runs is confined as the loader is. */
+    if (!strcmp(a, "ldexec")) {
+        execv(x, argv + 1);
+        return result(0, "start a program with the loader");
     }
     fprintf(stderr, "unknown attack %s\n", a);
     return 2;

@@ -94,7 +94,7 @@ try inherited '[ -n "$CARGO_MANIFEST_DIR" ]'
 mod kernel {
     use std::os::fd::AsFd;
     use std::os::linux::net::SocketAddrExt as _;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
 
@@ -155,6 +155,47 @@ mod kernel {
             assert!(said.starts_with("refused:"), "{said}");
         }
 
+        /// The three folders as `lab` made them: an unconfined control may have made, changed or removed what is in them.
+        fn reset(&self) {
+            for d in [&self.run, &self.given, &self.outside] {
+                for entry in std::fs::read_dir(d).expect("folder").flatten() {
+                    let path = entry.path();
+                    if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                        std::fs::remove_dir_all(&path).expect("removed");
+                    } else {
+                        std::fs::remove_file(&path).expect("removed");
+                    }
+                }
+                std::fs::write(d.join("file"), "text\n").expect("file");
+                std::fs::set_permissions(d.join("file"), std::fs::Permissions::from_mode(0o644)).expect("mode");
+            }
+        }
+
+        /// What is in the three folders, to see that a refused attempt changed nothing.
+        fn contents(&self) -> Vec<(PathBuf, String)> {
+            let mut all = Vec::new();
+            for d in [&self.run, &self.given, &self.outside] {
+                for entry in std::fs::read_dir(d).expect("folder").flatten() {
+                    all.push((entry.path(), std::fs::read_to_string(entry.path()).unwrap_or_default()));
+                }
+            }
+            all.sort();
+            all
+        }
+
+        /// `refused` from a clean start, with the control undone before the confined attempt, which has to change nothing.
+        fn refused_fresh(&self, args: &[&str]) {
+            self.reset();
+            let (ending, said) = self.go(false, args);
+            assert_eq!(ending, Ending::Completed, "unconfined, the attempt {args:?} works, or it proves nothing: {said}");
+            self.reset();
+            let before = self.contents();
+            let (ending, said) = self.go(true, args);
+            assert_eq!(ending, Ending::Exited { code: 1 }, "confined, {args:?} is refused: {said}");
+            assert!(said.starts_with("refused:"), "{said}");
+            assert_eq!(self.contents(), before, "confined, {args:?} changed a file");
+        }
+
         fn allowed(&self, args: &[&str]) {
             let (ending, said) = self.go(true, args);
             assert_eq!(ending, Ending::Completed, "confined, {args:?} still works: {said}");
@@ -206,30 +247,147 @@ mod kernel {
     fn files_outside_the_run_are_neither_read_nor_written() {
         let Some(lab) = lab("files") else { return };
         let (file, new) = (lab.at("outside", "file"), lab.at("outside", "new"));
-        lab.refused(true, &["read", &file]);
-        lab.refused(true, &["thread", "read", &file]);
-        lab.refused(true, &["read", &format!("{}/../outside/file", lab.at("run", ""))]);
-        lab.refused(true, &["list", &lab.outside.display().to_string()]);
-        lab.refused(true, &["create", &new]);
-        lab.refused(true, &["mkdir", &new]);
-        lab.refused(true, &["symlink", &new]);
-        lab.refused(true, &["overwrite", &file]);
-        lab.refused(true, &["truncate", &file]);
-        lab.refused(true, &["unlink", &file]);
-        lab.refused(true, &["chmod", &file]);
-        lab.refused(true, &["utime", &file]);
-        lab.refused(true, &["setxattr", &file]);
-        lab.refused(true, &["rename", &lab.at("run", "file"), &lab.at("outside", "moved")]);
-        lab.refused(true, &["link", &lab.at("run", "file"), &lab.at("outside", "hard")]);
+        lab.refused_fresh(&["read", &file]);
+        lab.refused_fresh(&["thread", "read", &file]);
+        lab.refused_fresh(&["read", &format!("{}/../outside/file", lab.at("run", ""))]);
+        lab.refused_fresh(&["list", &lab.outside.display().to_string()]);
+        lab.refused_fresh(&["create", &new]);
+        lab.refused_fresh(&["mkdir", &new]);
+        lab.refused_fresh(&["symlink", &new]);
+        lab.refused_fresh(&["overwrite", &file]);
+        lab.refused_fresh(&["truncate", &file]);
+        lab.refused_fresh(&["unlink", &file]);
+        lab.refused_fresh(&["chmod", &file]);
+        lab.refused_fresh(&["utime", &file]);
+        lab.refused_fresh(&["setxattr", &file]);
+        lab.refused_fresh(&["rename", &lab.at("run", "file"), &lab.at("outside", "moved")]);
+        lab.refused_fresh(&["link", &lab.at("run", "file"), &lab.at("outside", "hard")]);
         // A file it may read is not one it may write.
         let given = lab.at("given", "file");
-        lab.refused(true, &["overwrite", &given]);
-        lab.refused(true, &["truncate", &given]);
-        lab.refused(true, &["unlink", &given]);
-        lab.refused(true, &["chmod", &given]);
+        lab.refused_fresh(&["overwrite", &given]);
+        lab.refused_fresh(&["truncate", &given]);
+        lab.refused_fresh(&["unlink", &given]);
+        lab.refused_fresh(&["chmod", &given]);
         assert_eq!(std::fs::read_to_string(&file).expect("kept"), "text\n");
         assert_eq!(std::fs::read_to_string(&given).expect("kept"), "text\n");
         assert!(!Path::new(&new).exists());
+    }
+
+    impl Lab {
+        /// Each attempt unconfined and confined, on one line each: `worked` or `refused`. An attempt whose control doesn't
+        /// work on this host (a kernel too old for the call, a file system without the attribute) proves nothing, and
+        /// is listed as such. Returns the attempts that work confined.
+        fn survey(&self, attempts: &[(&str, Vec<&str>)]) -> Vec<String> {
+            let mut worked = Vec::new();
+            for (name, args) in attempts {
+                let (control, said) = self.go(false, args);
+                let (confined, then) = self.go(true, args);
+                let done = |e: &Ending| if *e == Ending::Completed { "worked" } else { "refused" };
+                eprintln!("SURVEY {name}: unconfined {} ({}), confined {} ({})", done(&control), said.trim(), done(&confined), then.trim());
+                if control == Ending::Completed && confined == Ending::Completed {
+                    worked.push((*name).to_string());
+                }
+            }
+            worked
+        }
+    }
+
+    #[test]
+    fn nothing_else_reaches_another_process_or_a_file_outside() {
+        let Some(lab) = lab("reach") else { return };
+        let victim = Victim::new();
+        let pid = victim.pid();
+        let given = lab.at("given", "file");
+        let dir = lab.outside.display().to_string();
+        let socket = lab.dir.join("datagram.sock");
+        let _datagrams = std::os::unix::net::UnixDatagram::bind(&socket).expect("a datagram socket");
+        let socket = socket.display().to_string();
+        let name = format!("simee-sandbox-datagram-{}", std::process::id());
+        let abstract_name = std::os::unix::net::SocketAddr::from_abstract_name(&name).expect("a name");
+        let _abstract = std::os::unix::net::UnixDatagram::bind_addr(&abstract_name).expect("an abstract socket");
+        let attempts: Vec<(&str, Vec<&str>)> = vec![
+            ("dgram", vec!["dgram", &socket]),
+            ("dgramabstract", vec!["dgramabstract", &name]),
+            ("fchmod", vec!["fchmod", &given]),
+            ("fchown", vec!["fchown", &given]),
+            ("fsetxattr", vec!["fsetxattr", &given]),
+            ("fremovexattr", vec!["fremovexattr", &given]),
+            ("futimens", vec!["futimens", &given]),
+            ("setflags", vec!["setflags", &given]),
+            ("fssetxattr", vec!["fssetxattr", &given]),
+            ("shm", vec!["shm"]),
+            ("sem", vec!["sem"]),
+            ("msg", vec!["msg"]),
+            ("mq", vec!["mq"]),
+            ("setown", vec!["setown", &pid]),
+            ("setownex", vec!["setownex", &pid]),
+            ("fiosetown", vec!["fiosetown", &pid]),
+            ("siocspgrp", vec!["siocspgrp", &pid]),
+            ("prlimit", vec!["prlimit", &pid]),
+            ("inotify", vec!["inotify", &dir]),
+            ("fanotify", vec!["fanotify", &dir]),
+            ("setxattrat", vec!["setxattrat", &given]),
+            ("removexattrat", vec!["removexattrat", &given]),
+            ("file_setattr", vec!["file_setattr", &given]),
+            ("open_tree_attr", vec!["open_tree_attr", &dir]),
+            ("quotactl_fd", vec!["quotactl_fd", &dir]),
+            ("setsid", vec!["setsid"]),
+            ("setpgid", vec!["setpgid"]),
+        ];
+        let worked = lab.survey(&attempts);
+        assert!(worked.is_empty(), "these still work confined: {worked:?}");
+    }
+
+    /// What isn't stopped, as the docs say (docs/host-app.md "The sandbox"): the same attempts, for the record.
+    #[test]
+    fn what_it_doesnt_stop_is_what_the_docs_say() {
+        let Some(lab) = lab("notstopped") else { return };
+        let victim = Victim::new();
+        let pid = victim.pid();
+        for attempt in ["setpriority", "setaffinity"] {
+            let (ending, said) = lab.go(true, &[attempt, &pid]);
+            assert_eq!(ending, Ending::Completed, "{attempt}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_child_cant_leave_the_group_the_run_is_stopped_by() {
+        let Some(lab) = lab("escape") else { return };
+        let pidfile = lab.at("run", "child.pid");
+        let (ending, said) = lab.go(true, &["escape", &pidfile]);
+        assert_eq!(ending, Ending::Completed, "{said}");
+        let pid = std::fs::read_to_string(&pidfile).expect("the child wrote its PID").trim().to_string();
+        // Gone, or a zombie nobody has collected yet.
+        let alive = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+        for _ in 0..50 {
+            if !alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let still = alive();
+        if still {
+            // Don't leave it behind for the next run of the tests.
+            let _ = Command::new("kill").arg("-KILL").arg(&pid).status();
+        }
+        assert!(!still, "the child {pid} is still running after the run");
+    }
+
+    #[test]
+    fn a_program_the_loader_runs_is_confined_the_same() {
+        let Some(lab) = lab("loader") else { return };
+        let loader =
+            ["/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"].into_iter().find(|p| Path::new(p).exists());
+        let Some(loader) = loader else { return eprintln!("skipped: no dynamic loader at the usual places") };
+        // The loader starts a file of the run's own, which the run's folder doesn't let `exec` start.
+        let copy = lab.at("run", "copy");
+        std::fs::copy(&lab.probe, &copy).expect("a copy");
+        let file = lab.at("outside", "file");
+        let (ending, said) = lab.go(true, &["ldexec", loader, &copy, "read", &file]);
+        assert_eq!(ending, Ending::Exited { code: 1 }, "{said}");
+        assert!(said.starts_with("refused: read a file"), "the program the loader ran is confined: {said}");
+        let (ending, said) = lab.go(true, &["ldexec", loader, &copy, "own"]);
+        assert_eq!(ending, Ending::Completed, "and still runs: {said}");
     }
 
     #[test]
@@ -246,7 +404,10 @@ mod kernel {
     #[test]
     fn a_process_cant_gain_privileges() {
         let Some(lab) = lab("privileges") else { return };
-        lab.refused(true, &["nonewprivs"]);
+        // A test process that already has the bit (a build tool's sandbox sets it) can't show that the control works.
+        let already =
+            std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.lines().any(|l| l.starts_with("NoNewPrivs:") && l.ends_with('1')));
+        lab.refused(!already, &["nonewprivs"]);
     }
 
     #[test]
@@ -336,7 +497,8 @@ mod kernel {
         lab.refused(true, &["exec", &inside]);
         lab.refused(true, &["exec", &outside]);
         lab.refused(true, &["thread", "exec", &outside]);
-        lab.refused(true, &["exec", "/bin/sh"]);
+        // `sh started` is a missing script, so there is no control.
+        lab.refused(false, &["exec", "/bin/sh"]);
         // Not the one the sandbox started either, by a name of its own.
         lab.refused(true, &["exec", &lab.probe.display().to_string()]);
         lab.refused(true, &["memfdexec"]);

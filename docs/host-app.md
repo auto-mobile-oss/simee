@@ -37,16 +37,6 @@ another program, can't signal, trace or read the memory of another process (your
 shell's environment and none of your open files. The answer has `sandboxed: true`.
 
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
-<<<<<<< Updated upstream
-  files and network. Use that only for an app of your own.
-- On a Mac it is `sandbox-exec`, tried before each run. Apple marks that program as deprecated and still ships it (seen in
-  macOS 27.3.1).
-- **`host_app` hasn't been tested on a Mac with System Integrity Protection on**, which is how macOS ships. The runs so far
-  were on Macs with it off.
-- **Linux has no sandbox yet** (#5814), so a run there needs `--no-sandbox`.
-- An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
-  `--timeout-s`.
-=======
   files and network. Use that only for an app of your own. Each run first starts a process confined the same way and has
   it try to read, create and truncate a file outside, open a socket of each kind, attach to and signal this process,
   set up io_uring and start a program; the run is refused if one of them works.
@@ -68,9 +58,6 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   mounts and kernel modules; and a file's mode, owner, times and attributes by name, which Landlock doesn't cover.
   `clone3` answers "not implemented", which glibc takes as a cue to use `clone`, whose namespace flags are refused.
   Calls of another architecture, and x32's, end the process.
-- **Measured:** the Playground's 18 steps take as long with the filter as without (about 20 s each way, three runs each, on
-  Linux 6.1 with the filter alone, as that kernel has no Landlock): ART runs with no `memfd_create` for its JIT, and
-  `userfaultfd` for its garbage collector is refused as well.
 - **On macOS `host_app` hasn't been tested with System Integrity Protection on**, which is how macOS ships. The runs so
   far were on Macs with it off.
 - **What it doesn't stop.** An app can still see whether a file exists anywhere on the machine and read its size, times and
@@ -78,7 +65,6 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   start threads and child processes (but no other program), change the priority or processor of another process of
   yours, and run code of its own that it writes into its own memory. Landlock before version 6 doesn't scope signals or
   abstract sockets; the filter does the same on every version.
->>>>>>> Stashed changes
 
 ## Native libraries
 
@@ -172,8 +158,8 @@ Apple silicon (Android 16 runtime) the same day. An empty cell means there is no
 | Playground walked by hand, 15 screens, 33 steps | | passes; text, fonts and icons drew, but three tab labels break inside a word | #5816 |
 | `host_test` end to end (`e2e_host_test`, ten tests) | | passes after a filter fix; one needs Bazel | |
 | `emu-hostart`'s tests with `--run-ignored all` | pass | 55 pass | |
-| Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | none: `--no-sandbox` | #5814 |
-| `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | refused: no sandbox, and the test is compiled for a Mac only | #5814 |
+| Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | Landlock and seccomp, on unless `--no-sandbox`; refused on a kernel before Linux 6.2 | #5573 |
+| `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | not run: the test is compiled for a Mac only | #5814 |
 | A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
 | The APK's native libraries | load, with simee's own loader | listed as `library`, not loaded | #5573 |
 | Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |

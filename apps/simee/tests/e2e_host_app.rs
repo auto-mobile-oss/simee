@@ -36,7 +36,8 @@ const STEPS: [(&str, &str); 18] = [
 
 /// The answer of `simee host-app`, with whether it exited 0. The app runs confined, as it does for anyone; on a Linux
 /// kernel that can't confine a process it runs as this user and says so, unless `SIMEE_REQUIRE_SANDBOX` is set
-/// (the CI job that runs it sets it), which makes that a failure.
+/// (the CI job that runs it sets it), which makes that a failure. Running unconfined is fine here only because the APK
+/// is simee's own Playground; an app of someone else's is never run with `--no-sandbox` by a test.
 fn host_app(args: &[&str]) -> (bool, Value) {
     let run = |unconfined: bool| {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
