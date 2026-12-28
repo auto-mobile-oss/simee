@@ -1848,7 +1848,7 @@ jobs:
   # canceled (a failed `runner-scope` fails it too, though the jobs after it show as skipped). It also runs
   # the advisory lost-runner check once `lint-test` is done (a job can't check itself, and a
   # `lint-test` step can't run when its runner is the one that went away). The post-merge
-  # workflows (post-merge-*.yml, mcp-conformance.yml, software-mode.yml, website.yml:
+  # workflows (post-merge-*.yml, mcp-conformance.yml, linux-x86-boot.yml, website.yml:
   # docs/development.md "What runs after a merge") are not here: they run after the merge and
   # never hold one.
   ci-ok:

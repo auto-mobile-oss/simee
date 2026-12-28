@@ -130,7 +130,7 @@ a short callee and 6 to 68 ns behind one that has pushed the caller out of the b
 
 ## How often Android misses
 
-`scripts/qemu/tlb-trace.c`, a plugin for QEMU, ran every load and store of a guest through the design's TLB in several
+[`scripts/qemu/tlb-trace.c`](https://github.com/auto-mobile-oss/simee/blob/v0.6.0/scripts/qemu/tlb-trace.c), a plugin for QEMU, ran every load and store of a guest through the design's TLB in several
 shapes: Android 36 on 4 vCPUs, `mitigations=off`, run
 [51668874458](https://github.com/auto-mobile-oss/simee/actions/runs/51668874458). One run, and a guest that the counting makes several
 times slower, so timers and process switches weigh more than they would. Misses for each access of any kind:
