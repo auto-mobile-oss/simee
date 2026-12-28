@@ -41,7 +41,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::{Avd, CLONED_DISKS, Env, Error, Result, parse_ini, read, state_dir};
+use crate::relocate::sync_dir;
+use crate::{Avd, CLONED_DISKS, Env, Error, Result, parse_ini, read, state_dir, write_synced};
 
 /// Where goldens live, under the AVD home.
 pub const GOLDEN_DIR: &str = ".simee-golden";
@@ -335,7 +336,9 @@ impl Env {
     }
 }
 
-/// `<avd>/simee/`'s disks, kept under `key` (copied into a partial directory, then renamed).
+/// `<avd>/simee/`'s disks, kept under `key` (copied into a partial directory, then renamed). Every file
+/// is on the drive before the rename: every later device of the image is a copy of them, and
+/// [`read_golden`] can't tell a disk whose data a power cut kept from arriving (#3273).
 /// The AVD is stopped: its instance lock is held for the copy.
 fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
     let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
@@ -355,7 +358,7 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
         for f in CLONED_DISKS {
             let from = src.join(f);
             if from.is_file() {
-                kind = worst(kind, clone_file(&from, &partial.join(f))?);
+                kind = worst(kind, clone_file_atomic(&from, &partial.join(f))?);
                 disks.push((f.to_owned(), std::fs::metadata(partial.join(f)).map_err(|e| io(&partial, e))?.len()));
             }
         }
@@ -371,9 +374,11 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
             now_unix()
         );
         let ini = partial.join("golden.ini");
-        std::fs::write(&ini, body).map_err(|e| io(&ini, e))?;
+        write_synced(&ini, &body)?;
+        sync_dir(&partial);
         let dest = root.join(&key.name);
         std::fs::rename(&partial, &dest).map_err(|e| io(&dest, e))?;
+        sync_dir(&root);
         Ok::<_, Error>(kind)
     })();
     drop(lock);

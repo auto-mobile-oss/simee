@@ -65,7 +65,8 @@ pub fn clone_file_atomic(from: &Path, to: &Path) -> Result<CloneKind> {
     // The name is ours: whatever is there is a killed run's leftover.
     let _ = std::fs::remove_file(&tmp);
     let kind = clone_file(from, &tmp)?;
-    std::fs::rename(&tmp, to).map_err(|e| {
+    let synced = std::fs::File::options().write(true).open(&tmp).and_then(|f| f.sync_all());
+    synced.and_then(|()| std::fs::rename(&tmp, to)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         Error::Io(to.to_path_buf(), e)
     })?;
