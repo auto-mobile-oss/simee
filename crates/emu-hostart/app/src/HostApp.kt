@@ -49,6 +49,7 @@ object HostApp {
     } catch (t: Throwable) {
       write("failed", JSONObject().put("error", t.toString()).put("stack", trace(t)).put("stood_in", StoodIn.take()))
     }
+    Spans.write()
     write("done", JSONObject())
   }
 
@@ -63,7 +64,8 @@ object HostApp {
     val (lib, resources, apk, activity, work) = args
     val steps = File(args[5]).readLines().filter { it.isNotBlank() }.map(::JSONObject)
     System.load(lib)
-    prepareFramework(File(resources), File(work), File(args[6]))
+    Spans.begin(File(work))
+    Spans.of("framework") { prepareFramework(File(resources), File(work), File(args[6])) }
     args.getOrNull(7)?.let { reviewed ->
       StoodIn.strict(File(reviewed).readLines().toSet()) {
         // From whichever thread asked, before it gets its answer.
@@ -72,7 +74,7 @@ object HostApp {
         Runtime.getRuntime().halt(0)
       }
     }
-    val config = configuration()
+    val config = Spans.of("configuration") { configuration() }
     val fakes = FakeServices()
     field(ServiceManager::class.java, "sCache").set(null, fakes)
     // Asked only for a service the cache has none of.
@@ -80,28 +82,28 @@ object HostApp {
       { _ -> if (name.endsWith('2')) Fake.noService(Class.forName("android.os.Service")) else null }
     }
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
-    val permissions = Permissions(File(resources))
+    val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
-    val app = App(File(apk), File(work, "app").apply { mkdirs() }, permissions)
+    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, permissions) }
     permissions.app = app
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling("libsimee_loader.dylib")
-    if (loader.isFile) Natives.loadLibraries(loader, File(apk), File(app.info.nativeLibraryDir))
+    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, File(apk), File(app.info.nativeLibraryDir)) }
     val stack = Stack(app, config, permissions)
-    fakes.answers = services(app, config, stack, permissions)
+    fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
-    val thread = bind(app, config)
+    val thread = Spans.of("bind_application") { bind(app, config) }
     stack.thread = thread
     frames()
     val component = ComponentName(app.name, activity.ifEmpty { app.launcher() })
     val info = checkNotNull(app.activity(component)) { "${component.className} is not an activity in the APK's manifest" }
-    stack.launch(info, Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    Spans.of("launch_activity") { stack.launch(info, Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     val screen = Screen()
-    screen.settle()
+    Spans.of("settle") { screen.settle() }
     crash?.let { error("the app crashed $it") }
     write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("stood_in", StoodIn.take()))
     val session = Session(screen)
-    for (step in steps) if (!perform(step, session, stack, screen)) return
+    for (step in steps) if (!Spans.of("step") { perform(step, session, stack, screen) }) return
   }
 
   /** Does one step and tells it; false when no other can follow. */
