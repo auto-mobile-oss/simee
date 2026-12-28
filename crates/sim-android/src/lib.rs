@@ -420,6 +420,34 @@ pub fn device_types() -> Vec<DeviceTypeInfo> {
     out
 }
 
+/// How long an emulator may take to go, not counting its disks.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(15);
+/// How long it may write its disks out: a stop on a slow drive took 23 s with 400 MB to write (#5616).
+const WRITE_OUT_WAIT: Duration = Duration::from_secs(600);
+
+/// Waits until `alive` ends: `limit`, plus up to `write_limit` in which it is `writing` its disks out. The
+/// error's end when it doesn't.
+fn wait_stopped(
+    limit: Duration,
+    write_limit: Duration,
+    poll: Duration,
+    alive: impl Fn() -> bool,
+    writing: impl Fn() -> bool,
+) -> Result<(), &'static str> {
+    let (mut left, mut write_left) = (limit, write_limit);
+    while alive() {
+        let started = Instant::now();
+        let writes = writing();
+        let budget = if writes { &mut write_left } else { &mut left };
+        if budget.is_zero() {
+            return Err(if writes { ": it is still writing its disks out and stops when that is done" } else { "" });
+        }
+        sleep(poll);
+        *budget = budget.saturating_sub(started.elapsed());
+    }
+    Ok(())
+}
+
 impl Android {
     /// The SDK and AVD home from the environment, resolved like the SDK tools do.
     pub fn from_env() -> Self {
@@ -2255,11 +2283,8 @@ impl Device {
             stopping();
             Command::new("kill").args(["-INT", &r.pid.to_string()]).status().map_err(|e| format!("kill: {e}"))?;
         }
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while r.alive() && Instant::now() < deadline {
-            sleep(SHUTDOWN_POLL);
-        }
-        if r.alive() { Err(format!("{} is still running after `kill`", self.info.name)) } else { Ok(()) }
+        let gone = wait_stopped(SHUTDOWN_WAIT, WRITE_OUT_WAIT, SHUTDOWN_POLL, || r.alive(), || r.writing_out());
+        gone.map_err(|why| format!("{} is still running after `kill`{why}", self.info.name))
     }
 
     /// The current screen's pixels at full resolution: under simee's emu one frame off the display
@@ -3697,6 +3722,21 @@ fn touch_step(hz: u32) -> Duration {
 mod tests {
     /// #3261: a holder past the old 30 s staleness mark keeps its lock, and its release leaves the
     /// next holder's alone.
+    #[test]
+    fn a_stop_waits_for_the_disks_and_not_for_a_stuck_emulator() {
+        let (tick, looks) = (Duration::from_millis(5), std::cell::Cell::new(0));
+        let looked = |n: i32| {
+            looks.set(looks.get() + 1);
+            looks.get() <= n
+        };
+        let limit = Duration::from_millis(20);
+        // 30 looks of 5 ms are far over the limit; it writes all that time, then goes.
+        assert_eq!(wait_stopped(limit, Duration::from_secs(60), tick, || looked(30), || true), Ok(()));
+        assert_eq!(wait_stopped(limit, Duration::from_secs(60), tick, || true, || false), Err(""));
+        let e = wait_stopped(limit, limit, tick, || true, || true).expect_err("the disk hangs");
+        assert!(e.contains("writing its disks out"), "{e}");
+    }
+
     #[test]
     fn a_swipe_moves_once_a_frame_of_a_fast_display() {
         let ms = |hz| touch_step(hz).as_millis();

@@ -2,7 +2,8 @@ name: Slow disk
 
 # Boots, stops and parallel boots of Android devices on a disk made slow with device-mapper and a
 # cgroup limit (#5616): scripts/ci/slow-disk.sh says how, and fails when a time limit ends something
-# that was getting on. `drive` is a spinning disk (8 ms a request, 120 MB/s); `throttled` is a network
+# that was getting on. `drive` is a spinning disk's delay and rate (8 ms a request, 120 MB/s) and
+# `one-head` adds that it serves 120 requests a second, whoever asks; `throttled` is a network
 # volume at its limit (5 ms, 40 MB/s, 250 requests a second); `fast` is the runner's own, to compare with.
 
 on:
@@ -30,6 +31,7 @@ jobs:
         include:
           - {disk: fast, delay: 0, mbps: 2000, iops: 0}
           - {disk: drive, delay: 8, mbps: 120, iops: 0}
+          - {disk: one-head, delay: 8, mbps: 120, iops: 120}
           - {disk: throttled, delay: 5, mbps: 40, iops: 250}
     env:
       CARGO_TERM_COLOR: always
