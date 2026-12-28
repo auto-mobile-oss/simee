@@ -259,6 +259,11 @@ unsafe extern "C" {
     pub fn pthread_attr_destroy(a: P) -> c_int;
     pub fn pthread_attr_setstacksize(a: P, size: usize) -> c_int;
     pub fn pthread_attr_setdetachstate(a: P, state: c_int) -> c_int;
+    pub fn getxattr(path: *const c_char, name: *const c_char, to: P, size: usize, position: u32, options: c_int) -> isize;
+    pub fn fgetxattr(file: c_int, name: *const c_char, to: P, size: usize, position: u32, options: c_int) -> isize;
+    pub fn fsetxattr(file: c_int, name: *const c_char, from: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
+    pub fn listxattr(path: *const c_char, to: *mut c_char, size: usize, options: c_int) -> isize;
+    pub fn setxattr(path: *const c_char, name: *const c_char, from: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
     pub fn pthread_mutexattr_init(a: P) -> c_int;
     pub fn pthread_mutexattr_settype(a: P, kind: c_int) -> c_int;
     pub fn pthread_mutexattr_destroy(a: P) -> c_int;

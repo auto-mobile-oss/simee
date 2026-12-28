@@ -47,8 +47,13 @@ private fun sharedStorage(at: File): android.os.storage.StorageVolume {
   }.toTypedArray()) as android.os.storage.StorageVolume
 }
 
-/** No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. */
-class Offline(os: libcore.io.Os) : libcore.io.ForwardingOs(os) {
+/**
+ * No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. And /data, which SQLite
+ * libraries ask the block size of and apps the free space of, is the disk the app's files are on.
+ */
+class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
+  override fun statvfs(path: String?): android.system.StructStatVfs = super.statvfs(if (path == "/data") data else path)
+
   override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<java.net.InetAddress> {
     StoodIn.add(StoodIn.OUTSIDE, "the network: a name to look up")
     throw android.system.GaiException("android_getaddrinfo", android.system.OsConstants.EAI_NODATA)
@@ -149,6 +154,15 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
   val provider = mapOf<String, Answer>("call" to { _ -> Bundle() })
   return mapOf(
     "package" to app.answers,
+    "notification" to
+      mapOf<String, Answer>(
+        // In the run's output too: it often says why an app went no further.
+        "enqueueTextToast" to { a ->
+          println("toast: ${a[2]}")
+          StoodIn.add(StoodIn.OUTSIDE, "a toast: said in the output, not shown")
+          true
+        },
+      ),
     "activity" to
       mapOf<String, Answer>(
         "getContentProvider" to { a ->

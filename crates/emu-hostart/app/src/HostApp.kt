@@ -12,6 +12,7 @@ package simee.host
 import android.app.ActivityThread
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.Signature
 import android.graphics.Bitmap
 import android.os.Looper
 import android.os.ServiceManager
@@ -84,7 +85,7 @@ object HostApp {
     method(android.app.ActivityThread::class.java, "initializeMainlineModules", 0).on(null)
     val permissions = Permissions(File(resources))
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
-    val app = App(File(apk), File(work, "app").apply { mkdirs() }, permissions)
+    val app = App(File(apk), File(work, "app").apply { mkdirs() }, permissions, File(work, "signers.txt").readLines().filter { it.isNotBlank() }.map(::Signature))
     permissions.app = app
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling("libsimee_loader.dylib")
@@ -146,7 +147,7 @@ object HostApp {
       check(Natives.streamedAssets(android.content.res.AssetManager::class.java)) { "AssetManager's descriptors were not replaced" }
     }
     SystemProperties.set("debug.choreographer.vsync", "false")
-    libcore.io.Libcore.os = Offline(libcore.io.Libcore.os)
+    libcore.io.Libcore.os = Offline(libcore.io.Libcore.os, work.path)
     // Asked of the file system /data is on, which a host has none of: no database would open.
     field(Class.forName("android.database.sqlite.SQLiteGlobal"), "sDefaultPageSize").set(null, 4096)
     if (kotlin.math.abs(System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()) > 1000) {
@@ -195,7 +196,7 @@ class Session(private val screen: Screen) {
   fun run(step: JSONObject, answer: JSONObject) {
     fun number(k: String) = step.getDouble(k).toFloat()
     when (val name = step.getString("do")) {
-      "observe" -> { answer.put("xml", screen.observe().orStep { "the app has no window" }.toString()); return }
+      "observe" -> { answer.put("xml", screen.observe().orStep { screen.none() }.toString()); return }
       "screenshot" -> { File(step.getString("path")).outputStream().use { screen.picture().compress(Bitmap.CompressFormat.PNG, 100, it) }; return }
       "tap", "hold" -> {
         val (x, y) = if (step.has("text")) find(step.getString("text")) else number("x") to number("y")
@@ -212,7 +213,7 @@ class Session(private val screen: Screen) {
 
   /** The middle of the first element with this text or description. */
   private fun find(text: String): Pair<Float, Float> {
-    val seen = screen.observe().orStep { "the app has no window" }
+    val seen = screen.observe().orStep { screen.none() }
     val (_, at) = seen.nodes.find { it.first.equals(text, ignoreCase = true) }.orStep { "nothing on the screen says \"$text\"" }
     return at.exactCenterX() to at.exactCenterY()
   }

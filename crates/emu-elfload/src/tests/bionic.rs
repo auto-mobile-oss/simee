@@ -4,7 +4,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::bionic::find;
+use crate::bionic::{find, set_errno, users};
 use crate::quad;
 use crate::sys::TimeSpec;
 
@@ -326,6 +326,24 @@ fn text_and_numbers_are_as_the_headers_say() {
 }
 
 #[test]
+fn what_a_library_only_tries_is_refused_as_a_kernel_does() {
+    // SAFETY: no memory is named, and a file that is this test's own.
+    unsafe {
+        let madvise = f!(c"madvise", fn(*mut c_void, usize, c_int) -> c_int);
+        for advice in [-1, 18] {
+            set_errno(0);
+            assert_eq!((madvise(std::ptr::null_mut(), 0, advice), errno()), (-1, 22), "EINVAL to {advice}");
+        }
+        let mut features = 0;
+        // F2FS_IOC_GET_FEATURES
+        let ioctl = f!(c"ioctl", fn(c_int, u32, *mut c_int) -> c_int);
+        assert_eq!((ioctl(0, 0x8004_f50c, &raw mut features), errno(), features), (-1, 25, 0), "ENOTTY");
+        let sysconf = f!(c"sysconf", fn(c_int) -> i64);
+        assert_eq!([0x09, 0x26, 0x47, 0x48, 0x4c, 0x64].map(|n| sysconf(n)), [2048, 1024, 1024, 1024, 16384, 200_809]);
+    }
+}
+
+#[test]
 fn a_file_is_mapped_locked_and_set_with_androids_numbers() {
     let path = std::env::temp_dir().join(format!("simee-elfload-maps-{}", std::process::id()));
     let name = CString::new(path.to_str().unwrap()).unwrap();
@@ -397,4 +415,83 @@ fn memory_is_not_both_written_and_run() {
 fn sys_write(file: c_int) -> isize {
     // SAFETY: one byte.
     unsafe { f!(c"write", fn(c_int, *const u8, usize) -> isize)(file, b"x".as_ptr(), 1) }
+}
+
+#[test]
+fn users_and_groups_are_androids() {
+    for (id, name) in [(0, "root"), (1000, "system"), (3003, "inet"), (10_000, "u0_a0"), (1_010_123, "u10_a123"), (19_999, "u0_a9999")] {
+        assert_eq!((users::name(id).as_deref(), users::id(name)), (Some(name), Some(id)));
+    }
+    for id in [20, 501, 9000, 20_000, 99_999, 100_000] {
+        assert_eq!(users::name(id), None, "{id}");
+    }
+    for name in ["", "u", "someone", "u0_a", "u_a1", "u0_a01", "u0_a10000", "u+0_a1", "u42950_a1", "u99999999999_a1", "u0_a4294967295"] {
+        assert_eq!(users::id(name), None, "{name}");
+    }
+
+    type ById = unsafe extern "C" fn(u32, *mut users::User, *mut c_char, usize, *mut *mut users::User) -> c_int;
+    let by_id: ById = named(c"getpwuid_r");
+    let mut to = std::mem::MaybeUninit::<users::User>::uninit();
+    let mut room = [1 as c_char; 32];
+    // SAFETY: room for the structure and its texts, and pointers that a call has just written.
+    unsafe {
+        let mut found = std::ptr::dangling_mut();
+        assert_eq!((by_id(501, to.as_mut_ptr(), room.as_mut_ptr(), 32, &raw mut found), found.is_null()), (0, true));
+        // "u0_a7", "/data" and "/bin/sh" with their ends take 20 bytes.
+        found = std::ptr::dangling_mut();
+        assert_eq!((by_id(10_007, to.as_mut_ptr(), room.as_mut_ptr(), 19, &raw mut found), found.is_null()), (34, true), "ERANGE");
+        assert!(room.iter().all(|c| *c == 1), "nothing is written");
+        assert_eq!((by_id(10_007, to.as_mut_ptr(), room.as_mut_ptr(), 20, &raw mut found), found), (0, to.as_mut_ptr()));
+        let words = found.cast::<*const c_char>();
+        let text = |i: usize| CStr::from_ptr(*words.add(i)).to_str().unwrap();
+        assert_eq!((text(0), text(4), text(5)), ("u0_a7", "/data", "/bin/sh"));
+        assert_eq!(*words.add(2).cast::<[u32; 2]>(), [10_007; 2]);
+        assert_eq!(room[20], 1);
+
+        let group = f!(c"getgrnam", fn(*const c_char) -> *const *const c_char)(c"inet".as_ptr());
+        assert_eq!((CStr::from_ptr(*group), *group.add(2).cast::<u32>()), (c"inet", 3003));
+        let members = (*group.add(3)).cast::<*const c_char>();
+        assert_eq!((CStr::from_ptr(*members), (*members.add(1)).is_null()), (c"inet", true));
+        set_errno(0);
+        assert!(f!(c"getpwnam", fn(*const c_char) -> *mut c_void)(c"nobody here".as_ptr()).is_null());
+        assert_eq!(errno(), 2, "ENOENT");
+    }
+}
+
+#[test]
+fn a_files_attributes_have_androids_numbers() {
+    let path = std::env::temp_dir().join(format!("simee-elfload-attributes-{}", std::process::id()));
+    std::fs::write(&path, b"").unwrap();
+    let link = path.with_extension("link");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let [file, link_name] = [&path, &link].map(|p| CString::new(p.to_str().unwrap()).unwrap());
+    let mut to = [0u8; 8];
+    // SAFETY: files of this test's own, and room as large as is said.
+    unsafe {
+        let set = f!(c"lsetxattr", fn(*const c_char, *const c_char, *const u8, usize, c_int) -> c_int);
+        let get = f!(c"getxattr", fn(*const c_char, *const c_char, *mut u8, usize) -> isize);
+        let of_link = f!(c"lgetxattr", fn(*const c_char, *const c_char, *mut u8, usize) -> isize);
+        // XATTR_CREATE, twice, then XATTR_REPLACE
+        assert_eq!(set(file.as_ptr(), c"user.a".as_ptr(), b"one".as_ptr(), 3, 1), 0);
+        assert_eq!((set(file.as_ptr(), c"user.a".as_ptr(), b"one".as_ptr(), 3, 1), errno()), (-1, 17), "EEXIST");
+        assert_eq!(set(file.as_ptr(), c"user.a".as_ptr(), b"three".as_ptr(), 5, 2), 0);
+        assert_eq!((set(file.as_ptr(), c"user.a".as_ptr(), b"".as_ptr(), 0, 4), errno()), (-1, 22), "EINVAL");
+        assert_eq!((get(link_name.as_ptr(), c"user.a".as_ptr(), to.as_mut_ptr(), 8), &to[..5]), (5, &b"three"[..]));
+        assert_eq!((of_link(link_name.as_ptr(), c"user.a".as_ptr(), to.as_mut_ptr(), 8), errno()), (-1, 61), "ENODATA");
+        let mut names = [0u8; 256];
+        let list = f!(c"llistxattr", fn(*const c_char, *mut u8, usize) -> isize);
+        let n = list(file.as_ptr(), names.as_mut_ptr(), 256);
+        assert!(names[..n as usize].split(|b| *b == 0).any(|n| n == b"user.a"));
+    }
+    // SAFETY: room for the structure, and the file of this test.
+    unsafe {
+        let mut fs = [0u64; 15];
+        assert_eq!(f!(c"statfs", fn(*const c_char, *mut u64) -> c_int)(file.as_ptr(), fs.as_mut_ptr()), 0);
+        let [kind, block, blocks, free, ..] = fs;
+        assert!(kind == 0xef53 && block >= 512 && free <= blocks && fs[8] == 255, "{fs:?}");
+        assert_eq!((f!(c"statfs", fn(*const c_char, *mut u64) -> c_int)(c"/sys/fs/selinux".as_ptr(), fs.as_mut_ptr()), errno()), (-1, 2));
+    }
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_file(&path).unwrap();
 }

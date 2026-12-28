@@ -23,6 +23,8 @@ same_but_errno! {
     access(path: Path, mode: c_int) -> c_int;
     unlink(path: Path) -> c_int;
     fchown(file: c_int, user: c_uint, group: c_uint) -> c_int;
+    chown(path: Path, user: c_uint, group: c_uint) -> c_int;
+    lchown(path: Path, user: c_uint, group: c_uint) -> c_int;
 }
 
 fn open_flags(flags: c_int) -> c_int {
@@ -150,6 +152,18 @@ pub unsafe extern "C" fn statvfs(path: Path, to: *mut [u64; 14]) -> c_int {
         let all =
             [s.block, s.fragment, blocks, free, available, files, files_free, files_available, s.id, s.flags & 3, s.longest_name, 0, 0, 0];
         unsafe { to.write(all) };
+    }
+    r
+}
+
+/// Android's `struct statfs`: the kind of file system, which is said to be ext4, as a phone's may be; the Mac's have
+/// numbers of their own.
+pub unsafe extern "C" fn statfs(path: Path, to: *mut [u64; 15]) -> c_int {
+    let mut s = [0; 14];
+    let r = unsafe { statvfs(path, &raw mut s) };
+    if r == 0 {
+        let [block, fragment, blocks, free, available, files, files_free, _, id, flags, longest_name, ..] = s;
+        unsafe { to.write([0xef53, block, blocks, free, available, files, files_free, id, longest_name, fragment, flags, 0, 0, 0, 0]) };
     }
     r
 }
@@ -327,8 +341,63 @@ pub unsafe extern "C" fn ioctl(file: c_int, request: c_uint, argument: *mut c_in
             unsafe { argument.write(256) };
             0
         }
+        // F2FS's own, which SQLite asks any file it opens: "not of this file".
+        r if r >> 8 & 0xff == 0xf5 => {
+            set_errno(25);
+            -1
+        }
         _ => unsupported("ioctl", "the request", i64::from(request)),
     }
+}
+
+/// XATTR_NOFOLLOW: of a link itself. The Mac has the `l` functions as this option.
+const OF_LINK: c_int = 1;
+
+pub unsafe extern "C" fn getxattr(path: Path, name: *const c_char, to: *mut c_void, size: usize) -> isize {
+    put(unsafe { sys::getxattr(path, name, to, size, 0, 0) })
+}
+
+pub unsafe extern "C" fn lgetxattr(path: Path, name: *const c_char, to: *mut c_void, size: usize) -> isize {
+    put(unsafe { sys::getxattr(path, name, to, size, 0, OF_LINK) })
+}
+
+pub unsafe extern "C" fn listxattr(path: Path, to: *mut c_char, size: usize) -> isize {
+    put(unsafe { sys::listxattr(path, to, size, 0) })
+}
+
+pub unsafe extern "C" fn llistxattr(path: Path, to: *mut c_char, size: usize) -> isize {
+    put(unsafe { sys::listxattr(path, to, size, OF_LINK) })
+}
+
+pub unsafe extern "C" fn fgetxattr(file: c_int, name: *const c_char, to: *mut c_void, size: usize) -> isize {
+    put(unsafe { sys::fgetxattr(file, name, to, size, 0, 0) })
+}
+
+pub unsafe extern "C" fn fsetxattr(file: c_int, name: *const c_char, from: *const c_void, size: usize, flags: c_int) -> c_int {
+    let Some(flags) = attribute_flags(flags) else { return -1 };
+    put(unsafe { sys::fsetxattr(file, name, from, size, 0, flags) })
+}
+
+/// XATTR_CREATE and XATTR_REPLACE are 1 and 2, the Mac's 2 and 4.
+fn attribute_flags(flags: c_int) -> Option<c_int> {
+    if flags & !3 != 0 {
+        set_errno(22);
+        return None;
+    }
+    Some(flags << 1)
+}
+
+pub unsafe extern "C" fn setxattr(path: Path, name: *const c_char, from: *const c_void, size: usize, flags: c_int) -> c_int {
+    unsafe { set_attribute(path, name, from, size, flags, 0) }
+}
+
+pub unsafe extern "C" fn lsetxattr(path: Path, name: *const c_char, from: *const c_void, size: usize, flags: c_int) -> c_int {
+    unsafe { set_attribute(path, name, from, size, flags, OF_LINK) }
+}
+
+unsafe fn set_attribute(path: Path, name: *const c_char, from: *const c_void, size: usize, flags: c_int, link: c_int) -> c_int {
+    let Some(flags) = attribute_flags(flags) else { return -1 };
+    put(unsafe { sys::setxattr(path, name, from, size, 0, flags | link) })
 }
 
 pub unsafe extern "C" fn lseek(file: c_int, offset: i64, whence: c_int) -> i64 {

@@ -59,6 +59,12 @@ pub extern "C" fn madvise(_at: *mut c_void, _size: usize, advice: c_int) -> c_in
     match advice {
         // As the memory is used, MADV_WILLNEED, MADV_FREE, and about pages that may be merged, large or in a dump
         0..=3 | 8 | 12..=17 => 0,
+        // What no kernel knows, which BoringSSL asks to see that it is told so, and memory a child process gets empty:
+        // a kernel without it says the same.
+        ..0 | 18 | 19 => {
+            set_errno(22);
+            -1
+        }
         _ => unsupported("madvise", "the advice", i64::from(advice)),
     }
 }

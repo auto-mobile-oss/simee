@@ -10,6 +10,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Broadcasts.kt"),
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
+    include_str!("../app/src/Flags.kt"),
     include_str!("../app/src/HostApp.kt"),
     include_str!("../app/src/Natives.kt"),
     include_str!("../app/src/Permissions.kt"),
@@ -26,6 +27,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Loading.kt"),
     include_str!("../app/fixture/Playing.kt"),
+    include_str!("../app/fixture/Sharing.kt"),
 ];
 
 #[test]
@@ -151,6 +153,13 @@ echo '{"event":"done"}' >> "$R"
         );
         let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
         assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err());
+        let apk = dir.join("app.apk");
+        let plain = sim_core::apk_sign::testing::zip(&[("AndroidManifest.xml", b"m", false)]);
+        std::fs::write(
+            &apk,
+            sim_core::apk_sign::testing::signed(&plain, 0x7109_871a, &sim_core::apk_sign::testing::fake_cert(7, "someone")),
+        )
+        .expect("written");
         let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
         let out = run(&Request {
             host: Host {
@@ -163,7 +172,7 @@ echo '{"event":"done"}' >> "$R"
             },
             stubs: Path::new("/x/missing.so"),
             work: &work,
-            apk: Path::new("/x/app.apk"),
+            apk: &apk,
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             strict: Some("service a.B.c\n"),
@@ -174,10 +183,14 @@ echo '{"event":"done"}' >> "$R"
         let read = |f: &str| std::fs::read_to_string(work.join(f)).expect(f);
         let args = read("args");
         let args: Vec<&str> = args.lines().collect();
-        assert_eq!(args[..5], ["--main", MAIN, native.library.to_str().expect("utf8"), "/fw/framework-res.apk", "/x/app.apk"]);
+        assert_eq!(
+            args[..5],
+            ["--main", MAIN, native.library.to_str().expect("utf8"), "/fw/framework-res.apk", apk.to_str().expect("utf8")]
+        );
         assert_eq!(args[5], "", "the launcher's activity");
         assert_eq!(args[8], "/x/missing.so");
         assert!(read("given-steps").contains(&*screenshot(&work, 0).to_string_lossy()), "its picture stays in the run's folder");
         assert_eq!(read("given-reviewed"), "service a.B.c\n");
+        assert!(!read("signers.txt").is_empty(), "who signed the app");
     }
 }

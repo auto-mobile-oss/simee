@@ -23,6 +23,7 @@ mod print;
 mod streams;
 mod text;
 mod threads;
+pub(crate) mod users;
 
 /// Ends the process: a function was asked for something that it doesn't do here.
 pub(crate) fn unsupported(function: &str, what: &str, value: i64) -> ! {
@@ -113,7 +114,7 @@ pub fn find(name: &CStr) -> Option<u64> {
             match name.to_bytes() { $($name => $what as *const () as u64,)* _ => return None }
         };
     }
-    use {checked as c, crate::dl as d, files as f, maps as m, streams as s, text as t, threads as p};
+    use {checked as c, crate::dl as d, files as f, maps as m, streams as s, text as t, threads as p, users as u};
     Some(names! {
         // The same arguments, results, errno values and meaning.
         b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => sys::close, b"free" => sys::free, b"getenv" => sys::getenv,
@@ -199,12 +200,19 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"mkdir" => f::mkdir, b"open" => f::open, b"openat" => f::openat, b"opendir" => f::opendir, b"pathconf" => f::pathconf,
         b"pipe2" => f::pipe2, b"read" => f::read, b"readdir" => f::readdir, b"readlink" => f::readlink, b"realpath" => f::realpath,
         b"remove" => f::remove, b"rename" => f::rename, b"rmdir" => f::rmdir, b"sendfile" => f::sendfile, b"stat" => f::stat,
-        b"statvfs" => f::statvfs, b"symlink" => f::symlink, b"truncate" => f::truncate, b"umask" => f::umask,
+        b"statvfs" => f::statvfs, b"statvfs64" => f::statvfs, b"symlink" => f::symlink, b"truncate" => f::truncate, b"umask" => f::umask,
         b"access" => f::access, b"fchown" => f::fchown, b"fstat64" => f::fstat, b"ftruncate64" => f::ftruncate,
         b"gettimeofday" => f::gettimeofday, b"lseek64" => f::lseek, b"lstat64" => f::lstat, b"open64" => f::open,
         b"openat64" => f::openat, b"pipe" => f::pipe, b"readdir64" => f::readdir, b"stat64" => f::stat, b"unlink" => f::unlink,
         b"utimes" => f::utimes,
         b"unlinkat" => f::unlinkat, b"utimensat" => f::utimensat, b"write" => f::write,
+        b"getxattr" => f::getxattr, b"lgetxattr" => f::lgetxattr, b"listxattr" => f::listxattr, b"llistxattr" => f::llistxattr,
+        b"fgetxattr" => f::fgetxattr, b"fsetxattr" => f::fsetxattr, b"statfs" => f::statfs, b"statfs64" => f::statfs,
+        b"lsetxattr" => f::lsetxattr, b"setxattr" => f::setxattr,
+        b"chown" => f::chown, b"lchown" => f::lchown,
+        // Users and groups.
+        b"getgrgid" => u::getgrgid, b"getgrnam" => u::getgrnam, b"getpwnam" => u::getpwnam, b"getpwnam_r" => u::getpwnam_r,
+        b"getpwuid" => u::getpwuid, b"getpwuid_r" => u::getpwuid_r,
         // Streams, which may be one of __sF's.
         b"__sF" => &raw const s::FIRST, b"stderr" => &raw const s::STDERR, b"stdin" => &raw const s::STDIN, b"stdout" => &raw const s::STDOUT,
         b"fclose" => s::fclose, b"fdopen" => s::fdopen, b"feof" => s::feof, b"ferror" => s::ferror, b"fflush" => s::fflush,
@@ -315,6 +323,12 @@ extern "C" fn getauxval(kind: u64) -> u64 {
 
 extern "C" fn sysconf(name: c_int) -> c_long {
     let host = match name {
+        // The longest line, the parts of one writev, room for a group's or a user's entry, a thread's smallest stack,
+        // and the POSIX version: bionic's own constants.
+        0x09 => return 2048,
+        0x26 | 0x47 | 0x48 => return 1024,
+        0x4c => return 16384,
+        0x64 => return 200_809,
         0x06 => 3,
         0x0b => 5,
         0x27 | 0x28 => 29,

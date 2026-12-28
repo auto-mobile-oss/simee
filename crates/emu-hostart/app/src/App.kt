@@ -10,11 +10,18 @@ import android.content.pm.PackageParser
 import android.content.pm.ParceledListSlice
 import android.content.pm.ProviderInfo
 import android.content.pm.ResolveInfo
+import android.content.pm.Signature
+import android.content.pm.SigningDetails
+import android.content.pm.SigningInfo
 import android.content.pm.pkg.FrameworkPackageUserState
 import java.io.File
 
-/** The installed app, as the package manager would describe it, from its own manifest. [from] is its APK, or a directory with its base and splits. */
-class App(from: File, data: File, private val allowed: Permissions) {
+/**
+ * The installed app, as the package manager would describe it, from its own manifest. [from] is its APK, or a directory
+ * with its base and splits, and [signers] whose certificates it is signed with; none of an unsigned one, or one signed
+ * only the way Android 6 knows.
+ */
+class App(from: File, data: File, private val allowed: Permissions, private val signers: List<Signature>) {
   private val pkg = PackageParser().parsePackage(from, 0)
   private val splits: Array<String>? = pkg.splitCodePaths
 
@@ -90,13 +97,21 @@ class App(from: File, data: File, private val allowed: Permissions) {
       "getReceiverInfo" to { a -> receivers.find { it.name == (a[0] as ComponentName).className } },
       "getServiceInfo" to { a -> services.find { it.name == (a[0] as ComponentName).className } },
       "getProviderInfo" to { a -> providers.find { it.name == (a[0] as ComponentName).className } },
+      "resolveContentProvider" to { a -> providers.find { a[0] in it.authority.orEmpty().split(';') } },
       "resolveIntent" to { a -> resolved(a).firstOrNull() },
       "queryIntentActivities" to { a -> ParceledListSlice(resolved(a)) },
       "getSdkSandboxPackageName" to { _ -> "com.android.sdksandbox" },
       "getPackagesForUid" to { _ -> arrayOf(name) },
       "getPackageUid" to { _ -> info.uid },
+      "checkSignatures" to { a -> if (a[0] == name && a[1] == name) PackageManager.SIGNATURE_MATCH else PackageManager.SIGNATURE_UNKNOWN_PACKAGE },
+      "hasSigningCertificate" to { a -> a[0] == name && signers.any { signedBy(it, a[1] as ByteArray, a[2] as Int) } },
       "hasSystemFeature" to { a -> a[0] == PackageManager.FEATURE_TOUCHSCREEN },
     ) + allowed.packages + Properties(apks[0], name).answers
+
+  private fun signedBy(signer: Signature, certificate: ByteArray, type: Int): Boolean {
+    val own = signer.toByteArray()
+    return certificate.contentEquals(if (type == PackageManager.CERT_INPUT_SHA256) java.security.MessageDigest.getInstance("SHA-256").digest(own) else own)
+  }
 
   private fun packageInfo(flags: Long) =
     android.content.pm.PackageInfo().also {
@@ -111,6 +126,13 @@ class App(from: File, data: File, private val allowed: Permissions) {
       it.providers = providers.toTypedArray()
       it.services = services.toTypedArray()
       it.receivers = receivers.toTypedArray()
+      if (signers.isNotEmpty()) {
+        @Suppress("DEPRECATION")
+        if (flags and PackageManager.GET_SIGNATURES.toLong() != 0L) it.signatures = signers.toTypedArray()
+        if (flags and PackageManager.GET_SIGNING_CERTIFICATES.toLong() != 0L) {
+          it.signingInfo = SigningInfo(SigningDetails(signers.toTypedArray(), SigningDetails.SignatureSchemeVersion.SIGNING_BLOCK_V2))
+        }
+      }
       if (flags and PackageManager.GET_PERMISSIONS.toLong() != 0L) {
         it.permissions = permissions.values.toTypedArray()
         it.requestedPermissions = requested.toTypedArray()
