@@ -2042,6 +2042,18 @@ name = "simee-emu-diskmath"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-elfload"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-elfmath",
+ "simee-emu-libset",
+]
+
+[[package]]
+name = "simee-emu-elfmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-erofsmath"
 version = "0.5.1"
 
@@ -2085,6 +2097,7 @@ dependencies = [
  "sha2",
  "simee-core",
  "simee-emu-avd",
+ "simee-emu-elfload",
  "simee-emu-ext4",
  "thiserror 2.0.21",
  "zip",
@@ -2118,6 +2131,10 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-lapic"
+version = "0.5.1"
+
+[[package]]
+name = "simee-emu-libset"
 version = "0.5.1"
 
 [[package]]
@@ -2454,6 +2471,7 @@ dependencies = [
  "simee-emu-ext4",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-libset",
  "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-vmm",
