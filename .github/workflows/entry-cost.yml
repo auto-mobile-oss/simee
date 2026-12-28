@@ -1,0 +1,25 @@
+name: x86 generated code, 10,000 cases
+# Throwaway: the job that simee#4834 adds to x86-diff.yml, once, before it goes to main.
+on:
+  push:
+    branches: [x86-entry-cost/4834-nightly]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+jobs:
+  generated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo test --locked --release -p simee-emu-x86diff --test generated -- --nocapture agree
+        env:
+          EMU_X86DIFF_NEEDS_KVM: 1
+          EMU_X86DIFF_CASES: ${{ inputs.cases || '10000' }}
+          EMU_X86DIFF_SEED: ${{ inputs.seed || github.run_number }}
