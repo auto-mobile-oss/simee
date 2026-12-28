@@ -19,6 +19,8 @@ const SYSTEM_UI: &str = "com.android.systemui";
 const ROW: &str = "expandableNotificationRow";
 /// The parts a row holds directly: its content, open, on a lock screen, or its children's rows.
 const ROW_PARTS: [&str; 3] = ["expanded", "expandedPublic", "notification_children_container"];
+/// The fewest pixels of a row in view that a finger is put on.
+const MIN_IN_VIEW: i32 = 8;
 /// What only an open shade holds, beside its rows.
 const SHADE: [&str; 3] = ["notification_stack_scroller", "notification_panel", ROW];
 
@@ -161,6 +163,21 @@ pub fn shade_rows(frame: &ObserveFrame) -> Vec<ShadeRow<'_>> {
 /// What scrolls the shade on: never an app behind it.
 pub fn shade_scroller(frame: &ObserveFrame) -> Option<(i64, &Node)> {
     in_use(frame).filter_map(|w| Some((w.id, w.root.as_ref()?.walk().into_iter().find(|n| offers(n, "scroll_forward"))?))).next()
+}
+
+/// The part of `row` a finger reaches: the list's end cuts the last rows off, and the shelf (the
+/// icons of the ones below) lies over them (#5745). `None` when next to nothing of it is left.
+pub fn in_view(frame: &ObserveFrame, row: &Node) -> Option<Bounds> {
+    let mut b = row.bounds?;
+    let list = in_use(frame).filter_map(|w| w.root.as_ref()).flat_map(Node::walk).find(|n| has_id(n, SHADE[0]));
+    if let Some(list) = list {
+        let holds = |n: &Node| n.walk().iter().any(|n| n.key == row.key);
+        let over = list.children.iter().skip_while(|n| !holds(n)).skip(1).filter(|n| !is_row(n)).filter_map(|n| n.bounds);
+        let over = over.filter(|o| o.width > 0 && o.height > 0).map(|o| o.y);
+        let end = over.chain(list.bounds.map(|l| l.y + l.height)).fold(b.y + b.height, i32::min);
+        b.height = end - b.y;
+    }
+    (b.width > 0 && b.height >= MIN_IN_VIEW).then_some(b)
 }
 
 /// The nodes of `row` itself, without the rows of a group's children.

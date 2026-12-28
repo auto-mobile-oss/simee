@@ -28,6 +28,8 @@ const TIMEOUT_MS: u64 = 5_000;
 const MAX_TIMEOUT_MS: u64 = 60_000;
 /// How long the tray has to open, a row to go, a button to show.
 const STEP_MS: u64 = 3_000;
+/// How long the shade has to go by the reader's action before `cmd statusbar` closes it.
+const CLOSE_MS: u64 = 1_000;
 const POLL_MS: u64 = 150;
 /// How many times a tray is scrolled, or a group in it opened, for one row.
 const MAX_MOVES: usize = 20;
@@ -351,13 +353,18 @@ impl<'a> Tray<'a> {
         if !self.open()? {
             return Ok(());
         }
+        let closed = |t: &mut Self, ms| t.until(ms, |t| Ok((!t.open()?).then_some(())));
         if self.platform == Platform::Ios {
             self.send("button", json!({"button": "home"}))?;
-        } else if self.stock || self.send("global_action", json!({"action": "dismiss_notification_shade"})).is_err() {
-            // The reader's action is API 31 and later.
+        } else {
+            // The reader's action is API 31 and later: API 30 takes it and does nothing (#5745).
+            let asked = !self.stock && self.send("global_action", json!({"action": "dismiss_notification_shade"})).is_ok();
+            if asked && closed(self, CLOSE_MS)?.is_some() {
+                return Ok(());
+            }
             self.statusbar("collapse")?;
         }
-        self.until(STEP_MS, |t| Ok((!t.open()?).then_some(())))?.ok_or_else(|| "they were told to close".to_owned())
+        closed(self, STEP_MS)?.ok_or_else(|| "they were told to close".to_owned())
     }
 
     /// Types `reply` into the field `field` finds once it shows, and presses the button `send` finds.
@@ -420,7 +427,11 @@ impl<'a> Tray<'a> {
             _ => {
                 let (frame, window, key) = t.row_android(&hit)?;
                 let n = node(&frame, window, &key)?;
-                t.press(&frame, window, n)
+                match tray::in_view(&frame, n).filter(|b| !tray::offers(n, "click") && Some(*b) != n.bounds) {
+                    // Partly under the shelf: the middle of what isn't.
+                    Some(b) => t.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2})).map(drop),
+                    None => t.press(&frame, window, n),
+                }
             }
         })?;
         Ok(out)
@@ -440,6 +451,8 @@ impl<'a> Tray<'a> {
             alike(|a, b| a["title"] == b["title"] && a["text"] == b["text"] && !reads_as(a, b)).any(|o| o["group_summary"] != json!(true));
         let mut opened: Vec<String> = Vec::new();
         let mut last = Vec::new();
+        // Whether the shade was scrolled for a row that lies under its shelf.
+        let mut raised = false;
         for _ in 0..MAX_MOVES {
             let frame = self.read()?;
             let row = drawn_as(n).into_iter().find_map(|(title, text)| tray::shade_row(&frame, title, text, false));
@@ -463,6 +476,14 @@ impl<'a> Tray<'a> {
             }
             if let Some(r) = row {
                 let (window, key) = (r.window, r.node.key.clone());
+                if tray::in_view(&frame, r.node).is_none()
+                    && !std::mem::replace(&mut raised, true)
+                    && let Some((window, scroller)) = tray::shade_scroller(&frame)
+                {
+                    self.act(window, &scroller.key, "scroll_forward", json!({}))?;
+                    self.io.sleep_ms(2 * POLL_MS);
+                    continue;
+                }
                 return Ok((frame, window, key));
             }
             let shown: Vec<String> = tray::shade_rows(&frame).iter().map(|r| r.node.key.clone()).collect();
@@ -509,7 +530,7 @@ impl<'a> Tray<'a> {
         } else if !self.stock && n["clearable"] == json!(false) {
             return Err(format!("{title} can't be dismissed: its app keeps it there"));
         } else {
-            let b = row.bounds.ok_or("the notification's row has no place on the screen")?;
+            let b = tray::in_view(&frame, row).ok_or("the notification's row has no place on the screen")?;
             let y = b.y + b.height / 2;
             self.drag((b.x + b.width / 10, y), (b.x + b.width * 9 / 10, y))?;
         }

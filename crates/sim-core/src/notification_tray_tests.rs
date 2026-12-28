@@ -209,3 +209,27 @@ fn a_dump_with_the_shade_alone_is_the_open_shade() {
     let app = ObserveFrame { source: "uiautomator".into(), ..frame("android", "com.example.app", false, vec![]) };
     assert!(!shade_open(&app));
 }
+
+#[test]
+fn a_row_partly_under_the_shelf_is_reached_above_it() {
+    // An API 30 shade whose first conversation opened by itself: the third row's middle is the shelf's.
+    let row = |y: i32, height: i32, title: &str| {
+        let said = n("android:id/title", title, [40, y, 600, 38], &[], vec![]);
+        n("", "", [8, y, 704, height], &[], vec![n("com.android.systemui:id/expanded", "", [8, y, 704, height], &[], vec![said])])
+    };
+    let part = |id: &str| n(id, "", [8, 1056, 704, 64], &[], vec![]);
+    let shelf =
+        n("", "", [8, 1056, 704, 64], &[], vec![part("com.android.systemui:id/fake_shadow"), part("com.android.systemui:id/content")]);
+    let list = |last: Value| {
+        let rows = vec![row(743, 209, "Line one"), last, shelf.clone(), n("", "", [0, 0, 0, 0], &[], vec![])];
+        vec![n("com.android.systemui:id/notification_stack_scroller", "", [0, 0, 720, 1120], &["scroll_forward"], rows)]
+    };
+    let seen = |rows: Vec<Value>, title: &str| {
+        let f = frame("android", SYSTEM_UI, true, rows);
+        in_view(&f, shade_row(&f, Some(title), None, true).expect("shown").node).map(|b| (b.y, b.height))
+    };
+    assert_eq!(seen(list(row(953, 209, "Orders")), "Orders"), Some((953, 103)));
+    assert_eq!(seen(list(row(953, 209, "Orders")), "Line one"), Some((743, 209)));
+    assert_eq!(seen(list(row(1060, 60, "Orders")), "Orders"), None);
+    assert_eq!(seen(vec![row(100, 80, "Orders")], "Orders"), Some((100, 80)), "no list, nothing over it");
+}
