@@ -91,6 +91,7 @@ emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.6.
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.6.0" }
 sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.6.0" }
 sim-png = { package = "simee-png", path = "crates/sim-png", version = "=0.6.0" }
+sim-hostapp = { package = "simee-hostapp", path = "crates/sim-hostapp", version = "=0.6.0" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.6.0" }
 # Without its `pipe` feature (and so without sim-core): the crates that use the pipes turn it on.
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.6.0", default-features = false }

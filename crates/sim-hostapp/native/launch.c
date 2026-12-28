@@ -1,0 +1,275 @@
+// The Mac half of host_app for iOS: serves the GPU to one app built for the simulator, and starts it with no way to reach the
+// Mac's own daemons. Nothing is registered with launchd: the app gets the services' ports as registered Mach ports.
+//
+//   launch CONTROL COMPILER COMPILER_LIBRARY K=V... -- PROGRAM [ARG...]
+//
+// CONTROL is a directory the app can't read, with the three profiles (app.sb, compiler.sb, gpu.sb). This writes there, in
+// `ended`, how it went: `exit N`, `signal N`, `unavailable NAME`, `unconfined WHY` or `failed WHY`.
+//
+//   launch --confine PROFILE NETWORK REPORT_FD K=V... -- PROGRAM [ARG...]
+//
+// is this program again, started by itself: it confines itself, checks that this holds, and becomes PROGRAM.
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <mach/mach.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <xpc/xpc.h>
+
+extern int sandbox_init(const char *, uint64_t, char **);
+extern int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t *, mach_port_t[], uint32_t);
+extern char **environ;
+
+static int ended = -1; // CONTROL/ended, open before this process confines itself
+static pid_t app, compiler;
+
+static void tell(const char *format, ...) {
+  va_list v;
+  va_start(v, format);
+  vdprintf(ended, format, v);
+  va_end(v);
+}
+__attribute__((noreturn)) static void stop(const char *kind, const char *what) {
+  tell("%s %s\n", kind, what);
+  if (compiler > 0) kill(compiler, SIGKILL);
+  if (app > 0) kill(app, SIGKILL);
+  _exit(1);
+}
+
+static char *text(const char *path) {
+  FILE *f = fopen(path, "r");
+  if (!f) return NULL;
+  static char all[1 << 16];
+  size_t n = fread(all, 1, sizeof all - 1, f);
+  int whole = feof(f) && !ferror(f);
+  fclose(f);
+  all[n] = 0;
+  return whole ? all : NULL;
+}
+
+// Confines this process. What it says when it can't goes to `why`.
+static int confined(const char *path, char *why, size_t room) {
+#ifdef SIMEE_TEST_UNCONFINED
+  (void)path, (void)why, (void)room;
+  return 1;
+#else
+  char *profile = text(path), *said = NULL;
+  if (!profile) {
+    snprintf(why, room, "%s can't be read", path);
+    return 0;
+  }
+  if (!sandbox_init(profile, 0, &said)) return 1;
+  snprintf(why, room, "the profile didn't load: %s", said ?: strerror(errno));
+  return 0;
+#endif
+}
+
+// A profile that loads and stops nothing is no sandbox: try what it has to stop.
+static const char *leaks(const char *profile, int network) {
+#ifdef SIMEE_TEST_UNCONFINED
+  (void)profile, (void)network;
+  return NULL;
+#else
+  int f = open(profile, O_RDONLY);
+  if (f >= 0) return "a file outside the run's folder could be read";
+  if (!network) {
+    struct sockaddr_in to = {.sin_len = sizeof to, .sin_family = AF_INET, .sin_port = htons(9), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s >= 0 && (!connect(s, (struct sockaddr *)&to, sizeof to) || errno != EPERM)) return "the network could be used";
+    if (s >= 0) close(s);
+  }
+  pid_t p;
+  char *args[] = {"/usr/bin/true", NULL}, *none[] = {NULL};
+  if (!posix_spawn(&p, args[0], NULL, NULL, args, none)) return "another program could be started";
+  if (!kill(getppid(), 0)) return "the process that started it could be signaled";
+  return NULL;
+#endif
+}
+
+static int confine(char **v) {
+  const char *profile = v[0], *hole;
+  int network = atoi(v[1]), report = atoi(v[2]);
+  char **env = v + 3, **run = env, why[1024];
+  while (*run && strcmp(*run, "--")) run++;
+  if (!*run || !run[1]) return 2;
+  *run++ = NULL;
+  if (!confined(profile, why, sizeof why)) dprintf(report, "unconfined %s\n", why);
+  else if ((hole = leaks(profile, network))) dprintf(report, "unconfined %s\n", hole);
+  else {
+    fcntl(report, F_SETFD, FD_CLOEXEC);
+    execve(run[0], run, env);
+    dprintf(report, "failed %s: %s\n", run[0], strerror(errno));
+  }
+  return 1;
+}
+
+static void *need(void *library, const char *name) {
+  void *p = dlsym(library, name);
+  if (!p) stop("unavailable", name);
+  return p;
+}
+
+static void (*sim2host)(xpc_connection_t);
+static mach_port_t (*listener_port)(xpc_endpoint_t);
+static void *(*class_named)(const char *), *(*selector)(const char *), *message;
+
+static xpc_connection_t listener(const char *name, dispatch_queue_attr_t kind) {
+  xpc_connection_t c = xpc_connection_create(NULL, dispatch_queue_create(name, kind));
+  sim2host(c);
+  return c;
+}
+
+// Metal: the simulator's is a client of a service that the Mac's own MTLSimImplementation answers.
+static mach_port_t serve_metal(void) {
+  void *metal = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
+  void *service = dlopen("/System/Library/PrivateFrameworks/MTLSimImplementation.framework/MTLSimImplementation", RTLD_LAZY);
+  if (!service) stop("unavailable", "MTLSimImplementation.framework");
+  void *(*device)(void) = need(metal, "MTLCreateSystemDefaultDevice");
+  void (*start)(xpc_connection_t, uint64_t, void *) = need(service, "init_with_xpc_connection");
+  void *gpu = device();
+  if (!gpu) stop("failed", "this Mac's session has no GPU to serve");
+  xpc_connection_t c = listener("metal", DISPATCH_QUEUE_CONCURRENT);
+  start(c, ((uint64_t (*)(void *, void *))message)(gpu, selector("registryID")), NULL);
+  return listener_port(xpc_endpoint_create(c));
+}
+
+// Shared surfaces, which a Metal layer draws into: a class of the Mac's IOSurface answers for them.
+static mach_port_t serve_surfaces(void) {
+  static void *server;
+  dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_LAZY);
+  void *class = class_named("IOSurfaceRemoteServer"), *init = selector("initWithListener:options:");
+  if (!class || !((char (*)(void *, void *, void *))message)(class, selector("instancesRespondToSelector:"), init))
+    stop("unavailable", "-[IOSurfaceRemoteServer initWithListener:options:]");
+  xpc_connection_t c = listener("surfaces", NULL);
+  void *one = ((void *(*)(void *, void *))message)(class, selector("alloc"));
+  server = ((void *(*)(void *, void *, xpc_connection_t, void *))message)(one, init, c, NULL);
+  if (!server) stop("failed", "IOSurfaceRemoteServer didn't start");
+  return listener_port(xpc_endpoint_create(c));
+}
+
+struct child {
+  const char *profile, *network;
+  char **env, **run;
+  mach_port_t *ports;
+  uint32_t port_count;
+  int waits; // started suspended, until SIGCONT
+};
+
+// This program again, which confines itself and becomes the child: its pid, and what it says before it does in *report.
+static pid_t start(const char *self, struct child c, int *report) {
+  char *args[512], number[16];
+  int n = 0, ends[2];
+  if (pipe(ends)) stop("failed", "no pipe");
+  fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+  snprintf(number, sizeof number, "%d", ends[1]);
+  args[n++] = (char *)self, args[n++] = "--confine", args[n++] = (char *)c.profile, args[n++] = (char *)c.network, args[n++] = number;
+  for (char **e = c.env; *e && n < 400; e++) args[n++] = *e;
+  args[n++] = "--";
+  for (char **a = c.run; *a && n < 510; a++) args[n++] = *a;
+  args[n] = NULL;
+  char *none[] = {NULL};
+  posix_spawnattr_t how;
+  posix_spawn_file_actions_t files;
+  posix_spawnattr_init(&how);
+  posix_spawn_file_actions_init(&files);
+  posix_spawnattr_setflags(&how, POSIX_SPAWN_CLOEXEC_DEFAULT | (c.waits ? POSIX_SPAWN_START_SUSPENDED : 0));
+  for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addinherit_np(&files, fd);
+  posix_spawn_file_actions_addinherit_np(&files, ends[1]);
+  // No launchd to ask, so none of the Mac's daemons.
+  posix_spawnattr_setspecialport_np(&how, MACH_PORT_NULL, TASK_BOOTSTRAP_PORT);
+  posix_spawnattr_set_registered_ports_np(&how, c.ports, c.port_count);
+  pid_t pid;
+  int wrong = posix_spawn(&pid, self, &files, &how, args, none);
+  close(ends[1]);
+  if (wrong) stop("failed", strerror(wrong));
+  *report = ends[0];
+  return pid;
+}
+
+static void said(int report) {
+  char line[1200];
+  ssize_t n = read(report, line, sizeof line - 1);
+  if (n <= 0) return; // closed by exec: the child became its program
+  line[n] = 0;
+  dprintf(ended, "%s", line);
+  if (compiler > 0) kill(compiler, SIGKILL);
+  if (app > 0) kill(app, SIGKILL);
+  _exit(1);
+}
+
+// The runtime's shader compiler. It has no launchd to listen with either: the library put into it sends its port here.
+static mach_port_t serve_compiler(const char *self, const char *control, char *program, const char *library, char **env) {
+  mach_port_t inbox;
+  mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &inbox);
+  mach_port_insert_right(mach_task_self(), inbox, inbox, MACH_MSG_TYPE_MAKE_SEND);
+  char *own[256], *run[] = {program, NULL}, *profile;
+  int n = 0, report;
+  for (char **e = env; *e && n < 250; e++)
+    if (strncmp(*e, "DYLD_INSERT_LIBRARIES=", 22)) own[n++] = *e;
+  asprintf(&own[n++], "DYLD_INSERT_LIBRARIES=%s", library);
+  own[n] = NULL;
+  asprintf(&profile, "%s/compiler.sb", control);
+  compiler =
+      start(self, (struct child){.profile = profile, .network = "0", .env = own, .run = run, .ports = &inbox, .port_count = 1}, &report);
+  said(report);
+  struct {
+    mach_msg_header_t head;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t port;
+    char room[256];
+  } m = {0};
+  if (mach_msg(&m.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, inbox, 20000, 0))
+    stop("failed", "the runtime's shader compiler didn't answer");
+  return m.port.name;
+}
+
+int main(int argc, char **argv) {
+  if (argc > 6 && !strcmp(argv[1], "--confine")) return confine(argv + 2);
+  if (argc < 7) {
+    fprintf(stderr, "usage: launch CONTROL COMPILER COMPILER_LIBRARY NETWORK K=V... -- PROGRAM [ARG...]\n");
+    return 2;
+  }
+  const char *self = argv[0], *control = argv[1], *network = argv[4];
+  char path[1024], **env = argv + 5, **run = env, *profile, why[1024];
+  while (*run && strcmp(*run, "--")) run++;
+  if (!*run || !run[1]) return 2;
+  *run++ = NULL;
+  snprintf(path, sizeof path, "%s/ended", control);
+  ended = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (ended < 0) {
+    perror(path);
+    return 2;
+  }
+
+  void *objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY);
+  class_named = need(objc, "objc_getClass"), selector = need(objc, "sel_registerName"), message = need(objc, "objc_msgSend");
+  sim2host = need(RTLD_DEFAULT, "xpc_connection_enable_sim2host_4sim"),
+  listener_port = need(RTLD_DEFAULT, "xpc_endpoint_copy_listener_port_4sim");
+  mach_port_t ports[3] = {serve_metal(), serve_compiler(self, control, argv[2], argv[3], env), serve_surfaces()};
+  int report;
+  asprintf(&profile, "%s/app.sb", control);
+  app = start(self,
+              (struct child){.profile = profile, .network = network, .env = env, .run = run, .ports = ports, .port_count = 3, .waits = 1},
+              &report);
+  // The app is there and hasn't run: from here on this process is what a hostile app could reach, so it is confined too.
+  snprintf(path, sizeof path, "%s/gpu.sb", control);
+  if (!confined(path, why, sizeof why)) stop("unconfined", why);
+  if (kill(app, SIGCONT)) stop("failed", "the app couldn't be let go");
+  said(report);
+  int status;
+  while (waitpid(app, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (compiler > 0) kill(compiler, SIGKILL);
+  if (WIFSIGNALED(status)) tell("signal %d\n", WTERMSIG(status));
+  else tell("exit %d\n", WEXITSTATUS(status));
+  return 0;
+}

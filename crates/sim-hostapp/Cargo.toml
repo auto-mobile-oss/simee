@@ -1,0 +1,33 @@
+[package]
+name = "simee-hostapp"
+description = "host_app for iOS, experimental: an app built for the simulator as one confined process on an Apple silicon Mac, on the installed iOS runtime's own libraries, with no simulator booted. Safe Rust; no unsafe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "simulator", "testing", "screenshot", "macos"]
+categories = ["development-tools::testing"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/native"]
+
+[lib]
+doctest = false
+
+[dependencies]
+# `launch::supervise` and `lock`: one child process group with a PID, a deadline and a cancel.
+emu-hostart.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# `xcode_host::xcrun`: the native half is built with simee's Xcode.
+sim-apple-tooling.workspace = true
+sim-core.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# `scratch::Scratch`, the test directories.
+sim-core = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true
