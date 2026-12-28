@@ -98,8 +98,8 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
 - adb's key and log, the emulator's console token (`~/.emulator_console_auth_token`) and its running-emulator files
   (`~/Library/Caches/TemporaryItems/avd/running`, on Linux `$XDG_RUNTIME_DIR/avd/running`) stay where Android's own tools
   look for them.
-- On Linux, Mesa's compiled shaders still go to `~/.cache/mesa_shader_cache`, not to the cache directory. Set
-  `MESA_SHADER_CACHE_DIR` to a directory that exists to move them.
+- Mesa's compiled shaders stay in Mesa's own place (on Linux `~/.cache/mesa_shader_cache`) unless the cache directory is
+  redirected; a `MESA_SHADER_CACHE_DIR` of yours wins.
 
 **Where devices, images and SDKs are** (#5612). These set what the platform's own tools read, so `adb`, `avdmanager` and
 `simctl` can see the same devices:
