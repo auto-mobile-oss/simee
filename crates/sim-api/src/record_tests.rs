@@ -14,10 +14,16 @@ use crate::record::{HOST, events};
 fn the_host_answers_as_the_recording_tests_host_does() {
     use sim_core::backend::{Declared, Support};
     for method in ["record_start", "record_stop"] {
-        assert_eq!(HOST.declared(method, Platform::Android), Declared { native: Support::All, stock: Support::All, mutating: true }, "{method}");
+        assert_eq!(
+            HOST.declared(method, Platform::Android),
+            Declared { native: Support::All, stock: Support::All, mutating: true },
+            "{method}"
+        );
     }
     assert!(HOST.read_only("keyboard", &json!({"device": "pixel"})));
-    for (method, p) in [("keyboard", json!({"hide": true})), ("tap", json!({"x": 1, "y": 1})), ("scroll", json!({})), ("type", json!({"text": "a"}))] {
+    for (method, p) in
+        [("keyboard", json!({"hide": true})), ("tap", json!({"x": 1, "y": 1})), ("scroll", json!({})), ("type", json!({"text": "a"}))]
+    {
         assert!(!HOST.read_only(method, &p), "{method} {p}");
     }
 }
@@ -111,8 +117,9 @@ impl crate::stream::Media for OneFrame {
     ) -> Result<(), String> {
         use std::time::Duration;
         // The SPS of a 96x160 picture, its PPS and a slice.
-        const IDR: &[u8] =
-            &[0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0xda, 0x18, 0x56, 0x80, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1, 0x65, 0x88, 1, 0, 7];
+        const IDR: &[u8] = &[
+            0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0xda, 0x18, 0x56, 0x80, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1, 0x65, 0x88, 1, 0, 7,
+        ];
         let (pts, encode_time) = (Duration::ZERO, Duration::ZERO);
         let unit = sim_encode::stream::AccessUnit { data: IDR.to_vec(), pts, keyframe: true, heartbeat: false, encode_time };
         if sink(unit).map_err(|e| e.to_string())? == sim_encode::stream::Flow::Stop {
@@ -133,8 +140,8 @@ fn the_dispatcher_writes_the_event_of_a_real_call_and_nothing_for_a_read_or_anot
 
     use sim_android::testing::fake_emulator;
     use sim_api_record::testing::Recording;
-    use sim_core::form_factor::FormFactor;
     use sim_core::device::DeviceState;
+    use sim_core::form_factor::FormFactor;
 
     let root = sim_core::scratch::Scratch::short("sa-ev");
     let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");

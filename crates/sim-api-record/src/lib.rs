@@ -62,10 +62,10 @@ mod rotation;
 #[cfg(test)]
 mod rotation_tests;
 mod segments;
-pub(crate) mod status;
-mod stock;
 #[cfg(all(test, unix))]
 mod stale_socket;
+pub(crate) mod status;
+mod stock;
 mod take;
 #[cfg(test)]
 mod test_host;
@@ -799,8 +799,8 @@ impl Recorders {
                 other => Err(format!("`{other}` isn't served on owner.sock")),
             }
         });
-        let server =
-            owner::serve(self.host, &guard.info().socket, handler).map_err(|e| format!("recorder owner: {}: {e}", guard.info().socket.display()))?;
+        let server = owner::serve(self.host, &guard.info().socket, handler)
+            .map_err(|e| format!("recorder owner: {}: {e}", guard.info().socket.display()))?;
         self.owned().insert(device.to_owned(), Owned { _guard: guard, _server: server, busy: 0 });
         self.recorder_started();
         Ok(())

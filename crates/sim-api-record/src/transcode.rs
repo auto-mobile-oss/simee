@@ -406,9 +406,7 @@ fn next_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Op
 /// The next recording whose kept audio waits for a retry and `tried` doesn't hold.
 fn next_audio_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Option<Manifest>, String> {
     let next = store.list(None).map_err(|e| e.to_string())?.into_iter().find(|m| {
-        is_audio_pending(m)
-            && !tried.contains(&(m.device.id.clone(), m.id.clone()))
-            && !crate::has_live_owner(store, &m.device.id, &m.id)
+        is_audio_pending(m) && !tried.contains(&(m.device.id.clone(), m.id.clone())) && !crate::has_live_owner(store, &m.device.id, &m.id)
     });
     Ok(next)
 }

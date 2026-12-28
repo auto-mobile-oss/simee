@@ -108,8 +108,7 @@ pub(super) fn acquire(host: &'static dyn Host, store: &RecordingStore, device: &
             Ok(()) => {
                 // A file here is a dead owner's: gone before the new one's is written.
                 let _ = std::fs::remove_file(dir.join(INFO));
-                let info =
-                    Info { pid: std::process::id(), started_unix_ms: super::wall_ns() / 1_000_000, socket, build: host.build() };
+                let info = Info { pid: std::process::id(), started_unix_ms: super::wall_ns() / 1_000_000, socket, build: host.build() };
                 let bytes = serde_json::to_vec(&info).map_err(io::Error::other)?;
                 let tmp = dir.join(format!(".{INFO}.tmp"));
                 std::fs::write(&tmp, bytes)?;

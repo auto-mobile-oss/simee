@@ -1330,7 +1330,7 @@ mod owners {
 
     fn limited(rig: &Rig, limits: Limits) -> Arc<Recorders> {
         Recorders::with_limits(
-&crate::test_host::HOST,
+            &crate::test_host::HOST,
             rig.root.0.join("recordings"),
             rig.clock.clone(),
             rig.media.clone(),
@@ -1403,7 +1403,9 @@ mod owners {
     #[test]
     fn a_start_that_reaches_a_process_that_let_go_of_the_device_takes_the_lock_again_first() {
         let rig = Rig::new();
-        let Role::Owner(guard) = owner::acquire(&crate::test_host::HOST, &rig.rec.store, "pixel").unwrap() else { panic!("the first asker owns") };
+        let Role::Owner(guard) = owner::acquire(&crate::test_host::HOST, &rig.rec.store, "pixel").unwrap() else {
+            panic!("the first asker owns")
+        };
         let socket = guard.info().socket.clone();
         rig.rec.own("pixel", guard).unwrap();
         // A client that connected while this process owned the device.
@@ -1424,7 +1426,9 @@ mod owners {
     #[test]
     fn letting_go_of_an_idle_device_checks_takes_and_calls_under_one_hold_of_the_registry() {
         let rig = Rig::new();
-        let Role::Owner(guard) = owner::acquire(&crate::test_host::HOST, &rig.rec.store, "pixel").unwrap() else { panic!("the first asker owns") };
+        let Role::Owner(guard) = owner::acquire(&crate::test_host::HOST, &rig.rec.store, "pixel").unwrap() else {
+            panic!("the first asker owns")
+        };
         rig.rec.own("pixel", guard).unwrap();
         // A start that finds the registry locked is mid-claim. While the takes are being read, it
         // must not be able to claim the device and then lose the lock to a stale answer.
@@ -1643,7 +1647,7 @@ mod owners {
     fn a_bad_quota_variable_is_said_not_ignored() {
         let rig = Rig::new();
         let rec = Recorders::with_limits(
-&crate::test_host::HOST,
+            &crate::test_host::HOST,
             rig.root.0.join("recordings"),
             rig.clock.clone(),
             rig.media.clone(),
@@ -1707,16 +1711,20 @@ mod owners {
         let id = id_of(&a.start(json!({})));
         let info = owner::find(&a.rec.store, "pixel").unwrap();
         let sent = owner::call(
-&crate::test_host::HOST,
+            &crate::test_host::HOST,
             &info,
             FEED,
             &json!({"device": "pixel", "track": "events", "mono_ns": sim_hostclock::mono_ns(), "line": {"type": "tap"}, "dropped": 7}),
         )
         .unwrap();
         assert_eq!(sent, json!({"fed": 1}));
-        let err = owner::call(&crate::test_host::HOST, &info, FEED, &json!({"device": "pixel", "track": "logs", "mono_ns": 1, "line": {}})).unwrap_err();
+        let err = owner::call(&crate::test_host::HOST, &info, FEED, &json!({"device": "pixel", "track": "logs", "mono_ns": 1, "line": {}}))
+            .unwrap_err();
         assert!(err.contains("isn't fed to recordings"), "{err}");
-        assert!(owner::call(&crate::test_host::HOST, &info, FEED, &json!({"device": "pixel", "track": "events", "mono_ns": 1, "line": 3})).is_err());
+        assert!(
+            owner::call(&crate::test_host::HOST, &info, FEED, &json!({"device": "pixel", "track": "events", "mono_ns": 1, "line": 3}))
+                .is_err()
+        );
         assert!(
             owner::call(&crate::test_host::HOST, &info, "devices", &json!({})).unwrap_err().contains("isn't served on owner.sock"),
             "only the owner's methods are served"
@@ -1965,7 +1973,7 @@ mod flows {
         let info = owner::find(&a.rec.store, "pixel").unwrap();
         let line = json!({"method": "GET", "url": "https://api.test/x", "dur_ns": 1});
         let fed = owner::call(
-&crate::test_host::HOST,
+            &crate::test_host::HOST,
             &info,
             FEED,
             &json!({"device": "pixel", "track": "network", "mono_ns": take.origin_mono_ns, "line": line, "dropped": 3}),
