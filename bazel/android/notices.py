@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An app's third-party notices, in the format AboutLibraries' Gradle plugin writes.
 
-The file scripts/ondevice-bazel-pin.py keeps (protoviewer/notices.json) says what each Maven
+The file scripts/ondevice-bazel-pin.py keeps (an app's notices.json) says what each Maven
 artifact's POM does: its name, owner and license. Bazel runs this to make the app's resource from
 it, and fails when the file isn't the artifacts the app packages (bazel/android/notices.bzl).
 """
@@ -105,13 +105,27 @@ def problems(notices, artifacts, licenses):
     return out
 
 
+def as_text(app, notices, licenses):
+    """The notices as a file somebody reads: `app`, each library, then every license text they need."""
+    used = sorted({"Apache-2.0"} | {l for n in notices for l in n["licenses"]})
+    lines = [f"{app}, by the simee and AutoMobile authors and contributors: Apache-2.0", "https://github.com/auto-mobile-oss/simee", ""]
+    lines += ["It is built with these libraries. The text of each license is below.", ""]
+    for n in sorted(notices, key=lambda n: n["uniqueId"]):
+        by = ", ".join(d["name"] for d in n["developers"] if "name" in d) or n.get("organization", {}).get("name", "")
+        lines.append(f"{n['uniqueId']} {n['artifactVersion']}{f', {by}' if by else ''}: {', '.join(n['licenses'])}")
+    for spdx in used:
+        lines += ["", "=" * 78, f"{spdx}: {licenses[spdx]['name']}", licenses[spdx]["url"], "=" * 78, "", licenses[spdx]["content"].strip("\n")]
+    return "\n".join(lines) + "\n"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--artifacts", type=Path, required=True)
     p.add_argument("--pins", type=Path, required=True)
     p.add_argument("--notices", type=Path, required=True)
-    p.add_argument("--license", type=Path, action="append", default=[])
+    p.add_argument("--license", type=Path, nargs="+", default=[])
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--text", metavar="APP", help="write a text file about APP, license texts and all, not AboutLibraries' JSON")
     args = p.parse_args()
     licenses = {}
     for f in args.license:
@@ -124,6 +138,9 @@ def main():
         print("notices: " + "\nnotices: ".join(found), file=sys.stderr)
         print("notices: run scripts/ondevice-bazel-pin.py; a new license is reviewed first (docs/bazel.md)", file=sys.stderr)
         return 1
+    if args.text:
+        args.out.write_text(as_text(args.text, notices, licenses), encoding="utf-8")
+        return 0
     args.out.write_text(json.dumps({"libraries": notices, "licenses": licenses}, ensure_ascii=False, separators=(",", ":")))
     return 0
 

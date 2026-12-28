@@ -164,9 +164,13 @@ Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, c
 `map` one. The app stamped from a template is about its size.
 
 R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
-`base` was 25,533,103 B. A prototype names its icons in its spec, where R8 can't see them, so
+`base` was 25,557,679 B. A prototype names its icons in its spec, where R8 can't see them, so
 `prototype-app-shell/icon_keep_rules.py` writes the rules that keep them from the contract's `iconName`, and the
 `shrunk_icons` tests fail when a template lacks one.
+
+The licenses of the libraries in an app, full texts included, are in the APK as `assets/licenses.txt`
+(`unzip -p app.apk assets/licenses.txt`), which stamping keeps (#5713). A template's build fails when it links a
+library whose license nobody read (docs/bazel.md "License notices").
 
 A spec whose template isn't built is refused with that template's name. An APK says in its `capabilities.json`
 which template it is. simee takes `--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process
@@ -239,7 +243,7 @@ says which way a call went: `host_art`, `ctrlproxy` or `prototype_agent`.
 | Change | What happens |
 | --- | --- |
 | `/data`, `/state` or a whole node (`replaceNode`) | `patch` changes the running app; it keeps the rest of its state |
-| anything else: the window, the theme, storage, the requirements, an asset, the label | `patch` refuses it and says so; `show` the new spec, which starts a new app with the spec's own state (`restarted: true`) |
+| anything else: the window, the theme, storage, the requirements, an asset, the label | `patch` refuses it and says so; `show` the new spec, which starts a new app with the spec's own state (`restarted: true`); its revisions go on from the last |
 
 - A patch's `screen` says when the change was on the screen: `first_frame_ms` and `last_frame_ms` count from the request's arrival in
   the app, `texts` is what the screen says then, and `settled` is false for an animation that goes on. It is null when the app

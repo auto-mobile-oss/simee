@@ -602,6 +602,10 @@ Android checks (Apple silicon): `cargo run -p simee-emu -- -avd <name> -show-ker
 both e2e suites need no `--test-threads=1`: under `cargo test` the tests that drive the front app share one in-process lock (`FRONT_APP`), and under nextest, which runs each test in its own process so that lock serializes nothing, `.config/nextest.toml`'s `device` test group (`max-threads = 1`) runs `binary(e2e)`, `binary(e2e_android)` and `binary(parity_backend)` one test at a time, across binaries too, so the e2e and parity suites can run in one nextest invocation against one device (#3449);
 `scripts/automobile-harness-android.sh [--gate | --gate-record] emulator-5554` (AutoMobile's tools against emu).
 
+Prototypes on host ART (Apple silicon, needs [host_app](host-app.md)'s runtime):
+`SIMEE_E2E_PROTOTYPE_TEMPLATE=<template.apk> cargo nextest run -p simee --test e2e_prototype_host_art --run-ignored all`. With
+`SIMEE_E2E_AVD=<avd>`, a booted AVD whose CtrlProxy is enabled, the same calls go there too and the answers are compared.
+
 Many devices of both platforms at once: `scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556`
 runs each harness through one private AutoMobile daemon, one session per device.
 
