@@ -116,8 +116,8 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
   (`tooling_sdk`), the platform's default.
 - **Changing one moves nothing.** `doctor` says when the usual AVD directory still has devices.
   `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`; Android only so far). Moving the files is tested on
-  APFS, exFAT, ext4, XFS, Btrfs, tmpfs, overlay and NFS 4.2; booting a device from exFAT, or after a move to another
-  volume, has not passed a test yet.
+  APFS, exFAT, ext4, XFS, Btrfs, tmpfs, overlay and NFS 4.2. On Linux with KVM a device moved to XFS and then to exFAT
+  booted on each with its data; no boot after a move to another volume has been tested on macOS.
 - For other tools in your own shell, `doctor` prints the `export` line. `emu` reads simee's variables itself.
 - An SDK directory that doesn't exist yet is where installs go.
 - `identity` and `doctor` list these too: `avd`, `android_sdk` and, on a Mac, `ios_device_set` (`path` is null for the
