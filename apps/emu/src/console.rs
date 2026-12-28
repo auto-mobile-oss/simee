@@ -1818,8 +1818,10 @@ impl Advertisement {
         prune_stale(dir);
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
+        let process = i32::try_from(std::process::id()).ok().and_then(emu_avd::process_identity);
+        let process = process.map(|p| format!("{}={p}\n", emu_avd::PROCESS_KEY)).unwrap_or_default();
         let body = format!(
-            "port.serial={}\nport.adb={}\navd.name={avd_name}\navd.id={}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{}={}\n{extra}",
+            "port.serial={}\nport.adb={}\navd.name={avd_name}\navd.id={}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{process}{}={}\n{extra}",
             who.console,
             who.adb,
             who.id.unwrap_or(avd_name),
@@ -1897,8 +1899,10 @@ fn prune_stale(dir: &std::path::Path) {
             let _ = std::fs::remove_file(e.path());
             continue;
         }
-        let Some(running) = std::fs::read_to_string(e.path()).ok().and_then(|t| emu_avd::Running::parse(&name, &t)) else { continue };
-        if running.simee && !running.alive() {
+        let Some((running, live)) = std::fs::read_to_string(e.path()).ok().and_then(|t| emu_avd::Running::parse_live(&name, &t)) else {
+            continue;
+        };
+        if running.simee && !live {
             let _ = std::fs::remove_file(e.path());
         }
     }
