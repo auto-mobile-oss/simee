@@ -9,7 +9,8 @@
 #
 # 1. A first boot, then a second one, each from an empty page cache.
 # 2. A stop with `simee shutdown` and one with SIGINT, each right after the guest wrote 400 MB.
-# 3. All devices at once against one after another, from an empty page cache, <rounds> times.
+# 3. What a guest's fsync costs, and a boot, with `-disk-cache fsync` against the default.
+# 4. All devices at once against one after another, from an empty page cache, <rounds> times.
 #
 # SLOW_BOOT_TIMEOUT: seconds `simee boot` may take, in place of its default, to see how long a boot
 # takes that the default ends.
@@ -147,6 +148,31 @@ stop_all() {
   for ((i = 1; i <= devices; i++)); do timeout 900 "$simee" shutdown "slow$i" >/dev/null 2>&1 || true; done
   for ((i = 1; i <= devices; i++)); do while [ -n "$(pid_of "slow$i")" ]; do sleep 0.2; done; done
 }
+echo "::group::Guest flushes"
+real_emu=$(realpath "$(dirname "$simee")/emu")
+mkdir "$work/fsync"
+printf '#!/bin/sh\nexec "%s" "$@" -disk-cache fsync\n' "$real_emu" >"$work/fsync/emu"
+chmod +x "$work/fsync/emu"
+for cache in unsafe fsync; do
+  use=$real_emu
+  [ "$cache" = unsafe ] || use=$work/fsync/emu
+  cold
+  SIMEE_EMU=$use boot slow1 "cache-$cache"
+  judge
+  note "Boot, -disk-cache $cache" "$(secs "$ms") s" "$said"
+  # The flag reached emu.
+  tr '\0' ' ' <"/proc/$(pid_of slow1)/cmdline" | grep -c -- '-disk-cache fsync' || [ "$cache" = unsafe ]
+  serial=$(sed -n "s/^emu: slow1 on \(emulator-[0-9]*\) .*/\1/p" "$ANDROID_AVD_HOME/slow1.avd/simee/emu.log" | tail -1)
+  # shellcheck disable=SC2016 # the guest's shell expands it
+  flush='i=0; while [ $i -lt 100 ]; do dd if=/dev/zero of=/data/local/tmp/f bs=4096 count=1 conv=fsync 2>/dev/null; i=$((i+1)); done'
+  start=$(now)
+  timeout 900 "$adb_bin" -s "$serial" shell "$flush" || failed=1
+  note "100 small files written with fsync, -disk-cache $cache" "$(secs $(($(now) - start))) s" ""
+  timeout 900 "$simee" shutdown slow1
+  while [ -n "$(pid_of slow1)" ]; do sleep 0.2; done
+done
+echo "::endgroup::"
+
 echo "::group::Several devices"
 for ((i = 2; i <= devices; i++)); do
   boot "slow$i" "prepare-$i"
