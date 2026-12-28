@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: ${{ fromJSON(inputs.runners == '6' && '[1,2,3,4,5,6]' || inputs.runners == '3' && '[1,2,3]' || inputs.runners == '2' && '[1,2]' || '[1,2,3,4,5,6,7]') }}
+        n: ${{ fromJSON(inputs.runners == '6' && '[1,2,3,4,5,6]' || inputs.runners == '3' && '[1,2,3]' || inputs.runners == '2' && '[1,2]' || '[7]') }}
     steps:
       # The runner exports ANDROID_SDK_ROOT for its preinstalled SDK, and emu prefers it, so both point at ours.
       - name: Paths
@@ -117,7 +117,7 @@ jobs:
           # One-off: runner 7 has a round where emu is killed with SIGSEGV, for its core and backtrace.
           if [ "$OFFSET" = 7 ]; then
             ROUNDS=1
-            ( while sleep 5; do p=$(pgrep -x emu | head -1); [ -z "$p" ] || { sleep 60; kill -SEGV "$p"; echo "killed $p"; break; }; done ) &
+            ( while sleep 5; do p=$(pgrep -f -- '^[^ ]*emu -avd bench-drivers' | head -1); [ -z "$p" ] || { sleep 60; kill -SEGV "$p"; echo "killed $p"; break; }; done ) &
           fi
           export BENCH_DEADLINE=$(($(date +%s) + 170 * 60))
           scripts/bench/driver-compare.sh --arms "$ARMS" --api "${IMAGE%%-*}" --tag "${IMAGE#*-}" --rounds "$ROUNDS" \
