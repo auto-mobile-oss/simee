@@ -28,17 +28,19 @@ pub struct Wanted {
     pub app: Option<String>,
     pub title: Option<String>,
     pub text: Option<String>,
-    /// Part of the title or the text.
+    /// Part of the title, the text or what else the notification draws.
     pub contains: Option<String>,
 }
 
 /// A notification as [`Wanted`] compares it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Item<'a> {
     pub key: Option<&'a str>,
     pub app: Option<&'a str>,
     pub title: Option<&'a str>,
     pub text: Option<&'a str>,
+    /// What else its row draws: Android's styles have a big text, lines, messages and senders.
+    pub drawn: Vec<&'a str>,
 }
 
 /// Whether two texts are the same to a reader: case and runs of spaces aside.
@@ -57,11 +59,11 @@ impl Wanted {
     }
 
     /// Whether `n` is of the app asked for, if one is.
-    pub fn of_app(&self, n: Item<'_>) -> bool {
+    pub fn of_app(&self, n: &Item<'_>) -> bool {
         self.app.as_deref().is_none_or(|a| n.app.is_some_and(|n| same(a, n)))
     }
 
-    fn takes(&self, n: Item<'_>, whole: bool) -> bool {
+    fn takes(&self, n: &Item<'_>, whole: bool) -> bool {
         let is = |want: &Option<String>, has: Option<&str>| want.as_deref().is_none_or(|w| has.is_some_and(|h| same(w, h)));
         let part = |w: &str, has: Option<&str>| has.is_some_and(|h| plain(h).contains(&plain(w)));
         let reads =
@@ -70,13 +72,13 @@ impl Wanted {
             && self.of_app(n)
             && reads(&self.title, n.title)
             && reads(&self.text, n.text)
-            && self.contains.as_deref().is_none_or(|c| part(c, n.title) || part(c, n.text))
+            && self.contains.as_deref().is_none_or(|c| part(c, n.title) || part(c, n.text) || n.drawn.iter().any(|d| part(c, Some(d))))
     }
 
     /// The items asked for, in order: those whose title and text are the given ones, else those
     /// that hold them.
     pub fn pick<'t, T>(&self, items: &'t [T], view: impl Fn(&T) -> Item<'_>) -> Vec<&'t T> {
-        let found = |whole| items.iter().filter(|i| self.takes(view(i), whole)).collect::<Vec<_>>();
+        let found = |whole| items.iter().filter(|i| self.takes(&view(i), whole)).collect::<Vec<_>>();
         let exact = found(true);
         if exact.is_empty() { found(false) } else { exact }
     }
@@ -212,7 +214,7 @@ pub struct TrayRow {
 
 impl TrayRow {
     pub fn item(&self) -> Item<'_> {
-        Item { key: None, app: self.app.as_deref(), title: self.title.as_deref(), text: self.text.as_deref() }
+        Item { key: None, app: self.app.as_deref(), title: self.title.as_deref(), text: self.text.as_deref(), drawn: Vec::new() }
     }
 
     /// Whether it reads as `other` does, wherever it is.
@@ -222,7 +224,7 @@ impl TrayRow {
 
     /// A stack that may hold what `wanted` asks for under the notification on its top.
     pub fn hides(&self, wanted: &Wanted) -> bool {
-        self.stacked && wanted.by_content() && wanted.of_app(self.item())
+        self.stacked && wanted.by_content() && wanted.of_app(&self.item())
     }
 
     pub fn to_json(&self) -> Value {

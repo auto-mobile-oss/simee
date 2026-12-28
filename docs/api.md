@@ -78,7 +78,7 @@ default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
 | What | Flag | Variable | `host.toml` | Default |
 | --- | --- | --- | --- | --- |
 | State | `--state-dir` | `SIMEE_STATE_DIR` | `state_dir` | above |
-| Cache: what simee can make again (built helpers, unpacked kernels, renderer checks) | `--cache-dir` | `SIMEE_CACHE_DIR` | `cache_dir` | `~/Library/Caches/simee`, on Linux too |
+| Cache: what simee can make again (built helpers, unpacked kernels, renderer checks; when redirected, also Mesa's compiled shaders) | `--cache-dir` | `SIMEE_CACHE_DIR` | `cache_dir` | `~/Library/Caches/simee`, on Linux too |
 | Kept downloads: SDK packages (`sdk/`) and iOS runtime images (`runtimes/`), and `install.sh`'s release archives (`simee/`), looked at before downloading | `--download-dir` | `SIMEE_DOWNLOAD_DIR` | `download_dir` | none are kept |
 | Run: locks (console ports, disk files), network segments, sockets whose own path would be too long | `--run-dir` | `SIMEE_RUN_DIR` | `run_dir` | locks in `~/Library/Caches/simee`, segments in `$XDG_RUNTIME_DIR/simee` or `~/.simee/run`, sockets in `/tmp/simee-<uid>` |
 | Performance store, recordings | | `SIMEE_PERF_DIR` | | `SIMEE_STATE_DIR/perf`, else `~/.simee/perf` |

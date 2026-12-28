@@ -71,7 +71,7 @@ fn a_listed_notification_finds_its_own_row() {
 fn a_whole_title_wins_over_a_part() {
     let titles = ["Build done", "Build", "Sync"];
     fn view<'a>(t: &'a &'static str) -> Item<'a> {
-        Item { key: Some("k"), app: Some("a.b"), title: Some(*t), text: Some("Twelve  tests") }
+        Item { key: Some("k"), app: Some("a.b"), title: Some(*t), text: Some("Twelve  tests"), drawn: vec!["Ada Lovelace"] }
     }
     let ask = |w: Wanted| w.pick(&titles, view).into_iter().copied().collect::<Vec<_>>();
     let some = |s: &str| Some(s.to_owned());
@@ -131,4 +131,15 @@ fn a_captured_notification_center_reads() {
     ));
     let rows: Vec<_> = tray_rows(&f).iter().map(TrayRow::to_json).collect();
     assert_eq!(rows, [json!({"app": "MESSAGES", "title": "Lane 16148", "text": "Capture notification", "time": "now", "stacked": false})]);
+}
+
+#[test]
+fn contains_takes_what_a_style_draws_and_title_and_text_do_not() {
+    fn view<'a>(t: &'a (&'static str, &'static str)) -> Item<'a> {
+        Item { title: Some("1 new update"), text: Some(t.0), drawn: vec![t.1], ..Item::default() }
+    }
+    let all = [("account", "Order 5518"), ("account", "Order 5519")];
+    let pick = |w: Wanted| w.pick(&all, view).len();
+    assert_eq!(pick(Wanted { contains: Some("order  5519".into()), ..Wanted::default() }), 1);
+    assert_eq!(pick(Wanted { text: Some("5519".into()), ..Wanted::default() }), 0);
 }

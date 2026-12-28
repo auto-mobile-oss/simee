@@ -2393,7 +2393,7 @@ enum Cmd {
         title: Option<String>,
         #[arg(long)]
         text: Option<String>,
-        /// Part of its title or text.
+        /// Part of its title or text; on Android also of what its style draws (a big text, a line, a message or its sender).
         #[arg(long)]
         contains: Option<String>,
         /// The label of the action button to press (tap, reply).
