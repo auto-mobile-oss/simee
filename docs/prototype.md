@@ -702,11 +702,14 @@ mismatch and on a fixture that now matches but is still listed
 | `select` | a pop-up button with the system menu |
 | `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
+| `tabBar`, `bottomNav` | `UITabBar` |
+| `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
 | `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
 
 Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
-option already chosen still runs `onTap`. A list item's trailing switch, the bars, dialogs, menus and
-sheets are still drawn as Material. Android's look is Material 3 either way.
+option already chosen still runs `onTap`. The tag of a tab bar names the bar, and
+its items go by their labels; `onScroll: minimize` leaves their icons, still named. A list item's trailing switch, dialogs, menus and sheets are
+still drawn as Material. Android's look is Material 3 either way.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
 it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where
