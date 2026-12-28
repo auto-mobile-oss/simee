@@ -41,6 +41,16 @@ pub fn take(path: &Path, timeout: Duration, waiting: &dyn Fn(), canceled: &dyn F
     }
 }
 
+/// The lock at `path` if nobody has it, without waiting. Its directory has to be there.
+pub fn try_take(path: &Path) -> Result<Option<Lock>> {
+    let file = OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(Error::io(path))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Lock(file))),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(Error::io(path)(e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
