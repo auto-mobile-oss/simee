@@ -5,7 +5,8 @@
 #   scripts/ci/x86-native-graphics.sh <emu> <adb> <avd> <output dir>
 #
 # 1. A first boot to `sys.boot_completed`, the launcher drawn in a screenshot, swipes that change
-#    the screen, a list drawn with Compose scrolled, and a guest reboot that completes too.
+#    the screen, an app opened that emu's own screenshot shows as Android's does, its list, drawn
+#    with Compose, scrolled, and a guest reboot that completes too.
 # 2. A stop on SIGINT, in order, and a second boot timed from launch.
 # No boot may crash an Android service that draws, or fault the guest kernel.
 set -euo pipefail
@@ -57,6 +58,18 @@ shot() {
   fail "the screen never showed what $1 should"
 }
 
+# host_shows <png>: emu's own screenshot shows what Android's does (kept as <png>), tried for a minute.
+# A renderer that doesn't say which buffer it posted last leaves emu on an old frame (#4714).
+host_shows() {
+  local until=$(($(date +%s) + 60)) host=${1%.png}-host.png
+  while [ "$(date +%s)" -lt "$until" ]; do
+    if adb exec-out screencap -p >"$1" 2>/dev/null && adb emu screenshot "$(realpath "$out")/${host##*/}" >/dev/null &&
+      python3 -I "$here/png-drawn.py" "$host" 0 "$1"; then return; fi
+    sleep 1
+  done
+  fail "emu's screenshot never showed what Android's does ($1)"
+}
+
 "$adb_bin" start-server
 echo "::group::First boot"
 boot "$out/first.log"
@@ -85,6 +98,7 @@ sleep 3
 adb shell dumpsys activity activities | grep ResumedActivity | tee "$out/compose.txt"
 grep -q SpaActivity "$out/compose.txt" || fail "the Compose list isn't in front"
 shot "$out/compose.png" 20000
+host_shows "$out/compose-guest.png"
 for _ in 1 2 3 4 5; do adb shell 'input swipe 360 1000 360 300 150'; done
 sleep 1
 shot "$out/compose-scrolled.png" 20000

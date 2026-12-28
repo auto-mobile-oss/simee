@@ -302,6 +302,8 @@ pub struct Options {
     fps: u32,
     max_size: Option<u32>,
     bitrate: u32,
+    /// The bitrate it named, itself or by `quality`, which an encoder already running doesn't take.
+    bitrate_asked: Option<u32>,
     lease: Option<Duration>,
     /// How long it records before it ends itself (#4771).
     max_duration: Option<Duration>,
@@ -355,6 +357,7 @@ pub fn options(p: &Value) -> Result<Options, String> {
         fps: fps.unwrap_or(30),
         max_size: Some(max_size.unwrap_or(1280)).filter(|&m| m > 0),
         bitrate: bitrate.unwrap_or(2_500_000),
+        bitrate_asked: bitrate,
         lease: (lease_s > 0).then(|| Duration::from_secs(lease_s)),
         max_duration: max_duration_s.map(Duration::from_secs),
         keep: opt_bool(p, "keep")?,
@@ -1047,8 +1050,15 @@ impl Recorders {
             "max_duration_s": options.max_duration.map(|d| d.as_secs()),
             "fps": config.fps,
             "max_size": config.max_size,
+            "bitrate": config.bitrate_bps,
             "dir": take.dir,
         });
+        if let Some(asked) = options.bitrate_asked.filter(|&b| shared && b != config.bitrate_bps) {
+            started["bitrate_note"] = json!(format!(
+                "the bitrate asked for, {asked}, wasn't used: the running encoder this recording joined was opened at {} bit/s",
+                config.bitrate_bps
+            ));
+        }
         if options.audio {
             started["audio"] = json!(true);
         }
