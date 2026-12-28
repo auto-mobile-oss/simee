@@ -5,11 +5,15 @@
 //! The agent takes newline-delimited JSON, its first line a `hello` with the launch's token
 //! (`sim_core::prototype_agent`). It dismisses what it shows when its last connection closes, as
 //! CtrlProxy does, so the connection is kept between calls.
+//!
+//! An app stamped from a prototype has the same agent. Where this host runs it as a process of its own (host ART,
+//! #5769), the lines go over that process's pipes: it has no network, and what it writes is not trusted.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -22,6 +26,11 @@ use sim_prototype::revisions::Platform as ShownOn;
 const EVENT_BACKLOG: usize = 256;
 /// The longest line read from the agent (its own limit for a frame it takes).
 const MAX_LINE: usize = 64 << 20;
+/// The longest line read from an app on host ART (`StreamConnection.MAX_FRAME_BYTES`, its own limit for a frame it takes).
+#[cfg_attr(not(test), allow(dead_code))]
+const MAX_PIPE_LINE: usize = 16 << 20;
+/// How many lines of such an app wait to be read. Then it waits too.
+const PIPE_BACKLOG: usize = 4;
 /// What the agent calls the request CtrlProxy knows as [`INSPECT`]: one app shows one prototype.
 const AGENT_STATUS: &str = "get_prototype_status";
 const INSPECT: &str = "inspect_prototypes";
@@ -69,14 +78,14 @@ impl Link {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Link::CtrlProxy(_) => "CtrlProxy",
-            Link::Agent(_) => "the prototype agent",
+            Link::Agent(a) => a.home.name(),
         }
     }
 
     pub(super) fn shown_on(&self) -> ShownOn {
         match self {
             Link::CtrlProxy(_) => ShownOn::Android,
-            Link::Agent(_) => ShownOn::Ios,
+            Link::Agent(a) => a.home.platform(),
         }
     }
 
@@ -96,9 +105,10 @@ impl Link {
         }
         Some(match self {
             Link::CtrlProxy(_) => format!("this CtrlProxy doesn't decode `{kind}`: update the CtrlProxy app on the device"),
-            Link::Agent(_) => {
+            Link::Agent(Agent { home: Home::Simulator, .. }) => {
                 format!("this prototype agent doesn't decode `{kind}`: rebuild it (`scripts/ondevice-build.sh ios:prototype-agent`)")
             }
+            Link::Agent(_) => format!("an app on host ART doesn't decode `{kind}`"),
         })
     }
 
@@ -144,11 +154,34 @@ impl Link {
     }
 }
 
+/// Where an agent's app runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) enum Home {
+    Simulator,
+    HostArt,
+}
+
+impl Home {
+    fn name(self) -> &'static str {
+        match self {
+            Home::Simulator => "the prototype agent",
+            Home::HostArt => "the app on host ART",
+        }
+    }
+
+    fn platform(self) -> ShownOn {
+        match self {
+            Home::Simulator => ShownOn::Ios,
+            Home::HostArt => ShownOn::Android,
+        }
+    }
+}
+
 /// A connection to the prototype agent in one app.
 pub(crate) struct Agent {
-    reader: BufReader<TcpStream>,
-    /// The line being read: what came of it before a wait ran out.
-    partial: Vec<u8>,
+    home: Home,
+    wire: Box<dyn Wire>,
     supported: Vec<String>,
     events: VecDeque<Incoming>,
     next_id: u64,
@@ -166,15 +199,24 @@ impl Agent {
         let stream = TcpStream::connect_timeout(&addr, connect).map_err(|e| format!("{addr}: {e}"))?;
         stream.set_nodelay(true).ok();
         stream.set_write_timeout(Some(call)).map_err(|e| e.to_string())?;
-        let mut a = Agent {
-            reader: BufReader::new(stream),
-            partial: Vec::new(),
-            supported: Vec::new(),
-            events: VecDeque::new(),
-            next_id: 1,
-            call,
-            media_dir: None,
-        };
+        Agent::greet(Home::Simulator, Box::new(Socket { reader: BufReader::new(stream), partial: Vec::new() }), token, connect, call)
+    }
+
+    /// The agent of an app this host runs, over the pipes the app reads and writes; `connect` is how long it may take
+    /// to start and answer.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn over_pipes(
+        to: impl Write + Send + 'static,
+        from: impl Read + Send + 'static,
+        token: &str,
+        connect: Duration,
+        call: Duration,
+    ) -> Result<Agent, String> {
+        Agent::greet(Home::HostArt, Box::new(Pipes::new(to, from, call)?), token, connect, call)
+    }
+
+    fn greet(home: Home, wire: Box<dyn Wire>, token: &str, connect: Duration, call: Duration) -> Result<Agent, String> {
+        let mut a = Agent { home, wire, supported: Vec::new(), events: VecDeque::new(), next_id: 1, call, media_dir: None };
         a.send(&agent::hello(token)).map_err(|e| e.to_string())?;
         let line = a.line(Instant::now() + connect).map_err(|e| e.to_string())?.ok_or("it didn't answer its hello in time")?;
         a.supported = agent::parse_hello_result(&line)?.capabilities;
@@ -192,34 +234,20 @@ impl Agent {
     }
 
     fn send(&mut self, line: &str) -> Result<(), LinkError> {
-        self.reader.get_mut().write_all(line.as_bytes()).map_err(|e| LinkError::Dead(format!("sending to the prototype agent: {e}")))
+        self.wire.send(line).map_err(|e| LinkError::Dead(format!("sending to {}: {e}", self.home.name())))
     }
 
     /// The next line, or `None` when `end` passes first; what came of an unfinished one is kept.
     fn line(&mut self, end: Instant) -> Result<Option<String>, LinkError> {
-        loop {
-            // A zero read timeout is an error on some platforms.
-            let left = end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
-            self.reader.get_ref().set_read_timeout(Some(left)).map_err(|e| LinkError::Dead(e.to_string()))?;
-            let room = (MAX_LINE + 1).saturating_sub(self.partial.len()) as u64;
-            match self.reader.by_ref().take(room).read_until(b'\n', &mut self.partial) {
-                Ok(_) if self.partial.last() == Some(&b'\n') => {
-                    let line = std::mem::take(&mut self.partial);
-                    return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
-                }
-                Ok(_) if self.partial.len() > MAX_LINE => {
-                    return Err(LinkError::Dead(format!("the prototype agent sent a line over {MAX_LINE} bytes")));
-                }
-                Ok(_) => return Err(LinkError::Dead("the app with the prototype agent closed the connection".into())),
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    if Instant::now() >= end {
-                        return Ok(None);
-                    }
-                }
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(LinkError::Dead(format!("reading from the prototype agent: {e}"))),
-            }
-        }
+        self.wire.line(end).map_err(|broken| {
+            let who = self.home.name();
+            LinkError::Dead(match broken {
+                Broken::Closed if self.home == Home::Simulator => "the app with the prototype agent closed the connection".into(),
+                Broken::Closed => format!("{who} ended"),
+                Broken::TooLong(max) => format!("{who} sent a line over {max} bytes"),
+                Broken::Io(e) => format!("reading from {who}: {e}"),
+            })
+        })
     }
 
     /// The next frame, or `None` when `end` passes first. A line that is no frame is skipped.
@@ -259,7 +287,8 @@ impl Agent {
         loop {
             let Some(message) = self.read(end)? else {
                 return Err(LinkError::Failed(format!(
-                    "the prototype agent didn't reply to {kind} within {}s (is the app paused or in the background?)",
+                    "{} didn't reply to {kind} within {}s (is the app paused or in the background?)",
+                    self.home.name(),
                     self.call.as_secs_f32()
                 )));
             };
@@ -283,3 +312,127 @@ impl Agent {
         }
     }
 }
+
+/// Why no more lines come.
+enum Broken {
+    Closed,
+    TooLong(usize),
+    Io(std::io::Error),
+}
+
+/// What an agent's lines go over.
+trait Wire: Send {
+    fn send(&mut self, line: &str) -> std::io::Result<()>;
+
+    /// The next line, or `None` when `end` passes first; what came of an unfinished one is kept.
+    fn line(&mut self, end: Instant) -> Result<Option<String>, Broken>;
+}
+
+struct Socket {
+    reader: BufReader<TcpStream>,
+    /// The line being read: what came of it before a wait ran out.
+    partial: Vec<u8>,
+}
+
+impl Wire for Socket {
+    fn send(&mut self, line: &str) -> std::io::Result<()> {
+        self.reader.get_mut().write_all(line.as_bytes())
+    }
+
+    fn line(&mut self, end: Instant) -> Result<Option<String>, Broken> {
+        loop {
+            // A zero read timeout is an error on some platforms.
+            let left = end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+            self.reader.get_ref().set_read_timeout(Some(left)).map_err(Broken::Io)?;
+            match fill_line(&mut self.reader, &mut self.partial, MAX_LINE) {
+                Ok(line) => return Ok(Some(line)),
+                Err(Broken::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    if Instant::now() >= end {
+                        return Ok(None);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// Reads on into `partial` until it is a whole line of at most `max` bytes, and takes it.
+fn fill_line(reader: &mut impl BufRead, partial: &mut Vec<u8>, max: usize) -> Result<String, Broken> {
+    loop {
+        let room = (max + 1).saturating_sub(partial.len()) as u64;
+        match reader.by_ref().take(room).read_until(b'\n', partial) {
+            Ok(_) if partial.last() == Some(&b'\n') => return Ok(String::from_utf8_lossy(&std::mem::take(partial)).into_owned()),
+            Ok(_) if partial.len() > max => return Err(Broken::TooLong(max)),
+            Ok(_) => return Err(Broken::Closed),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(Broken::Io(e)),
+        }
+    }
+}
+
+/// A process's pipes. A pipe has no timeouts, so a thread each reads and writes; both end with the process.
+struct Pipes {
+    lines: Receiver<Result<String, Broken>>,
+    out: SyncSender<Vec<u8>>,
+    written: Receiver<std::io::Result<()>>,
+    /// How long the process may take to read a line.
+    patience: Duration,
+}
+
+impl Pipes {
+    fn new(mut to: impl Write + Send + 'static, from: impl Read + Send + 'static, patience: Duration) -> Result<Pipes, String> {
+        let (said, lines) = sync_channel(PIPE_BACKLOG);
+        let (out, given) = sync_channel::<Vec<u8>>(0);
+        let (done, written) = sync_channel(1);
+        let thread = |name: &str| std::thread::Builder::new().name(name.into());
+        thread("prototype-read")
+            .spawn(move || {
+                let mut reader = BufReader::new(from);
+                loop {
+                    let line = fill_line(&mut reader, &mut Vec::new(), MAX_PIPE_LINE);
+                    let last = line.is_err();
+                    if said.send(line).is_err() || last {
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        thread("prototype-write")
+            .spawn(move || {
+                for line in given {
+                    let wrote = to.write_all(&line).and_then(|()| to.flush());
+                    let last = wrote.is_err();
+                    if done.send(wrote).is_err() || last {
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Pipes { lines, out, written, patience })
+    }
+}
+
+impl Wire for Pipes {
+    fn send(&mut self, line: &str) -> std::io::Result<()> {
+        let ended = || std::io::Error::from(ErrorKind::BrokenPipe);
+        self.out.send(line.as_bytes().to_vec()).map_err(|_| ended())?;
+        match self.written.recv_timeout(self.patience) {
+            Ok(wrote) => wrote,
+            Err(RecvTimeoutError::Timeout) => Err(ErrorKind::TimedOut.into()),
+            Err(RecvTimeoutError::Disconnected) => Err(ended()),
+        }
+    }
+
+    fn line(&mut self, end: Instant) -> Result<Option<String>, Broken> {
+        match self.lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(line) => line.map(Some),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(Broken::Closed),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "link_tests.rs"]
+mod tests;
