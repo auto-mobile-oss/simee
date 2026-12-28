@@ -2,7 +2,7 @@
     import SwiftUI
     import UIKit
 
-    // The dialog and the menu under `design: platform` (#4074).
+    // The dialog, the menu and the sheet under `design: platform` (#4074).
 
     /// A `menu` as the system's own, opened from an invisible button over its parent, so it has the
     /// system's placement, scrolling and dismissal.
@@ -170,7 +170,7 @@
         private var surface: some View {
             let shape = RoundedRectangle(cornerRadius: modern ? 34 : 14, style: .continuous)
             Group {
-                if palette.themed {
+                if model.spec?.theme?.colors != nil {
                     shape.fill(colors.surfaceHigh)
                 } else if #available(iOS 26, *) {
                     Color.clear.glassEffect(.regular, in: shape)
@@ -231,6 +231,129 @@
                 .buttonStyle(.plain)
                 .prototypeIdentifier(identifier)
             }
+        }
+    }
+
+    /// A `bottomSheet` that looks and moves like the system's. It isn't a presented one: UIKit would put
+    /// that above every other layer, so a dialog opened from the sheet and the host's dismiss control
+    /// would end up behind it.
+    @MainActor
+    struct PrototypePlatformSheetView: View {
+        let node: PrototypeNode
+        let child: PrototypeNode
+        let model: PrototypeModel
+        @Environment(\.prototypePalette) private var palette
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var settledHeight: Double?
+        @GestureState private var drag = 0.0
+
+        private static let space = "prototypePlatformSheet"
+
+        /// Since iOS 26 a sheet below its full height floats on glass, inset from the edges.
+        private var modern: Bool { if #available(iOS 26, *) { true } else { false } }
+
+        /// A full-height sheet ends below the status bar, unless the window or its bar already does.
+        private var topSpace: Double {
+            guard let window = model.spec?.window else { return 0 }
+            let chrome = PrototypeHostChrome(placementType: window.placement.type, chrome: window.chrome)
+            return chrome.escape ? Double(model.safeInsets.top) : 0
+        }
+
+        private var settling: Animation? {
+            let motion = PrototypeMotion(specMotion: model.spec?.motion, reduceMotion: reduceMotion)
+            return motion.spatial && !PrototypeRecordingMode.current.enabled ? .snappy(duration: 0.35) : nil
+        }
+
+        var body: some View {
+            GeometryReader { proxy in
+                let container = Swift.max(Double(proxy.size.height) - topSpace, 0)
+                let heights = prototypeSheetHeights(detents: node.detents ?? [], containerHeight: container)
+                let current = settledHeight ?? heights.first
+                let shown = current.map { Swift.min(Swift.max($0 - drag, 0), container) }
+                let inset = CGFloat(prototypePlatformSheetInset(height: shown, container: container, floats: modern))
+                ZStack(alignment: .bottom) {
+                    if let scrim = palette.sheetScrim(node.scrim).map({ Color($0) }) {
+                        scrim
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture { model.closeModal(node) }
+                            .accessibilityHidden(true)
+                    }
+                    VStack(spacing: 8) {
+                        if node.dragHandle ?? true {
+                            Capsule().fill(palette.sheetHandle.map { Color($0) } ?? Color(UIColor.tertiaryLabel))
+                                .frame(width: 36, height: 5).padding(.top, 5)
+                                .accessibilityHidden(true)
+                        }
+                        NodeView(node: child, model: model)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: shown.map { Swift.max(CGFloat($0) - inset, 0) }, alignment: .top)
+                    .modifier(PrototypePlatformSheetSurface(
+                        floating: inset > 0,
+                        color: model.spec?.theme?.colors == nil ? nil : palette.sheetSurface.map { Color($0) }
+                    ))
+                    .contentShape(Rectangle())
+                    .gesture(dragging(heights: heights, current: current), including: heights.isEmpty ? .subviews : .all)
+                    .padding([.horizontal, .bottom], inset)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .coordinateSpace(name: Self.space)
+                .onChange(of: heights) { _, _ in settledHeight = nil }
+                .animation(settling, value: settledHeight)
+                .animation(drag == 0 ? settling : nil, value: drag == 0)
+            }
+        }
+
+        private func dragging(heights: [Double], current: Double?) -> some Gesture {
+            DragGesture(coordinateSpace: .named(Self.space))
+                .updating($drag) { value, drag, _ in drag = Double(value.translation.height) }
+                .onEnded { value in
+                    guard let current else { return }
+                    if let height = settlePrototypeSheet(
+                        heights: heights, current: current, drag: Double(value.translation.height),
+                        dismissOnSwipe: node.dismissOnSwipe ?? true
+                    ) {
+                        settledHeight = height
+                    } else {
+                        model.closeModal(node)
+                    }
+                }
+        }
+    }
+
+    /// The sheet's fill and shape: glass while it floats, opaque with its bottom off the screen at full
+    /// height and before iOS 26. `color`, the surface of a theme with colors, stands in for both.
+    @MainActor
+    private struct PrototypePlatformSheetSurface: ViewModifier {
+        let floating: Bool
+        let color: Color?
+
+        private var shape: AnyShape {
+            if #available(iOS 26, *) {
+                let top = Edge.Corner.Style.fixed(34)
+                return floating
+                    // The bottom corners follow the display's.
+                    ? AnyShape(ConcentricRectangle(corners: .concentric(minimum: top), isUniform: false))
+                    : AnyShape(UnevenRoundedRectangle(
+                        topLeadingRadius: 34, topTrailingRadius: 34, style: .continuous
+                    ))
+            }
+            return AnyShape(UnevenRoundedRectangle(topLeadingRadius: 10, topTrailingRadius: 10, style: .continuous))
+        }
+
+        func body(content: Content) -> some View {
+            content
+                .background {
+                    if let color {
+                        color
+                    } else if #available(iOS 26, *), floating {
+                        Color.clear.glassEffect(.regular, in: shape)
+                    } else {
+                        Color(UIColor.systemBackground)
+                    }
+                }
+                .clipShape(shape)
         }
     }
 #endif
