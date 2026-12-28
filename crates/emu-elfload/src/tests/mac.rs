@@ -257,5 +257,5 @@ fn the_fixture_apps_library_is_the_one_made_here() {
         std::fs::write(path, &made.bytes).unwrap();
     }
     assert!(std::fs::read(path).unwrap() == made.bytes, "src/tests/libfixture.so is stale");
-    assert_eq!(on_load(&load(&made).unwrap()), 0x1_0001);
+    assert_eq!(on_load(&load(&made).unwrap()), 0x1_0006);
 }

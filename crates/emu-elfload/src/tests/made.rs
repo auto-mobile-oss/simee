@@ -114,7 +114,8 @@ impl Made {
         let mut m = Made::new();
         m.bytes[NAMES as usize + 34..][..NAME.len()].copy_from_slice(NAME);
         m.tag(10, 34 + NAME.len() as u64);
-        m.code(&[0x5280_0020, 0x72a0_0020, 0xd65f_03c0, 0x5280_0540, 0xd65f_03c0]); // and mov w0, #42; ret
+        // JNI_OnLoad answers 0x10006, as ART takes no 0x10001: mov w0, #6; movk w0, #1, lsl #16; ret; mov w0, #42; ret.
+        m.code(&[0x5280_00c0, 0x72a0_0020, 0xd65f_03c0, 0x5280_0540, 0xd65f_03c0]);
         m.symbol(1, 34, 0x12, 1, CODE + 12);
         m.put(SYMBOLS + 24 + 16, 8);
         m.symbol(3, 20, 0x11, 2, DATA);
