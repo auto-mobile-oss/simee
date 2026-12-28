@@ -39,7 +39,12 @@ boot() {
 }
 # Runs a line as the guest's root that ends the connection it comes over.
 as_root() {
-  "$adb_bin" -s "$serial" root >/dev/null
+  # Refused now and then right after a boot.
+  local try
+  for try in 1 2 3 4 5; do
+    ! timeout 10 "$adb_bin" -s "$serial" root >/dev/null 2>&1 || break
+    sleep "$try"
+  done
   sleep 2
   timeout 10 "$adb_bin" -s "$serial" wait-for-device
   timeout 5 "$adb_bin" -s "$serial" shell "$1" </dev/null >/dev/null 2>&1 || true

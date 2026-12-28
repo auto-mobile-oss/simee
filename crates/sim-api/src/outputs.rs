@@ -996,7 +996,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, items?: [object], media_sent?: string, item?: string, path?: string, bytes?: number, sha256?: string,
             into?: string, removed?: [string], device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
-            connected?: boolean, supported_commands?: [string]|null,
+            preview?: {running: boolean, url?: string, page_url?: string, port?: number}, connected?: boolean, supported_commands?: [string]|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",
             device_revision: number|null, time_ms: number, bytes: number}], events: {pending: number, last_sequence: number|null, dropped: number}|null}]|object,
             backend_used: "native"}"#,
@@ -1580,7 +1580,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, package?: string, activity?: string, start_ms?: number,
             steps: [{step: string, ok: boolean, ms: number, activity?: string, home?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
             screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
-            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean,
+            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean,
             refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi: number},
             runtime: {release: string, api: number}, pid: number, duration_ms: number, timeout_s: number, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),
@@ -1619,19 +1619,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
-            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string], label?: string, artifacts?: object, replayed?: boolean,
+            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string], label?: string, system_alert_policy?: object, artifacts?: object, replayed?: boolean,
             mcp?: {url: string, token_file?: string, token?: string}}"#,
     ),
     (
         "session_close",
         r#"{session: string, state: "closed"|"failed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
             lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, released: boolean, reset: boolean, clean: boolean, close_reason: string, reset_error?: string,
-            reset_left?: object, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", already_closed?: boolean, label?: string, created?: boolean, installed?: [string]}"#,
+            reset_left?: object, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", already_closed?: boolean, label?: string, system_alert_policy?: object, created?: boolean, installed?: [string]}"#,
     ),
     (
         "session_status",
         r#"{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
-            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, close_reason?: string, label?: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, close_reason?: string, label?: string, system_alert_policy?: object,
             released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object}|{state: "opening"}"#,
     ),
     (
@@ -1642,7 +1642,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "sessions",
         r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
-            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, close_reason?: string, label?: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, close_reason?: string, label?: string, system_alert_policy?: object,
             released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object}]}"#,
     ),
     (

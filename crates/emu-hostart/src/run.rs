@@ -100,6 +100,7 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
             runner_args: args,
             libraries: None,
             cwd: job.cwd,
+            confine: None,
             timeout: job.timeout,
             output_limit: job.output_limit,
             on_start: job.on_start,

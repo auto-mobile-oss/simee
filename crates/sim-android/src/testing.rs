@@ -130,7 +130,7 @@ pub fn fake_exiting_emulator(android: &Android, avd: &str) -> FakeEmulator {
 /// host until it shows the command line isn't enough: macOS's `/bin/sh` is a shim that execs the
 /// shell `/private/var/select/sh` names, so the line shows once before that second exec too
 /// (#1578). Once the script runs, every exec is behind it and the command line stays as it is.
-fn stock_stand_in(avd: &str) -> u32 {
+pub(crate) fn stock_stand_in(avd: &str) -> u32 {
     stand_in_under(std::path::Path::new("/bin/sh"), avd)
 }
 

@@ -36,7 +36,13 @@ const STEPS: [(&str, &str); 18] = [
 
 /// The answer of `simee host-app`, with whether it exited 0.
 fn host_app(args: &[&str]) -> (bool, Value) {
-    let out = Command::new(env!("CARGO_BIN_EXE_simee")).arg("host-app").args(args).arg("--json").output().expect("simee runs");
+    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+    simee.arg("host-app").args(args).arg("--json");
+    // Linux has no sandbox yet, and an app isn't run without one unasked.
+    if !cfg!(target_os = "macos") {
+        simee.arg("--no-sandbox");
+    }
+    let out = simee.output().expect("simee runs");
     let text = String::from_utf8_lossy(&out.stdout);
     let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
     (out.status.success(), v)
@@ -74,6 +80,7 @@ fn the_playgrounds_screens_are_walked() {
         let texts = v["steps"][i]["texts"].as_array().expect("texts");
         assert!(want.is_empty() || texts.iter().any(|t| t.as_str() == Some(want)), "after `{step}`, {want:?} isn't in {texts:?}");
     }
+    assert_eq!(v["sandboxed"], cfg!(target_os = "macos"));
     let picture = std::fs::read(&png).expect("the picture");
     assert!(picture.starts_with(b"\x89PNG") && picture.len() > 20_000, "a drawn screen: {} bytes", picture.len());
     assert!(!v["steps"][19]["elements"].as_array().expect("elements").is_empty());

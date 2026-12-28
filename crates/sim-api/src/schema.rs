@@ -348,7 +348,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
         "apk" | "activity" | "system_image" if method == "host_app" => Str,
         "steps" if method == "host_app" => Strings,
-        "strict" | "install" if method == "host_app" => Bool,
+        "strict" | "install" | "sandbox" if method == "host_app" => Bool,
         "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
@@ -461,6 +461,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "route" => Str,
         // `open_url`'s answer to iOS's "Open in <app>?" (#4472).
         "accept_prompt" => Bool,
+        // The URL carries a secret (#5518): `sim_core::redact::secret_url_field`'s methods.
+        "secret" => Bool,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "jobs" => Int,
         "user" if method == "install" => Doc,
@@ -1770,6 +1772,17 @@ mod tests {
         "base64",
         "plan",
     ];
+
+    /// #5518: a method that takes `secret` has a URL the redactor cuts, and the other way round.
+    #[test]
+    fn secret_goes_with_a_url_the_redactor_knows() {
+        for (method, ..) in METHODS {
+            let s = schema(method);
+            let field = sim_core::redact::secret_url_field(method);
+            assert_eq!(s["properties"].get("secret").is_some(), field.is_some(), "{method}");
+            assert!(field.is_none_or(|f| s["properties"].get(f).is_some()), "{method} has no {field:?}");
+        }
+    }
 
     #[test]
     fn every_text_like_parameter_is_redacted_or_reviewed() {

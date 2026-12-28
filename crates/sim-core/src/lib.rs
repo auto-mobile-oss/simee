@@ -257,6 +257,8 @@ pub mod media_session;
 pub mod mem_artifacts;
 pub mod mic;
 pub mod motion_inject;
+#[cfg(not(target_family = "wasm"))]
+pub mod mounts;
 pub mod multitouch;
 pub mod namespace;
 pub mod native_bridge;

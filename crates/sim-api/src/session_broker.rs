@@ -150,6 +150,9 @@ struct Record {
     /// The `request_id` that opened it (#5478).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request: Option<Request>,
+    /// Its answer to system alerts ([`alerts`], #5512), as `system_alert_policy` says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    system_alert_policy: Option<Value>,
     /// What happened to it (#5461), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     log: Vec<Noted>,
@@ -942,6 +945,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
         capture: None,
         request: open.asked.request.clone(),
         heartbeat_s: open.asked.heartbeat_s,
+        system_alert_policy: open.asked.system_alert_policy.clone(),
         log: Vec::new(),
         note: None,
         created: target.created,
@@ -1053,6 +1057,9 @@ fn record_json(r: &Record) -> Value {
     }
     if let Some(label) = &r.receipt.label {
         out["label"] = json!(label);
+    }
+    if let Some(policy) = &r.system_alert_policy {
+        out["system_alert_policy"] = policy.clone();
     }
     if let Some(why) = &r.close_reason {
         out["close_reason"] = json!(why);
@@ -1567,6 +1574,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     }
 }
 
+pub(crate) mod alerts;
 pub(crate) mod asked;
 mod capture;
 mod ended;

@@ -153,8 +153,8 @@ The first value doesn't wake the watch: 5 s after each time the screen went off 
 
 **The graphics driver's waits, for less CPU (#5470).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. On x86_64 Linux
-with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 37 sleep after 20,000 looks: the limit, at six to nine places
-in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on API 34 only the second.
+with KVM, emu makes the driver of the `default` and `google_apis` images of API 34 to 37, and of the watch and TV images below, sleep after 20,000 looks: the limit, at six to nine places
+in each of `vulkan.ranchu.so` and `libOpenglSystemCommon.so`, on the phone images of API 34 only the second.
 The driver's own sleeps are 1 µs and then 2, and setting timers that short took about 20% of the guest's busy CPU, so emu makes them 50 and then 100 µs
 (#5582): the first length, at five or six places in each library. Those sleeps are still shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
@@ -166,7 +166,8 @@ The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Se
 On API 37.2, 37.0 and 36.1 the two together take 7 to 14% off a Settings scroll and 4 to 11% off launcher swipes
 ([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623), #5623).
 With 16 KiB pages (`google_apis_ps16k` of API 37.2, 36.1, 36 and 35, the same builds of the driver) they take 8 to 16% off a Settings scroll, and 9 to 21% off launcher swipes on all but API 36.1, which shows no clear change there
-([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-with-16-kib-pages-5623)). The API 36.1 car image has the same builds too, and the watch image of API 37.2 and the watch and TV images of API 36 one of the two, so they get the change too, unmeasured.
+([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-with-16-kib-pages-5623)). On the watch images of API 37.2, 36 and 34 they take 7 to 15% off a Settings scroll, and on the API 36 TV 22%
+([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-watches-and-tv-5623)). The API 36.1 car image has the same builds as the phones, so it gets the change too, unmeasured.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
