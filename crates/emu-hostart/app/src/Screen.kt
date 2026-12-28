@@ -22,11 +22,19 @@ private val loopOnce = method(Looper::class.java, "loopOnce", 3)
 fun pump(ms: Long) {
   var over = false
   Handler(Looper.getMainLooper()).postDelayed({ over = true }, ms)
+  loopUntil { over }
+}
+
+/** Runs the main Looper's messages, waiting for each, until [over] says so after one. */
+private inline fun loopUntil(over: () -> Boolean) {
   val once = loopOnce
-  while (!over) {
-    check(once.on(null, Looper.myLooper(), Binder.clearCallingIdentity(), 0) as Boolean) { "the main Looper quit" }
+  // Twice, as Looper.loop has it: the first call marks the identity as set, and a message is checked to leave it so.
+  Binder.clearCallingIdentity()
+  val identity = Binder.clearCallingIdentity()
+  do {
+    check(once.on(null, Looper.myLooper(), identity, 0) as Boolean) { "the main Looper quit" }
     if (StoodIn.isStrict) StoodIn.natives()
-  }
+  } while (!over())
 }
 
 /** Android's renderer over a buffer. Kept for the process: destroying it with a ripple on screen crashed layoutlib 16.0.1. */
@@ -102,16 +110,44 @@ class Screen {
    * skips that, and Compose only finishes a scroll's layout when it draws. Recorded, not rendered.
    */
   private fun frame(ms: Long) {
-    pump(ms)
+    Spans.of("pump") { pump(ms) }
+    if (draw()) Spans.drawn(this)
+  }
+
+  /** Draws the windows that are dirty; whether any was. */
+  private fun draw(): Boolean {
     focus()
+    var drew = false
     for (w in windows()) {
       val dirty = w.root.get("mDirty") as Rect
       if (dirty.isEmpty) continue
       dirty.setEmpty()
-      recording.setPosition(0, 0, w.view.width, w.view.height)
-      w.view.draw(recording.beginRecording(w.view.width, w.view.height))
-      recording.endRecording()
+      drew = true
+      Spans.of("draw") {
+        recording.setPosition(0, 0, w.view.width, w.view.height)
+        w.view.draw(recording.beginRecording(w.view.width, w.view.height))
+        recording.endRecording()
+      }
     }
+    return drew
+  }
+
+  /** Waits for the app's next message, runs it, and draws what it changed; whether anything was drawn. */
+  fun turn(): Boolean {
+    loopUntil { true }
+    return draw()
+  }
+
+  private fun wantsFrame() =
+    android.view.Choreographer.getInstance().get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }
+
+  /** Whether the app has asked for no frame and has nothing to do soon. */
+  fun still() = !due(120) && !wantsFrame()
+
+  /** What the active window says. */
+  fun texts(): List<String> {
+    val seen = try { observe() } catch (_: Throwable) { null }
+    return seen?.nodes.orEmpty().map { it.first }.filter { it.isNotEmpty() }
   }
 
   /** Whether the main thread has work queued for the next [ms]: Compose updates its nodes 100 ms after a change. */
@@ -121,16 +157,26 @@ class Screen {
     return m != null && m.`when` < SystemClock.uptimeMillis() + ms
   }
 
-  /** Runs the app until it has asked for no frame and queued nothing for [quiet] ms, or [most] ms have passed (an animation that never ends). */
-  fun settle(quiet: Long = 40, most: Long = 1500) {
-    val choreographer = android.view.Choreographer.getInstance()
-    val end = SystemClock.uptimeMillis() + most
-    var last = SystemClock.uptimeMillis()
+  /**
+   * Runs the app until it has asked for no frame, queued nothing and had no other thread at work for [quiet] ms, or
+   * [most] ms have passed (an animation that never ends). While nothing is drawn, a thread at work, such as one that
+   * loads what the screen will show, has up to [loading] ms; while something is, the work may be the drawing.
+   */
+  fun settle(quiet: Long = 40, most: Long = 1500, loading: Long = 10_000) {
+    val start = SystemClock.uptimeMillis()
+    var last = start
+    var worked = start
+    var ran = Natives.othersRan()
     while (true) {
       frame(8)
       val now = SystemClock.uptimeMillis()
-      if (due(120) || choreographer.get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }) last = now
-      if (now - last >= quiet || now >= end) return
+      val runs = Natives.othersRan()
+      if (!still()) last = now
+      // At least a fourth of the time: less is a timer that ticks.
+      else if (runs - ran >= 2 || Natives.othersReady()) worked = now
+      ran = runs
+      val quieted = now - worked >= quiet || now - start >= loading
+      if (quieted && (now - last >= quiet || now - start >= most)) return
     }
   }
 

@@ -51,10 +51,16 @@ pub const LONG_RUNNING: &[&str] = &[
     "prototype",
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
+    // Waits up to 60 s for the reports of processes that crashed, with `wait_ms` (#4283).
+    "crash_reports",
     // Waits up to 60 s for a sample after its cursor (#2469).
     "perf_watch",
+    // Waits up to 60 s for a notification after its cursor (#5630).
+    "notifications_watch",
     // Waits up to 60 s for a log line after its cursor (#3574).
     "logs_watch",
+    // Waits up to 60 s for something to happen to a session (#5461).
+    "session_watch",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).
     "prototype_launch",
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
@@ -168,10 +174,13 @@ pub const LONG_RUNNING: &[&str] = &[
     // A Wear OS or Bluetooth pairing takes many seconds (docs/design/device-links.md).
     "link",
     "shutdown",
+    "shutdown_all",
     // `on` waits up to 12 s for CarPlayApp, kickstarts it and waits 12 s again, after the attach itself.
     "carplay",
     "export",
     "import",
+    // Copies and compares a device's disks, across volumes (#5613).
+    "relocate",
     // Up to 512 MiB of one app's files cross adb or are hashed and compressed (#174).
     "app_export",
     "app_import",

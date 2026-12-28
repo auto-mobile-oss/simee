@@ -266,6 +266,10 @@ py_lane() {
   step "fixture provenance" python3 -I scripts/check-fixture-provenance.py
   # The Python client against its fake server (#4126).
   step "python client" python3 -I -m unittest discover -s clients/python/tests
+  # Its ruff, formatting and mypy; nothing without uv.
+  step "python client lint" scripts/python-client.sh
+  # The Go client: gofmt, vet and its tests; nothing without Go (#4126).
+  step "go client" scripts/go-client.sh
 }
 lane py py_lane
 

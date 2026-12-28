@@ -8,8 +8,9 @@ These modules were imported from AutoMobile (`auto-mobile-oss/auto-mobile`) at c
 | `control-proxy` | CtrlProxy: the accessibility service, IME and device admin receiver (`dev.jasonpearson.automobile.ctrlproxy`) |
 | `protocol` | the wire protocol shared by CtrlProxy, the SDK and the host |
 | `prototype-compose`, `prototype-saved` | the prototype renderer and the saved-prototype store CtrlProxy links |
-| `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527) |
+| `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527). `prototype-app-shell/map` is simee's own (#4684): the `map` template |
 | `prototype-map-maplibre` | not imported: simee's own (#4098), the optional `map` node renderer on MapLibre Native; ProtoViewer links it, CtrlProxy never does |
+| `prototype-video-media3` | not imported: simee's own (#4078), the `videoPlayer` node's player on Media3 ExoPlayer; CtrlProxy and the app shell link it, ProtoViewer never does |
 | `auto-mobile-sdk` | the in-app SDK CtrlProxy links for navigation events |
 | `junit-runner`, `test-plan-validation` | the JUnit runner CtrlProxy's tests use, and the plan validator under it |
 
@@ -60,10 +61,18 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   without `testTagsAsResourceId` has its tags (`TestTagReader`). The calls take at most 1 s of a snapshot.
 - The Playground has an "Accessibility Fields" screen (`automobile://playground/demos/a11y/fields`):
   Compose test tags outside resource ids, and a container with a title (#4466).
+- The Playground has a Notifications screen (`automobile://notifications`): a plain notification, conversations and a bubble (#2471).
 - #4059: a secure storage key is read a second time before it is deleted as unrecoverable, and the spec
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
 - #4056: `PrototypeSpecModels.generated.kt` (and the iOS agent's `.swift`) is written by simee's
   `cargo xtask prototype-models`, a port of upstream's TypeScript generator.
+- #4055: CtrlProxy keeps device media items a host puts there (`put_prototype_media_item`, `list_`, `read_` and
+  `remove_prototype_media`; `item` on the upload's begin), answers a queued pick or capture with them, and
+  image nodes resolve `{data}` bindings to them. The message types are simee's own; the iOS agent has them too.
+  `audioRecorder` records a voice note into the same items: `PrototypeAudioRecorderModule`, in CtrlProxy only.
+  ProtoViewer has no recorder, as its privacy policy says, nor has the app shell, whose manifest asks for no microphone.
 - #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in CtrlProxy and the app shell.
   `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.
+- #4094: `commerce.purchase` and `commerce.restore` run on a built-in fake store: `PrototypeStoreSession`, `PrototypeCommerceModule` and `PrototypePurchaseSheet`, registered in CtrlProxy and the app shell.
+  `test/fixtures/prototype-store/` is simee's, and the Kotlin and Swift rules both replay it. `PrototypeModuleStore` keeps what both fakes store.
 - #4074: a scroll's `edgeEffect` is drawn as a gradient fade and `prototype_scroll_edge_effect_v1` is advertised.

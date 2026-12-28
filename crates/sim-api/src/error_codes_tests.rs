@@ -16,6 +16,7 @@ const ANSWERS_AN_UNKNOWN_DEVICE: &[(&str, &str)] = &[
     ("perf_watch", HISTORY),
     ("device_incidents", HISTORY),
     ("perf_baselines", HISTORY),
+    ("sessions", HISTORY),
     ("mem_artifacts", HISTORY),
     ("recordings", HISTORY),
     ("record_status", HISTORY),

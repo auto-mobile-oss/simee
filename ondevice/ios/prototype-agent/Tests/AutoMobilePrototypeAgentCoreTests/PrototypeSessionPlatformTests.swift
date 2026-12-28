@@ -32,6 +32,50 @@ final class PrototypeSessionPlatformTests: XCTestCase {
         XCTAssertEqual(last.first?.payload.objectFields?["inFlight"], .number(0))
     }
 
+    private func reported(_ events: [PrototypeEvent]) -> [String] {
+        events.filter { $0.name == "prototype_platform" }.map {
+            let fields = $0.payload.objectFields ?? [:]
+            return (fields["error"]?.objectFields?["code"] ?? fields["outcome"])?.stringValue ?? "?"
+        }
+    }
+
+    private func paste(into: String?, _ more: String = "") throws -> [PrototypeAction] {
+        let target = into.map { #","into":"\#($0)""# } ?? ""
+        return try decodeActions(#"[{"type":"platform","call":"clipboard.paste","args":{}\#(target)\#(more)}]"#)
+    }
+
+    func testANewerCallIntoAnOverlappingPlaceEndsTheOlderOne() throws {
+        for (older, newer) in [("/data/a", "/data/a"), ("/data/a/b", "/data/a"), ("/data/a", "/data/a/b")] {
+            var session = try shown(#""requires":{"platform":["clipboard"]}"#)
+            let more = #","onError":[{"type":"setState","key":"seen","value":true}]"#
+            XCTAssertEqual(try reported(session.run(paste(into: older, more))), [])
+            let first = try XCTUnwrap(startedCalls(&session).first)
+            XCTAssertEqual(try reported(session.run(paste(into: newer))), ["cancelled"], "\(older) then \(newer)")
+            XCTAssertEqual(session.state["seen"], .bool(false), "no follow-up")
+            XCTAssertNil(session.spec?.data?["a__meta"], "no write")
+            let commands = session.takePlatformCommands()
+            guard commands.count == 2, case let .cancel(id) = commands[0], case let .start(job) = commands[1]
+            else { return XCTFail("\(commands)") }
+            XCTAssertEqual(id, first)
+            XCTAssertEqual(job.supersedes, [first])
+        }
+    }
+
+    func testCallsIntoSeparatePlacesDoNotEndEachOther() throws {
+        var session = try shown(#""requires":{"platform":["clipboard"]}"#)
+        for into in ["/data/a", "/data/ab", nil, nil] {
+            XCTAssertEqual(try reported(session.run(paste(into: into))), [])
+        }
+        XCTAssertEqual(startedCalls(&session).count, 4)
+    }
+
+    func testANewerCallThatCannotStartStillEndsTheOlderOne() throws {
+        var session = try shown(#""requires":{"platform":["clipboard"]}"#)
+        _ = try session.run(paste(into: "/data/a"))
+        let bad = #"[{"type":"platform","call":"clipboard.copy","args":{"text":{"data":"/missing"}},"into":"/data/a"}]"#
+        XCTAssertEqual(try reported(session.run(decodeActions(bad))), ["cancelled", "invalid_args"])
+    }
+
     private static let channel = #"""
     "requires":{"platform":["realtime"]},"channels":{"chat":{"kind":"websocket","url":"wss://example.com/",
       "headers":{"X-Name":{"data":"/name"},"X-Missing":{"data":"/missing"},"X-Text":"{seen}"}}}

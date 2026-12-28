@@ -215,21 +215,23 @@ fn blobs_stay(features: &str) -> bool {
 
 /// Has the renderer put Vulkan memory in the blocks the guest maps it through, where it does, with
 /// `enable` ([`emu_gfxstream::Renderer::enable_direct_memory`]). When that fails the renderer would
-/// map nothing and call it success (#5317), so an API 34 guest gets the renderer feature to turn off
+/// map nothing and call it success (#5317), so an API 33 or 34 guest gets the renderer feature to turn off
 /// that sends it to blobs, as newer guests. Only where a blob's memory stays while the guest has it
-/// ([`blobs_stay`]): otherwise the guest keeps the feature, nothing is shared, and the log
-/// says what doesn't work, as for older guests, which can't do without. On Linux blobs are the only way,
-/// so there is nothing to report.
+/// ([`blobs_stay`]), and for API 33 only with a renderer that tells it a blob's size (`tells_size`,
+/// [`emu_gfxstream::Renderer::tells_blob_size`]): otherwise the guest keeps the feature, nothing is
+/// shared, and the log says what doesn't work, as for older guests, which can't do without. On Linux
+/// blobs are the only way, so there is nothing to report.
 fn without_direct_memory<E: std::fmt::Display>(
     maps: VulkanMaps,
     blobs_stay: bool,
+    tells_size: bool,
     enable: impl FnOnce() -> std::result::Result<(), E>,
 ) -> Option<&'static str> {
     if maps == VulkanMaps::Blobs {
         return None;
     }
     let why = enable().err()?;
-    let blobs = maps == VulkanMaps::BlocksOrBlobs && blobs_stay;
+    let blobs = blobs_stay && (maps == VulkanMaps::BlocksOrBlobs || maps == VulkanMaps::BlocksOrSizedBlobs && tells_size);
     if !blobs || cfg!(target_os = "macos") {
         let then = if blobs { "the guest maps it through virtio-gpu" } else { "what apps write there never reaches the GPU" };
         eprintln!("emu: Vulkan memory can't be shared through the address space device ({why}): {then}");
@@ -286,7 +288,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let features = |off: &[&str]| renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, off, extra.as_deref());
     let mut off = spec.features_off.clone();
     let wanted = features(&off);
-    off.extend(without_direct_memory(spec.vulkan_maps, blobs_stay(&wanted), || r.enable_direct_memory(&wanted)));
+    off.extend(without_direct_memory(spec.vulkan_maps, blobs_stay(&wanted), r.tells_blob_size(), || r.enable_direct_memory(&wanted)));
     let features = features(&off);
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
@@ -324,6 +326,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
         let fix = if old { " (emu -provision-renderer installs one that can)" } else { "" };
         anyhow::Error::new(e).context(format!("initializing the gfxstream renderer{fix}"))
     })?;
+    emu_gfxstream::device::announce(&features).map_err(anyhow::Error::msg)?;
     // Host composition posts frames to the renderer's display. A post is only a notice: the
     // callback's pixels come from the renderer's GL readback, which is stale under Vulkan
     // composition (and unfilled with async readback), so they're copied only when the renderer
@@ -938,20 +941,26 @@ mod tests {
     }
 
     #[test]
-    fn only_api_34_goes_without_direct_memory_the_renderer_cant_share() {
+    fn api_33_and_34_go_without_direct_memory_the_renderer_cant_share() {
         let of = VulkanMaps::of_api;
-        assert_eq!([of(Some(30)), of(Some(33))], [VulkanMaps::Blocks; 2]);
+        assert_eq!([of(Some(30)), of(Some(32))], [VulkanMaps::Blocks; 2]);
+        assert_eq!(of(Some(33)), VulkanMaps::BlocksOrSizedBlobs);
         assert_eq!(of(Some(34)), VulkanMaps::BlocksOrBlobs);
         assert_eq!([of(Some(35)), of(Some(37)), of(None)], [VulkanMaps::Blobs; 3]);
-        for maps in [VulkanMaps::Blocks, VulkanMaps::BlocksOrBlobs] {
-            assert_eq!(without_direct_memory(maps, true, || Ok::<(), &str>(())), None, "{maps:?}: shared");
+        for maps in [VulkanMaps::Blocks, VulkanMaps::BlocksOrSizedBlobs, VulkanMaps::BlocksOrBlobs] {
+            assert_eq!(without_direct_memory(maps, true, true, || Ok::<(), &str>(())), None, "{maps:?}: shared");
         }
         let cant = || Err("an unknown build");
-        assert_eq!(without_direct_memory(VulkanMaps::Blocks, true, cant), None, "its vkAllocateMemory needs the feature");
-        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, true, cant), Some("GlDirectMem"), "on every host");
-        assert_eq!(without_direct_memory(VulkanMaps::BlocksOrBlobs, false, cant), None, "blobs whose memory is reused are no better");
+        let off = |maps, stay, tells_size| without_direct_memory(maps, stay, tells_size, cant);
+        assert_eq!(off(VulkanMaps::Blocks, true, true), None, "its vkAllocateMemory needs the feature");
+        assert_eq!(off(VulkanMaps::BlocksOrBlobs, true, false), Some("GlDirectMem"), "on every host, with every renderer");
+        assert_eq!(off(VulkanMaps::BlocksOrSizedBlobs, true, true), Some("GlDirectMem"), "it learns the blob's size");
+        assert_eq!(off(VulkanMaps::BlocksOrSizedBlobs, true, false), None, "a blob of size 0 would abort the app");
+        for maps in [VulkanMaps::BlocksOrBlobs, VulkanMaps::BlocksOrSizedBlobs] {
+            assert_eq!(off(maps, false, true), None, "blobs whose memory is reused are no better");
+        }
         // Newer guests map blobs: the renderer isn't touched.
-        assert_eq!(without_direct_memory(VulkanMaps::Blobs, true, || -> Result<(), &str> { panic!("asked") }), None);
+        assert_eq!(without_direct_memory(VulkanMaps::Blobs, true, true, || -> Result<(), &str> { panic!("asked") }), None);
         let f = renderer_features(false, false, &[], &["GlDirectMem"], None);
         assert!(f.rfind("GlDirectMem:disabled") > f.rfind("GlDirectMem:enabled"), "the last one wins: {f}");
     }
@@ -961,17 +970,20 @@ mod tests {
     fn api_34_maps_blobs_under_software_vulkan() {
         let features = "VulkanAllocateHostMemory:enabled";
         assert!(emu_gfxstream::metal_memory(features).is_err() && blobs_stay(features));
-        let off = without_direct_memory(VulkanMaps::BlocksOrBlobs, blobs_stay(features), || Err("not Metal's"));
+        let off = without_direct_memory(VulkanMaps::BlocksOrBlobs, blobs_stay(features), false, || Err("not Metal's"));
         assert_eq!(off, Some("GlDirectMem"));
     }
 
-    /// Linux has no way to share a block, so API 34 maps blobs there, whichever renderer it is (#5317).
+    /// Linux has no way to share a block, so API 34 maps blobs there, whichever renderer it is, and
+    /// API 33 with one that tells it their size (#5317).
     #[test]
     #[cfg(target_os = "linux")]
-    fn api_34_maps_blobs_on_linux() {
+    fn api_33_and_34_map_blobs_on_linux() {
         let r = emu_gfxstream::fake::renderer();
-        let off = |api| without_direct_memory(VulkanMaps::of_api(Some(api)), blobs_stay(""), || r.enable_direct_memory(""));
-        assert_eq!([off(33), off(34), off(35)], [None, Some("GlDirectMem"), None]);
+        let off = |api, tells| without_direct_memory(VulkanMaps::of_api(Some(api)), blobs_stay(""), tells, || r.enable_direct_memory(""));
+        assert!(!r.tells_blob_size(), "an unknown renderer");
+        assert_eq!([32, 33, 34, 35].map(|api| off(api, r.tells_blob_size())), [None, None, Some("GlDirectMem"), None]);
+        assert_eq!(off(33, true), Some("GlDirectMem"));
     }
 
     #[test]

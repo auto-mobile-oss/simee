@@ -1,0 +1,27 @@
+# crates/emu-elfload: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+The loader of an app's arm64 native libraries for `host_app` on an Apple silicon Mac (#5573). `build.rs` compiles `src/` a second
+time, as the library ART's process loads, and `lib.rs` embeds it. `emu-elfmath` judges every number of a file, `emu-libset` says
+which library comes next, and this crate maps, writes and calls.
+
+- `android.rs` (the end of a process that calls what the host doesn't have, with the names)
+- `bionic/` (Android's C library over the Mac's: `mod.rs` the table by name, `checked.rs` the fortified functions, `files.rs`, `maps.rs` memory, locks and `poll`, `print.rs` the printf family with Android's `long double`, `streams.rs` `FILE`s, `text.rs` characters and locales, `threads.rs` mutexes, keys and a thread's exit)
+- `calls.rs` (arguments Android and Apple pass differently: variable ones, and those on the stack)
+- `dl.rs` (`dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr`, `dl_iterate_phdr`)
+- `errno.rs` (error numbers and their texts, as Android has them)
+- `exports.rs` (what a library gives to others: names, addresses, thread-local variables)
+- `jni.rs` (the JNI environment a library gets, `RegisterNatives` and `Java_*` functions, `FindClass`)
+- `lib.rs` (`LIBRARY`, the embedded bytes, and what keeps a file from doing harm before its code runs)
+- `library.rs` (one library, from its file to its functions: read, map, link)
+- `loads.rs` (`Runtime.nativeLoad`: which libraries are loaded, in `emu-libset`'s order, and running their code)
+- `memory.rs` (the image and the pages of code written at run time)
+- `plan.rs` (a file's headers, tables and relocations, from its bytes)
+- `quad.rs` (Android's 128-bit `long double`: arithmetic and text)
+- `sys.rs` (the system calls, declared by hand: the library links no crate)
+- `tests/` (`made.rs` builds libraries byte by byte; `many.rs` several at once, `java.rs` a stand-in for ART, `mac.rs`, `registers.rs`, `calls.rs`, `bionic.rs`, `pure.rs`)
+- `tests.rs` (what the tests share, such as the check that pages are given back)
+- `thread.rs` (Android's thread pointer block, thread-local variables, and a thread's end)
+- `thunk.rs` (the instructions written at run time)
+- `wide.rs` (wide characters)

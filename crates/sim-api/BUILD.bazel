@@ -6,7 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-api",
     crate_name = "sim_api",
-    crate_features = ["inspect"],
+    crate_features = ["inspect", "tls"],
     deps = [
         "//crates/emu-avd:simee-emu-avd",
         "//crates/emu-hostart:simee-emu-hostart",
@@ -17,6 +17,7 @@ simee_library(
         "//crates/sim-android:simee-android",
         "//crates/sim-api-camera:simee-api-camera",
         "//crates/sim-api-core:simee-api-core",
+        "//crates/sim-api-record:simee-api-record",
         "//crates/sim-api-stream:simee-api-stream",
         "//crates/sim-api-tooling:simee-api-tooling",
         "//crates/sim-apple-tooling:simee-apple-tooling",
@@ -37,15 +38,11 @@ simee_library(
         "//crates/sim-recording:simee-recording",
         "//crates/sim-trace:simee-trace",
     ],
-    dev_deps = [
-        "//crates/sim-rtc:simee-rtc",
-    ],
     test_data = [
         "//:simee_api_repo_files",
         "//crates/emu-sdk:testdata",
         "//crates/sim-a11y:testdata",
         "//crates/sim-android:testdata",
-        "//crates/sim-camera:testdata",
         "//crates/sim-core:testdata",
         "//crates/sim-trace:testdata",
     ],

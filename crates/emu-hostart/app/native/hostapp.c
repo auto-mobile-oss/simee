@@ -7,8 +7,19 @@
 //
 // No jni.h, which would take a JDK: the few functions used are named by their place in JNI's function table, which
 // the JNI specification fixes.
+#include <dlfcn.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 typedef void *object;
 typedef struct { const char *name, *signature; void *function; } method;
@@ -35,43 +46,30 @@ static uint8_t answer(env e, object owner, const method *m, int32_t n) {
 
 static void nothing(void) {}
 
-// One function for each stub, so that it can count its calls: an app told that something worked when nothing
-// happened is this approach's main risk, and the counts say where. A stub's number is its place here.
-#define STUBS 8192
-static unsigned calls[STUBS];
-#define HIT(n) __atomic_fetch_add(&calls[n], 1, __ATOMIC_RELAXED)
-#define ONE(n) \
-  static int64_t z##n(void) { HIT(0##n); return 0; } \
-  static int64_t p##n(void) { HIT(0##n); return (int64_t)(uintptr_t)nothing; } \
-  static double d##n(void) { HIT(0##n); return 0; }
-#define NAMES(n) {(void *)z##n, (void *)p##n, (void *)d##n},
-// Octal digits, so that a stub's name is also its number.
-#define O1(m, a) m(a##0) m(a##1) m(a##2) m(a##3) m(a##4) m(a##5) m(a##6) m(a##7)
-#define O2(m, a) O1(m, a##0) O1(m, a##1) O1(m, a##2) O1(m, a##3) O1(m, a##4) O1(m, a##5) O1(m, a##6) O1(m, a##7)
-#define O3(m, a) O2(m, a##0) O2(m, a##1) O2(m, a##2) O2(m, a##3) O2(m, a##4) O2(m, a##5) O2(m, a##6) O2(m, a##7)
-#define O4(m, a) O3(m, a##0) O3(m, a##1) O3(m, a##2) O3(m, a##3) O3(m, a##4) O3(m, a##5) O3(m, a##6) O3(m, a##7)
-#define ALL(m) O4(m, 0) O4(m, 1)
-ALL(ONE)
-static void *const stubs[STUBS][3] = {ALL(NAMES)};
+// The library of the framework's missing natives (src/stubs.rs), which ART finds by their names: how often each was
+// called. An app told that something worked when nothing happened is this approach's main risk, and the counts say where.
+static const int32_t *calls;
+static int32_t stubs;
 
 // ArtMethod::data_, a native method's function: 16 bytes in on a 64-bit ART 15 and 16.
 EXPORT int64_t Java_simee_host_Natives_entry(env e, object c, int64_t art_method) { return *(int64_t *)(art_method + 16); }
 
-EXPORT uint8_t Java_simee_host_Natives_stub(env e, object c, object owner, object name, object signature, int32_t number, uint8_t pointer) {
-  if (number < 0 || number >= STUBS) return 0;
-  const char *n = GET_CHARS(e)(e, name, 0), *s = GET_CHARS(e)(e, signature, 0), *ret = s;
-  while (*ret != ')') ret++;
-  // A float's zero is a double's: the same register.
-  method m = {n, s, stubs[number][ret[1] == 'J' && pointer ? 1 : ret[1] == 'F' || ret[1] == 'D' ? 2 : 0]};
-  uint8_t took = answer(e, owner, &m, 1);
-  RELEASE_CHARS(e)(e, name, n);
-  RELEASE_CHARS(e)(e, signature, s);
-  return took;
+// Has the library at path, which ART has loaded, answer pointers with nothing.
+EXPORT uint8_t Java_simee_host_Natives_count(env e, object c, object path, int32_t n) {
+  const char *p = GET_CHARS(e)(e, path, 0);
+  void *library = dlopen(p, RTLD_NOW);
+  RELEASE_CHARS(e)(e, path, p);
+  void **pointer = library ? dlsym(library, "simee_nothing") : 0;
+  calls = library ? dlsym(library, "simee_calls") : 0;
+  if (!pointer || !calls) return 0;
+  *pointer = (void *)nothing;
+  stubs = n;
+  return 1;
 }
 
 EXPORT object Java_simee_host_Natives_calls(env e, object c) {
-  object a = NEW_INTS(e)(e, STUBS);
-  if (a) SET_INTS(e)(e, a, 0, STUBS, (const int32_t *)calls);
+  object a = NEW_INTS(e)(e, stubs);
+  if (a) SET_INTS(e)(e, a, 0, stubs, calls);
   return a;
 }
 
@@ -86,6 +84,53 @@ static int64_t now_ms(void) { return now_ns() / 1000000; }
 EXPORT uint8_t Java_simee_host_Natives_oneClock(env e, object c, object clock) {
   method m[] = {{"uptimeMillis", "()J", (void *)now_ms}, {"uptimeNanos", "()J", (void *)now_ns}, {"elapsedRealtime", "()J", (void *)now_ms}, {"elapsedRealtimeNanos", "()J", (void *)now_ns}};
   return answer(e, clock, m, 4);
+}
+
+// How long this process's other threads have run, together, in ms. Called on the main thread.
+EXPORT int64_t Java_simee_host_Natives_othersRan(env e, object c) {
+  struct timespec all, own;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &all);
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &own);
+  return (all.tv_sec - own.tv_sec) * 1000 + (all.tv_nsec - own.tv_nsec) / 1000000;
+}
+
+// Whether another thread of this process runs now or waits for a core to run on: on a busy host one with work to do may
+// get no time for a while, and othersRan doesn't move. Called on the main thread.
+EXPORT uint8_t Java_simee_host_Natives_othersReady(env e, object c) {
+  uint8_t ready = 0;
+#if defined(__APPLE__)
+  thread_act_array_t threads;
+  mach_msg_type_number_t n = 0;
+  if (task_threads(mach_task_self(), &threads, &n) != KERN_SUCCESS) return 0;
+  mach_port_t own = mach_thread_self();
+  for (mach_msg_type_number_t i = 0; i < n; i++) {
+    struct thread_basic_info info;
+    mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
+    if (!ready && threads[i] != own && thread_info(threads[i], THREAD_BASIC_INFO, (thread_info_t)&info, &size) == KERN_SUCCESS)
+      ready = info.run_state == TH_STATE_RUNNING;
+    mach_port_deallocate(mach_task_self(), threads[i]);
+  }
+  mach_port_deallocate(mach_task_self(), own);
+  vm_deallocate(mach_task_self(), (vm_address_t)threads, n * sizeof *threads);
+#else
+  // The main thread's id is the process's. A thread's state follows its name, which may hold a bracket itself.
+  DIR *threads = opendir("/proc/self/task");
+  if (!threads) return 0;
+  for (struct dirent *t; !ready && (t = readdir(threads));) {
+    char path[300], line[256];
+    if (t->d_name[0] == '.' || atoi(t->d_name) == getpid()) continue;
+    snprintf(path, sizeof path, "/proc/self/task/%s/stat", t->d_name);
+    int f = open(path, O_RDONLY | O_CLOEXEC);
+    if (f < 0) continue;
+    ssize_t got = read(f, line, sizeof line - 1);
+    close(f);
+    line[got > 0 ? got : 0] = 0;
+    const char *name = strrchr(line, ')');
+    ready = name && name[1] && name[2] == 'R';
+  }
+  closedir(threads);
+#endif
+  return ready;
 }
 
 static int64_t no_handle(env e, object c, object name) { return 0; }
@@ -131,4 +176,104 @@ static void dec(env e, object c, struct counted *o) {
 EXPORT uint8_t Java_simee_host_Natives_strongRefs(env e, object c, object pointer) {
   method m[] = {{"nIncStrong", "(J)V", (void *)inc}, {"nDecStrong", "(J)V", (void *)dec}};
   return answer(e, pointer, m, 2);
+}
+
+// Where a start's time goes (app/src/Spans.kt): each section's begin and end as it happens, matched when they are
+// written. Taken from the first call of spans(), so a run nobody measures has none of this.
+struct event {
+  uint64_t wall, cpu, process; // process: this program's own spans only, the whole process's
+  char *name;                  // none: the end of its thread's last one
+  uint32_t thread;
+};
+enum { EVENTS = 1 << 19, THREADS = 1 << 10, SHORTEST_NS = 20000 };
+static struct event *events;
+static uint32_t taken, threads_seen;
+
+static uint64_t clock_ns(clockid_t c) {
+  struct timespec t;
+  clock_gettime(c, &t);
+  return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
+}
+// The clock of sim_hostclock::mono_ns, which the host's spans have.
+static uint64_t host_ns(void) {
+#if defined(__APPLE__)
+  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+  return clock_ns(CLOCK_MONOTONIC);
+#endif
+}
+
+static struct event *event(void) {
+  static __thread uint32_t thread; // From 1, the first to ask: the main one.
+  if (!thread) thread = __atomic_add_fetch(&threads_seen, 1, __ATOMIC_RELAXED);
+  uint32_t i = __atomic_fetch_add(&taken, 1, __ATOMIC_RELAXED);
+  if (i >= EVENTS) return 0;
+  events[i] = (struct event){host_ns(), clock_ns(CLOCK_THREAD_CPUTIME_ID), 0, 0, thread - 1};
+  return &events[i];
+}
+static struct event *begin(env e, object name, uint8_t own) {
+  const char *n = GET_CHARS(e)(e, name, 0);
+  char *kept = n ? strdup(n) : 0;
+  if (n) RELEASE_CHARS(e)(e, name, n);
+  struct event *at = event();
+  if (!at) return 0;
+  at->name = kept ? kept : "?";
+  if (own) at->process = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+  return at;
+}
+static void section_begin(env e, object c, int64_t tag, object name) { begin(e, name, 0); }
+static void section_end(env e, object c, int64_t tag) { event(); }
+
+EXPORT uint8_t Java_simee_host_Natives_spans(env e, object c, object trace) {
+  method m[] = {{"nativeIsTagEnabled", "(J)Z", (void *)yes},
+                {"nativeTraceBegin", "(JLjava/lang/String;)V", (void *)section_begin},
+                {"nativeTraceEnd", "(J)V", (void *)section_end}};
+  events = calloc(EVENTS, sizeof *events);
+  return events && answer(e, trace, m, 3);
+}
+EXPORT void Java_simee_host_Natives_spanBegin(env e, object c, object name) { begin(e, name, 1); }
+EXPORT void Java_simee_host_Natives_spanEnd(env e, object c) {
+  struct event *at = event();
+  if (at) at->process = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+}
+// Its processor time is all the process has used so far: nothing was counted when it began.
+EXPORT void Java_simee_host_Natives_spanSince(env e, object c, object name, int64_t began, int64_t now) {
+  struct event *from = begin(e, name, 1), *to = event();
+  if (!from || !to) return;
+  from->wall = to->wall - (uint64_t)(now - began);
+  from->cpu = from->process = 0;
+  to->process = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+}
+
+EXPORT uint8_t Java_simee_host_Natives_writeSpans(env e, object c, object path) {
+  const char *p = GET_CHARS(e)(e, path, 0);
+  FILE *f = fopen(p, "w");
+  RELEASE_CHARS(e)(e, path, p);
+  uint32_t n = taken < EVENTS ? taken : EVENTS;
+  // The section each thread is in, and the one around each: an event's place plus 1.
+  uint32_t in[THREADS] = {0}, *around = calloc(n + 1, sizeof *around);
+  if (!f || !around) return 0;
+  for (uint32_t i = 0; i < n; i++) {
+    const struct event *to = &events[i];
+    if (to->thread >= THREADS) continue;
+    uint32_t *now = &in[to->thread];
+    if (to->name) {
+      around[i] = *now;
+      *now = i + 1;
+      continue;
+    }
+    if (!*now) continue;
+    const struct event *from = &events[*now - 1];
+    *now = around[*now - 1];
+    // A list's scroll marks thousands of nothings: the program's own are all kept.
+    if (!to->process && to->wall - from->wall < SHORTEST_NS) continue;
+    fputs("{\"name\":\"", f);
+    for (const char *s = from->name; *s; s++) fputc((unsigned char)*s < 32 || *s == '"' || *s == '\\' ? ' ' : *s, f);
+    fprintf(f, "\",\"start_ns\":%llu,\"end_ns\":%llu,\"cpu_ns\":%llu,\"thread\":%u", (unsigned long long)from->wall, (unsigned long long)to->wall,
+            (unsigned long long)(to->cpu - from->cpu), to->thread);
+    if (to->process) fprintf(f, ",\"process_cpu_ns\":%llu", (unsigned long long)(to->process - from->process));
+    fputs("}\n", f);
+  }
+  free(around);
+  return fclose(f) == 0;
 }

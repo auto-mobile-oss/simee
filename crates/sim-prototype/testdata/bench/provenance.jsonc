@@ -1,0 +1,6 @@
+{
+  "provenance": "synthetic",
+  "summary": "small.json, chat.json, network.json: the prototype specs scripts/bench/prototype-frame.py times, a small app, a team chat and a professional network",
+  "source": "scripts/bench/prototype_specs.py --write; every name, text and picture is made up there",
+  "date": "2026-12-28",
+}

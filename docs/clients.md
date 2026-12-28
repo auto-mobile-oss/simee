@@ -7,7 +7,7 @@ API method needs no client work; only the connection, sessions, errors and feeds
 | Client | Status | Where |
 | --- | --- | --- |
 | Python | starting a server, sessions, typed calls, results and errors, feeds; not on PyPI yet (the name waits on #3893) | [clients/python](../clients/python/README.md) |
-| Go | after Python | #4126 |
+| Go | the same; no version tagged yet | [clients/go](../clients/go/README.md) |
 
 ## Python
 
@@ -23,9 +23,112 @@ with simee.Client() as client:
 ```
 
 The client finds the server the way the CLI does (`$SIMEE_SOCKET`, else `$SIMEE_STATE_DIR/simee.sock` when set, else `$TMPDIR/simee.sock`; a
-named pipe on Windows). With `simee.Client(start=True)` it starts one when none answers. A failed
+named pipe on Windows). With `simee.Client(start=True)` it starts one when none answers
+([below](#find-install-and-start-simee)). A failed
 call raises `simee.ApiError` with the server's code, its class and whether a retry can succeed
 ([api.md](api.md) "Typed errors"). The client's README has the rest and what is missing.
+
+## Go
+
+```go
+client, err := simee.Connect(ctx, simee.Options{Start: "simee"})
+if err != nil {
+	return err
+}
+defer client.Close()
+session, err := client.OpenSession(ctx, map[string]any{"platform": "android"})
+if err != nil {
+	return err
+}
+defer session.Close(ctx)
+if _, err := session.Tap(ctx, simee.TapParams{X: simee.Ptr(600.0), Y: simee.Ptr(1300.0)}); err != nil {
+	return err
+}
+for answer, err := range session.FollowLogsWatch(ctx, simee.LogsWatchParams{}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(strings.Join(answer.Lines, "\n"))
+}
+```
+
+It finds the server the same way and, with `Options.Start`, starts one when none answers
+([below](#find-install-and-start-simee)). A failed call returns a
+`*simee.APIError` with the same fields. The client's README has the rest.
+
+## Find, install and start simee
+
+On macOS and Linux both clients find the `simee` to start, install a release of it when the program asks for that,
+and give it the directories the program names (#5622). **Installing works from the next release on**: each client pins the
+release it was made for (`simee.VERSION`, `simee.Version`), and v0.5.1, the latest, takes none of the directory options.
+
+```python
+import simee
+
+with simee.Client(start=True, install=True, install_dir="/work/simee/bin", state_dir="/work/simee/state", cache_dir="/work/simee/cache") as client:
+    if client.found:  # None when a server was already running.
+        print(client.found.path, client.found.version, client.found.by)
+    print(client.devices())
+```
+
+```go
+client, err := simee.Connect(ctx, simee.Options{
+	Start: "simee", Install: true,
+	InstallDir: "/work/simee/bin", StateDir: "/work/simee/state", CacheDir: "/work/simee/cache",
+})
+if err != nil {
+	return err
+}
+defer client.Close()
+devices, err := client.Devices(ctx, simee.DevicesParams{})
+```
+
+`find_simee` and `install_simee` (`simee.Find` and `simee.Install` in Go) do one step alone, without a server.
+
+| Python | Go | What it is | Without it |
+| --- | --- | --- | --- |
+| `start` | `Start` | `True` (`"simee"` in Go): start a server when none answers. A path is the same as `executable` | nothing is started |
+| `executable` | `Executable` | the `simee` to use | the search below |
+| `install` | `Install` | install simee when it is missing | never downloads |
+| `version` | `Version` | the release to use or install (`0.5.2`) | the one the client was made for is installed; any version found is used |
+| `replace` | `Replace` | another version in the install directory may be overwritten | that is an error |
+| `release_url` | `ReleaseURL` | a mirror: the directory that holds the release's archive and its `.sha256` | the GitHub release |
+| `install_dir` | `InstallDir` | where simee itself is: `simee`, `emu` and what comes with them. Give it a directory of its own | `SIMEE_INSTALL_DIR`, else `~/.simee/bin` |
+| `download_dir` | `DownloadDir` | kept downloads: the release's archive (in `simee/`), and simee's own (`SIMEE_DOWNLOAD_DIR`) | `SIMEE_DOWNLOAD_DIR`, else none are kept |
+| `state_dir` | `StateDir` | `SIMEE_STATE_DIR`; the server's socket is in it, unless `SIMEE_SOCKET` or an endpoint is given | simee's default |
+| `cache_dir` | `CacheDir` | `SIMEE_CACHE_DIR` | simee's default |
+| `run_dir` | `RunDir` | `SIMEE_RUN_DIR` | simee's default |
+| `avd_dir` | `AVDDir` | `SIMEE_AVD_DIR` | simee's default |
+| `android_sdk_dir` | `AndroidSDKDir` | `SIMEE_ANDROID_SDK_DIR` | simee's default |
+| `ios_device_set` | `IOSDeviceSet` | `SIMEE_IOS_DEVICE_SET` (macOS) | simee's default |
+| `xcode_dir` | `XcodeDir` | `SIMEE_XCODE_DIR` (macOS) | simee's default |
+
+What each directory holds and its default is in [api.md](api.md#transport) under "Directories". A client sets the variable for the
+server it starts, made absolute, and only for the options you gave (`install_dir` is the client's own: simee doesn't read it).
+
+- **Find:** the named executable, the `install_dir` you gave, `SIMEE_INSTALL_DIR`, `PATH`, then `~/.simee/bin`. It has to run and say
+  its version. One you named that doesn't run is an error; the others are passed over.
+- **Install:** only while no server answers. An `install_dir` you gave decides alone, whatever is on `PATH`. The
+  archive's SHA-256 is checked before anything is unpacked, also for one that was already in the download directory. With the
+  archive and its `.sha256` there it needs no network. `simee` is moved into place last, so an interrupted install is
+  repeated by the next one. Of two processes that install at once, one installs and the other waits and uses it.
+- **Downloads** use https only, or http on this machine (a mirror there), and so do their redirects.
+- **A server that already runs** has to use the directories you named, or connecting fails and says which differ.
+
+In Go each type's name ends in `Error` (`*simee.NotInstalledError`).
+
+| Error | When |
+| --- | --- |
+| `NotInstalled` | no simee was found, or the one you named doesn't run |
+| `UnsupportedHost` | there is no build for this host; it lists the builds there are |
+| `ChecksumMismatch` | the archive isn't what its `.sha256` says; nothing was unpacked |
+| `DownloadFailed` | the download failed; `retryable` says whether trying again can help |
+| `OtherVersionInstalled` | the simee there is another version than the one asked for |
+| `SimeeTooOld` | this simee doesn't know a directory option you used |
+| `DirectoriesDiffer` | the running server uses other directories than you named |
+
+Not included: the Android SDK, system images, Xcode and runtimes (`simee setup` and `tooling_install` do those, and ask),
+and Windows.
 
 ## `methods.json`
 
@@ -42,10 +145,10 @@ asset, so a client can pin a version and a diff between two versions shows what 
 
 ## Keeping the generated files current
 
-`clients/methods.json` and `_methods.py` and `results.py` in `clients/python/src/simee/` come from
-`crates/sim-mcp/src/client_gen.rs`. After changing an API method run `cargo xtask docs` (it
-regenerates these files with the docs blocks) and commit the result. `generated_clients_are_current`
+`clients/methods.json`, `_methods.py` and `results.py` in `clients/python/src/simee/`, and `methods.go` and
+`results.go` in `clients/go/` come from `crates/sim-mcp/src/client_gen.rs` and `client_go.rs`. After changing an API
+method run `cargo xtask docs` (it regenerates these files with the docs blocks) and commit the result. `generated_clients_are_current`
 (part of `cargo t`) fails when they are stale; after a merge conflict in one, regenerate it
 and never merge by hand. The Python tests run with
-`python3 -I -m unittest discover -s clients/python/tests`, against a fake server, and are one of
-`scripts/check.sh`'s steps.
+`python3 -I -m unittest discover -s clients/python/tests`, against a fake server, its linters (ruff, mypy) with
+`scripts/python-client.sh`, the Go client's checks with `scripts/go-client.sh`; all are steps of `scripts/check.sh` and of CI's `checks` job.

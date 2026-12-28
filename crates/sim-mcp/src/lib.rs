@@ -29,6 +29,8 @@ mod bind;
 #[cfg(test)]
 mod client_gen;
 #[cfg(test)]
+mod client_go;
+#[cfg(test)]
 mod client_types;
 pub mod daemon;
 #[cfg(test)]
@@ -39,6 +41,7 @@ mod keeper;
 pub mod outputs;
 pub mod policy;
 pub mod prompts;
+pub mod prototype_exports;
 pub mod prototype_guide;
 pub mod resources;
 pub mod rpc;

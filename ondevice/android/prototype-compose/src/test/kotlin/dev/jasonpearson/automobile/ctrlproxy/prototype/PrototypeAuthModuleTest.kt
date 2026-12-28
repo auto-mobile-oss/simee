@@ -14,17 +14,17 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class PrototypeAuthModuleTest {
   /** Its error quotes the session, as a careless store's might. */
-  private class Store : PrototypeAuthSessionStore {
+  private class Store : PrototypeModuleStore {
     val sessions = mutableMapOf<String, String>()
     var broken = false
     var last = ""
 
     override fun load(id: String) = sessions[id]
 
-    override fun save(id: String, session: String) {
-      last = session
-      if (broken) error("cannot store $session")
-      sessions[id] = session
+    override fun save(id: String, text: String) {
+      last = text
+      if (broken) error("cannot store $text")
+      sessions[id] = text
     }
 
     override fun delete(id: String): Boolean {
@@ -339,7 +339,7 @@ class PrototypeAuthModuleTest {
       }
     val own = PrototypeStoredValues(1, mapOf("state:token" to JsonPrimitive("mine")))
     values.save("vault", own)
-    val store = SecurePrototypeAuthSessionStore { values }
+    val store = SecurePrototypeModuleStore("auth") { values }
     assertNull(store.load("vault"))
     store.save("vault", "session")
     assertEquals("session", store.load("vault"))

@@ -4,19 +4,24 @@ package simee.host
 import android.os.SystemClock
 import android.os.SystemProperties
 import dalvik.system.DexFile
+import java.io.File
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.util.zip.ZipFile
 
-/** The natives nothing registered, found by the entry point ART gives one, and stubbed. */
+/** The natives nothing registered: found by the entry point ART gives one, and answered by a library made of them. */
 object Natives {
   @JvmStatic external fun entry(artMethod: Long): Long
 
-  @JvmStatic external fun stub(owner: Class<*>, name: String, signature: String, number: Int, pointer: Boolean): Boolean
+  /** Whether calls() has the counts of the library at [path], of [n] functions. */
+  @JvmStatic private external fun count(path: String, n: Int): Boolean
 
   @JvmStatic private external fun calls(): IntArray
 
-  private val stubbed = ArrayList<String>()
+  private var stubbed = emptyList<String>()
 
   /** SystemClock's natives are answered for real, though a stub was there first (only this program called one). */
   var clockAnswered = false
@@ -27,6 +32,12 @@ object Natives {
 
   /** SystemClock's uptime on System.nanoTime()'s clock: a frame compares the two, and on a Mac they differ. */
   @JvmStatic external fun oneClock(systemClock: Class<*>): Boolean
+
+  /** How many ms this process's threads but the calling one have run, together. */
+  @JvmStatic external fun othersRan(): Long
+
+  /** Whether one of them runs now or waits for a core: on a busy host a thread with work to do may get no time. */
+  @JvmStatic external fun othersReady(): Boolean
 
   /** SystemProperties.find() finds nothing: layoutlib 15 ends the process there ("supported only on device"). */
   @JvmStatic external fun noHandles(systemProperties: Class<*>): Boolean
@@ -40,6 +51,19 @@ object Natives {
   /** VirtualRefBasePtr's two natives, for real. */
   @JvmStatic external fun strongRefs(pointer: Class<*>): Boolean
 
+  /** Has android.os.Trace's sections, and this program's spans, kept from here on. */
+  @JvmStatic external fun spans(trace: Class<*>): Boolean
+
+  @JvmStatic external fun spanBegin(name: String)
+
+  @JvmStatic external fun spanEnd()
+
+  /** A span of this thread's from [began] to [now], both System.nanoTime()'s. */
+  @JvmStatic external fun spanSince(name: String, began: Long, now: Long)
+
+  /** The spans so far, a JSON object a line (`sim_core::spans::Span`). */
+  @JvmStatic external fun writeSpans(path: String): Boolean
+
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
 
@@ -48,6 +72,52 @@ object Natives {
   private val artMethod = Executable::class.java.getDeclaredField("artMethod").apply { isAccessible = true }
 
   private fun entryOf(m: Method) = entry(artMethod.getLong(m))
+
+  /** System.loadLibrary takes Android's own libraries too (crates/emu-elfload); original is what it was. */
+  @JvmStatic external fun loader(runtime: Class<*>, original: Long): Boolean
+
+  /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
+  fun loadLibraries(file: File, apks: List<File>, dir: File) {
+    dir.mkdirs()
+    for (apk in apks) ZipFile(apk).use { zip ->
+      for (e in zip.entries()) {
+        val name = e.name.substringAfterLast('/')
+        if (e.name != "lib/arm64-v8a/$name" || !name.endsWith(".so")) continue
+        // The base's, as the package manager keeps the first of two with one name.
+        if (File(dir, name).exists()) continue
+        zip.getInputStream(e).use { from -> File(dir, name).outputStream().use { from.copyTo(it) } }
+        // What a Mac's System.mapLibraryName has a library looked for as.
+        Files.createSymbolicLink(File(dir, name.removeSuffix(".so") + ".dylib").toPath(), Paths.get(name))
+      }
+    }
+    System.load(file.path)
+    val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
+    check(loader(Runtime::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
+  }
+
+  /** The signature of a method a library has an id of; the loader asks (crates/emu-elfload/src/calls.rs). */
+  @JvmStatic
+  fun signatureOf(m: Any): String =
+    when (m) {
+      is Method -> signature(m)
+      is java.lang.reflect.Constructor<*> -> m.parameterTypes.joinToString("", "(", ")V") { descriptor(it) }
+      else -> error("not a method: $m")
+    }
+
+  /** The native method that a library's Java_package_Class_method[__arguments] is: its class, name, signature and ArtMethod. */
+  @JvmStatic
+  fun exported(loader: ClassLoader?, symbol: String): Array<Any>? {
+    val split = symbol.removePrefix("Java_").split("__", limit = 2)
+    fun plain(s: String) = Regex("_(0[0-9a-f]{4}|[123])|_").replace(s) {
+      when (val code = it.groupValues[1]) { "" -> "/"; "1" -> "_"; "2" -> ";"; "3" -> "["; else -> code.drop(1).toInt(16).toChar().toString() }
+    }
+    val name = plain(split[0])
+    val c = try { Class.forName(name.substringBeforeLast('/').replace('/', '.'), false, loader) } catch (e: ClassNotFoundException) { return null }
+    val m = c.declaredMethods.firstOrNull {
+      Modifier.isNative(it.modifiers) && it.name == name.substringAfterLast('/') && (split.size == 1 || signature(it).substringBefore(')') == "(" + plain(split[1]))
+    } ?: return null
+    return arrayOf(c, m.name, signature(m), artMethod.getLong(m).toString())
+  }
 
   private fun signature(m: Method) =
     m.parameterTypes.joinToString("", "(", ")") { descriptor(it) } + descriptor(m.returnType)
@@ -67,22 +137,31 @@ object Natives {
     }
 
   /**
-   * Stubs what is missing in the boot jars, and says how many. A long answered is a pointer to a
-   * function that does nothing, but in android.net, where it is a network's handle: 0, no network.
+   * What is missing in the boot jars, a line each (crates/emu-hostart/src/stubs.rs reads them). A long answered is a
+   * pointer to a function that does nothing, but in android.net, where it is a network's handle: 0, no network.
    */
-  fun stubMissing(): Int {
+  fun missingInBootJars(): List<String> {
     val none = setOf("missing", "missingCritical").map { entryOf(Natives::class.java.getDeclaredMethod(it)) }.toSet()
     val jars = System.getProperty("java.boot.class.path").orEmpty().split(':').filter { "com.android.art" !in it && "i18n" !in it && "conscrypt" !in it }
+    val found = ArrayList<String>()
     for (jar in jars) {
       val dex = try { @Suppress("DEPRECATION") DexFile(jar) } catch (e: Exception) { continue }
       for (name in dex.entries()) {
         val c = try { Class.forName(name, false, null) } catch (t: Throwable) { continue }
         val methods = try { c.declaredMethods } catch (t: Throwable) { continue }
         for (m in methods) {
-          if (Modifier.isNative(m.modifiers) && entryOf(m) in none && stub(c, m.name, signature(m), stubbed.size, !name.startsWith("android.net."))) stubbed += "$name.${m.name}"
+          if (Modifier.isNative(m.modifiers) && entryOf(m) in none) found += "$name\t${m.name}\t${signature(m)}\t${if (name.startsWith("android.net.")) 0 else 1}"
         }
       }
     }
-    return stubbed.size
+    return found
+  }
+
+  /** Loads [library], made of the [list] beside it, for the framework's classes: ART looks in it when one is first called. */
+  fun answerMissing(library: File, list: File) {
+    val load = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }.apply { isAccessible = true }
+    load.invoke(null, library.path, null, null)?.let { error("$library: $it") }
+    stubbed = list.readLines().map { it.split('\t').let { (owner, name) -> "$owner.$name" } }
+    check(count(library.path, stubbed.size)) { "$library has no counts" }
   }
 }

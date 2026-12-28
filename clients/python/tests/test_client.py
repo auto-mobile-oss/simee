@@ -1,22 +1,23 @@
 """The client against a fake server: a unix socket that speaks the JSON-lines protocol."""
+
 import gc
 import json
 import os
 import socket
 import socketserver
-import sys
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 import unittest.mock
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-import simee  # noqa: E402
-from simee import _methods, results  # noqa: E402
+import simee
+from simee import _methods, results
 
 REPO = os.path.join(os.path.dirname(__file__), "..", "..", "..")
 
@@ -24,8 +25,8 @@ REPO = os.path.join(os.path.dirname(__file__), "..", "..", "..")
 class FakeServer:
     """Answers each request line with `handler(request) -> response` or `(response, raw bytes)`."""
 
-    def __init__(self, handler: Callable[[Dict[str, Any]], Any]) -> None:
-        self.requests: List[Dict[str, Any]] = []
+    def __init__(self, handler: Callable[[dict[str, Any]], Any]) -> None:
+        self.requests: list[dict[str, Any]] = []
         self.connections = 0
         self.dir = tempfile.mkdtemp(prefix="simee-py-")
         self.path = os.path.join(self.dir, "s.sock")
@@ -60,18 +61,18 @@ class FakeServer:
             pass
 
 
-def ok(request: Dict[str, Any], result: Any = None) -> Dict[str, Any]:
+def ok(request: dict[str, Any], result: Any = None) -> dict[str, Any]:
     return {"id": request["id"], "ok": True, "result": result}
 
 
-def fail(request: Dict[str, Any], message: str, **detail: Any) -> Dict[str, Any]:
+def fail(request: dict[str, Any], message: str, **detail: Any) -> dict[str, Any]:
     reply = {"id": request["id"], "ok": False, "error": message}
     return {**reply, "error_detail": detail} if detail else reply
 
 
 @unittest.skipIf(sys.platform == "win32", "the fake server is a unix socket; the Windows pipe has no test yet")
 class ClientTests(unittest.TestCase):
-    def serve(self, handler: Callable[[Dict[str, Any]], Any]) -> FakeServer:
+    def serve(self, handler: Callable[[dict[str, Any]], Any]) -> FakeServer:
         server = FakeServer(handler)
         self.addCleanup(server.stop)
         return server
@@ -128,10 +129,22 @@ class ClientTests(unittest.TestCase):
         return raised.exception
 
     def test_an_error_carries_what_the_server_said_about_a_retry(self) -> None:
-        detail = {"code": "device_cap", "class": "capacity", "retryable": True, "retry_after_ms": 30000, "same_device": False}
+        detail = {
+            "code": "device_cap",
+            "class": "capacity",
+            "retryable": True,
+            "retry_after_ms": 30000,
+            "same_device": False,
+        }
         e = self.raised_by("every matching device is held", **detail)
         self.assertIs(type(e), simee.RetryableError)
-        seen = {"code": e.code, "class": e.error_class, "retryable": e.retryable, "retry_after_ms": e.retry_after_ms, "same_device": e.same_device}
+        seen = {
+            "code": e.code,
+            "class": e.error_class,
+            "retryable": e.retryable,
+            "retry_after_ms": e.retry_after_ms,
+            "same_device": e.same_device,
+        }
         self.assertEqual(seen, detail)
         lease = self.raised_by("x is leased by `alice`", code="device_owned_by_other", retryable=True)
         self.assertIs(type(lease), simee.LeaseError)
@@ -148,9 +161,9 @@ class ClientTests(unittest.TestCase):
             "a": {"cursor": "b", "lines": ["one", "two"]},
             "b": {"cursor": "b", "lines": []},  # Nothing came in wait_ms.
         }
-        polls: List[Any] = []
+        polls: list[Any] = []
 
-        def handler(request: Dict[str, Any]) -> Any:
+        def handler(request: dict[str, Any]) -> Any:
             if request["method"] != "logs_watch":
                 return ok(request)
             polls.append(request["params"])
@@ -170,7 +183,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(server.connections, 2)
 
     def test_a_script_opens_a_session_taps_observes_and_follows_a_feed(self) -> None:
-        def handler(request: Dict[str, Any]) -> Any:
+        def handler(request: dict[str, Any]) -> Any:
             method, params = request["method"], request["params"]
             if method == "session_open":
                 return ok(request, {"session": "s1", "device": "emulator-5554", "owner": "session:s1"})
@@ -207,9 +220,13 @@ class ClientTests(unittest.TestCase):
         self.addCleanup(lambda: os.path.exists(waiting) and os.rename(waiting, server.path))
         os.rename(server.path, waiting)  # Nothing at the path until `simee` ran.
 
-        def run(argv: List[str], **options: Any) -> Any:
+        def run(argv: list[str], **options: Any) -> Any:
+            if argv == ["/opt/simee", "--version"]:
+                return subprocess.CompletedProcess(argv, 0, stdout=b"simee 1.2.3\n", stderr=b"")
             self.assertEqual(argv, ["/opt/simee", "--autostart", "form-factors"])
-            self.assertEqual((options["env"]["SIMEE_SOCKET"], options["env"]["SIMEE_REQUIRE_SERVER"]), (server.path, "1"))
+            self.assertEqual(
+                (options["env"]["SIMEE_SOCKET"], options["env"]["SIMEE_REQUIRE_SERVER"]), (server.path, "1")
+            )
             os.rename(waiting, server.path)
             return subprocess.CompletedProcess(argv, 0, stderr=b"")
 
@@ -217,14 +234,20 @@ class ClientTests(unittest.TestCase):
             for _ in range(2):
                 with simee.Client(server.path, timeout=5, start="/opt/simee") as client:
                     self.assertEqual(client.call("identity"), "up")
-        self.assertEqual(ran.call_count, 1, "the second client found it")
+        self.assertEqual(ran.call_count, 2, "a version and a start: the second client found it")
 
     def test_a_server_that_does_not_start_says_why(self) -> None:
-        failed = subprocess.CompletedProcess([], 1, stderr=b"see serve.log\n")
-        with unittest.mock.patch("simee.client.subprocess.run", return_value=failed):
-            with self.assertRaisesRegex(simee.ConnectError, "/nonexistent/s.sock, and starting one failed: see serve.log"):
-                simee.Client("/nonexistent/s.sock", start=True).connect()
-        with self.assertRaisesRegex(simee.ConnectError, "starting one failed"):
+        def run(argv: list[str], **options: Any) -> Any:
+            return subprocess.CompletedProcess(
+                argv, 0 if argv[1:] == ["--version"] else 1, stdout=b"simee 1.2.3\n", stderr=b"see serve.log\n"
+            )
+
+        with unittest.mock.patch("simee.client.subprocess.run", side_effect=run):
+            with self.assertRaisesRegex(
+                simee.ConnectError, "/nonexistent/s.sock, and starting one failed: see serve.log"
+            ):
+                simee.Client("/nonexistent/s.sock", start="/opt/simee").connect()
+        with self.assertRaisesRegex(simee.NotInstalled, "/nonexistent/simee doesn't run"):
             simee.Client("/nonexistent/s.sock", start="/nonexistent/simee").connect()
 
     def test_a_missing_server_raises_connect_error_naming_the_endpoint(self) -> None:
@@ -241,7 +264,7 @@ class ClientTests(unittest.TestCase):
     def test_a_binary_reply_is_read_to_its_length(self) -> None:
         png = b"\x89PNG\n" + bytes(range(256)) * 300  # holds newlines and is longer than one read
 
-        def handler(request: Dict[str, Any]) -> Any:
+        def handler(request: dict[str, Any]) -> Any:
             if "binary" not in request:
                 return ok(request, {"width": 2})
             reply = ok(request, {"png": {"binary": len(png)}, "width": 2})
@@ -258,9 +281,9 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("binary", server.requests[1])
 
     def test_the_connection_closing_mid_call_raises_and_the_next_call_reconnects(self) -> None:
-        calls: List[Any] = []
+        calls: list[Any] = []
 
-        def handler(request: Dict[str, Any]) -> Any:
+        def handler(request: dict[str, Any]) -> Any:
             calls.append(request)
             return ok(request, len(calls))
 
@@ -274,10 +297,12 @@ class ClientTests(unittest.TestCase):
         client.close()
 
     def test_a_session_opens_taps_observes_and_closes(self) -> None:
-        def handler(request: Dict[str, Any]) -> Any:
+        def handler(request: dict[str, Any]) -> Any:
             method = request["method"]
             if method == "session_open":
-                return ok(request, {"session": "s1", "device": "UDID-1", "owner": "session:s1"})
+                return ok(
+                    request, {"session": "s1", "device": "UDID-1", "owner": "ci", "lease": {"owner": "session:s1"}}
+                )
             if method == "observe":
                 return ok(request, {"elements": [{"text": "OK"}]})
             return ok(request)
@@ -293,8 +318,8 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(methods[1], ("tap", {"device": "UDID-1", "owner": "session:s1", "x": 10, "y": 20}))
         self.assertEqual(methods[-1], ("session_close", {"session": "s1"}))
 
-    def session_server(self, beat: Callable[[Dict[str, Any]], Any] = ok) -> FakeServer:
-        def handler(request: Dict[str, Any]) -> Any:
+    def session_server(self, beat: Callable[[dict[str, Any]], Any] = ok) -> FakeServer:
+        def handler(request: dict[str, Any]) -> Any:
             if request["method"] == "session_open":
                 return ok(request, {"session": "s1", "device": "UDID-1", "owner": "session:s1"})
             return beat(request) if request["method"] == "session_heartbeat" else ok(request)
@@ -319,7 +344,7 @@ class ClientTests(unittest.TestCase):
     def test_a_session_is_heartbeated_until_it_is_closed_even_during_a_call(self) -> None:
         release = threading.Event()
 
-        def handler(request: Dict[str, Any]) -> Any:
+        def handler(request: dict[str, Any]) -> Any:
             if request["method"] == "session_open":
                 return ok(request, {"session": "s1", "device": "UDID-1", "owner": "session:s1"})
             if request["method"] == "plan_run":
@@ -366,10 +391,10 @@ class ClientTests(unittest.TestCase):
             self.assert_quiet(server)
             self.assertEqual(self.beats(server), 2)
 
-    def test_the_one_shot_windows_are_refused(self) -> None:
+    def test_one_shot_is_refused(self) -> None:
         server = self.session_server()
         with simee.Client(server.path, timeout=5) as client:
-            for params in ({"idle_s": 600}, {"one_shot": True, "idle_s": 600}):
+            for params in ({"one_shot": True}, {"one_shot": True, "idle_s": 600}):
                 with self.assertRaisesRegex(ValueError, "one-shot CLI"):
                     client.call("session_open", {"requirements": {"platform": "android"}, **params})
         self.assertEqual(server.requests, [])

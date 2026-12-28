@@ -45,18 +45,27 @@ final class PrototypePlatformDriver {
         ) {
             return refusal
         }
+        if let result = outcome.objectFields?["result"], let refusal = scripting(call)?.refusal(
+            call: call, result: result
+        ) { return refusal }
         return outcomes.enqueue(call: call, outcome: outcome)
+    }
+
+    /// The module that reads a result the host queued for `call`, when it isn't the result itself.
+    private func scripting(_ call: String) -> (any PrototypeScriptedResultModule)? {
+        registry.modules[String(call.prefix(while: { $0 != "." }))] as? any PrototypeScriptedResultModule
     }
 
     /// A write changed `/data`: a queued player's items follow it.
     func dataChanged(_ spec: PrototypeSpec?) {
-        if registry.configureMedia(for: spec) { onState?(registry.snapshot) }
+        if registry.configureMedia(for: spec, fresh: false) { onState?(registry.snapshot) }
     }
 
     /// What the host queued and set ends with the show.
     func clearOutcomes() {
         outcomes.clear()
         registry.clearSimulation()
+        registry.audioRecorder?.endShow()
     }
 
     func subscribe() {
@@ -100,10 +109,13 @@ final class PrototypePlatformDriver {
     {
         resetSessionEvents()
         registry.clearSimulation()
+        // Before the snapshot, so the new show doesn't start with the old one's recording.
+        registry.audioRecorder?.endShow()
         registry.configure(locationBlock: spec.locationBlock)
         registry.configure(sensorsBlock: spec.sensorsBlock, sessionID: sessionID)
         registry.configureMedia(for: spec)
         registry.configureAuth(for: spec)
+        registry.configureCommerce(for: spec)
         do {
             return try spec.replacingPlatform(snapshot())
         } catch {
@@ -111,6 +123,7 @@ final class PrototypePlatformDriver {
             registry.configure(sensorsBlock: previousSensorsBlock, sessionID: previousSessionID)
             registry.configureMedia(for: previousSpec)
             registry.configureAuth(for: previousSpec)
+            registry.configureCommerce(for: previousSpec)
             subscribe()
             throw error
         }
@@ -121,7 +134,10 @@ final class PrototypePlatformDriver {
     func resetSessionEvents() {
         for (name, module) in registry.modules
             where module is PrototypeSensorsModule || module is PrototypeLocationModule
-            || module is PrototypeFakeMediaModule || module is PrototypeAuthModule
+            || module is PrototypeFakeMediaModule || module is PrototypeMediaModule
+            || module is PrototypeAuthModule
+            || module is PrototypeCommerceModule
+            || module is PrototypeAudioRecorderModule
         {
             subscriptions.removeValue(forKey: name)?.cancel()
         }
@@ -140,15 +156,18 @@ final class PrototypePlatformDriver {
     }
 
     func perform(_ commands: [PrototypePlatformCommand]) {
+        var ending: [String: Task<Void, Never>] = [:]
         for command in commands {
             switch command {
-            case let .cancel(id): cancel(id)
-            case let .start(job): start(job)
+            case let .cancel(id):
+                ending[id] = calls[id]
+                cancel(id)
+            case let .start(job): start(job, after: job.supersedes.compactMap { ending[$0] })
             }
         }
     }
 
-    private func start(_ job: PrototypePlatformJob) {
+    private func start(_ job: PrototypePlatformJob, after superseded: [Task<Void, Never>]) {
         let id = job.call.callId
         started[id] = clock.nowMilliseconds
         if Self.hasDeadline(job.call.call), !job.waitsForUser {
@@ -160,10 +179,11 @@ final class PrototypePlatformDriver {
         }
         let registry = registry
         let scriptedResult = outcomes.hasQueued(call: job.call.call)
-            ? Self.invalidArguments(job.call) ?? outcomes.consume(call: job.call.call).map { staged(job.call, $0) }
+            ? Self.invalidArguments(job.call) ?? outcomes.consume(call: job.call.call).map { answer(job.call, $0) }
             : nil
         let realtime = realtime
         calls[id] = Task { [weak self] in
+            for older in superseded { await older.value }
             guard !Task.isCancelled else { return }
             let result: PlatformCallResult
             let name = job.call.moduleName
@@ -197,9 +217,12 @@ final class PrototypePlatformDriver {
         registry.modules[call.moduleName] as? any PrototypeStagedCallModule
     }
 
-    /// A queued sign-in still signs in, so its module turns the outcome into its own answer.
-    private func staged(_ call: PlatformCall, _ outcome: PlatformCallResult) -> PlatformCallResult {
-        stagedModule(call)?.outcome(call, outcome) ?? outcome
+    /// A queued outcome as the call gets it, since what it means can depend on the call: a queued pick
+    /// names media items (#4055), and a queued sign-in or purchase still takes effect (#4094).
+    private func answer(_ call: PlatformCall, _ outcome: PlatformCallResult) -> PlatformCallResult {
+        if let module = stagedModule(call) { return module.outcome(call, outcome) }
+        guard case let .success(value) = outcome, let module = scripting(call.call) else { return outcome }
+        return module.scripted(call, result: value)
     }
 
     /// A staged module's change waits for the write: a result `/data` can't hold signs nobody in, and a
@@ -215,10 +238,12 @@ final class PrototypePlatformDriver {
         return module.commit(call.callId) ?? result
     }
 
-    /// Permission prompts and the account chooser wait for the user, including when the action
-    /// specifies timeoutMs.
+    /// Permission prompts, the account chooser and the purchase sheet wait for the user, including when
+    /// the action specifies timeoutMs. `audioRecorder.start` can show the microphone's prompt.
     nonisolated static func hasDeadline(_ call: String) -> Bool {
-        call != "permissions.request" && call != "auth.signIn"
+        ![
+            "permissions.request", "audioRecorder.start", PrototypeAuthModule.signIn, PrototypeCommerceModule.purchase,
+        ].contains(call)
     }
 
     nonisolated static func invalidArguments(_ call: PlatformCall) -> PlatformCallResult? {

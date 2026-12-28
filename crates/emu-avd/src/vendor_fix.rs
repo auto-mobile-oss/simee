@@ -115,6 +115,15 @@ pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFi
     Ok(out)
 }
 
+/// The text of the file at `path` in the vendor partition of `system_img`. None when it isn't there, or when the disk or the
+/// partition isn't one this reads ([`patch`]).
+pub fn vendor_text(system_img: &Path, path: &str) -> Option<String> {
+    let file = File::open(system_img).ok()?;
+    let (base, len) = partition(&file, "vendor", false).ok()?;
+    let bytes = emu_ext4::read::Reader::open(&file, base, len).ok()?.read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +170,18 @@ mod tests {
     fn sha(b: &[u8]) -> &'static str {
         let mut r = b;
         Box::leak(sim_core::desktop_fetch::sha256_hex(&mut r).expect("sha").into_boxed_str())
+    }
+
+    #[test]
+    fn a_vendor_file_reads_as_text_and_what_cannot_be_read_is_none() {
+        let dir = scratch("text");
+        let img = image(&dir, b"service vendor.uwb_hal\n");
+        assert_eq!(vendor_text(&img, PATH).as_deref(), Some("service vendor.uwb_hal\n"));
+        assert_eq!(vendor_text(&img, "/etc/none.rc"), None);
+        assert_eq!(vendor_text(&dir.join("no.img"), PATH), None);
+        std::fs::write(dir.join("flat.img"), [0u8; 4096]).expect("flat");
+        assert_eq!(vendor_text(&dir.join("flat.img"), PATH), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

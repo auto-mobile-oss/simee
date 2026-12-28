@@ -72,13 +72,14 @@
     }
 
     extension PrototypePlatformRegistry {
-        /// Production modules for the injected agent and ProtoViewer. Location checks the host's
+        /// Production modules for the injected agent and a saved prototype's own app. Location checks the host's
         /// usage description before accessing its source and prompts only for an explicit request.
-        /// Device status modules need no permission, entitlement or Info.plist key. Media players are
-        /// fake ones: nothing plays, and `prototype simulate` moves their clock.
+        /// Device status modules need no permission, entitlement or Info.plist key. Media players
+        /// play what this process was sent.
         static func feedbackModules(
             secureStorage: (any PrototypeSecureValueStore)? = nil,
-            includePermissions: Bool = true
+            includePermissions: Bool = true,
+            deviceMedia: PrototypeDeviceMedia? = nil
         )
             -> PrototypePlatformRegistry
         {
@@ -100,9 +101,23 @@
                     .hostAuthorities() : [:],
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: secureStorage,
-                auth: KeychainPrototypeSecureValueStore.authSessions(),
+                auth: KeychainPrototypeSecureValueStore.moduleStore("auth"),
+                commerce: KeychainPrototypeSecureValueStore.moduleStore("commerce"),
                 share: UIKitShareSheet(),
-                fakeMedia: true
+                media: PrototypeMediaModule(engine: AVPlayerPrototypeVideoEngine(), library: .shared),
+                deviceMedia: deviceMedia,
+                audioRecorder: deviceMedia.flatMap(voiceNotes)
+            )
+        }
+
+        /// The recorder, in an app with an audio input whose Info.plist says why it records.
+        private static func voiceNotes(_ media: PrototypeDeviceMedia) -> PrototypeAudioRecorderModule? {
+            let capture = PrototypeMediaCaptureAvailability(
+                probe: AVFoundationMediaCaptureProbe(), bundle: PrototypeMainBundleReader()
+            )
+            guard capture.microphone == .ready else { return nil }
+            return PrototypeAudioRecorderModule(
+                recorder: AVAudioPrototypeRecorder(), media: media, directory: PrototypeAudioRecorderModule.appDirectory
             )
         }
     }

@@ -11,4 +11,13 @@
   <string name="share_sink_subject">Subject: %1$s</string>
   <string name="share_sink_text">Text: %1$s</string>
   <string name="share_sink_stream_count">Stream count: %1$d</string>
+  <string name="notifications_name">AutoMobile Notifications</string>
+  <string name="notifications_post_plain">Post plain</string>
+  <string name="notifications_post_message">Post message</string>
+  <string name="notifications_post_group">Post group message</string>
+  <string name="notifications_post_bubble">Post bubble</string>
+  <string name="notifications_clear">Clear</string>
+  <string name="notifications_posted">Posted: %1$s</string>
+  <string name="notifications_reply">Reply: %1$s</string>
+  <string name="notifications_opened">Opened: %1$s</string>
 </resources>

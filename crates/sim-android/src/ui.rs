@@ -35,6 +35,7 @@ use sim_core::ui_events::{self, UiEvent};
 use crate::adb::OpError;
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
+use crate::jdk::{Jdk, Places};
 
 /// The server's Java source, compiled on demand.
 pub const SOURCE: &str = include_str!("../native/SimeeUi.java");
@@ -168,7 +169,7 @@ pub fn cache_dir() -> PathBuf {
 /// What the server is built with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolchain {
-    pub javac: PathBuf,
+    pub jdk: Jdk,
     pub d8: PathBuf,
     /// A platform's `android.jar`, API 30 or later (`getWindowsOnAllDisplays`).
     pub android_jar: PathBuf,
@@ -191,21 +192,9 @@ fn platform_api(dir: &Path) -> Option<u32> {
 }
 
 impl Toolchain {
-    /// `$SIMEE_JAVAC` or `$JAVA_HOME/bin/javac` or `javac` on the PATH; the newest build-tools'
-    /// `d8`; the newest platform's `android.jar` from API 30 on. The error names what is missing.
+    /// The first JDK that works ([`crate::jdk`]); the newest build-tools' `d8`; the newest platform's `android.jar` from API 30 on. The error names what is missing.
     pub fn find(sdk_root: Option<&Path>) -> Result<Toolchain, String> {
-        let file = |p: PathBuf| p.is_file().then_some(p);
-        let javac = std::env::var_os("SIMEE_JAVAC")
-            .map(PathBuf::from)
-            .and_then(file)
-            .or_else(|| std::env::var_os("JAVA_HOME").map(|h| PathBuf::from(h).join("bin").join(exe("javac"))).and_then(file))
-            .or_else(|| {
-                let javac = PathBuf::from(exe("javac"));
-                Command::new(&javac).arg("-version").output().is_ok_and(|o| o.status.success()).then_some(javac)
-            })
-            .ok_or(
-                "the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME",
-            )?;
+        let jdk = Places::from_env().survey().jdk()?;
         let sdk =
             sdk_root.ok_or("the UI server is built with the Android SDK's d8 and android.jar, and no SDK was found: set ANDROID_HOME")?;
         let d8_name = if cfg!(windows) { "d8.bat" } else { "d8" };
@@ -223,14 +212,15 @@ impl Toolchain {
             .map(|d| d.join("android.jar"))
             .find(|p| p.is_file())
             .ok_or_else(|| format!("the UI server compiles against a platform's android.jar (API 30 or later) and {} has none: install one with `emu -provision-package platforms;android-36`", sdk.join("platforms").display()))?;
-        Ok(Toolchain { javac, d8, android_jar })
+        Ok(Toolchain { jdk, d8, android_jar })
     }
 
     /// Compiles `source` (a `SimeeUi.java`) and dexes it into `out_dir/classes.dex`.
     fn build(&self, source: &Path, out_dir: &Path) -> Result<PathBuf, String> {
         let classes = out_dir.join("classes");
         std::fs::create_dir_all(&classes).map_err(|e| format!("{}: {e}", classes.display()))?;
-        run(Command::new(&self.javac)
+        run(self
+            .with_jdk(&self.jdk.javac)
             .args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
             .arg(&self.android_jar)
             .arg("-d")
@@ -243,18 +233,32 @@ impl Toolchain {
             .filter(|p| p.extension().is_some_and(|x| x == "class"))
             .collect();
         files.sort();
-        run(Command::new(&self.d8)
+        run(self
+            .with_jdk(&self.d8)
             .args(["--min-api", &MIN_API.to_string(), "--lib"])
             .arg(&self.android_jar)
             .arg("--output")
             .arg(out_dir)
             .args(&files))?;
-        Ok(out_dir.join("classes.dex"))
+        // `d8` is a script around `java`: one that does nothing leaves no dex and exits 0 (#5575).
+        let dex = out_dir.join("classes.dex");
+        if std::fs::metadata(&dex).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return Ok(dex);
+        }
+        Err(format!(
+            "d8 ({}) exited 0 but wrote no classes.dex; it ran {}: install a working JDK, {} or later, and set JAVA_HOME to it",
+            self.d8.display(),
+            self.jdk.describe(),
+            crate::jdk::OLDEST
+        ))
     }
-}
 
-fn exe(name: &str) -> String {
-    if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
+    /// `program`, run with this toolchain's JDK.
+    fn with_jdk(&self, program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        self.jdk.apply(&mut cmd);
+        cmd
+    }
 }
 
 fn run(cmd: &mut Command) -> Result<(), String> {

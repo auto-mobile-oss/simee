@@ -1,7 +1,6 @@
-// The app's own services and broadcasts.
+// The app's own services.
 package simee.host
 
-import android.app.Activity
 import android.app.ActivityThread
 import android.app.ActivityManager
 import android.content.ComponentName
@@ -11,8 +10,8 @@ import android.content.res.CompatibilityInfo
 import android.os.Binder
 import android.os.IBinder
 
-/** The app's own services and broadcasts, as an ActivityManager runs them, all in the app's one process. */
-class Running(private val app: App, private val stack: Stack) {
+/** The app's own services, as an ActivityManager runs them, all in the app's one process. */
+class Running(private val app: App, private val stack: Stack, private val permissions: Permissions) {
   private class Service(val info: android.content.pm.ServiceInfo) {
     val token = Binder()
     var started = false
@@ -23,7 +22,6 @@ class Running(private val app: App, private val stack: Stack) {
   }
 
   private val services = LinkedHashMap<String, Service>()
-  private val listening = ArrayList<Pair<android.content.IIntentReceiver, android.content.IntentFilter>>()
   private val process: android.app.IApplicationThread get() = method(ActivityThread::class.java, "getApplicationThread", 0).on(stack.thread) as android.app.IApplicationThread
   private val asIs = android.content.res.CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO
 
@@ -78,29 +76,15 @@ class Running(private val app: App, private val stack: Stack) {
     return true
   }
 
-  @Synchronized private fun send(intent: Intent, type: String?, then: android.content.IIntentReceiver?): Int {
-    val mine = app.receivers(intent)
-    val open = if (intent.component != null || intent.`package`.let { it != null && it != app.name }) emptyList() else
-      listening.filter { it.second.match(intent.action, type ?: intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 }
-    for ((r, _) in open) r.performReceive(Intent(intent), Activity.RESULT_OK, null, null, false, false, 0)
-    for (r in mine) process.scheduleReceiver(Intent(intent).setComponent(ComponentName(app.name, r.name)), r, asIs, Activity.RESULT_OK, null, null, false, true, 0, state, app.info.uid, app.name)
-    if (mine.isEmpty() && open.isEmpty()) StoodIn.add(StoodIn.OUTSIDE, "a broadcast nothing here receives: ${intent.action}")
-    then?.performReceive(intent, Activity.RESULT_OK, null, null, true, false, 0)
-    return 0
-  }
-
   private fun outside(intent: Intent) = StoodIn.add(StoodIn.OUTSIDE, "another app's service: ${intent.component?.flattenToShortString() ?: intent.action}")
 
   val answers: Map<String, Answer> =
-    mapOf(
+    mapOf<String, Answer>(
       "startService" to { a -> start(a[1] as Intent) ?: run { outside(a[1] as Intent); null } },
       "stopService" to { a -> if (stop(app.service(a[1] as Intent)?.let { services[it.name] }, -1)) 1 else 0 },
       "stopServiceToken" to { a -> stop(services.values.find { it.token === a[1] }, a[2] as Int) },
       "bindServiceInstance" to { a -> bind(a[2] as Intent, a[4] as android.app.IServiceConnection).also { if (it == 0) outside(a[2] as Intent) } },
       "unbindService" to { a -> unbind(a[0]) },
       "publishService" to { a -> publish(a[0], a[2] as IBinder?) },
-      "registerReceiverWithFeature" to { a -> synchronized(this) { (a[4] as android.content.IIntentReceiver?)?.let { listening += it to a[5] as android.content.IntentFilter } }; null },
-      "unregisterReceiver" to { a -> synchronized(this) { listening.removeAll { it.first === a[0] } }; null },
-      "broadcastIntentWithFeature" to { a -> send(a[2] as Intent, a[3] as String?, a[4] as android.content.IIntentReceiver?) },
-    )
+    ) + Broadcasts(app, permissions, state) { process }.answers
 }

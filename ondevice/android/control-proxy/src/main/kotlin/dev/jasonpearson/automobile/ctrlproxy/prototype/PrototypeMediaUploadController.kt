@@ -4,6 +4,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeContent
 import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
 import dev.jasonpearson.automobile.protocol.PrototypeMediaResult
 import dev.jasonpearson.automobile.protocol.PrototypeMediaUploadReceiver
+import dev.jasonpearson.automobile.protocol.PrototypeTakenMedia
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,8 +39,15 @@ class PrototypeMediaUploadController(
 ) {
   private var ownerSession = session()
 
-  suspend fun begin(requestId: String?, id: String, mimeType: String, size: Long, sha256: String) =
-    reply(requestId) { receiver.begin(id, mimeType, size, sha256) }
+  @Suppress("LongParameterList") // The request's fields.
+  suspend fun begin(
+    requestId: String?,
+    id: String,
+    mimeType: String,
+    size: Long,
+    sha256: String,
+    item: Boolean = false,
+  ) = reply(requestId) { receiver.begin(id, mimeType, size, sha256, item) }
 
   suspend fun chunk(requestId: String?, id: String, offset: Long, dataBase64: String) =
     reply(requestId) { receiver.chunkBase64(id, offset, dataBase64) }
@@ -50,6 +58,18 @@ class PrototypeMediaUploadController(
     reply(requestId) {
       receiver.abort(id)
       null
+    }
+
+  /** Where a player reads the stored media [id]; null for one of an earlier observer session. */
+  @Synchronized
+  fun uri(id: String): String? =
+    if (session() == ownerSession) receiver.file(id)?.toURI()?.toString() else null
+
+  /** A committed upload with its file, for the caller to keep (#4055). */
+  suspend fun take(id: String): PrototypeTakenMedia? =
+    withContext(io) {
+      dropEarlierSession()
+      receiver.take(id)
     }
 
   /** The committed file of [id] uploaded in this session, for saving a prototype that names it. */

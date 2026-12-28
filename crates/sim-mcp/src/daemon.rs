@@ -147,8 +147,14 @@ pub fn register(file: &PidFile) {
     *REGISTERED.lock().unwrap_or_else(|e| e.into_inner()) = Some((file.path.clone(), file.pid));
 }
 
-/// Removes the registered PID file, if any: the shutdown calls it before it exits.
+/// Removes the registered PID file, if any, and the live session tokens' files: the shutdown calls it
+/// before it exits.
 pub fn remove_registered() {
+    crate::scope::remove_files();
+    remove_registered_pid_file();
+}
+
+fn remove_registered_pid_file() {
     if let Some((path, pid)) = REGISTERED.lock().unwrap_or_else(|e| e.into_inner()).take() {
         remove_if_ours(&path, pid);
     }

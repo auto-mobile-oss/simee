@@ -256,8 +256,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "pool_set" => Set,
         "pool_drain" | "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434), a heartbeat keeps it held (#5119).
-        "sessions" | "device_incidents" => Read,
-        "session_open" | "session_close" | "session_heartbeat" => Act,
+        "sessions" | "session_status" | "session_watch" | "device_incidents" | "requirement_resolve" => Read,
+        "session_open" | "session_close" | "session_heartbeat" | "session_token" => Act,
         // A request can run a trigger or reset the app's keystore; the capabilities are a read (#3338).
         "sdk_request" => Danger,
         "sdk_capabilities" => Read,
@@ -311,7 +311,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // (`call_effect`), and setting the same value again changes nothing more.
         "app_ops" | "notification_policy" => Set,
         // Android notifications (#2471): `notifications` only reads; a post adds one.
-        "notifications" => Read,
+        "notifications" | "notifications_watch" => Read,
         "notification_post" => Act,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
@@ -342,6 +342,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "prototype" => Act,
         // Writes a file only at `path`; changes nothing on a device (#2533).
         "prototype_export" => Act,
+        // Writes an APK at `path`, and once a key in simee's state; changes nothing on a device (#4050).
+        "prototype_stamp" => Act,
         "keyboard_profiles" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
@@ -424,8 +426,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "kill"
         | "app_export"
         | "export" => Danger,
-        "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
-        | "defaults_write" | "app_import" => Destroy,
+        // The old directory goes once the copy is checked. Without `dry_run: false` it plans (`call_effect`).
+        "relocate" => Destroy,
+        "delete" | "erase" | "shutdown" | "shutdown_all" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container"
+        | "write" | "defaults_write" | "app_import" => Destroy,
         // A device back at its baseline (#2464): uninstalls apps and clears their data; `status` only reads.
         "reset" | "device_snapshot" => Destroy,
         _ => return None,
@@ -492,6 +496,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     {
         return Some(Effect::Read);
     }
+    // `prototype_export` of a shown prototype (`id`) reads the server's own record; with `path` it writes a file.
+    if method == "prototype_export"
+        && params.get("id").is_some_and(serde_json::Value::is_string)
+        && ["spec", "assets", "path"].iter().all(|k| params.get(k).is_none_or(serde_json::Value::is_null))
+    {
+        return Some(Effect::Read);
+    }
     if method == "manufacturer_profile" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("list" | "describe")) {
         return Some(Effect::Read);
     }
@@ -500,6 +511,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // Allowed to, `install` uninstalls the app that is there, with its data (#4780).
     if method == "install" && params.get("allow_destructive_recovery").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Some(Effect::Destroy);
+    }
+    // An installed app's data cleared by its id is `clear_container`'s effect (#5513).
+    if method == "install"
+        && params.get("existing").is_some_and(|v| !v.is_null())
+        && params.get("reset_data").and_then(serde_json::Value::as_bool) == Some(true)
+    {
         return Some(Effect::Destroy);
     }
     // `privacy {action: read}` only reads the app's permission states.
@@ -579,8 +597,8 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "system_alert" && params.get("press").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
-    // `notification` only looks with find (#2471).
-    if method == "notification" && params.get("action").and_then(serde_json::Value::as_str) == Some("find") {
+    // `notification` only looks with find and wait (#2471, #5630).
+    if method == "notification" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("find" | "wait")) {
         return Some(Effect::Read);
     }
     // `settings` changes the device only with put and delete (#2444).
@@ -663,6 +681,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
         if action == Some("install") {
             return Some(Effect::Act);
         }
+    }
+    if method == "relocate" && !crate::relocate::executes(params) {
+        return Some(Effect::Read);
     }
     if method == "reclaim" && !crate::storage::executes(params) {
         return Some(Effect::Read);
@@ -789,8 +810,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "tooling_install" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
         | "tooling_xcode" | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "device_snapshot" | "info"
-        | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "relocate" | "export" | "import" | "shutdown" | "shutdown_all" | "erase"
+        | "reset" | "device_snapshot" | "info" | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
@@ -815,9 +836,13 @@ pub fn group(method: &str) -> Option<Group> {
         | "pool_set"
         | "pool_drain"
         | "pool_delete"
+        | "requirement_resolve"
         | "session_open"
         | "session_close"
         | "session_heartbeat"
+        | "session_token"
+        | "session_status"
+        | "session_watch"
         | "sessions"
         | "device_incidents"
         | "system_alert_policy" => Host,
@@ -875,6 +900,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "app_ops"
         | "notification_policy"
         | "notifications"
+        | "notifications_watch"
         | "notification_post" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
@@ -888,7 +914,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
-        "prototype" | "prototype_export" => Debug,
+        "prototype" | "prototype_export" | "prototype_stamp" => Debug,
         "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
@@ -980,6 +1006,11 @@ mod tests {
         assert_eq!(call_effect("privacy", &json!({"action": "deny", "service": "camera"})), Some(Effect::Set));
         assert_eq!(call_effect("install", &json!({"path": "/a.apk", "allow_destructive_recovery": true})), Some(Effect::Destroy));
         assert_eq!(call_effect("install", &json!({"path": "/a.apk", "allow_destructive_recovery": false})), effect("install"));
+        assert_eq!(call_effect("install", &json!({"existing": "com.a", "reset_data": true})), Some(Effect::Destroy));
+        assert_eq!(call_effect("install", &json!({"existing": "com.a"})), effect("install"));
+        assert_eq!(call_effect("prototype_export", &json!({"id": "home", "format": "web"})), Some(Effect::Read));
+        assert_eq!(call_effect("prototype_export", &json!({"id": "home", "path": "/tmp/a"})), effect("prototype_export"));
+        assert_eq!(call_effect("prototype_export", &json!({"spec": "/tmp/a"})), effect("prototype_export"));
         assert_eq!(call_effect("tooling_policy", &json!({})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"download": null})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"apply": "never"})), Some(Effect::Set));

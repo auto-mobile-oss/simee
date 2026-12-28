@@ -418,6 +418,10 @@ const NEVER: &[&str] = &[
     "admission_check",
     "import",
     "boot_many",
+    // Each device's own `shutdown` continues it.
+    "shutdown_all",
+    // Takes a shut-down AVD, which its home may not list any more (#5613).
+    "relocate",
     // A device set's goldens (#1100): name no device; a golden is never booted, so never parked.
     "golden_ensure",
     "golden_list",
@@ -490,13 +494,18 @@ const NEVER: &[&str] = &[
     "pool_drain",
     "pool_delete",
     "device_incidents",
+    "requirement_resolve",
+    "session_status",
+    "session_watch",
     "sessions",
     "session_heartbeat",
+    "session_token",
     "plan_list",
     "plan_status",
     "plan_runs",
     "plan_cancel",
     "prototype_export",
+    "prototype_stamp",
     "record_calls",
     "demo_list",
 ];

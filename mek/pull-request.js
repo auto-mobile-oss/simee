@@ -111,11 +111,11 @@ const jobs = [
   // linux-tls-off: the crates with `tls` and `inspect` again, with `simee` out of the selection so both are off.
   test({
     report: "linux-tls-off",
-    when: rust && ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"].some(has),
+    when: rust && ["simee-netshape", "simee-mcp", "simee-api", "simee-api-record", "simee-api-stream", "simee-camera"].some(has),
     profile: "ci",
     threads: 8,
     env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
-    packages: ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"],
+    packages: ["simee-netshape", "simee-mcp", "simee-api", "simee-api-record", "simee-api-stream", "simee-camera"],
   }),
   // wasm
   check({ report: "wasm", when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
@@ -164,8 +164,10 @@ await Promise.all([
       "//ondevice/android/junit-runner:tests",
       "//ondevice/android/prototype-compose:tests",
       "//ondevice/android/prototype-map-maplibre:tests",
+      "//ondevice/android/prototype-video-media3:tests",
       "//ondevice/android/prototype-saved:tests",
       "//ondevice/android/prototype-app-shell:tests",
+      "//ondevice/android/prototype-app-shell/map:tests",
       "//ondevice/android/protoviewer:tests",
       "//ondevice/android/auto-mobile-sdk:tests",
       "//ondevice/android/control-proxy:tests",

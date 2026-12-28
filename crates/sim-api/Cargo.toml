@@ -19,11 +19,13 @@ doctest = false
 # The seams the Tear models (`tear/`) drive: the signpost stream's idle limit and watchdog tick, the
 # transcode queue with its job replaced by a function, and `tear_seams` (the Android park functions
 # at a records directory, the lease table's actions). Nothing else turns it on.
-tear = []
+tear = ["sim-api-record/tear"]
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
 # C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
 # Off by default; macOS has VideoToolbox and AVFoundation without it.
-openh264 = ["sim-encode/openh264", "sim-camera/openh264", "sim-api-stream/openh264"]
+openh264 = ["sim-encode/openh264", "sim-camera/openh264", "sim-api-record/openh264", "sim-api-stream/openh264"]
+# `stream_start` to an `https` endpoint (`simee-rtc`'s `tls`: aws-lc's C), on in `simee` and the desktop.
+tls = ["sim-api-stream/tls"]
 # HEVC, VP9 and AV1 decoders for `video:` camera sources on Linux (`simee-camera`'s, pure Rust).
 # Off by default.
 hevc = ["sim-camera/hevc"]
@@ -31,7 +33,7 @@ vp9 = ["sim-camera/vp9"]
 av1 = ["sim-camera/av1"]
 # HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect` (aws-lc's C). `simee` and the
 # desktop turn it on (#714); the cross-target clippy from macOS builds without.
-inspect = ["sim-netshape/inspect"]
+inspect = ["sim-netshape/inspect", "sim-api-record/inspect"]
 # Speech to text for `audio_transcribe` (#2952): Whisper on candle, on the CPU, with models fetched
 # on first use and checked against pinned SHA-256s. Off by default: without it the method says so.
 transcribe = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
@@ -58,6 +60,8 @@ sim-api-camera.workspace = true
 sim-api-tooling.workspace = true
 # `stream_*`: a device's screen as H.264 over WHIP, below the table (#1656).
 sim-api-stream.workspace = true
+# `record_*` and `recording*`: takes, exports and the transcode queue, below the table (#4336).
+sim-api-record.workspace = true
 sim-plan.workspace = true
 sim-trace.workspace = true
 sim-recording.workspace = true
@@ -113,8 +117,7 @@ sim-prefs-links = { workspace = true, features = ["testing"] }
 sim-api-camera = { workspace = true, features = ["testing"] }
 sim-api-tooling = { workspace = true, features = ["testing"] }
 sim-api-stream = { workspace = true, features = ["testing"] }
-# `record_*` tests: the WHIP publisher types of a stream.
-sim-rtc.workspace = true
+sim-api-record = { workspace = true, features = ["testing"] }
 sim-android = { workspace = true, features = ["synthetic-display", "testing"] }
 # `network_inspect`'s image path plans a patch over a fixture system image.
 emu-avd = { workspace = true, features = ["testing"] }

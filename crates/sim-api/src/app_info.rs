@@ -81,32 +81,23 @@ pub(crate) fn app_in(container: &Path) -> Option<PathBuf> {
     std::fs::read_dir(container).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "app"))
 }
 
-/// The most of an app's executable read: a signature sits in its load commands and at its tail,
-/// and a real executable is far smaller.
+/// The executable `name` (the plist's own `CFBundleExecutable`, so untrusted) in `app`, opened,
+/// and its size; or why not: a name with a separator or `..`, or anything but a regular file
+/// directly in the bundle (a link, a FIFO or device). Any size opens, a large app's is over
+/// 600 MB (#5636), so read it in pieces.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const MAX_EXECUTABLE: u64 = 512 << 20;
-
-/// The bytes of the executable `name` (the plist's own `CFBundleExecutable`, so untrusted) in
-/// `app`. `None` for a name with a separator or `..`, anything but a regular file directly in the
-/// bundle (a link, a FIFO or device), or one over [`MAX_EXECUTABLE`]; the read is capped too.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn read_executable(app: &Path, name: &str) -> Option<Vec<u8>> {
-    use std::io::Read as _;
+pub(crate) fn open_executable(app: &Path, name: &str) -> Result<(std::fs::File, u64), String> {
+    let why = |e: String| format!("{}: can't read its executable `{name}`: {e}", app.display());
     if name.is_empty() || name.contains(['/', '\\', '\0']) || name.contains("..") {
-        return None;
+        return Err(why("not the name of a file in the bundle".into()));
     }
     let path = app.join(name);
-    if !std::fs::symlink_metadata(&path).ok()?.file_type().is_file() {
-        return None;
-    }
-    let file = std::fs::File::open(&path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_EXECUTABLE {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_EXECUTABLE).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    let regular = |m: std::fs::Metadata| if m.is_file() { Ok(m.len()) } else { Err(why("not a regular file".into())) };
+    // Before it is opened: opening a FIFO waits, and a link may lead out of the bundle.
+    regular(std::fs::symlink_metadata(&path).map_err(|e| why(e.to_string()))?)?;
+    let file = std::fs::File::open(&path).map_err(|e| why(e.to_string()))?;
+    let len = regular(file.metadata().map_err(|e| why(e.to_string()))?)?;
+    Ok((file, len))
 }
 
 /// The iOS answer for the app bundle at `app` (a `.app` directory on the host): its
@@ -126,7 +117,7 @@ pub(crate) fn ios_bundle(app: &Path, bundle_id: &str) -> Result<Value, String> {
         .map(str::to_owned)
         .or_else(|| Some(app.file_stem()?.to_string_lossy().into_owned()))
         .ok_or("no executable name")?;
-    let sig = read_executable(app, &exe).and_then(|b| sim_core::codesign::read(&b));
+    let sig = open_executable(app, &exe).ok().and_then(|(mut file, _)| sim_core::codesign::read_from(&mut file));
     let installed = std::fs::metadata(app)
         .and_then(|m| m.modified())
         .ok()
@@ -241,6 +232,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// #5636: a large app's executable is over 512 MiB, its signature behind all of it. The file is
+    /// sparse, so it takes no room.
+    #[cfg(unix)] // elsewhere the file would fill the disk
+    #[test]
+    fn an_executable_over_512_mib_answers_with_its_signature() {
+        use sim_core::codesign::testing::{code_directory, macho, superblob};
+        use std::io::{Seek as _, Write as _};
+        let blob = superblob(&[(0, code_directory("com.example.demo", None, 2))]);
+        let mut exe = macho(&blob, None);
+        // Its one load command says where the signature is.
+        let far = 600u32 << 20;
+        exe[40..44].copy_from_slice(&far.to_le_bytes());
+        let (data, app) = bundle("large", &info(), &exe);
+        let mut file = std::fs::OpenOptions::new().write(true).open(app.join("Demo")).expect("open");
+        file.seek(std::io::SeekFrom::Start(far.into())).expect("seek");
+        file.write_all(&blob).expect("signature");
+        let v = ios_bundle(&app, "com.example.demo").expect("answer");
+        assert_eq!((v["signing"]["kind"].as_str(), v["signing"]["identifier"].as_str()), (Some("adhoc"), Some("com.example.demo")), "{v}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[test]
     fn an_xml_info_plist_and_an_unsigned_executable() {
         let (data, app) = bundle("xml", &info(), b"#!/bin/sh\n");
@@ -264,9 +276,9 @@ mod tests {
         use sim_core::codesign::testing::{code_directory, macho, superblob};
         let exe = macho(&superblob(&[(0, code_directory("com.example.demo", None, 2))]), None);
         let (data, app) = bundle("hostile", &info(), &exe);
-        assert!(read_executable(&app, "Demo").is_some());
+        assert!(open_executable(&app, "Demo").is_ok());
         for name in ["", "../Demo", "..", "a/../Demo", "/bin/sh", "sub/Demo", "Demo\0"] {
-            assert!(read_executable(&app, name).is_none(), "{name:?}");
+            assert!(open_executable(&app, name).is_err(), "{name:?}");
         }
         // A link out of the bundle, a link inside it, a FIFO, a directory.
         std::os::unix::fs::symlink("/dev/zero", app.join("zero")).expect("link");
@@ -275,7 +287,7 @@ mod tests {
         let fifo = app.join("fifo");
         assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
         for name in ["zero", "inside", "dir", "fifo", "missing"] {
-            assert!(read_executable(&app, name).is_none(), "{name}");
+            assert!(open_executable(&app, name).is_err(), "{name}");
         }
         // Through ios_bundle: a hostile name answers unsigned and returns at once.
         for name in ["zero", "fifo", "../../etc/passwd"] {

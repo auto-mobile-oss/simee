@@ -1585,6 +1585,16 @@ extension PrototypeSession {
         return emitStateChange([key])
     }
 
+    /// A playing `videoPlayer`'s position in its `positionKey`: the player's clock, not a person, so no
+    /// `change` event is sent.
+    mutating func mirrorMediaPosition(key: String, value: Double) {
+        guard isShown, case .number? = state[key] else { return }
+        var next = state
+        next[key] = .number(value)
+        guard next != state, accepts(next) else { return }
+        state = next
+    }
+
     /// A response (or failure) for a request this session started. A request that was cancelled,
     /// belongs to a prototype that is gone, or never existed changes and emits nothing.
     mutating func completeRequest(_ requestId: String, _ response: PrototypeRequestResponse) -> [PrototypeEvent] {
@@ -1896,10 +1906,10 @@ extension PrototypeSession {
     private mutating func runPlatform(_ action: PrototypeAction) -> [PrototypeEvent] {
         guard let spec else { return [] }
         var events: [PrototypeEvent] = []
-        if let into = action.into {
-            for id in platformCalls.keys.sorted() where platformCalls[id]?.action.into == into {
-                events += cancelPlatformCall(id)
-            }
+        // As for a request, the newest call wins even when it can't start (#5642).
+        let superseded = action.into.map(platformCalls(overlapping:)) ?? []
+        for id in superseded {
+            events += cancelPlatformCall(id, message: "Superseded by a newer call to \(action.into ?? "")")
         }
         platformIssued += 1
         let inputs = EmitContextInputs(
@@ -1935,7 +1945,8 @@ extension PrototypeSession {
             call: call,
             timeoutMs: action.timeoutMs.flatMap { Int(exactly: $0) }
                 ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS"),
-            waitsForUser: action.call == "share.open" && action.timeoutMs == nil
+            waitsForUser: action.call == "share.open" && action.timeoutMs == nil,
+            supersedes: superseded
         )
         let pending = PrototypeInFlightPlatformCall(
             job: job, action: action, eventData: platformEventData,
@@ -2104,11 +2115,23 @@ extension PrototypeSession {
         return emit(kind: "emit", name: "prototype_platform", payload: .object(fields))
     }
 
-    private mutating func cancelPlatformCall(_ id: String) -> [PrototypeEvent] {
+    /// The calls in flight whose `into` equals, contains or sits inside `into`.
+    private func platformCalls(overlapping into: String) -> [String] {
+        platformCalls.filter { _, pending in
+            guard let path = pending.action.into else { return false }
+            return path == into || path.hasPrefix("\(into)/") || into.hasPrefix("\(path)/")
+        }.keys.sorted()
+    }
+
+    private mutating func cancelPlatformCall(
+        _ id: String, message: String = "Platform call cancelled"
+    )
+        -> [PrototypeEvent]
+    {
         guard let pending = platformCalls.removeValue(forKey: id) else { return [] }
         platformCommands.append(.cancel(id))
         // Like request supersession: cancellation reports an event, without obsolete writes/follow-ups.
-        return platformCompletionEvent(pending, .failure(.cancelled, "Platform call cancelled"), durationMs: 0)
+        return platformCompletionEvent(pending, .failure(.cancelled, message), durationMs: 0)
     }
 
     private mutating func cancelPlatformCalls() -> [PrototypeEvent] {

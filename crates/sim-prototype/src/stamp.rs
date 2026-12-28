@@ -1,0 +1,346 @@
+//! What a prototype's own Android app is (#4050), decided from its spec: a package and a link scheme of
+//! its own, the permissions its modules need and no others, the colors of its icon and splash screen, and
+//! whether the template app can show it at all. `sim_core::apk_stamp` writes the app.
+//!
+//! The package and scheme are the ones AutoMobile gave a disposable app whose slug is the spec's id
+//! (`disposableAppId.ts`), and the permission table is the contract both renderers use.
+
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
+use crate::asset::media_cap;
+use crate::bundle::{asset_references, sha256_hex};
+use crate::capability::{Renderer, required_capabilities};
+
+/// What every prototype app's package starts with.
+pub const PACKAGE_PREFIX: &str = "dev.jasonpearson.automobile.app.";
+/// The longest part of a package or scheme taken from an id.
+const MAX_SLUG: usize = 48;
+/// The longest label, in UTF-16 units as the platform counts.
+const MAX_LABEL: usize = 120;
+/// Contract permission names, and the manifest permissions each is on Android.
+const PERMISSIONS: &str = include_str!("../contract/prototype-platform-permissions.json");
+
+/// The app of one prototype.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct App {
+    pub package: String,
+    pub link_scheme: String,
+    pub label: String,
+    /// Manifest permissions, sorted.
+    pub permissions: Vec<String>,
+    /// `0xAARRGGBB`; `None` where neither the caller nor the theme names one.
+    pub icon_background: Option<u32>,
+    pub splash: Option<u32>,
+}
+
+/// What the caller says beside the spec.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options<'a> {
+    /// The name under the icon; the spec's id in words when `None`.
+    pub label: Option<&'a str>,
+    /// `#RRGGBB` or `#AARRGGBB`, behind the icon and the splash screen.
+    pub icon_background: Option<&'a str>,
+}
+
+/// The capabilities `spec` needs on Android, sorted: what the template app is chosen by.
+pub fn needs(spec: &Value) -> Vec<String> {
+    let all: BTreeSet<String> = required_capabilities(spec, Some(Renderer::Android)).into_iter().map(|r| r.capability).collect();
+    all.into_iter().collect()
+}
+
+/// `spec`'s app, or why it can't have one. `spec` is valid already; `capabilities` are the template's.
+pub fn plan(spec: &Value, capabilities: &[String], options: Options<'_>) -> Result<App, String> {
+    let id = spec["id"].as_str().filter(|id| !id.trim().is_empty()).ok_or("the spec has no `id`, which names the app")?;
+    let missing: Vec<String> = needs(spec).into_iter().filter(|c| !capabilities.contains(c)).collect();
+    if !missing.is_empty() {
+        return Err(format!("the template app can't show this spec: it lacks {}. Nothing was written", missing.join(", ")));
+    }
+    let (package, link_scheme) = identity(id);
+    let chosen = options
+        .icon_background
+        .map(|c| color(c).ok_or_else(|| format!("`icon_background` is #RRGGBB or #AARRGGBB, not `{c}`")))
+        .transpose()?;
+    Ok(App {
+        package,
+        link_scheme,
+        label: options.label.map_or_else(|| Ok(words(id)), label)?,
+        permissions: permissions(spec)?,
+        icon_background: chosen.or_else(|| theme_color(spec, &["primary"]).or_else(|| color(spec["theme"]["colors"]["seed"].as_str()?))),
+        splash: chosen.or_else(|| theme_color(spec, &["background", "surface"])),
+    })
+}
+
+/// The package and link scheme of the prototype `id`. The package always carries 8 hex digits of the id's
+/// SHA-256. The scheme does too where the id's own letters don't fit in one, or end like such a digest, so
+/// two ids share either only if those digits match too.
+pub fn identity(id: &str) -> (String, String) {
+    let mut slug = String::new();
+    for c in id.chars().map(|c| c.to_ascii_lowercase()) {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    // A package's part starts with a letter.
+    if !slug.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        slug.insert_str(0, "p-");
+    }
+    slug.truncate(MAX_SLUG);
+    let slug = slug.trim_end_matches('-');
+    let digest = &sha256_hex(id.as_bytes())[..8];
+    let ends_like_one = slug.rsplit_once('-').is_some_and(|(_, end)| end.len() == 8 && end.bytes().all(|b| b.is_ascii_hexdigit()));
+    let scheme = if slug == id && !ends_like_one { format!("amp-{slug}") } else { format!("amp-{slug}-{digest}") };
+    (format!("{PACKAGE_PREFIX}{}_{digest}", slug.replace('-', "_")), scheme)
+}
+
+/// `news-reader` as `News Reader`.
+fn words(id: &str) -> String {
+    let word = |w: &str| {
+        let mut c = w.chars();
+        c.next().map_or_else(String::new, |first| first.to_uppercase().chain(c).collect())
+    };
+    let all: Vec<String> = id.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(word).collect();
+    if all.is_empty() { "Prototype".into() } else { all.join(" ").chars().take(MAX_LABEL / 2).collect() }
+}
+
+/// `text` as an app's name: one line, with nothing that hides or reorders what it says.
+fn label(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    let hidden = |c: char| {
+        c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+    };
+    if text.is_empty() || text.encode_utf16().count() > MAX_LABEL || text.contains(hidden) {
+        return Err(format!("`label` is one line of 1 to {MAX_LABEL} characters, with no control or direction characters"));
+    }
+    Ok(text.to_owned())
+}
+
+/// `#RRGGBB` (opaque) or `#AARRGGBB`.
+pub fn color(text: &str) -> Option<u32> {
+    let hex = text.strip_prefix('#').filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let n = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some(0xff00_0000 | n),
+        8 => Some(n),
+        _ => None,
+    }
+}
+
+/// The first of `roles` the spec's theme names, for the mode it opens in: the mode's own colors win, as
+/// they do in the renderer. A theme that follows the device is stamped in its light colors.
+fn theme_color(spec: &Value, roles: &[&str]) -> Option<u32> {
+    let theme = &spec["theme"];
+    let colors = &theme["colors"];
+    let mode = if theme["mode"] == "dark" { "dark" } else { "light" };
+    let named = |role: &&str| [&colors[mode][*role], &colors[*role]].into_iter().find_map(|c| color(c.as_str()?));
+    roles.iter().find_map(named)
+}
+
+/// The manifest permissions `spec` needs: what its `requires.permissions` are on Android, the one the
+/// biometric module's prompt needs, and `INTERNET`, which every AutoMobile prototype app declares. The
+/// validator already holds each call to a permission the spec declares.
+fn permissions(spec: &Value) -> Result<Vec<String>, String> {
+    let table: Value = serde_json::from_str(PERMISSIONS).map_err(|e| format!("the permission table: {e}"))?;
+    let requires = &spec["requires"];
+    let strings = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect() };
+    let mut out = BTreeSet::from(["android.permission.INTERNET".to_owned()]);
+    for name in requires["permissions"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()) {
+        let row = table.get(name).ok_or_else(|| format!("the spec asks for `{name}`, a permission Android has no name for here"))?;
+        out.extend(strings(&row["android"]["manifest"]));
+    }
+    if strings(&requires["platform"]).iter().any(|m| m == "biometric") {
+        out.insert("android.permission.USE_BIOMETRIC".into());
+    }
+    // A push needs no service of the app's own; every other kind of background work does.
+    let services: Vec<String> = strings(&requires["background"]).into_iter().filter(|b| b != "remoteNotification").collect();
+    if !services.is_empty() {
+        return Err(format!(
+            "the spec asks to run in the background ({}), and the template app has no foreground service to do it in. Nothing was written",
+            services.join(", ")
+        ));
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// Checks the files given for a spec, by id and type, and returns the ids of the files it names that
+/// weren't given: the app draws a placeholder or the default font for those, and a player stops with an error.
+pub fn check_assets(spec: &Value, given: &[(&str, &str)]) -> Result<Vec<String>, String> {
+    for (id, mime) in given {
+        // The id is a file name in the app.
+        let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        if !id.split('.').all(part) {
+            return Err(format!("asset `{id}`: in an app an id is letters, digits, `_`, `-` and single dots between them"));
+        }
+        if !["image/", "font/"].iter().any(|k| mime.starts_with(k)) && media_cap(mime).is_none() {
+            return Err(format!("asset `{id}` is {mime}: the template app opens images, fonts, video, audio and captions only"));
+        }
+    }
+    Ok(asset_references(spec).into_iter().filter(|id| !given.iter().any(|(g, _)| g == id)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::json;
+
+    fn spec(id: &str, more: Value) -> Value {
+        let mut spec = json!({"id": id, "window": {"placement": {"type": "fullscreen"}}, "root": {"type": "text", "text": "Hello"}});
+        spec.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        spec
+    }
+
+    /// Every capability a gate names but the network's, which the template has no transport for.
+    fn template() -> Vec<String> {
+        crate::capability::table().iter().map(|g| g.capability.clone()).filter(|c| !c.contains("_network_")).collect()
+    }
+
+    fn app(spec: &Value) -> App {
+        crate::validate_value(spec, &crate::ValidationOptions::default()).unwrap();
+        plan(spec, &template(), Options::default()).unwrap()
+    }
+
+    /// CtrlProxy records voice notes; an app of its own doesn't (#4055).
+    #[test]
+    fn a_spec_that_records_is_refused_by_name() {
+        let all: Value = serde_json::from_str(include_str!("../contract/prototype-capabilities.json")).unwrap();
+        let on_shell = |c: &&Value| c["on"].as_array().unwrap().contains(&json!("app_shell"));
+        let shell: Vec<String> =
+            all["capabilities"].as_array().unwrap().iter().filter(on_shell).map(|c| c["name"].as_str().unwrap().to_owned()).collect();
+        let recording = spec("a", json!({"requires": {"platform": ["audioRecorder"]}}));
+        let e = plan(&recording, &shell, Options::default()).unwrap_err();
+        assert!(e.contains("it lacks prototype_platform_audioRecorder_v1. Nothing was written"), "{e}");
+    }
+
+    #[test]
+    fn two_specs_are_two_apps() {
+        let (a, b) = (app(&spec("news-reader", json!({}))), app(&spec("todo", json!({}))));
+        // `disposableAppId("android", "news-reader")` in AutoMobile: the digest is `printf news-reader | shasum -a 256`.
+        assert_eq!(a.package, "dev.jasonpearson.automobile.app.news_reader_9486cbbc");
+        assert_eq!((a.link_scheme.as_str(), a.label.as_str()), ("amp-news-reader", "News Reader"));
+        assert_ne!((&a.package, &a.link_scheme), (&b.package, &b.link_scheme));
+    }
+
+    #[test]
+    fn any_id_gives_a_package_and_scheme_android_takes_and_no_two_share_one() {
+        let long = "very-".repeat(40);
+        let ids = [
+            "home",
+            "Home",
+            "HOME",
+            "home ",
+            "home!",
+            "ho-me",
+            "ho_me",
+            "ho.me",
+            "2048",
+            "新闻",
+            "日本",
+            "-",
+            "a--b",
+            "a-b",
+            "class",
+            &long,
+            &long[1..],
+        ];
+        let (mut packages, mut schemes) = (BTreeSet::new(), BTreeSet::new());
+        for id in ids {
+            let (package, scheme) = identity(id);
+            let last = package.strip_prefix(PACKAGE_PREFIX).unwrap();
+            assert!(last.starts_with(|c: char| c.is_ascii_lowercase()), "{id}: {package}");
+            assert!(last.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'), "{id}: {package}");
+            assert!(scheme.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{id}: {scheme}");
+            assert!(package.len() <= 100 && packages.insert(package) && schemes.insert(scheme), "{id}");
+        }
+        // An id spelled like another's scheme doesn't take it.
+        let taken = identity("My App").1;
+        assert_ne!(identity(taken.strip_prefix("amp-").unwrap()).1, taken);
+    }
+
+    #[test]
+    fn an_app_asks_for_what_its_modules_need_and_nothing_else() {
+        let needs = |permissions: &[&str], platform: &[&str]| {
+            let mut requires = json!({});
+            if !permissions.is_empty() {
+                requires["permissions"] = permissions.iter().map(|p| json!({"name": p, "purpose": "To show it."})).collect();
+            }
+            if !platform.is_empty() {
+                requires["platform"] = json!(platform);
+            }
+            let spec = spec("a", if requires == json!({}) { json!({}) } else { json!({"requires": requires}) });
+            let all = app(&spec).permissions;
+            assert!(all.is_sorted());
+            all.iter().map(|p| p.strip_prefix("android.permission.").unwrap().to_owned()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(needs(&[], &[]), "INTERNET");
+        assert_eq!(needs(&["location"], &["location"]), "ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION INTERNET");
+        assert_eq!(needs(&["notifications"], &["notifications"]), "INTERNET POST_NOTIFICATIONS");
+        assert_eq!(needs(&[], &["biometric"]), "INTERNET USE_BIOMETRIC");
+        assert_eq!(needs(&["photosAdd"], &[]), "INTERNET");
+        assert_eq!(needs(&["microphone", "speech"], &[]), "INTERNET RECORD_AUDIO");
+    }
+
+    #[test]
+    fn a_map_is_what_the_map_template_is_chosen_by() {
+        let map = spec("a", json!({"requires": {"platform": ["map"]}, "root": {"type": "map", "camera": {"lat": 1, "lng": 2, "zoom": 3}}}));
+        assert!(needs(&map).iter().any(|c| c == "prototype_platform_map_v1"), "{:?}", needs(&map));
+        assert!(!needs(&spec("a", json!({}))).iter().any(|c| c.contains("map")));
+    }
+
+    #[test]
+    fn what_the_template_cannot_do_is_refused_by_name() {
+        let refused = |more: Value| plan(&spec("a", more), &template(), Options::default()).unwrap_err();
+        let e = refused(json!({"requires": {"capabilities": ["prototype_network_v1"]}}));
+        assert!(e.contains("prototype_network_v1") && e.contains("Nothing was written"), "{e}");
+        let e = refused(json!({"requires": {"background": ["location"]}}));
+        assert!(e.contains("location") && e.contains("foreground service"), "{e}");
+        assert!(plan(&spec(" ", json!({})), &template(), Options::default()).unwrap_err().contains("no `id`"));
+        let with = |options| plan(&spec("a", json!({})), &template(), options).unwrap_err();
+        assert!(with(Options { icon_background: Some("red"), ..Options::default() }).contains("not `red`"));
+        for bad in ["", "two\nlines", "a\u{202e}b", &"x".repeat(121)] {
+            assert!(with(Options { label: Some(bad), ..Options::default() }).contains("one line"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_colors_are_the_callers_then_the_themes() {
+        let colors = |theme: Value| {
+            let a = app(&spec("a", if theme.is_null() { json!({}) } else { json!({"theme": theme}) }));
+            (a.icon_background, a.splash)
+        };
+        assert_eq!(colors(Value::Null), (None, None));
+        assert_eq!(colors(json!({"colors": {"seed": "#102030"}})), (Some(0xff10_2030), None));
+        let both = json!({"primary": "#010101", "surface": "#020202", "light": {"background": "#030303"}, "dark": {"background": "#80040404", "primary": "#050505"}});
+        assert_eq!(colors(json!({"colors": both})), (Some(0xff01_0101), Some(0xff03_0303)));
+        assert_eq!(colors(json!({"mode": "dark", "colors": both})), (Some(0xff05_0505), Some(0x8004_0404)));
+        let options = Options { icon_background: Some("#abcdef"), label: Some(" Mine ") };
+        let a = plan(&spec("a", json!({"theme": {"colors": both}})), &template(), options).unwrap();
+        assert_eq!((a.icon_background, a.splash, a.label.as_str()), (Some(0xffab_cdef), Some(0xffab_cdef), "Mine"));
+    }
+
+    #[test]
+    fn assets_are_files_the_app_can_open() {
+        let spec = spec(
+            "a",
+            json!({"root": {"type": "column", "children": [{"type": "image", "asset": "logo"}, {"type": "image", "asset": "hero.png"}]}}),
+        );
+        assert_eq!(check_assets(&spec, &[("logo", "image/png"), ("extra", "font/ttf")]).unwrap(), ["hero.png"]);
+        for (id, mime, why) in
+            [("../logo", "image/png", "letters"), ("a..b", "image/png", "letters"), ("logo", "text/x-shader", "captions only")]
+        {
+            assert!(check_assets(&spec, &[(id, mime)]).unwrap_err().contains(why), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_players_files_are_named_and_taken() {
+        let player = json!({"kind": "video", "source": {"asset": "clip"}});
+        let node = json!({"type": "videoPlayer", "player": "main", "captions": [{"source": {"asset": "words"}}]});
+        let spec = spec("a", json!({"media": {"players": {"main": player}}, "root": node}));
+        assert_eq!(check_assets(&spec, &[("words", "text/vtt")]).unwrap(), ["clip"]);
+        assert!(check_assets(&spec, &[("words", "text/vtt"), ("clip", "video/mp4")]).unwrap().is_empty());
+    }
+}

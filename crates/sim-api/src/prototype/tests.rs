@@ -11,14 +11,17 @@ use tungstenite::Message;
 
 use super::*;
 
+mod items;
+mod kept;
 mod media;
+mod preview;
 
 /// The requests the fake received, in order, once the client hung up.
 type Seen = JoinHandle<Vec<Value>>;
 
 /// Serves one connection: greets with `supported`, then sends `reply`'s frames for each request,
 /// until the client closes. `reply` returns nothing to close the socket instead.
-fn fake(supported: Vec<&'static str>, mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (Client, Seen) {
+pub(super) fn fake(supported: Vec<&'static str>, mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (Client, Seen) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = thread::spawn(move || {
@@ -72,16 +75,16 @@ fn answering() -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
     }
 }
 
-fn spec(text: &str) -> Value {
+pub(super) fn spec(text: &str) -> Value {
     json!({"id": "home", "window": {"placement": {"type": "fullscreen"}}, "root": {"type": "text", "text": text}, "data": {"title": "Home"}, "state": {"count": 0}})
 }
 
-fn call(state: &mut State, p: Value) -> Result<Value, String> {
+pub(super) fn call(state: &mut State, p: Value) -> Result<Value, String> {
     let plan = parse(&p)?;
     run(state, "emulator-5554", plan, || Err("no CtrlProxy to connect to".into()), 1_000)
 }
 
-fn state_with(client: Client) -> State {
+pub(super) fn state_with(client: Client) -> State {
     let mut state = State::default();
     state.adopt("emulator-5554", client);
     state
@@ -178,7 +181,7 @@ fn a_stale_or_invalid_patch_is_refused_before_it_is_sent() {
 /// A device that keeps state as CtrlProxy does: the show is revision 5; every patch and every value
 /// in `typed` (the request it comes before, the key, the value) is one more; a patch of a key changed
 /// after its `baseRevision` conflicts, naming only the keys it touches; a secure key is never said.
-fn keeping(typed: Vec<(usize, &'static str, Value)>) -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
+pub(super) fn keeping(typed: Vec<(usize, &'static str, Value)>) -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
     let (mut at, mut asked, mut secure) = (5, 0, Vec::<String>::new());
     let mut kept: std::collections::BTreeMap<String, (Value, u64)> = std::collections::BTreeMap::new();
     move |request| {
@@ -235,7 +238,7 @@ fn said(kept: &std::collections::BTreeMap<String, (Value, u64)>, secure: &[Strin
         .into()
 }
 
-fn form() -> Value {
+pub(super) fn form() -> Value {
     let mut form = spec("one");
     form["state"] = json!({"count": 0, "name": "", "pin": ""});
     form["requires"] = json!({"platform": ["secureStorage"]});
@@ -243,7 +246,7 @@ fn form() -> Value {
     form
 }
 
-fn set(base: u64, key: &str, value: Value) -> Value {
+pub(super) fn set(base: u64, key: &str, value: Value) -> Value {
     json!({"action": "patch", "id": "home", "base_revision": base, "patch": [{"op": "replace", "path": format!("/state/{key}"), "value": value}]})
 }
 
@@ -643,7 +646,7 @@ fn calls_on_other_threads_share_the_prototype_and_a_wait_lets_a_patch_in() {
     assert_eq!(got["event"]["name"], "tapped", "{got}");
     let gone = on(json!({"action": "dismiss", "id": "home"})).join().unwrap().expect("dismissed");
     assert_eq!(gone["dismissed"], json!(["home"]));
-    lock(&DEVICES).clear();
+    lock(&DEVICES).remove("emulator-4874");
     seen.join().unwrap();
 }
 
@@ -815,7 +818,7 @@ fn fake_agent_with(
 
 fn on_agent(agent: link::Agent) -> State {
     let mut state = State::default();
-    state.adopt("emulator-5554", Link::Agent(agent));
+    state.adopt("emulator-5554", Link::Agent(Box::new(agent)));
     state
 }
 
@@ -902,4 +905,43 @@ fn an_agent_that_stays_silent_keeps_its_connection() {
     let e = call(&mut state, json!({"action": "dismiss", "all": true})).unwrap_err();
     assert!(e.contains("didn't reply to dismiss_prototype"), "{e}");
     call(&mut state, json!({"action": "dismiss", "all": true})).unwrap();
+}
+
+/// CtrlProxy closes a connection that answers no ping, and dismisses the prototype with it.
+#[test]
+fn a_ping_between_calls_is_answered_while_a_prototype_is_shown() {
+    const DEVICE: &str = "emulator-2534";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tell, told) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        ws.send(Message::text(json!({"type": "connected", "id": 1, "supportedCommands": []}).to_string())).unwrap();
+        while let Ok(message) = ws.read() {
+            match message {
+                Message::Text(text) => {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    ws.send(Message::text(result(&request, json!({})).to_string())).unwrap();
+                    ws.send(Message::Ping(vec![7].into())).unwrap();
+                }
+                Message::Pong(data) => tell.send(data.to_vec()).unwrap(),
+                _ => {}
+            }
+        }
+    });
+    let shared = device_state(DEVICE);
+    lock(&shared).adopt(DEVICE, Client::connect(port, Timeouts::default()).unwrap());
+    let on = |p: Value| run_shared(&shared, DEVICE, &parse(&p).unwrap(), || Err("no CtrlProxy to connect to".into()));
+    on(json!({"action": "show", "spec": spec("one")})).unwrap();
+    assert_eq!(told.recv_timeout(Duration::from_secs(10)).unwrap(), [7], "with no call made");
+
+    on(json!({"action": "dismiss", "id": "home"})).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while lock(&shared).kept {
+        assert!(Instant::now() < end, "still reading for a prototype that is gone");
+        thread::sleep(Duration::from_millis(10));
+    }
+    lock(&DEVICES).remove(DEVICE);
+    drop(shared);
+    server.join().unwrap();
 }

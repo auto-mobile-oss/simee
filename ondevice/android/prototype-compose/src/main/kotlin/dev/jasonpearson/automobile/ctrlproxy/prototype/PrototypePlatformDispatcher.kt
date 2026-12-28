@@ -1,5 +1,6 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeDataPointer
 import dev.jasonpearson.automobile.protocol.PrototypePlatformAction
 import dev.jasonpearson.automobile.protocol.PrototypePlatformCalls
 import dev.jasonpearson.automobile.prototype.*
@@ -27,6 +28,7 @@ internal class PrototypePlatformDispatcher(
   private val newId: () -> String,
   private val clock: () -> Long,
   private val complete: suspend (Pending, PlatformCallResult) -> Unit,
+  private val superseded: suspend (Pending, PlatformError) -> Unit,
   private val deliver: suspend (String, JsonObject, Boolean) -> Unit,
   private val publish: (String, JsonObject) -> Unit,
   private val warn: (String) -> Unit,
@@ -108,6 +110,9 @@ internal class PrototypePlatformDispatcher(
     require(module.supportsSimulation) {
       "unsupported: platform module does not support simulation"
     }
+    if (module is PrototypeScriptedResultModule) {
+      outcome["result"]?.let { module.checkScripted(call, it) }
+    }
     synchronized(pending) {
       check(!closed) { "Prototype is inactive" }
       outcomes.enqueue(call, outcome)
@@ -138,6 +143,8 @@ internal class PrototypePlatformDispatcher(
         ?.content
         ?.toByteArray(Charsets.UTF_8)
         ?.size ?: 0
+    // As for a request, the newest call wins even when it can't start (#5642).
+    val older = supersede(action.into)
     val refusal = refusal(action, args, invalid)
     if (refusal != null) {
       complete(call, refusal)
@@ -154,13 +161,43 @@ internal class PrototypePlatformDispatcher(
             scope.launch(start = CoroutineStart.LAZY) {
               if (scripted != null)
                 exclusively { settle(call, scriptedResult(call, args, scripted)) }
-              else runCall(call, action, checkNotNull(args))
+              else {
+                // A sheet or a sensor the older call holds is free only once that call has ended.
+                withTimeoutOrNull(SUPERSEDED_END_MS) { older.joinAll() }
+                runCall(call, action, checkNotNull(args))
+              }
             }
           pending[call.id] = call
           true
         }
       }
     if (registered) call.job.start() else limiter.release()
+  }
+
+  /**
+   * Ends the calls that write to a path overlapping [into], without their writes or follow-ups, and
+   * returns their jobs, which may still be ending.
+   */
+  private suspend fun supersede(into: String?): List<Job> {
+    if (into == null) return emptyList()
+    val older =
+      synchronized(pending) {
+        pending.values
+          .filter { old ->
+            old.action.into?.let { PrototypeDataPointer.overlaps(it, into) } == true
+          }
+          .onEach { pending.remove(it.id) }
+      }
+    for (call in older) {
+      call.ended = true
+      call.job.cancel()
+      limiter.release()
+      superseded(
+        call,
+        PlatformError(PlatformErrorCode.CANCELLED, "Superseded by a newer call to $into"),
+      )
+    }
+    return older.map { it.job }
   }
 
   /** Why a call cannot start, or null once it holds a limiter slot. */
@@ -214,16 +251,24 @@ internal class PrototypePlatformDispatcher(
     exclusively { settle(call, result) }
   }
 
-  /** A queued sign-in still signs in, so its module turns the outcome into its own answer. */
+  /**
+   * A queued outcome as the call gets it, since what it means can depend on the call: a queued pick
+   * names media items (#4055), and a queued sign-in or purchase still takes effect (#4094).
+   */
   private fun scriptedResult(
     call: Pending,
     args: JsonObject?,
     scripted: PlatformCallResult,
-  ): PlatformCallResult =
-    (registry.module(call.action.call) as? PrototypeStagedCallModule)?.outcome(
-      PlatformCall(call.id, call.action.call, args ?: JsonObject(emptyMap())),
-      scripted,
-    ) ?: scripted
+  ): PlatformCallResult {
+    val asked = PlatformCall(call.id, call.action.call, args ?: JsonObject(emptyMap()))
+    return when (val module = registry.module(call.action.call)) {
+      is PrototypeStagedCallModule -> module.outcome(asked, scripted)
+      is PrototypeScriptedResultModule ->
+        if (scripted is PlatformCallResult.Success) module.scripted(asked, scripted.value)
+        else scripted
+      else -> scripted
+    }
+  }
 
   private suspend fun settle(call: Pending, result: PlatformCallResult) {
     if (call.action.call == "clipboard.paste" && result is PlatformCallResult.Success) {
@@ -282,20 +327,26 @@ internal class PrototypePlatformDispatcher(
   }
 
   companion object {
+    /**
+     * How long a call waits for the ones it superseded to end, when a module ignores the cancel.
+     */
+    private const val SUPERSEDED_END_MS = 2_000L
+
     val MAX_IN_FLIGHT = PrototypePlatformCalls.maxInFlight
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
 
     /**
-     * How long a call may take, or null to wait. A permission dialog and the account chooser wait
-     * for the user even with a `timeoutMs`: an elapsed deadline must not report an error while the
-     * user can still answer. The share sheet waits too, unless the action sets `timeoutMs`: the
-     * default is far shorter than choosing where to share. Teardown still ends all three. The
-     * prompt of a [PrototypePromptingModule] comes before the deadline starts.
+     * How long a call may take, or null to wait. A permission dialog, the account chooser and the
+     * purchase sheet wait for the user even with a `timeoutMs`: an elapsed deadline must not report
+     * an error while the user can still answer. The share sheet waits too, unless the action sets
+     * `timeoutMs`: the default is far shorter than choosing where to share. Teardown still ends
+     * them all. The prompt of a [PrototypePromptingModule] comes before the deadline starts.
      */
     fun deadlineMs(action: PrototypePlatformAction): Long? =
       when (action.call) {
         "permissions.request",
-        PrototypeAuthModule.SIGN_IN -> null
+        PrototypeAuthModule.SIGN_IN,
+        PrototypeCommerceModule.PURCHASE -> null
         "share.open" -> action.timeoutMs?.toLong()
         else -> (action.timeoutMs ?: DEFAULT_TIMEOUT_MS).toLong()
       }

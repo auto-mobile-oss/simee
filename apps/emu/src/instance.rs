@@ -139,6 +139,8 @@ pub struct Instance {
     /// each boot's vCPUs.
     #[cfg_attr(not(hv), allow(dead_code))]
     pub profiler: std::sync::Arc<emu_vmm::profile::hub::Hub>,
+    /// Disks whose writes wait for space on the host (console `disk status`).
+    pub disk_waits: std::sync::Arc<emu_vmm::virtio::blk::Waits>,
     pub telephony: std::sync::Arc<emu_vmm::telephony::Telephony>,
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
     /// `None`: the built-in controller.
@@ -289,14 +291,40 @@ fn unmodified_with(avd: &Avd, opts: &Opts, timeouts: Option<&str>) -> anyhow::Re
     Ok(by)
 }
 
-/// Whether Android may sleep on this boot (`emu_avd::suspend`): only on Hypervisor.framework, whose backend answers the guest's suspend.
+/// Whether Android may sleep on this boot (`emu_avd::suspend`): on Hypervisor.framework, whose backend answers the guest's suspend, and on
+/// simee's own x86 board on Linux ([`kept_awake`] is for QEMU's).
 fn may_suspend(avd: &Avd, opts: &Opts) -> std::result::Result<bool, String> {
-    let can = cfg!(target_os = "macos") && !avd.is_x86_64();
+    const X86_64: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    const ARM64: bool = cfg!(target_os = "macos");
+    let can = if avd.is_x86_64() { X86_64 } else { ARM64 };
     emu_avd::suspend::asked(opts.allow_suspend, avd.get(emu_avd::suspend::CONFIG_KEY), can)
+}
+
+/// `avd` without its wish to sleep, where the guest won't run on simee's own x86 board (`own_x86_board`): QEMU's has no suspend.
+/// `None` changes nothing. The flag can't be followed there and is an error.
+#[cfg(any(boots, soft))]
+pub fn kept_awake(avd: &Avd, opts: &Opts, own_x86_board: bool) -> std::result::Result<Option<Avd>, String> {
+    const WHY: &str = "a guest can sleep only on simee's own x86 board, and this boot uses QEMU's";
+    if !may_suspend(avd, opts)? || own_x86_board || !avd.is_x86_64() {
+        return Ok(None);
+    }
+    if opts.allow_suspend {
+        return Err(format!("{}: {WHY}", emu_avd::suspend::FLAG));
+    }
+    eprintln!("emu: {}=allow is left out: {WHY}", emu_avd::suspend::CONFIG_KEY);
+    let mut awake = avd.clone();
+    std::sync::Arc::make_mut(&mut awake.config).remove(emu_avd::suspend::CONFIG_KEY);
+    Ok(Some(awake))
 }
 
 #[cfg(boots)]
 impl Instance {
+    /// The AVD's directory.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    pub fn avd_dir(&self) -> &Path {
+        &self.avd.dir
+    }
+
     /// Writes out what emu's logs still hold in this process: logcat's queue ([`flush_output`]),
     /// stdout and stderr (`emu.log` when a launcher redirects them, the kernel's lines with
     /// `-show-kernel`) and `console.log`. The process exits without flushing them
@@ -310,17 +338,28 @@ impl Instance {
     /// has it (`crate::software`).
     pub fn prepare(avd: &Avd, opts: &Opts, own_x86_board: bool) -> Result<Instance> {
         let unmodified = unmodified_image(avd, opts)?;
-        may_suspend(avd, opts).map_err(anyhow::Error::msg)?;
+        let awake = kept_awake(avd, opts, own_x86_board).map_err(anyhow::Error::msg)?;
+        let avd = awake.as_ref().unwrap_or(avd);
         let dir = emu_avd::state_dir(&avd.dir);
         emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {
             None
         } else {
-            let f = File::create(dir.join("instance.lock"))?;
-            if f.try_lock().is_err() {
-                bail!("AVD '{}' is already running (use -read-only to start another instance)", avd.name);
+            let at = dir.join("instance.lock");
+            let f = File::create(&at)?;
+            match emu_avd::volume::take_lock(&f, &at) {
+                Ok(()) => Some(f),
+                Err(emu_avd::volume::LockError::Held) => {
+                    bail!("AVD '{}' is already running (use -read-only to start another instance)", avd.name);
+                }
+                Err(emu_avd::volume::LockError::Unsafe(why)) => {
+                    bail!(
+                        "not starting '{}': {why} in {}, so a second emulator could corrupt its disks (docs/storage.md)",
+                        avd.name,
+                        dir.display()
+                    );
+                }
             }
-            Some(f)
         };
         if opts.wipe_data && opts.read_only {
             bail!("-wipe-data and -read-only can't be combined");
@@ -580,6 +619,7 @@ impl Instance {
             battery: Default::default(),
             clock: Default::default(),
             profiler: Default::default(),
+            disk_waits: Default::default(),
             telephony: std::sync::Arc::new(emu_vmm::telephony::Telephony::with_setup(modem_setup(opts))),
             bt_netsim,
             ble: std::sync::Arc::new(emu_vmm::bt::ble::Ble::new(radio)),
@@ -706,6 +746,7 @@ impl Instance {
             cmdline: plan.cmdline,
             disks: plan.disks,
             disk_fsync: opts.disk_fsync,
+            disk_waits: self.disk_waits.clone(),
             rng: true,
             balloon: self.balloon.clone(),
             ram_advice: emu_hvf::RamAdvice::select(opts.thp, opts.ksm, opts.balloon),
@@ -1427,6 +1468,9 @@ pub struct BootPlan {
     /// with the balloon's, or why the image has none (the boot goes on as it was). None on arm64 and
     /// on a board without virtio-gpu ([`pipe_gles`]).
     pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
+    /// The touchscreen's driver (#5643, `emu_avd::balloon_driver::input`), loaded the same way on the
+    /// same boards as [`Self::gpu_driver`], or why the image has none.
+    pub input_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
     /// The first stage's `/init` (#4826, `emu_avd::init_wait`): the image's own without a 2 s wait, or as shipped, or a setting that
     /// can't be read (the boot refuses to start). None on arm64 and on API 30 and older, which boot as they are.
     pub init: Option<std::result::Result<emu_avd::init_wait::Init, String>>,
@@ -1584,6 +1628,8 @@ impl BootPlan {
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
             gpu_driver: (avd.is_x86_64() && !pipe_gles(avd) && !as_shipped)
                 .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string())),
+            input_driver: (avd.is_x86_64() && !pipe_gles(avd) && !as_shipped)
+                .then(|| emu_avd::balloon_driver::input(&avd.sysdir).map_err(|e| e.to_string())),
             init: None,
             timeouts: None,
             watch_adb: None,
@@ -1650,6 +1696,10 @@ impl BootPlan {
             bc.set(k, v);
         }
         if plan.may_suspend {
+            if avd.is_x86_64() {
+                plan.cmdline.push(' ');
+                plan.cmdline.push_str(emu_avd::suspend::X86_CMDLINE);
+            }
             bc.set(emu_avd::suspend::BOOT_PROPERTY, "1");
         }
         if takes_bootconfig(avd) {
@@ -1703,7 +1753,9 @@ impl BootPlan {
         }
         // One archive for every driver: a second one's module lists would replace the first's.
         let mut drivers = None::<emu_avd::balloon_driver::Driver>;
-        for (what, driver) in [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver)] {
+        for (what, driver) in
+            [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver), ("the touchscreen driver", &self.input_driver)]
+        {
             match driver {
                 Some(Ok(d)) => {
                     drivers = Some(match drivers.take() {
@@ -1960,6 +2012,14 @@ impl std::fmt::Display for BootPlan {
                 writeln!(f, "gpu       {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
             }
             Some(Err(why)) => writeln!(f, "gpu       no driver at boot: {why}")?,
+        }
+        match &self.input_driver {
+            None => {}
+            Some(Ok(d)) => {
+                let names: Vec<&str> = d.modules.iter().map(|(n, ..)| n.as_str()).collect();
+                writeln!(f, "input     {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
+            }
+            Some(Err(why)) => writeln!(f, "input     no driver at boot: {why}")?,
         }
         match &self.init {
             None => {}
@@ -3067,6 +3127,20 @@ fn boot_props(avd: &Avd, opts: &Opts, ram_bytes: u64) -> Vec<(String, String)> {
         }
     }
     props
+}
+
+/// Gives the host an adb key before a boot when it has none (#5662), so that the guest gets it on its first boot
+/// (`androidboot.qemu.adb.pubkey`). Only real boots call it: a dry run writes nothing.
+#[cfg(boots)]
+pub fn ensure_adb_key() {
+    let Some(dir) = emu_avd::adbkey::android_dir() else { return };
+    match emu_avd::adbkey::AdbKey::ensure_public(&dir) {
+        Ok(false) => {}
+        Ok(true) => {
+            eprintln!("emu: wrote {}, which the host didn't have, so that this device trusts its adb", dir.join("adbkey.pub").display())
+        }
+        Err(e) => eprintln!("emu: warning: this device may say unauthorized to adb: the host has no adb key and making one failed: {e}"),
+    }
 }
 
 #[cfg(test)]
@@ -4188,6 +4262,36 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(missing.to_string().contains("balloon   no driver at boot"), "{missing}");
     }
 
+    /// An x86_64 image gets its touchscreen's driver from first-stage init too (#5643), in the GPU's
+    /// archive; arm64 is left alone, and an image without the module boots with the GPU's only.
+    #[test]
+    fn x86_touchscreen_driver_is_appended_with_the_gpus() {
+        const KO: &[u8] = b"\x7fELF\0vermagic=6.12.81-android17-0 SMP preempt mod_unload x86_64\0";
+        let s = sdk("input-driver");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        let ramdisk = emu_avd::testing::ramdisk("virtio_mmio.ko\n", "/lib/modules/virtio_mmio.ko:\n");
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        let modules_load = |plan: &BootPlan| {
+            let initrd = plan.initrd().expect("initrd");
+            let added = &initrd[ramdisk.len()..initrd.len() - plan.bootconfig.encode().len()];
+            let unpacked = emu_avd::debug_boot::unlz4_legacy(added).expect("added");
+            let es = sim_core::initramfs::entries(&unpacked).expect("entries");
+            String::from_utf8(sim_core::initramfs::file(&es, "lib/modules/modules.load").expect("load").to_vec()).expect("utf8")
+        };
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", KO), ("virtio_input.ko", KO), ("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(plan.to_string().contains("input     virtio_input.ko from system_dlkm"), "{plan}");
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\nvirtio_input.ko\n");
+
+        let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
+        assert!(arm.input_driver.is_none());
+
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", KO), ("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(plan.to_string().contains("input     no driver at boot"), "{plan}");
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\n");
+    }
+
     /// An x86_64 image gets its GPU driver from first-stage init (#4983, #5423), alone or with the
     /// balloon's in one archive; arm64 and a board without virtio-gpu get nothing; a missing module
     /// is a line on stderr and the boot goes on.
@@ -4381,7 +4485,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
         let as_shipped = |p: &BootPlan, by: &str| {
             assert_eq!(p.unmodified.as_deref(), Some(by));
-            assert!(p.init.is_none() && p.gpu_driver.is_none() && p.vendor_fix.is_none() && p.system_ca.is_none(), "{p}");
+            assert!(
+                p.init.is_none() && p.gpu_driver.is_none() && p.input_driver.is_none() && p.vendor_fix.is_none() && p.system_ca.is_none(),
+                "{p}"
+            );
             assert!(p.disks.iter().all(|d| d.patch.is_none()), "{p}");
             assert!(p.initrd().expect("initrd").starts_with(&ramdisk));
             assert_eq!(added(p), 0, "the ramdisk and the bootconfig, no more");
@@ -4409,6 +4516,30 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(may_suspend(&avd, &flag).is_ok(), can);
         std::sync::Arc::make_mut(&mut avd.config).insert("simee.suspend".into(), "allow".into());
         assert_eq!(property(&avd, &Opts::default()), can);
+        let x86 = s.env.load("x86").expect("load");
+        let can = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        for (opts, sleeps) in [(&flag, can), (&Opts::default(), false)] {
+            assert_eq!(property(&x86, opts), sleeps);
+            assert_eq!(BootPlan::new(&x86, opts, None).cmdline.split(' ').any(|w| w == "no-kvmclock"), sleeps);
+        }
+    }
+
+    #[cfg(any(boots, soft))]
+    #[test]
+    fn a_guest_on_qemus_board_is_kept_awake() {
+        let s = sdk("kept-awake");
+        let mut avd = s.env.load("x86").expect("load");
+        let flag = Opts { allow_suspend: true, ..Opts::default() };
+        let can = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        assert!(kept_awake(&avd, &Opts::default(), false).expect("not asked").is_none());
+        // Where no x86-64 guest may sleep the flag is refused for that.
+        assert!(kept_awake(&avd, &flag, false).expect_err("refused").contains(if can { "QEMU's" } else { "only on Linux" }));
+        assert_eq!(kept_awake(&avd, &flag, true).is_ok_and(|awake| awake.is_none()), can, "its own board");
+        std::sync::Arc::make_mut(&mut avd.config).insert("simee.suspend".into(), "allow".into());
+        assert!(kept_awake(&avd, &Opts::default(), true).expect("its own board").is_none());
+        let awake = kept_awake(&avd, &Opts::default(), false).expect("only the setting");
+        assert_eq!(awake.is_some(), can);
+        assert!(awake.is_none_or(|a| !BootPlan::new(&a, &Opts::default(), None).may_suspend));
     }
 
     #[test]

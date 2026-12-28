@@ -130,7 +130,7 @@ pub fn parse_steps(lines: &[String]) -> Result<Vec<Step>, String> {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct StoodIn {
     /// `service` (a call of a system service, which got its type's default), `native` (a framework function that did
-    /// nothing), `library` (the app's own, which isn't loaded) or `outside` (another app, a dialog, the network).
+    /// nothing), `library` (the app's own, which doesn't load on this host) or `outside` (another app, a dialog, the network).
     pub kind: String,
     pub name: String,
     /// The app's innermost line in the call that asked first; none when the framework did, or for a `native`.
@@ -145,7 +145,8 @@ impl StoodIn {
     }
 
     pub fn harmless(&self) -> Option<&'static str> {
-        REVIEWED.iter().find(|r| r.0 == self.kind && r.1 == self.name).map(|r| r.2)
+        let head = self.name.find(": ").map(|at| &self.name[..=at]);
+        REVIEWED.iter().find(|r| r.0 == self.kind && (r.1 == self.name || Some(r.1) == head)).map(|r| r.2)
     }
 
     pub fn to_json(&self) -> Value {
@@ -162,7 +163,7 @@ impl StoodIn {
 
 /// Stand-ins that change nothing an app or its screen shows, as (kind, name, why). An entry is here because what the
 /// framework does with the answer was read, in the sources of Android 15 and the code of Android 16, and never because
-/// of its name alone. Anything not here makes a run inexact.
+/// of its name alone. A name that ends in a colon stands for any that starts so. Anything not here makes a run inexact.
 pub const REVIEWED: &[(&str, &str, &str)] = &[
     (
         "native",
@@ -175,6 +176,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
         "android.hardware.OverlayProperties.nGetDestructor",
         "the function that frees an object: the object is a stand-in too, with nothing to free",
     ),
+    ("native", "android.net.NetworkUtils.getBoundNetworkHandleForProcess", "0: the process is bound to no network, and there is none"),
     ("native", "android.os.GraphicsEnvironment.hintActivityLaunch", "returns nothing: allows the driver's statistics to be sent"),
     (
         "native",
@@ -183,7 +185,14 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ),
     ("native", "android.os.GraphicsEnvironment.setGpuStats", "returns nothing: the driver's name and version for statistics"),
     ("native", "android.os.GraphicsEnvironment.setLayerPaths", "returns nothing: where to look for GPU debug layers"),
+    ("native", "android.os.Process.getProcessGroup", "0: read only to name a thread's scheduling group in a trace of slow messages"),
     ("native", "android.os.Process.setArgV0Native", "returns nothing: the process's name in a process list"),
+    (
+        "native",
+        "android.os.Process.setThreadPriority",
+        "returns nothing: how much of the processor a thread gets, which changes when work is done and not what",
+    ),
+    ("native", "android.os.Trace.nativeIsTagEnabled", "false: no trace is being taken, so nothing is written to one"),
     ("native", "android.tracing.perfetto.DataSource.nativeCreate", "a handle only the other tracing functions take"),
     (
         "native",
@@ -199,8 +208,38 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ),
     (
         "native",
+        "android.view.DisplayEventReceiver.nativeGetLatestVsyncEventData",
+        "none: a late frame then keeps the times it has, and frames here come from a timer, not from the screen",
+    ),
+    (
+        "native",
+        "android.view.DisplayEventReceiver.nativeInit",
+        "a handle only the receiver's other functions take: frames here come from a timer, not from the screen",
+    ),
+    (
+        "native",
+        "android.view.InputChannel.nativeDispose",
+        "returns nothing: closes a channel that was never open, since a step's touches and keys go to the window itself",
+    ),
+    (
+        "native",
         "android.view.InputChannel.nativeGetFinalizer",
         "the function that frees an object: the object is a stand-in too, with nothing to free",
+    ),
+    (
+        "native",
+        "android.view.InputEventReceiver.nativeDispose",
+        "returns nothing: closes a receiver that was never open, since a step's touches and keys go to the window itself",
+    ),
+    (
+        "native",
+        "android.view.InputEventReceiver.nativeInit",
+        "a handle only the receiver's other functions take: a step's touches and keys go to the window itself",
+    ),
+    (
+        "native",
+        "android.view.SurfaceControl.nativeCreateTransaction",
+        "a handle only the other surface functions take, and each of those is listed itself when called",
     ),
     (
         "native",
@@ -212,7 +251,44 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
         "android.view.SurfaceControl.nativeGetNativeTransactionFinalizer",
         "the function that frees an object: the object is a stand-in too, with nothing to free",
     ),
+    (
+        "native",
+        "android.view.SurfaceControl.nativeSetTransformHint",
+        "returns nothing: how a turned screen's buffers are turned, and this one never turns",
+    ),
+    (
+        "native",
+        "android.view.SurfaceSession.nativeCreate",
+        "a handle only the other surface functions take, and each of those is listed itself when called",
+    ),
+    (
+        "native",
+        "android.view.SurfaceSession.nativeDestroy",
+        "returns nothing: frees a session that is a stand-in too, with nothing to free",
+    ),
     ("native", "com.android.internal.os.BinderInternal.handleGc", "returns nothing: binder's own count after a garbage collection"),
+    (
+        "native",
+        "com.android.internal.os.ClassLoaderFactory.createClassloaderNamespace",
+        "none, which is success: where native libraries may be loaded from, and the app's are listed themselves",
+    ),
+    (
+        "native",
+        "com.android.internal.os.DebugStore.beginEventNative",
+        "0: the number of a note about a broadcast or a service, for a report of a hung app, given back only when it ends",
+    ),
+    ("native", "com.android.internal.os.DebugStore.endEventNative", "returns nothing: the end of such a note"),
+    ("native", "com.android.internal.os.DebugStore.recordEventNative", "returns nothing: a note for a report of a hung app"),
+    (
+        "outside",
+        "a broadcast nothing here receives:",
+        "the sender isn't told who received it, and a phone that lacks the other app does the same",
+    ),
+    (
+        "service",
+        "android.app.IActivityClientController.activityIdle",
+        "returns nothing: says the activity has nothing left to do, after which a system stops the ones below, as the program does itself",
+    ),
     (
         "service",
         "android.app.IActivityClientController.reportSizeConfigurations",
@@ -232,7 +308,32 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ),
     ("service", "android.app.IActivityManager.setRenderThread", "returns nothing: the drawing thread's scheduling"),
     ("service", "android.content.pm.IPackageManager.notifyDexLoad", "returns nothing: which dex files to compile ahead of time"),
+    (
+        "service",
+        "android.hardware.display.IDisplayManager.registerCallbackWithEventMask",
+        "returns nothing: asks to be told when a screen comes, goes or changes, and none does",
+    ),
+    (
+        "service",
+        "android.hardware.input.IInputManager.getVelocityTrackerStrategy",
+        "none: the framework then uses its own way of measuring a swipe's speed, as on a phone where nobody set another",
+    ),
+    (
+        "service",
+        "android.hardware.input.IInputManager.registerInputDevicesChangedListener",
+        "returns nothing: asks to be told when an input device comes, goes or changes, and none does",
+    ),
+    (
+        "service",
+        "android.media.IAudioService.areNavigationRepeatSoundEffectsEnabled",
+        "false: whether a held arrow key clicks, and nothing is heard",
+    ),
     ("service", "android.media.IAudioService.playSoundEffect", "returns nothing: a click's sound"),
+    (
+        "service",
+        "android.net.IConnectivityManager.getEnabledConnectivityManagerFeatures",
+        "0: whether the app says which news of a network it listens to, and there is no news",
+    ),
     (
         "service",
         "android.os.INetworkManagementService.setUidCleartextNetworkPolicy",
@@ -246,8 +347,18 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ),
     (
         "service",
+        "android.view.IWindowSession.onRectangleOnScreenRequested",
+        "returns nothing: where a screen magnifier should look, and there is none",
+    ),
+    (
+        "service",
         "android.view.IWindowSession.reportSystemGestureExclusionChanged",
         "returns nothing: where the system's own swipes must not start, and a step's touches go to the window",
+    ),
+    (
+        "service",
+        "android.view.IWindowSession.setOnBackInvokedCallbackInfo",
+        "returns nothing: what a back swipe calls. The window keeps it too, and the back step's key calls it there",
     ),
     (
         "service",
@@ -263,6 +374,16 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
         "service",
         "com.android.internal.inputmethod.IImeTracker.onProgress",
         "returns nothing: a record of how far a request for the keyboard got",
+    ),
+    (
+        "service",
+        "com.android.internal.inputmethod.IImeTracker.onStart",
+        "a name for the record of a request for the keyboard, which is listed itself",
+    ),
+    (
+        "service",
+        "com.android.internal.view.IInputMethodManager.isImeTraceEnabled",
+        "false: whether the keyboard's service is recording a trace, and there is none",
     ),
 ];
 
@@ -360,10 +481,21 @@ pub fn parse(results: &str) -> Report {
     r
 }
 
-/// The library a throwable's text says is missing: `... couldn't find "libx.so"`.
-pub fn missing_library(text: &str) -> Option<&str> {
+/// The library a throwable's text says is missing, by its name in the APK: `... couldn't find "libx.so"`, or
+/// `"libx.dylib"` on a Mac.
+pub fn missing_library(text: &str) -> Option<String> {
     let name = text.split_once("couldn't find \"")?.1.split('"').next()?;
-    name.ends_with(".so").then_some(name)
+    let name = name.strip_suffix(".so").or_else(|| name.strip_suffix(".dylib"))?;
+    Some(format!("{name}.so"))
+}
+
+/// The exit code of a process that the loader of the app's native libraries ended (`emu-elfload`).
+const LOADER_ENDED: i32 = 97;
+
+/// Why the loader ended the process, by the last thing it wrote: `libx.so called function y, which the host doesn't have`.
+pub fn loader_said<'a>(ending: &Ending, output: &'a str) -> Option<&'a str> {
+    let ended = matches!(ending, Ending::Exited { code: LOADER_ENDED });
+    ended.then(|| output.lines().rev().find_map(|l| l.strip_prefix("loader: ")))?
 }
 
 impl Report {
@@ -417,9 +549,9 @@ impl Report {
             _ => format!("the process ended {}", reached()),
         };
         let whole = [Some(text.as_str()), self.failed.as_ref().map(|f| f.1.as_str())];
-        let library = whole.into_iter().flatten().find_map(missing_library).map(str::to_owned);
+        let library = whole.into_iter().flatten().find_map(missing_library);
         Some(match library {
-            Some(l) => format!("the app needs its own native library {l}, which host ART doesn't load yet (issue 5573); {text}"),
+            Some(l) => format!("the app needs its own native library {l}, which doesn't load on this host (issue 5573); {text}"),
             None => text,
         })
     }

@@ -9,9 +9,9 @@
 //! modules come in the contract's key order as `serde_json` keeps it, which is sorted.
 
 use crate::capability::{Fields, Gate, Message, Renderer, TableGate};
-use crate::fields::fields_of_kind;
-use crate::gates::{device_ios_first, first, has, ios, is_type, list, more, nodes, placeholder_spans, platform, record, update_ios_first};
+use crate::gates::{device_ios_first, first, has, ios, is_type, list, more, placeholder_spans, platform, record, update_ios_first};
 use crate::json::{cmp_utf16, key_path, stringify};
+use crate::tree::Tree;
 use serde_json::{Map, Value};
 
 /// What a use is (AutoMobile's `PrototypePlatformUse` kinds).
@@ -29,7 +29,7 @@ enum Kind {
 
 /// One platform construct at its path; `name` is the module (declared, node), the event
 /// (handler), the call (call) or the pointer (read).
-struct Use {
+pub(crate) struct Use {
     kind: Kind,
     path: String,
     name: String,
@@ -127,7 +127,7 @@ fn scan_value(value: &Value, path: &str, uses: &mut Vec<Use>) {
 }
 
 /// `prototypePlatformUses`: every platform construct, in AutoMobile's scan order.
-fn uses(spec: &Value) -> Vec<Use> {
+pub(crate) fn uses(spec: &Tree<'_>) -> Vec<Use> {
     let Some(root) = spec.as_object() else { return Vec::new() };
     let mut uses = Vec::new();
     let plain = |kind: Kind, path: String, name: &str| Use { kind, path, name: name.to_owned(), backend: None };
@@ -166,8 +166,8 @@ fn uses(spec: &Value) -> Vec<Use> {
         scan_value(node, "root", &mut uses);
     }
     // `{platform:/pointer}` placeholders in text fields, outside `{data:...}` spans.
-    for (node, path) in nodes(spec) {
-        crate::fields::node_fields(node, &path, false, &mut |value, at, kind| {
+    for (node, path) in spec.nodes() {
+        crate::fields::node_fields(node, path, false, &mut |value, at, kind| {
             let Some(text) = value.as_str().filter(|_| kind == "text") else { return };
             let consumed = placeholder_spans(text, "data:");
             for (pointer, start, _) in placeholder_spans(text, "platform:") {
@@ -178,11 +178,11 @@ fn uses(spec: &Value) -> Vec<Use> {
         });
     }
     // A map or webView node draws through its module, so its gate names the node.
-    for (node, path) in nodes(spec) {
+    for (node, path) in spec.nodes() {
         if is_type(node, "map") {
-            uses.push(Use { kind: Kind::Node, path, name: "map".into(), backend: node.get("backend").cloned() });
+            uses.push(Use { kind: Kind::Node, path: path.clone(), name: "map".into(), backend: node.get("backend").cloned() });
         } else if is_type(node, "webView") {
-            uses.push(plain(Kind::Node, path, "webview"));
+            uses.push(plain(Kind::Node, path.clone(), "webview"));
         }
     }
     uses
@@ -333,7 +333,7 @@ fn gate(capability: &str, fields: Fields, message: Message) -> TableGate {
 /// `prototypeStackFields`: the root, when its tree holds a stack.
 pub(crate) const STACK: Gate = Gate {
     capability: "prototype_stack_v1",
-    fields: |spec, _| if nodes(spec).iter().any(|(n, _)| is_type(n, "stack")) { vec!["root".into()] } else { Vec::new() },
+    fields: |spec, _| if spec.nodes().iter().any(|(n, _)| is_type(n, "stack")) { vec!["root".into()] } else { Vec::new() },
     message: |_, r| {
         format!(
             "The {} does not advertise prototype_stack_v1, so it cannot draw stack navigation. Nothing was shown. {}, or use a spec without stacks.",
@@ -359,8 +359,9 @@ fn has_route_field(text: &str) -> bool {
 pub(crate) const ROUTES: Gate = Gate {
     capability: "prototype_routes_v1",
     fields: |spec, _| {
-        let aliases: Vec<String> = nodes(spec)
-            .into_iter()
+        let aliases: Vec<String> = spec
+            .nodes()
+            .iter()
             .filter(|(node, _)| record(node.get("repeat")).and_then(|r| r.get("as")).and_then(Value::as_str) == Some("route"))
             .map(|(_, path)| format!("{path}.children["))
             .collect();
@@ -372,11 +373,11 @@ pub(crate) const ROUTES: Gate = Gate {
             }
         };
         let mut stacks = Vec::new();
-        for (node, path) in nodes(spec) {
+        for (node, path) in spec.nodes() {
             if is_type(node, "stack") && node.contains_key("routes") {
                 stacks.push(format!("{path}.routes"));
             }
-            crate::fields::node_fields(node, &path, true, &mut visit);
+            crate::fields::node_fields(node, path, true, &mut visit);
         }
         crate::fields::handler_fields(spec, &mut visit);
         stacks.extend(fields);
@@ -393,13 +394,13 @@ pub(crate) const ROUTES: Gate = Gate {
 // prototypeRequest.ts
 pub(crate) const NETWORK: Gate = Gate {
     capability: "prototype_network_v1",
-    fields: |spec, _| fields_of_kind(spec, "request"),
+    fields: |spec, _| spec.fields_of_kind("request"),
     message: |f, r| network_unsupported(f, r, "prototype_network_v1", "the request action", "or load data with a /data patch instead"),
 };
 
 pub(crate) const NETWORK_DEVICE: Gate = Gate {
     capability: "prototype_network_device_v1",
-    fields: |spec, _| fields_of_kind(spec, "deviceRequest"),
+    fields: |spec, _| spec.fields_of_kind("deviceRequest"),
     message: |f, r| {
         network_unsupported(
             f,
@@ -414,13 +415,13 @@ pub(crate) const NETWORK_DEVICE: Gate = Gate {
 // prototypePlatformGates.ts: every platform construct.
 pub(crate) const PLATFORM: Gate = Gate {
     capability: "prototype_platform_v1",
-    fields: |spec, _| unique(uses(spec).into_iter().map(|u| u.path)),
+    fields: |spec, _| unique(spec.uses().iter().map(|u| u.path.clone())),
     message: |f, r| unsupported(f, r, "prototype_platform_v1", "the platform vocabulary"),
 };
 
 pub(crate) const NETWORK_UPLOAD: Gate = Gate {
     capability: "prototype_network_upload_v1",
-    fields: |spec, _| fields_of_kind(spec, "uploadRequest"),
+    fields: |spec, _| spec.fields_of_kind("uploadRequest"),
     message: |fields, r| {
         format!(
             "The connected {} runtime does not advertise prototype_network_upload_v1, required for upload requests at {}. Update the runtime or use a JSON body without progressKey. Nothing was shown.",
@@ -444,16 +445,16 @@ pub(crate) fn module_gates() -> Vec<TableGate> {
         gates.push(gate(
             capability,
             Box::new(move |spec, renderer| {
-                let mut found = uses(spec);
-                let authorization_only = renderer == Some(Renderer::Ios) && notification_authorization_only(spec, &found);
+                let found = spec.uses();
+                let authorization_only = renderer == Some(Renderer::Ios) && notification_authorization_only(spec, found);
                 let mut paths: Vec<String> = Vec::new();
                 if module == "realtime" {
                     paths.extend(realtime_fields(spec, false));
                 }
-                for use_ in found.drain(..) {
-                    let used = used_module(&use_).map(|m| if authorization_only && m == "notifications" { "permissions".to_owned() } else { m });
+                for use_ in found {
+                    let used = used_module(use_).map(|m| if authorization_only && m == "notifications" { "permissions".to_owned() } else { m });
                     if used.as_deref() == Some(module.as_str()) {
-                        paths.push(use_.path);
+                        paths.push(use_.path.clone());
                     }
                 }
                 unique(paths)
@@ -477,8 +478,8 @@ pub(crate) fn module_gates() -> Vec<TableGate> {
                 &capability.clone(),
                 Box::new(move |spec, _| {
                     unique(
-                        uses(spec)
-                            .into_iter()
+                        spec.uses()
+                            .iter()
                             .filter(|u| {
                                 u.kind == Kind::Node
                                     && u.name == module
@@ -524,15 +525,15 @@ pub(crate) fn module_gates() -> Vec<TableGate> {
             Box::new(move |spec, _| {
                 let mut paths = if queue { media_queue_fields(spec) } else { Vec::new() };
                 paths.extend(unique(
-                    uses(spec)
-                        .into_iter()
+                    spec.uses()
+                        .iter()
                         .filter(|u| {
                             let named = |table: &str| {
                                 member(&u.name, table).and_then(|(_, d)| d.get("capability")).and_then(Value::as_str) == Some(name.as_str())
                             };
                             (u.kind == Kind::Call && named("calls")) || (u.kind == Kind::Handler && named("events"))
                         })
-                        .map(|u| u.path),
+                        .map(|u| u.path.clone()),
                 ));
                 paths
             }),
@@ -557,7 +558,7 @@ mod tests {
                 {"type": "map", "backend": "google"}
             ]}
         });
-        let found: Vec<(String, Option<String>)> = uses(&spec).iter().map(|u| (u.path.clone(), used_module(u))).collect();
+        let found: Vec<(String, Option<String>)> = uses(&Tree::new(&spec)).iter().map(|u| (u.path.clone(), used_module(u))).collect();
         assert_eq!(
             found,
             [

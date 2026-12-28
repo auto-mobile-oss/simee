@@ -48,6 +48,13 @@ fn apk(root: &Path, entries: &[&str]) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A sandbox that is found, for the parts that never start one.
+fn here(root: &Path) -> impl Fn() -> emu_hostart::Result<Sandbox> {
+    let program = root.join("sandbox-exec");
+    write_script(&program, "exit 71\n");
+    move || Sandbox::at(&program)
+}
+
 fn request() -> Request {
     Request::parse(&json!({"apk": "/a.apk", "steps": ["observe", "screenshot /tmp/x.png", "tap Hi"]})).expect("parses")
 }
@@ -78,9 +85,9 @@ fn what_is_missing_is_said_with_how_to_get_it() {
     let root = dir("missing");
     let app = apk(&root, &["classes.dex"]);
     let cc: Compiler<'_> = &|| panic!("nothing is built");
-    let go = |h: &Host, p: Value| run_with(h, cc, &p).expect_err("refused");
+    let go = |h: &Host, p: Value| run_with(h, cc, &here(&root), &p).expect_err("refused");
     let mut h = host(&root, "");
-    assert!(go(&h, json!({"apk": "/no/such.apk"})).contains("isn't a file"));
+    assert!(go(&h, json!({"apk": "/no/such.apk"})).contains("isn't there"));
     let e = go(&h, json!({"apk": app}));
     assert!(e.contains("layoutlib") && e.contains("install: true"), "{e}");
     assert!(go(&h, json!({"apk": app, "backend": "stock"})).contains("stock"));
@@ -98,8 +105,22 @@ fn a_strict_run_refuses_an_unreviewed_library_up_front() {
     let root = dir("strict");
     let app = apk(&root, &["classes.dex", "lib/x86_64/libmine.so"]);
     let cc: Compiler<'_> = &|| panic!("nothing is built");
-    let e = run_with(&host(&root, ""), cc, &json!({"apk": app, "strict": true})).expect_err("refused");
+    let e = run_with(&host(&root, ""), cc, &here(&root), &json!({"apk": app, "strict": true})).expect_err("refused");
     assert!(e.contains("libmine.so") && e.contains("5573"), "{e}");
+}
+
+#[test]
+fn an_app_is_confined_unless_the_call_says_no_and_not_run_when_it_cant_be() {
+    let root = dir("sandbox");
+    let app = apk(&root, &["classes.dex"]);
+    let cc: Compiler<'_> = &|| panic!("nothing is built");
+    let none: FindSandbox<'_> = &|| Sandbox::at("/no/such/sandbox-exec");
+    let e = run_with(&host(&root, ""), cc, none, &json!({"apk": app})).expect_err("refused");
+    assert!(e.contains("isn't started") && e.contains("sandbox: false"), "{e}");
+    let e = run_with(&host(&root, ""), cc, none, &json!({"apk": app, "sandbox": false})).expect_err("goes on");
+    assert!(e.contains("layoutlib"), "to what is missing next: {e}");
+    assert!(Request::parse(&json!({"apk": "/a"})).expect("parses").sandbox);
+    assert!(Request::parse(&json!({"apk": "/a", "sandbox": "off"})).is_err());
 }
 
 /// The answer over a fake runtime, past the parts that read a system image.
@@ -122,7 +143,15 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
         &req,
         &LINUX_X86_64,
         vec![StoodIn::library("libmine.so")],
-        &Ready { runtime, framework, resources: "/fw/res.apk".into(), native },
+        &Ready {
+            runtime,
+            framework,
+            resources: "/fw/res.apk".into(),
+            native,
+            sandbox: None,
+            stubs: root.join("missing.so"),
+            apk: "/a.apk".into(),
+        },
     )
     .expect("answers")
 }
@@ -147,6 +176,7 @@ echo printed"#
     let v = answer(&root, &script, json!({"apk": "/a.apk", "steps": ["observe", format!("screenshot {}", shot.display()), "tap Hi"]}));
     assert_eq!((v["status"].as_str(), v["ok"].as_bool(), v["exact"].as_bool()), (Some("done"), Some(true), Some(false)), "{v}");
     assert_eq!((v["package"].as_str(), v["start_ms"].as_u64(), v["output"].as_str()), (Some("a.b"), Some(700), Some("printed\n")));
+    assert_eq!(v["sandboxed"], false);
     assert_eq!(v["stood_in"][0], json!({"kind": "library", "name": "libmine.so"}));
     assert_eq!(v["stood_in"][1]["from"], "a.b.Main.on(Main.kt:4)");
     let elements = v["steps"][0]["elements"].as_array().expect("elements");

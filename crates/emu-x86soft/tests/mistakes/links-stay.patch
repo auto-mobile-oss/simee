@@ -7,7 +7,7 @@ Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 @@ -394,7 +394,7 @@
              exit.to = NONE;
              e = exit.next;
-             let patch = Patch { at: exit.at, to: exit.stub };
+             let patch = Patch { of, at: exit.at, to: exit.stub };
 -            if going != Some(at.region()) {
 +            if going.is_some_and(|g| g != at.region()) {
                  host.patch(patch);

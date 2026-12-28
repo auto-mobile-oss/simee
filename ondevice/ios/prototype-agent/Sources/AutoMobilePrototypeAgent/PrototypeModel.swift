@@ -151,10 +151,14 @@
         /// `clear_prototype_storage`: the number of stored keys removed for `id`.
         func clearStorage(id: String) throws -> Int {
             let stored = try storage?.clear(id: id) ?? 0
-            guard let auth = platformRegistry.modules["auth"] as? PrototypeAuthModule else { return stored }
-            let sessions = try auth.clear(id: id)
-            updatePlatformState(platformRegistry.snapshot)
-            return stored + sessions
+            let auth = platformRegistry.modules["auth"] as? PrototypeAuthModule
+            let commerce = platformRegistry.modules["commerce"] as? PrototypeCommerceModule
+            guard auth != nil || commerce != nil else { return stored }
+            // Shown even when the second store refuses, after the first was emptied.
+            defer { updatePlatformState(platformRegistry.snapshot) }
+            let sessions = try auth?.clear(id: id) ?? 0
+            let purchases = try commerce?.clear(id: id) ?? 0
+            return stored + sessions + purchases
         }
 
         var safeInsets = UIEdgeInsets.zero
@@ -293,6 +297,9 @@
             (platformRegistry.modules["auth"] as? PrototypeAuthModule)?.onChooser = { [weak self] chooser in
                 self?.signInChooser = chooser
             }
+            (platformRegistry.modules["commerce"] as? PrototypeCommerceModule)?.onOffer = { [weak self] offer in
+                self?.purchaseOffer = offer
+            }
             driver.onState = { [weak self] snapshot in self?.updatePlatformState(snapshot) }
             driver.onEvent = { [weak self] event in
                 self?.apply(activity: false) { session in
@@ -323,11 +330,21 @@
         private(set) var signInChooser: PrototypeSignInChooser? {
             didSet {
                 if signInChooser != nil { endEditing() }
-                onSignInChooserChange?()
+                onOwnSheetChange?()
             }
         }
 
-        @ObservationIgnored var onSignInChooserChange: (() -> Void)?
+        /// The open purchase sheet of `commerce.purchase` (#4094), drawn over everything too.
+        private(set) var purchaseOffer: PrototypePurchaseOffer? {
+            didSet {
+                if purchaseOffer != nil { endEditing() }
+                onOwnSheetChange?()
+            }
+        }
+
+        var ownSheetOpen: Bool { signInChooser != nil || purchaseOffer != nil }
+
+        @ObservationIgnored var onOwnSheetChange: (() -> Void)?
 
         /// Runs the `request` actions the session starts and cancels (#12529).
         @ObservationIgnored var requestDriver: PrototypeRequestDriver?
@@ -363,8 +380,17 @@
             updatePlatformState(platformRegistry.snapshot)
         }
 
-        func pauseTimers() { timers.pause() }
-        func resumeTimers() { timers.resume() }
+        func pauseTimers() {
+            timers.pause()
+            media?.setForeground(false)
+        }
+
+        func resumeTimers() {
+            timers.resume()
+            media?.setForeground(true)
+        }
+
+        var media: PrototypeMediaModule? { platformRegistry.modules["media"] as? PrototypeMediaModule }
 
         func queueCallOutcome(id: String, call: String, outcome: JSONValue) -> String? {
             platformDriver.queueCallOutcome(id: id, call: call, outcome: outcome, session: session)
@@ -378,7 +404,12 @@
             guard session.isShown, spec?.id == id else {
                 return .init(fired: 0, error: "Unknown prototype id: \(id)")
             }
-            return timers.advance(milliseconds)
+            let advanced = timers.advance(milliseconds)
+            // Then the ends of the fake store's subscriptions (#4094).
+            if advanced.error == nil {
+                (platformRegistry.modules["commerce"] as? PrototypeCommerceModule)?.advance(by: milliseconds)
+            }
+            return advanced
         }
 
         /// Ends a prototype nobody has touched for the TTL (`reason: ttl`, as on Android).
@@ -591,8 +622,12 @@
                 return events
             }
             realtimeModule?.update(session.resolvedChannels)
+            if session.isShown, let spec = session.spec { platformRegistry.audioRecorder?.patched(spec) }
             return outcome
         }
+
+        /// The shown prototype's device media items (#4055), where a host can put some.
+        @ObservationIgnored var deviceMedia: PrototypeDeviceMedia?
 
         /// Uploaded assets are tracked independently of session transitions.
         func putAsset(_ id: String, _ image: UIImage, data: Data) {
@@ -821,6 +856,10 @@
             apply(activity: false) { $0.dismiss(reason: reason) }
         }
 
+        func enteredBackground(_ background: Bool) {
+            platformRegistry.audioRecorder?.inBackground(background)
+        }
+
         func stopPlatformEvents() {
             platformDriver.stopEvents()
         }
@@ -872,6 +911,7 @@
                 platformRegistry.configure(sensorsBlock: nil)
                 platformRegistry.configureMedia(for: nil)
                 platformRegistry.configureAuth(for: nil)
+                platformRegistry.configureCommerce(for: nil)
                 hitRects.removeAll()
                 onVisibilityChange?(false)
             }
@@ -903,6 +943,14 @@
         /// Upload progress follows ordinary state transitions without counting as user activity.
         func writeUploadProgress(_ requestId: String, key: String, value: Int) {
             apply(activity: false) { $0.writeUploadProgress(requestId, key: key, value: value) }
+        }
+
+        /// The player's position follows its clock without counting as user activity.
+        func mirrorMediaPosition(_ key: String, _ value: Double) {
+            apply(activity: false) {
+                $0.mirrorMediaPosition(key: key, value: value)
+                return []
+            }
         }
 
         /// A request's answer. Not user activity: it neither restarts the idle TTL nor needs the

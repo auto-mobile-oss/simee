@@ -92,6 +92,17 @@ fn a_step_that_fails_or_crashes_the_app_is_named() {
 }
 
 #[test]
+fn a_library_is_named_as_in_the_apk_and_the_loader_says_why_it_ended_a_run() {
+    let named = |file: &str| missing_library(&format!("DexPathList[...] couldn't find \"{file}\""));
+    assert_eq!([named("libx.so"), named("libx.dylib")].map(Option::unwrap_or_default), ["libx.so"; 2]);
+    assert_eq!(named("x.txt"), None);
+    let output = "loader: /a/libx.so: loaded, JNI version 0x10006\nloader: libx.so called function y, which the host doesn't have\nbye\n";
+    assert_eq!(loader_said(&Ending::Exited { code: 97 }, output), Some("libx.so called function y, which the host doesn't have"));
+    assert_eq!(loader_said(&Ending::Exited { code: 1 }, output), None, "something else ended it");
+    assert_eq!(loader_said(&Ending::Exited { code: 97 }, "bye"), None);
+}
+
+#[test]
 fn a_process_that_ended_some_other_way_is_never_done() {
     let steps = lines(&["tap Hi"]);
     let at = |results: &str, ending: Ending| {
@@ -140,6 +151,9 @@ fn a_run_is_exact_only_while_every_stand_in_is_reviewed() {
     let known = REVIEWED.iter().map(|(kind, name, _)| StoodIn { kind: (*kind).into(), name: (*name).into(), from: None });
     let mut r = Report { started: Some(Started { stood_in: known.collect(), ..Started::default() }), ..Report::default() };
     assert!(r.exact());
+    let outside = |name: &str| StoodIn { kind: "outside".into(), name: name.into(), from: None };
+    assert!(outside("a broadcast nothing here receives: a.b.SYNC").harmless().is_some(), "whichever broadcast it is");
+    assert!(outside("a broadcast nothing here answers: a.b.SYNC").harmless().is_none());
     r.steps.push(StepResult { stood_in: vec![StoodIn::library("libx.so")], ..StepResult::default() });
     assert!(!r.exact());
 }
@@ -147,7 +161,7 @@ fn a_run_is_exact_only_while_every_stand_in_is_reviewed() {
 #[test]
 fn the_reviewed_list_is_sorted_with_a_reason_for_each() {
     for (kind, name, why) in REVIEWED {
-        assert!(matches!(*kind, "service" | "native" | "library"), "{kind} {name}");
+        assert!(matches!(*kind, "service" | "native" | "outside" | "library"), "{kind} {name}");
         assert!(why.len() > 20, "{name}: say what the framework does with the answer");
     }
     assert!(REVIEWED.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)), "sorted by kind and name, each once");

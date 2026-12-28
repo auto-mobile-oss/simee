@@ -65,10 +65,12 @@ fn which_tools_name_which_devices() {
     // links by id or by a device and whose members `linked_members` finds, the performance
     // store's and the tooling's, which are the host's and not a device's, and `recording_delete`,
     // which names a recording by its id (the guard reads the device from its manifest), and
-    // `pool_drain` and `pool_delete`, which name a pool whose members are the runner's to shut down.
+    // `pool_drain` and `pool_delete`, which name a pool whose members are the runner's to shut down,
+    // and `shutdown_all`, which is every device's.
     for tool in CONFIRM.iter().filter(|t| {
         **t != "unlink"
             && **t != "recording_delete"
+            && **t != "shutdown_all"
             && !t.starts_with("pool_")
             && !t.starts_with("perf_")
             && !t.starts_with("mem_artifact")
@@ -227,6 +229,11 @@ fn a_confirmation_names_the_app_given_as_package() {
     assert_eq!(destructive_args("install", &args), Some(Destructive::Replaces));
     assert_eq!(destructive_args("install", &json!({"device": "ci-2", "path": "/a.apk"})), None);
     assert!(what_it_does("install", &args, &target, None, &[]).contains("uninstall it first, with its data"));
+    let clear = json!({"device": "ci-2", "existing": "com.example", "reset_data": true});
+    assert_eq!(destructive_args("install", &clear), Some(Destructive::ClearsData));
+    assert_eq!(destructive_args("install", &json!({"device": "ci-2", "existing": "com.example"})), None);
+    let asked = what_it_does("install", &clear, &target, Some(Destructive::ClearsData), &[]);
+    assert_eq!(asked, "clear the data of `com.example` on `ci-2`: the app stays, signed out and as first installed");
     let delete = what_it_does("prefs_delete", &json!({"package": "com.example", "store": "s", "key": "k"}), &target, None, &[]);
     assert_eq!(delete, "delete the preference `k` in `s` of `com.example` on `ci-2`");
     let batch = what_it_does("prefs_batch", &json!({"package": "com.example", "store": "s"}), &target, None, &[]);
@@ -376,20 +383,21 @@ fn logs_stop_stream_is_not_read_only() {
 /// The farm's ceiling (#207) holds every boot of this user's simee processes, so a client limited
 /// to some devices that sets it is asked first; reading it isn't, and an unrestricted client isn't.
 #[test]
-fn a_device_limited_client_confirms_setting_the_farm_ceiling() {
-    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
-    let limited = Arc::new(Safety::new(policy, None));
-    let set = limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1}));
-    let Verdict::Confirm(c, _) = set else { panic!("a limited client's farm_ceiling must be confirmed") };
-    assert!(c.message.contains("\"ceiling\":1") && c.message.contains("every boot"), "{}", c.message);
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1, "confirm": true})), Verdict::Confirm(..)));
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"android": 1})), Verdict::Confirm(..)), "a cap too");
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({})), Verdict::Go(..)), "a read");
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": null})), Verdict::Go(..)), "a read");
-    let open = Safety::default();
-    assert!(matches!(open.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1})), Verdict::Go(..)), "any device: its own call");
-    assert!(may_confirm("farm_ceiling") && !may_confirm("farm_status"));
-    assert!(confirm_sentence("farm_ceiling").contains("limited to some devices"));
+fn a_device_limited_client_reads_the_farm_ceiling_and_never_sets_it() {
+    let (_, backend, guarded) = limited(r#""phone""#);
+    for (method, args) in
+        [("farm_ceiling", json!({"ceiling": 1})), ("farm_ceiling", json!({"android": 0})), ("perf_retention", json!({"raw_h": 1}))]
+    {
+        let refused = guarded.call(method, &args).expect_err("host-wide");
+        assert!(refused.starts_with(REFUSED) && refused.contains("every device on this host"), "{refused}");
+    }
+    assert_eq!(backend.total(), 0);
+    for (method, args) in [("farm_ceiling", json!({})), ("farm_ceiling", json!({"ceiling": null})), ("perf_retention", json!({}))] {
+        guarded.call(method, &args).expect("a read");
+    }
+    let (_, _, anyone) = limited(r#""phone", "*""#);
+    anyone.call("farm_ceiling", &json!({"ceiling": 1})).expect("no limit: its own call");
+    assert!(!may_confirm("farm_ceiling"));
 }
 
 /// The tooling approval policy (#863): anything that may loosen it asks (a class set to `auto` or
@@ -1315,3 +1323,230 @@ fn the_cache_has_a_cap() {
     }
     assert!(safety.resolutions().entries.len() <= RESOLUTION_CAP);
 }
+
+/// #5506: a token reaches its session's device, so a client may only ask for one on a device it may touch.
+#[test]
+fn a_session_token_is_judged_by_its_sessions_device() {
+    struct Sessions(std::sync::atomic::AtomicUsize);
+    impl Backend for Sessions {
+        fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+            match method {
+                "sessions" => Ok(json!({"sessions": [{"session": "a", "device": "ci-1"}, {"session": "b", "device": "prod-1"}]})),
+                "info" => Ok(json!({"device": {"udid": params["device"], "name": params["device"], "state": "Booted"}})),
+                "session_token" => {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                other => Err(format!("unexpected {other}")),
+            }
+        }
+    }
+    let guarded = |policy: &str| {
+        let backend = Arc::new(Sessions(Default::default()));
+        (Arc::new(Safety::new(Policy::parse(policy).expect("policy"), None)).guard(backend.clone(), "agent"), backend)
+    };
+    let (limited, backend) = guarded(r#"{"default": {"devices": ["ci-*"]}}"#);
+    for session in ["b", "gone", ""] {
+        let refused = limited.call("session_token", &json!({"session": session})).expect_err(session);
+        assert!(refused.starts_with(REFUSED), "{refused}");
+    }
+    assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(limited.call("session_token", &json!({"session": "a"})).is_ok());
+    let (read_only, _) = guarded(r#"{"default": {"read_only": true}}"#);
+    assert!(read_only.call("session_token", &json!({"session": "a"})).expect_err("a token acts").starts_with(REFUSED));
+}
+
+/// #5506: the grant is for the session's device as written and as resolved, and gives way to the server's policy.
+#[test]
+fn a_preauthorized_call_is_on_the_sessions_very_device() {
+    /// `Pixel` is an AVD, and also the name of a simulator.
+    struct Twins;
+    impl Backend for Twins {
+        fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+            let ios = params["platform"] == "ios";
+            match (method, params["device"].as_str()) {
+                ("info", Some("Pixel")) if ios => Ok(json!({"device": {"udid": "U-SIM", "name": "Pixel", "state": "Booted"}})),
+                ("info", Some("Pixel" | "emulator-5554" | "booted")) => {
+                    Ok(json!({"device": {"udid": "Pixel", "name": "Pixel", "state": "Booted"}}))
+                }
+                ("info", _) => Err("no device matches".into()),
+                other => Err(format!("unexpected {other:?}")),
+            }
+        }
+    }
+    let with = |change: fn(&mut ClientPolicy)| {
+        Safety::default().scoped(|p| {
+            crate::scope::confine(p, "Pixel", "session:s-1");
+            p.preauthorized = Some(crate::policy::Grant {
+                session: "s-1".into(),
+                tools: ["clear_container".to_owned(), "network_replay".to_owned()].into(),
+            });
+            change(p);
+        })
+    };
+    let safety = with(|_| ());
+    let check = |safety: &Safety, tool: &str, args: Value| safety.check(&Twins, "agent", tool, &args);
+    match check(&safety, "clear_container", json!({"device": "Pixel", "bundle_id": "a", "confirm": true})) {
+        Verdict::Go(prepared) => {
+            assert_eq!(prepared.preauthorized.as_deref(), Some("s-1"));
+            assert_eq!(prepared.args, Some(json!({"device": "Pixel", "bundle_id": "a"})), "the client's `confirm` never counts");
+        }
+        _ => panic!("preauthorized"),
+    }
+    for args in [
+        json!({"device": "Pixel", "platform": "ios"}),
+        json!({"device": "emulator-5554"}),
+        json!({"device": "booted"}),
+        json!({}),
+        json!({"device": "Pixel", "set": "/other"}),
+        json!({"device": ["Pixel"]}),
+    ] {
+        assert!(!matches!(check(&safety, "clear_container", args.clone()), Verdict::Go(_)), "{args}");
+    }
+    assert!(matches!(check(&safety, "uninstall", json!({"device": "Pixel"})), Verdict::Confirm(..)), "not named");
+    // The server's own rules come first.
+    let asks = with(|p| {
+        let _ = p.confirm_also.insert("clear_container".into());
+    });
+    assert!(matches!(check(&asks, "clear_container", json!({"device": "Pixel"})), Verdict::Confirm(..)));
+    let reads = with(|p| p.read_only = true);
+    assert!(matches!(check(&reads, "clear_container", json!({"device": "Pixel"})), Verdict::Refuse(_)));
+    // A grant with no session device behind it is none.
+    let loose = with(|p| p.default_device = None);
+    assert!(!matches!(check(&loose, "clear_container", json!({"device": "Pixel"})), Verdict::Go(_)));
+}
+
+/// `s1` on `U-A` (also named `phone`) and `s2` on `U-B`, each with an app it installed; the value is what
+/// `sessions` answers, `null` for an error.
+struct Farm(std::sync::Mutex<Value>);
+
+impl Farm {
+    fn new() -> Farm {
+        Farm(std::sync::Mutex::new(json!([
+            {"session": "s1", "owner": "ci", "lease": {"owner": "session:s1"}, "state": "open", "device": "U-A", "installed": ["com.mine"]},
+            {"session": "s2", "owner": "ci", "lease": {"owner": "session:s2"}, "state": "open", "device": "U-B", "installed": ["com.theirs"]},
+        ])))
+    }
+}
+
+impl Backend for Farm {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        let sessions = self.0.lock().expect("sessions");
+        match (method, params["device"].as_str().unwrap_or("booted")) {
+            ("sessions", _) if sessions.is_null() => Err("the broker's state can't be read".into()),
+            ("sessions", _) => Ok(json!({"sessions": *sessions})),
+            ("info", q @ ("U-A" | "phone" | "booted")) => Ok(json!({"device": {"udid": "U-A", "name": q, "state": "Booted"}})),
+            ("info", "U-B") => Ok(json!({"device": {"udid": "U-B", "name": "U-B", "state": "Booted"}})),
+            (other, q) => Err(format!("unexpected {other} {q}")),
+        }
+    }
+}
+
+/// #5513: only an app the client's own session installed, on that session's device, is cleared unasked.
+#[test]
+fn a_session_clears_only_its_own_installed_app_without_a_confirmation() {
+    let farm = Farm::new();
+    let safety = Safety::default();
+    let open = |safety: &Safety, client: &str, id: &str| {
+        let opened = json!({"session": id, "owner": "ci", "lease": {"owner": format!("session:{id}")}});
+        safety.done(client, "session_open", &Prepared::default(), &json!({}), &opened);
+    };
+    open(&safety, "agent", "s1");
+    open(&safety, "other", "s2");
+    let mine = json!({"device": "U-A", "existing": "com.mine", "reset_data": true, "owner": "session:s1"});
+    let with = |extra: Value| {
+        let mut args = mine.clone();
+        for (k, v) in extra.as_object().expect("object") {
+            args[k] = v.clone();
+        }
+        args
+    };
+    let asks = |safety: &Safety, client: &str, args: &Value| match safety.check(&farm, client, "install", args) {
+        Verdict::Confirm(..) => true,
+        Verdict::Go(_) => false,
+        Verdict::Refuse(why) => panic!("{args}: {why}"),
+    };
+    assert!(!asks(&safety, "agent", &mine));
+    // A name runs on the device it was judged as, whatever it names by then.
+    let Verdict::Go(named) = safety.check(&farm, "agent", "install", &with(json!({"device": "phone"}))) else { panic!("its own app") };
+    assert_eq!(named.args.expect("pinned")["device"], "U-A");
+
+    for (client, extra, why) in [
+        ("agent", json!({"owner": null}), "in no session"),
+        ("agent", json!({"owner": "ci"}), "a name a client gave its session"),
+        ("agent", json!({"owner": "session:s9"}), "a session that isn't there"),
+        ("agent", json!({"owner": "session:s2", "device": "U-B", "existing": "com.theirs"}), "another client's session, by its owner"),
+        ("other", json!({}), "this client's session, from another client"),
+        ("agent", json!({"device": "U-B"}), "not the session's device"),
+        ("agent", json!({"existing": "com.before"}), "on the device before the session, so not in its list"),
+        ("agent", json!({"existing": "com.Mine"}), "another id"),
+        ("agent", json!({"existing": ["com.mine"]}), "not an id"),
+        ("agent", json!({"allow_destructive_recovery": true}), "an uninstall too"),
+        ("agent", json!({"path": "/a.apk"}), "a build too"),
+        ("agent", json!({"paths": ["/a.apk"]}), "builds too"),
+        ("agent", json!({"user": 10}), "another user's data"),
+        ("agent", json!({"set": "B"}), "another set's device"),
+        ("agent", json!({"confirm": true, "owner": null}), "its own word for it"),
+    ] {
+        assert!(asks(&safety, client, &with(extra)), "{why}");
+    }
+    assert!(asks(&Safety::default(), "agent", &mine), "a restarted server doesn't know whose session it is");
+
+    // What the broker says now is what counts.
+    let live = farm.0.lock().expect("sessions").clone();
+    for (field, value) in [("state", json!("closing")), ("device", json!("U-B")), ("installed", json!([])), ("installed", Value::Null)] {
+        farm.0.lock().expect("sessions")[0][field] = value.clone();
+        assert!(asks(&safety, "agent", &mine), "{field}: {value}");
+        *farm.0.lock().expect("sessions") = live.clone();
+    }
+    *farm.0.lock().expect("sessions") = Value::Null;
+    assert!(asks(&safety, "agent", &mine), "sessions can't be read");
+    *farm.0.lock().expect("sessions") = live;
+    assert!(!asks(&safety, "agent", &mine));
+
+    // A snapshot may hold a person's app under the same id; a closed session holds nothing.
+    safety.done("agent", "device_snapshot", &Prepared::default(), &json!({"action": "restore", "name": "n"}), &json!({}));
+    assert!(asks(&safety, "agent", &mine), "after a restore");
+    open(&safety, "agent", "s1");
+    assert!(!asks(&safety, "agent", &mine));
+    safety.done("agent", "session_close", &Prepared::default(), &json!({"session": "s1"}), &json!({}));
+    assert!(asks(&safety, "agent", &mine), "closed");
+}
+
+/// #5513: a session-scoped token is one session's; a policy that asks for `install` always asks.
+#[test]
+fn a_scoped_token_clears_for_its_own_session_and_a_policy_can_ask_anyway() {
+    let farm = Farm::new();
+    let scoped = Safety::default().scoped(|p| p.owner = Some("session:s1".into()));
+    let mine = json!({"device": "U-A", "existing": "com.mine", "reset_data": true, "owner": "session:s1"});
+    let theirs = json!({"device": "U-B", "existing": "com.theirs", "reset_data": true, "owner": "session:s2"});
+    assert!(matches!(scoped.check(&farm, "agent", "install", &mine), Verdict::Go(_)));
+    assert!(matches!(scoped.check(&farm, "agent", "install", &theirs), Verdict::Refuse(_)), "another session's owner");
+    let strict = Safety::default().scoped(|p| {
+        p.owner = Some("session:s1".into());
+        p.confirm_also.insert("install".into());
+    });
+    assert!(matches!(strict.check(&farm, "agent", "install", &mine), Verdict::Confirm(..)));
+}
+
+/// #5513: the devices a client is limited to come first, whatever its session installed.
+#[test]
+fn a_client_limited_to_some_devices_clears_only_there() {
+    let farm = Farm::new();
+    let mine = json!({"device": "U-A", "existing": "com.mine", "reset_data": true, "owner": "session:s1"});
+    let limited = |only: &str| {
+        let safety = Safety::default().scoped(|p| p.devices = Some(vec![only.into()]));
+        safety.done(
+            "agent",
+            "session_open",
+            &Prepared::default(),
+            &json!({}),
+            &json!({"session": "s1", "owner": "ci", "lease": {"owner": "session:s1"}}),
+        );
+        safety.check(&farm, "agent", "install", &mine)
+    };
+    assert!(matches!(limited("U-A"), Verdict::Go(_)));
+    assert!(matches!(limited("U-B"), Verdict::Refuse(_)));
+}
+
+mod reach;

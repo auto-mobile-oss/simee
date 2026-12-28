@@ -17,7 +17,7 @@
 //! A guest whose clock no command touched never waits at the gate: a vCPU's pass is two atomic
 //! loads, and its timer waits compute as before (`GuestClock::is_plain`).
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use emu_proto::guest_time::{self, GuestTime, Rate, Release, Status, StepPlan};
@@ -231,6 +231,18 @@ impl Gate {
         self.cv.notify_all();
     }
 
+    /// vCPU `idx`, out since [`Gate::out`], goes on: waits while a hold is on. Its next [`Gate::pass`] hands it what changed.
+    pub fn back(&self, idx: usize) {
+        let mut s = self.lock();
+        while s.held && !s.stopping {
+            s = self.cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        if !s.stopping {
+            s.running |= 1 << idx;
+            s.ran |= 1 << idx;
+        }
+    }
+
     /// Whether a step wants [`Gate::publish`].
     pub fn is_collecting(&self) -> bool {
         self.collecting.load(Ordering::Relaxed)
@@ -385,6 +397,8 @@ pub struct Slept {
 const NAPS: u64 = 16;
 /// How often the guest's alarm is looked at once it is due ([`crate::devices::pl031`]'s watch, and some).
 const ALARM_MAX: Duration = Duration::from_millis(500);
+/// How long a guest whose alarm is due is waited for, on a busy host.
+const WAKING_MAX: Duration = Duration::from_secs(5);
 
 /// How long a vCPU's host-side WFI waits for its timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,10 +449,46 @@ struct Slumber {
     allowed: AtomicBool,
     asleep: Mutex<bool>,
     changed: Condvar,
+    /// How often [`GuestClock::sleep`] was told to look again; written under `asleep`.
+    told: AtomicU64,
     /// When someone last wanted the guest awake.
     roused: Mutex<Option<Instant>>,
+    /// The guest's input devices.
+    inputs: Mutex<Vec<Weak<Unread>>>,
     /// How far the RTC's next alarm is, in nanoseconds of guest time (`None`: none set).
     alarm: Mutex<Option<NextAlarm>>,
+}
+
+/// Whether an input device has something for the guest that came after its driver was suspended: nobody reads it until the guest wakes.
+#[derive(Debug, Default)]
+pub struct Unread {
+    away: AtomicBool,
+    came: AtomicBool,
+}
+
+impl Unread {
+    /// The driver takes its queue away. Call before the device stops filling it.
+    pub(crate) fn driver_gone(&self) {
+        self.came.store(false, Ordering::SeqCst);
+        self.away.store(true, Ordering::SeqCst);
+    }
+
+    /// The driver is back, and reads what waits.
+    pub(crate) fn driver_back(&self) {
+        self.away.store(false, Ordering::SeqCst);
+    }
+
+    /// Input was queued. Call before [`GuestClock::rouse`].
+    pub(crate) fn queued(&self) {
+        if self.away.load(Ordering::SeqCst) {
+            self.came.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether something waits, said once: a driver that is gone for good mustn't keep the guest awake.
+    fn take(&self) -> bool {
+        self.came.swap(false, Ordering::SeqCst) && self.away.load(Ordering::SeqCst)
+    }
 }
 
 /// See [`GuestClock::set_alarm`].
@@ -490,12 +540,34 @@ impl GuestClock {
     pub fn fell_asleep(&self) {
         /// More than Linux takes from suspending its drivers to the sleep itself.
         const FALLING_ASLEEP: Duration = Duration::from_secs(1);
-        locked(&self.sleep.roused).take_if(|at| at.elapsed() >= FALLING_ASLEEP);
+        let mut unread = false;
+        locked(&self.sleep.inputs).retain(|input| {
+            input.upgrade().is_some_and(|input| {
+                unread |= input.take();
+                true
+            })
+        });
+        // However long the rest of the suspend took, input that the guest hasn't read wakes it.
+        if !unread {
+            locked(&self.sleep.roused).take_if(|at| at.elapsed() >= FALLING_ASLEEP);
+        }
         self.set_asleep(true);
     }
 
     pub fn woke(&self) {
         self.set_asleep(false);
+    }
+
+    /// `input` wakes the guest with what it couldn't read before it slept.
+    pub(crate) fn wake_for(&self, input: &Arc<Unread>) {
+        locked(&self.sleep.inputs).push(Arc::downgrade(input));
+    }
+
+    /// Has [`GuestClock::sleep`] look again.
+    pub(crate) fn tell_sleeper(&self) {
+        let _asleep = locked(&self.sleep.asleep);
+        self.sleep.told.fetch_add(1, Ordering::SeqCst);
+        self.sleep.changed.notify_all();
     }
 
     fn set_asleep(&self, now: bool) {
@@ -510,6 +582,7 @@ impl GuestClock {
             return;
         }
         *locked(&self.sleep.roused) = Some(Instant::now());
+        self.tell_sleeper();
         if self.is_asleep()
             && let Some(b) = self.bound()
         {
@@ -520,6 +593,40 @@ impl GuestClock {
     /// Whether a sleeping guest is wanted awake ([`GuestClock::rouse`]), by a call since it fell asleep or while it was about to.
     pub fn take_rouse(&self) -> bool {
         locked(&self.sleep.roused).take().is_some()
+    }
+
+    /// The guest's last vCPU, `idx`, suspended the machine on a board whose alarm can't wake it by itself: waits until the alarm is due,
+    /// someone rouses the guest ([`GuestClock::rouse`]) or `stopping` says so. The vCPU is out of the clock's gate meanwhile.
+    pub fn sleep(&self, idx: usize, stopping: impl Fn() -> bool) {
+        /// What a stop that nobody told of costs at most.
+        const LOOK: Duration = Duration::from_secs(1);
+        /// For an alarm that stays just ahead: the guest's clock is frozen.
+        const LEAST: Duration = Duration::from_millis(1);
+        let gate = self.bound().map(|b| b.gate.clone());
+        if let Some(gate) = &gate {
+            gate.out(idx);
+        }
+        self.fell_asleep();
+        loop {
+            // Before the look at what wakes it: what changes after that is told.
+            let told = self.sleep.told.load(Ordering::SeqCst);
+            if stopping() || self.take_rouse() {
+                break;
+            }
+            let alarm = locked(&self.sleep.alarm).as_ref().and_then(|next| next());
+            if alarm == Some(0) {
+                break;
+            }
+            let wait = alarm.map_or(LOOK, |ns| Duration::from_nanos(ns).clamp(LEAST, LOOK));
+            let asleep = locked(&self.sleep.asleep);
+            if self.sleep.told.load(Ordering::SeqCst) == told {
+                drop(self.sleep.changed.wait_timeout(asleep, wait));
+            }
+        }
+        self.woke();
+        if let Some(gate) = &gate {
+            gate.back(idx);
+        }
     }
 
     /// `next` says how far the alarm is that wakes the guest.
@@ -582,6 +689,11 @@ impl GuestClock {
             *frozen = now;
             self.frozen.1.notify_all();
         }
+    }
+
+    /// Whether a hypervisor follows this clock, so that its commands reach a guest.
+    pub fn is_bound(&self) -> bool {
+        self.bound().is_some()
     }
 
     fn bound(&self) -> Option<Arc<Bound>> {
@@ -657,6 +769,8 @@ impl GuestClock {
         };
         // A release that failed ran the guest on in real time: not frozen.
         let released = self.try_release(&b);
+        // A sleeping guest's alarm may be nearer in real time now, or due.
+        self.tell_sleeper();
         self.set_frozen(frozen && released.is_ok());
         released?;
         self.wake_driver();
@@ -738,6 +852,7 @@ impl GuestClock {
         // A failed step may have run the guest on in real time (a release whose offset couldn't
         // be programmed, a hold that timed out): frozen is what holds now, not what held before.
         self.sync_frozen();
+        self.tell_sleeper();
         let (substeps, deadlines) = result?;
         self.plain.store(locked(&self.model).is_plain(), Ordering::SeqCst);
         self.wake_driver();
@@ -754,6 +869,10 @@ impl GuestClock {
         }
         while slept.left_ns > 0 && self.wait_asleep(true, patience) {
             let alarm = locked(&self.sleep.alarm).as_ref().and_then(|next| next()).unwrap_or(u64::MAX);
+            // About to wake for it: time that passes now would make it late.
+            if alarm == 0 && self.wait_asleep(false, WAKING_MAX) {
+                continue;
+            }
             let jump = alarm.max(ns / NAPS).min(slept.left_ns);
             let mut asleep = false;
             self.change(|m, host, floor| {

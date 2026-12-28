@@ -302,7 +302,7 @@ fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
 
 /// Whether `farm_ceiling` with these parameters sets a limit; with none given it only reads them.
 pub fn sets_limits(p: &Value) -> bool {
-    ["ceiling", "android", "ios", "android_vcpus", "android_boots", "ios_boots", "by_form_factor"]
+    ["ceiling", "android", "ios", "android_vcpus", "android_boots", "ios_boots", "by_form_factor", "sleep_hold"]
         .iter()
         .any(|k| p.get(k).is_some_and(|v| !v.is_null()))
 }
@@ -313,20 +313,37 @@ fn caps_json(c: &Caps) -> Value {
         "by_form_factor": c.by_form_factor.iter().map(|(f, n)| (f.as_str().to_owned(), json!(n))).collect::<serde_json::Map<_, _>>()})
 }
 
+fn sleep_hold_param(p: &Value) -> Result<Option<sim_host::sleep_hold::Setting>, String> {
+    match p.get("sleep_hold") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .and_then(sim_host::sleep_hold::Setting::parse)
+            .map(Some)
+            .ok_or_else(|| sim_core::error_detail::coded("bad_request", "sleep_hold must be auto or never")),
+    }
+}
+
 fn set_ceiling(s: &Session, p: &Value) -> Result<Value, String> {
     let want = ceiling_param(p)?;
     let farm = farm(s).ok_or(NO_STATE)?;
     let wanted_caps = caps_param(p, farm.caps().map_err(|e| e.to_string())?)?;
+    let sleep_hold = sleep_hold_param(p)?;
     if let Some(c) = want {
         farm.set_ceiling(c).map_err(|e| format!("can't write the farm's ceiling in {}: {e}", farm.dir().display()))?;
     }
     if let Some(c) = wanted_caps {
         farm.set_caps(&c).map_err(|e| format!("can't write the farm's caps in {}: {e}", farm.dir().display()))?;
     }
+    if let Some(setting) = sleep_hold {
+        sim_host::sleep_hold::set_setting(&farm, setting)
+            .map_err(|e| format!("can't write the farm's sleep_hold in {}: {e}", farm.dir().display()))?;
+    }
     let now = farm.ceiling().map_err(|e| e.to_string())?;
     let c = farm.caps().map_err(|e| e.to_string())?;
     let mut out = caps_json(&c);
     out["ceiling"] = json!(now);
+    out["sleep_hold"] = json!(sim_host::sleep_hold::setting(&farm).as_str());
     Ok(out)
 }
 
@@ -378,7 +395,12 @@ fn status(s: &mut Session, p: &Value) -> Result<Value, String> {
     let booting = booting(s);
     crate::methods::observe(s);
     let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
-    let listed: Vec<_> = platforms.iter().map(|&platform| (platform, booted_devices(s, platform, p.get("set")))).collect();
+    let mut listed: Vec<_> = platforms.iter().map(|&platform| (platform, booted_devices(s, platform, p.get("set")))).collect();
+    if let Some(within) = p.get(crate::WITHIN) {
+        for (rows, _) in listed.iter_mut().filter_map(|(_, l)| l.as_mut()) {
+            rows.retain(|r| within["devices"].as_array().is_some_and(|ids| ids.contains(&r["udid"])));
+        }
+    }
     // A phone of each platform, then every other kind that has one booted.
     let mut form_factors = FormFactor::ALL.to_vec();
     form_factors.sort_by_key(|f| *f != FormFactor::Phone);
@@ -415,6 +437,7 @@ fn status(s: &mut Session, p: &Value) -> Result<Value, String> {
         "headroom": headroom,
         "dir": farm.as_ref().map(|f| f.dir().display().to_string()),
         "recordings": crate::record::host_usage(),
+        "sleep_hold": crate::sleep_hold::report(farm.as_ref()),
     }))
 }
 
@@ -494,5 +517,19 @@ mod tests {
         assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
         assert!(a.reasons[0].starts_with("queue: can't read the boot queue (denied) in /q;"), "{:?}", a.reasons);
         assert!(a.reasons[0].contains("permissions"), "{:?}", a.reasons);
+    }
+
+    #[test]
+    fn sleep_hold_is_auto_or_never_and_setting_it_is_a_write() {
+        use sim_host::sleep_hold::Setting;
+        assert_eq!(sleep_hold_param(&json!({})), Ok(None));
+        assert_eq!(sleep_hold_param(&json!({"sleep_hold": "never"})), Ok(Some(Setting::Never)));
+        for bad in [json!("on"), json!(true)] {
+            assert_eq!(
+                sleep_hold_param(&json!({"sleep_hold": bad})).expect_err("refused"),
+                "bad_request: sleep_hold must be auto or never"
+            );
+        }
+        assert!(sets_limits(&json!({"sleep_hold": "auto"})) && !sets_limits(&json!({"sleep_hold": null})));
     }
 }

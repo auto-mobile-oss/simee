@@ -96,7 +96,8 @@ See docs/api.md "Device leases and ordering".
 **A broker session (`session-open`, `session-close`, `sessions`).** `simee session-open '{"platform":"android"}'` gives a ready
 device and prints its `session` and `owner`; run the commands that use it with `--owner session:<id>`. The session is
 released, and its device reset, 2 minutes after the last of them ends, never during one. `--idle-s 1800` waits longer,
-60 minutes at most. `session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
+60 minutes at most. `session-token <id> --tools-disabled tap` makes a narrower MCP token for a session opened with `mcp` (docs/mcp-safety.md).
+`session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
 
 ## Android
 
@@ -168,6 +169,14 @@ what only got a default answer in place of a system, and exits non-zero unless e
 
 ```bash
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
+```
+
+A prototype spec as an installable app of its own, made with no Android SDK or JDK
+([prototype.md](prototype.md#as-an-android-app-of-its-own)). It prints the package, permissions and link scheme:
+
+```bash
+simee prototype-stamp spec.json -o news.apk --label "News" --icon logo --asset logo=logo.png
+simee install <device> news.apk
 ```
 
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
@@ -342,7 +351,7 @@ A system trace, kept in the performance store: Android's Perfetto, an iOS simula
 ## Streams
 
 ```bash
-simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
+simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--allow-plaintext] [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
 simee stream status <stream_id>     # state, stage timeline, stats; renews the lease
 simee stream list [device]          # the server's streams, without renewing anything
 simee stream watch <stream_id>      # renews the lease every third of it; Enter stops the stream
@@ -404,6 +413,8 @@ simee serve                                   # $SIMEE_SOCKET, else $SIMEE_STATE
 simee serve --state-dir DIR                   # DIR/simee.sock; `simee --state-dir DIR <command>` reaches it (SIMEE_STATE_DIR as a flag, any command)
 simee serve --pid-file PATH                   # {pid, version, build, socket, state_dir} while it runs; --launcher-pid PID ends it once that process is gone
 simee serve --cache-dir DIR --download-dir DIR --run-dir DIR   # where else simee writes (docs/api.md "Directories"); any command
+simee relocate phone /Volumes/Fast/avd       # plan moving an AVD to another AVD directory; --run moves it
+simee serve --avd-dir DIR --android-sdk-dir DIR --ios-device-set DIR --xcode-dir DIR   # where devices, images and SDKs are; any command
 simee serve --config /etc/simee/host.toml     # a host's pools, ceilings and settings from one file (docs/farm.md "A host service")
 simee config check|apply [PATH]               # what is wrong with that file; make its pools and ceilings the host's
 simee service install --launchd|--systemd     # run it at boot and again when it dies (--dry-run prints the unit); uninstall removes it

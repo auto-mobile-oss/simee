@@ -1,7 +1,7 @@
 //! The generated half of the official clients (#4126): `clients/methods.json`, the method table
 //! with each method's input and output schema, the shared types and the error codes
 //! (what a client in any language reads), and the Python client's typed wrapper per method
-//! (`_methods.py`) and result types (`results.py`). `cargo xtask docs` rewrites them and a test
+//! (`_methods.py`) and result types (`results.py`). `client_go` prints the Go client's. `cargo xtask docs` rewrites them and a test
 //! fails when one is stale, so a new API method needs no client work.
 use std::fmt::Write as _;
 
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sim_api::{METHODS, deprecation, input_schema, output_schema_with_refs, platforms};
 use sim_core::error_detail;
 
+use crate::client_go::{go_methods, go_results};
 use crate::client_types::{Field, Record, Ty, Types};
 
 /// Words a Python parameter or method can't be named: the language's keywords, and the names the
@@ -194,9 +195,11 @@ fn python_methods(types: &Types) -> String {
         let note = deprecation(name).map(|d| format!(" Deprecated: {}.", py_doc(d))).unwrap_or_default();
         let labels: Vec<&str> = platforms(name).iter().map(|p| p.label()).collect();
         let _ = writeln!(out, "        \"\"\"{} Platforms: {}.{note}\"\"\"", py_doc(doc), labels.join(", "));
-        let _ = writeln!(out, "        params: Dict[str, Any] = {{{}}}", entries.join(", "));
-        let _ = writeln!(out, "        params.update(extra)");
-        let _ = writeln!(out, "        return self.call(\"{name}\", {{k: v for k, v in params.items() if v is not None}})");
+        // An argument can have the local's name (mypy: `no-redef`).
+        let local = if props.contains_key("params") { "_params" } else { "params" };
+        let _ = writeln!(out, "        {local}: Dict[str, Any] = {{{}}}", entries.join(", "));
+        let _ = writeln!(out, "        {local}.update(extra)");
+        let _ = writeln!(out, "        return self.call(\"{name}\", {{k: v for k, v in {local}.items() if v is not None}})");
     }
     let names: Vec<String> = METHODS.iter().map(|(n, ..)| format!("    \"{n}\",\n")).collect();
     let skipped: Vec<String> = unwrapped.iter().map(|n| format!("    \"{n}\",\n")).collect();
@@ -217,6 +220,8 @@ fn files() -> Vec<(&'static str, String)> {
         ("clients/methods.json", methods_json(&types)),
         ("clients/python/src/simee/_methods.py", python_methods(&types)),
         ("clients/python/src/simee/results.py", python_results(&types)),
+        ("clients/go/methods.go", go_methods(&types)),
+        ("clients/go/results.go", go_results(&types)),
     ]
 }
 

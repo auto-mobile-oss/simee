@@ -85,20 +85,23 @@ pub(crate) fn ios_build(app: &Path) -> Result<(String, String), String> {
     let info = crate::app_info::info_plist(&plist).map_err(|e| format!("{}/Info.plist: {e}", app.display()))?;
     let id = info["CFBundleIdentifier"].as_str().ok_or_else(|| format!("{}/Info.plist has no CFBundleIdentifier", app.display()))?;
     let exe = info["CFBundleExecutable"].as_str().ok_or_else(|| format!("{}/Info.plist has no CFBundleExecutable", app.display()))?;
-    let binary =
-        crate::app_info::read_executable(app, exe).ok_or_else(|| format!("{}: can't read its executable `{exe}`", app.display()))?;
+    let (mut binary, len) = crate::app_info::open_executable(app, exe)?;
     let seal_path = app.join("_CodeSignature/CodeResources");
     let seal = match std::fs::read(&seal_path) {
         Ok(seal) => seal,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((id.to_owned(), every_file(app)?)),
         Err(e) => return Err(format!("{}: {e}", seal_path.display())),
     };
-    Ok((id.to_owned(), identity::digest(&[("Info.plist", &plist), ("executable", &binary), ("CodeResources", &seal)])))
+    let mut digest = identity::Hasher::default();
+    digest.part("Info.plist", &plist);
+    digest.part_from("executable", len, &mut binary).map_err(|e| format!("{}: {e}", app.join(exe).display()))?;
+    digest.part("CodeResources", &seal);
+    Ok((id.to_owned(), digest.finish()))
 }
 
 /// The digest of every file under `dir`: each one's path relative to `dir` (`/`-separated, sorted)
-/// with its contents' SHA-256, a link with its target (never followed), one file in memory at a
-/// time.
+/// with its contents' SHA-256, a link with its target (never followed), a piece of one file in
+/// memory at a time.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn every_file(dir: &Path) -> Result<String, String> {
     let mut files = Vec::new();
@@ -114,7 +117,11 @@ fn every_file(dir: &Path) -> Result<String, String> {
                 let target = std::fs::read_link(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?;
                 files.push((format!("link {name}"), identity::digest(&[("target", target.to_string_lossy().as_bytes())])));
             } else {
-                files.push((format!("file {name}"), identity::digest(&[("file", &read(&entry.path())?)])));
+                let named = |e: std::io::Error| format!("{}: {e}", entry.path().display());
+                let mut file = std::fs::File::open(entry.path()).map_err(named)?;
+                let mut digest = identity::Hasher::default();
+                digest.part_from("file", file.metadata().map_err(named)?.len(), &mut file).map_err(named)?;
+                files.push((format!("file {name}"), digest.finish()));
             }
         }
     }
@@ -176,13 +183,13 @@ pub(crate) struct Android {
 }
 
 impl Android {
-    /// The build's identity when `if_changed` or `reset_data` is set (which refuse an `.aab`,
-    /// `existing` and another `user`). With neither, the identity of an install simee can record
+    /// The build's identity when `if_changed` or `reset_data` is set (which refuse an `.aab` and
+    /// another `user`); an `existing` package has no build, so it takes `reset_data` alone (#5513). With neither, the identity of an install simee can record
     /// (APKs of user 0 with a readable package), else `None`.
-    pub(crate) fn read(p: &Value, files: &[PathBuf], existing: bool, user: bool) -> Result<Option<Self>, String> {
+    pub(crate) fn read(p: &Value, files: &[PathBuf], existing: Option<&str>, user: bool) -> Result<Option<Self>, String> {
         let options = Options::read(p)?;
         if !options.any() {
-            if existing || user {
+            if existing.is_some() || user {
                 return Ok(None);
             }
             return Ok(android_build(files).ok().map(|(package, digest)| Self {
@@ -193,11 +200,14 @@ impl Android {
                 record_only: true,
             }));
         }
-        if existing {
-            return Err("`if_changed` and `reset_data` take an app's files (`path`), not `existing`".into());
+        if existing.is_some() && options.if_changed {
+            return Err("`if_changed` compares an app's files (`path`), which `existing` has none of".into());
         }
         if user {
             return Err("`if_changed` and `reset_data` act on user 0 (its install and its data): leave out `user`".into());
+        }
+        if let Some(package) = existing {
+            return Ok(Some(Self { options, package: package.to_owned(), digest: String::new(), reason: None, record_only: false }));
         }
         let (package, digest) = android_build(files)?;
         Ok(Some(Self { options, package, digest, reason: None, record_only: false }))
@@ -312,6 +322,14 @@ impl Ios {
     }
 }
 
+/// `install {existing, reset_data}` on iOS (#5513): the installed app stopped and its data cleared, nothing installed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn reset_ios(data: &Path, bundle_id: &str, terminate: impl Fn(&str)) -> Result<Value, String> {
+    terminate(bundle_id);
+    clear_ios_data(data, bundle_id)?;
+    Ok(installed(json!({"existing": bundle_id}), bundle_id, None, true))
+}
+
 /// Empties the data container of `bundle_id` under the device's data directory `data`: what its
 /// top-level directories (`Documents`, `Library`, `tmp`, `SystemData`) hold, and any other file,
 /// keeping those directories and the container's metadata, so the app finds the layout a fresh
@@ -424,12 +442,33 @@ mod tests {
         std::fs::write(app.join("_CodeSignature/CodeResources"), b"seal").expect("seal");
         let (_, sealed) = ios_build(&app).expect("sealed");
         assert_ne!(unsigned, sealed, "the seal names every other file");
+        let whole = identity::digest(&[("Info.plist", plist.as_bytes()), ("executable", b"exe"), ("CodeResources", b"seal")]);
+        assert_eq!(sealed, whole, "read in pieces or whole, the identity is the same, so records stay good");
         std::fs::write(app.join("Demo"), b"exe2").expect("rebuilt");
         assert_ne!(ios_build(&app).expect("rebuilt").1, sealed);
         std::fs::write(app.join("Demo"), b"exe").expect("back");
         assert_eq!(ios_build(&app).expect("same").1, sealed, "the same bytes are the same build");
         std::fs::remove_file(app.join("Demo")).expect("rm");
         assert!(ios_build(&app).expect_err("no executable").contains("executable"));
+    }
+
+    /// #5636: signed or not, an app with an executable over 512 MiB (sparse here) has an identity.
+    #[cfg(unix)] // elsewhere the file would fill the disk
+    #[test]
+    fn an_ios_build_with_an_executable_over_512_mib_has_an_identity() {
+        let dir = sim_core::scratch::Scratch::new("install-check-large");
+        let app = dir.path().join("Demo.app");
+        std::fs::create_dir_all(app.join("_CodeSignature")).expect("dirs");
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.example.demo</string>
+            <key>CFBundleExecutable</key><string>Demo</string></dict></plist>"#;
+        std::fs::write(app.join("Info.plist"), plist).expect("plist");
+        std::fs::File::create(app.join("Demo")).and_then(|f| f.set_len((512 << 20) + 1)).expect("exe");
+        let (id, unsigned) = ios_build(&app).expect("unsigned");
+        std::fs::write(app.join("_CodeSignature/CodeResources"), b"seal").expect("seal");
+        let (_, sealed) = ios_build(&app).expect("sealed");
+        assert_eq!(id, "com.example.demo");
+        assert_ne!(unsigned, sealed);
     }
 
     #[test]
@@ -498,6 +537,18 @@ mod tests {
         assert!(container.join(sim_bundle::app_ios::METADATA).exists(), "the container kept");
         assert_eq!(*terminated.borrow(), ["com.example.demo"]);
 
+        // By its id alone, with no build (#5513): another app's data stays.
+        let other = data.join("Containers/Data/Application/D2");
+        std::fs::create_dir_all(other.join("Documents")).expect("docs");
+        std::fs::write(other.join("Documents/state"), b"x").expect("state");
+        std::fs::write(other.join(sim_bundle::app_ios::METADATA), meta("com.example.demo2")).expect("meta");
+        std::fs::write(container.join("Documents/state"), b"x").expect("state");
+        let v = reset_ios(&data, "com.example.demo", |id| terminated.borrow_mut().push(id.to_owned())).expect("reset");
+        assert_eq!(v, json!({"existing": "com.example.demo", "bundle_id": "com.example.demo", "skipped": false, "reset_data": true}));
+        assert!(!container.join("Documents/state").exists() && container.join("Documents").is_dir());
+        assert!(other.join("Documents/state").exists(), "one app's data only");
+        assert_eq!(terminated.borrow().len(), 2);
+
         std::fs::write(source.join("Demo"), b"rebuilt").expect("rebuilt");
         let mut check = Ios::read(&json!({"if_changed": true}), &source).expect("read").expect("asked");
         assert_eq!(check.skip(&data, |_| {}).expect("check"), None, "a rebuild installs");
@@ -510,14 +561,14 @@ mod tests {
     #[test]
     fn android_refuses_what_it_cant_identify() {
         let files = [PathBuf::from("/nonexistent/a.apk")];
-        assert!(Android::read(&json!({}), &files, false, false).expect("not asked").is_none());
-        let e = Android::read(&json!({"if_changed": true}), &[], true, false).err().expect("existing");
+        assert!(Android::read(&json!({}), &files, None, false).expect("not asked").is_none());
+        let e = Android::read(&json!({"if_changed": true}), &[], Some("com.a"), false).err().expect("existing");
         assert!(e.contains("existing"), "{e}");
-        let e = Android::read(&json!({"reset_data": true}), &files, false, true).err().expect("user");
+        let e = Android::read(&json!({"reset_data": true}), &files, None, true).err().expect("user");
         assert!(e.contains("user"), "{e}");
-        let e = Android::read(&json!({"if_changed": true}), &files, false, true).err().expect("if_changed with user");
+        let e = Android::read(&json!({"if_changed": true}), &files, None, true).err().expect("if_changed with user");
         assert!(e.contains("`user`"), "{e}");
-        assert!(Android::read(&json!({"if_changed": "yes"}), &files, false, false).is_err(), "a bool");
+        assert!(Android::read(&json!({"if_changed": "yes"}), &files, None, false).is_err(), "a bool");
     }
 
     #[test]

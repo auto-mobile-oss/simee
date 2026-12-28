@@ -152,7 +152,7 @@ impl Truth {
         let (cache, watcher) = (self.cache.borrow(), self.watcher.borrow());
         let (Some(cache), Some(inside)) = (&*cache, &*watcher) else { return Ok(()) };
         for (&entry, b) in &*self.blocks.borrow() {
-            let block = Block { id: b.id, entry };
+            let block = Block { of: cache.id(), id: b.id, entry };
             // One that only fills a region has no points.
             let places = [entry + b.len - 1, entry, entry + EXIT, entry + EXIT + 25];
             for &host in &places[..if b.points.is_empty() { 1 } else { 4 }] {

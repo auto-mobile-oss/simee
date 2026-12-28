@@ -43,6 +43,8 @@ before=(
   'bash scripts/script-tests.sh'
   # Added since.
   'scripts/x86-coherence-mistakes.sh --check'
+  'scripts/go-client.sh --require'
+  'scripts/python-client.sh --require'
   'python3 -I scripts/check-package-files.py'
 )
 listed=$(bash "$script" --list | cut -f3)

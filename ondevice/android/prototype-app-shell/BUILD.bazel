@@ -1,5 +1,7 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
+load(":shell.bzl", "SHELL_DEPS", "SHELL_PROGUARD_SPECS", "SHELL_TEST_DEPS")
 
 # docs/bazel.md "On-device Android".
 android_app_module(
@@ -7,29 +9,72 @@ android_app_module(
     application_id = "dev.jasonpearson.automobile.app.template",
     min_sdk = 26,
     debuggable = False,
-    # The one flavor, base: its assets.
+    proguard_specs = SHELL_PROGUARD_SPECS,
+    # The `base` template's own: its name, modules and capabilities.
+    extra_srcs = glob(["src/base/kotlin/**"]),
     assets = glob(["src/base/assets/**"]),
     assets_dir = "src/base/assets",
     compose = True,
     serialization = True,
     robolectric_sdks = [26, 35],
-    test_deps = [
-        "@maven//:junit_junit",
-        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
-        "@maven//:org_robolectric_robolectric",
+    test_deps = SHELL_TEST_DEPS,
+    deps = SHELL_DEPS,
+)
+
+exports_files(
+    [
+        "attach_entry_test.py",
+        "icon_keep_rules.py",
+        "shell.pro",
+        "shrunk_icons_test.sh",
     ],
-    deps = [
-        "//ondevice/android/protocol",
-        "//ondevice/android/prototype-compose",
-        "@maven//:androidx_activity_activity_compose",
-        "@maven//:androidx_compose_foundation_foundation",
-        "@maven//:androidx_compose_material3_material3",
-        "@maven//:androidx_core_core_ktx",
-        "@maven//:androidx_core_core_splashscreen",
-        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-        "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    visibility = ["//ondevice/android/prototype-app-shell/map:__pkg__"],
+)
+
+genrule(
+    name = "icon_keep_rules",
+    srcs = ["//:ondevice/schemas/prototype-spec-contract.json"],
+    outs = ["generated/icons.pro"],
+    cmd = "python3 $(location icon_keep_rules.py) $< > $@",
+    tools = ["icon_keep_rules.py"],
+    visibility = ["//ondevice/android/prototype-app-shell/map:__pkg__"],
+)
+
+# R8 kept the icons a spec may name, and only those.
+sh_test(
+    name = "shrunk_icons",
+    srcs = ["shrunk_icons_test.sh"],
+    args = [
+        "$(location icon_keep_rules.py)",
+        "$(location //:ondevice/schemas/prototype-spec-contract.json)",
+        "$(locations :prototype-app-shell)",
+    ],
+    data = [
+        "icon_keep_rules.py",
+        ":prototype-app-shell",
+        "//:ondevice/schemas/prototype-spec-contract.json",
     ],
 )
+
+# R8 kept the method simee's host ART calls by name.
+sh_test(
+    name = "attach_entry",
+    srcs = ["attach_entry_test.py"],
+    args = ["$(locations :prototype-app-shell)"],
+    data = [":prototype-app-shell"],
+)
+
+# What the `map` template is built from too (map/BUILD.bazel).
+[filegroup(
+    name = name,
+    srcs = glob(srcs),
+    visibility = ["//ondevice/android/prototype-app-shell/map:__pkg__"],
+) for name, srcs in {
+    "shell_srcs": ["src/main/kotlin/**"],
+    "shell_res": ["src/main/res/**"],
+    "shell_manifest": ["src/main/AndroidManifest.xml"],
+    "shell_capabilities_test": ["src/test/kotlin/**/AppShellCapabilitiesTest.kt"],
+}.items()]
 
 # The template app has no privileged or HTTP transport code.
 dependency_boundary_test(
@@ -43,5 +88,6 @@ dependency_boundary_test(
     modules = [
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-video-media3",
     ],
 )

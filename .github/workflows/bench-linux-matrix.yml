@@ -3,8 +3,9 @@ name: Bench Linux matrix
 # emu against the stock emulator across a matrix of configurations on GitHub's x86_64 Ubuntu
 # runner with nested KVM: API level, image tag, vCPUs and RAM, and the stock emulator's renderer.
 # One job per cell, and both arms in that job on the same runner, their rounds alternating (emu,
-# stock; stock, emu; ...), a new AVD per arm per round (scripts/bench/linux-kvm.sh --arms "emu
-# stock"; its `emu` is emu with QEMU on KVM, as in the runs so far, and `native` is emu's own board). The cells and why some are left out: scripts/bench/linux-matrix.py plan (its header and
+# stock; stock, emu; ...), a new AVD per arm per round (scripts/bench/linux-kvm.sh --arms "native
+# stock": emu on its own x86 board, its default on KVM, with no QEMU installed). The cells and why
+# some are left out: scripts/bench/linux-matrix.py plan (its header and
 # docs/research/linux-kvm-bench.md "The matrix").
 #
 # On demand, and on a push to bench/linux-matrix (so it can run before a merge). Never nightly,
@@ -41,16 +42,11 @@ env:
   # Accepts the Android SDK License (and a preview license) for the SDK packages emu -provision
   # downloads (#3029, #3622): CI has no terminal to ask at.
   SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
-  # The same QEMU, key and stock emulator as bench-linux.yml and software-mode.yml.
-  QEMU_VERSION: 11.1.3
-  # sha256 of download.qemu.org's qemu-11.1.3.tar.xz.
-  QEMU_SHA256: 5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22
   # The stock emulator, 37.3.10, the same pinned release as software-mode.yml.
   STOCK_ZIP: emulator-linux_x64-16970787.zip
   STOCK_SHA256: a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
   PACKAGES: >-
-    ninja-build libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev flex bison python3-venv libx11-6 libxcb1
-    libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1
+    libx11-6 libxcb1 libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1
 
 jobs:
   plan:
@@ -74,14 +70,12 @@ jobs:
             --markdown "$GITHUB_STEP_SUMMARY"
           echo "$ROUNDS rounds per arm in each cell." >> "$GITHUB_STEP_SUMMARY"
 
-  # emu, simee and QEMU once, for every cell: the same binaries in each, and no cell pays for a build.
+  # emu and simee once, for every cell: the same binaries in each, and no cell pays for a build.
   build:
     name: build
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Paths
-        run: echo "QEMU_PREFIX=$RUNNER_TEMP/qemu" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -90,38 +84,7 @@ jobs:
         with:
           shared-key: software-mode
           save-if: false
-      # The QEMU cache key of bench-linux.yml and software-mode.yml: main's entry is a hit here.
-      # Restore only: a miss builds QEMU for this run and saves nothing (a save would be an entry
-      # for this branch, which cache-prune.yml doesn't cover); main's own runs save the entry.
-      - id: qemu-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/qemu
-          key: qemu-${{ env.QEMU_VERSION }}-x86_64-${{ runner.os }}-v1
-      - name: Packages
-        run: |
-          read -r -a pkgs <<<"$PACKAGES"
-          scripts/ci/apt-install.sh "${pkgs[@]}"
-      - name: Build QEMU
-        if: steps.qemu-cache.outputs.cache-hit != 'true'
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -sSfLo qemu.tar.xz "https://download.qemu.org/qemu-$QEMU_VERSION.tar.xz"
-          echo "$QEMU_SHA256  qemu.tar.xz" | sha256sum -c
-          tar xf qemu.tar.xz
-          cd "qemu-$QEMU_VERSION"
-          ./configure --prefix="$QEMU_PREFIX" --target-list=x86_64-softmmu --disable-docs --disable-werror \
-            --enable-slirp --enable-fdt=system --disable-gtk --disable-sdl --disable-opengl --disable-spice --disable-vnc \
-            --disable-xen --disable-debug-info
-          make -j"$(nproc)"
-          make install
       - run: cargo build --locked --release -p simee-emu -p simee
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench-linux-matrix-qemu
-          path: ${{ runner.temp }}/qemu
-          retention-days: 3
-          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-linux-matrix-bin
@@ -169,8 +132,6 @@ jobs:
             echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
             echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
             echo "STOCK_SDK=$RUNNER_TEMP/stock-sdk"
-            echo "QEMU_PREFIX=$RUNNER_TEMP/qemu"
-            echo "EMU_QEMU=$RUNNER_TEMP/qemu/bin/qemu-system-x86_64"
             echo "BENCH_EMU=$RUNNER_TEMP/bin/emu"
             echo "BENCH_SIMEE=$RUNNER_TEMP/bin/simee"
           } >> "$GITHUB_ENV"
@@ -182,17 +143,11 @@ jobs:
         run: |
           read -r -a pkgs <<<"$PACKAGES"
           scripts/ci/apt-install.sh "${pkgs[@]}"
-      # The QEMU of the build job, which restored main's cache entry or built it: an artifact, so a
-      # miss costs one build and no cell fails or saves a cache entry.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: bench-linux-matrix-qemu
-          path: ${{ runner.temp }}/qemu
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bench-linux-matrix-bin
           path: ${{ runner.temp }}/bin
-      - run: chmod -R u+x "$BENCH_EMU" "$BENCH_SIMEE" "$QEMU_PREFIX/bin" && "$EMU_QEMU" -version
+      - run: chmod -R u+x "$BENCH_EMU" "$BENCH_SIMEE"
       # Once per job: this cell's image, platform-tools and the renderer (fetched now, so the first
       # cold boot doesn't pay for it).
       - name: Provision
@@ -234,7 +189,7 @@ jobs:
           # loses its connection and fails the cell. Both arms run niced, so the comparison holds.
           ANDROID_HOME="$STOCK_SDK" ANDROID_SDK_ROOT="$STOCK_SDK" \
             nice -n 10 scripts/bench/linux-kvm.sh --api "$API" --tag "$TAG" --cores "$CORES" --ram "$RAM" "${gpu[@]}" \
-            --arms "emu stock" --rounds "$ROUNDS" --settle 30 --window 30 --shots 20 --jank 3 \
+            --arms "native stock" --rounds "$ROUNDS" --settle 30 --window 30 --shots 20 --jank 3 \
             --budget "$BUDGET_MIN" --port 5700 --no-quiet-gate --out bench/results
       - name: Cell summary
         if: always()

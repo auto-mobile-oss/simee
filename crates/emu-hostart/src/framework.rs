@@ -107,10 +107,17 @@ fn image_id(build_prop: &str, api: u32) -> String {
     )
 }
 
-/// What an extraction was made for: the profile it patched for and the layoutlib it matches.
+/// What an extraction was made for: the profile it patched for, the layoutlib it matches, and that ART can map its dex:
+/// one made before that (#5610) is made again.
 fn stamp(profile: &ApiProfile) -> String {
     let real: Vec<String> = profile.real_critical.iter().map(|(c, m)| format!("{c}.{m}")).collect();
-    format!("api={} layoutlib={} critical={} real={}\n", profile.api, profile.layoutlib, rewritten(profile).join(","), real.join(","))
+    format!(
+        "api={} layoutlib={} dex=mapped critical={} real={}\n",
+        profile.api,
+        profile.layoutlib,
+        rewritten(profile).join(","),
+        real.join(",")
+    )
 }
 
 /// The classes [`patch_jars`] rewrites.
@@ -138,24 +145,29 @@ pub fn prepare(image: &Path, layoutlib: &Path, cache: &Path, profile: &ApiProfil
     assemble(&dir, layoutlib, profile)
 }
 
+/// What [`resources`] takes from the image, by directory and name.
+const RESOURCES: [(&str, &str); 2] = [("/system/framework", "framework-res.apk"), ("/system/etc/permissions", "platform.xml")];
+
 /// The image's `framework-res.apk`, the system's own resources, beside the boot jars [`prepare`] keeps: a run of an
-/// app needs it and a test run doesn't, so it is read out when first asked for.
+/// app needs it, a test doesn't. `platform.xml` is put next to it: which permissions bring others with them.
 pub fn resources(image: &Path, cache: &Path, profile: &ApiProfile, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
     let dir = cache_dir(cache, image, profile.api)?.join("system/framework");
-    let apk = dir.join("framework-res.apk");
-    if apk.is_file() {
+    let apk = dir.join(RESOURCES[0].1);
+    let missing = || RESOURCES.iter().any(|(_, name)| !dir.join(name).is_file());
+    if !missing() {
         return Ok(apk);
     }
     let _lock = lock::take(&dir.join(".resources.lock"), EXTRACT_WAIT, &|| {}, canceled)?;
-    if apk.is_file() {
+    if !missing() {
         return Ok(apk);
     }
     let tmp = dir.join(".resources");
     let file = File::open(image).map_err(Error::io(image))?;
     let name = image.display().to_string();
-    with_fs(&file, &name, |fs| fs.copy_files("/system/framework", "framework-res.apk", &tmp))?;
-    std::fs::rename(tmp.join("framework-res.apk"), &apk)
-        .map_err(|e| Error::Setup(format!("{name}: no /system/framework/framework-res.apk: {e}")))?;
+    with_fs(&file, &name, |fs| RESOURCES.iter().try_for_each(|(from, file)| fs.copy_files(from, file, &tmp)))?;
+    for (from, file) in RESOURCES {
+        std::fs::rename(tmp.join(file), dir.join(file)).map_err(|e| Error::Setup(format!("{name}: no {from}/{file}: {e}")))?;
+    }
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(apk)
 }
@@ -401,7 +413,7 @@ mod tests {
     #[test]
     fn the_stamp_names_what_the_extraction_was_patched_for() {
         let a = stamp(host_art::LINUX_X86_64.api_profile(35).expect("35"));
-        assert!(a.starts_with("api=35 layoutlib=15.0.1 critical=android.graphics.Bitmap"), "{a}");
+        assert!(a.starts_with("api=35 layoutlib=15.0.1 dex=mapped critical=android.graphics.Bitmap"), "{a}");
         assert!(a.contains(",android.view.MotionEvent real=android.view.MotionEvent.nativeGetSurfaceRotation"), "{a}");
     }
 

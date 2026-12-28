@@ -14,20 +14,26 @@
 //!   `observe`. `simctl` has neither, so there is no stock path.
 
 use serde_json::{Map, Value, json};
-use sim_core::a11y::Role;
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::ios_cover_sheet::{self, CoverSheet};
+use sim_core::notification_feed::Cursor;
 use sim_core::notification_tray::{self as tray, Item, TrayRow, Wanted};
 use sim_core::platform::Platform;
 
 use crate::by_selector::{Io, parsed};
-use crate::params::{app_param, opt_u64, str_param};
+use crate::params::{app_param, opt_bool, opt_u64, str_param};
 
 /// How long a match is waited for.
 const TIMEOUT_MS: u64 = 5_000;
 const MAX_TIMEOUT_MS: u64 = 60_000;
+/// The same for `wait`: a push through a real service can take minutes on a device just booted.
+const MAX_WAIT_MS: u64 = 300_000;
+/// How often `wait` reads the list.
+const WAIT_POLL_MS: u64 = 500;
 /// How long the tray has to open, a row to go, a button to show.
 const STEP_MS: u64 = 3_000;
+/// How long the shade has to go by the reader's action before `cmd statusbar` closes it.
+const CLOSE_MS: u64 = 1_000;
 const POLL_MS: u64 = 150;
 /// How many times a tray is scrolled, or a group in it opened, for one row.
 const MAX_MOVES: usize = 20;
@@ -37,10 +43,13 @@ const OPENS: usize = 4;
 /// The most rows one iOS `clear_all` swipes away.
 const MAX_CLEARED: usize = 100;
 const REPLY: &str = "Reply";
+/// The most characters of a style's text an error names.
+const MAX_NAMED: usize = 80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Find,
+    Wait,
     Tap,
     Dismiss,
     Reply,
@@ -51,6 +60,7 @@ impl Action {
     fn name(self) -> &'static str {
         match self {
             Action::Find => "find",
+            Action::Wait => "wait",
             Action::Tap => "tap",
             Action::Dismiss => "dismiss",
             Action::Reply => "reply",
@@ -67,6 +77,10 @@ pub(crate) struct Request {
     wanted: Wanted,
     button: Option<String>,
     reply: Option<String>,
+    /// What `wait` counts as there already; without one, what is there when it starts.
+    cursor: Option<Cursor>,
+    /// `wait` is for none to arrive.
+    absent: bool,
     timeout_ms: u64,
 }
 
@@ -74,16 +88,17 @@ impl Request {
     pub(crate) fn parse(p: &Value) -> Result<Request, String> {
         let action = match str_param(p, "action").ok_or("missing `action`: find, tap, dismiss, reply or clear_all")? {
             "find" => Action::Find,
+            "wait" => Action::Wait,
             "tap" => Action::Tap,
             "dismiss" => Action::Dismiss,
             "reply" => Action::Reply,
             "clear_all" => Action::ClearAll,
-            other => return Err(format!("`action` is find, tap, dismiss, reply or clear_all, not `{other}`")),
+            other => return Err(format!("`action` is find, wait, tap, dismiss, reply or clear_all, not `{other}`")),
         };
         let given = |k: &str| str_param(p, k).filter(|v| !v.trim().is_empty()).map(str::to_owned);
         let app = app_param(p).map(str::to_owned);
         let wanted = Wanted { key: given("key"), app, title: given("title"), text: given("text"), contains: given("contains") };
-        if action != Action::ClearAll && wanted == Wanted::default() {
+        if !matches!(action, Action::ClearAll | Action::Wait) && wanted == Wanted::default() {
             return Err("give `key`, `bundle_id`, `title`, `text` or `contains`: which notification".into());
         }
         let (button, reply) = (given("button"), given("reply"));
@@ -93,11 +108,16 @@ impl Request {
         if reply.is_some() != (action == Action::Reply) {
             return Err(if reply.is_some() { "`reply` is for action reply" } else { "missing `reply`: the text to send" }.into());
         }
-        let timeout_ms = opt_u64(p, "timeout_ms").unwrap_or(TIMEOUT_MS);
-        if timeout_ms > MAX_TIMEOUT_MS {
-            return Err(format!("`timeout_ms` is at most {MAX_TIMEOUT_MS}"));
+        let (cursor, absent) = (str_param(p, "cursor").map(Cursor::parse).transpose()?, opt_bool(p, "absent")?);
+        if action != Action::Wait && (cursor.is_some() || absent.is_some()) {
+            return Err("`cursor` and `absent` are for wait".into());
         }
-        Ok(Request { action, wanted, button, reply, timeout_ms })
+        let timeout_ms = opt_u64(p, "timeout_ms").unwrap_or(TIMEOUT_MS);
+        let most = if action == Action::Wait { MAX_WAIT_MS } else { MAX_TIMEOUT_MS };
+        if timeout_ms > most {
+            return Err(format!("`timeout_ms` is at most {most} for {}", action.name()));
+        }
+        Ok(Request { action, wanted, button, reply, cursor, absent: absent == Some(true), timeout_ms })
     }
 }
 
@@ -108,6 +128,13 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
     let done = match platform {
         Platform::Android => t.android(&req),
         Platform::Ios => {
+            if req.action == Action::Wait {
+                return Err(
+                    "`wait` is Android's for now (#5630): iOS lists no notifications, and Notification Center covers the app while it is read; \
+                     `find` waits for one that is shown there"
+                        .into(),
+                );
+            }
             if req.wanted.key.is_some() {
                 return Err("`key` is Android's: iOS names no notification; give `bundle_id`, `title`, `text` or `contains`".into());
             }
@@ -148,17 +175,53 @@ fn text<'a>(n: &'a Value, field: &str) -> Option<&'a str> {
 }
 
 fn item(n: &Value) -> Item<'_> {
-    Item { key: text(n, "key"), app: text(n, "bundle_id"), title: text(n, "title"), text: text(n, "text") }
+    let mut drawn: Vec<&str> = ["big_text", "conversation_title"].into_iter().filter_map(|k| text(n, k)).collect();
+    drawn.extend(list(n, "lines").filter_map(Value::as_str));
+    drawn.extend(list(n, "entries").flat_map(|e| [text(e, "sender"), text(e, "text")]).flatten());
+    Item { key: text(n, "key"), app: text(n, "bundle_id"), title: text(n, "title"), text: text(n, "text"), drawn }
+}
+
+fn list<'a>(n: &'a Value, field: &str) -> impl Iterator<Item = &'a Value> {
+    n[field].as_array().into_iter().flatten()
+}
+
+/// What a row may show for `n`, title and text, most telling first: its style's content, which its
+/// own title and text may leave out (#5637). A conversation shows its last message.
+fn drawn_as(n: &Value) -> Vec<(Option<&str>, Option<&str>)> {
+    let mut out = Vec::new();
+    if let Some(last) = list(n, "entries").last() {
+        let said = text(last, "text");
+        out.extend([text(last, "sender"), text(n, "conversation_title")].into_iter().flatten().map(|t| (Some(t), said)));
+    }
+    let first = list(n, "lines").next().and_then(Value::as_str);
+    out.extend([text(n, "big_text"), first].into_iter().flatten().map(|t| (text(n, "title"), Some(t))));
+    out
 }
 
 /// What tells two listed notifications apart to a person looking at the shade.
 fn reads_as(a: &Value, b: &Value) -> bool {
-    a["title"] == b["title"] && a["text"] == b["text"]
+    ["title", "text", "big_text", "lines", "conversation_title", "entries"].iter().all(|k| a[k] == b[k])
 }
 
 /// A notification in an error: its title, else its text.
-fn name(title: Option<&str>, text: Option<&str>) -> String {
+fn called(title: Option<&str>, text: Option<&str>) -> String {
     format!("`{}`", title.or(text).unwrap_or("(no title)"))
+}
+
+/// [`called`] for a listed one, and what its style draws that neither says.
+fn name(n: &Value) -> String {
+    let (title, body) = (text(n, "title"), text(n, "text"));
+    let own = called(title, body);
+    let drawn = match list(n, "entries").last() {
+        Some(e) => [text(e, "sender"), text(e, "text")].into_iter().flatten().collect::<Vec<_>>().join(": "),
+        None => text(n, "big_text").or_else(|| list(n, "lines").next()?.as_str()).unwrap_or_default().to_owned(),
+    };
+    let said = |s: &str| title.is_some_and(|t| t.contains(s)) || body.is_some_and(|t| t.contains(s));
+    if drawn.is_empty() || said(&drawn) || list(n, "entries").last().and_then(|e| text(e, "text")).is_some_and(said) {
+        return own;
+    }
+    let short: String = drawn.chars().take(MAX_NAMED).collect();
+    format!("{own} (`{short}{}`)", if short.len() < drawn.len() { "…" } else { "" })
 }
 
 struct Tray<'a> {
@@ -173,6 +236,14 @@ struct Tray<'a> {
     /// The frames are `uiautomator dump`s.
     stock: bool,
     warning: Option<String>,
+}
+
+/// What an opened iOS notification answered with.
+enum Opened {
+    /// The button asked for: its window, key and label.
+    Button(i64, String, Option<String>),
+    /// The reply's field, with no button to press first.
+    Field,
 }
 
 impl<'a> Tray<'a> {
@@ -311,15 +382,37 @@ impl<'a> Tray<'a> {
     /// Puts the tray away, if it is still up: what was tapped may have closed it.
     fn close(&mut self) -> Result<(), String> {
         if !self.open()? {
-            return Ok(());
+            return self.gone();
         }
+        let closed = |t: &mut Self, ms| t.until(ms, |t| Ok((!t.open()?).then_some(())));
         if self.platform == Platform::Ios {
             self.send("button", json!({"button": "home"}))?;
-        } else if self.stock || self.send("global_action", json!({"action": "dismiss_notification_shade"})).is_err() {
-            // The reader's action is API 31 and later.
+        } else {
+            // The reader's action is API 31 and later: API 30 takes it and does nothing (#5745).
+            let asked = !self.stock && self.send("global_action", json!({"action": "dismiss_notification_shade"})).is_ok();
+            if asked && closed(self, CLOSE_MS)?.is_some() {
+                return self.gone();
+            }
             self.statusbar("collapse")?;
         }
-        self.until(STEP_MS, |t| Ok((!t.open()?).then_some(())))?.ok_or_else(|| "they were told to close".to_owned())
+        closed(self, STEP_MS)?.ok_or_else(|| "they were told to close".to_owned())?;
+        self.gone()
+    }
+
+    /// Waits until Android's closed shade has slid away: until then it takes the next tap. A stock
+    /// read is of the window under it, and takes longer than the shade does.
+    fn gone(&mut self) -> Result<(), String> {
+        if self.platform == Platform::Ios || self.stock {
+            return Ok(());
+        }
+        let mut last = None;
+        self.until(STEP_MS, |t| {
+            let parts = tray::shade_parts(&t.read()?);
+            let still = parts.is_empty() || last.as_ref() == Some(&parts);
+            last = Some(parts);
+            Ok(still.then_some(()))
+        })
+        .map(drop)
     }
 
     /// Types `reply` into the field `field` finds once it shows, and presses the button `send` finds.
@@ -345,8 +438,10 @@ impl<'a> Tray<'a> {
     }
 
     fn android(&mut self, req: &Request) -> Result<Value, String> {
-        if req.action == Action::ClearAll {
-            return self.clear_android(&req.wanted);
+        match req.action {
+            Action::ClearAll => return self.clear_android(&req.wanted),
+            Action::Wait => return self.wait_android(req),
+            _ => {}
         }
         let mut seen = Vec::new();
         // A group's header repeats its notifications.
@@ -357,7 +452,7 @@ impl<'a> Tray<'a> {
         })?;
         self.waited_ms = self.io.now_ms().saturating_sub(self.start);
         let hit = hit.ok_or_else(|| {
-            let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(|n| name(text(n, "title"), text(n, "text"))).collect();
+            let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(name).collect();
             format!("no notification matches after {} ms; the device lists {}", req.timeout_ms, list_or_none(&names))
         })?;
         let mut out = json!({"notification": hit});
@@ -382,10 +477,56 @@ impl<'a> Tray<'a> {
             _ => {
                 let (frame, window, key) = t.row_android(&hit)?;
                 let n = node(&frame, window, &key)?;
-                t.press(&frame, window, n)
+                match tray::in_view(&frame, n).filter(|b| !tray::offers(n, "click") && Some(*b) != n.bounds) {
+                    // Partly under the shelf: the middle of what isn't.
+                    Some(b) => t.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2})).map(drop),
+                    None => t.press(&frame, window, n),
+                }
             }
         })?;
         Ok(out)
+    }
+
+    /// `wait` (#5630): the first match posted after the cursor, or with `absent` that none is until
+    /// the time is up. One posted again counts as an arrival: a chat's next message has its key.
+    fn wait_android(&mut self, req: &Request) -> Result<Value, String> {
+        let mut then = req.cursor.clone();
+        loop {
+            let list = self.listed()?;
+            let now = Cursor::of(&list);
+            let from = then.get_or_insert_with(|| now.clone());
+            let came: Vec<Value> = list.into_iter().filter(|n| from.arrival(n).is_some()).collect();
+            // A group's header repeats its notifications.
+            let real = |n: &&Value| n["group_summary"] != json!(true) || req.wanted.key.is_some();
+            let hit =
+                if req.wanted == Wanted::default() { came.iter().find(real) } else { req.wanted.pick(&came, item).into_iter().find(real) };
+            self.waited_ms = self.io.now_ms().saturating_sub(self.start);
+            match hit {
+                Some(n) if req.absent => {
+                    let app = text(n, "bundle_id").unwrap_or("an app");
+                    return Err(format!(
+                        "a notification arrived after {} ms: {} of {app}, key `{}`",
+                        self.waited_ms,
+                        name(n),
+                        text(n, "key").unwrap_or("")
+                    ));
+                }
+                Some(n) => return Ok(json!({"notification": n, "cursor": now.encode()})),
+                None if self.waited_ms >= req.timeout_ms && req.absent => return Ok(json!({"absent": true, "cursor": now.encode()})),
+                None if self.waited_ms >= req.timeout_ms => {
+                    let names: Vec<_> = came.iter().take(crate::by_selector::SHOWN).map(name).collect();
+                    let from = if req.cursor.is_some() { "the cursor" } else { "the call" };
+                    let hint = if req.cursor.is_some() { "" } else { " (`find` takes one that was there; `cursor` says since when)" };
+                    return Err(format!(
+                        "no notification matched in {} ms; arrived since {from}: {}{hint}",
+                        req.timeout_ms,
+                        list_or_none(&names)
+                    ));
+                }
+                None if self.io.canceled() => return Err("canceled".into()),
+                None => self.io.sleep_ms(WAIT_POLL_MS.min(req.timeout_ms - self.waited_ms)),
+            }
+        }
     }
 
     /// The row of `n`, in the frame that shows it: its group opened, or the shade scrolled to it.
@@ -396,11 +537,18 @@ impl<'a> Tray<'a> {
             return Err("another app's notification reads the same, and the shade can't tell them apart: dismiss that one first".into());
         }
         let own_title = !alike(|a, b| a["title"] == b["title"]).any(|o| o["group_summary"] != json!(true));
+        // One of the app's that has the same title and text but draws something else: its row could
+        // be taken for this one, so only what the style draws names it.
+        let twin =
+            alike(|a, b| a["title"] == b["title"] && a["text"] == b["text"] && !reads_as(a, b)).any(|o| o["group_summary"] != json!(true));
         let mut opened: Vec<String> = Vec::new();
         let mut last = Vec::new();
+        // Whether the shade was scrolled for a row that lies under its shelf.
+        let mut raised = false;
         for _ in 0..MAX_MOVES {
             let frame = self.read()?;
-            let row = tray::shade_row(&frame, text(n, "title"), text(n, "text"), own_title);
+            let row = drawn_as(n).into_iter().find_map(|(title, text)| tray::shade_row(&frame, title, text, false));
+            let row = row.or_else(|| tray::shade_row(&frame, text(n, "title"), text(n, "text"), own_title).filter(|_| !twin));
             // Its own group first; without a row, any group may hold it.
             let groups: Vec<&Node> = match row {
                 Some(r) => r.group.into_iter().collect(),
@@ -420,6 +568,14 @@ impl<'a> Tray<'a> {
             }
             if let Some(r) = row {
                 let (window, key) = (r.window, r.node.key.clone());
+                if tray::in_view(&frame, r.node).is_none()
+                    && !std::mem::replace(&mut raised, true)
+                    && let Some((window, scroller)) = tray::shade_scroller(&frame)
+                {
+                    self.act(window, &scroller.key, "scroll_forward", json!({}))?;
+                    self.io.sleep_ms(2 * POLL_MS);
+                    continue;
+                }
                 return Ok((frame, window, key));
             }
             let shown: Vec<String> = tray::shade_rows(&frame).iter().map(|r| r.node.key.clone()).collect();
@@ -429,7 +585,7 @@ impl<'a> Tray<'a> {
             self.act(window, &scroller.key, "scroll_forward", json!({}))?;
             self.io.sleep_ms(2 * POLL_MS);
         }
-        Err(format!("the notification service lists {}, but the shade shows no row for it", name(text(n, "title"), text(n, "text"))))
+        Err(format!("the notification service lists {}, but the shade shows no row for it", name(n)))
     }
 
     fn button_android(&mut self, n: &Value, label: &str) -> Result<(), String> {
@@ -455,7 +611,7 @@ impl<'a> Tray<'a> {
 
     /// Dismisses `n` and waits until the service no longer lists it.
     fn dismiss_android(&mut self, n: &Value) -> Result<(), String> {
-        let title = name(text(n, "title"), text(n, "text"));
+        let title = name(n);
         let (frame, window, key) = self.row_android(n)?;
         let row = node(&frame, window, &key)?;
         // Two that read the same can go in either order.
@@ -466,7 +622,7 @@ impl<'a> Tray<'a> {
         } else if !self.stock && n["clearable"] == json!(false) {
             return Err(format!("{title} can't be dismissed: its app keeps it there"));
         } else {
-            let b = row.bounds.ok_or("the notification's row has no place on the screen")?;
+            let b = tray::in_view(&frame, row).ok_or("the notification's row has no place on the screen")?;
             let y = b.y + b.height / 2;
             self.drag((b.x + b.width / 10, y), (b.x + b.width * 9 / 10, y))?;
         }
@@ -535,9 +691,10 @@ impl<'a> Tray<'a> {
                 _ if req.action == Action::Dismiss => t.dismiss_ios(&row),
                 None => t.tap_ios(&row),
                 Some(b) => {
-                    out["button"] = json!(t.button_ios(&row, b)?);
-                    let Some(reply) = &req.reply else { return Ok(()) };
-                    t.answer_in(reply, |n| n.role == Role::TextField, |n| tray::offers(n, "click") && tray::reads(n, "Send"))
+                    if let Some(said) = t.button_ios(&row, b, req.reply.is_some())? {
+                        out["button"] = json!(said);
+                    }
+                    req.reply.as_deref().map_or(Ok(()), |reply| t.answer_ios(reply))
                 }
             }
         })?;
@@ -576,7 +733,7 @@ impl<'a> Tray<'a> {
             tray::append_page(&mut seen, next.clone());
             page = next;
         }
-        let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(|r| name(r.title.as_deref(), r.text.as_deref())).collect();
+        let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(|r| called(r.title.as_deref(), r.text.as_deref())).collect();
         Err(format!("no notification matches after {} ms; Notification Center shows {}", req.timeout_ms, list_or_none(&names)))
     }
 
@@ -590,7 +747,7 @@ impl<'a> Tray<'a> {
         }
         let alone = |r: &TrayRow| !r.stacked && r.title == row.title && r.text == row.text;
         let single = self.until(STEP_MS, |t| Ok(tray::tray_rows(&t.read()?).into_iter().find(alone)))?;
-        single.ok_or_else(|| format!("the stack of {} didn't open", name(row.title.as_deref(), row.text.as_deref())))
+        single.ok_or_else(|| format!("the stack of {} didn't open", called(row.title.as_deref(), row.text.as_deref())))
     }
 
     /// Opens the notification. iOS 27 answers the first tap with an Open button beside the row.
@@ -611,24 +768,84 @@ impl<'a> Tray<'a> {
             }
             self.io.sleep_ms(2 * POLL_MS);
         }
-        Err(format!("{} was tapped, but Notification Center is still up", name(row.title.as_deref(), row.text.as_deref())))
+        Err(format!("{} was tapped, but Notification Center is still up", called(row.title.as_deref(), row.text.as_deref())))
     }
 
-    /// Holds the row for its buttons and presses the one that says `label`; answers its own label.
-    fn button_ios(&mut self, row: &TrayRow, label: &str) -> Result<String, String> {
-        self.act(row.window, &row.key, "long_click", json!({}))?;
+    /// Opens the row and presses the button that says `label`; answers its own label, or `None` where
+    /// a reply's field opened by itself: iOS shows no button for a notification's only action when it
+    /// takes text.
+    fn button_ios(&mut self, row: &TrayRow, label: &str, replying: bool) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
-        let hit = self.until(STEP_MS, |t| {
+        self.act(row.window, &row.key, "long_click", json!({}))?;
+        let mut hit = self.opened_ios(row, label, replying, &mut shown)?;
+        // iOS 27 takes a hold in Notification Center for a tap, or for nothing: there a short swipe
+        // draws out a View button, which opens the notification.
+        if hit.is_none() && shown.is_empty() && self.view_ios(row)? {
+            hit = self.opened_ios(row, label, replying, &mut shown)?;
+        }
+        match hit.ok_or_else(|| format!("the notification has no button `{label}`; it shows {}", list_or_none(&shown)))? {
+            Opened::Field => Ok(None),
+            Opened::Button(window, key, said) => {
+                self.act(window, &key, "click", json!({}))?;
+                Ok(Some(said.unwrap_or_else(|| label.to_owned())))
+            }
+        }
+    }
+
+    /// What of an opened notification answers `label`, once it shows; `shown` has its buttons. Gives
+    /// up early on a row that a tap would have drawn aside.
+    fn opened_ios(&mut self, row: &TrayRow, label: &str, replying: bool, shown: &mut Vec<String>) -> Result<Option<Opened>, String> {
+        let found = self.until(STEP_MS, |t| {
             let frame = t.read()?;
-            let buttons = frame.windows.iter().flat_map(|w| w.root.iter().flat_map(Node::walk).map(move |n| (w.id, n)));
-            let buttons: Vec<_> = buttons.filter(|(_, n)| n.role == Role::Button && !tray::has_id(n, "ListCell")).collect();
-            shown = buttons.iter().filter_map(|(_, n)| n.label.clone()).collect();
-            Ok(buttons.into_iter().find(|(_, n)| tray::reads(n, label)).map(|(w, n)| (w, n.key.clone(), n.label.clone())))
+            let buttons = tray::own_buttons(&frame);
+            if let Some((w, n)) = buttons.iter().find(|(_, n)| tray::reads(n, label)) {
+                return Ok(Some(Some(Opened::Button(*w, n.key.clone(), n.label.clone()))));
+            }
+            if replying && tray::reply_field(&frame).is_some() {
+                return Ok(Some(Some(Opened::Field)));
+            }
+            *shown = buttons.iter().filter_map(|(_, n)| n.label.clone()).collect();
+            Ok((shown.is_empty() && tray::drawn_out(&frame, row).iter().any(|(_, n)| tray::reads(n, "Open"))).then_some(None))
         })?;
-        let (window, key, said) =
-            hit.ok_or_else(|| format!("the notification has no button `{label}`; it shows {}", list_or_none(&shown)))?;
-        self.act(window, &key, "click", json!({}))?;
-        Ok(said.unwrap_or_else(|| label.to_owned()))
+        Ok(found.flatten())
+    }
+
+    /// Swipes the row a little aside and presses View; false where it has none.
+    fn view_ios(&mut self, row: &TrayRow) -> Result<bool, String> {
+        let (b, y) = (row.bounds, row.bounds.y + row.bounds.height / 2);
+        for _ in 0..2 {
+            self.drag((b.x + b.width * 8 / 10, y), (b.x + b.width / 2, y))?;
+            let pressed = self.until(STEP_MS, |t| {
+                let frame = t.read()?;
+                let view = tray::drawn_out(&frame, row).into_iter().find(|(_, n)| tray::reads(n, "View")).map(|(w, n)| (w, n.key.clone()));
+                // Refused while the row still moves: pressed again on the next read.
+                Ok(view.filter(|(w, key)| t.act(*w, key, "click", json!({})).is_ok()).map(drop))
+            })?;
+            if pressed.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Types `reply` beside the Send button and presses it.
+    fn answer_ios(&mut self, reply: &str) -> Result<(), String> {
+        let field = self.until(STEP_MS, |t| Ok(tray::reply_field(&t.read()?).map(|(w, field, _)| (w, field.key.clone()))))?;
+        let (window, key) = field.ok_or("the button opened no field to reply in")?;
+        self.act(window, &key, "set_text", json!({"text": reply}))?;
+        // The keyboard may leave once the text is in, and the field moves down with it. Its window
+        // stays, unseen, over the button: a press by the button's key is refused as covered.
+        let mut last = None;
+        let at = self.until(STEP_MS, |t| {
+            let at = tray::reply_field(&t.read()?).and_then(|(_, _, send)| send.bounds);
+            let still = at.is_some() && at == last;
+            last = at;
+            Ok(at.filter(|_| still))
+        })?;
+        let b = at.ok_or("the reply is typed, but there is no Send button: nothing was sent")?;
+        self.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2}))?;
+        self.until(STEP_MS, |t| Ok(tray::reply_field(&t.read()?).is_none().then_some(())))?
+            .ok_or_else(|| "Send was pressed, but the reply is still in its field".to_owned())
     }
 
     /// Swipes a row (or a whole stack) away: a long swipe clears it, a shorter one draws out its
@@ -651,7 +868,7 @@ impl<'a> Tray<'a> {
             Ok(None)
         })?;
         gone.ok_or_else(|| {
-            format!("{} was swiped away, but Notification Center still shows it", name(row.title.as_deref(), row.text.as_deref()))
+            format!("{} was swiped away, but Notification Center still shows it", called(row.title.as_deref(), row.text.as_deref()))
         })
     }
 

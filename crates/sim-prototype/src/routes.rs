@@ -210,7 +210,7 @@ fn placeholder_scope_error(spec: &Value, ctx: &Ctx<'_>, stacks: &[&Located<'_>])
             owners.insert(key_path(&format!("{}.routes", stack.path), screen), params);
         }
     }
-    let uses_routes = !(crate::platform_gates::ROUTES.fields)(spec, None).is_empty();
+    let uses_routes = !(crate::platform_gates::ROUTES.fields)(&crate::tree::Tree::new(spec), None).is_empty();
     let aliases: Vec<String> = ctx.nodes.iter().filter(|n| repeat_alias(n.value)).map(|n| format!("{}.children[", n.path)).collect();
     let error: RefCell<Option<ValidationError>> = RefCell::new(None);
     let mut visit = |value: &Value, field_path: &str, kind: &'static str| {

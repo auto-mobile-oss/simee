@@ -76,9 +76,9 @@
 #
 # Defaults: --image system-images/android-36/default/x86_64 (emu -provision 36 -tag default -abi
 # x86_64), --lcd 720x1280@320, --port 5700 (adb 5701; ports 5700 and up). Needs an x86_64 Linux host
-# with a usable /dev/kvm, QEMU 11 or newer ($EMU_QEMU) and the renderer, as
+# with a usable /dev/kvm, the renderer and, for the `emu` arm, QEMU 11 or newer ($EMU_QEMU), as
 # .github/workflows/software-mode.yml sets them up. Run by .github/workflows/bench-linux.yml (all three
-# arms) and .github/workflows/bench-linux-matrix.yml (emu and stock, one configuration per job).
+# arms) and .github/workflows/bench-linux-matrix.yml (native and stock, one configuration per job).
 # Reproduces docs/research/linux-kvm-bench.md.
 set -uo pipefail
 # Provisioning downloads Android SDK packages under the Android SDK License (https://developer.android.com/studio/terms);

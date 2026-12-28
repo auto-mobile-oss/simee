@@ -214,6 +214,7 @@ fun PrototypeRuntimeContent(
           snapshot.spec.theme,
           deadTaps = snapshot.spec.window.deadTaps == true,
           signIn = runtime.signInChooser?.collectAsState()?.value,
+          purchase = runtime.purchaseOffer?.collectAsState()?.value,
           interact = send,
         )
         if (traceEnabled) traceSink.end()
@@ -277,6 +278,7 @@ fun PrototypeSpecContent(
   theme: PrototypeSpecTheme? = null,
   deadTaps: Boolean = false,
   signIn: PrototypeSignInChooser? = null,
+  purchase: PrototypePurchaseOffer? = null,
   interact: (PrototypeInteraction) -> Unit = {},
 ) {
   PrototypeTheme(root, theme) {
@@ -309,7 +311,7 @@ fun PrototypeSpecContent(
         ) {
           if (glassLayers != null) Box(Modifier.matchParentSize().prototypeGlassBaseSource())
           val modals = prototypeModalLayers(root)
-          PrototypeModalPage(modals, covered = signIn != null) {
+          PrototypeModalPage(modals, covered = signIn != null || purchase != null) {
             RenderPrototypeNode(root, interact, windowRoot = true)
             PrototypeAnchorLayer(remember(root) { layeredPrototypeAnchors(root) }, interact)
           }
@@ -346,6 +348,7 @@ fun PrototypeSpecContent(
           }
           PrototypeExpandedSelect(root, modals, menuLayers, interact)
           signIn?.let { PrototypeSignInSheet(it) }
+          purchase?.let { PrototypePurchaseSheet(it) }
         }
       }
     }
@@ -1022,6 +1025,7 @@ private fun RenderPrototypeNodeContent(
     "chart" -> RenderPrototypeChart(node, modifier)
     "webView" -> RenderPrototypeWebView(node, modifier, interact)
     "map" -> RenderPrototypeMap(node, modifier, interact)
+    "videoPlayer" -> RenderPrototypeVideoPlayer(node, modifier, interact)
     "timePicker" ->
       PrototypeCheckedControl(node, parentModifier) {
         RenderPrototypeTimePicker(node, modifier, controlInteract)

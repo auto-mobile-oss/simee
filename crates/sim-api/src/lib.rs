@@ -92,6 +92,7 @@ mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 pub(crate) use sim_api_core::bounded;
 mod call_log;
+mod call_spans;
 mod call_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
@@ -103,6 +104,7 @@ mod contrast;
 mod db;
 mod devtools;
 mod doctor;
+mod drives;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
@@ -158,6 +160,7 @@ mod pool_runner;
 mod pool_timer;
 mod prototype;
 mod prototype_export;
+mod prototype_stamp;
 mod ready;
 mod record_calls;
 mod record_touches;
@@ -187,6 +190,7 @@ mod launchctl_slot;
 pub(crate) use sim_api_core::launchd_env;
 mod links;
 mod manufacturer_profile;
+mod mcp_front;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
@@ -221,10 +225,13 @@ pub mod physical;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod pointer_mark;
 pub mod prefs;
-mod procgroup;
+pub(crate) use sim_api_core::procgroup;
 pub(crate) use sim_api_core::progress;
 mod record;
+#[cfg(test)]
+mod record_tests;
 mod refuse_early;
+mod relocate;
 mod route;
 pub mod scene;
 mod scene_layout;
@@ -241,10 +248,12 @@ pub mod settle;
 mod shrink;
 // `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
 pub mod shutdown;
+mod shutdown_all;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod signposts;
+mod sleep_hold;
 mod startup;
 // A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
 #[cfg(unix)]
@@ -269,7 +278,7 @@ mod thumbnail;
 mod tooling_host;
 mod touch_latency;
 mod trace;
-mod transcode;
+use sim_api_record::transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use transcode::tear as tear_transcode;
@@ -329,6 +338,17 @@ pub use sim_camera::device::DeviceKind;
 /// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
+
+/// A parameter `session_open`, `plan_runs`, `prototype_export` and `farm_status` take from the MCP server for a client
+/// limited to some devices: `{devices: [id], create?: bool}`, the only devices the session may take (and
+/// whether it may make one), whose runs count, whose prototypes were shown or that `headroom` counts. It only narrows a call; no schema lists it.
+pub const WITHIN: &str = "_within";
+
+/// How `pools {name}` and `pool_delete` answer for a pool that isn't there.
+pub const NO_POOL: &str = "no pool `";
+
+/// What the lease owner of a broker session starts with; the session's id follows.
+pub const SESSION_OWNER: &str = session_broker::OWNER;
 
 /// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
 pub use failure::RECORDING_HINT;
@@ -501,6 +521,7 @@ pub fn default_device_set() -> Result<Option<String>, String> {
 }
 pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
+pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::{output_def, output_schema, output_schema_with_refs};
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
@@ -710,14 +731,15 @@ fn reply(
     call: impl FnOnce(&str, &Value) -> Result<Value, String>,
 ) -> Option<Vec<u8>> {
     // A request may carry a saved `observe` frame (`screen_compare`'s, `system_alert`'s): past serde_json's own nesting limit.
-    let req =
-        match sim_a11y::wire::parse_json(line.as_bytes()).and_then(|v| serde_json::from_value::<Request>(v).map_err(|e| e.to_string())) {
-            Ok(req) => req,
-            Err(e) => {
-                respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
-                return None;
-            }
-        };
+    let req = match sim_core::spans::span("parse", || {
+        sim_a11y::wire::parse_json(line.as_bytes()).and_then(|v| serde_json::from_value::<Request>(v).map_err(|e| e.to_string()))
+    }) {
+        Ok(req) => req,
+        Err(e) => {
+            respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
+            return None;
+        }
+    };
     // A static answer is written as its stored bytes (the same line `respond` would make), unless
     // calls are counted or all logged.
     let canned = canned && !metrics::enabled() && !call_log::every_call() && methods::deprecation(&req.method).is_none();
@@ -795,7 +817,7 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
     let mut session = make();
     // A socket connection is a lease holder of its own; its close ends the leases it holds.
     session.lease.bind();
-    serve_stream(stream, true, |m, p| methods::call(&mut session, m, p));
+    serve_stream(stream, true, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
 }
 
 /// Answers the requests on `stream` with `call`, one at a time, until it closes. Only the API's own
@@ -817,7 +839,12 @@ fn serve_stream(stream: Stream, canned: bool, mut call: impl FnMut(&str, &Value)
             let _ = writer.write_all(&out);
             break;
         };
-        let bytes = reply(&line, true, canned, &mut out, |m, p| shutdown::outcome(call(m, p)));
+        let bytes = call_spans::request(|method| {
+            reply(&line, true, canned, &mut out, |m, p| {
+                m.clone_into(method);
+                shutdown::outcome(sim_core::spans::span("call", || call(m, p)))
+            })
+        });
         // The bytes go out from the result's own buffer, not copied after the line.
         if writer.write_all(&out).and_then(|()| bytes.map_or(Ok(()), |b| writer.write_all(&b))).is_err() {
             break;
@@ -1071,7 +1098,10 @@ fn serve_until_signal(
 /// ([`awake::restore_on_exit`], through a session `make` makes) and the sockets are removed.
 #[cfg(unix)]
 fn shut_down(drain: Duration, make: MakeSession) {
-    if !shutdown::drain(drain) {
+    let until = std::time::Instant::now() + drain;
+    let ended = shutdown::drain(drain);
+    // The calls of the MCP front, when it serves beside the socket.
+    if !mcp_front::front().is_none_or(|f| f.drain(until.saturating_duration_since(std::time::Instant::now()))) || !ended {
         sim_core::serve_log::warn("sim_api", &format!("simee: calls still running after {} s: stopping anyway", drain.as_secs()));
     }
     stop_streams();
@@ -1166,10 +1196,11 @@ pub(crate) fn holds_across_calls() -> bool {
 pub use call_log::heartbeat as log_heartbeat;
 
 /// Releases broker sessions when their time is up, from now on: whichever process opened them, for
-/// as long as this one runs (#5119). [`serve`] and [`serve_in_background`] call it; an MCP server
+/// as long as this one runs (#5119), and keeps the host awake while a device is in use (#5563). [`serve`] and [`serve_in_background`] call it; an MCP server
 /// calls it for itself.
 pub fn watch_sessions() {
     session_broker::watch_sessions();
+    sleep_hold::start();
 }
 
 #[cfg(test)]

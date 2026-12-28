@@ -115,6 +115,7 @@ struct PrototypeSpec: Decodable {
     let notificationsBlock: JSONValue?
     /// The fake identity provider's accounts and session length (#4094).
     let authBlock: JSONValue?
+    let commerceBlock: JSONValue?
     let requiresNotifications: Bool
     let platformHandlers: [String: JSONValue]
     let declaredPlatform: Set<String>
@@ -156,6 +157,7 @@ struct PrototypeSpec: Decodable {
         sensorsBlock = try container.decodeIfPresent(JSONValue.self, forKey: .sensors)
         notificationsBlock = try container.decodeIfPresent(JSONValue.self, forKey: .notifications)
         authBlock = try container.decodeIfPresent(JSONValue.self, forKey: .auth)
+        commerceBlock = try container.decodeIfPresent(JSONValue.self, forKey: .commerce)
         links = try container.decodeIfPresent([JSONValue].self, forKey: .links) ?? []
         requiredCapabilities = try PrototypePlatformValidator.capabilities(
             container.decodeIfPresent(JSONValue.self, forKey: .requires)
@@ -190,7 +192,7 @@ struct PrototypeSpec: Decodable {
             handlers: container.decodeIfPresent(JSONValue.self, forKey: .platform),
             channels: channels,
             auth: authBlock,
-            commerce: container.decodeIfPresent(JSONValue.self, forKey: .commerce),
+            commerce: commerceBlock,
             storage: container.decodeIfPresent(JSONValue.self, forKey: .storage),
             location: container.decodeIfPresent(JSONValue.self, forKey: .location),
             sensors: container.decodeIfPresent(JSONValue.self, forKey: .sensors),
@@ -312,6 +314,7 @@ struct PrototypeSpec: Decodable {
         sensorsBlock = spec.sensorsBlock
         notificationsBlock = spec.notificationsBlock
         authBlock = spec.authBlock
+        commerceBlock = spec.commerceBlock
         requiresNotifications = spec.requiresNotifications
         platformHandlers = spec.platformHandlers
         platformState = spec.platformState
@@ -503,7 +506,7 @@ enum PrototypeModeValue: Decodable, Equatable, Sendable, ExpressibleByStringLite
         switch self {
         case let .single(value): value
         case let .modes(light, darkValue): dark ? darkValue : light
-        // Resolved by the media runtime; until then the slot is empty and draws the placeholder.
+        // `PrototypeMediaItems.resolve` found no item there: the slot is empty and draws the placeholder.
         case .data: ""
         }
     }
@@ -1097,6 +1100,8 @@ final class PrototypeNode: Decodable {
     let showUserLocation: Bool?
     let onMarkerTap: [JSONValue]?
     let onCameraIdle: [String: JSONValue]?
+    /// A `videoPlayer`'s fields (#4078).
+    let video: PrototypeVideoNode?
     /// Gesture-only nodes have the same touch target and accessibility semantics as tap nodes.
     var isInteractive: Bool {
         onTap != nil || onLongPress != nil || onDoubleTap != nil
@@ -1316,6 +1321,7 @@ final class PrototypeNode: Decodable {
         showUserLocation = try container.decodeIfPresent(Bool.self, forKey: .showUserLocation)
         onMarkerTap = try container.decodeIfPresent([JSONValue].self, forKey: .onMarkerTap)
         onCameraIdle = try container.decodeIfPresent([String: JSONValue].self, forKey: .onCameraIdle)
+        video = decodedType == "videoPlayer" ? try PrototypeVideoNode(from: decoder) : nil
     }
 
     /// Android's `resolvePrototypeStyle`: every `styleWhen` entry whose condition holds is merged over
@@ -1364,6 +1370,7 @@ final class PrototypeNode: Decodable {
     func collectAssets(into ids: inout Set<String>) {
         // A {light, dark} pair references both ids, whichever mode is drawn.
         ids.formUnion(asset?.values ?? [])
+        if let poster = video?.poster { ids.insert(poster) }
         for fallback in [imagePlaceholder, imageError] {
             if let asset = fallback?.objectFields?["asset"]?.stringValue { ids.insert(asset) }
         }

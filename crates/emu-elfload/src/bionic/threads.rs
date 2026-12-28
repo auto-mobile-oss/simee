@@ -1,0 +1,450 @@
+//! Threads, clocks and the few system calls the C++ runtime makes itself.
+//!
+//! Android's objects are smaller than the Mac's, and start as zeros without a call, so each holds the address of a Mac
+//! one made at its first use. Two threads may race for that: one address wins.
+
+use std::ffi::{CStr, c_char, c_int, c_long, c_void};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use super::{error, set_errno, unsupported, variadic};
+use emu_libset::{Destructor, Key};
+
+use crate::calls::Registers;
+use crate::sys::{self, TimeSpec};
+use crate::thread;
+
+/// A Mac object, as large as the largest kind of them.
+type Host = [u64; 25];
+type End = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+/// What says that an object was destroyed, in Android's own first word.
+const DESTROYED: c_int = 0xffff;
+
+/// Where an object of Android's holds the address: past its own word, at the next eight bytes.
+unsafe fn cell<'a>(object: *mut c_void) -> &'a AtomicPtr<Host> {
+    unsafe { AtomicPtr::from_ptr(((object as usize + 15) & !7) as *mut *mut Host) }
+}
+
+/// The Mac's object for one of Android's. `make` is given Android's first word, and the place.
+unsafe fn host(object: *mut c_void, make: impl FnOnce(c_int, *mut c_void) -> c_int, end: End) -> *mut c_void {
+    let cell = unsafe { cell(object) };
+    let had = cell.load(Ordering::Acquire);
+    if !had.is_null() {
+        return had.cast();
+    }
+    let state = unsafe { AtomicI32::from_ptr(object.cast()) }.load(Ordering::Relaxed);
+    if state == DESTROYED {
+        unsupported("pthread", "an object that was destroyed,", object as i64);
+    }
+    let made = Box::into_raw(Box::new([0; 25]));
+    if make(state, made.cast()) != 0 {
+        unsupported("pthread", "another object: there is no memory for", 1);
+    }
+    match cell.compare_exchange(std::ptr::null_mut(), made, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => made.cast(),
+        Err(had) => {
+            unsafe {
+                end(made.cast());
+                drop(Box::from_raw(made));
+            }
+            had.cast()
+        }
+    }
+}
+unsafe fn start(object: *mut c_void, state: c_int) -> c_int {
+    unsafe {
+        object.cast::<c_int>().write(state);
+        cell(object).store(std::ptr::null_mut(), Ordering::Release);
+    }
+    0
+}
+unsafe fn destroy(object: *mut c_void, end: End) -> c_int {
+    let cell = unsafe { cell(object) };
+    let had = cell.load(Ordering::Acquire);
+    if !had.is_null() {
+        // One in use stays.
+        let e = unsafe { end(had.cast()) };
+        if e != 0 {
+            return error(e);
+        }
+        cell.store(std::ptr::null_mut(), Ordering::Release);
+        drop(unsafe { Box::from_raw(had) });
+    }
+    unsafe { object.cast::<c_int>().write(DESTROYED) };
+    0
+}
+
+unsafe fn mutex(object: *mut c_void) -> *mut c_void {
+    let make = |state: c_int, place| {
+        // Normal, recursive, and one that checks; the Mac's numbers for the last two are the other way round.
+        let kind = [0, 2, 1, 0][(state >> 14 & 3) as usize];
+        let mut a = [0u64; 2];
+        let a = a.as_mut_ptr().cast();
+        unsafe {
+            sys::pthread_mutexattr_init(a);
+            sys::pthread_mutexattr_settype(a, kind);
+            let e = sys::pthread_mutex_init(place, a);
+            sys::pthread_mutexattr_destroy(a);
+            e
+        }
+    };
+    unsafe { host(object, make, sys::pthread_mutex_destroy) }
+}
+unsafe fn cond(object: *mut c_void) -> *mut c_void {
+    unsafe { host(object, |_, place| sys::pthread_cond_init(place, std::ptr::null()), sys::pthread_cond_destroy) }
+}
+unsafe fn rwlock(object: *mut c_void) -> *mut c_void {
+    unsafe { host(object, |_, place| sys::pthread_rwlock_init(place, std::ptr::null()), sys::pthread_rwlock_destroy) }
+}
+
+// The attributes of a mutex and of a condition: one word each.
+pub unsafe extern "C" fn pair_init(a: *mut c_long) -> c_int {
+    unsafe { a.write(0) };
+    0
+}
+pub unsafe extern "C" fn pair_destroy(a: *mut c_long) -> c_int {
+    unsafe { a.write(-1) };
+    0
+}
+pub unsafe extern "C" fn mutexattr_settype(a: *mut c_long, kind: c_int) -> c_int {
+    if !(0..=2).contains(&kind) {
+        return 22;
+    }
+    unsafe { *a = *a & !15 | c_long::from(kind) };
+    0
+}
+pub unsafe extern "C" fn condattr_setclock(a: *mut c_long, clock: c_int) -> c_int {
+    if !(0..=1).contains(&clock) {
+        return 22;
+    }
+    unsafe { *a = *a & !2 | c_long::from(clock) << 1 };
+    0
+}
+
+/// The attributes given, of which only the bits in `known` are supported.
+unsafe fn attributes(function: &str, a: *const c_long, known: c_long) -> c_int {
+    let a = unsafe { a.as_ref() }.copied().unwrap_or(0);
+    if a & !known != 0 { unsupported(function, "the attributes", a) } else { a as c_int }
+}
+
+pub unsafe extern "C" fn mutex_init(m: *mut c_void, a: *const c_long) -> c_int {
+    unsafe { start(m, (attributes("pthread_mutex_init", a, 15) & 3) << 14) }
+}
+pub unsafe extern "C" fn mutex_destroy(m: *mut c_void) -> c_int {
+    unsafe { destroy(m, sys::pthread_mutex_destroy) }
+}
+pub unsafe extern "C" fn mutex_lock(m: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_mutex_lock(mutex(m)) })
+}
+pub unsafe extern "C" fn mutex_trylock(m: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_mutex_trylock(mutex(m)) })
+}
+pub unsafe extern "C" fn mutex_unlock(m: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_mutex_unlock(mutex(m)) })
+}
+
+/// The Mac's clock for one of Android's. Java's System.nanoTime() is CLOCK_MONOTONIC on a Mac, which goes on while the
+/// machine sleeps; Android's stops.
+fn clock(n: c_int) -> Option<c_int> {
+    [0, 6, 12, 16, 4, 0, 6, 6].get(usize::try_from(n).ok()?).copied()
+}
+unsafe fn on_clock(n: c_int, to: *mut TimeSpec, ask: unsafe extern "C" fn(c_int, *mut TimeSpec) -> c_int) -> c_int {
+    let Some(n) = clock(n) else {
+        set_errno(22);
+        return -1;
+    };
+    super::put(unsafe { ask(n, to) })
+}
+pub unsafe extern "C" fn clock_gettime(n: c_int, to: *mut TimeSpec) -> c_int {
+    unsafe { on_clock(n, to, sys::clock_gettime) }
+}
+pub unsafe extern "C" fn clock_getres(n: c_int, to: *mut TimeSpec) -> c_int {
+    unsafe { on_clock(n, to, sys::clock_getres) }
+}
+
+pub unsafe extern "C" fn cond_init(c: *mut c_void, a: *const c_long) -> c_int {
+    unsafe { start(c, attributes("pthread_cond_init", a, 2)) }
+}
+pub unsafe extern "C" fn cond_destroy(c: *mut c_void) -> c_int {
+    unsafe { destroy(c, sys::pthread_cond_destroy) }
+}
+pub unsafe extern "C" fn cond_signal(c: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_cond_signal(cond(c)) })
+}
+pub unsafe extern "C" fn cond_broadcast(c: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_cond_broadcast(cond(c)) })
+}
+pub unsafe extern "C" fn cond_wait(c: *mut c_void, m: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_cond_wait(cond(c), mutex(m)) })
+}
+pub unsafe extern "C" fn cond_clockwait(c: *mut c_void, m: *mut c_void, n: c_int, until: *const TimeSpec) -> c_int {
+    let Some(until) = (unsafe { until.as_ref() }) else { return unsafe { cond_wait(c, m) } };
+    if !(0..1_000_000_000).contains(&until.nanoseconds) {
+        return 22;
+    }
+    if n == 0 {
+        return error(unsafe { sys::pthread_cond_timedwait(cond(c), mutex(m), until) });
+    }
+    let mut now = TimeSpec::default();
+    if unsafe { clock_gettime(n, &mut now) } != 0 {
+        return 22;
+    }
+    let left = i128::from(until.seconds - now.seconds) * 1_000_000_000 + i128::from(until.nanoseconds - now.nanoseconds);
+    if left <= 0 {
+        return 110;
+    }
+    let left = TimeSpec { seconds: (left / 1_000_000_000) as i64, nanoseconds: (left % 1_000_000_000) as i64 };
+    error(unsafe { sys::pthread_cond_timedwait_relative_np(cond(c), mutex(m), &left) })
+}
+pub unsafe extern "C" fn cond_timedwait(c: *mut c_void, m: *mut c_void, until: *const TimeSpec) -> c_int {
+    let state = unsafe { *c.cast::<c_int>() };
+    unsafe { cond_clockwait(c, m, state >> 1 & 1, until) }
+}
+
+pub unsafe extern "C" fn rwlock_init(l: *mut c_void, a: *const c_long) -> c_int {
+    unsafe { start(l, attributes("pthread_rwlock_init", a, 0)) }
+}
+pub unsafe extern "C" fn rwlock_destroy(l: *mut c_void) -> c_int {
+    unsafe { destroy(l, sys::pthread_rwlock_destroy) }
+}
+pub unsafe extern "C" fn rwlock_rdlock(l: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_rwlock_rdlock(rwlock(l)) })
+}
+pub unsafe extern "C" fn rwlock_wrlock(l: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_rwlock_wrlock(rwlock(l)) })
+}
+pub unsafe extern "C" fn rwlock_tryrdlock(l: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_rwlock_tryrdlock(rwlock(l)) })
+}
+pub unsafe extern "C" fn rwlock_trywrlock(l: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_rwlock_trywrlock(rwlock(l)) })
+}
+pub unsafe extern "C" fn rwlock_unlock(l: *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_rwlock_unlock(rwlock(l)) })
+}
+
+pub unsafe extern "C" fn once(once: *const AtomicI32, run: extern "C" fn()) -> c_int {
+    static ENDED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+    let once = unsafe { &*once };
+    if once.load(Ordering::Acquire) == 2 {
+        return 0;
+    }
+    if once.compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire).is_ok() {
+        run();
+        let _held = ENDED.0.lock().unwrap_or_else(PoisonError::into_inner);
+        once.store(2, Ordering::Release);
+        ENDED.1.notify_all();
+        return 0;
+    }
+    let mut held = ENDED.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while once.load(Ordering::Acquire) != 2 {
+        held = ENDED.1.wait(held).unwrap_or_else(PoisonError::into_inner);
+    }
+    0
+}
+
+/// Android's keys have their top bit set, so that 0 is no key.
+const KEY: u32 = 1 << 31;
+
+fn key(k: u32) -> Option<Key> {
+    (k & KEY != 0).then_some(Key(k & !KEY))
+}
+
+pub unsafe extern "C" fn key_create(to: *mut u32, end: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int {
+    let end = end.map(|f| Destructor(f as usize as u64));
+    // EAGAIN.
+    let Some(k) = thread::keys(|k| k.create(end)) else { return 11 };
+    unsafe { to.write(k.0 | KEY) };
+    0
+}
+pub extern "C" fn key_delete(k: u32) -> c_int {
+    if key(k).is_some_and(|k| thread::keys(|all| all.delete(k))) { 0 } else { 22 }
+}
+pub extern "C" fn getspecific(k: u32) -> *mut c_void {
+    key(k).map_or(0, |k| thread::with(|t, all| t.get(all, k))) as *mut c_void
+}
+pub extern "C" fn setspecific(k: u32, value: *const c_void) -> c_int {
+    if key(k).is_some_and(|k| thread::with(|t, all| t.set(all, k, value as u64))) { 0 } else { 22 }
+}
+
+/// Android's `pthread_attr_t`.
+#[repr(C)]
+pub struct Attributes {
+    flags: u32,
+    stack: *mut c_void,
+    stack_size: usize,
+    guard_size: usize,
+    policy: i32,
+    priority: i32,
+    unused: [u8; 16],
+}
+/// Android's own, less the signal stack. The Mac's default is half of it.
+const STACK: usize = 1024 * 1024 - 16384;
+const ATTRIBUTES: Attributes =
+    Attributes { flags: 0, stack: std::ptr::null_mut(), stack_size: STACK, guard_size: 4096, policy: 0, priority: 0, unused: [0; 16] };
+
+pub unsafe extern "C" fn attr_init(a: *mut Attributes) -> c_int {
+    unsafe { a.write(ATTRIBUTES) };
+    0
+}
+pub unsafe extern "C" fn attr_destroy(a: *mut Attributes) -> c_int {
+    unsafe { a.write_bytes(0x42, 1) };
+    0
+}
+pub unsafe extern "C" fn attr_setdetachstate(a: *mut Attributes, state: c_int) -> c_int {
+    if !(0..=1).contains(&state) {
+        return 22;
+    }
+    unsafe { (*a).flags = (*a).flags & !1 | state as u32 };
+    0
+}
+pub unsafe extern "C" fn attr_setstacksize(a: *mut Attributes, size: usize) -> c_int {
+    if size < 16384 {
+        return 22;
+    }
+    unsafe { (*a).stack_size = size };
+    0
+}
+pub unsafe extern "C" fn create(
+    to: *mut *mut c_void,
+    given: *const Attributes,
+    run: extern "C" fn(*mut c_void) -> *mut c_void,
+    argument: *mut c_void,
+) -> c_int {
+    let given = unsafe { given.as_ref() }.unwrap_or(&ATTRIBUTES);
+    if given.flags & !1 != 0 || !given.stack.is_null() || given.policy != 0 || given.priority != 0 {
+        unsupported("pthread_create", "the attributes", i64::from(given.flags));
+    }
+    let Some(stack) = given.stack_size.checked_next_multiple_of(emu_elfmath::PAGE as usize) else { return 11 };
+    let mut a = [0u64; 8];
+    let a = a.as_mut_ptr().cast();
+    unsafe {
+        sys::pthread_attr_init(a);
+        sys::pthread_attr_setstacksize(a, stack);
+        sys::pthread_attr_setdetachstate(a, if given.flags & 1 == 0 { 1 } else { 2 });
+        let e = sys::pthread_create(to, a, run, argument);
+        sys::pthread_attr_destroy(a);
+        error(e)
+    }
+}
+pub unsafe extern "C" fn join(thread: *mut c_void, to: *mut *mut c_void) -> c_int {
+    error(unsafe { sys::pthread_join(thread, to) })
+}
+/// The Mac names only the calling thread: another's isn't found, as when Android can't open its file in /proc.
+pub unsafe extern "C" fn setname(thread: *mut c_void, name: *const c_char) -> c_int {
+    if unsafe { CStr::from_ptr(name) }.count_bytes() > 15 {
+        return 34;
+    }
+    if thread == unsafe { sys::pthread_self() } { error(unsafe { sys::pthread_setname_np(name) }) } else { 2 }
+}
+/// Before the keys' destructors, as on Android.
+pub extern "C" fn thread_atexit(f: unsafe extern "C" fn(*mut c_void), argument: *mut c_void, _library: *const c_void) -> c_int {
+    thread::with(|t, _| t.at_exit(Destructor(f as usize as u64), argument as u64));
+    0
+}
+pub extern "C" fn gettid() -> c_int {
+    let mut id = 0;
+    // SAFETY: this thread's own, and a place for one.
+    unsafe { sys::pthread_threadid_np(std::ptr::null_mut(), &mut id) };
+    id as c_int
+}
+
+/// Who sleeps on a futex: a word's address, a number for the sleeper, and whether it was woken.
+struct Sleeper {
+    word: usize,
+    id: u64,
+    woken: bool,
+}
+#[derive(Default)]
+struct Sleepers {
+    all: Vec<Sleeper>,
+    next: u64,
+}
+/// The sleepers of the words whose addresses end alike.
+struct Bed(Mutex<Sleepers>, Condvar);
+static BEDS: [Bed; 64] = [const { Bed(Mutex::new(Sleepers { all: Vec::new(), next: 0 }), Condvar::new()) }; 64];
+
+/// Linux's futex: waiting while a word has a value, and waking who waits.
+fn futex(word: &AtomicU32, operation: c_int, value: u32, left: Option<TimeSpec>, mask: u32) -> i64 {
+    let at = std::ptr::from_ref(word) as usize;
+    let Bed(sleepers, changed) = &BEDS[at >> 2 & 63];
+    let kind = operation & 127;
+    let mut held = sleepers.lock().unwrap_or_else(PoisonError::into_inner);
+    if kind == 1 {
+        let most = usize::try_from(value as i32).unwrap_or(0);
+        let mut woken = 0;
+        for s in held.all.iter_mut().filter(|s| s.word == at && !s.woken).take(most) {
+            s.woken = true;
+            woken += 1;
+        }
+        changed.notify_all();
+        return woken;
+    }
+    if kind != 0 && !(kind == 9 && mask == u32::MAX && left.is_none()) {
+        unsupported("futex", "the operation", i64::from(operation));
+    }
+    // Seen with the list held: who changes the word and then wakes finds this thread there.
+    if word.load(Ordering::SeqCst) != value {
+        set_errno(11);
+        return -1;
+    }
+    let left = match left.map(|t| Some(Duration::new(u64::try_from(t.seconds).ok()?, u32::try_from(t.nanoseconds).ok()?))) {
+        Some(None) => {
+            set_errno(22);
+            return -1;
+        }
+        left => left.flatten(),
+    };
+    let until = left.and_then(|wait| Instant::now().checked_add(wait));
+    let id = held.next;
+    held.next += 1;
+    held.all.push(Sleeper { word: at, id, woken: false });
+    loop {
+        let woken = held.all.iter().any(|s| s.id == id && s.woken);
+        let rest = until.map(|u| u.saturating_duration_since(Instant::now()));
+        if woken || rest == Some(Duration::ZERO) {
+            held.all.retain(|s| s.id != id);
+            drop(held);
+            if woken {
+                return 0;
+            }
+            set_errno(110);
+            return -1;
+        }
+        held = match rest {
+            Some(rest) => changed.wait_timeout(held, rest).unwrap_or_else(PoisonError::into_inner).0,
+            None => changed.wait(held).unwrap_or_else(PoisonError::into_inner),
+        };
+    }
+}
+
+variadic! {
+    syscall, syscall_with;
+}
+unsafe extern "C" fn syscall_with(r: &mut Registers, _stack: *const u8) {
+    let [number, a, b, c, d, _, f] = r.first();
+    let answer = match number {
+        98 => {
+            let left = unsafe { (d as *const TimeSpec).as_ref() }.copied();
+            futex(unsafe { &*(a as *const AtomicU32) }, b as c_int, c as u32, left, f as u32)
+        }
+        // rt_sigprocmask, but only as the C++ unwinder uses it: an impossible `how` asks whether an address can be read.
+        135 => {
+            if a as c_int != -1 || c != 0 {
+                unsupported("rt_sigprocmask", "how", i64::from(a as c_int));
+            }
+            set_errno(if sys::readable(b) { 22 } else { 14 });
+            -1
+        }
+        178 => i64::from(gettid()),
+        // getrandom
+        278 => {
+            unsafe { sys::arc4random_buf(a as *mut c_void, b as usize) };
+            b as i64
+        }
+        _ => unsupported("syscall", "the number", number as i64),
+    };
+    r.answer(answer);
+}

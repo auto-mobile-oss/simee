@@ -8,12 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Files = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+/// Paths whose next answer stops after so many bytes of the body it announced.
+type Cuts = Arc<Mutex<HashMap<String, usize>>>;
 
 /// A running server; it stops when dropped.
 pub struct Server {
     pub base: String,
     log: Arc<Mutex<Vec<String>>>,
     files: Files,
+    cuts: Cuts,
     stop: Arc<AtomicBool>,
 }
 
@@ -26,7 +29,8 @@ impl Server {
         let files: Files = Arc::new(Mutex::new(files.into_iter().collect()));
         let log = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (l, s, served) = (log.clone(), stop.clone(), files.clone());
+        let cuts = Cuts::default();
+        let (l, s, served, cut) = (log.clone(), stop.clone(), files.clone(), cuts.clone());
         std::thread::spawn(move || {
             while !s.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -35,19 +39,24 @@ impl Server {
                         // a nonblocking read before the request arrives looks like a hang-up, and
                         // the client gets an empty reply.
                         conn.set_nonblocking(false).expect("blocking");
-                        let (files, log) = (served.clone(), l.clone());
-                        std::thread::spawn(move || serve(conn, &files, &log));
+                        let (files, cuts, log) = (served.clone(), cut.clone(), l.clone());
+                        std::thread::spawn(move || serve(conn, &files, &cuts, &log));
                     }
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
                 }
             }
         });
-        Server { base, log, files, stop }
+        Server { base, log, files, cuts, stop }
     }
 
     /// Serves `body` at `path` from now on.
     pub fn set(&self, path: &str, body: Vec<u8>) {
         self.files.lock().expect("files").insert(path.to_owned(), body);
+    }
+
+    /// Drops the connection of the next request for `path` after `bytes` of its body.
+    pub fn cut(&self, path: &str, bytes: usize) {
+        self.cuts.lock().expect("cuts").insert(path.to_owned(), bytes);
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -66,7 +75,7 @@ impl Drop for Server {
     }
 }
 
-fn serve(conn: TcpStream, files: &Files, log: &Mutex<Vec<String>>) {
+fn serve(conn: TcpStream, files: &Files, cuts: &Cuts, log: &Mutex<Vec<String>>) {
     let mut reader = BufReader::new(conn.try_clone().expect("clone"));
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -98,5 +107,6 @@ fn serve(conn: TcpStream, files: &Files, log: &Mutex<Vec<String>>) {
     };
     let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len() - from);
     let _ = out.write_all(head.as_bytes());
-    let _ = out.write_all(&body[from..]);
+    let end = cuts.lock().expect("cuts").remove(&path).map_or(body.len(), |n| (from + n).min(body.len()));
+    let _ = out.write_all(&body[from..end]);
 }

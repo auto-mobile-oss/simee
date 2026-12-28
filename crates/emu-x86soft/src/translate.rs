@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, PageId, Patch, Refused, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, NewCode, PageId, Patch, Refused, Timed, Wait};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, Exception, rflags};
 use emu_x86dec::{Fault, MAX_LEN, Mode, Model};
 use emu_x86gen::{Beyond, HostCpu, Key, Moves, Point, Unit, generate_across, generate_movable};
@@ -60,13 +60,13 @@ pub(crate) struct Translator {
 impl Translator {
     /// For a guest that is offered `offered`: an error where the host lacks some of it.
     pub fn new(offered: &Model, bytes: u32, ram_pages: usize, cpus: usize) -> Result<Translator, Error> {
-        let code = CodeMemory::new(bytes)?;
         let check = match std::env::var("EMU_X86_CHECK").as_deref() {
             Ok("1") => u32::MAX,
             Ok(n) => n.parse().map_err(|_| Error::Unavailable("EMU_X86_CHECK isn't a number".into()))?,
             Err(_) => 0,
         };
         let cache = Cache::new(bytes, ram_pages, cpus).ok_or_else(|| Error::Unavailable("too small a code cache".into()))?;
+        let code = CodeMemory::for_cache(&cache)?;
         let area = |_| Area::new(offered).map(|a| Slot { remote: a.remote(), area: Mutex::new(Some(Box::new(a))) });
         Ok(Translator {
             cache,
@@ -96,8 +96,8 @@ pub(crate) struct Code<'a> {
 }
 
 impl Host for Code<'_> {
-    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
-        self.translator.code.write_block(id, at, code);
+    fn write(&self, new: NewCode<'_>) {
+        self.translator.code.write_block(new);
     }
     fn read(&self, at: u32, into: &mut [u8]) {
         self.translator.code.read(at, into);
@@ -210,9 +210,45 @@ struct Runs {
 /// So many follow one that another vCPU may have spoiled.
 const ALONE: u32 = 16;
 
+/// Translations of a page's code that were out of date before they were done, because other vCPUs keep writing there (#5247). An attempt
+/// costs a wait for every vCPU, so after each the interpreter does twice as many instructions of that page before the next: 1, 3, 7 and so
+/// on, up to [`REST`]. Fewer wouldn't get the vCPU anywhere, and more would be slow for long once the others stop.
+#[derive(Debug, Default)]
+struct GivenUp {
+    frame: u64,
+    /// How many instructions it was the last time, or 0.
+    last: u32,
+    left: u32,
+}
+
+const REST: u32 = 63;
+
+impl GivenUp {
+    fn again(&mut self, frame: u64) {
+        let last = if self.frame == frame { self.last } else { 0 };
+        let next = (last * 2 + 1).min(REST);
+        *self = GivenUp { frame, last: next, left: next };
+    }
+
+    /// A translation of the page's code was up to date.
+    fn over(&mut self, frame: u64) {
+        if self.frame == frame {
+            *self = GivenUp::default();
+        }
+    }
+
+    /// Whether the interpreter does the next instruction, if that has no block.
+    fn rests(&mut self, frame: u64) -> bool {
+        let rests = self.left != 0 && self.frame == frame;
+        self.left -= u32::from(rests);
+        rests
+    }
+}
+
 /// What a vCPU keeps for translated code.
 #[derive(Default)]
 pub(crate) struct Ahead {
+    given_up: GivenUp,
     /// The exit it last left through, to be linked to the block that is found for it.
     from: Option<(BlockId, u16)>,
     /// Links to blocks that are too new for one, and how often each was taken.
@@ -275,7 +311,9 @@ enum Made {
     Block,
     /// The instruction there is one for the interpreter.
     Never,
-    /// Its bytes changed meanwhile, or aren't in memory.
+    /// Its bytes changed meanwhile.
+    Changed,
+    /// They aren't in RAM, or there is no place for it.
     NotNow,
 }
 
@@ -324,7 +362,7 @@ impl Vcpu<'_> {
             enter_page(area, &place, id, block);
         }
         if let Some((from, exit)) = self.ahead.from.take() {
-            self.link(code, Link { from, exit, to: block.id });
+            self.link(code, Link { from, exit, to: block.id() });
         }
         let left = self.start(code, block);
         self.go_on(left)
@@ -452,7 +490,7 @@ impl Vcpu<'_> {
         if let Some(id) = self.bus.inside.as_ref().and_then(|i| code.translator.cache.page_of(i, block)) {
             area.set_page(&place.key, place.entry, id);
         }
-        let runs = self.ahead.checked.entry(block.id.0).or_default();
+        let runs = self.ahead.checked.entry(block.id().0).or_default();
         let check = runs.count < code.translator.check;
         let alone = check && runs.alone != 0;
         runs.count = runs.count.saturating_add(1);
@@ -488,7 +526,7 @@ impl Vcpu<'_> {
         if let Some(Verdict::Wrong(wrong)) = &verdict {
             assert!(!alone && code.inner.mail.len() > 1, "{wrong}");
             self.bus.counters.rechecked += 1;
-            self.ahead.checked.entry(block.id.0).or_default().alone = ALONE;
+            self.ahead.checked.entry(block.id().0).or_default().alone = ALONE;
         }
         match left {
             Left::Miss { .. } | Left::Interpret => self.interpret(),
@@ -522,13 +560,13 @@ impl Vcpu<'_> {
         let Registers::Area(area) = &self.regs else { unreachable!("a translator has areas") };
         let s = area.registers();
         let cache = &code.translator.cache;
-        let mut text = match cache.key_at(inside, block.entry) {
-            Some(key) => format!("block {} at {:x} is of {key:x?}", block.id.0, block.entry),
-            None => format!("no block is at {:x}, where block {} was", block.entry, block.id.0),
+        let mut text = match cache.key_at(inside, block.entry()) {
+            Some(key) => format!("block {} at {:x} is of {key:x?}", block.id().0, block.entry()),
+            None => format!("no block is at {:x}, where block {} was", block.entry(), block.id().0),
         };
         let copies = code.translator.copies.lock().unwrap_or_else(PoisonError::into_inner);
-        text += &copies.get(&block.id.0).map_or(", generated".into(), |from| format!(", a copy of {from:x?}"));
-        if !cache.still_has(inside, block.entry) {
+        text += &copies.get(&block.id().0).map_or(", generated".into(), |from| format!(", a copy of {from:x?}"));
+        if !cache.still_has(inside, block.entry()) {
             text += ", forgotten by now";
         }
         text += &format!("\nthe interpreter's fault: {fault:x?}\nthe last invalidation: {:x?}", self.bus.last_dropped());
@@ -581,6 +619,9 @@ impl Vcpu<'_> {
         if ask && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
             return Err(Some(plain));
         }
+        if self.ahead.given_up.rests(place.key.frame) {
+            return Err(None);
+        }
         let before = self.bus.counters.spent.enter(Part::Translating);
         let copied = self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
         if let Copied::Block(block) = copied {
@@ -600,11 +641,20 @@ impl Vcpu<'_> {
                 self.decoded.refuse(self.regs.get(), &mut self.bus);
                 return Err(None);
             }
+            Made::Changed => {
+                self.ahead.given_up.again(place.key.frame);
+                return Err(None);
+            }
             Made::NotNow => return Err(None),
         }
         // It went out for that, and what others did meanwhile may have taken the block away again.
         self.ahead.removals = cache.removals();
-        self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)).ok_or(None)
+        let block = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key));
+        match block {
+            Some(_) => self.ahead.given_up.over(place.key.frame),
+            None => self.ahead.given_up.again(place.key.frame),
+        }
+        block.ok_or(None)
     }
 
     /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
@@ -644,7 +694,7 @@ impl Vcpu<'_> {
                     return Made::Never;
                 }
                 // It may have stopped because the bytes did: at their end, or at an instruction that goes on after it.
-                if len < most && usize::from(unit.source_len) + MAX_LEN > len {
+                if len < most && usize::from(unit.source_len()) + MAX_LEN > len {
                     len = most;
                     continue;
                 }
@@ -660,7 +710,8 @@ impl Vcpu<'_> {
                         let stopped = grace.exclusive(cpu, &|c| code.poke(c));
                         bus.counters.evictions += u64::from(!cache.evict(&stopped, seen, &code).gone().is_empty());
                     }
-                    Err(_) => return Made::NotNow,
+                    Err(Refused::Changed) => return Made::Changed,
+                    Err(Refused::Broken) => return Made::NotNow,
                 }
             }
             bus.counters.blocks += 1;
@@ -1629,6 +1680,45 @@ mod tests {
             }
             assert_eq!(cpu.bus.counters.copied, copied, "at {at:#x}");
         }
+    }
+
+    /// Else each instruction costs an attempt, while others keep writing the code.
+    #[test]
+    fn after_a_translation_that_was_out_of_date_the_interpreter_goes_on_for_longer_each_time() {
+        const CODE: u64 = 0x8_0000;
+        const OTHER: u64 = 0x9_0000;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        // inc eax, 200 times, and a jump to itself
+        let code: Vec<u8> = [[0xff, 0xc0]; 200].concat().into_iter().chain([0xeb, 0xfe]).collect();
+        assert!([CODE, OTHER].iter().all(|&at| r.inner.memory.write(at, &code)));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        (cpu.regs.get_mut().rip, cpu.regs.get_mut().gpr[0]) = (CODE, 0);
+        let mut done = 0;
+        for rest in [1, 3, 7, 15, 31, 63, 63] {
+            cpu.ahead.given_up.again(CODE);
+            assert_eq!(cpu.ahead.given_up.left, rest);
+            if done + rest > 150 {
+                break;
+            }
+            for _ in 0..rest {
+                assert!(cpu.translated(code).is_ok());
+                done += 1;
+                assert_eq!((cpu.regs.get().gpr[0], cpu.bus.counters.blocks), (u64::from(done), 0), "one instruction, and no attempt");
+            }
+        }
+        // Another page's code is translated meanwhile.
+        cpu.ahead.given_up.again(CODE);
+        let here = std::mem::replace(&mut cpu.regs.get_mut().rip, OTHER);
+        assert!(cpu.translated(code).is_ok());
+        assert_eq!((cpu.bus.counters.blocks, cpu.ahead.given_up.left), (1, REST));
+        // One that is up to date ends it.
+        cpu.ahead.given_up.left = 0;
+        cpu.regs.get_mut().rip = here;
+        assert!(cpu.translated(code).is_ok());
+        assert_eq!((cpu.bus.counters.blocks, cpu.ahead.given_up.last), (2, 0));
     }
 
     /// The renderer writes there too, and says nothing: a block could be out of date at any time. Without one, stores there can have a tag.

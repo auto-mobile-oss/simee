@@ -185,6 +185,11 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        if let commerce = modules["commerce"] as? PrototypeCommerceModule {
+            let module = commerce.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
         if let share = modules["share"] as? PrototypeShareModule {
             let module = share.forPresentation()
             scoped[module.name] = module
@@ -195,8 +200,18 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        if let media = modules["media"] as? PrototypeMediaModule {
+            let module = media.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
         if let ble = modules["ble"] as? PrototypeBleModule {
             let module = ble.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
+        if let recorder = modules["audioRecorder"] as? PrototypeAudioRecorderModule {
+            let module = recorder.forPresentation()
             scoped[module.name] = module
             owned.append(module)
         }
@@ -213,6 +228,9 @@ public final class PrototypePlatformRegistry {
     func clearSimulation() {
         modules.values.forEach { ($0 as? any PrototypeSimulatedModule)?.clearSimulation() }
     }
+
+    /// The voice note recorder (#4055), where this runtime has one.
+    var audioRecorder: PrototypeAudioRecorderModule? { modules["audioRecorder"] as? PrototypeAudioRecorderModule }
 
     public func configure(locationBlock: JSONValue?) {
         modules["location"]?.configure(root: locationBlock)
@@ -233,10 +251,12 @@ public final class PrototypePlatformRegistry {
             .configure(prototypeId: spec?.id, block: spec?.notificationsBlock)
     }
 
-    /// Give the fake media players what the spec declares; returns whether `/platform/media` changed.
+    /// Give the media players what the spec declares; `fresh` is a show, not a change of what is shown.
+    /// Returns whether `/platform/media` changed.
     @discardableResult
-    func configureMedia(for spec: PrototypeSpec?) -> Bool {
-        (modules["media"] as? PrototypeFakeMediaModule)?
+    func configureMedia(for spec: PrototypeSpec?, fresh: Bool = true) -> Bool {
+        if let media = modules["media"] as? PrototypeMediaModule { return media.configure(spec, fresh: fresh) }
+        return (modules["media"] as? PrototypeFakeMediaModule)?
             .configure(prototypeId: spec?.id, media: spec?.media, data: spec?.data) ?? false
     }
 
@@ -245,10 +265,18 @@ public final class PrototypePlatformRegistry {
         (modules["auth"] as? PrototypeAuthModule)?.configure(for: spec)
     }
 
-    /// Why a spec that signs in can't show here; nil when it can or doesn't.
-    func authRefusal(for spec: PrototypeSpec) -> String? {
-        guard spec.declaredPlatform.contains("auth"), modules["auth"] == nil else { return nil }
-        return "The auth platform module keeps its session in the Keychain, which this app can't use. Launch the agent in an app that is signed with an application identifier."
+    /// Restores what the shown spec's fake store sold, before its first draw.
+    func configureCommerce(for spec: PrototypeSpec?) {
+        (modules["commerce"] as? PrototypeCommerceModule)?.configure(for: spec)
+    }
+
+    /// Why a spec that signs in or sells something can't show here; nil when it can or doesn't.
+    func keychainRefusal(for spec: PrototypeSpec) -> String? {
+        let kept = [("auth", "session"), ("commerce", "purchases")]
+        guard let (name, what) = kept.first(where: {
+            spec.declaredPlatform.contains($0.0) && modules[$0.0] == nil
+        }) else { return nil }
+        return "The \(name) platform module keeps its \(what) in the Keychain, which this app can't use. Launch the agent in an app that is signed with an application identifier."
     }
 
     /// Where `share.open` reads the presented prototype's images and files.
@@ -281,7 +309,8 @@ public final class PrototypePlatformRegistry {
         let simulation = supportsSimulation ? Self.simulationCapabilities : []
         let moduleCapabilities = modules.values.flatMap { module in
             (module as? PrototypeNotificationsModule)?.capabilities ?? [module.capability]
-        } + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])
+        } + modules.values.flatMap { ($0 as? PrototypeInjectedMediaModule)?.otherCapabilities ?? [] }
+            + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])
         return Set(moduleCapabilities + simulation).sorted()
     }
 
@@ -308,9 +337,12 @@ public final class PrototypePlatformRegistry {
         permissionAuthorities: [String: any PrototypePermissionAuthority] = [:],
         biometric: (any PrototypeBiometricSource)? = nil,
         secureStorage: (any PrototypeSecureValueStore)? = nil,
-        auth: (any PrototypeAuthSessionStore)? = nil,
+        auth: (any PrototypeModuleStore)? = nil,
+        commerce: (any PrototypeModuleStore)? = nil,
         share: (any PrototypeShareSheet)? = nil,
-        fakeMedia: Bool = false
+        media: PrototypeMediaModule? = nil,
+        deviceMedia: PrototypeDeviceMedia? = nil,
+        audioRecorder: PrototypeAudioRecorderModule? = nil
     )
         -> PrototypePlatformRegistry
     {
@@ -322,8 +354,11 @@ public final class PrototypePlatformRegistry {
             PrototypeSettingsModule(opener: settings),
             PrototypeBleModule(),
         ] + deviceStatus
-        if fakeMedia { modules.append(PrototypeFakeMediaModule()) }
+        if let media { modules.append(media) }
+        if let deviceMedia { modules += PrototypeInjectedMediaModule.all(deviceMedia) }
+        if let audioRecorder { modules.append(audioRecorder) }
         if let auth { modules.append(PrototypeAuthModule(store: auth)) }
+        if let commerce { modules.append(PrototypeCommerceModule(store: commerce)) }
         if let location { modules.append(PrototypeLocationModule(source: location, bundle: bundle)) }
         if let biometric { modules.append(PrototypeBiometricModule(source: biometric, bundle: bundle)) }
         if let sensors { modules.append(PrototypeSensorsModule(source: sensors, bundle: bundle)) }
@@ -418,6 +453,8 @@ struct PrototypePlatformJob: Sendable {
     let timeoutMs: Int
     /// Whether the call may wait for the user without a deadline; see `runPlatform`.
     var waitsForUser = false
+    /// The calls this one cancelled. It waits for them to end, since they may hold a sheet it needs.
+    var supersedes: [String] = []
 }
 
 enum PrototypePlatformCommand {

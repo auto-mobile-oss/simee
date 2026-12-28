@@ -75,6 +75,10 @@ cases = [
     ("scripts/mediamtx" + ".sh", {"streaming", "streaming_mac"}),
     ("tests/mediamtx/mediamtx.yml", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
     ("ondevice/MAP.md", {"ondevice"}),
+    # host_app's end-to-end tests (#4487) and the Playground they start.
+    ("ondevice/android/playground/app/BUILD.bazel", {"ondevice", "host_app"}),
+    ("scripts/ci/host-app.sh", {"host_app"}),
+    ("apps/simee/tests/e2e_host_app.rs", {"lint", "mac", "arm64", "linux", "host_app"}),
     ("crates/sim-coresim/src/axwatch.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
     ("crates/sim-coresim/src/lib.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "linux"}),  # its own #![cfg]
     ("crates/emu-kvm/src/kvm.rs", {"kvm", "arm64", "linux"}),

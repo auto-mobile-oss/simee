@@ -14,12 +14,16 @@ use sim_core::child_wait::Pace;
 use sim_core::host_art::{self, Framework, Input};
 use sim_core::host_test::Ending;
 use sim_core::hostfs::CommandExt as _;
+use sim_core::spans::span;
 
 use crate::runtime::Runtime;
 use crate::{Error, Result, runner};
 
 /// How often the wait looks at the child, the clock and the caller's cancel, at the least.
 const POLL: Duration = Duration::from_millis(20);
+
+/// The command to start in place of the one it is given.
+pub type Confine<'a> = dyn Fn(&Command) -> Result<Command> + 'a;
 
 /// One process to run.
 pub struct Request<'a> {
@@ -36,6 +40,10 @@ pub struct Request<'a> {
     pub libraries: Option<&'a Path>,
     /// The directory the process runs in (a module's own, as Gradle runs its tests).
     pub cwd: Option<&'a Path>,
+    /// Makes of the command the one that is started, or stops the run ([`crate::sandbox`]).
+    pub confine: Option<&'a Confine<'a>>,
+    /// What the process reads as its standard input, a socket for both ways; nothing without one.
+    pub stdin: Option<&'a std::fs::File>,
     pub timeout: Duration,
     /// The most output bytes kept, from the end.
     pub output_limit: usize,
@@ -218,11 +226,24 @@ pub fn supervise(
     on_start: &(dyn Fn(u32) + Sync),
     canceled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Supervised> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(Stdio::null());
+    supervise_reading(command, leftovers, timeout, output_limit, on_start, canceled)
+}
+
+/// [`supervise`], with the standard input `command` was given.
+fn supervise_reading(
+    command: &mut Command,
+    leftovers: Leftovers,
+    timeout: Duration,
+    output_limit: usize,
+    on_start: &(dyn Fn(u32) + Sync),
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> Result<Supervised> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.process_group(0);
     let program = PathBuf::from(command.get_program());
     let started = Instant::now();
-    let mut child = command.spawn().map_err(Error::io(&program))?;
+    let mut child = span("spawn", || command.spawn()).map_err(Error::io(&program))?;
     let pid = child.id();
     on_start(pid);
     let tail = Arc::new(Mutex::new(Tail { buf: VecDeque::new(), cap: output_limit, dropped: false }));
@@ -311,10 +332,18 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     if let Some(cwd) = req.cwd {
         command.current_dir(cwd);
     }
-    let seen = supervise(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled)?;
+    if let Some(confine) = req.confine {
+        command = span("start.sandbox", || confine(&command))?;
+    }
+    command.stdin(match req.stdin {
+        Some(socket) => Stdio::from(socket.try_clone().map_err(Error::io(req.work))?),
+        None => Stdio::null(),
+    });
+    let seen =
+        span("process", || supervise_reading(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled))?;
     Ok(Outcome {
         ending: seen.ending,
-        results: read_results(&results)?,
+        results: read_text(&results, MAX_RESULTS)?,
         output: seen.output,
         truncated: seen.truncated,
         pid: seen.pid,
@@ -326,16 +355,33 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
 /// The most of a results file read: a run of 100,000 failing tests with full stacks is under it.
 const MAX_RESULTS: u64 = 1 << 30;
 
-/// The results file as text. A process that never wrote one left none, and a line torn inside a
+/// Opens a file the process left in its folder, which may have put anything there under that name: a link would have
+/// this process read what the other may not, and a pipe would hold it.
+pub fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
+    let meta = std::fs::symlink_metadata(path)?;
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::MetadataExt::nlink(&meta) > 1;
+    #[cfg(not(unix))]
+    let linked = false;
+    if !meta.is_file() || linked {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the run left a link or another odd file here, and it isn't read",
+        ));
+    }
+    std::fs::File::open(path)
+}
+
+/// The first `most` bytes of a file the process wrote, as text. A process that never wrote it left none, and a line torn inside a
 /// character by a kill costs that line, not the file.
-fn read_results(path: &Path) -> Result<String> {
-    let file = match std::fs::File::open(path) {
+pub fn read_text(path: &Path, most: u64) -> Result<String> {
+    let file = match open_plain(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
         Err(e) => return Err(Error::io(path)(e)),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_RESULTS).read_to_end(&mut bytes).map_err(Error::io(path))?;
+    file.take(most).read_to_end(&mut bytes).map_err(Error::io(path))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -369,6 +415,8 @@ mod tests {
             runner_args: &[],
             libraries: None,
             cwd: None,
+            confine: None,
+            stdin: None,
             timeout,
             output_limit: limit,
             on_start: &|_| {},
@@ -429,6 +477,8 @@ echo hello from a test
             runner_args: &["--filter".into(), "A#b".into()],
             libraries: None,
             cwd: Some(&dir),
+            confine: None,
+            stdin: None,
             timeout: Duration::from_secs(20),
             output_limit: 1024,
             on_start: &|p| pid.store(p, Ordering::SeqCst),
@@ -510,6 +560,8 @@ echo hello from a test
             runner_args: &[],
             libraries: None,
             cwd: None,
+            confine: None,
+            stdin: None,
             timeout: Duration::from_secs(60),
             output_limit: 1024,
             on_start: &|_| {},
@@ -570,6 +622,38 @@ echo hello from a test
     }
 
     #[test]
+    fn a_link_in_place_of_the_results_is_not_followed() {
+        let (rt, dir) = runtime_running("rm -f \"$R\"; $LINK \"$(dirname \"$R\")/../secret\" \"$R\"");
+        let secret = dir.join("secret");
+        std::fs::write(&secret, PASSING).expect("file");
+        for link in ["ln -s", "ln"] {
+            let bin = dir.join("bin/dalvikvm64");
+            let body = std::fs::read_to_string(&bin).expect("script").replace("$LINK", link);
+            sim_core::script::write_script(&bin, body.split_once('\n').expect("a #! line").1);
+            let work = dir.join("work");
+            let _ = std::fs::remove_dir_all(&work);
+            let e = run(&Request {
+                runtime: &rt,
+                work: &work,
+                classpath: &[],
+                framework: None,
+                runner_args: &[],
+                libraries: None,
+                cwd: None,
+                confine: None,
+                stdin: None,
+                timeout: Duration::from_secs(20),
+                output_limit: 1024,
+                on_start: &|_| {},
+                canceled: &|| false,
+            })
+            .expect_err("not read");
+            assert!(e.to_string().contains("isn't read"), "{link}: {e}");
+            sim_core::script::write_script(&bin, &body.split_once('\n').expect("a #! line").1.replace(link, "$LINK"));
+        }
+    }
+
+    #[test]
     fn a_missing_binary_is_an_error_naming_it() {
         let (rt, dir) = runtime_running("true");
         std::fs::remove_file(dir.join("bin/dalvikvm64")).expect("remove");
@@ -582,6 +666,8 @@ echo hello from a test
             runner_args: &[],
             libraries: None,
             cwd: None,
+            confine: None,
+            stdin: None,
             timeout: Duration::from_secs(5),
             output_limit: 10,
             on_start: &|_| {},

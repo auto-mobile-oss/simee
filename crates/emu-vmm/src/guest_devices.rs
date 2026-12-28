@@ -40,7 +40,7 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
         }
         .with_context(|| format!("opening {}", d.path.display()))?;
         let slot = slots.get_mut(d.slot as usize).with_context(|| format!("virtio slot {} out of range", d.slot))?;
-        *slot = Some(Box::new(virtio::blk::Blk::new(disk, d.serial.clone())));
+        *slot = Some(Box::new(virtio::blk::Blk::new(disk, d.serial.clone()).report(&d.path, cfg.disk_waits.clone())));
     }
     crate::launch::mark("disks opened");
     {
@@ -266,6 +266,7 @@ mod tests {
             cmdline: String::new(),
             disks: Vec::new(),
             disk_fsync: false,
+            disk_waits: Default::default(),
             rng: false,
             balloon: None,
             ram_advice: Default::default(),

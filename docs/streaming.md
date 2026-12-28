@@ -35,9 +35,13 @@ publisher.send(&access_unit, pts)?; // Annex B, one picture
 Rules it enforces:
 
 - **Plaintext WHIP only to loopback.** `http://` to any other host is refused unless
-  `allow_insecure_http` is set (a trusted LAN): the bearer token and the DTLS fingerprints that
-  authenticate the media would cross the network in the clear. The `Location` and redirects are
-  held to the same rule. `https://` is refused for now (see below).
+  `allow_plaintext` is set (a trusted LAN): the DTLS fingerprints that authenticate the media would
+  cross the network in the clear, so whoever is on the way could take the stream. The bearer token
+  is never sent that way: with a token the URL is refused, `allow_plaintext` or not. The `Location`
+  and redirects are held to the same rules.
+- **`https` is always checked.** The certificate must come from a public authority (Mozilla's roots, over
+  rustls) and name the host, and nothing turns the check off. The authority isn't configurable, so a
+  server with a private one's certificate is refused. It needs the `tls` feature, which `simee` and the desktop have on.
 - **The SPS must match what was negotiated.** The offer carries the configured
   `profile-level-id` (Constrained Baseline `42e01f` by default; Main `4d001f` and any other value
   work); the answer's is the session's. Every SPS sent must have the same `profile_idc` and a level
@@ -659,9 +663,9 @@ and on x86_64 with `OPENH264_NO_ASM=1`.
 `crates/sim-api/src/stream.rs` puts the encoder and the publisher behind four methods
 (docs/api.md, "Streams"), which the MCP server serves as the `stream` toolset:
 
-- `stream_start` (`device, whip_url, token?, fps?(30), max_size?(1280), bitrate?(2500000),
+- `stream_start` (`device, whip_url, token?, allow_plaintext?(false), fps?(30), max_size?(1280), bitrate?(2500000),
   audio?(false), input?(false), own_encoder?(false)`) → `{stream_id, whip_resource, lease_ttl_s,
-  device, shared, fps, max_size}` (`max_size` is null at full size, `reason` says why `shared` is
+  device, shared, fps, max_size, bitrate}` (`max_size` is null at full size, `bitrate` is what the encoder was opened with, `reason` says why `shared` is
   false), plus `input` (boolean) and, when the server refused the channel, `input_note`, when
   `input` was asked for.
 - `stream_status` (`stream_id`): the state, the stage timeline and the stats; renews the lease.
@@ -672,8 +676,8 @@ and on x86_64 with `OPENH264_NO_ASM=1`.
 `AndroidSource` on macOS, `OpenH264Encoder` on `AndroidSource` on Linux, a 500 ms heartbeat on a still screen) and connects the publisher on the first
 access unit, offering that IDR's own `profile-level-id`, as `examples/publish_device.rs` does.
 `stream_start` waits (at most 40 s) for that connection and fails with the reason when it
-doesn't come: the URL refused before any request (as `WhipClient::new` checks it: `https`,
-plaintext to a host that isn't loopback, another scheme), a 401/403 from the WHIP server ("pass a
+doesn't come: the URL refused before any request (as `WhipClient::new` checks it: plaintext to a
+host that isn't loopback without `allow_plaintext` or with a `token`, another scheme), a 401/403 from the WHIP server ("pass a
 valid `token`"), a device that isn't booted, `audio: true` (the Opus track is #265), or a host with
 no encoder (macOS has VideoToolbox; Linux has OpenH264 in a build with `--features openh264`, and says how to get it). A failed start leaves nothing behind.
 The publisher's `KeyframeRequested` forces an IDR (counted as `pli` or `fir`), `BitrateEstimate`
@@ -693,7 +697,8 @@ never holding the others back. The merge:
   the reason that nothing shared it yet.
 - **Keyframe interval**: the smallest any attached consumer asks; a viewer's PLI or FIR makes an
   IDR for every consumer.
-- **Bitrate**: the encoder follows the highest bandwidth estimate among the streams (never below
+- **Bitrate**: opened at the opener's. A stream that joins doesn't change it: its answer has the `bitrate` the
+  encoder was opened with, and a `bitrate_note` when it asked for another. From there the encoder follows the highest bandwidth estimate among the streams (never below
   the largest floor a consumer set, which streams don't). That is a regression against one
   encoder per stream when two viewers' links differ: the slower one is sent more than its own
   estimate allows, and `own_encoder: true` keeps a private, individually adapted encode for it.
@@ -930,7 +935,7 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
 | `a_stalled_stream_is_seen_as_frozen_while_the_device_animates_and_a_reconnect_recovers` | The publisher drops its access units (a stalled network) while the device keeps animating: the frame counter stands still for 1.5 s and is reported frozen; with the stall over, a new WHEP session (what a player does on a freeze) decodes again and keeps advancing |
 | `mcp_view::the_view_decodes_the_device_with_webcodecs_and_shows_a_change` | No MediaMTX: `device_view` over `simee-mcp`'s HTTP transport gives a ticket, the view's own page (`app.html`, in a fake MCP Apps host) decodes `/stream.avcc` with WebCodecs, the canvas is the device's size and color, a color change reaches it within 5 s, and 30 more frames arrive while it animates with no screenshot polled; `latency.json` has the page's first-frame and change times |
 | `mcp_view::a_refused_stream_falls_back_to_polling_screenshots` | A forged ticket is refused (403) and the view goes back to polling `screenshot` |
-| `prototype_page` (its own file, Chromium only, no encoder) | A page `prototype_export {format: web}` writes, opened from disk: the script draws the spec's text and image in the frame, a spec full of markup stays text, rotate and the screen list work, and the page asks for nothing but itself |
+| `prototype_page` (its own file, Chromium only, no encoder) | A page `prototype_export {format: web}` writes, opened from disk: the script draws the spec's text and image in the frame, a spec full of markup stays text, rotate and the screen list work, and the page asks for nothing but itself. The live page of `prototype {action: serve}` loads it again when the revision changes |
 
 Each test prints `SKIP` without its pieces (no encoder or DTLS backend in the build, MediaMTX or
 Chromium; the `mcp_view` tests need only the encoder and Chromium, `prototype_page` only Chromium), unless CI says they must be there: `SIMEE_REQUIRE_CHROME` fails an `mcp_view` test that would skip,
@@ -998,10 +1003,7 @@ observations and not [benchmarks](benchmarks.md) rows):
 
 ## Not yet
 
-- **TLS.** `https://` WHIP endpoints are refused: a TLS client (rustls) needs a crypto provider
-  of its own, which is the same C-or-pure-Rust question as DTLS. Until then, publish to a loopback
-  MediaMTX (or a LAN one with `allow_insecure_http`).
-- **STUN and TURN.** The offer has one host candidate (the address the host routes to the
+- **STUN and TURN.** A media server on another host must be reachable from this one by UDP. The offer has one host candidate (the address the host routes to the
   endpoint from, or `local_ip`); no server-reflexive or relay candidates, and the `Link` headers
   of RFC 9725 §4.6 (ICE servers) are not read. Trickle ICE is in the client but the publisher
   doesn't need it with host candidates gathered up front.

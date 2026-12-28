@@ -2,44 +2,55 @@ package dev.jasonpearson.automobile.prototype.appshell
 
 import androidx.activity.ComponentActivity
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationPrompt
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
-import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPermissionsSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidShareSheet
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePromptSlot
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.androidPrototypePermissionSources
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeShaderCapabilities
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
+import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
 
 /**
- * The platform modules the disposable shell registers (#14184). The caller owns the result and
+ * The platform modules the disposable shell registers (#14184), and its template's own. The caller owns the result and
  * closes its modules once the renderer detaches. Biometric prompts and permission requests need the
  * hosting activity.
  */
 @OptIn(InternalAutoMobilePrototypeApi::class)
-fun appShellPlatform(activity: ComponentActivity): PrototypePlatform =
-  PrototypePlatform(
+fun appShellPlatform(activity: ComponentActivity): PrototypePlatform {
+  // An Activity shows one permission dialog at a time, whichever module asks.
+  val prompts = PrototypePromptSlot()
+  return PrototypePlatform(
     listOf(
       PrototypeAuthModule.keystoreBacked(activity),
-      PrototypeLocationModule(AndroidLocationSource(activity)),
+      PrototypeCommerceModule.keystoreBacked(activity),
+      PrototypeLocationModule(AndroidLocationSource(activity, AndroidLocationPrompt(activity, prompts))),
       PrototypeBiometricModule(AndroidBiometricSource(activity)),
       PrototypeNotificationsModule(AndroidNotificationSource(activity)),
-      PrototypePermissionsModule(AndroidPermissionsSource(activity)),
+      PrototypePermissionsModule(androidPrototypePermissionSources(activity, prompts)),
       PrototypeSecureStorageModule.fileBacked(activity),
+      PrototypeMediaModule(Media3PrototypeVideoEngine(activity), apkMediaFiles(activity.assets)),
       PrototypeShareModule(AndroidShareSheet(activity)),
-    ),
+    ) + templateModules(),
   )
+}
 
 /**
  * Renderer capabilities the shell does not wire: it passes the renderer no `PrototypeNetwork`
- * transport (it links no HTTP stack; see `verifyAppShellDependencies`), so a request would fail and
- * a remote image would have no loader and render only its error placeholder.
+ * transport (nothing of the shell's makes HTTP requests; see each template's
+ * `:dependency_boundary`), so a request would fail and a remote image would have no loader and
+ * render only its error placeholder.
  */
 val APP_SHELL_UNWIRED_CAPABILITIES: Set<String> =
   setOf(

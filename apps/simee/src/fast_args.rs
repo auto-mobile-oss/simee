@@ -33,6 +33,10 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "cache_dir long=cache-dir num_args=1 action=Set global=true",
             "download_dir long=download-dir num_args=1 action=Set global=true",
             "run_dir long=run-dir num_args=1 action=Set global=true",
+            "avd_dir long=avd-dir num_args=1 action=Set global=true",
+            "android_sdk_dir long=android-sdk-dir num_args=1 action=Set global=true",
+            "ios_device_set long=ios-device-set num_args=1 action=Set global=true",
+            "xcode_dir long=xcode-dir num_args=1 action=Set global=true",
             "namespace long=namespace num_args=1 action=Set global=true",
             "allow_shared long=allow-shared default=false num_args=0 action=SetTrue global=true",
             "owner long=owner env=SIMEE_LEASE_OWNER num_args=1 action=Set global=true",
@@ -142,6 +146,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "route long=route num_args=1 action=Set",
             "bundle_id long=bundle-id num_args=1 action=Set",
             "accept_prompt long=accept-prompt default=false num_args=0 action=SetTrue",
+            "secret long=secret default=false num_args=0 action=SetTrue",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -246,7 +251,9 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
         ["key", device, key] => {
             Cmd::Key { device: s(device), key: s(key), keycode: false, modifiers: Vec::new(), long_press: false, hold: None, backend: None }
         }
-        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None, accept_prompt: false },
+        ["open-url", device, url] => {
+            Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None, accept_prompt: false, secret: false }
+        }
         ["launch", device, bundle_id] => Cmd::Launch {
             device: s(device),
             bundle_id: s(bundle_id),
@@ -273,6 +280,10 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
         cache_dir: None,
         download_dir: None,
         run_dir: None,
+        avd_dir: None,
+        android_sdk_dir: None,
+        ios_device_set: None,
+        xcode_dir: None,
         namespace: None,
         allow_shared: false,
         owner,
@@ -364,8 +375,8 @@ mod tests {
             Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }
-            Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt } => {
-                format!("open-url {device} {url} {route:?} {bundle_id:?} {accept_prompt}")
+            Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt, secret } => {
+                format!("open-url {device} {url} {route:?} {bundle_id:?} {accept_prompt} {secret}")
             }
             Cmd::Launch {
                 device,

@@ -1449,9 +1449,10 @@ one CLI command), one per device, shared by every caller:
 - `ended: true`: the feed has ended: the reader failed (`error` says why, with its
   [code](#errors)), a `stop` ended it, or nobody read it for 5 minutes. A caller that comes back
   with the ended feed's cursor reads `ended: true` too (the process remembers its last 1024 ended
-  feeds), not a reset. A call without a cursor starts a new one.
+  feeds), not a reset. `events_dropped: true` beside it says the feed ended with [UI events](#ui-events) after the cursor unread.
+  A call without a cursor starts a new one.
 - `stop: true` with the feed's cursor ends the feed at once and lets go of its reader connection,
-  and answers `stopped: true`, `ended: true` and `events: []`. A cursor whose feed had already
+  and answers `stopped: true`, `ended: true` and `events: []` (with `events_dropped: true` when some were unread). A cursor whose feed had already
   ended, or that names no feed this process runs (another process's, or garbage), stops nothing:
   `stopped: false` and a `note` saying which.
   The feed keeps at most 16 MiB of diffs for callers that are behind; one behind what it dropped is
@@ -1541,7 +1542,7 @@ caller that polls after the toast went still reads it.
   frame and isn't a diff: diffs keep following each other across it. Events outlive a
   `reset: true`: a caller reset to a whole frame still gets the events it hadn't read.
 - The feed keeps the last 256 events; a caller behind the ones it dropped gets the rest and
-  `events_dropped: true`. Its repeats are dropped first: an event with the kind, text and package of
+  `events_dropped: true`. A feed that ended keeps none: a caller with unread ones gets the same flag. Its repeats are dropped first: an event with the kind, text and package of
   one kept less than 1 s before it (device time) is the same appearance (a live region raises one
   event per change of its views). Two toasts of the same text more than a second apart are two.
 - An event: `{kind, text?, package?, class?, device_uptime_ms?, captured_ns}`. `text` is what it said,

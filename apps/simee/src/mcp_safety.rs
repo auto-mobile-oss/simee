@@ -243,6 +243,7 @@ mod tests {
                 duration_ms: 5,
                 detail: None,
                 admission: None,
+                preauthorized: None,
             });
         }
         let read = |extra: &[&str], json: bool| {

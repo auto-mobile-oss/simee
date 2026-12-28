@@ -10,6 +10,10 @@ use sha2::{Digest as _, Sha256};
 /// The most bytes of a video or an audio file, and of a caption file.
 pub const MAX_MEDIA_BYTES: u64 = 67_108_864;
 pub const MAX_CAPTION_BYTES: u64 = 262_144;
+/// The most bytes of an image that becomes a device media item ([`Outgoing::begin_item`]).
+pub const MAX_ITEM_IMAGE_BYTES: u64 = 33_554_432;
+/// The most bytes of a voice note, or of audio a host puts on a device as an item.
+pub const MAX_ITEM_AUDIO_BYTES: u64 = 33_554_432;
 /// The most media files a device holds, sent and on their way, and their bytes together.
 pub const MAX_COUNT: usize = 16;
 pub const MAX_TOTAL_BYTES: u64 = 134_217_728;
@@ -111,11 +115,24 @@ fn max_bytes(mime: &str) -> Option<u64> {
     }
 }
 
+/// [`max_bytes`] of a file that becomes a device media item: a picture, a video or a voice note.
+fn max_item_bytes(mime: &str) -> Option<u64> {
+    match mime {
+        "image/png" | "image/jpeg" | "image/webp" => Some(MAX_ITEM_IMAGE_BYTES),
+        "video/mp4" | "video/webm" => Some(MAX_MEDIA_BYTES),
+        "audio/mp4" | "audio/mpeg" | "audio/ogg" => Some(MAX_ITEM_AUDIO_BYTES),
+        _ => None,
+    }
+}
+
 /// Whether a file that starts with `head` (its first [`HEAD_BYTES`], or all of a shorter one) is a `mime`.
 /// MP4 and M4A share the `ftyp` box.
 pub fn signature_matches(mime: &str, head: &[u8]) -> bool {
     match mime {
         "video/mp4" | "audio/mp4" => head.get(4..).is_some_and(|b| b.starts_with(b"ftyp")),
+        "image/png" => head.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => head.starts_with(b"\xff\xd8\xff"),
+        "image/webp" => head.starts_with(b"RIFF") && head.get(8..).is_some_and(|b| b.starts_with(b"WEBP")),
         "video/webm" => head.starts_with(b"\x1a\x45\xdf\xa3"),
         "audio/mpeg" => head.starts_with(b"ID3") || matches!(head, [0xff, second, ..] if second & 0xe0 == 0xe0),
         "audio/ogg" => head.starts_with(b"OggS"),
@@ -166,13 +183,22 @@ pub struct Outgoing {
 impl Outgoing {
     /// The begin rules that don't depend on what the device already holds.
     pub fn begin(id: &str, mime: &str, size: u64, sha256: &str) -> Result<Outgoing, Refused> {
+        Outgoing::checked(id, mime, size, sha256, max_bytes(mime))
+    }
+
+    /// [`Outgoing::begin`] for a file that becomes a device media item (#4055), which an image may too.
+    pub fn begin_item(id: &str, mime: &str, size: u64, sha256: &str) -> Result<Outgoing, Refused> {
+        Outgoing::checked(id, mime, size, sha256, max_item_bytes(mime))
+    }
+
+    fn checked(id: &str, mime: &str, size: u64, sha256: &str, most: Option<u64>) -> Result<Outgoing, Refused> {
         if crate::asset::is_device_id(id) {
             return refuse(Refusal::InvalidId, "ids that start with media: are the device's own");
         }
         if id.is_empty() || id.encode_utf16().count() > MAX_ID_CHARS {
             return refuse(Refusal::InvalidId, format!("a media asset's id is 1 to {MAX_ID_CHARS} characters"));
         }
-        let Some(most) = max_bytes(mime) else {
+        let Some(most) = most else {
             return refuse(Refusal::UnsupportedMimeType, format!("{mime:?} isn't a media type a prototype takes"));
         };
         if size == 0 {

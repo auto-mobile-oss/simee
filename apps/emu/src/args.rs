@@ -140,8 +140,8 @@ options:
                     -debug-boot, -balloon and whatever else changes the image
   -allow-suspend    let Android sleep (suspend to RAM) while its screen is off, as a phone does; adb
                     drops for as long. A console `clock step` of 5 minutes or more then passes as
-                    sleep: the clock moves, uptime doesn't. Apple silicon only so far. For every boot
-                    of one AVD: simee.suspend=allow in its config.ini. -prop qemu.allowsuspend=1 is
+                    sleep: the clock moves, uptime doesn't. Not for arm64 images on Linux yet. For every
+                    boot of one AVD: simee.suspend=allow in its config.ini. -prop qemu.allowsuspend=1 is
                     the same
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
@@ -149,7 +149,8 @@ options:
                     in QEMU instead, on KVM or in its TCG, for one release, and has -provision
                     fetch a QEMU
   -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
-                    sync once when the machine stops) or fsync
+                    sync once when the machine stops) or fsync; SIMEE_DISK_CACHE sets it
+                    for a boot without the flag
   -gpu MODE         rendering mode, default auto (host GPU through MoltenVK):
                       auto, host     host GPU through MoltenVK, software if that fails
                       lavapipe, swangle, angle_indirect
@@ -515,6 +516,9 @@ impl std::error::Error for UnknownOption {}
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
     let mut o = Opts::default();
+    if let Some(v) = std::env::var(DISK_CACHE_VAR).ok().filter(|v| !v.is_empty()) {
+        o.disk_fsync = disk_fsync(DISK_CACHE_VAR, &v)?;
+    }
     let mut it = args.into_iter();
     // A stray argument goes to the last flag when that one was ignored.
     let mut tail = false;
@@ -697,11 +701,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 o.net_segment = Some(v.parse().map_err(|e| anyhow::anyhow!("invalid -net-segment value '{v}': {e}"))?);
             }
             "disk-cache" => {
-                o.disk_fsync = match value(flag)?.as_str() {
-                    "fsync" | "writethrough" | "safe" => true,
-                    "unsafe" | "writeback" | "none" => false,
-                    other => bail!("-disk-cache takes unsafe or fsync, not '{other}'"),
-                }
+                o.disk_fsync = disk_fsync("-disk-cache", &value(flag)?)?;
             }
             "create-avd" => o.create_avd = Some(value(flag)?),
             "profile" => {
@@ -792,6 +792,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
         bail!("-profile full chooses a boot's display; -create-avd makes a full-screen AVD without -profile");
     }
     Ok(o)
+}
+
+/// The variable that sets `-disk-cache` for a boot without the flag, such as every one `simee boot` starts (#5618).
+const DISK_CACHE_VAR: &str = "SIMEE_DISK_CACHE";
+
+/// Whether the disk cache mode `v`, given by `from`, has the guest's flushes fsync on the host.
+fn disk_fsync(from: &str, v: &str) -> Result<bool> {
+    match v {
+        "fsync" | "writethrough" | "safe" => Ok(true),
+        "unsafe" | "writeback" | "none" => Ok(false),
+        other => bail!("{from} takes unsafe or fsync, not '{other}'"),
+    }
 }
 
 /// Stock's variable for `-feature`'s names.
@@ -942,6 +954,14 @@ fn parse_prop(v: &str) -> Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_disk_cache_is_a_mode_by_name_and_an_error_says_where_it_came_from() {
+        assert!(disk_fsync("-disk-cache", "fsync").expect("fsync"));
+        assert!(!disk_fsync(DISK_CACHE_VAR, "unsafe").expect("unsafe"));
+        let err = disk_fsync(DISK_CACHE_VAR, "sometimes").expect_err("no such mode").to_string();
+        assert!(err.contains("SIMEE_DISK_CACHE") && err.contains("sometimes"), "{err}");
+    }
 
     #[test]
     fn props_are_name_value_pairs_in_order() {
