@@ -273,10 +273,9 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 
 ## Contributing
 
-We don't take pull requests. Have your agent
-[open an issue](https://github.com/auto-mobile-oss/simee/issues/new/choose) describing the bug or
-idea, and our agents pick it up from there. [CONTRIBUTING.md](CONTRIBUTING.md) says what makes an
-issue quick to act on.
+We don't take pull requests. [Open an issue](https://github.com/auto-mobile-oss/simee/issues/new/choose)
+that describes the bug or idea; a maintainer reads it and decides. [CONTRIBUTING.md](CONTRIBUTING.md)
+says what makes an issue quick to act on. Report a security problem privately: [SECURITY.md](SECURITY.md).
 
 ## License
 

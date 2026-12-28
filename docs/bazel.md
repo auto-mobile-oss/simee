@@ -8,11 +8,11 @@ x86_64 Linux build machine on Fly.io. Cargo stays the build every check and rele
 
 ```bash
 bazel test //crates/... //apps/...                 # the unit tests, on this machine
-bazel test --config=rbe //crates/... //apps/...    # the same, compiled and run on grotz (Linux x86_64)
+bazel test --config=rbe-rust //crates/... //apps/... # the same, compiled and run on grotz (Linux x86_64)
 scripts/bazel-gen.py                               # rewrite the BUILD files after a Cargo change
 ```
 
-`bazelisk`, or any `bazel` that reads `.bazelversion`, is the only thing to install. `--config=rbe`
+`bazelisk`, or any `bazel` that reads `.bazelversion`, is the only thing to install. `--config=rbe-rust`
 needs a Linux x86_64 client. From a Mac, the test that runs locally (below) can't use the Linux
 tools that grotz built.
 
@@ -56,6 +56,17 @@ open. It answered again when Bazel gave up on those calls, after the 10 minutes 
 machines don't help with that. `--config=cache` now allows a cache call 60 s, Bazel's default, so the same stop should cost
 about a minute; that holds for `--config=rbe` too, since the limit doesn't count the time an action runs. Bazel fails a build whose first call, for
 the server's capabilities, is never answered.
+
+### Backtraces from grotz
+
+`--config=rbe-rust` links programs without symbol names, because grotz's cache is full and they are much of it. A full
+build stores 2.25 GB with it and 3.10 GB without, the programs 1.10 GB and 1.95 GB (2026-12-28, the same 1,537 files;
+all 44 test targets pass both ways). A test that panics on grotz still prints its message with file and line, but its
+backtrace has no function names. To see them, run the test here:
+
+```bash
+RUST_BACKTRACE=1 cargo test -p <crate> <test name>
+```
 
 ## What it covers
 
@@ -230,10 +241,11 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   Coil and the Compose BOM (85 artifacts changed): every version equal but two. AndroidX's constraints
   ask for `lifecycle-service` 2.11.0 and `viewpager2` 1.1.0-beta02 beside the versions Bazel has of
   their siblings; Gradle resolved each module alone, where they don't meet, at 2.6.2 and 1.0.0.
-- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages.
+- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages, and the
+  templates of stamped apps carry the same list with the license texts as `assets/licenses.txt` (#5713).
   Bazel collects them from the app's dependencies (`third_party_notices`, `bazel/android/notices.bzl`),
-  and `protoviewer/notices.json` says what each one's POM does: name, owner, license. The pin script writes
-  that file when it re-pins. The app's build fails when the file isn't exactly what the app packages,
+  and each app's `notices.json` says what each one's POM does: name, owner, license. The pin script writes
+  those files when it re-pins. An app's build fails when its file isn't exactly what the app packages,
   when an artifact declares no license, or when a license isn't in `protoviewer/license-config/licenses/`:
   read a new license first, then add its full text there and its pattern to `bazel/android/notices.py`'s
   `SPDX`. A POM doesn't say what a native library was built from, or that a project's own files name

@@ -85,6 +85,9 @@
 - `ios-matrix.sh` (every iOS feature on one device: the `docs/ios-versions.md` table)
 - `ios-safe-areas.sh` (measures what iOS reports about a device type's display, #1511: safe-area insets and `_exclusionArea` in portrait and both landscapes on a throwaway simulator, the sources of `sim_core::ios_display`'s table)
 - `ios-step-bench.py` (per-step latency of a booted device through `simee serve` over one persistent connection: median and p90 of tap, screenshot, screenshot to a file and tap then screenshot)
+- `issue-gate.sh` (the hook `.claude/settings.json` runs on shell commands and page loads: it hands the few that could read GitHub text to `issue_gate.py`, which allows, denies or asks; docs/development.md "Issues from outside")
+- `issue_gate.py` (reads the shell command, URL or MCP call without running it, and looks up who wrote what it would print)
+- `issues.py` (issues, comments and reviews with only the text of the logins in `.github/trusted-authors`: `show N`, `list`, `search`; `--outside` prints one number whole, which the hook has the owner approve)
 - `kvm-smoke.sh` (the KVM backend's boot smoke test: `emu-vmm` boots an arm64 kernel on the stock board and the guest powers off through PSCI once init has run on every vCPU; emulated under QEMU TCG by default, `--native` with `/dev/kvm`)
 - `live-demo.sh` (the website's live demo: streams running Android devices (one under emu, one under the SDK's emulator) to the demo relay over WHIP with ffmpeg)
 - `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)
@@ -102,7 +105,7 @@
 - `pool-check.sh` (device pools on real devices, #2466: per platform a pool of 4 it creates is warmed, loses two members, serves a session, is reaped, drained and deleted, under a state directory of its own)
 - `post-merge-verify.sh` (run by hand: rebuilds `origin/main` in a worktree of its own, runs `check.sh --quick` with every test, then restarts what `start NAME CMD` runs from that build; docs/development.md "What runs after a merge")
 - `publish.sh` (publishes every publishable workspace crate whose version is not yet on crates.io, safe to rerun; `--dry-run` packages without uploading; run by `release.yml`)
-- `pytests/` (Python unittests that `pythonTest` and `python3 -I -m unittest discover -s scripts/pytests` run: `test_ci_scope.py` runs `ci-scope.py check`, so a runner of Python tests, such as mek, checks the scopes too)
+- `pytests/` (Python unittests that `pythonTest` and `python3 -I -m unittest discover -s scripts/pytests` run: `test_ci_scope.py` runs `ci-scope.py check`, so a runner of Python tests, such as mek, checks the scopes too; `test_issue_gate.py`: `issues.py` and its hook against a fake `gh`)
 - `python-client.sh`: the Python client's linters (`clients/python`): ruff, its formatter and mypy from `uv.lock`; `--fix` applies them, `--require` fails without uv
 - `qemu-deps.sh` (checks in a second that this host can build QEMU: tools, pkg-config libraries, Python venv and tomli; names what is missing and prints the apt-get line (`--for build` is qemu-build.sh's list, `--for bench` adds soft-host.sh's flex, bison and libfdt); `bench/soft-host.sh` and `bench/cloud-host.sh` run it before any build round when given `--build-qemu`, #4388)
 - `qemu-build.sh` (builds simee's patched QEMU for `EMU_X86_BOARD=qemu` (pinned release, SHA-256 checked, plus `qemu/patches/`) as `qemu-system-x86_64`, cached under `~/.cache/simee/qemu`; `--no-patches`, `--only`, `--also`, `--configure`)
@@ -164,6 +167,7 @@
 - `x86-boot-stage.sh` (the boot stages an x86 console log reached and the furthest, for `windows-x86-boot.yml`'s and `linux-x86-boot.yml`'s summaries) (#2250)
 - `x86-coherence-mistakes.sh` (plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the coherence test that has to find it; `--check` only says which patches don't apply; `x86-coherence-nightly.yml` runs it; `test-x86-coherence-mistakes.sh` tests it with a stub cargo)
 - `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)
+- `test-issue-gate.sh`: `issues.py` and its hook on planted hostile issues (`pytests/test_issue_gate.py`)
 - `test-lint.sh`: `lint.sh` against a fixture repository, each installed linter passing a clean tree and failing one seeded defect
 - `xcode-env.sh` (sourced: sets `DEVELOPER_DIR` when the selected Xcode can't build for the simulator and an installed one can, in the order `sim_core::xcode` uses)
 - `test-repo-rules.sh`: `repo-rules.sh` on a copy of the rule-read files: the rules pass, a planted `unsafe`, a drifted nextest version and an unpinned CI tool each fail (#4004)

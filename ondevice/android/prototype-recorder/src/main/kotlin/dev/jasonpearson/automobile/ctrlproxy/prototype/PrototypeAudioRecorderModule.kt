@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -87,7 +88,11 @@ class PrototypeRecordingFiles(private val directory: File) {
  * to collect it deletes it. A prototype that is hidden or reaches the time limit stops recording
  * and keeps what it has for `stop`.
  *
- * Only CtrlProxy's overlay registers this. ProtoViewer's privacy policy says it records no sound.
+ * A host with an Activity gives a [permission] source, and `start` then asks for the microphone with
+ * Android's own dialog (#5704). An overlay has none, so there the user or a host grants it first.
+ *
+ * CtrlProxy and the apps of `prototype_stamp` register this. ProtoViewer's privacy policy says it
+ * records no sound, so it doesn't even link this module.
  */
 class PrototypeAudioRecorderModule
 private constructor(
@@ -97,6 +102,8 @@ private constructor(
   private val lookup: (String) -> PrototypeMediaItem?,
   private val io: CoroutineContext,
   private val nowMs: () -> Long,
+  private val permission: PrototypePermissionsSource?,
+  private val denied: String,
   /** The module whose recording holds the microphone, shared by every session. */
   private val recording: AtomicReference<PrototypeAudioRecorderModule?>,
   private val scope: CoroutineScope?,
@@ -105,7 +112,9 @@ private constructor(
   PrototypePerRuntimeModule,
   PrototypeSpecAwareModule,
   PrototypeForegroundAwareModule,
+  PrototypePromptingModule,
   PrototypeScriptedResultModule {
+  @Suppress("LongParameterList") // Every collaborator is a seam a host or a test fills in.
   constructor(
     microphone: PrototypeMicrophone,
     files: PrototypeRecordingFiles,
@@ -113,7 +122,22 @@ private constructor(
     lookup: (String) -> PrototypeMediaItem?,
     io: CoroutineContext = Dispatchers.IO,
     nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
-  ) : this(microphone, files, keeper, lookup, io, nowMs, AtomicReference(), null)
+    /** What asks the user for the microphone; null where nothing can show a dialog. */
+    permission: PrototypePermissionsSource? = null,
+    /** What a `start` without the permission says. */
+    denied: String = "Microphone permission denied",
+  ) : this(
+    microphone,
+    files,
+    keeper,
+    lookup,
+    io,
+    nowMs,
+    permission,
+    denied,
+    AtomicReference(),
+    null,
+  )
 
   private inner class Take(val file: File, val maxMs: Long) {
     lateinit var handle: PrototypeMicrophoneRecording
@@ -137,13 +161,52 @@ private constructor(
   private val lock = Any()
   private var take: Take? = null
   private var prototype: String? = null
-  private var closed = false
+  @Volatile private var closed = false
   @Volatile private var visible = true
 
   override fun session(scope: CoroutineScope) =
-    PrototypeAudioRecorderModule(microphone, files, keeper, lookup, io, nowMs, recording, scope)
+    PrototypeAudioRecorderModule(
+      microphone,
+      files,
+      keeper,
+      lookup,
+      io,
+      nowMs,
+      permission?.session(),
+      denied,
+      recording,
+      scope,
+    )
 
   override fun availability() = PlatformAvailability.Ready
+
+  /** Asks for the microphone before a `start` that lacks it, where [permission] can. */
+  override suspend fun authorize(call: PlatformCall): PlatformCallResult? {
+    val source = permission
+    if (source == null || call.call != START || microphone.granted()) return null
+    // `start` says so itself when it can't record for another reason.
+    if (closed || !visible) return null
+    val outcome = source.request().first()
+    return when {
+      outcome == PrototypePermissionOutcome.Cancelled ->
+        failure(PlatformErrorCode.CANCELLED, "Microphone permission prompt cancelled")
+      microphone.granted() -> null
+      outcome == PrototypePermissionOutcome.Busy -> busy("Another permission prompt is open")
+      outcome == PrototypePermissionOutcome.Status(PrototypePermissionState.UNAVAILABLE) -> {
+        discard(UNAVAILABLE)
+        failure(
+          PlatformErrorCode.UNAVAILABLE,
+          "Can't ask for the microphone: the app doesn't declare it, isn't in front, or the device has none",
+        )
+      }
+      else -> refusedPermission()
+    }
+  }
+
+  private fun refusedPermission(): PlatformCallResult {
+    discard(PERMISSION_DENIED)
+    return failure(PlatformErrorCode.PERMISSION_DENIED, denied)
+  }
 
   override suspend fun call(call: PlatformCall): PlatformCallResult =
     when (call.call) {
@@ -173,13 +236,7 @@ private constructor(
       if (closed) return failure(PlatformErrorCode.CANCELLED, "Prototype closed")
       if (take?.let { it.lengthMs == null } == true) return busy("A recording is already running")
       if (!visible) return failure(PlatformErrorCode.UNAVAILABLE, "The prototype is not on screen")
-      if (!microphone.granted()) {
-        discard(PERMISSION_DENIED)
-        return failure(
-          PlatformErrorCode.PERMISSION_DENIED,
-          "Microphone permission denied: grant android.permission.RECORD_AUDIO to CtrlProxy",
-        )
-      }
+      if (!microphone.granted()) return refusedPermission()
       if (!recording.compareAndSet(null, this)) return busy("Another prototype is recording")
       // One that ran into its limit and was never collected.
       take?.file?.delete()
@@ -334,11 +391,14 @@ private constructor(
       PlatformCallResult.Success(item.toJson())
     }
 
-  override fun detach() =
+  override fun detach() {
     synchronized(lock) {
       closed = true
       discard()
     }
+    // Ends a wait for the user's answer.
+    permission?.close()
+  }
 
   override fun close() = detach()
 
@@ -374,6 +434,7 @@ private constructor(
     private const val CANCEL = "audioRecorder.cancel"
     private const val RECORDING = "recording"
     private const val STOPPED = "stopped"
+    private const val UNAVAILABLE = "unavailable"
     private const val PERMISSION_DENIED = "permission_denied"
     private const val ERROR = "error"
     private val NOTHING = PlatformCallResult.Success(JsonObject(emptyMap()))

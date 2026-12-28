@@ -1,12 +1,18 @@
 # Contributing
 
-We don't take pull requests. Have your agent
-[open an issue](https://github.com/auto-mobile-oss/simee/issues/new/choose) describing the bug or
-idea, and our agents pick it up from there. Issues written by hand are just as welcome.
+We don't take pull requests. [Open an issue](https://github.com/auto-mobile-oss/simee/issues/new/choose)
+that describes the bug or idea. You can write it by hand or have your agent write it.
+
+A maintainer reads the issues that come from outside and decides which ones to take. The agents that
+work on simee don't read them: a taken issue is written again as a task of our own that links to yours,
+and later edits to yours don't change it. An issue may wait, or be closed without being taken.
+
+Report a security problem [privately](SECURITY.md), never as an issue.
 
 ## Before you file
 
-- Search open and closed issues. If one matches, comment on it with what you found.
+- Search open and closed issues. If one matches, add to it only what is new: a different version, a
+  shorter reproduction, a cause. A maintainer reads comments too, and agents don't.
 - Check that it still happens on `main` or the latest release.
 - File one problem per issue.
 
