@@ -9,10 +9,21 @@ import threading
 import weakref
 from contextlib import contextmanager
 from types import TracebackType
-from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Tuple, Type, TypeVar, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Type, TypeVar, Union
 
 from ._methods import Methods
-from .errors import ApiError, ConnectError, ProtocolError, SimeeError, from_reply
+from .errors import (
+    ApiError,
+    ConnectError,
+    DirectoriesDiffer,
+    NotInstalled,
+    OtherVersionInstalled,
+    ProtocolError,
+    SimeeError,
+    SimeeTooOld,
+    from_reply,
+)
+from .install import DIRECTORIES, UNLISTED, Found, PathArg, absolute, find_simee, install_simee
 
 _WINDOWS = sys.platform == "win32"
 
@@ -25,9 +36,9 @@ START_S = 20.0
 T = TypeVar("T")
 
 
-def default_endpoint() -> str:
+def default_endpoint(state_dir: Optional[PathArg] = None) -> str:
     """`$SIMEE_SOCKET`, else `simee.sock` in an absolute `$SIMEE_STATE_DIR`, else
-    `$TMPDIR/simee.sock`, as the server picks it.
+    `$TMPDIR/simee.sock`, as the server picks it. `state_dir` stands for `$SIMEE_STATE_DIR`.
 
     On Windows the default pipe is named for the account's SID, which this package does not
     look up: set `SIMEE_SOCKET` there.
@@ -37,7 +48,7 @@ def default_endpoint() -> str:
         return given
     if _WINDOWS:
         raise ConnectError("set SIMEE_SOCKET to the server's pipe name: the default one is named for your SID")
-    state = os.environ.get("SIMEE_STATE_DIR")
+    state = absolute(state_dir) if state_dir else os.environ.get("SIMEE_STATE_DIR")
     if state and os.path.isabs(state):
         path = os.path.join(state, "simee.sock")
         if len(path.encode()) <= (107 if sys.platform.startswith("linux") else 103):
@@ -50,11 +61,12 @@ def default_endpoint() -> str:
     return os.path.join(os.environ.get("TMPDIR") or "/tmp", "simee.sock")
 
 
-def _start_server(endpoint: str, simee: str) -> None:
+def _start_server(endpoint: str, simee: str, directories: Dict[str, str]) -> None:
     """Have the CLI start `simee serve` on `endpoint`, as its own `--autostart` does: detached, one
-    server for commands started together, its log and PID in `<state dir>/serve/`.
+    server for commands started together, its log and PID in `<state dir>/serve/`. `directories` are
+    the variables that name the caller's.
     """
-    env = {**os.environ, "SIMEE_SOCKET": endpoint, "SIMEE_REQUIRE_SERVER": "1"}
+    env = {**os.environ, **directories, "SIMEE_SOCKET": endpoint, "SIMEE_REQUIRE_SERVER": "1"}
     env.pop("SIMEE_IN_PROCESS", None)
     try:
         # Any command a server answers will do; `form-factors` needs no device.
@@ -120,8 +132,13 @@ class Client(Methods):
     `session_close` or the client's `close()`: the server releases a session about 10 seconds after
     its last heartbeat, and 2 minutes after the last call that carries its `owner`.
 
-    With `start`, connecting starts a server when none answers: `True` runs the `simee` on `PATH`, a
-    string is the executable's path. The server keeps running when the client is gone.
+    With `start`, connecting starts a server when none answers, and the server keeps running when the
+    client is gone. `True` runs the `simee` that `find_simee` finds; a path, or `executable`, names it.
+    With `install` too, a missing one is downloaded first (`install_simee`, with `version`, `replace`,
+    `release_url`, `install_dir` and `download_dir`); without it nothing ever is. `found` is the one that was started.
+
+    The directories are simee's own options (docs/clients.md has the table): a server started here gets
+    them, and one that is running already must use the same ones, else connecting raises `DirectoriesDiffer`.
     """
 
     def __init__(
@@ -130,10 +147,52 @@ class Client(Methods):
         timeout: Optional[float] = None,
         heartbeat: float = HEARTBEAT_S,
         start: Union[bool, str] = False,
+        *,
+        executable: Optional[PathArg] = None,
+        version: Optional[str] = None,
+        install: bool = False,
+        replace: bool = False,
+        release_url: Optional[str] = None,
+        install_dir: Optional[PathArg] = None,
+        state_dir: Optional[PathArg] = None,
+        cache_dir: Optional[PathArg] = None,
+        download_dir: Optional[PathArg] = None,
+        run_dir: Optional[PathArg] = None,
+        avd_dir: Optional[PathArg] = None,
+        android_sdk_dir: Optional[PathArg] = None,
+        ios_device_set: Optional[PathArg] = None,
+        xcode_dir: Optional[PathArg] = None,
     ) -> None:
-        self.endpoint = endpoint or default_endpoint()
+        if not start and (install or executable):
+            raise ValueError("`install` and `executable` say which simee to start: they need `start=True`")
+        if isinstance(start, str) and start != "simee":
+            if executable:
+                raise ValueError("`start` and `executable` both name a simee: use one")
+            executable = start
+        if install and executable:
+            raise ValueError("`install` puts a release into `install_dir`, never over a named executable: use one")
+        self.endpoint = endpoint or default_endpoint(state_dir)
         self.timeout = timeout
-        self._start = "simee" if start is True else start
+        self._start = bool(start)
+        self._executable = executable
+        self._version = version.removeprefix("v") if version else None
+        self._install = install
+        self._replace = replace
+        self._release_url = release_url
+        self._install_dir = install_dir
+        given = {
+            "state_dir": state_dir,
+            "cache_dir": cache_dir,
+            "download_dir": download_dir,
+            "run_dir": run_dir,
+            "avd_dir": avd_dir,
+            "android_sdk_dir": android_sdk_dir,
+            "ios_device_set": ios_device_set,
+            "xcode_dir": xcode_dir,
+        }
+        self._directories = {option: absolute(path) for option, path in given.items() if path}
+        # The simee this client started, and which rule found it; `None` when a server was running.
+        self.found: Optional[Found] = None
         self._conn: Any = None
         self._buf = b""
         self._ids = itertools.count(1)
@@ -160,11 +219,85 @@ class Client(Methods):
             except (FileNotFoundError, ConnectionRefusedError):
                 if not self._start:
                     raise
-                _start_server(self.endpoint, self._start)
+                self._start_found()
                 self._conn = self._open()
         except OSError as e:
             raise ConnectError(f"no simee server at {self.endpoint}: {e} (start one with `simee serve`)") from e
         self._buf = b""
+        if self._directories:
+            try:
+                self._check_directories()
+            except BaseException:
+                self._disconnect()
+                raise
+
+    def _start_found(self) -> None:
+        """Start a server with the simee the options name, installing it first when they ask for that."""
+        found = self._find()
+        flags: List[str] = []
+        variables: Dict[str, str] = {}
+        for option, variable, flag, _ in DIRECTORIES:
+            if option in self._directories:
+                variables[variable] = self._directories[option]
+                flags += [flag, self._directories[option]]
+        if flags:
+            # An older simee would ignore the variables and write elsewhere. It refuses the flags.
+            try:
+                done = subprocess.run([found.path, *flags, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=START_S)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                raise NotInstalled(f"{found.path} doesn't run: {e}") from e
+            if done.returncode != 0:
+                why = done.stderr.decode(errors="replace").strip().split("\n")[0]
+                raise SimeeTooOld(f"{found.path} (simee {found.version}) doesn't take {', '.join(self._directories)}: {why}")
+        _start_server(self.endpoint, found.path, variables)
+        self.found = found
+
+    def _find(self) -> Found:
+        def install() -> Found:
+            return install_simee(self._install_dir, self._version, self._replace, self._directories.get("download_dir"), self._release_url)
+
+        if self._install and self._install_dir:
+            return install()
+        try:
+            found = find_simee(self._executable, self._install_dir)
+        except NotInstalled:
+            if not self._install:
+                raise
+            return install()
+        if self._version and found.version != self._version:
+            raise OtherVersionInstalled(f"{found.path} ({found.by}) is simee {found.version}, not {self._version}", found.path, found.version)
+        return found
+
+    def _check_directories(self) -> None:
+        """Raise unless the server uses the directories the caller named."""
+        try:
+            reply, _ = self._exchange("identity", {}, False)
+        except OSError as e:
+            raise ConnectError(f"the connection to {self.endpoint} failed: {e}") from e
+        identity = reply.get("result")
+        if reply.get("ok") is not True:
+            failed = from_reply(reply)
+            if failed.code != "unknown_method":
+                raise failed
+        rows = identity.get("directories") if isinstance(identity, dict) else None
+        if not isinstance(rows, list):
+            version = identity.get("version") if isinstance(identity, dict) else None
+            raise SimeeTooOld(f"the server at {self.endpoint} (simee {version or 'of an unknown version'}) doesn't say which directories it uses")
+        paths = {row.get("name"): row.get("path") for row in rows if isinstance(row, dict)}
+        differences: Dict[str, Tuple[str, Optional[str]]] = {}
+        for option, _, _, name in DIRECTORIES:
+            asked = self._directories.get(option)
+            if asked is None or option in UNLISTED:
+                continue
+            if name not in paths:
+                raise SimeeTooOld(f"the server at {self.endpoint} doesn't know {option}")
+            # simee resolves some symlinks itself (`/tmp` on macOS).
+            uses = paths[name]
+            if uses is None or (absolute(uses) != asked and os.path.realpath(uses) != os.path.realpath(asked)):
+                differences[option] = (asked, uses)
+        if differences:
+            each = "; ".join(f"{option} is {uses or 'not set'}, not {asked}" for option, (asked, uses) in differences.items())
+            raise DirectoriesDiffer(f"the server at {self.endpoint} uses other directories: {each}", differences)
 
     def _open(self) -> Any:
         if _WINDOWS:
@@ -220,15 +353,8 @@ class Client(Methods):
             )
         with self._lock:
             self.connect()
-            request_id = next(self._ids)
-            request: Dict[str, Any] = {"id": request_id, "method": method, "params": params or {}}
-            if binary:
-                request["binary"] = True
             try:
-                self._conn.sendall(json.dumps(request).encode() + b"\n")
-                line = self._read_line()
-                reply = self._parse(line, request_id)
-                data = self._read_exact(reply["binary"]) if isinstance(reply.get("binary"), int) else None
+                reply, data = self._exchange(method, params or {}, binary)
             except (OSError, ConnectError) as e:
                 self._disconnect()
                 if isinstance(e, ConnectError):
@@ -242,6 +368,16 @@ class Client(Methods):
         elif method == "session_close":
             self._stop_heartbeat(str((params or {}).get("session")))
         return result, data
+
+    def _exchange(self, method: str, params: Dict[str, Any], binary: bool) -> Tuple[Dict[str, Any], Optional[bytes]]:
+        """Send one request on the open connection and read its response, and the raw bytes after it."""
+        request_id = next(self._ids)
+        request: Dict[str, Any] = {"id": request_id, "method": method, "params": params}
+        if binary:
+            request["binary"] = True
+        self._conn.sendall(json.dumps(request).encode() + b"\n")
+        reply = self._parse(self._read_line(), request_id)
+        return reply, self._read_exact(reply["binary"]) if isinstance(reply.get("binary"), int) else None
 
     def _start_heartbeat(self, session: str) -> None:
         stop = self._beats[session] = threading.Event()
