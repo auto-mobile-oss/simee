@@ -1050,6 +1050,9 @@ At most 3600 each; a running server keeps the windows it started with.
   members booted, and a session would find room under the ceiling or a running device nobody holds.
   `capacity` counts neither the per-form-factor caps nor the host's load: `admission_check` does.
 
+`scripts/ci/service-host.sh` checks all of this on Linux: a unit and one file, `/readyz` while a golden is missing and while
+the ceiling is full, and a session that goes on after the server is killed. The macOS unit has not been checked that way.
+
 Set `mcp.http` in the file for `--command mcp`: without it `simee mcp` speaks on stdin, which a service
 doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--http` beside them.
 
