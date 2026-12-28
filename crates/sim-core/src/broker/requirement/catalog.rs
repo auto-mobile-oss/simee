@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::family::{find_family, generation, unknown};
 use super::{Precision, Refusal};
 use crate::form_factor::FormFactor;
 use crate::platform::{Platform, SubPlatform};
@@ -125,6 +126,25 @@ impl Catalog {
                 }
             }
         }
+    }
+
+    /// The newest current hardware of a family (`iPad mini`), with its form factor.
+    pub fn newest_in_family(&self, platform: Platform, name: &str) -> Result<(String, FormFactor), Refusal> {
+        let all: Vec<(&str, &str, FormFactor)> = match platform {
+            Platform::Ios => {
+                let current = self.device_types.iter().filter(|d| d.current);
+                current.map(|d| (d.id.as_str(), d.model_identifier.as_deref().unwrap_or_default(), d.form_factor)).collect()
+            }
+            Platform::Android => {
+                let current = self.profiles.iter().filter(|p| p.current);
+                current.filter_map(|p| Some((p.id.as_str(), "", p.form_factor?))).collect()
+            }
+        };
+        let newest = all
+            .iter()
+            .filter(|(id, ..)| find_family(platform, id, name).is_some())
+            .max_by_key(|(id, model, _)| generation(platform, id, model));
+        newest.map(|(id, _, ff)| ((*id).to_owned(), *ff)).ok_or_else(|| unknown(platform, name, all.iter().map(|(id, ..)| *id)))
     }
 
     pub(super) fn device_type(&self, id: &str) -> Option<&DeviceType> {

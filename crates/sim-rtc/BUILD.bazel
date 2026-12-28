@@ -6,4 +6,5 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-rtc",
     crate_name = "sim_rtc",
+    crate_features = ["testing", "tls"],
 )

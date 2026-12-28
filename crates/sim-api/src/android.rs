@@ -327,7 +327,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             // The signers the installed app must have, and the uninstall that gets past a refusal (#4780).
             let guard = crate::install_guard::Guard::read(p, plan.existing.is_some(), plan.options.user.is_some())?;
             // `if_changed` and `reset_data` (#3051): skip an identical build, clear the app's data.
-            let mut check = crate::install_check::Android::read(p, &plan.files, plan.existing.is_some(), plan.options.user.is_some())?;
+            let mut check = crate::install_check::Android::read(p, &plan.files, plan.existing.as_deref(), plan.options.user.is_some())?;
             if let Some(c) = check.as_mut()
                 && let Some(skipped) = c.skip(&d.adb(android)?, &d.info.udid)?
             {
@@ -1920,12 +1920,16 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             }))
         }
         "shutdown" => {
+            // The guest's files first (#5618): the emulator ends the machine as a power cut does.
+            let sync = opt_bool(p, "sync")?.unwrap_or(true) && d.running.is_some();
+            let unsynced = if sync { android.sync_guest(&d, sim_android::SYNC_WAIT).err() } else { None };
             // A device that isn't running is already shut down (#4205).
-            let out = sim_core::already::settle(null(android.shutdown(&d)), sim_core::already::not_running);
-            if out.is_ok() {
-                crate::android_screen_lock::forget(&d);
-            }
-            out
+            let out = sim_core::already::settle(null(android.shutdown(&d)), sim_core::already::not_running)?;
+            crate::android_screen_lock::forget(&d);
+            Ok(match unsynced {
+                Some(why) if out.is_null() => json!({"synced": false, "sync_error": why}),
+                _ => out,
+            })
         }
         // Parking freezes the guest's clock over emu's console (#2717).
         "park" => crate::android_park::park(&android, &d, p, |check| settle(&android, &d, check)),
@@ -4463,6 +4467,17 @@ mod tests {
         assert_eq!(tail[1], format!("install-multiple -r {} {}", a.display(), b.display()));
         assert_eq!(tail[2], "shell pm install-existing --user 10 com.example.app");
 
+        // One app's data cleared by its id, with no build (#5513).
+        let out = run(&mut s, "install", json!({"existing": "com.example.app", "reset_data": true, "backend": "stock"})).expect("cleared");
+        assert_eq!(
+            (&out["existing"], &out["reset_data"], &out["skipped"]),
+            (&json!("com.example.app"), &json!(true), &json!(false)),
+            "{out}"
+        );
+        let calls = adb.calls();
+        let at = |c: &str| calls.iter().rposition(|x| x == c).unwrap_or_else(|| panic!("{c}: {calls:?}"));
+        assert!(at("shell pm install-existing com.example.app") < at("shell pm clear --user 0 com.example.app"));
+
         let e = run(&mut s, "install", json!({"path": down, "backend": "stock"})).expect_err("downgrade refused");
         assert!(e.contains("downgrade refused") && e.contains("`downgrade: true`"), "{e}");
         let e = run(&mut s, "install", json!({"path": a, "backend": "native"})).expect_err("no client");
@@ -4471,6 +4486,8 @@ mod tests {
         for (p, why) in [
             (json!({"existing": "com.a.b", "path": a}), "takes no `path`"),
             (json!({"existing": "com.a.b", "grant_all": true}), "`user` only"),
+            (json!({"existing": "com.a.b", "if_changed": true, "reset_data": true}), "has none of"),
+            (json!({"existing": "com.a.b", "user": 10, "reset_data": true}), "user 0"),
             (json!({"path": a, "user": "me"}), "user id"),
             (json!({"path": a, "downgrade": "yes"}), "true or false"),
             (json!({"path": root.join("x.aab"), "paths": [a]}), "installs alone"),
@@ -5209,6 +5226,46 @@ mod tests {
         assert!(run(&mut s, "uninstall", json!({"bundle_id": "bad name"})).is_err());
         assert!(off(&mut s, "screenshot").expect_err("not running").contains("isn't running"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_shutdown_has_the_guest_write_its_files_first() {
+        let synced = |adb: &FakeAdb| adb.calls().iter().filter(|c| *c == "shell sync").count();
+        let rig = |tag: &str| {
+            let (mut s, root, adb, emulator) = session_with(tag, |android, _| {
+                android.create("dev", "system-images;android-36;google_apis;x86_64", None).expect("dev");
+            });
+            drop(emulator);
+            let dev = sim_android::testing::fake_exiting_emulator(s.android.backend(), "dev");
+            (s, root, adb, dev)
+        };
+        let stopped = |e: &FakeEmulator| e.console.lock().expect("console").iter().any(|l| l == "kill");
+        let off = |s: &mut Session, extra: Value| {
+            let mut p = json!({"device": "dev", "platform": "android"});
+            p.as_object_mut().expect("params").extend(extra.as_object().cloned().unwrap_or_default());
+            call(s, "shutdown", &p)
+        };
+
+        let (mut s, _root, adb, dev) = rig("syncs");
+        assert_eq!(off(&mut s, json!({})), Ok(Value::Null));
+        assert!(stopped(&dev) && synced(&adb) == 1, "{:?}", adb.calls());
+        // Off already: nobody to ask.
+        assert_eq!(off(&mut s, json!({})), Ok(json!({"already": true})));
+        assert_eq!(synced(&adb), 1);
+
+        let (mut s, _root, adb, dev) = rig("nosync");
+        assert!(off(&mut s, json!({"sync": "no"})).expect_err("not a bool").contains("sync"));
+        assert!(!stopped(&dev), "a bad parameter stops nothing");
+        assert_eq!(off(&mut s, json!({"sync": false})), Ok(Value::Null));
+        assert!(stopped(&dev) && synced(&adb) == 0, "{:?}", adb.calls());
+
+        // adb can't reach it: it stops all the same, and the answer says what may be lost.
+        let (mut s, _root, adb, dev) = rig("syncfail");
+        adb.adb_error("error: device offline");
+        let r = off(&mut s, json!({})).expect("stopped");
+        assert!(stopped(&dev));
+        assert_eq!(r["synced"], false, "{r}");
+        assert!(r["sync_error"].as_str().is_some_and(|e| e.contains("offline")), "{r}");
     }
 
     #[test]
@@ -6847,7 +6904,8 @@ mod tests {
         assert_eq!(
             fold,
             &json!({"identifier": "pixel_fold", "name": "Pixel Fold", "model": "pixel_fold", "product_family": "Android",
-                "screen_width": 2208.0, "screen_height": 1840.0, "screen_scale": 2.625, "platform": "android", "form_factor": "foldable"})
+                "screen_width": 2208.0, "screen_height": 1840.0, "screen_scale": 2.625, "platform": "android", "form_factor": "foldable",
+                "families": ["pixel_fold"]})
         );
         let families: std::collections::BTreeSet<&str> = types.iter().filter_map(|t| t["form_factor"].as_str()).collect();
         assert_eq!(families, ["auto", "foldable", "phone", "tablet", "tv", "vision", "watch"].into_iter().collect());

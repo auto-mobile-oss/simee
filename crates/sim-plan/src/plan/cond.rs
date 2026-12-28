@@ -13,7 +13,7 @@
 //! Pure: [`When::check`] and [`check_requirement`] read what they are given.
 
 use serde_json::{Map, Value};
-use sim_core::broker::requirement::{Hardware, Requirement};
+use sim_core::broker::requirement::{Hardware, OsSpec, Requirement, find_family};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::{AndroidOs, AppleOs, Platform, SubPlatform};
 
@@ -29,6 +29,8 @@ pub struct DeviceFacts {
     pub hardware: Option<String>,
     /// A dotted release (`18.2`, `15`).
     pub os_version: Option<String>,
+    /// Android: its image's API level.
+    pub api_level: Option<u64>,
 }
 
 /// A step's `when:`: every named key must hold.
@@ -225,13 +227,26 @@ pub fn check_requirement(req: &Requirement, facts: &DeviceFacts) -> Result<(), S
             Some(got) if got != a.0 => return Err(format!("hardware {}, but the device is a {}", a.0.as_str(), got.as_str())),
             Some(_) => {}
         },
+        Some(Hardware::Family(name)) => match &facts.hardware {
+            None => return Err(unknown("hardware", format!("hardware family {name}"))),
+            Some(got) if find_family(req.platform, got, name).is_none() => {
+                return Err(format!("hardware family {name}, but the device is {got}"));
+            }
+            Some(_) => {}
+        },
         Some(Hardware::Exact(id)) => match &facts.hardware {
             None => return Err(unknown("hardware", format!("hardware {id}"))),
             Some(got) if got != id => return Err(format!("hardware {id}, but the device is {got}")),
             Some(_) => {}
         },
     }
-    if let Some(os) = &req.os {
+    if let Some(os @ (OsSpec::ApiLevel(_) | OsSpec::ApiLevelMin(_))) = &req.os {
+        match facts.api_level {
+            None => return Err(unknown("API level", describe_os(os))),
+            Some(api) if os.matches_api(api) != Some(true) => return Err(format!("{}, but the device is API {api}", describe_os(os))),
+            Some(_) => {}
+        }
+    } else if let Some(os) = &req.os {
         match &facts.os_version {
             None => return Err(unknown("OS version", "an OS release".into())),
             Some(v) if !os.matches(v) => return Err(format!("an OS release {}, but the device runs {v}", describe_os(os))),
@@ -241,12 +256,13 @@ pub fn check_requirement(req: &Requirement, facts: &DeviceFacts) -> Result<(), S
     Ok(())
 }
 
-fn describe_os(os: &sim_core::broker::requirement::OsSpec) -> String {
-    use sim_core::broker::requirement::OsSpec;
+fn describe_os(os: &OsSpec) -> String {
     match os {
         OsSpec::Exact(v) => format!("exactly {v}"),
         OsSpec::Major(m) => format!("{m}.x"),
         OsSpec::Minimum(v) => format!("{v} or later"),
+        OsSpec::ApiLevel(n) => format!("API {n}"),
+        OsSpec::ApiLevelMin(n) => format!("API {n} or higher"),
     }
 }
 

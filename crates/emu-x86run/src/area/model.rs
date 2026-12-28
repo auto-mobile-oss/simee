@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use emu_hvf::GuestRam;
-use emu_x86cache::BlockId;
+use emu_x86cache::{BlockId, CacheId};
 use emu_x86walk::{Page, Size, offset_mask};
 
 use super::*;
@@ -192,7 +192,8 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
     let mut memory = ram();
     assert!(!area.obey(&memory));
     // As after a run: jumps are kept only for one code memory.
-    (area.code, area.here.code) = (1, 0..1 << 32);
+    let of = CacheId::new();
+    (area.code, area.here.code) = (Some(of), 0..1 << 32);
     let mut last = address(&mut r);
     let mut groups = [None; area::GROUPS];
     let mut dice = area.dice;
@@ -243,7 +244,7 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 let (many, one_line) = if r.one_in(8) { (8, true) } else { (r.next(4), false) };
                 for _ in 0..many {
                     let pc = if one_line { va & !63 | r.next(64) } else { va & PAGE_MASK | r.next(4096) };
-                    let block = Block { id: BlockId(0), entry: r.next(1 << 20) as u32 };
+                    let block = Block { of, id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
                     // To where it is, or the first empty place, or the first, whose address then has any place but that.
                     let ways = [0, 1, 2, 3].map(|way| (table, (area::jump_offset(pc) / 16) ^ way));
@@ -258,7 +259,7 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                     then.jumps.insert(to, [pc, u64::from(key.mode.0) | u64::from(block.entry) << 32]);
                 }
                 // Not to a page without a number.
-                area.set_jump(&Key { pc: va ^ 1 << 40, ..key }, Block { id: BlockId(0), entry: 0 });
+                area.set_jump(&Key { pc: va ^ 1 << 40, ..key }, Block { of, id: BlockId(0), entry: 0 });
                 ("a page and jumps", nothing())
             }
             15..=20 => {

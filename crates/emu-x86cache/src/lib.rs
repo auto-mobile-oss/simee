@@ -49,7 +49,7 @@ pub use cache::{Block, BlockId, Cache, Copied, Evictions, Link, Linked, PageId, 
 #[cfg(feature = "tear")]
 pub use grace::Claim;
 pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};
-pub use host::{Host, Patch};
+pub use host::{CacheId, Host, NewCode, Patch};
 pub use waited::{Timed, Took, Wait, waited};
 
 #[cfg(test)]
