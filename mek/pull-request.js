@@ -153,7 +153,7 @@ await Promise.all([
     report: "ondevice-android", // the name scripts/ci/job-scope.sh maps the job to
     when: ondevice,
     command: "test",
-    configs: ["android", "ci"],
+    configs: ["android", "ci", "mek"],
     targets: [
       "//ondevice/android:apks",
       "//ondevice/android:dependency_boundaries",
