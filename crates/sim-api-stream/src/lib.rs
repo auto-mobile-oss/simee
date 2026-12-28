@@ -370,6 +370,11 @@ pub fn stop_all() {
     }
 }
 
+/// How many streams of this process run now.
+pub fn running() -> usize {
+    GLOBAL.get().map_or(0, |s| s.running())
+}
+
 /// The process's streams, on the host's encoder, `simee-rtc` and the method table, with the thread that
 /// stops streams whose lease lapsed.
 fn global<C: Ctx>() -> &'static Arc<Streams> {
@@ -886,6 +891,11 @@ impl Streams {
                 let _ = handle.join();
             }
         }
+    }
+
+    /// How many haven't ended.
+    pub fn running(&self) -> usize {
+        self.entries().values().filter(|e| !e.shared.lock().ended).count()
     }
 
     /// The stream's status; renews its lease unless it has ended.
@@ -2125,11 +2135,12 @@ mod tests {
         f.clock.advance(Duration::from_secs(25));
         f.streams.reap();
         assert_eq!(f.call("streams", json!({})).expect("streams").as_array().map(Vec::len), Some(1), "renewed: still running");
-        assert_eq!(f.whip.log(), [format!("POST {URL}")]);
+        assert_eq!((f.whip.log(), f.streams.running()), (vec![format!("POST {URL}")], 1));
         f.clock.advance(Duration::from_secs(6));
         // Any stream call reaps first; the lease thread does the same on its own.
         assert_eq!(f.call("streams", json!({})).expect("streams"), json!([]));
         assert_eq!(f.whip.log(), [format!("POST {URL}"), format!("DELETE {URL}/session-0")]);
+        assert_eq!(f.streams.running(), 0);
         let err = f.call("stream_status", json!({"stream_id": "stream-1"})).expect_err("gone");
         assert!(err.contains("no stream `stream-1`"), "{err}");
     }
@@ -2340,6 +2351,7 @@ mod tests {
         f.whip.session(0).fire(PublisherEvent::Disconnected);
         let ended = f.wait_for("stream-1", |s| s["state"] == "ended");
         assert_eq!(ended["reason"], "the WHIP peer disconnected");
+        assert_eq!(f.streams.running(), 0, "still listed, no longer running");
         assert_eq!(f.whip.log().last(), Some(&format!("DELETE {URL}/session-0")));
         f.clock.advance(Duration::from_secs(10));
         assert_eq!(f.status("stream-1")["lease_expires_in_s"], 20.0, "an ended stream's lease isn't renewed");

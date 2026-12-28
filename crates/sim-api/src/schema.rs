@@ -253,6 +253,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ceiling" => Int,
         "android" | "ios" | "android_vcpus" | "android_boots" | "ios_boots" if method == "farm_ceiling" => Int,
         "by_form_factor" if method == "farm_ceiling" => Doc,
+        "sleep_hold" => Str,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
         "owner" => Str,
