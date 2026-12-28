@@ -120,6 +120,17 @@ SECTIONS = [
     ('Choreographer#doFrame', ('render', 'frame callbacks')),
 ]
 LOOK = 'look'
+# The values of each case that are published, and so judged by the noise budgets: fixed before a run and never changed
+# after one (docs/research/bench-protocol.md). Every other value is for finding causes. `again` validates no spec.
+START = ['send', 'load', 'render', 'first frame', 'settled', 'answered']
+PUBLISHED = {
+    'cold': ['validate', *START],
+    'new': ['validate', *START],
+    'again': START,
+    'patch': ['first frame with the change', 'last frame with the change', 'simee: patch checked', 'app: answer', 'whole call, the screen at rest'],
+}
+# In place of a time, for a start that has none.
+MISSED = 'missed'
 REST = ('', 'not explained')
 BOOT = ('load', 'runtime started')
 # A turn of the main loop that hardly ran: the app's own thread reads and checks the spec, and nothing can be drawn.
@@ -164,6 +175,17 @@ def add(into, parts):
 
 def one(spans, name, process=''):
     return next((s for s in spans if s['name'] == name and s.get('process', '') == process), None)
+
+
+def published(arm):
+    """The names of an arm's values that are published."""
+    return PUBLISHED[arm.split()[-1]]
+
+
+def missed(start):
+    """Whether the start ended before a frame showed the spec's text. On an overloaded host the program stops waiting
+    while the app still has a frame to draw, so there is no time to the first one."""
+    return one(start, 'pixels', 'app') is None
 
 
 def analyze(stamp, start):
@@ -250,7 +272,7 @@ def table(samples, arms):
     for name in names:
         cells = []
         for arm in arms:
-            got = [s['value'] for s in samples if s['arm'] == arm and s['metric'] == name]
+            got = [s['value'] for s in samples if s['arm'] == arm and s['metric'] == name and s['value'] != MISSED]
             cells.append(f'{statistics.median(got):.1f} ({min(got):.1f})' if got else '')
         bold = '**' if ': ' not in name else ''
         lines.append(f'| {bold}{name}{bold} | {" | ".join(cells)} |')
@@ -289,6 +311,9 @@ def report(records):
         if 'patch' in r:
             samples += [{'round': r['round'], 'arm': r['arm'], 'metric': name, 'value': round(value, 3), 'load1': r.get('load1')}
                         for name, value in patched(r['answer'], r['patch'])]
+            continue
+        if missed(r['start']):
+            samples.append({'round': r['round'], 'arm': r['arm'], 'metric': 'first frame', 'value': MISSED, 'load1': r.get('load1')})
             continue
         run = analyze(r['stamp'], r['start'])
         by_arm.setdefault(r['arm'], []).append((run['first_frame'], r))
@@ -395,7 +420,8 @@ def measure(args, templates, specs, work, keep):
             records.append(record)
             keep.write(json.dumps(record) + '\n')
             keep.flush()
-            print(f'{record["arm"]}: {ms(analyze(record["stamp"], start)["first_frame"]):.0f} ms', file=sys.stderr)
+            took = MISSED if missed(start) else f'{ms(analyze(record["stamp"], start)["first_frame"]):.0f} ms'
+            print(f'{record["arm"]}: {took}', file=sys.stderr)
 
     try:
         pairs = [(s, t) for s in specs for t in templates]
@@ -479,15 +505,21 @@ def main():
     arms.sort(key=lambda a: CASES.index(a.split()[-1]))
     with open(base + '.trace.json', 'w') as f:
         json.dump(traced, f)
-    summary = summarize.finish('prototype-frame', samples, before, summarize.host(), base + '.json', ' '.join(sys.argv[1:]), arms, args.note)
-    text = [f'## {case}\n\n{table(samples, [a for a in arms if a.endswith(" " + case)])}\n' for case in CASES if any(a.endswith(' ' + case) for a in arms)]
-    text.append('The three largest parts:\n')
-    text += [f'- {arm}: ' + ', '.join(f'{name} {value:.0f} ms' for name, value in largest(samples, arm)) for arm in arms if not arm.endswith(' patch')]
-    text += ['', *summary.split('\n\n', 1)[1].splitlines()]
-    with open(base + '.md', 'w') as f:
-        f.write('\n'.join(text) + '\n')
-    print('\n'.join(text))
-    return 0
+    starts = [r for r in records if 'start' in r]
+    cut = [f'{r["arm"]}, round {r["round"]}, load {r["load1"]}' for r in starts if missed(r['start'])]
+    reasons = [f'{len(cut)} of {len(starts)} starts ended before their content was drawn: ' + '; '.join(cut)] if cut else []
+    summary = summarize.finish('prototype-frame', samples, before, summarize.host(), base + '.json', ' '.join(sys.argv[1:]), arms, args.note,
+                               published=published, reasons=reasons)
+    own = [s for s in samples if s['metric'] in published(s['arm'])]
+    cases = [(case, [a for a in arms if a.endswith(' ' + case)]) for case in CASES]
+    text = [f'## {case}\n\n{table(own, of)}\n' for case, of in cases if of] + summary.split('\n\n', 1)[1].splitlines()
+    causes = [f'# {summarize.CAUSES}\n'] + [f'## {case}\n\n{table(samples, of)}\n' for case, of in cases if of] + ['The three largest parts:\n']
+    causes += [f'- {arm}: ' + ', '.join(f'{name} {value:.0f} ms' for name, value in largest(samples, arm)) for arm in arms if not arm.endswith(' patch')]
+    for path, lines in ((base + '.md', text), (base + '-causes.md', causes)):
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+    print('\n'.join([*text, '', f'Every step: {base}-causes.md ({summarize.CAUSES})']))
+    return 1 if cut else 0
 
 
 if __name__ == '__main__':

@@ -92,6 +92,12 @@ class Screen {
     return roots.indices.map { Window(roots[it]!!, views[it] as View, attrs[it] as WindowManager.LayoutParams) }.filter { it.view.visibility == View.VISIBLE && it.view.width > 0 }
   }
 
+  /** Why there is nothing to look at: no window, or what is wrong with each. */
+  fun none(): String {
+    val views = (WindowManagerGlobal.getInstance().get("mViews") as List<*>).map { it as View }
+    return "the app has no window" + views.joinToString("") { "; one of ${it.context.javaClass.name} is ${if (it.visibility == View.VISIBLE) "shown" else "hidden"}, ${it.width}x${it.height}" }
+  }
+
   private fun List<Window>.active() = lastOrNull { it.attrs.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0 }
 
   /** Gives the focus to the top window that takes it, as the window manager does. */
@@ -164,19 +170,23 @@ class Screen {
    */
   fun settle(quiet: Long = 40, most: Long = 1500, loading: Long = 10_000) {
     val start = SystemClock.uptimeMillis()
+    var began = start
     var last = start
     var worked = start
     var ran = Natives.othersRan()
     while (true) {
+      val before = SystemClock.uptimeMillis()
       frame(8)
       val now = SystemClock.uptimeMillis()
+      // The main thread did something long, such as starting an activity: what that asked for is still to come.
+      if (now - before > 100 && now - start < 3 * loading) began = now
       val runs = Natives.othersRan()
       if (!still()) last = now
       // At least a fourth of the time: less is a timer that ticks.
       else if (runs - ran >= 2 || Natives.othersReady()) worked = now
       ran = runs
       val quieted = now - worked >= quiet || now - start >= loading
-      if (quieted && (now - last >= quiet || now - start >= most)) return
+      if (quieted && (now - last >= quiet || now - began >= most)) return
     }
   }
 
@@ -237,7 +247,7 @@ class Screen {
   }
 
   fun back() {
-    val root = windows().active().orStep { "the app has no window" }.root
+    val root = windows().active().orStep { none() }.root
     val down = SystemClock.uptimeMillis()
     for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
       send(root, KeyEvent(down, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD))

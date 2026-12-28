@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Boots one x86_64 image on several machines in turn and collects what the guest sees of each
-# (#4822): simee's own board, QEMU with emu's devices, and the SDK's emulator.
+# (#4822): simee's own board and the SDK's emulator.
 #
 #   scripts/ci/x86-guest-compare.sh <adb> <avd prefix> <sysimg> <output dir> <drift seconds> <machine>...
 #
-# A machine is `native=<emu>`, `qemu=<emu>` or `stock=<SDK dir with emulator/>`. Each gets a fresh AVD
+# A machine is `native=<emu>` or `stock=<SDK dir with emulator/>`. Each gets a fresh AVD
 # and boots it to `sys.boot_completed`; then scripts/ci/x86-guest-collect.sh runs as root in the
 # guest and its files land in <output dir>/<machine>. The guest's clocks are read against the host's
 # before and after <drift seconds> (a minute at most, except on the first machine), and fail the
@@ -51,8 +51,7 @@ for machine in "$@"; do
   "$creator" -create-avd "$avd" -sysdir "$image" -no-golden
   start=$(date +%s%3N)
   case $name in
-    native) EMU_X86_BOARD=native EMU_QEMU=/nonexistent "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
-    qemu) EMU_X86_BOARD=qemu "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
+    native) EMU_X86_BOARD=native "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
     stock)
       ANDROID_HOME=$what ANDROID_SDK_ROOT=$what "$what/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-audio \
         -no-snapshot -no-boot-anim -accel on -gpu swiftshader_indirect -verbose >"$dir/host.log" 2>&1 &

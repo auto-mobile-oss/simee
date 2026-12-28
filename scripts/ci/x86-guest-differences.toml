@@ -4,14 +4,14 @@
 #
 #   fact       a regular expression found in "<file>: <fact>"
 #   why        the reason
-#   with       the machines it holds against (`qemu`, `stock`); every one if left out
+#   with       the machines it holds against (`stock`); every one if left out
 #   sometimes  true where the host's CPU or Android's timing decides whether it shows
 
 # The CPU and its clocks.
 
 [[accept]]
 fact = '^(cpuinfo|cpu-topology|vulnerabilities): '
-why = "the guest gets the host's CPU as KVM offers it, with one thread a core; QEMU rewrites its caches, name and microcode, and stock has a CPU model of its own"
+why = "the guest gets the host's CPU as KVM offers it, with one thread a core; stock has a CPU model of its own"
 
 [[accept]]
 fact = '^(dev: kvm |misc: kvm$)'
@@ -62,8 +62,8 @@ why = "emu's console is the 16550 and its DNS and logging arguments are its own;
 # Devices.
 
 [[accept]]
-fact = '^pci: 0x(1af4:0x10..|607d:0xf153) '
-why = "emu's virtio functions are modern ones on slots of their own, all with MSI-X; QEMU's and stock's own devices are transitional, and those emu serves to QEMU have its vfio-user IDs"
+fact = '^pci: 0x1af4:0x10.. '
+why = "emu's virtio functions are modern ones on slots of their own, all with MSI-X; stock's devices are transitional"
 
 [[accept]]
 fact = '^interrupts: (PCI-MSIX|IO-APIC (10|11|16|18|20|21)-(edge|fasteoi)) '
@@ -71,7 +71,7 @@ why = "each virtio device and queue has the MSI-X vectors emu gives it, and each
 
 [[accept]]
 fact = '^virtio: '
-why = "emu's own devices offer the features they implement; QEMU's and stock's offer more ring and block features"
+why = "emu's own devices offer the features they implement; stock's offer more ring and block features"
 
 [[accept]]
 fact = '^block: vd'
@@ -82,11 +82,6 @@ fact = '^block: zram0'
 with = ["stock"]
 why = "zram is sized from the guest's memory, which stock rounds otherwise"
 sometimes = true
-
-[[accept]]
-fact = '^classes: sound/'
-with = ["qemu"]
-why = "emu's virtio sound card, which the QEMU board doesn't have"
 
 [[accept]]
 fact = '^getevent: (virtio_input_|qwerty2)'
@@ -151,8 +146,3 @@ fact = '^ip-addr: eth0 inet6 fec0::'
 with = ["stock"]
 sometimes = true
 why = "emu's network has no IPv6 router"
-
-[[accept]]
-fact = '^(classes: power_supply/|platform: GFSH0001:)'
-with = ["qemu"]
-why = "the goldfish battery is on simee's own board; the QEMU board has none"

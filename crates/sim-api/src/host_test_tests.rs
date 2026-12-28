@@ -141,7 +141,7 @@ fn a_call_is_checked_before_anything_runs() {
         ("a huge timeout", json!({"tests": "/a", "timeout_s": 999_999}), "timeout_s"),
         ("too many jobs", json!({"tests": "/a", "jobs": 99}), "jobs"),
         ("zero jobs", json!({"tests": "/a", "jobs": 0}), "jobs"),
-        ("a bad filter", json!({"tests": "/a", "filter": "a. b"}), "Class#method"),
+        ("a bad filter", json!({"tests": "/a", "filter": "a.b\n"}), "Class#method"),
         ("a bad module", json!({"tests": "/a", "module": "a/b"}), "Gradle project path"),
         ("a bad task", json!({"tests": "/a", "task": "test; id"}), "task"),
         ("a non-path test", json!({"tests": [1]}), "`tests`"),
@@ -859,4 +859,12 @@ fn a_package_with_no_tests_target_is_dexed_from_gradles_build_and_says_so() {
     let v = call(&h, json!({"project": project, "module": "m", "backend": "native"})).expect("runs");
     assert_eq!(v["prepared_with"], "gradle", "{v}");
     assert!(v["notes"].to_string().contains("Gradle built the tests: the project's Bazel build has no //m:tests"), "{v}");
+}
+
+#[test]
+fn a_gradle_failure_says_why_bazel_was_not_used() {
+    let why = "//m is Bazel's too, but neither bazel nor bazelisk is on the PATH";
+    let e = after_bazel("test-dex: gradle failed: no build here".into(), Some(why));
+    assert!(e.starts_with("test-dex: gradle failed") && e.contains("neither bazel nor bazelisk"), "{e}");
+    assert_eq!(after_bazel("boom".into(), None), "boom");
 }

@@ -260,7 +260,19 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     paths.extend(f.native_lib.parent().map(Path::to_owned));
     paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
     paths.extend([host.resources.to_owned(), host.resources.with_file_name("platform.xml")]);
+    paths.extend(shared_libraries(host.resources));
     paths
+}
+
+/// The JARs beside `resources` an app's manifest can name with `uses-library`: a dot in the name tells them from the
+/// system's own, as in the program's `App.kt`.
+fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
+    let files = resources.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|f| f.path());
+    let mut jars: Vec<_> = files
+        .filter(|p| p.extension().is_some_and(|e| e == "jar") && p.file_stem().is_some_and(|s| s.to_string_lossy().contains('.')))
+        .collect();
+    jars.sort();
+    jars
 }
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
@@ -273,6 +285,12 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
+    // Where no native library loads, an app without an arm64 build of its own runs as any other: `not_loaded` names them.
+    if LOADER.is_some() {
+        mapped::for_arm64(req.apk)?;
+    }
+    let signers: Vec<String> = mapped::signers(req.apk)?.iter().map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
+    put("signers.txt", signers.join("\n").as_bytes())?;
     let text = |p: &Path| p.display().to_string();
     let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);

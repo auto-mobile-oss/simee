@@ -59,7 +59,7 @@ pub struct ConsoleInfo {
     /// The guest's RAM as booted (`-memory` or the AVD's `hw.ramSize`): `memory target` never
     /// asks the balloon for more than this less its headroom, even before the guest says its own.
     pub guest_ram_bytes: u64,
-    /// An x86_64 guest, on simee's own board or QEMU's: no balloon device, whatever `-balloon` says.
+    /// An x86_64 guest: its board has no balloon device, whatever `-balloon` says.
     pub software_mode: bool,
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.

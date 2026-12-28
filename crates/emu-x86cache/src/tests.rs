@@ -413,14 +413,30 @@ fn a_store_removes_the_blocks_from_its_lines_and_every_link_to_them() {
     assert_eq!((r.find(&a), r.entry(&b)), (None, b_at));
     assert_eq!(r.m.goes(b_at + 8), b_at + 60, "back to its stub");
     assert_eq!(r.m.goes(a_at + 12), a_at + 56, "a removed block's link to itself too");
-    assert_eq!(r.m.goes(a_at + 8), b_at, "whoever is still in `a` may go on to `b`");
+    assert_eq!(r.m.goes(a_at + 8), a_at + 60, "its link to `b`, which has one less to patch when it goes");
     assert_eq!(r.m.request[1].load(Relaxed), FORGET);
     assert_eq!(r.m.serialized.load(Relaxed), serialized, "each vCPU does when it forgets");
     assert!(!r.link(b_id, 0, a_id) && !r.link(a_id, 0, b_id), "no link from or to a removed block");
 
     assert_eq!(r.store(0x1000 + 0x80, 4), 1);
-    assert_eq!(r.m.goes(a_at + 8), a_at + 60, "`b` is gone, for who is still in `a` too");
     assert_eq!(r.cache.watched(0x1000), 0, "nothing is left to watch");
+}
+
+/// A vCPU that removes the neighbor holds the cache's lock meanwhile, and sees no interrupt.
+#[test]
+fn a_block_that_was_made_often_leaves_its_neighbor_no_links_to_patch() {
+    let r = Rig::new(1 << 16);
+    let (a, b) = (key(1, 0x30), key(2, 0x80));
+    let b_id = r.publish(&b, &unit(16, 0, 0x40, &[])).expect("room");
+    for _ in 0..50 {
+        let a_id = r.publish(&a, &unit(16, 0, 0x10, &[(ExitKind::OtherPage, b.pc)])).expect("room");
+        assert!(r.link(a_id, 0, b_id));
+        assert_eq!(r.store(0x1000 + 0x30, 1), 1);
+    }
+    let noted = Noted { r: &r, meanwhile: a, keys: Vec::new(), did: std::cell::RefCell::default() };
+    assert_eq!(r.cache.store(0x2000 + 0x80, 1, &noted, || ()).1.gone().len(), 1);
+    let did = noted.did.into_inner();
+    assert!(did.iter().all(|d| !d.starts_with("patch")), "{did:?}");
 }
 
 #[test]
@@ -1467,9 +1483,13 @@ fn it_agrees_with_a_slow_model_over_random_steps() {
     }
 }
 
+/// No link leads to a block that is gone, or from one.
 fn unlink(known: &mut [Known], gone: &[BlockId]) {
-    for to in known.iter_mut().flat_map(|b| &mut b.to) {
-        *to = to.filter(|t| !gone.contains(t));
+    for b in known {
+        let own = gone.contains(&b.id);
+        for to in &mut b.to {
+            *to = to.filter(|t| !own && !gone.contains(t));
+        }
     }
 }
 

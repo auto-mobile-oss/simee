@@ -190,7 +190,8 @@ JUnit 3 and 4 classes run even with no vintage engine, where Gradle's `useJUnitP
 and says nothing: `protocol` has 6 such classes with 16 tests, which only native reports.
 The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 30 KB dex built by `runner/build.sh`
 (a test fails while the two disagree). `filter` is `Class`, `Class#method` or `pkg.*`, with `*` for
-any run of characters. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
+any run of characters; a space or a comma is the name's own (a Kotlin test called `` `adds two` ``), and only a control
+character is refused. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
 for tests that read `../../test/fixtures`.
 
 In a test, `localhost` is 127.0.0.1 alone, as a device's own hosts file has it. Linux hosts often list
