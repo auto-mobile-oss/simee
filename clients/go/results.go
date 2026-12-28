@@ -7059,6 +7059,8 @@ type ShutdownResult struct {
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	Killed         *float64 `json:"killed,omitzero"`
 	Swept          *float64 `json:"swept,omitzero"`
+	SyncError      *string  `json:"sync_error,omitzero"`
+	Synced         *bool    `json:"synced,omitzero"`
 }
 
 // SignpostsResult is part of a result.
