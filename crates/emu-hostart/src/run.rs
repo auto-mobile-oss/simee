@@ -99,6 +99,8 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
             framework: job.framework,
             runner_args: args,
             libraries: None,
+            image: None,
+            options: &[],
             cwd: job.cwd,
             confine: None,
             timeout: job.timeout,

@@ -19,8 +19,11 @@ fn made(store: &Store, key: &str, session: &str) -> Image {
 }
 
 fn names(store: &Store) -> Vec<String> {
-    let mut names: Vec<String> =
-        std::fs::read_dir(&store.dir).expect("ok").map(|e| e.expect("ok").file_name().into_string().expect("ok")).filter(|n| n != ".lock").collect();
+    let mut names: Vec<String> = std::fs::read_dir(&store.dir)
+        .expect("ok")
+        .map(|e| e.expect("ok").file_name().into_string().expect("ok"))
+        .filter(|n| n != ".lock")
+        .collect();
     names.sort();
     names
 }
@@ -51,7 +54,8 @@ fn an_image_is_made_once_and_found_again() {
 fn a_changed_image_is_not_used() {
     let dir = Scratch::new("emu-hostart-image-changed");
     let store = Store::at(dir.join("boot")).expect("ok");
-    let changes: [(&str, &dyn Fn(&Path)); 7] = [
+    type Change<'a> = (&'a str, &'a dyn Fn(&Path));
+    let changes: [Change<'_>; 7] = [
         ("a byte", &|d| {
             let path = d.join("arm64/boot.oat");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("ok");

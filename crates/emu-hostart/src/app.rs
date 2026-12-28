@@ -108,6 +108,8 @@ pub struct Host<'a> {
     /// The image's `framework-res.apk`, with `platform.xml` beside it ([`crate::framework::resources`]).
     pub resources: &'a Path,
     pub native: &'a Native,
+    /// The boot image a run starts from ([`crate::image`]); without one it starts from the jars.
+    pub image: Option<&'a Path>,
     /// What confines the app's code to the run's folder; without one it runs as this user.
     pub sandbox: Option<&'a Sandbox>,
     pub canceled: &'a (dyn Fn() -> bool + Sync),
@@ -243,6 +245,7 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = vec![host.runtime.root().to_owned(), host.native.dir.clone()];
     paths.extend(apk.map(Path::to_owned));
     paths.extend(host.runtime.boot_dir().map(Path::to_owned));
+    paths.extend(host.image.and_then(Path::parent).map(Path::to_owned));
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
     paths.extend(f.native_lib.parent().map(Path::to_owned));
     paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
@@ -285,6 +288,8 @@ fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limi
         framework: Some(host.framework),
         runner_args: &args,
         libraries: Some(&host.native.dir),
+        image: host.image,
+        options: &[],
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
         timeout: limits.timeout,

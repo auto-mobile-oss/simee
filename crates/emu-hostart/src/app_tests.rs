@@ -158,6 +158,7 @@ echo '{"event":"done"}' >> "$R"
                 framework: &framework(),
                 resources: Path::new("/fw/framework-res.apk"),
                 native: &native,
+                image: None,
                 sandbox: None,
                 canceled: &|| false,
             },
