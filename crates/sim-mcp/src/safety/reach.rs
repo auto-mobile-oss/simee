@@ -40,6 +40,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
     Some(match method {
         "session_open"
         | "session_close"
+        | "session_token"
         | "session_heartbeat"
         | "session_status"
         | "pool_run"
@@ -319,7 +320,7 @@ impl Limit<'_> {
         match method {
             "session_open" if !params["provider"].is_null() => Err(unresolved_refusal(method, "a provider picks the device")),
             // By `request_id` its device is in the answer alone ([`Limit::show`]).
-            "session_close" | "session_heartbeat" | "session_status" | "session_watch" => {
+            "session_close" | "session_heartbeat" | "session_token" | "session_status" | "session_watch" => {
                 params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s))
             }
             "pool_run" | "pool_set" | "pool_drain" | "pool_delete" => self.permit_pools(method, params),

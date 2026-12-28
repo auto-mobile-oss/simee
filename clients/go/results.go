@@ -6903,6 +6903,23 @@ type SessionStatusResultLiveness struct {
 	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
+// SessionTokenResult is part of a result.
+type SessionTokenResult struct {
+	Device  string                `json:"device"`
+	Dropped []string              `json:"dropped"`
+	Mcp     SessionTokenResultMcp `json:"mcp"`
+	Session string                `json:"session"`
+	Tools   []string              `json:"tools"`
+	TtlS    *float64              `json:"ttl_s,omitzero"`
+}
+
+// SessionTokenResultMcp is part of a result.
+type SessionTokenResultMcp struct {
+	Token     *string `json:"token,omitzero"`
+	TokenFile string  `json:"token_file"`
+	Url       string  `json:"url"`
+}
+
 // SessionWatchResult is part of a result.
 type SessionWatchResult struct {
 	Cursor         string                         `json:"cursor"`

@@ -84,8 +84,16 @@ use queue::{Halt, Turn};
 use request::{Request, Underway};
 pub(crate) use state::goldens;
 
-pub(crate) const METHODS: &[&str] =
-    &["requirement_resolve", "session_open", "session_close", "session_heartbeat", "session_status", "session_watch", "sessions"];
+pub(crate) const METHODS: &[&str] = &[
+    "requirement_resolve",
+    "session_open",
+    "session_close",
+    "session_heartbeat",
+    "session_token",
+    "session_status",
+    "session_watch",
+    "sessions",
+];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -1622,6 +1630,14 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "session_close" => close(s, &state, p, unix_now_ms()),
         "session_heartbeat" => heartbeat(&state, p, unix_now_ms()),
+        // The front with the MCP listener answers it (`crate::mcp_front`): here there is none.
+        "session_token" if str_param(p, "session").is_none() => {
+            Err("missing `session`: session_token needs the session the token is for".into())
+        }
+        "session_token" => Err(refuse(
+            Code::InvalidRequirement,
+            "`session_token` is answered by the server whose MCP listener serves the session: `simee serve --mcp-http ADDR` or `simee mcp --http`",
+        )),
         "session_status" => status(s, &state, p, unix_now_ms()),
         "session_watch" => feed::call(s, &Store::new(&state), p),
         "sessions" => list(s, &state, p, unix_now_ms()),

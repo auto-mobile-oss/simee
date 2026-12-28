@@ -111,7 +111,9 @@ fn through(method: &str, whose: &str) -> Vec<Value> {
     let device = if whose == "mine" { MINE } else { OTHER };
     match method {
         "session_open" => vec![json!({"requirements": {}, "provider": whose})],
-        "session_close" | "session_heartbeat" | "session_status" | "session_watch" => vec![json!({"session": format!("ses_{whose}")})],
+        "session_close" | "session_heartbeat" | "session_token" | "session_status" | "session_watch" => {
+            vec![json!({"session": format!("ses_{whose}")})]
+        }
         "pool_run" | "pool_drain" | "pool_delete" => vec![json!({"name": whose})],
         "pool_set" => vec![json!({"name": whose}), json!({"name": "new", "candidates": [device]})],
         "plan_status" | "plan_cancel" => vec![json!({"run": whose})],
@@ -181,6 +183,7 @@ fn a_limited_client_uses_what_is_its_own() {
     for method in [
         "session_close",
         "session_heartbeat",
+        "session_token",
         "session_status",
         "session_watch",
         "pool_run",

@@ -6920,6 +6920,27 @@ class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
     owner_gone_s: float
 
 
+class _SessionTokenResult(TypedDict):
+    device: str
+    dropped: List[str]
+    mcp: SessionTokenResultMcp
+    session: str
+    tools: List[str]
+
+
+class SessionTokenResult(_SessionTokenResult, total=False):
+    ttl_s: float
+
+
+class _SessionTokenResultMcp(TypedDict):
+    token_file: str
+    url: str
+
+
+class SessionTokenResultMcp(_SessionTokenResultMcp, total=False):
+    token: str
+
+
 class _SessionWatchResult(TypedDict):
     cursor: str
     events: List[SessionWatchResultEventsItem]
