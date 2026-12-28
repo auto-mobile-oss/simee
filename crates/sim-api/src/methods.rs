@@ -587,7 +587,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host \
          admits now, ceiling included, the verdict and reasons for one more, and the devices already `booted`, how many of them are \
          `held`, and how many are `reusable`: free, so a `session_open` takes one without a boot; other form factors are listed \
-         when one is booted). Each device has its `lease`: {owner, session?, expires_in_s, persist}, or null",
+         when one is booted). Each device has its `lease`: {owner, session?, expires_in_s, persist}, or null. `sleep_hold`: whether a simee process keeps the host \
+         from idle sleep (setting, held, since in Unix seconds, pid, and error when it can't)",
     ),
     (
         "ready",
@@ -599,11 +600,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "farm_ceiling",
-        "ceiling?, android?, ios?, android_vcpus?, android_boots?, ios_boots?, by_form_factor?",
+        "ceiling?, android?, ios?, android_vcpus?, android_boots?, ios_boots?, by_form_factor?, sleep_hold?(auto|never)",
         "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices, \
          `by_form_factor` ({\"tablet\": 1}) of each form factor and `android_vcpus` vCPUs asked for by the running Android devices together, and `android_boots` and `ios_boots` boots of a platform in progress at once, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
          set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. \
-         Returns ceiling, android, ios, android_vcpus, android_boots, ios_boots, by_form_factor",
+         `sleep_hold` (#5563; `auto` by default) says whether a running simee server keeps the host from idle sleep while a device is leased, streamed or recorded; `never` leaves sleep to the host. Returns ceiling, android, ios, android_vcpus, android_boots, ios_boots, by_form_factor, sleep_hold",
     ),
     (
         "device_lease",
@@ -9709,7 +9710,7 @@ pub(crate) mod tests {
         assert_eq!((android["verdict"].as_str(), android["admissible"].as_u64()), (Some("admit"), Some(10)), "{android}");
         assert_eq!(
             call(&mut a, "farm_ceiling", &json!({})).expect("read"),
-            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "android_boots": null, "ios_boots": null, "by_form_factor": {}})
+            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "android_boots": null, "ios_boots": null, "sleep_hold": "auto", "by_form_factor": {}})
         );
         // Set by one client, read and applied by the other.
         assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set")["ceiling"], 3);

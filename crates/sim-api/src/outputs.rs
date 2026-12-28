@@ -448,14 +448,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             headroom: [{platform: string, form_factor: string, admissible: number, booted: number|null, held: number|null,
             reusable: number|null, verdict: "admit"|"hold"|"backoff",
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
-            kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
+            kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null,
+            sleep_hold: {setting: "auto"|"never", held: boolean, since?: number, pid?: number, error?: string}|null}"#,
     ),
     (
         "ready",
         "{ready: boolean, reasons: [string],
             capacity: {ios: {free: number|null, max: number|null}, android: {free: number|null, max: number|null}}}",
     ),
-    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, android_boots: number|null, ios_boots: number|null, by_form_factor: {*: number}}"),
+    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, android_boots: number|null, ios_boots: number|null, by_form_factor: {*: number}, sleep_hold: string}"),
     (
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
