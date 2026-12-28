@@ -111,7 +111,7 @@ boot() {
   done
   said+="; never came up"
 }
-judge() { case $said in booted) ;; *) failed=1 ;; esac; }
+judge() { [ "$said" = booted ] || failed=1; }
 
 echo "::group::One device"
 for step in "First boot" "Second boot"; do
