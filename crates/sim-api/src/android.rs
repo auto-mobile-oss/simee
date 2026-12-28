@@ -327,7 +327,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             // The signers the installed app must have, and the uninstall that gets past a refusal (#4780).
             let guard = crate::install_guard::Guard::read(p, plan.existing.is_some(), plan.options.user.is_some())?;
             // `if_changed` and `reset_data` (#3051): skip an identical build, clear the app's data.
-            let mut check = crate::install_check::Android::read(p, &plan.files, plan.existing.is_some(), plan.options.user.is_some())?;
+            let mut check = crate::install_check::Android::read(p, &plan.files, plan.existing.as_deref(), plan.options.user.is_some())?;
             if let Some(c) = check.as_mut()
                 && let Some(skipped) = c.skip(&d.adb(android)?, &d.info.udid)?
             {
@@ -4463,6 +4463,17 @@ mod tests {
         assert_eq!(tail[1], format!("install-multiple -r {} {}", a.display(), b.display()));
         assert_eq!(tail[2], "shell pm install-existing --user 10 com.example.app");
 
+        // One app's data cleared by its id, with no build (#5513).
+        let out = run(&mut s, "install", json!({"existing": "com.example.app", "reset_data": true, "backend": "stock"})).expect("cleared");
+        assert_eq!(
+            (&out["existing"], &out["reset_data"], &out["skipped"]),
+            (&json!("com.example.app"), &json!(true), &json!(false)),
+            "{out}"
+        );
+        let calls = adb.calls();
+        let at = |c: &str| calls.iter().rposition(|x| x == c).unwrap_or_else(|| panic!("{c}: {calls:?}"));
+        assert!(at("shell pm install-existing com.example.app") < at("shell pm clear --user 0 com.example.app"));
+
         let e = run(&mut s, "install", json!({"path": down, "backend": "stock"})).expect_err("downgrade refused");
         assert!(e.contains("downgrade refused") && e.contains("`downgrade: true`"), "{e}");
         let e = run(&mut s, "install", json!({"path": a, "backend": "native"})).expect_err("no client");
@@ -4471,6 +4482,8 @@ mod tests {
         for (p, why) in [
             (json!({"existing": "com.a.b", "path": a}), "takes no `path`"),
             (json!({"existing": "com.a.b", "grant_all": true}), "`user` only"),
+            (json!({"existing": "com.a.b", "if_changed": true, "reset_data": true}), "has none of"),
+            (json!({"existing": "com.a.b", "user": 10, "reset_data": true}), "user 0"),
             (json!({"path": a, "user": "me"}), "user id"),
             (json!({"path": a, "downgrade": "yes"}), "true or false"),
             (json!({"path": root.join("x.aab"), "paths": [a]}), "installs alone"),

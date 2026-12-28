@@ -989,6 +989,12 @@ metadata kept). The iOS reset leaves App Group containers and the keychain alone
 may still hold the app's preferences in memory, so `UserDefaults` written before the reset can
 survive it until `cfprefsd` drops its cache.
 
+`install {existing: <bundle id>, reset_data: true}` clears an app the device already has, with no build (#5513): the same
+clear, by the app's id alone, on both platforms. An app that isn't installed is an error, and `if_changed` is refused with
+`existing`. On Android it runs `pm install-existing` first, for user 0. On iOS `existing` has no other use, so without
+`reset_data` it is refused. Over MCP it asks for confirmation, as `clear_container` does,
+except for an app in the `installed` list of the client's own open session, on that session's device, in a call with its `owner`.
+
 ## App bundles (`app_export`, `app_import`)
 
 One app, not a whole device (#174): the portable bundle of `export` (a manifest, content-addressed
@@ -2752,8 +2758,13 @@ encoded and the WHIP session is connected (the shape below; the values are place
   stays listed, `state: "ended"` with its `reason`, until its lease lapses.
 - **Stopping.** `stream_stop` ends the encode loop, sends the WHIP DELETE and returns the last
   status with `deleted`.
-- **Errors.** A URL the publisher refuses (`https`, plaintext to a host that isn't loopback, not
-  http), a device that isn't booted, the WHIP server refusing the token (401/403), `audio: true`
+- **Endpoints.** `https` to any host, its certificate checked against the public authorities (a server with
+  a private CA's certificate is refused), or plaintext `http` to a loopback host. `allow_plaintext: true` takes plaintext `http` to another host as well, for a
+  trusted network: whoever is on the way can read and change the session's setup. A `token` is never sent
+  that way: such a URL with a token is refused, also with `allow_plaintext`, and a redirect to one ends the
+  call. The media itself goes by UDP, encrypted (DTLS-SRTP), from the address this host routes to the
+  endpoint from, so the media server must be reachable by UDP; there is no STUN, TURN or TCP candidate.
+- **Errors.** A URL the publisher refuses (plaintext to a host that isn't loopback, not http), a device that isn't booted, the WHIP server refusing the token (401/403), `audio: true`
   (#265), and a build without an encoder (a Linux `simee` built without `--features openh264`, or an iOS device on a Linux host) fail `stream_start`, leaving nothing
   running. The token is never echoed.
 - **Input.** `input: true` offers the `simee-input` data channel; its events reach the device's

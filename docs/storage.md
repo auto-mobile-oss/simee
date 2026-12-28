@@ -273,6 +273,26 @@ Which file systems have what, tested by `scripts/check-volumes.sh`:
 
 Run the devices of a network drive from one machine only.
 
+## A volume that moves to another host
+
+Put what must outlive a machine on the volume, and what can be made again on the machine's own disk:
+
+| On the volume | On the local disk |
+|---|---|
+| State: `SIMEE_STATE_DIR` | Cache: `SIMEE_CACHE_DIR` |
+| The SDK with its system images: `ANDROID_HOME` | Locks and sockets: `SIMEE_RUN_DIR` |
+| Devices: `SIMEE_AVD_DIR` | |
+| Kept downloads, if you want them: `SIMEE_DOWNLOAD_DIR` | |
+
+Mount it at the same path on every host, and use it from one host at a time: a file system such as ext4 or XFS is damaged when two
+hosts mount it at once. simee can't see that a device runs on another host.
+
+The next host then boots the devices without downloading anything, also when the last one went away while they ran. PID files left by
+the old host don't count there, on Linux. On macOS, one that names a PID now used by another program can still make a device look
+running if your home folder moved along; remove `~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini` then. What a device loses
+when its host goes away depends on `emu -disk-cache`: with the default, up to everything since its last orderly stop.
+`scripts/ci/moved-volume.sh` tests this on Linux with namespaces standing in for the hosts.
+
 ## A full disk
 
 When the host has no space left for something an Android guest writes, the write waits. `emu` tries it again twice a second until there is
