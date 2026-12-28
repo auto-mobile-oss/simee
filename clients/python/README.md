@@ -7,7 +7,8 @@ and Android emulators. It needs only the standard library and Python 3.9 or newe
 pip install simee
 ```
 
-The first version on PyPI is 0.7.0. Its version is the simee release it was made for. From a checkout:
+The first version on PyPI is 0.7.0. Its version is the simee release it was made for. Before 1.0, a new minor version may rename or
+retype generated parameters and results. From a checkout:
 `PYTHONPATH=clients/python/src python3 your_script.py`.
 
 Start a server with `simee serve`, or pass `start=True` to have the client find simee and run `simee --autostart` when

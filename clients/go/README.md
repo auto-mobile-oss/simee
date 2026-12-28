@@ -7,7 +7,8 @@ module is `simee.dev/go`, package `simee`:
 go get simee.dev/go
 ```
 
-The first version is v0.7.0. Its version is the simee release it was made for, tagged `clients/go/v0.7.0`. With
+The first version is v0.7.0. Its version is the simee release it was made for, tagged `clients/go/v0.7.0`. Before 1.0, a new minor version may rename or
+retype generated parameters and results. With
 `GOPROXY=direct`, `go` reads the repository itself and has to be 1.25 or newer: an older one doesn't know a module can be
 in a subdirectory of one.
 
