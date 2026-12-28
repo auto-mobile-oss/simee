@@ -1585,6 +1585,16 @@ extension PrototypeSession {
         return emitStateChange([key])
     }
 
+    /// A playing `videoPlayer`'s position in its `positionKey`: the player's clock, not a person, so no
+    /// `change` event is sent.
+    mutating func mirrorMediaPosition(key: String, value: Double) {
+        guard isShown, case .number? = state[key] else { return }
+        var next = state
+        next[key] = .number(value)
+        guard next != state, accepts(next) else { return }
+        state = next
+    }
+
     /// A response (or failure) for a request this session started. A request that was cancelled,
     /// belongs to a prototype that is gone, or never existed changes and emits nothing.
     mutating func completeRequest(_ requestId: String, _ response: PrototypeRequestResponse) -> [PrototypeEvent] {

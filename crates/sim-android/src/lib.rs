@@ -423,6 +423,8 @@ pub fn device_types() -> Vec<DeviceTypeInfo> {
 
 /// How long an emulator may take to go, not counting its disks.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(15);
+/// How long a shutdown waits for the guest to write out what it holds in memory ([`Android::sync_guest`]).
+pub const SYNC_WAIT: Duration = Duration::from_secs(5);
 /// How long it may write its disks out: a stop on a slow drive took 23 s with 400 MB to write (#5616).
 const WRITE_OUT_WAIT: Duration = Duration::from_secs(600);
 
@@ -1117,6 +1119,17 @@ impl Android {
         device.shutdown()
     }
 
+    /// Has the running guest write what it holds in memory to its disks (`sync`), for a stop that
+    /// follows: the emulator ends the machine as a power cut does, so what the guest hasn't written is
+    /// lost. Never takes longer than `limit`, also when adb or the guest doesn't answer: the error then
+    /// says so, and the stop goes on without it.
+    pub fn sync_guest(&self, device: &Device, limit: Duration) -> Result<(), String> {
+        let (android, on) = (self.clone(), device.clone());
+        // On its own thread: finding adb and starting its server have no limit of their own.
+        sim_core::device_stuck::bounded(limit, move || on.adb(&android)?.shell("sync", limit).map(drop))
+            .unwrap_or_else(|| Err(format!("{} didn't finish writing to its disks within {limit:?}", device.info.name)))
+    }
+
     /// `adb`, from the SDK's platform-tools or the PATH.
     pub fn adb(&self) -> Option<PathBuf> {
         self.env
@@ -1808,6 +1821,14 @@ impl Device {
         console::send(self.running()?.console_port, commands)
     }
 
+    /// The disks whose writes wait because the host has no space left (#5615). None on the stock
+    /// emulator, which says nothing of it, and on an emu from before `disk status`.
+    pub fn disk_waits(&self) -> Vec<sim_core::disk_wait::DiskWait> {
+        let Some(r) = self.running.as_ref().filter(|r| r.simee) else { return Vec::new() };
+        let lines = console::send(r.console_port, &["disk status".to_owned()]).unwrap_or_default();
+        lines.iter().filter_map(|l| sim_core::disk_wait::DiskWait::from_line(l)).collect()
+    }
+
     /// Saves, loads or deletes a snapshot of the whole machine through the stock emulator's
     /// console (`verb`: save, load or delete), waiting up to `timeout`. simee's emu can't yet (#173).
     pub fn vm_snapshot(&self, verb: &str, name: &str, timeout: Duration) -> Result<(), String> {
@@ -2131,21 +2152,25 @@ impl Device {
         let log_dir = emu_avd::state_dir(&avd.dir);
         let log_path = log_dir.join("emu.log");
         let watch = android.watch(&self.info.udid, log_dir.clone());
-        let mut child = None;
-        let mut tail = None;
-        if self.running.is_none() {
+        let mut cmd = Some(cmd);
+        let mut launch = || -> Result<(std::process::Child, LogTail), String> {
+            let cmd = cmd.take().ok_or("this boot launched its emulator already")?;
             launching()?;
             emu_avd::private::private_dir(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
             watch.left_behind();
             let log = emu_avd::private::private_file(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
             // Truncated just now: this launch's output starts at offset 0.
-            tail = Some(LogTail::new(&log_path));
+            let tail = LogTail::new(&log_path);
             let err = log.try_clone().map_err(|e| e.to_string())?;
             let mut cmd = cmd();
             sim_core::hostfs::own_console_group(&mut cmd);
             let spawned = cmd.stdin(Stdio::null()).stdout(log).stderr(err).spawn();
-            child = Some(spawned.map_err(|e| format!("starting {}: {e}", cmd.get_program().to_string_lossy()))?);
-        }
+            Ok((spawned.map_err(|e| format!("starting {}: {e}", cmd.get_program().to_string_lossy()))?, tail))
+        };
+        let (mut child, mut tail) = match self.running {
+            None => launch().map(|(c, t)| (Some(c), Some(t)))?,
+            Some(_) => (None, None),
+        };
         let adb = android.adb();
         let find = || android.running().into_iter().find(|r| r.avd_name == self.info.udid);
         let mut printed = false;
@@ -2155,7 +2180,7 @@ impl Device {
         // Our own launch is watched through its log: adb is only the slow fallback. An emulator
         // already running has no log tailed from its start, so adb answers at once; its log is
         // read only when it is this run's (see `earlier_log` below).
-        let slow = tail.is_some();
+        let mut slow = tail.is_some();
         #[cfg(test)]
         let adb_fallback = TEST_ADB_FALLBACK.get().unwrap_or(ADB_FALLBACK);
         #[cfg(not(test))]
@@ -2167,7 +2192,19 @@ impl Device {
         // never count, so only adb can say those booted.
         let mut earlier_log = tail.is_none().then(|| LogTail::new(&log_path));
         let mut logged_boot = false;
+        // Whether the emulator found running, not launched here, was heard from.
+        let mut answered = false;
         loop {
+            // It can have been on its way out: a killed process keeps its PID until the kernel has
+            // taken it down, and one told to stop still writes out its disks (#5618).
+            if tail.is_none() && self.running.as_ref().is_some_and(|r| !r.alive()) && find().is_none() {
+                if answered {
+                    return Err(format!("{}'s emulator stopped before it finished booting (log: {})", self.info.name, log_path.display()));
+                }
+                let (c, t) = launch()?;
+                (child, tail, slow, earlier_log) = (Some(c), Some(t), true, None);
+                next_check = Instant::now() + adb_fallback;
+            }
             if let Some(c) = child.as_mut()
                 && let Ok(Some(status)) = c.try_wait()
             {
@@ -2195,7 +2232,10 @@ impl Device {
                 next_check = Instant::now() + if printed || !slow { ADB_RETRY } else { adb_fallback };
                 if let Some(r) = find() {
                     let asked = if console_instead { None } else { adb.as_deref() };
-                    match probe(&r, asked, ADB_PROBE_LIMIT, logged_boot) {
+                    let seen = probe(&r, asked, ADB_PROBE_LIMIT, logged_boot);
+                    // The stock emulator's console isn't asked, so only its guest's answer counts.
+                    answered |= matches!(seen, Probe::Waiting) || (r.simee && matches!(seen, Probe::AdbFailed { .. }));
+                    match seen {
                         Probe::Booted => {
                             if let Some(c) = child.take() {
                                 watch.booted(c.id());
@@ -3288,7 +3328,7 @@ fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace:
             if console::send(r.console_port, &["ping".into()]).is_ok() {
                 break true;
             }
-            if started.elapsed() > console_grace {
+            if started.elapsed() > console_grace || !r.alive() {
                 break false;
             }
             sleep(Duration::from_millis(200));
@@ -4252,6 +4292,23 @@ mod tests {
         let _ = other.wait();
         assert!(alive, "the unrelated process was not signaled");
         assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signaling"), "{err}");
+    }
+
+    #[test]
+    fn a_guest_that_never_finishes_its_sync_holds_nothing_up_past_the_limit() {
+        let f = fixture("synchang");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let adb = crate::testing::fake_adb(&f.android);
+        let _emulator = fake_emulator(&f.android, "phone");
+        let d = f.android.device("phone").expect("phone");
+        f.android.sync_guest(&d, Duration::from_secs(20)).expect("synced");
+        assert_eq!(adb.calls(), ["shell sync"]);
+        adb.put("sync.hangs", b"");
+        let (limit, started) = (Duration::from_millis(500), Instant::now());
+        let err = f.android.sync_guest(&d, limit).expect_err("it hangs");
+        // The fake hangs for 30 s: well under that, on a busy host too.
+        assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+        assert!(err.contains("500ms"), "{err}");
     }
 
     #[test]
@@ -6077,6 +6134,59 @@ esac
         let hang = broken_adb(&f, "sleep 30");
         let p = probe(&r, Some(&hang), Duration::from_millis(300), false);
         assert!(matches!(p, Probe::AdbFailed { hard: true, .. }), "a hung adb is a failure, not a boot: {p:?}");
+    }
+
+    /// #5618: SIGKILL ends an emulator, and its PID outlives it for a moment. A boot that finds it
+    /// then launches one of its own once it is gone, instead of waiting for it to the time limit.
+    #[test]
+    fn a_boot_that_finds_a_dying_emulator_launches_its_own() {
+        let f = fixture("dying");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let run = f.root.join("running");
+        std::fs::create_dir_all(&run).expect("running dir");
+        let mut dying = sh("exec sleep 60").spawn().expect("the emulator that ends");
+        // Advertised, with no console that answers.
+        let ad = "port.serial=5600\navd.name=phone\nemulator=simee\n";
+        std::fs::write(run.join(format!("pid_{}.ini", dying.id())), ad).expect("advertisement");
+        let d = f.android.device("phone").expect("running");
+        assert!(d.running.is_some());
+        let end = std::thread::spawn(move || {
+            sleep(Duration::from_millis(300));
+            dying.kill().expect("kill");
+            dying.wait().expect("reaped");
+        });
+        let launched = f.root.join("launched");
+        let err = d
+            .boot_with(&f.android, Duration::from_secs(60), sh(&format!("echo x > {}; echo gone; exit 3", launched.display())))
+            .expect_err("this stand-in exits");
+        end.join().expect("ended");
+        assert!(launched.is_file(), "{err}");
+        assert!(err.contains("emu exited"), "the launched one's end, not the time limit: {err}");
+    }
+
+    /// One that had answered and then ends fails the boot at once: whoever stopped it meant to.
+    #[test]
+    fn a_boot_whose_running_emulator_stops_says_so_and_launches_none() {
+        let f = fixture("stopped-under");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let asked = f.root.join("asked");
+        broken_adb(&f, &format!("echo x >> {}; echo 0", asked.display()));
+        let _fake = crate::testing::fake_exiting_emulator(&f.android, "phone");
+        let d = f.android.device("phone").expect("running");
+        let port = d.running.as_ref().expect("running").console_port;
+        let end = std::thread::spawn(move || {
+            while adb_runs(&asked) == 0 {
+                sleep(Duration::from_millis(20));
+            }
+            sleep(Duration::from_millis(200));
+            let _ = console::send(port, &["kill".into()]);
+        });
+        let launched = f.root.join("launched");
+        let err =
+            d.boot_with(&f.android, Duration::from_secs(60), sh(&format!("echo x > {}", launched.display()))).expect_err("it stopped");
+        end.join().expect("ended");
+        assert!(err.contains("stopped before it finished booting"), "{err}");
+        assert!(!launched.exists(), "none launched");
     }
 
     /// #3928: an `emu.log` left by an earlier run, with its `boot completed` line, says nothing of

@@ -3251,8 +3251,10 @@ dependencies = [
  "simee-host",
  "simee-mcp",
  "simee-netshape",
+ "simee-rtc",
  "simee-winpipe",
  "toml_edit",
+ "zip",
 ]
 
 [[package]]
@@ -4042,7 +4044,9 @@ dependencies = [
 name = "simee-rtc"
 version = "0.5.1"
 dependencies = [
+ "rustls",
  "str0m",
+ "webpki-roots",
 ]
 
 [[package]]

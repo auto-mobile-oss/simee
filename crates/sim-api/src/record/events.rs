@@ -145,7 +145,9 @@ impl Recorders {
                 _ => return,
             },
         };
-        let mut args = p.clone();
+        // A link marked `secret` isn't kept whole even in the unredacted recording (#5518).
+        let marked = sim_core::redact::has_secret_url(method, p);
+        let mut args = if marked { sim_core::redact::redact_content(method, p) } else { p.clone() };
         if let Some(fields) = args.as_object_mut() {
             // How the call found its device, not what it did: `set` is a host path (#4189).
             fields.remove("platform");

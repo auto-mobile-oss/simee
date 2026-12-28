@@ -51,6 +51,7 @@ mod semantic;
 mod sensitive_sinks;
 mod shared_element;
 pub mod simulate;
+pub mod stamp;
 mod state_types;
 mod strings;
 pub mod swiftui_export;
@@ -59,6 +60,7 @@ mod timers;
 pub mod validate;
 pub mod web_export;
 pub mod web_page;
+pub mod web_preview;
 mod widgets;
 
 pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};

@@ -510,6 +510,7 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://device-types` | iOS device types |
 | `simee://form-factors` | The form-factor matrix, with inputs or why one is unsupported |
 | `simee://camera/sources` | Every source a device camera can link to, and the host's camera permission (`camera_sources`) |
+| `simee://sessions`, `simee://sessions/{session}` | The broker's open sessions, or one of them, open or ended (`sessions`); a subscription follows `session_watch` |
 | `simee://links` | Every device link with its kind, members and state, derived when read (`links`) |
 | `simee://prototype/guide` | What a prototype spec can say: fields, nodes, actions, events, platform modules with the runtimes that serve each, limits; printed from the validator's contract, so a test fails when it drifts (`prototype`) |
 | `simee://prototype/starters/{chat,ride,band}` | Valid starter specs (a messaging app, ride-hailing, a fitness-band companion) to show with `prototype` and edit (#4062) |

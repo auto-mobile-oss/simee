@@ -74,8 +74,21 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "link_status"
         | "storage_mark"
         | "golden_ensure" => Reach::Resolved,
-        "devices" | "devices_usage" | "memory_sample" | "farm_status" | "links" | "recordings" | "sessions" | "pools" | "golden_list"
-        | "plan_runs" | "device_incidents" | "inspect_ca" | "scene_get" => Reach::Filtered,
+        "devices"
+        | "devices_usage"
+        | "memory_sample"
+        | "farm_status"
+        | "links"
+        | "recordings"
+        | "sessions"
+        | "session_watch"
+        | "pools"
+        | "golden_list"
+        | "plan_runs"
+        | "device_incidents"
+        | "inspect_ca"
+        | "scene_get"
+        | "requirement_resolve" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
         | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
         "boot_many" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare" | "apk_check" => Reach::Named,
@@ -86,10 +99,9 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         }
         "help" | "identity" | "host" | "form_factors" | "runtimes" | "device_types" | "admission_check" | "tooling_check"
         | "tooling_sdk" | "tooling_install" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_setup_plan"
-        | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_export" | "demo_list"
-        | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize" | "camera_sources" => {
-            Reach::Nothing
-        }
+        | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_export" | "prototype_stamp"
+        | "demo_list" | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize"
+        | "camera_sources" => Reach::Nothing,
         VIEW_TOOL => Reach::Named,
         m if device_param(m) == Some(true) => Reach::Named,
         _ => return None,
@@ -306,7 +318,7 @@ impl Limit<'_> {
         match method {
             "session_open" if !params["provider"].is_null() => Err(unresolved_refusal(method, "a provider picks the device")),
             // By `request_id` its device is in the answer alone ([`Limit::show`]).
-            "session_close" | "session_heartbeat" | "session_token" | "session_status" => {
+            "session_close" | "session_heartbeat" | "session_token" | "session_status" | "session_watch" => {
                 params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s))
             }
             "pool_run" | "pool_set" | "pool_drain" | "pool_delete" => self.permit_pools(method, params),
@@ -385,11 +397,11 @@ impl Limit<'_> {
     pub fn narrowed(&self, method: &str, params: &Value) -> Result<Option<Value>, String> {
         let mut params = params.clone();
         match method {
-            "session_open" | "plan_runs" | "farm_status" => {
+            "session_open" | "requirement_resolve" | "plan_runs" | "farm_status" => {
                 let mine: Vec<String> =
                     self.names(call_set(&params))?.into_iter().filter(|(id, name)| self.touches(id, name)).map(|(id, _)| id).collect();
                 params[sim_api::WITHIN] = json!({"devices": mine});
-                if method == "session_open" {
+                if matches!(method, "session_open" | "requirement_resolve") {
                     // It names the devices it makes after the session, so only `@created` (or `*`) covers them.
                     params[sim_api::WITHIN]["create"] = json!(self.policy.allows_new_name(""));
                 }
@@ -416,7 +428,15 @@ impl Limit<'_> {
         }
         if !matches!(
             method,
-            "sessions" | "pools" | "device_incidents" | "golden_list" | "inspect_ca" | "scene_get" | "scene_set" | "plan_runs"
+            "sessions"
+                | "session_watch"
+                | "pools"
+                | "device_incidents"
+                | "golden_list"
+                | "inspect_ca"
+                | "scene_get"
+                | "scene_set"
+                | "plan_runs"
         ) {
             return Ok(());
         }
@@ -429,6 +449,8 @@ impl Limit<'_> {
         };
         match method {
             "sessions" => keep(&mut result["sessions"], &|r| mine(&r["device"])),
+            // The cursor still moves past what is left out.
+            "session_watch" => keep(&mut result["events"], &|r| mine(&r["device"])),
             // Its counts are about all its devices, so a pool with another's is left out whole.
             "pools" => keep(&mut result["pools"], &|p| {
                 p["error"].is_null()

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Mounts file systems and runs emu-avd's `every_mounted_file_system` test on them (#5614): the
-# probe's answers, and a device's disk cloned, written, moved and read back.
+# probe's answers, and a device's disk cloned, written, moved and read back. Then it fills one of
+# them and checks that a guest's write waits for space, and takes one away from a watched device (#5615).
 #
 # Linux: images on loop devices, with sudo: ext4, XFS with and without reflinks, Btrfs, exFAT,
 # tmpfs, overlayfs, and NFS from this machine to itself. macOS: disk images (no sudo): APFS,
@@ -93,3 +94,24 @@ fi
 
 SIMEE_TEST_VOLUMES=$volumes cargo nextest run -p simee-emu-avd --run-ignored only --no-capture "$@" \
   -E 'test(=volume::tests::every_mounted_file_system)'
+
+# One with a size of its own; each is unmounted and removed at the end.
+if [ "$(uname)" = Darwin ]; then full=$work/apfs; else full=$work/ext4; fi
+SIMEE_TEST_FULL_DISK=$full cargo nextest run -p simee-emu-vmm --run-ignored only --no-capture "$@" \
+  -E 'test(=virtio::blk::tests::a_really_full_disk)'
+# The same disk filled under a clone, a download and a recording.
+SIMEE_TEST_FULL_DISK=$full cargo nextest run -p simee-emu-avd -p simee-emu-sdk -p simee-recording --no-fail-fast --run-ignored only --no-capture "$@" \
+  -E 'test(a_really_full_disk_) | test(=tests::a_disk_that_fills_during_a_download_says_so_and_the_next_run_resumes)'
+
+# Last: this one is gone afterwards, by force, as an unplugged drive is.
+if [ "$(uname)" = Darwin ]; then
+  lost=$work/apfs-case away="hdiutil detach -quiet -force $work/apfs-case"
+else
+  lost=$work/xfs-plain away="sudo umount -l $work/xfs-plain"
+fi
+SIMEE_TEST_LOSE_DRIVE=$lost SIMEE_TEST_LOSE_WITH=$away cargo nextest run -p simee-emu --run-ignored only --no-capture "$@" \
+  -E 'test(=drive::tests::a_drive_that_goes_away_stops_the_device)'
+for i in "${!mounted[@]}"; do
+  if [ "${mounted[$i]}" = "$lost" ]; then unset "mounted[$i]"; fi
+done
+mounted=(${mounted[@]+"${mounted[@]}"})

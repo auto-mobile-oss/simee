@@ -1,7 +1,7 @@
 //! A minimal blocking HTTP/1.1 client over `std::net`: one request per connection
 //! (`Connection: close`), `Content-Length` or chunked bodies, and one deadline for the whole
 //! exchange (connect, write, headers and body), so a stalled server can't hang a publisher.
-//! Plain `http` only: TLS is a follow-up (`docs/streaming.md`).
+//! `https` goes over `tls.rs`, in a build with the `tls` feature.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -40,16 +40,25 @@ impl Response {
 
 /// Send one request and read the whole response before `timeout` runs out.
 pub fn request(method: &str, url: &Url, headers: &[(&str, &str)], body: &[u8], timeout: Duration) -> Result<Response> {
-    if url.scheme() == Scheme::Https {
-        return Err(Error::Unsupported(format!("{url}: https is not supported yet (no TLS client); use http to a loopback or LAN host")));
-    }
+    request_with(method, url, headers, body, timeout, None)
+}
+
+/// [`request`], with the one certificate authority to trust for `https` when `ca` (DER) names it.
+pub(crate) fn request_with(
+    method: &str,
+    url: &Url,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout: Duration,
+    ca: Option<&[u8]>,
+) -> Result<Response> {
     for (name, value) in headers {
         if !valid_token(name) || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
             return Err(Error::InvalidInput(format!("header {name:?} has a forbidden character")));
         }
     }
     let deadline = Instant::now() + timeout;
-    let mut stream = connect(url, deadline)?;
+    let mut stream = open(url, deadline, ca)?;
 
     let mut head = format!(
         "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: simee-rtc/{}\r\nConnection: close\r\n",
@@ -64,12 +73,11 @@ pub fn request(method: &str, url: &Url, headers: &[(&str, &str)], body: &[u8], t
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     head.push_str("\r\n");
-    set_timeouts(&stream, deadline)?;
     stream.write_all(head.as_bytes()).map_err(|e| io_or_timeout(e, method, url))?;
     stream.write_all(body).map_err(|e| io_or_timeout(e, method, url))?;
     stream.flush().map_err(|e| io_or_timeout(e, method, url))?;
 
-    let mut reader = Reader { stream, buf: Vec::new(), pos: 0, deadline, eof: false, total: 0 };
+    let mut reader = Reader { stream, buf: Vec::new(), pos: 0, eof: false, total: 0 };
     loop {
         let head = reader.read_head().map_err(|e| e.with_context(method, url))?;
         let mut response = parse_head(&head)?;
@@ -82,6 +90,29 @@ pub fn request(method: &str, url: &Url, headers: &[(&str, &str)], body: &[u8], t
         }
         return Ok(response);
     }
+}
+
+/// What a request is written to and its response read from.
+trait Stream: Read + Write {}
+impl<T: Read + Write> Stream for T {}
+
+/// A connection to `url`'s host, over TLS for `https`.
+fn open(url: &Url, deadline: Instant, ca: Option<&[u8]>) -> Result<Box<dyn Stream>> {
+    #[cfg(not(feature = "tls"))]
+    let _ = ca;
+    match url.scheme() {
+        Scheme::Http => Ok(Box::new(Socket { tcp: connect(url, deadline)?, deadline })),
+        #[cfg(feature = "tls")]
+        Scheme::Https => Ok(Box::new(crate::tls::connect(url, Socket { tcp: connect(url, deadline)?, deadline }, ca)?)),
+        #[cfg(not(feature = "tls"))]
+        Scheme::Https => Err(no_tls(url)),
+    }
+}
+
+/// The refusal of `https` in a build without the `tls` feature.
+#[cfg(not(feature = "tls"))]
+pub(crate) fn no_tls(url: &Url) -> Error {
+    Error::Unsupported(format!("{url}: this build has no TLS client for https (build with the `tls` feature)"))
 }
 
 /// RFC 9110 §5.6.2.
@@ -100,7 +131,7 @@ fn connect(url: &Url, deadline: Instant) -> Result<TcpStream> {
         match TcpStream::connect_timeout(&addr, left) {
             Ok(s) => {
                 // Small requests and responses: don't wait for Nagle. Best effort: a socket the
-                // server already reset refuses options (see `set_timeouts`), and the write that
+                // server already reset refuses options (see [`Socket`]), and the write that
                 // follows reports the reset as it is.
                 let _ = s.set_nodelay(true);
                 return Ok(s);
@@ -139,7 +170,8 @@ fn remaining(deadline: Instant) -> Option<Duration> {
     deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
 }
 
-/// Bounds reads and writes by what is left of the deadline.
+/// A socket whose every read and write is bounded by what is left of the deadline: TLS makes
+/// several for one of its own, so a bound set once per request would not hold.
 ///
 /// A socket the server has reset takes no options: macOS's `setsockopt` fails with EINVAL (Linux
 /// accepts them). A server that replies and closes without reading the whole request (an early
@@ -147,16 +179,43 @@ fn remaining(deadline: Instant) -> Option<Duration> {
 /// is still there to read. So a failure to set a timeout is left to the read or write that
 /// follows, which can't block on a reset socket: a read returns what the server sent, then the
 /// reset. Any timeout set before still holds.
-fn set_timeouts(stream: &TcpStream, deadline: Instant) -> Result<()> {
-    let left = remaining(deadline).ok_or_else(|| Error::Timeout("HTTP request".into()))?;
-    let _ = stream.set_read_timeout(Some(left));
-    let _ = stream.set_write_timeout(Some(left));
-    Ok(())
+pub(crate) struct Socket {
+    tcp: TcpStream,
+    deadline: Instant,
+}
+
+impl Socket {
+    fn left(&self) -> std::io::Result<Duration> {
+        remaining(self.deadline).ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+/// A timeout as one kind of error: unix says `WouldBlock`, which TLS would take for a retry.
+fn timed_out(e: std::io::Error) -> std::io::Error {
+    if e.kind() == std::io::ErrorKind::WouldBlock { std::io::ErrorKind::TimedOut.into() } else { e }
+}
+
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let _ = self.tcp.set_read_timeout(Some(self.left()?));
+        self.tcp.read(buf).map_err(timed_out)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = self.tcp.set_write_timeout(Some(self.left()?));
+        self.tcp.write(buf).map_err(timed_out)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
 }
 
 fn io_or_timeout(e: std::io::Error, method: &str, url: &Url) -> Error {
     match e.kind() {
-        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => Error::Timeout(format!("{method} {url}")),
+        std::io::ErrorKind::TimedOut => Error::Timeout(format!("{method} {url}")),
         _ => Error::Io(e),
     }
 }
@@ -177,17 +236,16 @@ impl ReadError {
     }
 }
 
-struct Reader {
-    stream: TcpStream,
+struct Reader<S> {
+    stream: S,
     buf: Vec<u8>,
     pos: usize,
-    deadline: Instant,
     eof: bool,
     /// Bytes read from the socket so far, over every head, chunk line, trailer and body.
     total: usize,
 }
 
-impl Reader {
+impl<S: Read> Reader<S> {
     /// Read more into `buf`; false at end of stream.
     fn fill(&mut self) -> Result<bool, ReadError> {
         if self.eof {
@@ -196,9 +254,6 @@ impl Reader {
         if self.total >= MAX_RESPONSE_BYTES {
             return Err(ReadError::Protocol("response too large".into()));
         }
-        let left = remaining(self.deadline).ok_or(ReadError::Timeout)?;
-        // Fails only on a reset socket, whose read can't block (see `set_timeouts`).
-        let _ = self.stream.set_read_timeout(Some(left));
         // What was consumed is dead weight: drop it so the buffer holds only the unread tail.
         if self.pos > 0 {
             self.buf.drain(..self.pos);
@@ -215,7 +270,7 @@ impl Reader {
                 self.buf.extend_from_slice(&chunk[..n]);
                 Ok(true)
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => Err(ReadError::Timeout),
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(ReadError::Timeout),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(true),
             Err(e) => Err(ReadError::Io(e)),
         }
@@ -404,8 +459,7 @@ mod tests {
         }
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        set_timeouts(&client, deadline).expect("timeouts on a reset socket");
-        let mut reader = Reader { stream: client, buf: Vec::new(), pos: 0, deadline, eof: false, total: 0 };
+        let mut reader = Reader { stream: Socket { tcp: client, deadline }, buf: Vec::new(), pos: 0, eof: false, total: 0 };
         let head = reader.read_head().ok().expect("the reply's head");
         let mut response = parse_head(&head).expect("head");
         response.body = reader.read_body(&response).ok().expect("the reply's body");
@@ -539,7 +593,10 @@ mod tests {
         let url = Url::parse("http://127.0.0.1:9/").expect("url");
         let err = request("GET", &url, &[("Authorization", "Bearer x\r\nEvil: 1")], b"", Duration::from_secs(1));
         assert!(matches!(err, Err(Error::InvalidInput(_))));
-        let url = Url::parse("https://127.0.0.1:9/").expect("url");
-        assert!(matches!(request("GET", &url, &[], b"", Duration::from_secs(1)), Err(Error::Unsupported(_))));
+        #[cfg(not(feature = "tls"))]
+        {
+            let url = Url::parse("https://127.0.0.1:9/").expect("url");
+            assert!(matches!(request("GET", &url, &[], b"", Duration::from_secs(1)), Err(Error::Unsupported(_))));
+        }
     }
 }

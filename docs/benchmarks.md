@@ -2251,6 +2251,116 @@ so their launcher rows are CPU over the same swipes, not the same frames.
 | CPU to boot, s | 24.47 | 23.08 | no clear change (-13.2 to +2.4) | 24 |
 | RSS of the process tree, MB | 2768 | 2784 | no clear change (-0.4 to +0.7) | 24 |
 
+### Linux with KVM: the graphics driver's sleeps on watches and TV (#5623)
+
+[The sections above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)' comparison and method, with scenes for these devices: 24 pairs an image, 4 on each of 6 `ubuntu-24.04` runners, 2026-12-28 (UTC). All devices booted and no pair was dropped.
+The SDK emulator was not in the runs.
+
+Watches: 454x454@320, off the charger (`power ac off`) and kept awake, [run 52197118771](https://github.com/auto-mobile-oss/simee/actions/runs/52197118771). Each scene is 10 swipes there and back with `adb shell input`:
+in the app list, sideways between the tiles, and in Settings. The API 37.2 watch's UWB service aborts every few seconds on both sides (#5676), which is in its numbers.
+
+**API 37.2 `android-wear-signed`**: 2 runners with a Xeon 6975P-C, 1 Xeon 8573C, 2 EPYC 9V74, 1 EPYC 7763.
+
+| Measure, API 37.2 `android-wear-signed` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| App list scroll: all cores | 0.4705 | 0.431 | -7.3% (-9.8 to -4.9) | 24 |
+| App list scroll: the guest's cores | 0.3285 | 0.285 | -11.8% (-14.8 to -8.8) | 24 |
+| App list scroll: emu's cores, without the guest | 0.142 | 0.1455 | +3.3% (+1.2 to +5.0) | 24 |
+| App list scroll: frames per second | 30.57 | 30.6 | no clear change (-0.2 to +0.2) | 24 |
+| App list scroll: frame time p90, ms | 6 | 5 | no clear change (-4.5 to +4.0) | 24 |
+| Side swipes: all cores | 0.822 | 0.787 | no clear change (-21.1 to +3.3) | 24 |
+| Side swipes: the guest's cores | 0.5855 | 0.534 | no clear change (-28.3 to +0.8) | 24 |
+| Side swipes: emu's cores, without the guest | 0.2385 | 0.2505 | +3.2% (+0.5 to +6.5) | 24 |
+| Side swipes: frames per second | 36.42 | 36.5 | no clear change (-2.2 to +0.7) | 24 |
+| Side swipes: frame time p90, ms | 7 | 6 | -16.4% (-22.3 to -10.8) | 24 |
+| Settings scroll: all cores | 0.655 | 0.604 | -6.8% (-9.3 to -4.2) | 24 |
+| Settings scroll: the guest's cores | 0.437 | 0.373 | -11.8% (-14.9 to -8.2) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.2255 | 0.231 | +2.8% (+1.3 to +4.2) | 24 |
+| Settings scroll: frames per second | 45.53 | 45.2 | no clear change (-1.6 to +0.5) | 24 |
+| Settings scroll: frame time p90, ms | 5 | 5 | no clear change (-2.3 to +6.0) | 24 |
+| Settings: start, ms | 237 | 229 | no clear change (-6.3 to +0.6) | 24 |
+| Idle: all cores | 0.0725 | 0.066 | -8.6% (-13.1 to -3.9) | 24 |
+| Warm boot, s | 6.495 | 6.47 | no clear change (-3.6 to +0.9) | 24 |
+| The guest's CPUs started, ms | 180.5 | 188 | +4.9% (+3.4 to +6.4) | 24 |
+| CPU to boot, s | 16.8 | 16.42 | no clear change (-4.0 to +0.4) | 24 |
+| RSS of the process tree, MB | 2351 | 2356 | no clear change (-0.3 to +0.4) | 24 |
+
+**API 36 `android-wear-signed`**: 2 runners with an EPYC 9V45, 2 Xeon 8573C, 2 EPYC 9V74.
+
+| Measure, API 36 `android-wear-signed` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| App list scroll: all cores | 0.6255 | 0.5105 | -14.2% (-18.3 to -9.9) | 24 |
+| App list scroll: the guest's cores | 0.4055 | 0.286 | -24.8% (-31.2 to -18.0) | 24 |
+| App list scroll: emu's cores, without the guest | 0.2175 | 0.2235 | +5.9% (+4.0 to +8.3) | 24 |
+| App list scroll: frames per second | 39.51 | 39.49 | no clear change (-0.8 to +0.2) | 24 |
+| App list scroll: frame time p90, ms | 6 | 5 | no clear change (-7.3 to +4.3) | 24 |
+| Side swipes: all cores | 1.304 | 0.9475 | -23.8% (-29.5 to -17.8) | 24 |
+| Side swipes: the guest's cores | 0.8465 | 0.4755 | -39.5% (-47.4 to -30.3) | 24 |
+| Side swipes: emu's cores, without the guest | 0.457 | 0.472 | +6.5% (+4.2 to +9.4) | 24 |
+| Side swipes: frames per second | 36.39 | 36.67 | no clear change (-0.7 to +1.8) | 24 |
+| Side swipes: frame time p90, ms | 10 | 7 | -28.5% (-34.1 to -22.4) | 24 |
+| Settings scroll: all cores | 0.3245 | 0.257 | -15.3% (-22.7 to -7.6) | 24 |
+| Settings scroll: the guest's cores | 0.226 | 0.1525 | -24.9% (-33.4 to -15.3) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.0995 | 0.1025 | no clear change (-1.9 to +13.2) | 24 |
+| Settings scroll: frames per second | 20.38 | 20.39 | no clear change (-7.1 to +3.9) | 24 |
+| Settings scroll: frame time p90, ms | 5 | 5 | no clear change (-1.5 to +4.7) | 24 |
+| Settings: start, ms | 236.5 | 215.5 | no clear change (-12.3 to +4.7) | 24 |
+| Idle: all cores | 0.027 | 0.0285 | no clear change (-12.5 to +15.8) | 24 |
+| Warm boot, s | 6.245 | 6.13 | no clear change (-2.0 to +1.0) | 24 |
+| The guest's CPUs started, ms | 214 | 219.5 | +3.8% (+2.6 to +5.5) | 24 |
+| CPU to boot, s | 15.54 | 15.37 | no clear change (-2.8 to +0.8) | 24 |
+| RSS of the process tree, MB | 2308 | 2306 | no clear change (-0.3 to +0.3) | 24 |
+
+**API 34 `android-wear`**: 1 runner with an EPYC 9V45, 1 EPYC 9V74, 2 EPYC 7763, 1 Xeon 8573C, 1 Xeon 6975P-C.
+
+| Measure, API 34 `android-wear` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| App list scroll: all cores | 0.551 | 0.503 | -11.4% (-15.3 to -8.3) | 24 |
+| App list scroll: the guest's cores | 0.3515 | 0.298 | -19.6% (-24.5 to -15.2) | 24 |
+| App list scroll: emu's cores, without the guest | 0.195 | 0.202 | no clear change (-2.3 to +7.8) | 24 |
+| App list scroll: frames per second | 26.06 | 25.79 | no clear change (-3.2 to +0.6) | 24 |
+| App list scroll: frame time p90, ms | 6 | 5 | -11.9% (-17.2 to -6.3) | 24 |
+| Side swipes: all cores | 1.24 | 1.11 | -13.8% (-19.8 to -9.0) | 24 |
+| Side swipes: the guest's cores | 0.701 | 0.5575 | -25.5% (-32.8 to -18.6) | 24 |
+| Side swipes: emu's cores, without the guest | 0.5235 | 0.5285 | no clear change (-1.0 to +5.1) | 24 |
+| Side swipes: frames per second | 17.63 | 17.78 | no clear change (-0.4 to +0.5) | 24 |
+| Side swipes: frame time p90, ms | 12 | 9 | -27.8% (-33.2 to -22.1) | 24 |
+| Settings scroll: all cores | 0.635 | 0.576 | -12.8% (-17.0 to -9.1) | 24 |
+| Settings scroll: the guest's cores | 0.395 | 0.314 | -21.4% (-26.0 to -17.3) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.2405 | 0.244 | no clear change (-4.7 to +6.2) | 24 |
+| Settings scroll: frames per second | 32.45 | 31.22 | no clear change (-7.1 to +2.7) | 24 |
+| Settings scroll: frame time p90, ms | 6 | 5 | -10.7% (-16.1 to -4.5) | 24 |
+| Settings: start, ms | 400.5 | 365.5 | -10.1% (-13.3 to -6.7) | 24 |
+| Idle: all cores | 0.026 | 0.0245 | no clear change (-15.2 to +36.2) | 24 |
+| Warm boot, s | 10.16 | 10 | no clear change (-2.1 to +0.3) | 24 |
+| The guest's CPUs started, ms | 291 | 306.5 | +3.2% (+1.5 to +5.0) | 24 |
+| CPU to boot, s | 22.62 | 21.84 | -1.7% (-3.3 to -0.1) | 24 |
+| RSS of the process tree, MB | 2334 | 2340 | no clear change (-0.3 to +0.6) | 24 |
+
+TV: 1920x1080@320, driven by arrow keys (`adb shell input keyevent`), [run 52269821569](https://github.com/auto-mobile-oss/simee/actions/runs/52269821569). Its DNS server was an address that doesn't answer
+(`-dns-server 192.0.2.1`), so that the home screen stayed plain. With a network it streams trailers and tips, others in every boot, and an earlier run with them (52197118771) gave no clear change on the home screen and is not used.
+
+**API 36 `android-tv`**, runners: 1 EPYC 9V45, 1 Xeon 8573C, 1 EPYC 7763, 1 EPYC 9V74, 2 Xeon 6975P-C.
+
+| Measure, API 36 `android-tv` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Home screen: all cores | 0.672 | 0.568 | -14.3% (-17.9 to -10.5) | 24 |
+| Home screen: the guest's cores | 0.4635 | 0.3215 | -27.5% (-32.1 to -21.6) | 24 |
+| Home screen: emu's cores, without the guest | 0.2095 | 0.2495 | +15.6% (+13.0 to +18.0) | 24 |
+| Home screen: frames per second | 46.95 | 46.94 | no clear change (-0.1 to +0.1) | 24 |
+| Home screen: frame time p90, ms | 5 | 5 | no clear change (-8.7 to +0.0) | 24 |
+| Settings scroll: all cores | 0.975 | 0.7415 | -22.1% (-25.0 to -19.0) | 24 |
+| Settings scroll: the guest's cores | 0.543 | 0.2855 | -44.7% (-48.7 to -39.8) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.432 | 0.4595 | +6.4% (+4.9 to +7.5) | 24 |
+| Settings scroll: frames per second | 25.23 | 25.27 | no clear change (-0.4 to +0.3) | 24 |
+| Settings scroll: frame time p90, ms | 10 | 7 | -24.9% (-29.0 to -20.5) | 24 |
+| Settings: start, ms | 182 | 174.5 | no clear change (-7.1 to +1.0) | 24 |
+| Idle: all cores | 0.055 | 0.054 | no clear change (-3.8 to +50.1) | 24 |
+| Warm boot, s | 4.96 | 4.95 | no clear change (-1.7 to +2.0) | 24 |
+| The guest's CPUs started, ms | 174.5 | 178.5 | +2.1% (+0.1 to +4.1) | 24 |
+| CPU to boot, s | 12.62 | 12.65 | no clear change (-2.3 to +2.1) | 24 |
+| RSS of the process tree, MB | 2429 | 2428 | no clear change (-0.4 to +0.3) | 24 |
+
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
 
 emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with

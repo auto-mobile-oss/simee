@@ -46,6 +46,7 @@ android_app_module(
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
         "//ondevice/android/prototype-saved",
+        "//ondevice/android/prototype-video-media3",
         "@maven//:androidx_activity_activity_compose",
         "@maven//:androidx_compose_foundation_foundation",
         "@maven//:androidx_compose_material3_material3",
@@ -85,5 +86,6 @@ dependency_boundary_test(
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
         "//ondevice/android/prototype-saved",
+        "//ondevice/android/prototype-video-media3",
     ],
 )

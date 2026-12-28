@@ -171,6 +171,14 @@ what only got a default answer in place of a system, and exits non-zero unless e
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
 ```
 
+A prototype spec as an installable app of its own, made with no Android SDK or JDK
+([prototype.md](prototype.md#as-an-android-app-of-its-own)). It prints the package, permissions and link scheme:
+
+```bash
+simee prototype-stamp spec.json -o news.apk --label "News" --icon logo --asset logo=logo.png
+simee install <device> news.apk
+```
+
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
 and a server restart. A source is a source id (`qr:TEXT`, `text:TEXT`, `image:PATH`,
 `solid:COLOR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name
@@ -343,7 +351,7 @@ A system trace, kept in the performance store: Android's Perfetto, an iOS simula
 ## Streams
 
 ```bash
-simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
+simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--allow-plaintext] [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
 simee stream status <stream_id>     # state, stage timeline, stats; renews the lease
 simee stream list [device]          # the server's streams, without renewing anything
 simee stream watch <stream_id>      # renews the lease every third of it; Enter stops the stream

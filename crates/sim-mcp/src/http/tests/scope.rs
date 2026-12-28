@@ -523,3 +523,15 @@ mod later_tokens {
         assert_eq!(reply["mcp"]["token"].as_str().map(str::len), Some(64), "{reply}");
     }
 }
+
+/// #5461: the sessions are a resource too, and a token for one of them reads no other's.
+#[test]
+fn a_token_reads_only_its_own_session_in_the_sessions_resource() {
+    let mut farm = Farm::new("scope-sessions");
+    let (_, token) = farm.open("s-one", "phone-a", json!({}));
+    let mut client = farm.scoped(&token);
+    let row = |session: &str, device: &str| json!({"session": session, "device": device, "owner": format!("session:{session}")});
+    farm.fake.answer("sessions", Ok(json!({"sessions": [row("s-one", "phone-a"), row("s-two", "phone-b")]})));
+    let read = client.call("resources/read", json!({"uri": "simee://sessions"})).to_string();
+    assert!(read.contains("s-one") && !read.contains("s-two") && !read.contains("phone-b"), "{read}");
+}

@@ -139,6 +139,8 @@ pub struct Instance {
     /// each boot's vCPUs.
     #[cfg_attr(not(hv), allow(dead_code))]
     pub profiler: std::sync::Arc<emu_vmm::profile::hub::Hub>,
+    /// Disks whose writes wait for space on the host (console `disk status`).
+    pub disk_waits: std::sync::Arc<emu_vmm::virtio::blk::Waits>,
     pub telephony: std::sync::Arc<emu_vmm::telephony::Telephony>,
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
     /// `None`: the built-in controller.
@@ -317,6 +319,12 @@ pub fn kept_awake(avd: &Avd, opts: &Opts, own_x86_board: bool) -> std::result::R
 
 #[cfg(boots)]
 impl Instance {
+    /// The AVD's directory.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    pub fn avd_dir(&self) -> &Path {
+        &self.avd.dir
+    }
+
     /// Writes out what emu's logs still hold in this process: logcat's queue ([`flush_output`]),
     /// stdout and stderr (`emu.log` when a launcher redirects them, the kernel's lines with
     /// `-show-kernel`) and `console.log`. The process exits without flushing them
@@ -611,6 +619,7 @@ impl Instance {
             battery: Default::default(),
             clock: Default::default(),
             profiler: Default::default(),
+            disk_waits: Default::default(),
             telephony: std::sync::Arc::new(emu_vmm::telephony::Telephony::with_setup(modem_setup(opts))),
             bt_netsim,
             ble: std::sync::Arc::new(emu_vmm::bt::ble::Ble::new(radio)),
@@ -737,6 +746,7 @@ impl Instance {
             cmdline: plan.cmdline,
             disks: plan.disks,
             disk_fsync: opts.disk_fsync,
+            disk_waits: self.disk_waits.clone(),
             rng: true,
             balloon: self.balloon.clone(),
             ram_advice: emu_hvf::RamAdvice::select(opts.thp, opts.ksm, opts.balloon),

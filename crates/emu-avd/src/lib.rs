@@ -4,6 +4,7 @@
 //! `<name>.avd/config.ini`, the system image directory) so existing AVDs boot unchanged.
 
 pub mod adbkey;
+pub mod app_key;
 pub mod balloon_driver;
 mod bootconfig;
 pub mod bundle;
@@ -394,7 +395,13 @@ impl Env {
     }
 
     pub fn load(&self, name: &str) -> Result<Avd> {
-        self.load_in(name, self.content_dir(name)?)
+        let dir = self.content_dir(name)?;
+        if !dir.is_dir()
+            && let Some(m) = sim_core::mounts::missing(&dir)
+        {
+            return Err(Error::Config(m.error(&format!("AVD `{name}`"))));
+        }
+        self.load_in(name, dir)
     }
 
     /// [`Env::load`] for an AVD whose directory the caller resolved ([`Env::content_dir`]).
@@ -588,8 +595,9 @@ fn held_settled(lock: &std::fs::File, wait: std::time::Duration) -> bool {
 }
 
 /// Lock files the stock emulator keeps in an AVD directory while it runs it: `multiinstance.lock`
-/// (a file lock) and `hardware-qemu.ini.lock` (holds its PID). Also simee's own.
-fn held_lock(dir: &Path, wait: std::time::Duration) -> Option<PathBuf> {
+/// (a file lock) and `hardware-qemu.ini.lock` (holds its PID). Also simee's own. `args` gives a
+/// process's command line.
+fn held_lock(dir: &Path, wait: std::time::Duration, args: &dyn Fn(i32) -> Option<String>) -> Option<PathBuf> {
     let candidates = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -606,17 +614,24 @@ fn held_lock(dir: &Path, wait: std::time::Duration) -> Option<PathBuf> {
         // Held by us now if the lock was free: Windows' locks are mandatory, so reading the file
         // below by another handle fails until it is let go (unix's are advisory).
         let _ = f.unlock();
-        // A PID lock (stock's filelock: the PID, then NUL) whose process is alive. A stale one
-        // from a crash names a dead PID (or, rarely, a reused one: refusing then is safe).
+        // A PID lock (stock's filelock: the PID, then NUL) whose process is alive. A stale one from
+        // a crash names a dead PID or, after a reboot or with the disk moved to another host
+        // (#5617), any program's: only one known not to be an emulator is passed over.
         let pid = std::fs::read(&path).ok().and_then(|b| {
             let digits: String = b.iter().take_while(|c| c.is_ascii_digit()).map(|&c| c as char).collect();
             digits.parse::<i32>().ok()
         });
-        if pid.is_some_and(pid_alive) {
+        if pid.is_some_and(|pid| pid_alive(pid) && args(pid).is_none_or(|a| may_be_emulator(&a))) {
             return Some(path);
         }
     }
     None
+}
+
+/// Whether the command line `args` can be an emulator's, simee's or stock's, whichever AVD it runs.
+fn may_be_emulator(args: &str) -> bool {
+    let args = args.to_ascii_lowercase();
+    ["qemu", "emulator", "emu "].iter().any(|w| args.contains(w)) || args.ends_with("emu")
 }
 
 /// Why an AVD counts as running, from [`running_blocker`].
@@ -690,7 +705,7 @@ fn blocker(
     if let Some(r) = advertised {
         return Some(Busy::Advertised(r));
     }
-    held_lock(dir, settle).map(Busy::Locked)
+    held_lock(dir, settle, args).map(Busy::Locked)
 }
 
 /// Whether the advertisement `r` still names its emulator: simee's `emu` removes its own on exit,
@@ -909,9 +924,14 @@ impl Avd {
     }
 
     /// Whether the `uwb` port is a plain named port rather than a console, decided as stock
-    /// does: from `vendor-build.prop` ([`uwb_serial_port`]).
+    /// does: from `vendor-build.prop` ([`uwb_serial_port`]). An image that ships none (the API
+    /// 37.2 watch, #5676) is asked itself: its init script says which device the UWB service opens.
     pub fn uwb_serial_port(&self) -> bool {
-        uwb_serial_port(&self.vendor_build_props())
+        if self.sysdir.join("vendor-build.prop").is_file() {
+            return uwb_serial_port(&self.vendor_build_props());
+        }
+        self.image_feature("Uwb") == Some(true)
+            && vendor_fix::vendor_text(&self.system_image(), RANCHU_RC).is_some_and(|rc| uwb_service_opens_uwb0(&rc))
     }
 
     /// Whether the image is Android Automotive, decided as stock does: from `build.prop`. An
@@ -1557,10 +1577,55 @@ impl Running {
         })
     }
 
+    /// [`parse`](Self::parse), and whether the process that wrote it still runs: its PID exists and,
+    /// when the advertisement says which process that was, is still that one.
+    pub fn parse_live(file_name: &str, text: &str) -> Option<(Running, bool)> {
+        Self::parse_live_with(file_name, text, &process_identity)
+    }
+
+    fn parse_live_with(file_name: &str, text: &str, identity: &dyn Fn(i32) -> Option<String>) -> Option<(Running, bool)> {
+        let r = Self::parse(file_name, text)?;
+        // An older emu's says nothing, and neither does a host that can't tell.
+        let same = match (parse_ini(text).get(PROCESS_KEY), identity(r.pid)) {
+            (Some(wrote), Some(now)) => *wrote == now,
+            _ => true,
+        };
+        let live = same && r.alive();
+        Some((r, live))
+    }
+
     /// Whether its process still exists.
     pub fn alive(&self) -> bool {
         pid_alive(self.pid)
     }
+}
+
+/// The key of simee's advertisement that says which process its PID meant ([`process_identity`]).
+pub const PROCESS_KEY: &str = "process.start";
+
+/// What tells process `pid` from a later one with the same PID, also after a reboot, in another
+/// container or on another host: the kernel's boot ID and the process's start in clock ticks since
+/// that boot. `None` where the host doesn't say (only Linux does), or the process has gone.
+pub fn process_identity(pid: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let boot = BOOT.get_or_init(|| Some(std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?.trim().to_owned()));
+        let start = start_ticks(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+        Some(format!("{}:{start}", boot.as_deref()?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Field 22 of `/proc/<pid>/stat`, the start time. The name before it is in parentheses and may
+/// hold spaces and parentheses, so fields are counted from the last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn start_ticks(stat: &str) -> Option<u64> {
+    stat.get(stat.rfind(')')? + 1..)?.split_ascii_whitespace().nth(22 - 3)?.parse().ok()
 }
 
 /// Whether process `pid` exists (`kill(pid, 0)`; a process of another user counts).
@@ -1760,8 +1825,8 @@ pub fn running_instances_in(dir: &Path) -> Vec<Running> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| Running::parse(e.file_name().to_str()?, &std::fs::read_to_string(e.path()).ok()?))
-        .filter(Running::alive)
+        .filter_map(|e| Running::parse_live(e.file_name().to_str()?, &std::fs::read_to_string(e.path()).ok()?))
+        .filter_map(|(r, live)| live.then_some(r))
         .collect()
 }
 
@@ -1822,6 +1887,18 @@ pub fn is_car_build(props: &BTreeMap<String, String>) -> bool {
 /// older) open `/dev/hvc2`, a `virtconsole`.
 pub fn uwb_serial_port(vendor_props: &BTreeMap<String, String>) -> bool {
     vendor_props.get("ro.vendor.uwb.dev").is_some_and(|d| d == "/dev/uwb0")
+}
+
+/// The emulator's own init script, in the vendor partition.
+const RANCHU_RC: &str = "/etc/init/hw/init.ranchu.rc";
+
+/// Whether an init script starts the UWB service on `/dev/uwb0`:
+/// `service vendor.uwb_hal /vendor/bin/hw/android.hardware.uwb-service /dev/uwb0`.
+fn uwb_service_opens_uwb0(rc: &str) -> bool {
+    rc.lines().any(|l| {
+        let mut words = l.split_whitespace();
+        words.next() == Some("service") && words.next() == Some("vendor.uwb_hal") && words.any(|w| w == "/dev/uwb0")
+    })
 }
 
 #[cfg(test)]
@@ -1903,13 +1980,13 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
             drop(phantom);
         });
-        assert_eq!(held_lock(&dir, SETTLE), None, "free once the phantom is gone");
+        assert_eq!(held_lock(&dir, SETTLE, &|_| None), None, "free once the phantom is gone");
         releaser.join().expect("join");
         // A lock that is held stays a refusal after the wait.
         let holder = std::fs::File::create(&path).expect("open");
         holder.lock().expect("hold");
-        assert_eq!(held_lock(&dir, std::time::Duration::ZERO), Some(path.clone()), "a listing doesn't wait");
-        assert_eq!(held_lock(&dir, SETTLE), Some(path));
+        assert_eq!(held_lock(&dir, std::time::Duration::ZERO, &|_| None), Some(path.clone()), "a listing doesn't wait");
+        assert_eq!(held_lock(&dir, SETTLE, &|_| None), Some(path));
         drop(holder);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2473,6 +2550,16 @@ mod tests {
     }
 
     #[test]
+    fn an_init_script_says_which_device_the_uwb_service_opens() {
+        // The API 37.2 watch's init.ranchu.rc.
+        let rc = "on property:vendor.qemu.vport.uwb=*\n    symlink ${vendor.qemu.vport.uwb} /dev/uwb0\n    start vendor.uwb_hal\n\nservice vendor.uwb_hal /vendor/bin/hw/android.hardware.uwb-service /dev/uwb0\n    class hal\n";
+        assert!(uwb_service_opens_uwb0(rc));
+        assert!(!uwb_service_opens_uwb0(&rc.replace("uwb-service /dev/uwb0", "uwb-service /dev/hvc2")), "the link alone doesn't count");
+        assert!(!uwb_service_opens_uwb0(&rc.replace("service vendor.uwb_hal", "# service vendor.uwb_hal")));
+        assert!(!uwb_service_opens_uwb0(""));
+    }
+
+    #[test]
     fn car_images_are_found_from_build_prop() {
         let props = |text: &str| parse_ini(text);
         assert!(is_car_build(&props("ro.product.name=sdk_car_arm64\n")));
@@ -2921,7 +3008,8 @@ mod tests {
         assert!(env.delete_avd_in("stock", Some(&running)).expect_err("held").to_string().contains("multiinstance.lock"));
         drop(held);
         std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
-        assert!(env.delete_avd_in("stock", Some(&running)).expect_err("live pid").to_string().contains("hardware-qemu.ini.lock"));
+        let live = env.delete_avd_with("stock", Some(&running), &|_| Some("qemu-system-aarch64 @stock".into()));
+        assert!(live.expect_err("live pid").to_string().contains("hardware-qemu.ini.lock"));
         std::fs::write(dir.join("hardware-qemu.ini.lock"), b"999999999\0").expect("stale pid lock");
         // An advertised instance of it (stock writes the same running file) refuses too.
         std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), "port.serial=5600\navd.name=stock\n").expect("ad");
@@ -2983,6 +3071,50 @@ mod tests {
         std::fs::write(&ad, format!("{stock}emulator=simee\n")).expect("ad");
         assert!(blocked(&|_| None));
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// #5617: a volume from another host, or a reboot after a power cut, brings PID files whose
+    /// numbers belong to something else now.
+    #[test]
+    fn a_pid_lock_counts_unless_its_process_is_known_to_be_no_emulator() {
+        let dir = std::env::temp_dir().join(format!("emu-avd-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let lock = dir.join("hardware-qemu.ini.lock");
+        std::fs::write(&lock, format!("{}\0", std::process::id())).expect("lock");
+        let held = |args: Option<&str>| held_lock(&dir, SETTLE, &|_| args.map(str::to_owned)).is_some();
+        assert!(!held(Some("/usr/lib/systemd/systemd-logind")), "another program has the PID");
+        for emulator in ["/sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64 @phone", "/sdk/emulator/emulator -avd phone", "emu -avd phone"]
+        {
+            assert!(held(Some(emulator)), "{emulator}");
+        }
+        assert!(held(None), "a process the host says nothing about");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_advertisement_counts_only_while_its_own_process_runs() {
+        let me = std::process::id();
+        let name = format!("pid_{me}.ini");
+        let live = |says: &str, now: Option<&str>| {
+            let text = format!("port.serial=5554\navd.name=phone\nemulator=simee\n{says}");
+            Running::parse_live_with(&name, &text, &|_| now.map(str::to_owned)).expect("parses").1
+        };
+        assert!(live("process.start=boot-a:100\n", Some("boot-a:100")));
+        assert!(!live("process.start=boot-a:100\n", Some("boot-b:100")), "another boot or host");
+        assert!(!live("process.start=boot-a:100\n", Some("boot-a:900")), "the PID was used again");
+        assert!(live("", Some("boot-a:900")), "an older emu didn't say");
+        assert!(live("process.start=boot-a:100\n", None), "this host can't tell");
+        let ours = process_identity(i32::try_from(me).expect("pid"));
+        assert_eq!(ours.is_some(), cfg!(target_os = "linux"));
+        assert_eq!(ours, process_identity(i32::try_from(me).expect("pid")), "it stays the same");
+    }
+
+    #[test]
+    fn a_process_start_is_read_past_a_name_with_spaces_and_parentheses() {
+        let stat = "42 (a (b) c) S 1 42 42 0 -1 4194304 1 0 0 0 5 6 0 0 20 0 1 0 987654 1000 2 18446744073709551615";
+        assert_eq!(start_ticks(stat), Some(987_654));
+        assert_eq!(start_ticks("42 (cut"), None);
     }
 
     #[test]
