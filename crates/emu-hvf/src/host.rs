@@ -37,6 +37,30 @@ pub fn ordered_sync(file: &std::fs::File) -> std::io::Result<()> {
     return file.sync_data();
 }
 
+/// Which start of the host this is: the same until the host restarts, `None` where it can't be told.
+/// What a program wrote before that is still in the host's memory, on the drive or not.
+pub fn host_boot() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    #[cfg(target_os = "macos")]
+    let id = {
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        // SAFETY: a NUL-terminated name; `buf` is `len` writable bytes and `len` is updated to the
+        // bytes written; no new value is set.
+        let rc =
+            unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc != 0 {
+            return None;
+        }
+        std::str::from_utf8(buf.get(..len)?).ok()?.trim_end_matches('\0').to_string()
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let id = String::new();
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
 /// Gives the host the memory this process freed but its allocator still holds, and returns how much
 /// went back in bytes. glibc keeps a heap per thread, so what many threads freed at once (a guest's
 /// renderer contexts at a reboot) otherwise stays resident; 0 with any other allocator, which this
@@ -871,6 +895,14 @@ mod watch_imp {
 mod tests {
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_start_of_the_host_keeps_its_name() {
+        let id = host_boot().expect("this host says");
+        assert!(id.len() >= 32 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'), "{id}");
+        assert_eq!(host_boot(), Some(id));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
