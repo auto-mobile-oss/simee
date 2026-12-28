@@ -115,8 +115,6 @@ while IFS=$'\t' read -r label renderer driver release; do
   sha256sum "$lib64/libgfxstream_backend.so" "$lib64/vulkan/$so" | sed "s|^|$label |" >>"$evidence/facts.txt"
   labels+=("$label") libs+=("$lib64") gpus+=("$driver")
 done <<<"$plan"
-# emu inherits the environment, and a core dump holds it: the downloads' token goes before the first boot.
-unset GH_TOKEN GITHUB_TOKEN
 
 # --- one boot ----------------------------------------------------------------------------------
 all_cpu() { sed 's/^.*) //' "/proc/$BOOT_PID/stat" 2>/dev/null | awk -v t="$(getconf CLK_TCK)" '{ printf "%.2f", ($12 + $13) / t }'; }
