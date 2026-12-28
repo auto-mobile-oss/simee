@@ -284,6 +284,23 @@ wait for the write look hung, and may crash if it takes minutes; Android itself 
 - Shutting the device down still works. The waiting writes fail then, and `emu` says how many.
 - Only "no space" and "over quota" wait. Any other write error, as from a drive that was unplugged, goes to the guest at once.
 
+## Slow disks
+
+simee works on spinning disks and throttled network volumes; boots and stops take longer there. `simee shutdown` waits while a device
+writes its disks out, for up to 10 minutes. A boot may take 300 s (`--timeout` sets another limit).
+
+Boot several devices at once (`simee boot-many`), on most slow disks too: with three devices that finished well before one after
+another. The exception is a disk that serves only about 120 requests a second (a single spinning disk or a small network volume).
+There, one of three devices often came up with Android's "System UI isn't responding" dialog, which fails that boot, and the gain in
+time was small or none. Boot one at a time on such a disk (`--concurrency 1`), and give a boot more time if it needs it
+(`--timeout`). simee doesn't measure the disk or lower the number itself. More than three devices at once weren't measured, and
+neither were iOS simulators on a slow disk.
+
+By default a guest's `fsync` doesn't wait for the drive, so a slow disk costs it nothing. With `emu -disk-cache fsync` it does:
+boots take about as long, but an app that syncs many small files waits for the disk each time.
+
+To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
+
 ## Not yet
 
 - `private_bytes` counts every file whose blocks are shared as shared, even when the clone it was shared with is gone (APFS keeps the flag), and doesn't group a clone family to count each shared block once.
