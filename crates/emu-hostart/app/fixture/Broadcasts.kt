@@ -1,4 +1,4 @@
-// Broadcasts an app sends itself, and what came of each as the lines of its one screen.
+// Broadcasts an app sends itself and a native library of its own, and what came of each as the lines of its one screen.
 package simee.fixture.broadcasts
 
 import android.app.Activity
@@ -20,6 +20,11 @@ private fun BroadcastReceiver.pass(name: String) = setResult(resultCode + 1, "$r
 /** The manifest's receiver, between the two registered ones by its priority. */
 class Named : BroadcastReceiver() {
   override fun onReceive(c: Context, i: Intent) = pass("named")
+}
+
+/** In libfixture.so, which crates/emu-elfload's tests make. */
+object Own {
+  @JvmStatic external fun answer(): Int
 }
 
 class Main : Activity() {
@@ -81,6 +86,8 @@ class Main : Activity() {
 
     // The system's own: the battery's level is answered, and the ringer mode isn't, which the run has to say.
     show("BATTERY: ${registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)}")
+    val answer = try { System.loadLibrary("fixture"); Own.answer() } catch (e: UnsatisfiedLinkError) { "not loaded" }
+    show("LIBRARY: $answer")
     show("RINGER: ${registerReceiver(null, IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION))?.action}")
   }
 }

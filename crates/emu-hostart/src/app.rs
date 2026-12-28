@@ -3,7 +3,7 @@
 //! Two parts. The Kotlin one is a checked-in dex like the runner's ([`DEX`], built from `app/src` by `app/build.sh`;
 //! a test fails while they disagree). The native one, `app/native/hostapp.c`, is built on this host the first time it
 //! is needed and kept by the hash of its source, as `sim-netshape` does with its shaper: one small C file, with the
-//! host's own C compiler. [`run`] starts both through [`crate::launch`], over the runner, which sets the framework up
+//! host's own C compiler. Beside it goes `emu-elfload`'s library, which loads the app's own ([`LOADER`]). [`run`] starts both through [`crate::launch`], over the runner, which sets the framework up
 //! as it does for tests and then calls the program in place of them.
 
 use std::path::{Path, PathBuf};
@@ -24,6 +24,10 @@ use crate::{Error, Result, lock};
 pub const DEX: &[u8] = include_bytes!("../app/HostApp.dex");
 /// The native half's source.
 pub const NATIVE: &str = include_str!("../app/native/hostapp.c");
+/// What loads an APK's arm64 libraries in the program's process, on a host that can: an Apple silicon Mac.
+pub const LOADER: Option<&[u8]> = emu_elfload::LIBRARY;
+/// Its file beside the native half, where the program looks.
+const LOADER_FILE: &str = "libsimee_loader.dylib";
 /// Its main class.
 const MAIN: &str = "simee.host.HostApp";
 
@@ -53,7 +57,8 @@ pub fn find_compiler() -> Result<PathBuf> {
 
 /// The native half for this host under `cache`, built with `compiler` unless it is there.
 pub fn native(cache: &Path, compiler: &dyn Fn() -> Result<PathBuf>, canceled: &(dyn Fn() -> bool + Sync)) -> Result<Native> {
-    let sha: String = Sha256::digest(NATIVE.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let sources = Sha256::new().chain_update(NATIVE).chain_update(LOADER.unwrap_or_default()).finalize();
+    let sha: String = sources.iter().take(8).map(|b| format!("{b:02x}")).collect();
     let dir = cache.join(format!("native-{sha}"));
     let file = |dir: &Path, name: &str| dir.join(format!("lib{name}.{EXTENSION}"));
     let made = Native { library: file(&dir, "hostapp"), dir };
@@ -82,22 +87,33 @@ pub fn native(cache: &Path, compiler: &dyn Fn() -> Result<PathBuf>, canceled: &(
         let copy = file(&tmp, name);
         std::fs::copy(&library, &copy).map_err(Error::io(&copy))?;
     }
+    if let Some(loader) = LOADER {
+        let path = tmp.join(LOADER_FILE);
+        std::fs::write(&path, loader).map_err(Error::io(&path))?;
+    }
     let _ = std::fs::remove_dir_all(&made.dir);
     std::fs::rename(&tmp, &made.dir).map_err(Error::io(&made.dir))?;
     Ok(made)
 }
 
-/// The native libraries an APK carries, by file name: host ART loads none of them.
-pub fn libraries(apk: &Path) -> Result<Vec<String>> {
+/// The native libraries an APK carries that won't load here, by file name: all of them where there is no [`LOADER`],
+/// and those it has no arm64 build of where there is.
+pub fn not_loaded(apk: &Path) -> Result<Vec<String>> {
+    not_loaded_with(LOADER.is_some(), apk)
+}
+
+fn not_loaded_with(loader: bool, apk: &Path) -> Result<Vec<String>> {
     let file = std::fs::File::open(apk).map_err(Error::io(apk))?;
     let zip =
         zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| Error::Setup(format!("{}: not an APK: {e}", apk.display())))?;
     let named = |n: &str| {
         let mut parts = n.split('/');
-        let (lib, _abi, file, end) = (parts.next(), parts.next()?, parts.next()?, parts.next());
-        (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| file.to_owned())
+        let (lib, abi, file, end) = (parts.next(), parts.next()?, parts.next()?, parts.next());
+        (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| (file.to_owned(), abi == "arm64-v8a"))
     };
-    let mut found: Vec<String> = zip.file_names().filter_map(|n| named(&n.ok()?)).collect();
+    let all: Vec<(String, bool)> = zip.file_names().filter_map(|n| named(&n.ok()?)).collect();
+    let loads = |file: &str| loader && all.iter().any(|(f, arm64)| *arm64 && f == file);
+    let mut found: Vec<String> = all.iter().filter(|(f, _)| !loads(f)).map(|(f, _)| f.clone()).collect();
     found.sort();
     found.dedup();
     Ok(found)

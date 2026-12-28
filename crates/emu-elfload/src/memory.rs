@@ -1,0 +1,288 @@
+//! The image of a library, and pages of code written at run time.
+//!
+//! The one place where a number of the file becomes an address that is written, protected or given out to be called.
+//! Each such step first gets a value from the image's own [`Layout`], and uses nothing but that value: `emu-elfmath`'s
+//! proofs say what each one can be. What remains to be trusted here is in the `SAFETY` comments: that an [`Area`] is as
+//! large as it says, and that the value is used as its type says.
+
+use emu_elfmath::{Fill, Foreign, Function, Item, Layout, PAGE, Pages, Room, SegmentKind, Site, Slot, Template, Words, branch, foreign};
+
+use crate::plan::{Headers, bytes};
+use crate::sys;
+use crate::thunk::{self, EACH};
+
+/// Pages of this process that nobody else knows, given back when it is dropped.
+#[derive(Debug)]
+pub struct Area {
+    at: *mut u8,
+    size: usize,
+}
+
+impl Area {
+    /// `size` bytes, whole pages, zero, to be written.
+    fn new(size: usize) -> Option<Area> {
+        if size == 0 || !size.is_multiple_of(PAGE as usize) {
+            return None;
+        }
+        #[cfg(not(test))]
+        let at = sys::map(size, sys::READ | sys::WRITE)?;
+        #[cfg(test)]
+        let at = crate::tests::guard::map(size)?;
+        Some(Area { at, size })
+    }
+
+    /// Changes what the `size` bytes at `from` may be used for.
+    fn protect(&self, from: usize, size: usize, protection: std::ffi::c_int) -> Result<(), String> {
+        assert!(from <= self.size && size <= self.size - from, "pages of another area");
+        // SAFETY: inside this area, which only this value and code that was given its addresses know. Nothing in Rust
+        // holds a reference into it: `room` and `words` borrow it for as long as theirs live.
+        let done = unsafe { sys::mprotect(self.at.add(from).cast(), size, protection) };
+        if done != 0 {
+            return Err("mprotect failed".into());
+        }
+        if protection & sys::EXECUTE != 0 {
+            // SAFETY: the same bytes, mapped and readable.
+            unsafe { sys::sys_icache_invalidate(self.at.add(from).cast(), size) };
+        }
+        Ok(())
+    }
+
+    /// The words from `from` on.
+    fn words(&mut self, from: usize) -> &mut [u32] {
+        assert!(from <= self.size && from.is_multiple_of(4), "words of another area");
+        // SAFETY: inside this area, aligned as pages are, initialized as new pages are, and borrowed with the area.
+        // Only an `Image` or `Thunks` that can still be written has one, so no protection was changed yet.
+        unsafe { std::slice::from_raw_parts_mut(self.at.add(from).cast(), (self.size - from) / 4) }
+    }
+
+    pub fn address(&self) -> u64 {
+        self.at as u64
+    }
+}
+
+impl Drop for Area {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        crate::tests::guard::unmap(self.at, self.size);
+        #[cfg(not(test))]
+        // SAFETY: this area's own pages. It is dropped only while nothing has its addresses: before a library's code
+        // ran, and never after, as a loaded library is leaked.
+        unsafe {
+            sys::munmap(self.at.cast(), self.size);
+        }
+    }
+}
+
+/// An address in a library's segment of code: something that can be called, if the library is right about what is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry(usize);
+
+impl Entry {
+    pub fn address(self) -> usize {
+        self.0
+    }
+}
+
+/// A library's image while it is written.
+pub struct Image<'a> {
+    area: Area,
+    layout: Layout<'a>,
+    room: Room,
+    /// The instructions that can't stay.
+    sites: Vec<(Site, Foreign)>,
+}
+
+/// The instructions that can't stay, in the code of `file`: in its sections of code, as constants may lie beside them
+/// in the same segment, and one of those can look like an instruction. Without section headers, in all the file has of
+/// each segment that runs.
+fn sites(layout: Layout<'_>, file: &[u8], headers: &Headers) -> Result<Vec<(Site, Foreign)>, String> {
+    let whole: Option<Vec<Words>> = headers.code().map(|(at, size)| layout.words(at, size)).collect();
+    let whole = whole.ok_or("its code is misaligned")?;
+    let sections: Vec<Words> = headers.sections.iter().filter_map(|&(at, size)| layout.words(at, size)).collect();
+    let mut found = Vec::new();
+    for words in if sections.is_empty() { whole } else { sections } {
+        for (n, word) in bytes(file, words.part()).as_chunks::<4>().0.iter().enumerate() {
+            let Some(what) = foreign(u32::from_le_bytes([word[0], word[1], word[2], word[3]])) else { continue };
+            found.extend(words.site(n as u64).map(|site| (site, what)));
+        }
+    }
+    Ok(found)
+}
+
+impl<'a> Image<'a> {
+    /// The segments' bytes of `file`, the one `layout` and `headers` are for, and room behind them for what replaces
+    /// its instructions.
+    pub fn new(layout: Layout<'a>, file: &[u8], headers: &Headers) -> Result<Image<'a>, String> {
+        let sites = sites(layout, file, headers)?;
+        let far = || format!("its code is too far from what replaces {} instructions", sites.len());
+        let room = layout.room(sites.len() as u64, EACH as u64).ok_or_else(far)?;
+        let area = Area::new((layout.span() + room.size()) as usize).ok_or("no memory")?;
+        let mut image = Image { area, layout, room, sites };
+        let mut i = 0;
+        while let Some(fill) = layout.fill(i) {
+            image.fill(fill, bytes(file, fill.part()));
+            i += 1;
+        }
+        Ok(image)
+    }
+
+    fn fill(&mut self, fill: Fill, from: &[u8]) {
+        // SAFETY: `from` is as long as `fill` says, and `fill` came from this image's layout, by which that many bytes
+        // at `to` are inside the image (`fill_spec`). The file's bytes are elsewhere.
+        unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), self.area.at.add(fill.to() as usize), from.len()) }
+    }
+
+    /// Where the image is.
+    pub fn base(&self) -> u64 {
+        self.area.address()
+    }
+
+    /// Its size, whole pages.
+    pub fn span(&self) -> u64 {
+        self.layout.span()
+    }
+
+    fn slot(&mut self, slot: Slot) -> &mut u64 {
+        // SAFETY: a slot of this image's layout is 8 aligned bytes inside it (`slot_spec`), initialized as new pages are.
+        unsafe { &mut *self.area.at.add(slot.at() as usize).cast() }
+    }
+
+    /// Writes `value` for a relocation at `at`. None may write but in the library's data (`slot_spec`): its code was
+    /// looked through already.
+    pub fn write(&mut self, at: u64, value: u64) -> Result<(), String> {
+        let slot = self.layout.slot(at).ok_or_else(outside)?;
+        *self.slot(slot) = value;
+        Ok(())
+    }
+
+    /// Adds the image's address to the word at `at`.
+    pub fn rebase(&mut self, at: u64) -> Result<(), String> {
+        let (slot, base) = (self.layout.slot(at).ok_or_else(outside)?, self.base());
+        let word = self.slot(slot);
+        *word = word.wrapping_add(base);
+        Ok(())
+    }
+
+    /// The words of eight bytes in the `size` bytes at `at`, but for those that are 0 or -1.
+    pub fn words(&self, at: u64, size: u64) -> Option<Vec<u64>> {
+        let array = self.layout.array(at, size)?;
+        Some((0..array.count()).filter_map(|n| array.item(n)).map(|i| self.read(i)).filter(|&w| w.wrapping_add(1) > 1).collect())
+    }
+
+    /// What every thread's copy of the thread-local variables starts with, relocated.
+    pub fn first_values(&self, t: Template) -> Box<[u8]> {
+        let size = t.part().size() as usize;
+        // SAFETY: a template of this image's layout has that many bytes of the file at `at`, inside the image
+        // (`template_spec`); they are initialized, and nothing writes them while `self` is borrowed.
+        unsafe { std::slice::from_raw_parts(self.area.at.add(t.at() as usize), size) }.into()
+    }
+
+    fn read(&self, item: Item) -> u64 {
+        // SAFETY: an item of an array of this image's layout is 8 aligned bytes inside it (`array_spec`, `item_spec`).
+        unsafe { self.area.at.add(item.at() as usize).cast::<u64>().read() }
+    }
+
+    fn entry(&self, function: Function) -> Entry {
+        Entry(self.area.at as usize + function.at() as usize)
+    }
+
+    /// The function at `at` in the image, if that is code.
+    pub fn function(&self, at: u64) -> Option<Entry> {
+        self.layout.function(at).map(|f| self.entry(f))
+    }
+
+    /// The function at an address of this process, if that is this image's code.
+    pub fn function_at(&self, address: u64) -> Option<Entry> {
+        self.layout.mapped(self.base(), address).map(|f| self.entry(f))
+    }
+
+    /// Replaces the instructions that can't stay, each with a jump to code of its own. `stop` gives the code that ends
+    /// the process and names what was called. Answers how many read the thread pointer.
+    pub fn replace(&mut self, key: u64, slow: u64, stop: impl Fn(Foreign) -> Vec<u32>) -> Result<usize, String> {
+        let sites = std::mem::take(&mut self.sites);
+        let (base, room) = (self.base(), self.room.at());
+        for (i, &(site, what)) in sites.iter().enumerate() {
+            let place = i * EACH / 4;
+            let (from, to) = (base + site.at(), base + room + 4 * place as u64);
+            let code = match what {
+                Foreign::Read(n) => thunk::read(n, key, slow, to, from),
+                Foreign::Write | Foreign::Call => Some(stop(what)),
+            };
+            let (Some(code), Some(jump)) = (code, branch(from, to)) else { return Err("a branch doesn't reach".into()) };
+            self.area.words(room as usize)[place..place + code.len()].copy_from_slice(&code);
+            self.instruction(site, jump);
+        }
+        Ok(sites.iter().filter(|s| matches!(s.1, Foreign::Read(_))).count())
+    }
+
+    fn instruction(&mut self, site: Site, word: u32) {
+        // SAFETY: a site of words of this image's layout is 4 aligned bytes inside it (`words_spec`, `site_spec`).
+        unsafe { self.area.at.add(site.at() as usize).cast::<u32>().write(word) }
+    }
+
+    /// Gives each page the use its segment has, and takes the right to write back where `relro` says so. What is in no
+    /// segment can't be touched.
+    pub fn finish(self, relro: &[(u64, u64)]) -> Result<Area, String> {
+        let Image { area, layout, room, .. } = self;
+        area.protect(0, area.size, sys::NONE)?;
+        let set = |pages: Pages| {
+            let use_for = match pages.kind() {
+                SegmentKind::Constant => sys::READ,
+                SegmentKind::Variable => sys::READ | sys::WRITE,
+                SegmentKind::Code => sys::READ | sys::EXECUTE,
+            };
+            area.protect(pages.start() as usize, pages.size() as usize, use_for)
+        };
+        let mut i = 0;
+        while let Some(pages) = layout.pages(i) {
+            set(pages)?;
+            i += 1;
+        }
+        for &(at, size) in relro {
+            layout.sealed(at, size).map_or(Ok(()), set)?;
+        }
+        if room.size() > 0 {
+            area.protect(room.at() as usize, room.size() as usize, sys::READ | sys::EXECUTE)?;
+        }
+        Ok(area)
+    }
+}
+
+fn outside() -> String {
+    "a relocation is not in the library's data".into()
+}
+
+/// Pieces of code, one after the other, while they are written.
+#[derive(Debug)]
+pub struct Thunks {
+    area: Area,
+    used: usize,
+}
+
+impl Thunks {
+    /// Room for `count` pieces.
+    pub fn new(count: usize) -> Option<Thunks> {
+        let size = count.checked_mul(EACH)?.checked_next_multiple_of(PAGE as usize)?;
+        Some(Thunks { area: Area::new(size)?, used: 0 })
+    }
+
+    /// Room for these pieces, whatever their sizes.
+    pub fn for_all(pieces: &[Vec<u32>]) -> Option<Thunks> {
+        let words = pieces.iter().try_fold(0usize, |n, p| n.checked_add(p.len()))?;
+        Thunks::new(words.div_ceil(EACH / 4).max(1))
+    }
+
+    /// Where `code` is now, or `None` when there is no more room.
+    pub fn push(&mut self, code: &[u32]) -> Option<u64> {
+        let at = self.used;
+        self.area.words(0).get_mut(at..at + code.len())?.copy_from_slice(code);
+        self.used += code.len();
+        Some(self.area.address() + 4 * at as u64)
+    }
+
+    /// From here on it can be run, and no longer written.
+    pub fn finish(self) -> Result<Area, String> {
+        self.area.protect(0, self.area.size, sys::READ | sys::EXECUTE)?;
+        Ok(self.area)
+    }
+}

@@ -35,6 +35,18 @@ and gets none of your shell's environment. The answer has `sandboxed: true`.
 - An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
   `--timeout-s`.
 
+## Native libraries
+
+On an Apple silicon Mac, `host_app` loads the APK's own `lib/arm64-v8a` libraries (#5573): `System.loadLibrary`, the
+libraries they need, JNI, C++ exceptions, thread-local variables and `dlopen` work as on Android. The code runs as it is, in
+the same confined process, with Android's C library answered by the Mac's.
+
+- **A function simee has no answer for ends the run**, and `error` names it and the library. It is never a stand-in that
+  returns 0. Functions are added as apps need them.
+- Of Android's own libraries, the C, math, dynamic linking and log ones have functions so far. Graphics, media, zlib and the
+  NDK's bitmap, asset and window functions have none yet.
+- An APK without arm64 libraries, and any APK on Linux, runs without them. They are listed as `library`.
+
 ## Steps
 
 | Step | What it does |
@@ -58,7 +70,7 @@ window's texts are, which activity is on top and whether the app went `home`.
 |---|---|
 | `service` | a call to a system service that simee has no answer of its own for |
 | `native` | a framework function in C++ that isn't there |
-| `library` | a native library in the APK: host ART loads none yet (#5573) |
+| `library` | a native library in the APK that doesn't load on this host: see [Native libraries](#native-libraries) |
 | `outside` | another app, a dialog, a share sheet, the on-screen keyboard, the network, a broadcast nothing here receives or answers, one the system keeps |
 
 `from` is the app's own line that asked, when there is one. An entry has `harmless`, with the reason, when it is on
@@ -72,7 +84,7 @@ unreviewed native library before it starts.
 The list has 60 entries: all that starting our Playground app uses on Android 15 and 16, and most of what 18 steps through it do. A copy of
 that app without its native library starts under `--strict` with `exact: true`. Expect other apps to reach calls that
 nobody has read yet; `stood_in` names them. A field that brings up the keyboard, a permission dialog, a name looked up
-on the network and an app's own native library always make a run inexact.
+on the network and a native library that doesn't load here always make a run inexact.
 
 ## Known limits
 
@@ -96,7 +108,7 @@ on the network and an app's own native library always make a run inexact.
   as if nothing had happened.
 - A `native` entry never has a `from`, and under `--strict` the run ends after the piece of work that called it, not
   inside it.
-- A native library is listed because the APK has it, whether or not the app loads it.
+- A native library that doesn't load here is listed because the APK has it, whether or not the app asks for it.
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
 - `host_app` has been run with one app, our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64
   (Android 15).

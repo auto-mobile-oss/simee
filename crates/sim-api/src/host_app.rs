@@ -124,7 +124,7 @@ struct Found {
     build: &'static Build,
     runtime: Option<PathBuf>,
     image: PathBuf,
-    /// The APK's own native libraries, which won't load.
+    /// The APK's own native libraries that won't load.
     libraries: Vec<StoodIn>,
     sandbox: Option<Sandbox>,
 }
@@ -134,10 +134,10 @@ fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, 
     if !req.apk.is_file() {
         return Err(format!("apk {} isn't a file", req.apk.display()));
     }
-    let libraries: Vec<StoodIn> = app::libraries(&req.apk).map_err(|e| e.to_string())?.iter().map(|l| StoodIn::library(l)).collect();
+    let libraries: Vec<StoodIn> = app::not_loaded(&req.apk).map_err(|e| e.to_string())?.iter().map(|l| StoodIn::library(l)).collect();
     let unknown: Vec<&str> = libraries.iter().filter(|l| l.harmless().is_none()).map(|l| l.name.as_str()).collect();
     if req.strict && !unknown.is_empty() {
-        return Err(format!("strict: the APK has native libraries host ART doesn't load yet (issue 5573): {}", unknown.join(", ")));
+        return Err(format!("strict: the APK has native libraries that don't load on this host (issue 5573): {}", unknown.join(", ")));
     }
     let sandbox = if req.sandbox { Some(sandbox().map_err(|e| e.to_string())?) } else { None };
     let runtime = host.installed_runtime(build, req.install)?;
@@ -226,7 +226,11 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         v["refused"] = refused.to_json();
     }
     if let Some(error) = report.error(&out.ending, &req.lines) {
-        v["error"] = json!(error);
+        let output = String::from_utf8_lossy(&out.output);
+        v["error"] = match host_app::loader_said(&out.ending, &output) {
+            Some(why) => json!(format!("{error}: {why}")),
+            None => json!(error),
+        };
     }
     if let Some((_, stack)) = &report.failed {
         v["stack"] = json!(stack);

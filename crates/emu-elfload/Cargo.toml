@@ -1,0 +1,35 @@
+[package]
+name = "simee-emu-elfload"
+description = "Loads an Android arm64 library into host ART on an Apple silicon Mac: the part that maps, relocates and patches, built as a library for that process and embedded here."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android", "elf", "loader", "jni"]
+categories = ["emulators"]
+include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/src"]
+
+[lib]
+doctest = false
+
+# The same two crates twice: to compile here, for the tests and the linters, and as sources for `build.rs`.
+[dependencies]
+emu-elfmath.workspace = true
+emu-libset.workspace = true
+
+[build-dependencies]
+emu-elfmath = { workspace = true, features = ["source"] }
+emu-libset = { workspace = true, features = ["source"] }
+
+# The loader's unsafe boundary: every block carries a SAFETY comment.
+[lints.rust]
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(in_process)", "cfg(library)"] }
+
+[lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

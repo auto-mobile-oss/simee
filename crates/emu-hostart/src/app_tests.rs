@@ -52,7 +52,8 @@ fn every_native_the_program_declares_is_in_the_c_file() {
     for name in declared {
         // The two that stay unregistered show what an unregistered native looks like.
         let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
-        assert_eq!(here, !name.starts_with("missing"), "{name}");
+        // The loader's is `emu-elfload`'s.
+        assert_eq!(here, !name.starts_with("missing") && name != "loader", "{name}");
     }
 }
 
@@ -77,9 +78,10 @@ fn an_apks_libraries_are_listed_once_whatever_the_abi() {
         zip.write_all(b"x").expect("bytes");
     }
     zip.finish().expect("zip");
-    assert_eq!(libraries(&apk).expect("reads"), ["liba.so", "libz.so"]);
+    assert_eq!(not_loaded_with(false, &apk).expect("reads"), ["liba.so", "libz.so"]);
+    assert_eq!(not_loaded_with(true, &apk).expect("reads"), ["liba.so"], "there is an arm64 libz.so");
     std::fs::write(&apk, "no zip").expect("file");
-    assert!(libraries(&apk).expect_err("not a zip").to_string().contains("not an APK"));
+    assert!(not_loaded(&apk).expect_err("not a zip").to_string().contains("not an APK"));
 }
 
 #[cfg(unix)]
@@ -105,6 +107,7 @@ mod on_unix {
         for name in LOADED_BY_NAME {
             assert!(made.dir.join(format!("lib{name}.{EXTENSION}")).is_file(), "{name}");
         }
+        assert_eq!(std::fs::read(made.dir.join(LOADER_FILE)).ok().as_deref(), LOADER);
     }
 
     /// The real source with this host's compiler, when it has one.
