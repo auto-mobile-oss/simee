@@ -1277,7 +1277,11 @@ impl Session {
 
     fn device(&mut self, p: &Value) -> Result<Device, String> {
         let q = str_param(p, "device").unwrap_or("booted");
-        self.ctx()?.device(q).map_err(|e| e.to_string())
+        let device = self.ctx()?.device(q).map_err(|e| e.to_string())?;
+        if !sim_core::device::is_udid(q) {
+            crate::park::found(sim_core::platform::Platform::Ios, q, &device.info().udid);
+        }
+        Ok(device)
     }
 
     /// The UDID the `device` parameter names: as given when it is one (no lookup), else resolved.
@@ -1287,7 +1291,9 @@ impl Session {
         if sim_core::device::is_udid(q) {
             return Ok(q.to_ascii_uppercase());
         }
-        self.ctx()?.resolve(q).map(|(_, info)| info.udid).map_err(|e| e.to_string())
+        let udid = self.ctx()?.resolve(q).map(|(_, info)| info.udid).map_err(|e| e.to_string())?;
+        crate::park::found(sim_core::platform::Platform::Ios, q, &udid);
+        Ok(udid)
     }
 }
 
@@ -7051,13 +7057,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
         }
         "crash_reports" => {
-            let udid = s.device(p)?.info().udid;
-            // Only the device's own processes: a host program run in its environment leaves a host report with the UDID in it (#4195).
-            let mine: Vec<String> = sim_debug::storage::crash_reports(&udid)
-                .into_iter()
-                .filter(|path| std::fs::read_to_string(path).is_ok_and(|t| sim_core::device_proc::report_is_device_process(&t, &udid)))
-                .collect();
-            serde_json::to_value(mine).map_err(err)
+            let d = s.device(p)?;
+            crate::ios_failures::reports(&d.info().udid, p, || {
+                if d.state() != DeviceState::Booted {
+                    return Err(format!("{} isn't booted, so its log can't say what crashed", d.info().name));
+                }
+                DeviceLog(&d).show("2m", Some(sim_core::crash_drain::IOS_PREDICATE))
+            })
         }
         "info" => {
             let d = s.device(p)?;
@@ -8677,6 +8683,78 @@ mod tests {
             crate::methods::call(&mut s, "delete", &json!({"device": udid, "platform": "ios", "set": set_path})).expect("delete");
         }
         assert!(listed(&mut s).is_empty(), "the set is empty again");
+    }
+
+    /// A park goes by the simulator a call on `booted` found, not by what `booted` names when the
+    /// park asks (#5719): on one simulator in a device set of its own, booted, parked and deleted.
+    /// `SIMEE_E2E_CREATE=1 cargo test -p simee-api a_park_goes_by_the_simulator -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "boots and parks a simulator in a temporary device set (SIMEE_E2E_CREATE=1)"]
+    fn a_park_goes_by_the_simulator_a_call_found() {
+        use crate::park::{BOARD, Flight};
+        use sim_core::platform::Platform;
+        if std::env::var_os("SIMEE_E2E_CREATE").is_none() {
+            return;
+        }
+        crate::isolate_for_tests();
+        let set = sim_core::scratch::Scratch::new("simee-5719-set");
+        let set_path = set.display().to_string();
+        let mut s = crate::methods::Session::default();
+        let ctx = s.ios.ctx().expect("service");
+        let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");
+        let runtimes = ctx.runtimes().expect("runtimes");
+        let runtime = sim_core::device::default_runtime(&runtimes, ty.form_factor, Some(&ty.identifier)).expect("an iOS runtime").clone();
+        let p = json!({"name": "park-a", "device_type": ty.identifier, "runtime": runtime.identifier, "platform": "ios", "set": set_path});
+        let made = crate::methods::call(&mut s, "create", &p).expect("create");
+        let udid = made["udid"].as_str().expect("udid").to_owned();
+        /// Deletes the simulator however the test ends: `delete` continues a parked one and shuts it down.
+        struct Spare(Value);
+        impl Drop for Spare {
+            fn drop(&mut self) {
+                let mut s = crate::methods::Session::default();
+                let off = crate::methods::call(&mut s, "shutdown", &self.0);
+                let gone = crate::methods::call(&mut s, "delete", &self.0);
+                if gone.is_err() {
+                    eprintln!("the test's simulator is left: {}: {off:?}, {gone:?}", self.0);
+                }
+            }
+        }
+        let on = json!({"device": udid, "platform": "ios", "set": set_path});
+        let _spare = Spare(on.clone());
+        crate::methods::call(&mut s, "boot", &on).expect("boot");
+        let force = json!({"device": udid, "platform": "ios", "set": set_path, "force": true});
+        let home = s.android.backend().avd_home().to_owned();
+
+        // The call finds its device; `park` of that device then waits for it to end.
+        let call = crate::park::board_call("logs", "booted", Some(set_path.clone()), Some(Platform::Ios), &home);
+        s.ios.use_set(Ok(Some(set_path.clone())));
+        assert_eq!(s.ios.udid(&json!({})), Ok(udid.clone()), "`booted` in the set");
+        let e = crate::methods::call(&mut s, "park", &force).expect_err("its call would freeze");
+        assert!(e.contains("busy: `logs` running on it"), "{e}");
+        drop(call);
+
+        // Calls that aren't on it, though `booted` names it in their set: one that found another
+        // simulator (this one booted since), and an Android one.
+        let flight = |platform, device| Flight {
+            method: "logs".into(),
+            query: "booted".into(),
+            set: Some(set_path.clone()),
+            platform,
+            device,
+            avd_home: home.clone(),
+        };
+        let other = (Platform::Ios, "A1B2C3D4-0000-0000-0000-000000000000".to_owned());
+        let _first = BOARD.board(flight(None, Some(other)), Duration::from_secs(1));
+        let _android = BOARD.board(flight(Some(Platform::Android), None), Duration::from_secs(1));
+        let parked = crate::methods::call(&mut s, "park", &force).expect("no call is on it");
+        assert!(parked["stopped"].as_u64().is_some_and(|n| n > 0), "{parked}");
+
+        // A call about a device type leaves it parked, with `booted` its only simulator.
+        let store = crate::park::Store::default_store().expect("store");
+        crate::methods::call(&mut s, "scene_describe", &json!({"body": "iPhone-17-Pro"})).expect("describe");
+        assert!(matches!(store.read(&udid), Ok(Some(_))), "still parked");
+        let unparked = crate::methods::call(&mut s, "unpark", &on).expect("unpark");
+        assert_eq!(unparked["parked"], true, "{unparked}");
     }
 
     /// A session that stays open (as `simee serve`'s does) finds a device by UDID and name, then

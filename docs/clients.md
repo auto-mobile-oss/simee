@@ -150,5 +150,5 @@ asset, so a client can pin a version and a diff between two versions shows what 
 method run `cargo xtask docs` (it regenerates these files with the docs blocks) and commit the result. `generated_clients_are_current`
 (part of `cargo t`) fails when they are stale; after a merge conflict in one, regenerate it
 and never merge by hand. The Python tests run with
-`python3 -I -m unittest discover -s clients/python/tests`, against a fake server, the Go client's
-checks with `scripts/go-client.sh`; both are steps of `scripts/check.sh` and of CI's `checks` job.
+`python3 -I -m unittest discover -s clients/python/tests`, against a fake server, its linters (ruff, mypy) with
+`scripts/python-client.sh`, the Go client's checks with `scripts/go-client.sh`; all are steps of `scripts/check.sh` and of CI's `checks` job.

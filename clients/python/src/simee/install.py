@@ -3,6 +3,7 @@
 `find_simee` never downloads anything. `install_simee` puts a GitHub release's archive, checked against
 its SHA-256, into a directory (docs/clients.md "Find, install and start simee").
 """
+
 import contextlib
 import hashlib
 import http.client
@@ -19,13 +20,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from collections.abc import Iterator
 from gzip import GzipFile
-from typing import IO, Any, Callable, Iterator, List, NamedTuple, Optional, Tuple, Union
+from typing import IO, Any, Callable, NamedTuple, Optional, Union
 
 from .errors import ChecksumMismatch, DownloadFailed, InstallError, NotInstalled, OtherVersionInstalled, UnsupportedHost
 
 # The release this client was made for. scripts/release.sh bumps it with the workspace's version.
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 
 RELEASES = "https://github.com/auto-mobile-oss/simee/releases/download"
 
@@ -71,7 +73,9 @@ def absolute(path: PathArg) -> str:
 def _version_of(path: str) -> str:
     """The version `path` says it is; `NotInstalled` with the reason when it doesn't run."""
     try:
-        done = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=_RUN_S)
+        done = subprocess.run(
+            [path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=_RUN_S, check=False
+        )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise NotInstalled(f"{path} doesn't run: {e}") from e
     said = re.match(r"simee (\S+)", done.stdout.decode(errors="replace"))
@@ -91,14 +95,14 @@ def find_simee(executable: Optional[PathArg] = None, install_dir: Optional[PathA
     if executable:
         path = absolute(executable)
         return Found(path, _version_of(path), "executable")
-    looked: List[str] = []
+    looked: list[str] = []
     if install_dir:
         path = os.path.join(absolute(install_dir), "simee")
         if os.path.lexists(path):
             return Found(path, _version_of(path), "install_dir")
         looked.append(f"{path}: not there")
     from_env = os.environ.get("SIMEE_INSTALL_DIR")
-    rules: List[Tuple[str, Optional[str]]] = [
+    rules: list[tuple[str, Optional[str]]] = [
         ("SIMEE_INSTALL_DIR", os.path.join(absolute(from_env), "simee") if from_env else None),
         ("PATH", shutil.which("simee")),
         ("default", os.path.join(_default_dir(), "simee")),
@@ -112,7 +116,9 @@ def find_simee(executable: Optional[PathArg] = None, install_dir: Optional[PathA
             return Found(path, _version_of(path), by)
         except NotInstalled as e:
             looked.append(f"{by}: {e}")
-    raise NotInstalled(f"simee is not installed ({'; '.join(looked)}). `install=True` or `simee.install_simee()` installs it")
+    raise NotInstalled(
+        f"simee is not installed ({'; '.join(looked)}). `install=True` or `simee.install_simee()` installs it"
+    )
 
 
 def _default_dir() -> str:
@@ -189,7 +195,9 @@ def _installed(root: str, by: str, version: str, replace: bool) -> Optional[Foun
         return Found(path, has, by)
     if replace:
         return None
-    raise OtherVersionInstalled(f"{why or f'{path} is simee {has}'}, not {version}; `replace=True` overwrites it", path, has)
+    raise OtherVersionInstalled(
+        f"{why or f'{path} is simee {has}'}, not {version}; `replace=True` overwrites it", path, has
+    )
 
 
 def _target() -> str:
@@ -208,7 +216,15 @@ def _target() -> str:
 
 def _under_rosetta() -> bool:
     try:
-        return subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip() == b"1"
+        return (
+            subprocess.run(
+                ["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            ).stdout.strip()
+            == b"1"
+        )
     except OSError:
         return False
 
@@ -256,7 +272,9 @@ def _fetch(url: str, path: str, limit: int) -> None:
             return step()
         except urllib.error.HTTPError as e:
             e.close()
-            raise DownloadFailed(f"couldn't download {url}: HTTP {e.code}", retryable=e.code in (408, 429) or e.code >= 500) from e
+            raise DownloadFailed(
+                f"couldn't download {url}: HTTP {e.code}", retryable=e.code in (408, 429) or e.code >= 500
+            ) from e
         except (OSError, http.client.HTTPException) as e:
             raise DownloadFailed(f"couldn't download {url}: {e}") from e
 
@@ -325,7 +343,7 @@ def _checked(path: str) -> IO[bytes]:
 class _Bounded:
     """A stream that ends with an error after `left` bytes: a small archive can unpack to anything."""
 
-    def __init__(self, stream: IO[bytes], left: int) -> None:
+    def __init__(self, stream: GzipFile, left: int) -> None:
         self._stream = stream
         self._left = left
 
@@ -349,7 +367,10 @@ def _unpack(archive: IO[bytes], top: str, into: str) -> None:
 
     os.mkdir(into)
     try:
-        with GzipFile(fileobj=archive) as unzipped, tarfile.open(fileobj=_Bounded(unzipped, _MAX_UNPACKED), mode="r|") as tar:  # type: ignore[call-overload]
+        unzipped = GzipFile(fileobj=archive)
+        # tarfile only calls its `read`, which its types don't say.
+        bounded: Any = _Bounded(unzipped, _MAX_UNPACKED)
+        with unzipped, tarfile.open(fileobj=bounded, mode="r|") as tar:
             size = 0
             for count, entry in enumerate(tar):
                 size += entry.size
@@ -389,7 +410,9 @@ def _put_in_place(new: str, root: str, temp: str, version: str) -> None:
             continue
         source, target = os.path.join(new, name), os.path.join(root, name)
         # A rename replaces a file, or a link itself, but no directory.
-        if os.path.lexists(target) and (os.path.isdir(source) or (os.path.isdir(target) and not os.path.islink(target))):
+        if os.path.lexists(target) and (
+            os.path.isdir(source) or (os.path.isdir(target) and not os.path.islink(target))
+        ):
             os.rename(target, os.path.join(temp, f"old-{name}"))
         os.replace(source, target)
 

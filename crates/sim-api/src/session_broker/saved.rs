@@ -130,7 +130,8 @@ fn digest(bytes: &[u8]) -> String {
 
 /// Each report, named by what it says: iOS names host files, which keep their names, and Android has text.
 fn reports(dir: &Path, result: &Value) -> Result<(), String> {
-    for report in result.as_array().into_iter().flatten().filter_map(Value::as_str) {
+    // With `wait_ms` the list is under `reports`.
+    for report in result.as_array().or_else(|| result["reports"].as_array()).into_iter().flatten().filter_map(Value::as_str) {
         let file = Path::new(report);
         match file.file_name().filter(|_| file.is_absolute() && !report.contains('\n')) {
             Some(name) => {
@@ -194,8 +195,9 @@ mod tests {
         std::fs::write(&ips, b"{}").expect("report");
         let art = d.join("art");
         let out = json!(["12-26 data_app_crash com.a pid 3: boom\nat a.b", ips]);
-        for _ in 0..2 {
-            assert_eq!(keep(&art, "crash_reports", out.clone(), 7, &mut no_export), out);
+        let drained = json!({"reports": out, "pending": false, "unreported": []});
+        for out in [&out, &drained] {
+            assert_eq!(&keep(&art, "crash_reports", out.clone(), 7, &mut no_export), out);
         }
         assert_eq!(keep(&art, "logs", json!(["a", "b"]), 7, &mut no_export), json!(["a", "b"]));
         keep(&art, "logs", json!({"lines": ["c"], "backend_used": "stock"}), 7, &mut no_export);

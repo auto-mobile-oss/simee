@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), and a screen that loads (Loading.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
+<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), a screen that loads (Loading.kt) and one with a media session (Playing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="simee.fixture.broadcasts">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.BROADCAST_STICKY" />
@@ -12,6 +12,7 @@
       </intent-filter>
     </activity>
     <activity android:name=".Loading" android:exported="true" />
+    <activity android:name=".Playing" android:exported="true" />
     <receiver android:name=".Named" android:exported="false">
       <intent-filter android:priority="5">
         <action android:name="simee.fixture.ORDERED" />
