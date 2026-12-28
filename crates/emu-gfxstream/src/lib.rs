@@ -2901,7 +2901,7 @@ mod tests {
         let vars = host_environment(Path::new("emulator"));
         assert_eq!((shader_cache(None), shader_cache(Some("".into()))), (None, None), "Mesa's own place");
         let cache = sim_core::scratch::Scratch::new("simee-shader-cache");
-        let to_come = cache.join("a/b");
+        let to_come = cache.join("a").join("b");
         assert_eq!(shader_cache(Some(to_come.clone().into())), Some(("MESA_SHADER_CACHE_DIR", to_come.clone().into())));
         assert!(to_come.is_dir());
         assert_eq!(
