@@ -21,6 +21,7 @@ fail() {
 volumes=()
 cleanup() {
   cp "$work"/*/*/one.avd/simee/emu.log "$out/" 2>/dev/null || true
+  "$simee" shutdown one 2>/dev/null || true
   "$adb" kill-server 2>/dev/null || true
   for v in "${volumes[@]}"; do sudo umount "$v" || true; done
 }
@@ -60,13 +61,17 @@ sh_in() { "$adb" -s "$(serial)" shell "$@" | tr -d '\r'; }
 
 "$simee" create one --platform android --system-image 36 --ram-mb 2048
 "$simee" boot one --timeout 300
-sh_in "settings put global simee_storage kept; echo kept >/data/local/tmp/storage"
+sh_in "settings put global simee_storage kept"
 "$simee" screenshot one "$out/first.png"
 strays running
+# Android writes a changed setting to its file up to 2 s later. The file is written right before the shutdown,
+# with no `sync`: that it lasts is simee's to see to.
+sleep 3
+sh_in "echo kept >/data/local/tmp/storage"
 "$simee" shutdown one
 strays stopped
 for d in state cache run; do
-  [ -n "$(find "$work/dirs/$d" -type f | head -1)" ] || echo "::notice::nothing was written to the $d directory"
+  [ -n "$(find "$work/dirs/$d" -type f -print -quit)" ] || echo "::notice::nothing was written to the $d directory"
 done
 {
   echo "| Where | File system | The device |"
@@ -89,8 +94,9 @@ moved() {
   [ -z "$(find "$from" -name 'one.*')" ] || fail "$name: something of the device was left behind"
   export SIMEE_AVD_DIR=$work/$name/avd
   "$simee" boot one --timeout 600 || fail "$name: the device didn't boot"
-  [ "$(sh_in settings get global simee_storage)" = kept ] || fail "$name: the device lost its settings"
-  [ "$(sh_in cat /data/local/tmp/storage)" = kept ] || fail "$name: the device lost a file"
+  local setting file
+  setting=$(sh_in settings get global simee_storage) file=$(sh_in cat /data/local/tmp/storage)
+  [ "$setting/$file" = kept/kept ] || fail "$name: the device lost data: the setting is '$setting', the file '$file'"
   "$simee" screenshot one "$out/$name.png"
   "$simee" shutdown one
   strays "$name"
