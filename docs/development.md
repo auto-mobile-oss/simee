@@ -1087,6 +1087,23 @@ call, a click in a browser, or `gh pr list`, whose titles outsiders could write 
 requests. Nor does it see review comments that the Claude app hands a session by itself (Auto-fix). A
 session also could edit the hook. If the hook itself breaks, the call goes through.
 
+**Is the hook on in this session?** `scripts/issues.py hook` says so. The hook marks its session's file in
+`~/.cache/simee/issue-hook/` before every shell command, and the command looks for that mark; without a
+recent one it exits 4, and `show`, `list` and `search` add a line on stderr. Merging main into a worktree
+does not turn the hook on by itself. What Claude Code's documentation says (read 2026-12-28):
+
+- A session in a worktree that the desktop app started takes its settings and hooks from the main checkout's
+  root, and `$CLAUDE_PROJECT_DIR` points there
+  ([worktrees](https://code.claude.com/docs/en/worktrees#worktree-sessions-from-the-desktop-app)). So that
+  checkout must have the hook, and it runs that checkout's copy of the scripts. Some sessions read the
+  worktree instead; the page names one kind (over SSH, on a subfolder) and gives no full list.
+- A session started with `claude` in a directory reads that directory's `.claude/settings.json`.
+- A running session watches its settings files and takes changed hooks without a restart
+  ([settings](https://code.claude.com/docs/en/settings#when-edits-take-effect)). A merge as the cause of the
+  change isn't mentioned.
+
+Where the hook is off, the rule holds all the same: read issues with `scripts/issues.py` only.
+
 **Taking one.** The owner says "take issue N" in a session. The session:
 
 1. runs `scripts/issues.py show N --outside`, which he approves in the prompt;
@@ -1098,6 +1115,15 @@ Close N with a link to the new issue, or leave it open until the fix ships.
 
 `.github/workflows/outside-issue.yml` puts the label `external` on an issue an untrusted login opens, for
 finding them: `is:open label:external`. Nothing decides by the label.
+
+**Locked conversations.** Only collaborators can open pull requests, and only they can comment on a pull
+request or a closed issue: `.github/workflows/lock-conversations.yml` locks a pull request when it is
+opened and an issue when it is closed, and unlocks an issue that is reopened. Older ones were locked from
+2026-12-28 on. GitHub starts no workflow for what another workflow does with its own token, so a daily run
+locks what that left open, at most 50 a day. GitHub also refuses a workflow's own comments on a locked
+conversation (403, 2026-12-28), whatever its permissions; collaborators' comments pass. So
+`scripts/ci/stale_base.py` unlocks a pull request, comments and locks it again, and a new workflow that
+comments on a pull request or a closed issue must do the same.
 
 `scripts/test-issue-gate.sh` runs the reader and the hook on planted hostile issues.
 

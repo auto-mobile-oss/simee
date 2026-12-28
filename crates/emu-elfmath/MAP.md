@@ -12,5 +12,5 @@ translate it to Lean and `verify/` proves it (docs/verification.md). `emu-elfloa
 - `jni.rs` (`arguments` and `in_registers`: a signature's arguments, and whether Apple's and Android's calls agree on them; `Reader` and `packed`, where Apple puts those on the stack)
 - `layout.rs` (`Layout`: what of an image a loader may copy, protect, write and run, each answer a type that nothing else makes)
 - `lib.rs` (what is proved, and the exports)
-- `relocate.rs` (`RelrWalk`, a DT_RELR table's addresses)
+- `relocate.rs` (`RelrWalk`, a DT_RELR table's addresses; `PackedWalk`, the relocations of Android's own packed table)
 - `tests.rs` (unit tests: the same properties the Lean proofs state, on sampled inputs and one real library's headers)

@@ -20,7 +20,7 @@ paste|demos|Paste Targets
 sheet|demos|open_status_sheet
 share|demos|open_share_sheet
 semuikit|demos|Semantic Links (UIKit)
-devevents|demos|open_device_events
+devevents|demos|open_device_events|wait 6
 restore|demos|open_state_restoration|wait 6
 nested|demos|Nested Selection
 hierarchy|demos|Hierarchy Debug

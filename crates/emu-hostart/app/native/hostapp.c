@@ -15,11 +15,13 @@
 #include <time.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 #else
 #include <dirent.h>
 #include <fcntl.h>
-#include <unistd.h>
+#include <malloc.h>
 #endif
+#include <unistd.h>
 
 typedef void *object;
 typedef struct { const char *name, *signature; void *function; } method;
@@ -84,6 +86,64 @@ static int64_t now_ms(void) { return now_ns() / 1000000; }
 EXPORT uint8_t Java_simee_host_Natives_oneClock(env e, object c, object clock) {
   method m[] = {{"uptimeMillis", "()J", (void *)now_ms}, {"uptimeNanos", "()J", (void *)now_ns}, {"elapsedRealtime", "()J", (void *)now_ms}, {"elapsedRealtimeNanos", "()J", (void *)now_ns}};
   return answer(e, clock, m, 4);
+}
+
+static int64_t cpu_us(clockid_t which) {
+  struct timespec t;
+  clock_gettime(which, &t);
+  return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+static int64_t thread_us(void) { return cpu_us(CLOCK_THREAD_CPUTIME_ID); }
+static int64_t thread_ms(void) { return thread_us() / 1000; }
+static int64_t wall_us(void) { return cpu_us(CLOCK_REALTIME); }
+static int64_t process_ms(env e, object c) { return cpu_us(CLOCK_PROCESS_CPUTIME_ID) / 1000; }
+
+// Android's users and groups have the same names and numbers (android_filesystem_config.h): those an app may ask for, and
+// each app's own. No other name is anyone's.
+static int32_t id_for_name(env e, object c, object name) {
+  static const struct { const char *name; int32_t id; } ids[] = {
+    {"root", 0}, {"system", 1000}, {"radio", 1001}, {"bluetooth", 1002}, {"graphics", 1003}, {"input", 1004}, {"audio", 1005},
+    {"camera", 1006}, {"log", 1007}, {"wifi", 1010}, {"adb", 1011}, {"install", 1012}, {"media", 1013}, {"sdcard_rw", 1015},
+    {"media_rw", 1023}, {"sdcard_r", 1028}, {"shell", 2000}, {"cache", 2001}, {"net_bt_admin", 3001}, {"net_bt", 3002},
+    {"inet", 3003}, {"net_raw", 3004}, {"everybody", 9997}, {"misc", 9998}, {"nobody", 9999},
+  };
+  const char *n = name ? GET_CHARS(e)(e, name, 0) : 0;
+  if (!n) return -1;
+  int32_t id = -1;
+  for (size_t i = 0; id < 0 && i < sizeof ids / sizeof *ids; i++)
+    if (!strcmp(n, ids[i].name)) id = ids[i].id;
+  int user, app, end = 0;
+  if (*n && strspn(n, "0123456789") == strlen(n)) id = atoi(n);
+  else if (id < 0 && sscanf(n, "u%d_a%d%n", &user, &app, &end) == 2 && !n[end] && user >= 0 && user < 1000 && app >= 0 && app < 10000)
+    id = user * 100000 + 10000 + app;
+  RELEASE_CHARS(e)(e, name, n);
+  return id;
+}
+
+static int64_t heap(int which) {
+#if defined(__APPLE__)
+  malloc_statistics_t s;
+  malloc_zone_statistics(0, &s);
+  return which == 0 ? (int64_t)s.size_allocated : which == 1 ? (int64_t)s.size_in_use : (int64_t)(s.size_allocated - s.size_in_use);
+#else
+  // Not mallinfo2: glibc has it since 2.33.
+  struct mallinfo s = mallinfo();
+  return which == 0 ? (int64_t)(unsigned)s.arena + (unsigned)s.hblkhd : which == 1 ? (int64_t)(unsigned)s.uordblks + (unsigned)s.hblkhd : (int64_t)(unsigned)s.fordblks;
+#endif
+}
+static int64_t heap_size(env e, object c) { return heap(0); }
+static int64_t heap_used(env e, object c) { return heap(1); }
+static int64_t heap_free(env e, object c) { return heap(2); }
+
+static int64_t memory(env e, object c) { return (int64_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); }
+
+EXPORT uint8_t Java_simee_host_Natives_processFacts(env e, object c, object process, object clock, object debug) {
+  method p[] = {{"getUidForName", "(Ljava/lang/String;)I", (void *)id_for_name}, {"getGidForName", "(Ljava/lang/String;)I", (void *)id_for_name},
+                {"getElapsedCpuTime", "()J", (void *)process_ms}, {"getTotalMemory", "()J", (void *)memory}};
+  // Critical ones, as oneClock's.
+  method t[] = {{"currentThreadTimeMillis", "()J", (void *)thread_ms}, {"currentThreadTimeMicro", "()J", (void *)thread_us}, {"currentTimeMicro", "()J", (void *)wall_us}};
+  method d[] = {{"getNativeHeapSize", "()J", (void *)heap_size}, {"getNativeHeapAllocatedSize", "()J", (void *)heap_used}, {"getNativeHeapFreeSize", "()J", (void *)heap_free}};
+  return answer(e, process, p, 4) && answer(e, clock, t, 3) && answer(e, debug, d, 3);
 }
 
 // How long this process's other threads have run, together, in ms. Called on the main thread.

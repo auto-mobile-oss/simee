@@ -94,3 +94,77 @@ pub unsafe extern "C" fn assert2(file: *const c_char, line: c_int, function: *co
     say!("{}:{line}: {}: assertion \"{}\" failed", said(file), said(function), said(what));
     sys::end()
 }
+pub unsafe extern "C" fn fread(to: *mut c_void, size: usize, count: usize, f: *mut c_void, room: usize) -> usize {
+    fits("fread", size.saturating_mul(count), room);
+    unsafe { streams::fread(to, size, count, f) }
+}
+pub unsafe extern "C" fn fwrite(from: *const c_void, size: usize, count: usize, f: *mut c_void, room: usize) -> usize {
+    fits("fwrite", size.saturating_mul(count), room);
+    unsafe { streams::fwrite(from, size, count, f) }
+}
+pub unsafe extern "C" fn pread(file: c_int, to: *mut c_void, n: usize, offset: i64, size: usize) -> i64 {
+    fits("pread", n, size);
+    unsafe { super::maps::pread(file, to, n, offset) }
+}
+pub unsafe extern "C" fn write(file: c_int, from: *const c_void, n: usize, size: usize) -> isize {
+    fits("write", n, size);
+    unsafe { files::write(file, from, n) }
+}
+pub unsafe extern "C" fn memchr(s: *const c_void, c: c_int, n: usize, size: usize) -> *mut c_void {
+    fits("memchr", n, size);
+    unsafe { sys::memchr(s, c, n) }
+}
+/// `openat` with no mode, which one that makes a file would need.
+pub unsafe extern "C" fn openat(directory: c_int, path: *const c_char, flags: c_int) -> c_int {
+    fits("openat: a mode for O_CREAT", usize::from(flags & 0x40 != 0), 0);
+    unsafe { files::openat(directory, path, flags, 0) }
+}
+pub unsafe extern "C" fn pwrite(file: c_int, from: *const c_void, n: usize, offset: i64, size: usize) -> i64 {
+    fits("pwrite", n, size);
+    unsafe { super::maps::pwrite(file, from, n, offset) }
+}
+/// The text is made elsewhere first, and only one that fits is copied.
+pub unsafe extern "C" fn vsprintf(to: *mut u8, _flags: c_int, size: usize, format: *const c_char, a: &mut Arguments) -> c_int {
+    let mut made = std::ptr::null_mut();
+    let n = unsafe { streams::vasprintf(&mut made, format, a) };
+    if n >= 0 {
+        fits("vsprintf", n as usize + 1, size);
+        unsafe { sys::memcpy(to.cast(), made.cast(), n as usize + 1) };
+        unsafe { sys::free(made.cast()) };
+    }
+    n
+}
+
+/// A bit of an `fd_set`, whose words are longer on Android and whose bits lie the same.
+fn fd(function: &str, file: c_int, size: usize) -> (usize, u8) {
+    fits(function, usize::try_from(file).map_or(usize::MAX, |f| f / 8 + 1), size.min(128));
+    (file as usize / 8, 1 << (file % 8))
+}
+pub unsafe extern "C" fn fd_set(file: c_int, set: *mut u8, size: usize) {
+    let (at, bit) = fd("FD_SET", file, size);
+    unsafe { *set.add(at) |= bit };
+}
+pub unsafe extern "C" fn fd_clear(file: c_int, set: *mut u8, size: usize) {
+    let (at, bit) = fd("FD_CLR", file, size);
+    unsafe { *set.add(at) &= !bit };
+}
+pub unsafe extern "C" fn fd_is_set(file: c_int, set: *const u8, size: usize) -> c_int {
+    let (at, bit) = fd("FD_ISSET", file, size);
+    c_int::from(unsafe { *set.add(at) } & bit != 0)
+}
+pub unsafe extern "C" fn sendto(file: c_int, from: *const c_void, n: usize, room: usize, flags: c_int, to: *const u8, size: u32) -> isize {
+    fits("sendto", n, room);
+    unsafe { super::sockets::sendto(file, from, n, flags, to, size) }
+}
+pub unsafe extern "C" fn assert(file: *const c_char, line: c_int, what: *const c_char) -> ! {
+    unsafe { assert2(file, line, c"".as_ptr(), what) }
+}
+pub unsafe extern "C" fn strncat(to: *mut c_char, from: *const c_char, n: usize, size: usize) -> *mut c_char {
+    let (at, more) = unsafe { (sys::strlen(to), sys::strnlen(from, n)) };
+    fits("strncat", at + more + 1, size);
+    unsafe { sys::strncat(to, from, n) }
+}
+pub unsafe extern "C" fn strlcat(to: *mut c_char, from: *const c_char, n: usize, size: usize) -> usize {
+    fits("strlcat", n, size);
+    unsafe { sys::strlcat(to, from, n) }
+}

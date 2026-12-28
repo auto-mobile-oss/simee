@@ -85,7 +85,7 @@
 - `ios-step-bench.py` (per-step latency of a booted device through `simee serve` over one persistent connection: median and p90 of tap, screenshot, screenshot to a file and tap then screenshot)
 - `issue-gate.sh` (the hook `.claude/settings.json` runs on shell commands and page loads: it hands the few that could read GitHub text to `issue_gate.py`, which allows, denies or asks; docs/development.md "Issues from outside")
 - `issue_gate.py` (reads the shell command, URL or MCP call without running it, and looks up who wrote what it would print)
-- `issues.py` (issues, comments and reviews with only the text of the logins in `.github/trusted-authors`: `show N`, `list`, `search`; `--outside` prints one number whole, which the hook has the owner approve)
+- `issues.py` (issues, comments and reviews with only the text of the logins in `.github/trusted-authors`: `show N`, `list`, `search`; `--outside` prints one number whole, which the hook has the owner approve; `hook` says whether the hook runs in this session)
 - `kvm-smoke.sh` (the KVM backend's boot smoke test: `emu-vmm` boots an arm64 kernel on the stock board and the guest powers off through PSCI once init has run on every vCPU; emulated under QEMU TCG by default, `--native` with `/dev/kvm`)
 - `live-demo.sh` (the website's live demo: streams running Android devices (one under emu, one under the SDK's emulator) to the demo relay over WHIP with ffmpeg)
 - `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)

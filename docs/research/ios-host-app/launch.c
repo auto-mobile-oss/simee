@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
   snprintf(cache, sizeof cache, "%s/System/Library/Caches/com.apple.dyld", root);
   snprintf(tmp, sizeof tmp, "%s/tmp", home);
   env[n++] = kv("DYLD_ROOT_PATH", root);
-  if (!nocache) env[n++] = kv("DYLD_SHARED_CACHE_DIR", cache);
+  if (!nocache) env[n++] = kv("DYLD_SHARED_CACHE_DIR", getenv("SHARED_CACHE") ?: cache);
   env[n++] = kv("SIMULATOR_ROOT", root);
   env[n++] = kv("IPHONE_SIMULATOR_ROOT", root);
   env[n++] = kv("HOME", home);
@@ -92,8 +92,8 @@ int main(int argc, char **argv) {
   env[n++] = "SIMULATOR_MAINSCREEN_HEIGHT=2622";
   env[n++] = "SIMULATOR_MAINSCREEN_SCALE=3.000000";
   env[n++] = "SIMULATOR_MAINSCREEN_PITCH=460.000000";
-  env[n++] = "SIMULATOR_RUNTIME_VERSION=27.2";
-  env[n++] = "SIMULATOR_RUNTIME_BUILD_VERSION=24B8117";
+  env[n++] = kv("SIMULATOR_RUNTIME_VERSION", getenv("RUNTIME_VERSION") ?: "27.2"); // env.sh reads both from the runtime
+  env[n++] = kv("SIMULATOR_RUNTIME_BUILD_VERSION", getenv("RUNTIME_BUILD") ?: "24B8117");
   env[n++] = "CFNETWORK_DISABLE_NSURLSTORAGED_CACHE=1";
   env[n++] = "__CFPREFERENCES_AVOID_DAEMON=1";
   // XPC_NULL_BOOTSTRAP also makes IOSurface pretend, so --metal goes without it (the port below is null anyway).
