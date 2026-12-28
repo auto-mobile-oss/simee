@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use sim_core::host_service::{Command, Manager, Unit, launchd_log, name, path};
+use sim_core::host_service::{Command, Manager, Unit, name, path};
 
 #[derive(clap::Subcommand, Clone, Debug)]
 pub enum ServiceAction {
@@ -192,7 +192,7 @@ fn uid(user: &str) -> Result<u32> {
 #[cfg(unix)]
 fn prepare_log(which: &Which, user: &str) -> Result<()> {
     if which.manager() == Manager::Launchd && which.root.is_none() {
-        let log = launchd_log(which.command());
+        let log = sim_core::host_service::launchd_log(which.command());
         give_log(&log, uid(user)?).map_err(|e| rights(e, &log))?;
     }
     Ok(())
