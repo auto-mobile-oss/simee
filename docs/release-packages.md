@@ -67,8 +67,17 @@ installed the new release with both clients on clean machines:
   added as a pending publisher, which doesn't reserve the name.
 - `client-go` puts the tag `clients/go/v<version>` on the release's commit and gets the module through Go's proxy.
 
-Both have the release's version. Neither registry lets a version be replaced: a mistake needs a new release. If one of
-these jobs fails, the release itself stays as it is, and the job can be run again.
+`client-python` runs only while the repository variable `PUBLISH_PYPI` is `true`. Set it
+(`gh variable set PUBLISH_PYPI --body true`) once the publisher and the environment exist; until then the job is skipped and
+`clients` says so. If a release went out before that, set it all up, then rerun `clients` and what follows it in that release's run.
+
+The environment `pypi` accepts only `main`, where a release's version change is merged. In a run for a `vX.Y.Z` tag pushed by hand,
+`client-python` therefore fails before it uploads anything, and `clients` warns about it. To publish from such a run, allow the tag in
+the environment, rerun `client-python`, then remove the tag from the environment again.
+
+No job of the main release needs a client job: when one fails, the crates, the GitHub release and the image stay as they are, and
+"Re-run failed jobs" repeats it alone. Both jobs can be repeated after they went through. Both clients have the release's version.
+Neither registry lets a version be replaced: a mistake needs a new release.
 
 ## Signing
 

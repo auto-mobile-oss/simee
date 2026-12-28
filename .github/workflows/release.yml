@@ -745,6 +745,16 @@ jobs:
       - env:
           VERSION: ${{ needs.version.outputs.version }}
         run: scripts/release/clients.sh "$VERSION" python-client
+      - name: Say what will happen to the Python client
+        env:
+          PUBLISH_PYPI: ${{ vars.PUBLISH_PYPI }}
+          MODE: ${{ needs.version.outputs.mode }}
+        run: |
+          if [ "$PUBLISH_PYPI" != true ]; then
+            echo "::notice::the Python client isn't published: PyPI isn't set up yet (docs/release-packages.md, Client libraries)"
+          elif [ "$MODE" = release ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::warning::client-python will fail: the environment pypi accepts only main, and this run is for $GITHUB_REF. The rest of the release isn't affected. Allow this tag in the environment, then rerun client-python alone"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-client
@@ -890,10 +900,11 @@ jobs:
 
   # Both clients go out only after `client-install` has installed the new release with them on clean machines.
   # PyPI trusted publishing (OIDC, no token): the project's publisher on PyPI is repository auto-mobile-oss/simee,
-  # workflow release.yml, environment pypi.
+  # workflow release.yml, environment pypi. Until that is set up and the repository variable PUBLISH_PYPI is `true`, it is skipped,
+  # and `clients` says so. No other job needs this one or `client-go`: each can be rerun alone.
   client-python:
     needs: [version, clients, client-install]
-    if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.clients.result == 'success' && needs.client-install.result == 'success' }}
+    if: ${{ !cancelled() && vars.PUBLISH_PYPI == 'true' && needs.version.outputs.mode == 'release' && needs.clients.result == 'success' && needs.client-install.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: pypi
