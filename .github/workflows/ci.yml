@@ -975,6 +975,7 @@ jobs:
           path: |
             ${{ runner.temp }}/bazel-profile.json.gz
             bazel-testlogs/ondevice/android/*/tests/test.log
+            bazel-testlogs/ondevice/android/*/tests/shard_*/test.log
           if-no-files-found: ignore
           retention-days: 7
         if: always() && steps.scope.outputs.run == 'true'

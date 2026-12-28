@@ -146,6 +146,8 @@ struct Stream<T> {
     running: bool,
     /// When the audio consumed so far ends (running streams only).
     cursor: Instant,
+    /// The driver has had more than one buffer queued since `PREPARE`, so another follows the last one.
+    several: bool,
     pending: VecDeque<Io<T>>,
 }
 
@@ -171,7 +173,15 @@ pub struct Pcm<T> {
 
 impl<T> Pcm<T> {
     pub fn new(now: Instant) -> Pcm<T> {
-        let stream = |direction| Stream { direction, params: None, prepared: false, running: false, cursor: now, pending: VecDeque::new() };
+        let stream = |direction| Stream {
+            direction,
+            params: None,
+            prepared: false,
+            running: false,
+            cursor: now,
+            several: false,
+            pending: VecDeque::new(),
+        };
         Pcm { streams: vec![stream(D_OUTPUT), stream(D_INPUT)] }
     }
 
@@ -268,6 +278,7 @@ impl<T> Pcm<T> {
                     R_PCM_PREPARE if s.running || s.params.is_none() => S_BAD_MSG,
                     R_PCM_PREPARE => {
                         s.prepared = true;
+                        s.several = false;
                         S_OK
                     }
                     R_PCM_START if s.running || !s.prepared => S_BAD_MSG,
@@ -331,13 +342,18 @@ impl<T> Pcm<T> {
                     s.cursor = now;
                 }
                 s.pending.push_back(io);
+                s.several |= s.pending.len() > 1;
             }
             _ => done.push(Done { handle: io.handle, status: S_BAD_MSG, latency: 0 }),
         }
     }
 
     /// Completes the buffers whose audio has been played (or captured) by `now`; returns when
-    /// the next one will be.
+    /// the next one will be. A running capture stream keeps its last buffer until the driver queues
+    /// another: the guest's driver reads how much was recorded from the buffer's position modulo its
+    /// size, so when a busy guest finds the whole buffer returned it sees no progress, queues nothing
+    /// more, and the recording gets no more sound (#5683). What the host records meanwhile is dropped,
+    /// as in any overrun.
     pub fn tick(&mut self, now: Instant, done: &mut Vec<Done<T>>) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         for s in &mut self.streams {
@@ -347,6 +363,9 @@ impl<T> Pcm<T> {
                 let end = s.cursor + length;
                 if end > now {
                     next = Some(next.map_or(end, |n| n.min(end)));
+                    break;
+                }
+                if s.direction == D_INPUT && s.several && s.pending.len() == 1 {
                     break;
                 }
                 // More than a buffer late (the host descheduled this thread): complete one now
@@ -1249,6 +1268,38 @@ mod tests {
         play_bytes(&mut w, &mut txd, RAM_BASE + 0x9_0000, &pcm);
         assert_eq!((ring.len(), ring.pop()), (480, Some([0.5, -0.5])));
         assert!(w.tap.feed_is_idle(), "no capture, no queue");
+    }
+
+    /// #5683: a guest too busy to queue more must still see the recording move when it comes back.
+    #[test]
+    fn a_recording_keeps_its_last_buffer_until_the_driver_queues_another() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut pcm = Pcm::<u32>::new(t0);
+        let mut done = Vec::new();
+        // 48 kHz stereo S16, 10 ms periods, four in the buffer.
+        pcm.control(&set_params(1, 7680, 1920, 2, 5, 7), t0, &mut done);
+        pcm.control(&req(&[R_PCM_PREPARE, 1]), t0, &mut done);
+        for h in 1..=4 {
+            pcm.queue(1, D_INPUT, Io { handle: h, bytes: 1920 }, t0, &mut done);
+        }
+        pcm.control(&req(&[R_PCM_START, 1]), t0, &mut done);
+        let handles = |done: &mut Vec<Done<u32>>| done.drain(..).map(|d| d.handle).collect::<Vec<_>>();
+        for n in 1..=3 {
+            pcm.tick(ms(n * 10), &mut done);
+        }
+        assert_eq!(handles(&mut done), [1, 2, 3]);
+        assert_eq!(pcm.tick(ms(40), &mut done), None, "nothing to wake for until the driver is back");
+        assert_eq!(pcm.tick(ms(500), &mut done), None);
+        assert!(done.is_empty(), "the last buffer stays");
+        // The guest is back: the held buffer completes at once, the new one at the stream's rate.
+        pcm.queue(1, D_INPUT, Io { handle: 5, bytes: 1920 }, ms(500), &mut done);
+        pcm.queue(1, D_INPUT, Io { handle: 6, bytes: 1920 }, ms(500), &mut done);
+        assert_eq!(pcm.tick(ms(500), &mut done), Some(ms(510)));
+        assert_eq!(handles(&mut done), [4]);
+        // STOP returns what is held.
+        pcm.control(&req(&[R_PCM_STOP, 1]), ms(505), &mut done);
+        assert_eq!(handles(&mut done), [5, 6]);
     }
 
     #[test]
