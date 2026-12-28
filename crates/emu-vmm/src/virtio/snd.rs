@@ -173,7 +173,15 @@ pub struct Pcm<T> {
 
 impl<T> Pcm<T> {
     pub fn new(now: Instant) -> Pcm<T> {
-        let stream = |direction| Stream { direction, params: None, prepared: false, running: false, cursor: now, several: false, pending: VecDeque::new() };
+        let stream = |direction| Stream {
+            direction,
+            params: None,
+            prepared: false,
+            running: false,
+            cursor: now,
+            several: false,
+            pending: VecDeque::new(),
+        };
         Pcm { streams: vec![stream(D_OUTPUT), stream(D_INPUT)] }
     }
 
