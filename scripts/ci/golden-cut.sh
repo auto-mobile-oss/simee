@@ -23,7 +23,7 @@ image=${ANDROID_HOME:?}/system-images/android-36/default/x86_64
 sudo dmsetup suspend --nolockfs --noflush simee-golden
 cp --sparse=always "$work/disk.img" "$work/cut.img"
 sudo dmsetup resume simee-golden
-(cd "$work/disk" && find . -name '*.img' -path '*golden*' -exec sha256sum {} + && find . -name '*.img' -path '*one.avd/simee*' -exec sha256sum {} +) | sort -k2 >"$out/$label-before.txt"
+(cd "$work/disk" && find avd -name '*.img' -path '*golden*' -exec sha256sum {} + && find avd -name '*.img' -path '*one.avd/simee*' -exec sha256sum {} +) | sort -k2 >"$out/$label-before.txt"
 for _ in $(seq 1 100); do
   ! sudo umount "$work/disk" 2>/dev/null || break
   sleep 0.1
@@ -32,8 +32,8 @@ sudo dmsetup remove --retry simee-golden
 sudo losetup -d "$loop"
 mv "$work/cut.img" "$work/disk.img"
 attach
-(cd "$work/disk" && find . -name '*.img' -path '*golden*' -exec sha256sum {} + && find . -name '*.img' -path '*one.avd/simee*' -exec sha256sum {} +) | sort -k2 >"$out/$label-after.txt" || true
-find "$work/disk" -path '*golden*' -ls >"$out/$label-files.txt" 2>&1 || true
+(cd "$work/disk" && find avd -name '*.img' -path '*golden*' -exec sha256sum {} + && find avd -name '*.img' -path '*one.avd/simee*' -exec sha256sum {} +) | sort -k2 >"$out/$label-after.txt" || true
+find "$ANDROID_AVD_HOME" -ls >"$out/$label-files.txt" 2>&1 || true
 {
   echo "### $label"
   echo '```'
