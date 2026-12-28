@@ -193,7 +193,7 @@ pub fn qemu_args(b: &Board) -> Vec<String> {
         // A patched disk is its overlay, which reads the rest from the image.
         let (path, format) = match overlay_of(b.dir, d) {
             Some(overlay) => (overlay, "qcow2"),
-            None => (d.path.clone(), "raw"),
+            None => (d.file().to_path_buf(), "raw"),
         };
         a.extend([
             "-drive".into(),
@@ -796,6 +796,7 @@ mod tests {
             .map(|(i, s)| DiskSpec {
                 slot: i as u32,
                 path: PathBuf::from(format!("/d/{s}.img")),
+                made_at: None,
                 mode: if matches!(*s, "system" | "vendor") { DiskMode::Ephemeral } else { DiskMode::Persistent },
                 serial: (*s).to_string(),
                 patch: None,

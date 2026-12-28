@@ -8,6 +8,7 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `console.rs` (console server, running-instance file; its commands build and test on any host)
 - `display_server.rs` (frames and input on `display.sock` (an owner-only named pipe on Windows), frames through a shared ring for clients that ask; builds and tests on any host)
 - `drive.rs` (a device whose drive is unplugged or unmounted stops and says so; a start without it is refused, #5615)
+- `first_boot.rs` (a new device's disks get their names when its first boot is over, and guest flushes reach the drive from then on, #3273)
 - `fold.rs` (a foldable's hinge as stock's `FoldableModel` drives it: console `fold`, `unfold` and `posture`, the posture from the angle, the folded screen at the fold posture)
 - `golden.rs` (the golden user data behind `-create-avd` (#226): boots the first AVD to the launcher and stops it through the console so its user data can be kept and cloned)
 - `grpc.rs` (stock's gRPC service, opt-in with `-grpc <port>` or `SIMEE_EMU_GRPC`, on 127.0.0.1 with the token in the running-instance file (0600): `streamAudio` from the sound card's tap, `injectAudio` into its capture, and the unary `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState` through the `Input`, `Frames` and `Run` hooks, other methods UNIMPLEMENTED; its `Limits` bound what a peer can make it hold, docs/android.md "The gRPC service")
