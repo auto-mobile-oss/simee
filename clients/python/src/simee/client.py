@@ -323,7 +323,8 @@ class Session:
         self.info = opened
         self.id: str = opened["session"]
         self.device: str = opened["device"]
-        self.owner: str = opened.get("owner") or f"session:{self.id}"
+        # `owner` may be a name the client gave the session; the lease's is what its calls carry.
+        self.owner: str = (opened.get("lease") or {}).get("owner") or opened.get("owner") or f"session:{self.id}"
 
     def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
         """`client.call`, with this session's device and owner filled in where the call has none."""

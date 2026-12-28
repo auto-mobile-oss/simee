@@ -83,6 +83,11 @@ impl Backend for Host {
             "recording" => json!({"device": {"id": device_of(&id("id"))}}),
             "streams" => json!([{"stream_id": "other", "device": OTHER}]),
             "traces" => json!({"traces": []}),
+            // A session found by its request, which another client may have opened.
+            "session_open" | "session_status" if !params["request_id"].is_null() => {
+                let created = id("request_id").contains("made");
+                json!({"session": "ses_found", "device": device_of(&id("request_id")), "created": created, "replayed": method == "session_open"})
+            }
             "session_open" => json!({"session": "ses_new", "device": MINE, "owner": "session:ses_new"}),
             _ => json!({}),
         })
@@ -101,7 +106,7 @@ fn through(method: &str, whose: &str) -> Vec<Value> {
     let device = if whose == "mine" { MINE } else { OTHER };
     match method {
         "session_open" => vec![json!({"requirements": {}, "provider": whose})],
-        "session_close" | "session_heartbeat" => vec![json!({"session": format!("ses_{whose}")})],
+        "session_close" | "session_heartbeat" | "session_status" => vec![json!({"session": format!("ses_{whose}")})],
         "pool_run" | "pool_drain" | "pool_delete" => vec![json!({"name": whose})],
         "pool_set" => vec![json!({"name": whose}), json!({"name": "new", "candidates": [device]})],
         "plan_status" | "plan_cancel" => vec![json!({"run": whose})],
@@ -171,6 +176,7 @@ fn a_limited_client_uses_what_is_its_own() {
     for method in [
         "session_close",
         "session_heartbeat",
+        "session_status",
         "pool_run",
         "pool_set",
         "pool_drain",
@@ -297,6 +303,27 @@ fn a_session_is_opened_on_the_clients_devices_only() {
         if !within.is_null() {
             let steered = json!({"requirements": {}, sim_api::WITHIN: {"devices": [OTHER]}});
             assert!(client.call("session_open", &steered).is_err_and(|e| e.starts_with(REFUSED)), "the server says it, not the client");
+        }
+    }
+}
+
+#[test]
+fn a_session_found_by_its_request_is_shown_only_on_the_clients_devices() {
+    for (devices, request, ok) in [
+        (r#""ci-*""#, "mine", true),
+        (r#""ci-*""#, "other", false),
+        (r#""ci-*""#, "other-made", false),
+        (r#""@created""#, "other-made", true),
+        (r#""*""#, "other", true),
+    ] {
+        let (_, _, client) = guarded(devices);
+        for (method, args) in [
+            ("session_open", json!({"requirements": {"platform": "ios"}, "request_id": request})),
+            ("session_status", json!({"request_id": request})),
+        ] {
+            let answer = client.call(method, &args);
+            assert_eq!(answer.is_ok(), ok, "{devices} {method} {request}: {answer:?}");
+            assert!(answer.err().is_none_or(|e| e.starts_with(REFUSED) && !e.contains(OTHER)), "it doesn't say whose");
         }
     }
 }

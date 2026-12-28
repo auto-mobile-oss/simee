@@ -2,7 +2,8 @@
 //! requirement model (#3325), the release disposition ladder (#3326), crash-recovery decisions
 //! (#3340), the emulator-loss incident record and store (#3570) and its file (#2469), the device pool policy (#3328),
 //! device loss over sweeps (#3569), admission (#3329), device providers (#4122), a session's
-//! artifact directory and manifest (#4283), when a session is released (#5119).
+//! artifact directory and manifest (#4283), when a session is released (#5119), an
+//! open's `request_id` (#5478).
 
 pub mod admission;
 pub mod artifacts;
@@ -21,6 +22,7 @@ pub mod pool_state;
 pub mod provider;
 pub mod receipt;
 pub mod recovery;
+pub mod request_id;
 pub mod requirement;
 pub mod restart_budget;
 pub mod verdict;
