@@ -18,8 +18,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arm: main, ref: e30b9cde12fdb8ae14f610559dad0c85aae5ca89 }
-          - { arm: fix, ref: 9ab281724582d7cda96f657425cea48c2fca6b68 }
+          - { arm: main, ref: a237fdfb70597d004550fa2d3d67d2157b9ef124 }
+          - { arm: fix, ref: 1bde03b4d29e37a349e7be40a8792dd7840d9de0 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +34,7 @@ jobs:
             target/release/emu
             target/release/simee
 
-  # The UWB port.
+  # What each Vulkan driver reports and draws.
   look:
     name: look ${{ matrix.image }} ${{ matrix.replica }}
     needs: simee
@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       max-parallel: 12
       matrix:
-        image: [37.2-android-wear-signed, 36-android-wear-signed, 37.2-google_apis, 37.0-default]
+        image: [36-google_apis, 35-google_apis]
         replica: [0]
         rounds: [1]
     steps:
