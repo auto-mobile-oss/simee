@@ -69,6 +69,8 @@ booted() {
   return 1
 }
 cut_power() {
+  # What was reported by now: the disk goes on for a moment after the copy, and so does the guest.
+  [ -z "$sums" ] || cp "$sums.raw" "$sums.cut"
   sudo dmsetup suspend --nolockfs --noflush simee-first
   cp --sparse=always "$work/disk.img" "$work/cut.img"
   sudo dmsetup resume simee-first
@@ -168,7 +170,7 @@ while [ "$SECONDS" -lt "$until" ]; do
     errors=$(sh 'dmesg | grep -ciE "EXT4-fs (error|warning)|F2FS-fs.*(error|corrupt|inconsisten|invalid)|fs_mgr.*(fail|unable)"')
     [ "${errors:-0}" = 0 ] || result="$result; $errors file system errors"
     if [ -n "$sums" ]; then
-      tr -d '\r' <"$sums.raw" | grep -E '^[0-9a-f]{64}  f[0-9]+$' >"$sums" || true
+      tr -d '\r' <"$sums.cut" | grep -E '^[0-9a-f]{64}  f[0-9]+$' >"$sums" || true
       sh 'cd /data/local/tmp/w && sha256sum f*' 180 >"$sums.found" || true
       t=$(wc -l <"$sums")
       k=$(sort "$sums" | comm -12 - <(sort "$sums.found") | wc -l)

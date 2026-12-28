@@ -158,6 +158,8 @@ while [ "$SECONDS" -lt "$until" ]; do
   writer=$!
   sleep "$busy"
   cut=$(date +%s)
+  # What was reported by now: the disk goes on for a moment after the copy, and so does the guest.
+  cp "$out/sums-$r.raw" "$out/sums-$r.cut"
   sudo dmsetup suspend --nolockfs --noflush simee-cut
   grep -E '^(Dirty|Writeback):' /proc/meminfo | tr -s ' ' | tr '\n' ' ' >"$out/dirty-$r.txt"
   cp --sparse=always "$work/disk.img" "$work/cut.img"
@@ -167,7 +169,7 @@ while [ "$SECONDS" -lt "$until" ]; do
   detach
   mv "$work/cut.img" "$work/disk.img"
   attach
-  tr -d '\r' <"$out/sums-$r.raw" | grep -E '^[0-9]+ [0-9a-f]{64}  f[0-9]+$' >"$out/sums-$r" || true
+  tr -d '\r' <"$out/sums-$r.cut" | grep -E '^[0-9]+ [0-9a-f]{64}  f[0-9]+$' >"$out/sums-$r" || true
   start "$out/after-$r.log"
   result=ok files="" age="" fserr=""
   if booted 180; then
