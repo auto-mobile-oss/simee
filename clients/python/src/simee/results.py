@@ -6976,6 +6976,32 @@ class ShareSheetResultTargetsItem(_ShareSheetResultTargetsItem, total=False):
     suggested: bool
 
 
+class ShutdownAllResult(TypedDict):
+    devices: List[ShutdownAllResultDevicesItem]
+    failed: float
+    left: float
+    ok: bool
+    stopped: float
+    stopping: float
+    within_s: float
+
+
+class _ShutdownAllResultDevicesItem(TypedDict):
+    name: str
+    platform: Literal["android", "ios"]
+    state: Literal["stopped", "left", "stopping", "failed"]
+    udid: str
+
+
+class ShutdownAllResultDevicesItem(_ShutdownAllResultDevicesItem, total=False):
+    error: str
+    ms: float
+    reason: str
+    sync_error: str
+    synced: bool
+    writing: bool
+
+
 class ShutdownResult(TypedDict, total=False):
     already: bool
     backend_used: str

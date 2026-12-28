@@ -6964,6 +6964,33 @@ type ShareSheetResultTargetsItem struct {
 	Title     string         `json:"title"`
 }
 
+// ShutdownAllResult is part of a result.
+type ShutdownAllResult struct {
+	Devices  []ShutdownAllResultDevicesItem `json:"devices"`
+	Failed   float64                        `json:"failed"`
+	Left     float64                        `json:"left"`
+	Ok       bool                           `json:"ok"`
+	Stopped  float64                        `json:"stopped"`
+	Stopping float64                        `json:"stopping"`
+	WithinS  float64                        `json:"within_s"`
+}
+
+// ShutdownAllResultDevicesItem is part of a result.
+type ShutdownAllResultDevicesItem struct {
+	Error *string  `json:"error,omitzero"`
+	Ms    *float64 `json:"ms,omitzero"`
+	Name  string   `json:"name"`
+	// One of "android", "ios".
+	Platform string  `json:"platform"`
+	Reason   *string `json:"reason,omitzero"`
+	// One of "stopped", "left", "stopping", "failed".
+	State     string  `json:"state"`
+	SyncError *string `json:"sync_error,omitzero"`
+	Synced    *bool   `json:"synced,omitzero"`
+	Udid      string  `json:"udid"`
+	Writing   *bool   `json:"writing,omitzero"`
+}
+
 // ShutdownResult is part of a result.
 type ShutdownResult struct {
 	Already        *bool    `json:"already,omitzero"`

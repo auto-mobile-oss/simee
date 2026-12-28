@@ -242,6 +242,7 @@ pub mod settle;
 mod shrink;
 // `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
 pub mod shutdown;
+mod shutdown_all;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

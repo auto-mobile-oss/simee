@@ -66,6 +66,7 @@ pub fn is_fleet(tool: &str) -> bool {
         "relocate",
         "erase",
         "boot_many",
+        "shutdown_all",
         "reclaim",
         "host",
         "ready",

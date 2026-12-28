@@ -1279,6 +1279,22 @@ func (c *Client) Shutdown(ctx context.Context, params ShutdownParams) (result *S
 	return result, err
 }
 
+// ShutdownAllParams is what Client.ShutdownAll takes.
+type ShutdownAllParams struct {
+	Force    *bool   `json:"force,omitzero"`
+	Platform *string `json:"platform,omitzero"`
+	Sync     *bool   `json:"sync,omitzero"`
+	WithinS  *int    `json:"within_s,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// ShutdownAll calls `shutdown_all`: Shut every running device of this host down at once and say what became of each, within within_s (10-3600, default 90). A device a session or a lease holds, and one the stock emulator runs, is left running and named with its reason; force: true stops those too. Physical and hosted devices are never touched. Answers {devices, stopped, left, stopping, failed, within_s, ok}, each device {udid, name, platform, state: stopped|left|stopping|failed, ...}. Nothing is killed: one not down at the limit is `stopping` (writing: true while its emulator writes its disks out), goes on stopping by itself, and makes ok false. sync as `shutdown`'s. A running server's pools boot their warm devices again within 30 s: stop the server first (docs/farm.md). Needs no device Platforms: Android, iOS.
+func (c *Client) ShutdownAll(ctx context.Context, params ShutdownAllParams) (result ShutdownAllResult, err error) {
+	err = c.do(ctx, "shutdown_all", params, params.Extra, false, &result)
+	return result, err
+}
+
 // EraseParams is what Client.Erase takes.
 type EraseParams struct {
 	Device string `json:"device"`

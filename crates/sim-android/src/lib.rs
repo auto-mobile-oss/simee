@@ -2329,6 +2329,11 @@ impl Device {
         gone.map_err(|why| format!("{} is still running after `kill`{why}", self.info.name))
     }
 
+    /// Whether its emulator has ended the machine and is writing the disks out.
+    pub fn writing_out(&self) -> bool {
+        self.running.as_ref().is_some_and(Running::writing_out)
+    }
+
     /// The current screen's pixels at full resolution: under simee's emu one frame off the display
     /// socket, which is the capture its `screenshot` command encodes; under the stock emulator (or
     /// when the socket gives none), its screenshot, decoded.

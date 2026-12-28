@@ -391,6 +391,12 @@ class Methods:
         params.update(extra)
         return self.call("shutdown", {k: v for k, v in params.items() if v is not None})
 
+    def shutdown_all(self, *, force: Optional[bool] = None, platform: Optional[str] = None, sync: Optional[bool] = None, within_s: Optional[int] = None, **extra: Any) -> _r.ShutdownAllResult:
+        """Shut every running device of this host down at once and say what became of each, within within_s (10-3600, default 90). A device a session or a lease holds, and one the stock emulator runs, is left running and named with its reason; force: true stops those too. Physical and hosted devices are never touched. Answers {devices, stopped, left, stopping, failed, within_s, ok}, each device {udid, name, platform, state: stopped|left|stopping|failed, ...}. Nothing is killed: one not down at the limit is `stopping` (writing: true while its emulator writes its disks out), goes on stopping by itself, and makes ok false. sync as `shutdown`'s. A running server's pools boot their warm devices again within 30 s: stop the server first (docs/farm.md). Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"force": force, "platform": platform, "sync": sync, "within_s": within_s}
+        params.update(extra)
+        return self.call("shutdown_all", {k: v for k, v in params.items() if v is not None})
+
     def erase(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> None:
         """Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in `<avd>/simee/`) is removed and cloned again from the image's golden when one has the AVD's shape, so the next boot is warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files are left alone (its `-wipe-data` clears them) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set}
@@ -2274,6 +2280,7 @@ METHOD_NAMES = (
     "app_import",
     "import",
     "shutdown",
+    "shutdown_all",
     "erase",
     "device_snapshot",
     "reset",

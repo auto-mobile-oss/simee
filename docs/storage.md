@@ -286,7 +286,8 @@ time was small or none. Boot one at a time on such a disk (`--concurrency 1`), a
 neither were iOS simulators on a slow disk.
 
 By default a guest's `fsync` doesn't wait for the drive, so a slow disk costs it nothing. With `emu -disk-cache fsync` it does:
-boots take about as long, but an app that syncs many small files waits for the disk each time.
+boots take about as long, but an app that syncs many small files waits for the disk each time. The default has a price when the
+host dies: [farm.md](farm.md#with-no-notice).
 
 To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
 

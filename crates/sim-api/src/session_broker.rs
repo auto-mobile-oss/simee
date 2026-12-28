@@ -195,6 +195,12 @@ fn note_lost(store: &Store, r: &Record, now_ms: u64) {
     }
 }
 
+/// The devices open sessions have, each with its session.
+pub(crate) fn open_devices(state: &Path) -> Result<Vec<(String, String)>, String> {
+    let open = Store::new(state).read()?.into_iter().filter(|r| r.state == State::Open);
+    Ok(open.map(|r| (r.device, r.session)).collect())
+}
+
 /// How many sessions the store in `state` has on record in each state.
 pub(crate) fn counts(state: &Path) -> Result<[(&'static str, usize); 3], String> {
     let records = Store::new(state).read()?;
