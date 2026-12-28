@@ -1652,7 +1652,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's \
          release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), \
          `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. \
-         Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`",
+         Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`. \
+         It waits for no crash report unless the session captures crashes: after a crash, call `crash_reports {wait_ms}` first",
     ),
     (
         "session_heartbeat",
@@ -3338,13 +3339,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "crash_reports",
-        "device; iOS: set?; Android: bundle_id?",
+        "device, wait_ms?; iOS: set?; Android: bundle_id?",
         "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's \
          runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
          after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the \
          device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line \
-         for each (`stand_ins`)",
+         for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or \
+         before `session_close`: until a report names each process that crashed in the 2 minutes before the call, and answers {reports (the list), \
+         pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` \
+         still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is \
+         known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one \
+         killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS \
+         and DropBox drop the reports of a program that keeps crashing, so an unreported process may never get one. 0 looks without waiting",
     ),
     (
         "stand_ins",
@@ -4776,6 +4783,16 @@ pub(crate) fn ui_reader_running(s: &mut Session, p: &Value) -> Option<bool> {
 /// it exactly as it always has.
 pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), String> {
     let query = str_param(p, "device").unwrap_or("booted");
+    let found = resolve_query(s, p, query)?;
+    // A park asks which device this call is on, and `booted` may name another by then (#5719). A
+    // query given back as it is was handed to the iOS backend, which looks it up.
+    if found.1 != query {
+        crate::park::found(found.0, query, &found.1);
+    }
+    Ok(found)
+}
+
+fn resolve_query(s: &mut Session, p: &Value, query: &str) -> Result<(Platform, String), String> {
     let only = opt_platform(p)?;
     // An adb serial (`emulator-5730`) is the AVD running on that console port.
     if only != Some(Platform::Ios)
@@ -5160,9 +5177,10 @@ fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     let searched = set.clone().ok().flatten();
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).
-    let _aboard = (sim_core::park::before(method).reaches() && !host_only(method, p)).then(|| {
+    let _aboard = (sim_core::park::before(method).reaches() && !names_no_device(method, p)).then(|| {
         let query = str_param(p, "device").unwrap_or("booted");
-        crate::park::BOARD.board_call(method, query, set.clone().ok().flatten())
+        let platform = opt_platform(p).ok().flatten();
+        crate::park::board_call(method, query, set.clone().ok().flatten(), platform, s.android.backend().avd_home())
     });
     s.ios.use_set(set.clone());
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
@@ -5336,17 +5354,27 @@ fn with_flag(result: Value, key: &str, null_too: bool) -> Value {
     }
 }
 
-/// Whether the call names no device and means none: `booted` doesn't stand for a missing `device` in an
-/// `apk_check` (#5474), so no device is woken or kept from being parked for it.
-fn host_only(method: &str, p: &Value) -> bool {
-    method == "apk_check" && p.get("device").is_none_or(Value::is_null)
+/// Whether the call names no device and means none, so that no device is woken or kept from being
+/// parked for it: `booted` doesn't stand for a missing `device` in a method that takes none
+/// (#4689), an `apk_check` (#5474), a list of every device's records, or a call about a device type
+/// (`body`, #5719).
+fn names_no_device(method: &str, p: &Value) -> bool {
+    if !p.get("device").is_none_or(Value::is_null) {
+        return false;
+    }
+    match method {
+        "apk_check" | "recordings" | "camera_links" => true,
+        "scene_describe" | "scene_render" => str_param(p, "body").is_some(),
+        "device_finish" => str_param(p, "body").is_some() || p.get("bodies") == Some(&Value::Bool(true)),
+        _ => !crate::lease::takes_device(method),
+    }
 }
 
 /// What a parked device needs before `method` (#653, #2717, `sim_core::park::before`): continued
 /// first for a method that reaches it, left parked for a read the host answers, and a `passive`
 /// call that needs it refused. Costs one directory read when no device is parked.
 fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> Result<Prior, String> {
-    if sim_core::park::before(method) == sim_core::park::Before::Nothing || host_only(method, p) || !crate::park::any_parked() {
+    if sim_core::park::before(method) == sim_core::park::Before::Nothing || names_no_device(method, p) || !crate::park::any_parked() {
         return Ok(Prior::Untouched);
     }
     match resolve(s, p) {
@@ -6872,7 +6900,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
         // Files on the host; with a `device`, the Android backend's (#5474).
-        "apk_check" if host_only(method, p) => crate::apk_check::call(p, None),
+        "apk_check" if names_no_device(method, p) => crate::apk_check::call(p, None),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
@@ -7613,6 +7641,33 @@ pub(crate) mod tests {
         let e = std::io::Error::other("too many open files");
         let m = unrecorded_message(&Err(e)).expect("message");
         assert!(m.contains("could not record") && m.contains("too many open files"), "{m}");
+    }
+
+    #[test]
+    fn a_missing_device_stands_for_booted_only_where_a_device_is_meant() {
+        for (method, p) in [
+            ("scene_describe", json!({"body": "pixel_9"})),
+            ("scene_render", json!({"body": "pixel_9", "device": null})),
+            ("device_finish", json!({"body": "pixel_9"})),
+            ("device_finish", json!({"bodies": true})),
+            ("recordings", json!({})),
+            ("recording_export", json!({"id": "r", "format": "har"})),
+            ("camera_links", json!({})),
+            ("audio_transcribe", json!({"path": "a.wav"})),
+            ("apk_check", json!({"path": "a.apk"})),
+        ] {
+            assert!(names_no_device(method, &p), "{method} {p}");
+        }
+        for (method, p) in [
+            ("scene_describe", json!({})),
+            ("device_finish", json!({"bodies": false})),
+            ("recordings", json!({"device": "p"})),
+            ("camera_links", json!({"device": "p"})),
+            ("tap", json!({"x": 1, "y": 2})),
+            ("clone", json!({"name": "b"})),
+        ] {
+            assert!(!names_no_device(method, &p), "{method} {p}");
+        }
     }
 
     /// `call` boards a call that needs its device running for as long as it runs, on its main
@@ -8766,9 +8821,17 @@ pub(crate) mod tests {
             assert!(fake.clock.lock().expect("clock").0, "{method}: the guest stays frozen");
             assert_eq!(clock_commands(), commands, "{method}: nothing was sent to the console's clock");
         }
-        // A method that takes no device isn't about the only one running (#4689).
-        call(&mut s, "storage", &json!({"platform": "android", "sizes": false})).expect("storage");
-        assert_eq!(records.read(AVD), Ok(Some(record.clone())), "storage never touches a device");
+        // A method that takes no device isn't about the only one running (#4689), nor is one that
+        // takes one and is given a device type or nothing to narrow a list by (#5719).
+        for (method, p) in [
+            ("storage", json!({"platform": "android", "sizes": false})),
+            ("scene_describe", json!({"body": "pixel_9"})),
+            ("device_finish", json!({"bodies": true})),
+            ("recordings", json!({})),
+        ] {
+            call(&mut s, method, &p).expect(method);
+            assert_eq!(records.read(AVD), Ok(Some(record.clone())), "{method} never touches a device");
+        }
         // `backend` is refused first, as it always was.
         assert!(call(&mut s, "tap", &json!({"device": AVD, "x": 1, "y": 2, "backend": "nope"})).is_err());
         assert_eq!(records.read(AVD), Ok(Some(record.clone())));

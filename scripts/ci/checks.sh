@@ -55,6 +55,8 @@ steps=(
   'repo|x86 planted mistakes apply|scripts/x86-coherence-mistakes.sh --check'
   # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
   'repo|python client tests|python3 -I -m unittest discover -s clients/python/tests'
+  # Its ruff, formatting and mypy, from its uv.lock.
+  'repo|python client lint|scripts/python-client.sh --require'
   # The Go client: gofmt, vet and its tests, with the runner image's own Go (#4126).
   'repo|go client|scripts/go-client.sh --require'
   'fmt|cargo fmt|cargo fmt --all --check'

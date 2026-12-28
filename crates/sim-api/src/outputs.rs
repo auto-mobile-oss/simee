@@ -1349,7 +1349,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{changes: number|null, columns: [string], rows: [[any]], truncated: boolean, app: "untouched"|"stopped", running: boolean|null,
             through: "sqlite_locking", note: string}"#,
     ),
-    ("crash_reports", "[string]"),
+    (
+        "crash_reports",
+        "[string] | {reports: [string], pending: boolean|null, pending_unknown?: string, unreported: [{pid: number, process: string, reason: string}]}",
+    ),
     (
         "stand_ins",
         r#"{stand_ins: [{app: string, feature: string, instead: string, evidence: string, at: string}],

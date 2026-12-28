@@ -1157,6 +1157,20 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `crash_reports {wait_ms}` (#4283) waits, at most 60 s, for reports that are still to come, and answers `{reports, pending, unreported}`
+  instead of the list. Call it after an app crashed and before `session_close`, which waits for a report only in a session that
+  captures crashes. The call reads the device's log once, for the processes that crashed in the 2 minutes before it, then reads the
+  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process by its pid. A crash after the call began isn't
+  waited for. `pending: true` names in `unreported` what still has no report at the end; `pending: null`, with the reason in
+  `pending_unknown`, is a log that couldn't be read, and then nothing is waited for.
+  On iOS a crash is a line of `launchd_sim` that says a process `exited due to` SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP or
+  SIGSYS, or was terminated with `reportType:CrashLog`. On one iOS 27.2 simulator's kept log
+  (2026-12-25 to 27), all 16 of the host's reports of a crashed process had such a line, the slowest report 60 s after it. The other 10
+  reports were of processes killed for not stopping in time (`XPC_EXIT_REASON_SIGTERM_TIMEOUT`): those have no such line and aren't waited
+  for. A crash can also stay without a report: `intelligencetasksd`, crashing every 20 minutes, got one for few of its crashes, and
+  such a process stays in `unreported`. On Android a crash is a Java exception or a native signal in logcat's `crash`
+  buffer. An ANR isn't one, DropBox limits how many entries it takes of one app, and with `bundle_id` a process whose name doesn't
+  start with the package isn't seen.
 - `stand_ins` (#5473), Android only, lists what the device's apps used that it only stands in for or lacks, once per app and feature
   since the device booted: `{app, feature, instead, evidence, at}`, where `instead` is what the device does instead and `evidence` the
   log line that shows it. It reads the device's `main` and `system` log by `logs`' two paths and knows three kinds of line. The Play
