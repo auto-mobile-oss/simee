@@ -61,6 +61,8 @@ pub struct Disk {
     shadowed: bool,
     /// Syncs [`Disk::sync`] made (the stop's; a guest FLUSH under `-disk-cache fsync` isn't one).
     syncs: u32,
+    #[cfg(test)]
+    full: Option<io::ErrorKind>,
 }
 
 /// An ephemeral disk's in-memory changes on top of its read-only base.
@@ -141,13 +143,35 @@ impl Disk {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let size = file.metadata()?.len();
         let block = fs_block_size(&file).filter(|b| b.is_power_of_two() && *b >= 512).unwrap_or(CHUNK);
-        Ok(Disk { file, size, block, punch: true, overlay: None, shadowed: false, fsync: false, syncs: 0 })
+        Ok(Disk {
+            file,
+            size,
+            block,
+            punch: true,
+            overlay: None,
+            shadowed: false,
+            fsync: false,
+            syncs: 0,
+            #[cfg(test)]
+            full: None,
+        })
     }
 
     pub fn ephemeral(path: &Path) -> io::Result<Disk> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
-        Ok(Disk { file, size, block: CHUNK, punch: false, overlay: Some(Overlay::default()), shadowed: false, fsync: false, syncs: 0 })
+        Ok(Disk {
+            file,
+            size,
+            block: CHUNK,
+            punch: false,
+            overlay: Some(Overlay::default()),
+            shadowed: false,
+            fsync: false,
+            syncs: 0,
+            #[cfg(test)]
+            full: None,
+        })
     }
 
     pub fn size(&self) -> u64 {
@@ -262,12 +286,22 @@ impl Disk {
         self.write_vectored_from_guest(mem, offset, &[(gpa, len as usize)])
     }
 
+    /// Tests: whether the host has no space left.
+    #[cfg(test)]
+    pub fn fill(&mut self, full: Option<io::ErrorKind>) {
+        self.full = full;
+    }
+
     /// Writes the guest ranges `segs` (`(gpa, len)`, back to back) to the disk from `offset`:
     /// one `pwritev` for a persistent image; an ephemeral disk copies them into its chunks,
     /// reading a chunk's base only when the write leaves part of it as it was.
     pub fn write_vectored_from_guest(&mut self, mem: &GuestRam, offset: u64, segs: &[(u64, usize)]) -> io::Result<()> {
         let total: u64 = segs.iter().map(|&(_, len)| len as u64).sum();
         self.check(offset, total)?;
+        #[cfg(test)]
+        if let Some(kind) = self.full {
+            return Err(kind.into());
+        }
         if self.shadowed {
             mem.write_vectored_to_file(segs, &self.file, offset)?;
             return self.overlay.as_mut().map_or(Ok(()), |ov| update_shadow(ov, mem, offset, segs));

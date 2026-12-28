@@ -8,6 +8,8 @@ use sim_core::broker::liveness::IDLE_MS;
 
 use super::*;
 
+mod alerts;
+mod feed;
 mod liveness;
 mod requests;
 
@@ -533,6 +535,24 @@ fn session_open_installs_the_apps_and_close_removes_them() {
     t.reset_fails.insert("b".into());
     close(&mut t, &dir, &json!({"session": out["session"]}), 2_000).expect("closes");
     assert_eq!(t.apps["b"], ["com.there"]);
+}
+
+/// #5513: `installed` is what an MCP client may clear unasked, so an app whose data came before the session isn't in it.
+#[test]
+fn an_app_installed_over_one_already_there_is_not_the_sessions() {
+    let dir = state_dir("apps-over");
+    let app = dir.join("com.example.apk");
+    std::fs::write(&app, b"apk").expect("app");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    t.apps.insert("a".into(), vec!["com.example".into()]);
+    let out = t.open(&dir, &json!({"requirements": {"platform": "android", "apps": [app]}})).expect("opens");
+    assert_eq!(t.called("install").len(), 1, "installed over it");
+    assert_eq!(out["installed"], Value::Null, "{out}");
+    let listed = list(&mut t, &dir, &json!({}), 1_500).expect("lists");
+    assert_eq!((listed["sessions"].as_array().map(Vec::len), &listed["sessions"][0]["installed"]), (Some(1), &Value::Null));
+    close(&mut t, &dir, &json!({"session": out["session"]}), 2_000).expect("closes");
+    assert_eq!(list(&mut t, &dir, &json!({}), 3_000).expect("lists")["sessions"], json!([]), "a closed session has no apps to clear");
+    assert_eq!(t.apps["a"], ["com.example"]);
 }
 
 #[test]

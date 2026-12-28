@@ -84,7 +84,7 @@
     {"name": "prototype_platform_mediaLibrary_v1", "spec": true, "on": []},
     {"name": "prototype_platform_media_items_v1", "spec": true, "on": []},
     {"name": "prototype_platform_media_queue_v1", "spec": true, "on": []},
-    {"name": "prototype_platform_media_v1", "spec": true, "on": []},
+    {"name": "prototype_platform_media_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_namespace_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"]},
     {"name": "prototype_platform_notifications_scheduled_v1", "spec": true, "on": []},
     {"name": "prototype_platform_notifications_v1", "spec": true, "on": ["app_shell"]},

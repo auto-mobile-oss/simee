@@ -1164,6 +1164,9 @@ enum Cmd {
         /// iOS: press Open when the system asks "Open in ...?".
         #[arg(long)]
         accept_prompt: bool,
+        /// The URL carries a secret: recordings keep only its scheme and host.
+        #[arg(long)]
+        secret: bool,
     },
     /// Android: send an intent (am start, broadcast or startservice).
     Intent {
@@ -1176,6 +1179,9 @@ enum Cmd {
         /// The data URI.
         #[arg(long)]
         data: Option<String>,
+        /// The data URI carries a secret: recordings keep only its scheme and host.
+        #[arg(long)]
+        secret: bool,
         /// The MIME type.
         #[arg(long = "type")]
         mime: Option<String>,
@@ -1512,6 +1518,9 @@ enum Cmd {
         /// A name to find the session by: `simee sessions --label`.
         #[arg(long)]
         label: Option<String>,
+        /// How system alerts are answered while the session is open: report, allow, deny or allow_once (`system-alert-policy` sets matches).
+        #[arg(long, value_name = "MODE")]
+        system_alert_policy: Option<String>,
         /// A random UUID (version 4) of yours: the same command run again returns the session it opened instead of a second one.
         #[arg(long)]
         request_id: Option<String>,
@@ -1524,6 +1533,14 @@ enum Cmd {
         session: Option<String>,
         #[arg(long, conflicts_with = "session")]
         request_id: Option<String>,
+    },
+    /// What happens to broker sessions (opened, closed, lapsed, device_lost, recovered), one JSON object a line, until interrupted.
+    SessionWatch {
+        /// Only this session's, until it ends.
+        session: Option<String>,
+        /// Go on from the cursor of an earlier `session_watch` answer.
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// The emulators simee booted that went away without being stopped, newest first, as JSON.
     DeviceIncidents {
@@ -2749,12 +2766,12 @@ enum Cmd {
     /// an iOS simulator in the app `prototype-launch` started; prints the result
     Prototype {
         device: String,
-        /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved or clear_storage.
+        /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved, clear_storage, serve or stop.
         action: String,
         /// show and save: the spec as a file path or JSON text.
         #[arg(long)]
         spec: Option<String>,
-        /// The prototype's id, for every action but show, save, inspect and list_saved.
+        /// The prototype's id, for every action but show, save, inspect, list_saved and stop.
         #[arg(long)]
         id: Option<String>,
         /// patch: the ops as a file path or JSON text (an array).
@@ -2806,6 +2823,32 @@ enum Cmd {
         /// web: an image the spec names, as id=path (repeat for more).
         #[arg(long = "asset", value_name = "ID=PATH")]
         assets: Vec<String>,
+    },
+    /// A prototype spec as an Android app of its own: writes a signed APK to install, and prints what is in it
+    PrototypeStamp {
+        /// The spec, as a file path or JSON text.
+        spec: String,
+        /// The APK to write.
+        #[arg(long, short)]
+        output: std::path::PathBuf,
+        /// The template APK (default: the one beside simee, or in the checkout's ondevice/out/android).
+        #[arg(long)]
+        template: Option<std::path::PathBuf>,
+        /// The app's name (default: the spec's id in words).
+        #[arg(long)]
+        label: Option<String>,
+        /// The id of a PNG or JPEG --asset to make the icon from (default: the name's first letter).
+        #[arg(long, value_name = "ID")]
+        icon: Option<String>,
+        /// The color behind the icon and the splash screen, #RRGGBB or #AARRGGBB (default: the theme's).
+        #[arg(long, value_name = "COLOR")]
+        icon_background: Option<String>,
+        /// An image or font the spec names, as id=path (repeat for more).
+        #[arg(long = "asset", value_name = "ID=PATH")]
+        assets: Vec<String>,
+        /// Replace a file that has other contents.
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
     /// prints the result: the steps it took and the screen's state after
@@ -2875,6 +2918,9 @@ enum Cmd {
         /// A host config (docs/farm.md "A host service"): its settings, under the flags here and the environment, its pools and ceilings applied now and at each SIGHUP.
         #[arg(long, value_name = "PATH")]
         config: Option<std::path::PathBuf>,
+        /// When broker sessions are released, in seconds, e.g. `idle_s=60,owner_gone_s=20` (docs/farm.md "Session windows").
+        #[arg(long, value_name = "KEY=S,...", env = sim_core::broker::liveness::WINDOWS_ENV)]
+        session_windows: Option<String>,
         #[command(flatten)]
         log: log_cli::LogArgs,
         /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
@@ -2916,6 +2962,9 @@ enum Cmd {
         /// A host config (docs/farm.md "A host service"): its settings, under the flags here and the environment, its pools and ceilings applied now and at each SIGHUP.
         #[arg(long, value_name = "PATH")]
         config: Option<std::path::PathBuf>,
+        /// When broker sessions are released, in seconds, e.g. `idle_s=60,owner_gone_s=20` (docs/farm.md "Session windows").
+        #[arg(long, value_name = "KEY=S,...", env = sim_core::broker::liveness::WINDOWS_ENV)]
+        session_windows: Option<String>,
         /// Serve Streamable HTTP on ADDR (default 127.0.0.1:8377; HOST:FIRST-LAST binds the first free port). Every request needs a bearer
         /// token (see `--token-file`); a non-loopback ADDR also needs TLS (`--tls-cert` and
         /// `--tls-key`, or `--tls-self-signed`) or `--insecure-remote`.
@@ -3605,6 +3654,14 @@ fn real_main() -> Result<()> {
             "--set names the device set of one command; start a server on a set with --ios-device-set DIR or SIMEE_IOS_DEVICE_SET=<dir>"
         );
     }
+    // The whole process has the flag's windows: the broker reads the variable.
+    if let Cmd::Serve { session_windows: Some(w), .. } | Cmd::Mcp { action: None, session_windows: Some(w), .. } = &cli.command {
+        use sim_core::broker::liveness::{WINDOWS_ENV, Windows};
+        Windows::parse(w).map_err(|e| anyhow::anyhow!("--session-windows ({WINDOWS_ENV}): {e}"))?;
+        if std::env::var(WINDOWS_ENV).ok().as_ref() != Some(w) {
+            match namespace::rerun_with(vec![(WINDOWS_ENV, w.into())], "with --session-windows")? {}
+        }
+    }
     let host = match &cli.command {
         Cmd::Serve { config: Some(path), .. } | Cmd::Mcp { action: None, config: Some(path), .. } => {
             Some((path.clone(), host_cli::enter(path)?))
@@ -3618,6 +3675,11 @@ fn real_main() -> Result<()> {
         if config.mcp.read_only {
             safety.set_read_only();
         }
+    }
+    // Before anything is written: a directory option may name a drive that isn't mounted (#5615).
+    // `doctor` runs, to say so.
+    if !matches!(cli.command, Cmd::Doctor { .. }) {
+        sim_core::mounts::refuse(sim_core::mounts::OWN).map_err(anyhow::Error::msg)?;
     }
     if let (Cmd::Serve { mcp, .. }, Some((_, config))) = (&mut cli.command, &host)
         && mcp.http.is_some()
@@ -5153,10 +5215,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt } => {
+        Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt, secret } => {
             let mut p = json!({"device": device, "url": url});
             if accept_prompt {
                 p["accept_prompt"] = json!(true);
+            }
+            if secret {
+                p["secret"] = json!(true);
             }
             for (k, v) in [("route", route), ("bundle_id", bundle_id)] {
                 if let Some(v) = v {
@@ -5168,7 +5233,23 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", serde_json::to_string_pretty(&got)?)?;
             }
         }
-        Cmd::Intent { device, kind, action, data, mime, categories, component, bundle_id, extras, flags, user, wait, dry_run, backend } => {
+        Cmd::Intent {
+            device,
+            kind,
+            action,
+            data,
+            secret,
+            mime,
+            categories,
+            component,
+            bundle_id,
+            extras,
+            flags,
+            user,
+            wait,
+            dry_run,
+            backend,
+        } => {
             let fields = [
                 ("action", action.as_deref()),
                 ("data", data.as_deref()),
@@ -5181,6 +5262,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let mut p = intent_params(&device, &kind, &fields, &categories, extras.as_deref(), &flags, wait).map_err(anyhow::Error::msg)?;
             if dry_run {
                 p["dry_run"] = json!(true);
+            }
+            if secret {
+                p["secret"] = json!(true);
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("intent", p)?)?)?;
         }
@@ -5400,7 +5484,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, request_id } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, system_alert_policy, request_id } => {
+            let policy = system_alert_policy.map(|mode| json!({"mode": mode}));
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
@@ -5409,7 +5494,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     "session_open",
                     one_shot(
                         "session_open",
-                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label, "request_id": request_id})
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label, "system_alert_policy": policy, "request_id": request_id})
                     )
                 )?)?
             )?
@@ -5421,6 +5506,23 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = json!({"session": session, "request_id": request_id});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("session_status", params)?)?)?
         }
+        Cmd::SessionWatch { session, mut cursor } => loop {
+            let params = json!({"session": session, "cursor": cursor, "wait_ms": 30_000});
+            let answer = call("session_watch", params)?;
+            cursor = answer["cursor"].as_str().map(str::to_owned);
+            if answer["missed_possible"] == true {
+                writeln!(err, "simee: the cursor is older than what is kept: events may be missing")?;
+            }
+            let mut over = false;
+            for event in answer["events"].as_array().into_iter().flatten() {
+                writeln!(out, "{event}")?;
+                over |= session.is_some() && !matches!(event["event"].as_str(), Some("opened" | "recovered"));
+            }
+            out.flush()?;
+            if over {
+                return Ok(());
+            }
+        },
         Cmd::DeviceIncidents { device, limit } => {
             let params = json!({"device": device, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("device_incidents", params)?)?)?
@@ -6124,13 +6226,27 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", r["source"].as_str().or(r["path"].as_str()).unwrap_or_default())?;
         }
+        Cmd::PrototypeStamp { spec, output, template, label, icon, icon_background, assets, overwrite } => {
+            let template = template.map(std::path::absolute).transpose()?;
+            let mut params = json!({"spec": spec, "path": std::path::absolute(output)?});
+            put(&mut params, [("template", json!(template)), ("label", json!(label)), ("icon", json!(icon))]);
+            put(&mut params, [("icon_background", json!(icon_background)), ("assets", asset_files(&assets)?)]);
+            put(&mut params, [("overwrite", json!(overwrite.then_some(true)))]);
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype_stamp", params)?)?)?;
+        }
         Cmd::Prototype { device, action, spec, id, patch, base_revision, all, timeout_ms, name, kind, after_sequence, more, backend } => {
             let ops = patch.as_deref().map(prototype_ops).transpose()?;
             let mut params = json!({"device": device, "action": action, "spec": spec, "id": id, "patch": ops, "base_revision": base_revision,
                 "all": all.then_some(true), "timeout_ms": timeout_ms, "name": name, "kind": kind, "after_sequence": after_sequence,
                 "backend": backend});
             put(&mut params, more.params()?);
-            writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype", params)?)?)?;
+            let r = match action.as_str() {
+                "serve" | "stop" => {
+                    on_server(transport, "prototype", params, "`simee prototype serve`", "the page", "before a browser could open it")?
+                }
+                _ => call("prototype", params)?,
+            };
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::Siri { device, phrase, backend } => {
             let r = call("siri", json!({"device": device, "phrase": phrase, "backend": backend}))?;
@@ -9605,6 +9721,7 @@ mod tests {
         let mut transport = Transport::local();
         let stdio = Cmd::Mcp {
             action: None,
+            session_windows: None,
             config: None,
             http: None,
             session: None,

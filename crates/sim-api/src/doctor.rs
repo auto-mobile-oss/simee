@@ -263,8 +263,14 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         disk,
         ports: [5554, 5555].into_iter().map(|port| core::Port { port, busy: busy(port) }).collect(),
     };
-    let volumes = volumes();
+    let directories = directories();
+    // What `findings` says of a directory that isn't there is wrong when its whole drive is away.
+    let away: Vec<_> =
+        directories.iter().filter_map(|r| Some((r.name, sim_core::mounts::missing(Path::new(r.path.as_deref()?))?))).collect();
     let mut findings = core::findings(&facts);
+    findings.retain(|f| !away.iter().any(|(_, m)| f.finding.contains(&m.dir.display().to_string())));
+    findings.extend(away.iter().map(|(name, m)| sim_core::mounts::finding(name, m)));
+    let volumes = volumes();
     findings.extend(volumes.iter().flat_map(|(uses, v)| uses.iter().flat_map(|u| sim_core::volume::findings(*u, v))));
     let health = sim_host::global().report(sim_host::Thresholds::default());
     let health = serde_json::to_value(health).ok();
@@ -299,7 +305,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         "encoder": core::encoder_report(os, sim_encode::available()),
         "features": support::evaluate(&host),
         "floors": support::FLOORS,
-        "directories": directories(),
+        "directories": directories,
         "volumes": volumes.iter().map(|(uses, v)| {
             let mut row = serde_json::to_value(v).unwrap_or_default();
             row["uses"] = json!(uses);
@@ -351,7 +357,7 @@ fn volumes() -> Vec<(Vec<Use>, Volume)> {
         (Use::State, sim_core::state_dir::state_dir()),
         (Use::Cache, sim_core::dirs::cache_dir()),
     ];
-    volumes_of(dirs.into_iter().filter_map(|(u, d)| Some((u, d?))))
+    volumes_of(dirs.into_iter().filter_map(|(u, d)| Some((u, d?))).filter(|(_, d)| sim_core::mounts::missing(d).is_none()))
 }
 
 fn volumes_of(dirs: impl Iterator<Item = (Use, std::path::PathBuf)>) -> Vec<(Vec<Use>, Volume)> {

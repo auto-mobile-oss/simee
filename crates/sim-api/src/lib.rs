@@ -103,6 +103,7 @@ mod contrast;
 mod db;
 mod devtools;
 mod doctor;
+mod drives;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
@@ -158,6 +159,7 @@ mod pool_runner;
 mod pool_timer;
 mod prototype;
 mod prototype_export;
+mod prototype_stamp;
 mod ready;
 mod record_calls;
 mod record_touches;
@@ -247,6 +249,7 @@ pub mod shutdown;
 mod shutdown_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod signposts;
+mod sleep_hold;
 mod startup;
 // A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
 #[cfg(unix)]
@@ -1183,10 +1186,11 @@ pub(crate) fn holds_across_calls() -> bool {
 pub use call_log::heartbeat as log_heartbeat;
 
 /// Releases broker sessions when their time is up, from now on: whichever process opened them, for
-/// as long as this one runs (#5119). [`serve`] and [`serve_in_background`] call it; an MCP server
+/// as long as this one runs (#5119), and keeps the host awake while a device is in use (#5563). [`serve`] and [`serve_in_background`] call it; an MCP server
 /// calls it for itself.
 pub fn watch_sessions() {
     session_broker::watch_sessions();
+    sleep_hold::start();
 }
 
 #[cfg(test)]

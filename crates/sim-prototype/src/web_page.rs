@@ -25,6 +25,11 @@ use crate::bundle::image_references;
 use crate::embed_export::glyph_keys;
 use crate::web_export::ExportError;
 
+/// The ids of the images a spec names, in its order.
+pub fn image_ids(spec: &Value) -> Vec<String> {
+    image_references(spec)
+}
+
 /// The page's script.
 pub const SCRIPT: &str = include_str!("web_page/page.js");
 /// The most bytes a page takes, its script and images included.
@@ -263,7 +268,7 @@ fn inline_json(value: &Value) -> String {
     value.to_string().replace('<', "\\u003c")
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 

@@ -21,6 +21,7 @@ android_app_module(
     deps = [
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-video-media3",
         "@maven//:androidx_activity_activity_compose",
         "@maven//:androidx_compose_foundation_foundation",
         "@maven//:androidx_compose_material3_material3",
@@ -43,5 +44,6 @@ dependency_boundary_test(
     modules = [
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-video-media3",
     ],
 )

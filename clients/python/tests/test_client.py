@@ -366,10 +366,10 @@ class ClientTests(unittest.TestCase):
             self.assert_quiet(server)
             self.assertEqual(self.beats(server), 2)
 
-    def test_the_one_shot_windows_are_refused(self) -> None:
+    def test_one_shot_is_refused(self) -> None:
         server = self.session_server()
         with simee.Client(server.path, timeout=5) as client:
-            for params in ({"idle_s": 600}, {"one_shot": True, "idle_s": 600}):
+            for params in ({"one_shot": True}, {"one_shot": True, "idle_s": 600}):
                 with self.assertRaisesRegex(ValueError, "one-shot CLI"):
                     client.call("session_open", {"requirements": {"platform": "android"}, **params})
         self.assertEqual(server.requests, [])

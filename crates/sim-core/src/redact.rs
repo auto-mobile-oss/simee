@@ -129,10 +129,10 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
         "a plan file's path; an inline plan (a value with a newline) is masked by redact_content, since its steps hold typed text",
     ),
     ("a11y_audit", "rules", "audit rule names"),
-    ("open_url", "url", "a URL to open; credentials in it are masked by scrub_string"),
+    ("open_url", "url", "a URL to open; credentials in it are masked by scrub_string, and `secret: true` keeps only its host"),
     ("launch", "args", "an app's launch arguments: a command line, not typed text"),
     ("content", "arg", "a provider call's argument: a name or identifier"),
-    ("content", "uri", "a content:// URI; credentials in it are masked by scrub_string"),
+    ("content", "uri", "a content:// URI; credentials in it are masked by scrub_string, and `secret: true` keeps only its host"),
     ("content", "where", "a selection clause naming columns"),
     ("connectivity", "data", "a boolean"),
     ("prototype", "data", "a simulated platform event's payload, not typed text"),
@@ -141,9 +141,11 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("ble_peripheral", "value", "a simulated characteristic's bytes in hex: a test fixture, not typed text"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
     ("prototype_export", "spec", "a prototype's design document, not typed text"),
+    ("prototype_stamp", "spec", "a prototype's design document, not typed text"),
+    ("prototype_stamp", "label", "the name the caller gives the app, shown under its icon"),
     ("prototype", "spec", "a prototype's design document, not typed text"),
     ("locale", "value", "language tags, a region, a time zone or a flag"),
-    ("intent", "data", "an intent's data URI; credentials in it are masked by scrub_string"),
+    ("intent", "data", "an intent's data URI; credentials in it are masked by scrub_string, and `secret: true` keeps only its host"),
     ("exec", "args", "a command line run on the device, which is what an audit should show"),
     ("logs", "predicate", "a log filter"),
     ("db_query", "sql", "the statement, which is what an audit should show; bound values go in params, which is redacted"),
@@ -170,7 +172,70 @@ pub fn is_content_field(tool: &str, name: &str) -> bool {
     content_fields(tool).contains(&name)
 }
 
-/// `args` with only the content fields of `tool` replaced (see [`content_fields`]): what a record
+/// The parameter of `tool` that holds a URL which `secret: true` in the call says carries a secret (#5518).
+pub fn secret_url_field(tool: &str) -> Option<&'static str> {
+    match tool {
+        "open_url" => Some("url"),
+        "intent" => Some("data"),
+        "content" => Some("uri"),
+        _ => None,
+    }
+}
+
+/// The URL of a call that marks it `secret`. Anything but `false` or nothing marks it: a call whose
+/// `secret` is of the wrong type is refused, and still logged.
+fn secret_url<'a>(tool: &str, args: &'a Value) -> Option<&'a Value> {
+    let marked = args.get("secret").is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
+    args.get(secret_url_field(tool)?).filter(|v| marked && !v.is_null())
+}
+
+/// Whether the call marks its URL `secret`.
+pub fn has_secret_url(tool: &str, args: &Value) -> bool {
+    secret_url(tool, args).is_some()
+}
+
+/// `url` with only its scheme and host: `app://host/[redacted]`. One with no `://` (`tel:...`) keeps its scheme.
+pub fn host_only(url: &str) -> String {
+    let is_scheme = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    };
+    let Some((scheme, rest)) = url.split_once(':').filter(|(s, _)| is_scheme(s)) else { return REDACTED.into() };
+    let Some(rest) = rest.strip_prefix("//") else { return format!("{scheme}:{REDACTED}") };
+    let end = rest.find(|c: char| matches!(c, '/' | '?' | '#' | '\\') || c.is_whitespace()).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = match authority.rsplit_once('@') {
+        Some((_, host)) => format!("{REDACTED}@{host}"),
+        None => authority.to_owned(),
+    };
+    let tail = if matches!(tail, "" | "/") { tail.to_owned() } else { format!("/{REDACTED}") };
+    format!("{scheme}://{host}{tail}")
+}
+
+/// The shortest part of a secret URL looked for on its own in an error's text.
+const MIN_PART: usize = 4;
+
+/// `text` (an error about the call) without the URL the call marks `secret`, nor any part of what
+/// follows its host: an error may quote the URL, or only a piece of it.
+pub fn mask_secret_url(tool: &str, args: &Value, text: &str) -> String {
+    let Some(url) = secret_url(tool, args).and_then(Value::as_str).filter(|u| !u.is_empty()) else { return text.to_owned() };
+    let mut out = text.replace(url, &host_only(url));
+    let after_scheme = url.split_once(':').map_or(url, |(_, rest)| rest);
+    let tail = match after_scheme.strip_prefix("//") {
+        Some(rest) => rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]),
+        None => after_scheme,
+    };
+    let user = after_scheme.strip_prefix("//").and_then(|r| r[..r.len() - tail.len()].rsplit_once('@')).map_or("", |(user, _)| user);
+    let separator = |c: char| matches!(c, '/' | '?' | '#' | '&' | '=' | ':');
+    let mut parts: Vec<&str> = tail.split(separator).chain(user.split(separator)).filter(|p| p.len() >= MIN_PART).collect();
+    parts.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    for part in parts {
+        out = out.replace(part, REDACTED);
+    }
+    out
+}
+
+/// `args` with only the content fields of `tool` replaced (see [`content_fields`]) and a URL marked
+/// `secret` cut to its host: what a record
 /// that keeps its own arguments whole needs, with no scrubbing or cutting of the rest.
 pub fn redact_content(tool: &str, args: &Value) -> Value {
     let mut out = args.clone();
@@ -179,6 +244,12 @@ pub fn redact_content(tool: &str, args: &Value) -> Value {
 }
 
 fn mask_content(tool: &str, args: &mut Value) {
+    if let Some(url) = secret_url(tool, args) {
+        let kept = url.as_str().map_or_else(|| REDACTED.to_owned(), host_only);
+        if let Some(field) = secret_url_field(tool) {
+            args[field] = kept.into();
+        }
+    }
     if let Some(fields) = args.as_object_mut() {
         // `plan_run`'s plan is a path or the YAML itself: the YAML's `type` steps hold typed text.
         if tool == "plan_run"

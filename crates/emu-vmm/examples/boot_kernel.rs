@@ -30,6 +30,7 @@ fn main() -> std::process::ExitCode {
         cmdline,
         disks: Vec::new(),
         disk_fsync: false,
+        disk_waits: Default::default(),
         rng: true,
         balloon: None,
         ram_advice: Default::default(),
