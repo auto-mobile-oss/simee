@@ -164,7 +164,7 @@ Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, c
 `map` one. The app stamped from a template is about its size.
 
 R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
-`base` was 25,533,103 B. A prototype names its icons in its spec, where R8 can't see them, so
+`base` was 25,557,679 B. A prototype names its icons in its spec, where R8 can't see them, so
 `prototype-app-shell/icon_keep_rules.py` writes the rules that keep them from the contract's `iconName`, and the
 `shrunk_icons` tests fail when a template lacks one.
 
