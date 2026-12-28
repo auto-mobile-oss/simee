@@ -54,6 +54,8 @@ sim-coresim.workspace = true
 
 [dev-dependencies]
 sim-android = { workspace = true, features = ["synthetic-display", "testing"] }
+# Streams on the registry the recorders share (`with_hubs`).
+sim-api-stream = { workspace = true, features = ["testing"] }
 # The WHIP publisher types of a stream that shares a recording's encoder.
 sim-rtc.workspace = true
 

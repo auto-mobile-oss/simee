@@ -36,14 +36,14 @@ def rows(d: bytes):
 
 
 def differing(a: bytes, b: bytes) -> float:
-    """The share of pixels that differ by more than 8 in some channel."""
-    if a[16:26] != b[16:26]:
+    """The share of pixels that differ by more than 8 in some color; one may have alpha and the other not."""
+    if a[16:24] != b[16:24]:
         return 1.0
     other = total = 0
-    for (x, bpp), (y, _) in zip(rows(a), rows(b)):
-        total += len(x) // bpp
+    for (x, p), (y, q) in zip(rows(a), rows(b)):
+        total += len(x) // p
         if x != y:
-            other += sum(any(abs(x[i + k] - y[i + k]) > 8 for k in range(bpp)) for i in range(0, len(x), bpp))
+            other += sum(any(abs(x[i * p + k] - y[i * q + k]) > 8 for k in range(min(p, q, 3))) for i in range(len(x) // p))
     return other / total
 
 

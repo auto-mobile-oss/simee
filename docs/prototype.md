@@ -196,6 +196,8 @@ What this doesn't do yet:
 | `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |
 | `assets` | images, fonts, shaders, video, audio, captions | images, video, audio, captions |
 
+Prototypes on iOS have been checked on iOS 27.2 simulators only.
+
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
 
@@ -359,7 +361,8 @@ writes the recording there as a device media item (mono AAC, `audio/mp4`, `sourc
   up to the limit.
 - Without the permission `start` fails with `permission_denied`, and the status says so. CtrlProxy can't show
   Android's dialog from an overlay: grant it with `adb shell pm grant dev.jasonpearson.automobile.ctrlproxy
-  android.permission.RECORD_AUDIO`. iOS doesn't record yet.
+  android.permission.RECORD_AUDIO`. On iOS the app the agent runs in is asked, so its Info.plist needs
+  `NSMicrophoneUsageDescription`; without it, or without an audio input, the module isn't there.
 
 In an app made with `prototype_stamp` (#5704) the same calls work, with these differences:
 
@@ -384,9 +387,9 @@ The first shows `recording` and opens no microphone. The second takes exactly on
 recording if one runs. The level can't be simulated. On simee's own Android emulator `mic_source {source:
 "tone"}` gives the guest a sound to record.
 
-CtrlProxy and the stamped app shell advertise `prototype_platform_audioRecorder_v1`, and are the only ones that link
-`ondevice/android/prototype-recorder`, where the recorder is. The iOS agent, ProtoViewer, the iOS Viewer and saved
-prototypes don't record.
+CtrlProxy, the stamped app shell and the agent of `prototype_launch` advertise `prototype_platform_audioRecorder_v1`. On
+Android those two are the only ones that link `ondevice/android/prototype-recorder`, where the recorder is.
+ProtoViewer, the iOS Viewer and saved prototypes don't record.
 
 ## Bluetooth Low Energy
 

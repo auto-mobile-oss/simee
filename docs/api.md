@@ -1176,20 +1176,31 @@ says what an agent needs to choose and call it. The rest is here.
   failures in one second, even of one tag, are each delivered once, whichever order they arrive in. A call without a cursor answers `{cursor, failures: []}` (where the feed stands; the past is in
   `crash_reports`); with one, the failures after it, oldest first, waiting up to `wait_ms` (at most 60000, one DropBox read
   every 2 s; each read is one `dumpsys` per tag). A cursor belongs to one `bundle_id` (or none): reused with another, it can report `missed_possible` when nothing rotated. A cursor older than every entry DropBox holds adds `missed_possible: true`; a cut tag
-  adds `incomplete`, whose newest failures the feed can't see: read `logs` for them. A cursor ahead of every entry (DropBox rotated them out) stays where it is. On iOS
+  adds `incomplete`, whose newest failures the feed can't see: read `logs` for them. A cursor ahead of every entry (DropBox rotated them out) stays where it is. A cursor also holds
+  the guest's boot id. `rebooted: true` says the device booted since; DropBox is on disk, so the failures after the cursor are answered as
+  ever. A cursor ahead of the device's clock, which was set back, answers `missed_possible: true` and goes on from now. A cursor without a
+  boot id (an older simee's) reads as before and never says `rebooted`. On iOS
   (#4241) the feed is the crash reports the host keeps for the simulator, the files `crash_reports` lists, looked for every
   0.5 s. Its cursor is the newest report's file time and the names of those in the 10 s before it, so reports of one time, or one filed
   late, are each delivered once. `report` is the file's text and `path` the file, `kind` is `crash`, or `watchdog` for an app the
   system killed for missing a deadline (`0x8badf00d`), `tag` is the report's `bug_type`, and `summary` names the exception, how the process
   ended and what it said (`EXC_CRASH (SIGABRT): Abort trap: 6`). macOS files a report some seconds after the crash (20 s measured for
-  Settings on iOS 27.2). No hang is reported there: `hang_watch` finds those. Beside it, `logs_watch` is the log and `perf_watch` the
-  performance samples as feeds of the same kind.
+  Settings on iOS 27.2). No hang is reported there: `hang_watch` finds those. It reports no reboot: the host keeps the reports, so a reboot
+  loses none. Beside it, `logs_watch` is the log and `perf_watch` the performance samples as feeds of the same kind.
+- `logs_watch` (#3574, #4020) says when lines may be lost with `missed: true`. On Android the log is in the device's memory. When the
+  cursor's boot isn't the device's, the answer is the new boot's log from its oldest line, with `rebooted: true` and `missed: true`: what
+  the old boot logged after the cursor is gone. A cursor ahead of the device's clock, which was set back, answers `missed: true` alone and
+  the feed goes on from now; lines stamped before the clock was set back can come once more when it reaches their time again. Lines that rotated out
+  of logcat's buffer before a call read them aren't reported: `logcat` doesn't say so, and a cursor's own line going missing proves
+  nothing (each buffer rotates by itself, and a quiet tag's last line goes while nothing after it is lost). On iOS `missed: true` says the
+  kept stream ended or dropped lines unread.
 - `perf_watch` (#2469) is the performance store as a feed: what `perf_series` reads back, as it is recorded. A call without a
   cursor answers `{cursor, samples: []}`; with one, the samples after it, oldest first, waiting up to `wait_ms` (at most
   60000, one look every 0.5 s). A sample is `{t, values}`, the metrics recorded at that time. The cursor holds how far each
   metric was read, because another process's sampler writes its samples out up to 10 s late: they are answered then, with
   their own older `t`, and one time's metrics can come in two answers. The first call starts sampling the device once a
   second, which ends 90 s after the last call; while another process samples it, that one's samples are the feed.
+  It reports no reboot: the host keeps the samples, so a reboot loses none.
 - `device_incidents` (#2469) lists the emulators simee booted that went away without `shutdown`: a crash, a kill, `adb emu
   kill`, a guest that powered off. A boot that finishes leaves `<avd>/simee/run.json`, a `shutdown` removes it, and one
   found without its process is a loss. The process that booted the emulator reports it with the exit code or signal
@@ -2749,7 +2760,7 @@ encoded and the WHIP session is connected (the shape below; the values are place
 
 ```text
 → {"method": "stream_start", "params": {"device": "iPhone 17", "whip_url": "http://127.0.0.1:8889/sim/whip"}}
-← {"id":null,"ok":true,"result":{"stream_id":"stream-1","whip_resource":"http://127.0.0.1:8889/sim/whip/1f0c…","lease_ttl_s":30,"device":"5B0E…"}}
+← {"id":null,"ok":true,"result":{"stream_id":"stream-1","whip_resource":"http://127.0.0.1:8889/sim/whip/1f0c…","lease_ttl_s":30,"device":"5B0E…","shared":false,"fps":30,"max_size":1280,"bitrate":2500000,"reason":"…"}}
 → {"method": "stream_status", "params": {"stream_id": "stream-1"}}
 ← {"id":null,"ok":true,"result":{"stream_id":"stream-1","state":"running","stages":[{"stage":"requested","ms":0.0},
     {"stage":"first_encoded_frame","ms":…},{"stage":"whip_connected","ms":…}],"stats":{"fps":…,"keyframes":…,"pli":…,…},…}}
@@ -2760,6 +2771,8 @@ encoded and the WHIP session is connected (the shape below; the values are place
   `stream_start` fails; leave `input` off for a MediaMTX endpoint.
 - A stream lives in the process that started it: run `simee serve` (the CLI forwards to it) or
   the MCP server. One stream per device and WHIP URL; a second is refused with the first's id.
+- **Joining.** Streams of one device share an encoder. The answer says the settings in force: `fps`, `max_size` and `bitrate`, what the
+  encoder was opened with. A joined encoder keeps its bitrate; when the call asked for another, `bitrate_note` says it wasn't used.
 - **Leases.** `stream_status` renews a stream's 30 s lease; a stream nobody renews is stopped
   (its WHIP resource deleted), so a client that crashed leaves nothing running. `streams` lists
   without renewing. A stream that ended on its own (the peer disconnected, the device went away)
