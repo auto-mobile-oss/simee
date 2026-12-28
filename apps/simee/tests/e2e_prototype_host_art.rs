@@ -91,8 +91,8 @@ fn spec() -> Value {
         "state": {"count": 1},
         "data": {"title": "First title"},
         "root": {"type": "column", "children": [
-            {"type": "text", "id": "title", "text": "{data.title}"},
-            {"type": "text", "id": "count", "text": "Count {state.count}"}
+            {"type": "text", "id": "title", "text": "{data:/title}"},
+            {"type": "text", "id": "count", "text": "Count {count}"}
         ]}
     })
 }
@@ -183,7 +183,7 @@ fn a_running_app_takes_patches_and_answers_as_an_emulator_does() {
     }
 }
 
-/// An app ends with its simee, also one that was killed. One that can't end itself is ended by the next simee's `show`.
+/// An app ends with its simee, also one that was killed (`left.rs` tests the end of one that doesn't).
 #[test]
 #[ignore = "needs host ART, a system image and a template in SIMEE_E2E_PROTOTYPE_TEMPLATE"]
 fn an_app_does_not_outlive_a_killed_simee() {
@@ -198,12 +198,6 @@ fn an_app_does_not_outlive_a_killed_simee() {
 
     let mut serve = Serve::start(&dir, &template);
     serve.call(&show).expect("shown");
-    let stuck = running(&dir).into_iter().find(|p| signal("-0", *p)).expect("its record");
-    assert!(signal("-STOP", stuck));
-    serve.kill();
-    assert!(!ends(stuck, Duration::from_secs(4)), "a stopped process can't end itself");
-    let mut serve = Serve::start(&dir, &template);
-    serve.call(&show).expect("shown");
-    assert!(ends(stuck, Duration::from_secs(5)), "the next show ends what was left");
-    assert_eq!(running(&dir).len(), 1, "one app and one record");
+    let now = running(&dir);
+    assert!(now.len() == 1 && now[0] != pid, "one app, and the record of the one before is gone: {now:?}");
 }

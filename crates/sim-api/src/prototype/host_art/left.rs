@@ -138,6 +138,41 @@ mod tests {
         assert!(record(&records, &there, 7003, &[]).is_none(), "a process that has gone");
     }
 
+    /// The host, on which this process is another than the one that recorded the app.
+    #[cfg(unix)]
+    struct Later;
+
+    #[cfg(unix)]
+    impl Host for Later {
+        fn start(&self, pid: i32) -> Option<u64> {
+            let at = sim_android::host::Native.start(pid)?;
+            Some(if pid == i32::try_from(std::process::id()).unwrap() { at + 1 } else { at })
+        }
+        fn args(&self, _: i32) -> Option<String> {
+            None
+        }
+        fn listening(&self, _: i32) -> Vec<u16> {
+            Vec::new()
+        }
+        fn pids(&self) -> Vec<i32> {
+            Vec::new()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_does_not_end_by_itself_is_killed_with_its_group() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let dir = Scratch::new("simee-left-real");
+        let mut app = std::process::Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+        let kept = record(&dir, &sim_android::host::Native, app.id(), &[]).unwrap();
+        end(&dir, &sim_android::host::Native, &kill_group);
+        assert!(app.try_wait().unwrap().is_none(), "its simee runs");
+        end(&dir, &Later, &kill_group);
+        assert_eq!(app.wait().unwrap().signal(), Some(9));
+        drop(kept);
+    }
+
     #[test]
     fn a_record_goes_with_its_app() {
         let dir = Scratch::new("simee-left-record");

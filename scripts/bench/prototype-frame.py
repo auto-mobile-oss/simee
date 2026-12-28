@@ -309,7 +309,8 @@ class Server:
         self.log = open(os.path.join(work, 'serve.log'), 'w')
         env = dict(env, SIMEE_CALL_SPANS=self.spans, SIMEE_STATE_DIR=os.path.join(work, 'state'))
         self.process = subprocess.Popen([simee, 'serve', '--socket', path], env=env, stdout=self.log, stderr=self.log)
-        self.at = 0
+        # A server before this one may have written there.
+        self.at = os.path.getsize(self.spans) if os.path.exists(self.spans) else 0
         for _ in range(200):
             self.peer = socket.socket(socket.AF_UNIX)
             try:
