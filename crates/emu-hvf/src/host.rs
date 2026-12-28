@@ -1,6 +1,53 @@
 //! Host thread and process operations that std and rustix don't wrap. Hole punching lives in
 //! `emu-sparse`.
 
+/// Hands `file`'s writes to the drive, in order with later ones: what a guest's disk flush promises.
+/// macOS' plain fsync leaves the drive free to write them in any order, which a power cut shows;
+/// `F_BARRIERFSYNC` doesn't, and costs far less than emptying the drive's cache (`F_FULLFSYNC`,
+/// std's `sync_all`; #3273 measured both). A volume without barriers gets the plain one.
+pub fn ordered_sync(file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is this open file's, and the command takes no argument.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY)) {
+            return Err(e);
+        }
+    }
+    #[cfg(unix)]
+    return rustix::fs::fsync(file).map_err(std::io::Error::from);
+    #[cfg(not(unix))]
+    return file.sync_data();
+}
+
+/// Which start of the host this is: the same until the host restarts, `None` where it can't be told.
+/// What a program wrote before that is still in the host's memory, on the drive or not.
+pub fn host_boot() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    #[cfg(target_os = "macos")]
+    let id = {
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        // SAFETY: a NUL-terminated name; `buf` is `len` writable bytes and `len` is updated to the
+        // bytes written; no new value is set.
+        let rc =
+            unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc != 0 {
+            return None;
+        }
+        std::str::from_utf8(buf.get(..len)?).ok()?.trim_end_matches('\0').to_string()
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let id = String::new();
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
 /// Gives the host the memory this process freed but its allocator still holds, and returns how much
 /// went back in bytes. glibc keeps a heap per thread, so what many threads freed at once (a guest's
 /// renderer contexts at a reboot) otherwise stays resident; 0 with any other allocator, which this
@@ -835,6 +882,14 @@ mod watch_imp {
 mod tests {
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_start_of_the_host_keeps_its_name() {
+        let id = host_boot().expect("this host says");
+        assert!(id.len() >= 32 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'), "{id}");
+        assert_eq!(host_boot(), Some(id));
+    }
 
     #[test]
     fn foreground_role_applies_and_reads_back() {

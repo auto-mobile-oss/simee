@@ -19,6 +19,8 @@ mod display_server;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod drive;
 #[cfg_attr(not(boots), allow(dead_code))]
+mod first_boot;
+#[cfg_attr(not(boots), allow(dead_code))]
 mod fold;
 mod golden;
 // Builds and tests everywhere; only a boot on emu's own board serves it.
@@ -1006,6 +1008,8 @@ fn boot(
             // A boot that failed because its files went away.
             Err(e) => return Err(drive.lost().map_or(e, anyhow::Error::msg)),
         };
+        // The machine is gone, so a first boot's disks are whole, booted or not.
+        inst.new_disks.keep();
         let lost = drive.lost();
         if lost.is_some() {
             stop.store(true, Ordering::SeqCst);

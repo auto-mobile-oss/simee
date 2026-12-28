@@ -4,6 +4,8 @@ use emu_vmm::pipe::camera::{Facing, SourceSpec};
 use sim_core::emu_flags::{self as stock_flags, Class};
 use sim_core::guest_flags::{self, GuestFlags};
 
+use crate::first_boot::DiskCache;
+
 pub const USAGE: &str = "\
 usage: emu -avd NAME [options]
        emu @NAME [options]
@@ -145,9 +147,10 @@ options:
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
                     (simee's own CPU); -no-accel is -accel off
-  -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
-                    sync once when the machine stops) or fsync; SIMEE_DISK_CACHE sets it
-                    for a boot without the flag
+  -disk-cache MODE  auto (default: what the guest flushes is on the drive, once the device's
+                    first boot is over; a power cut before that starts it over), fsync
+                    (from the start) or unsafe (never: the disks sync once when the machine
+                    stops); SIMEE_DISK_CACHE sets it for a boot without the flag
   -gpu MODE         rendering mode, default auto (host GPU through MoltenVK):
                       auto, host     host GPU through MoltenVK, software if that fails
                       lavapipe, swangle, angle_indirect
@@ -325,8 +328,8 @@ pub struct Opts {
     pub thp: Option<bool>,
     /// `-ksm`: let the host kernel merge identical guest RAM pages across devices (Linux KVM).
     pub ksm: bool,
-    /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
-    pub disk_fsync: bool,
+    /// `-disk-cache auto|fsync|unsafe`: when guest disk flushes reach the drive.
+    pub disk_cache: DiskCache,
     pub create_avd: Option<String>,
     /// `-profile NAME`: with `-create-avd` one of `emu_avd::PROFILES`, what it makes; at boot that or
     /// `full`, the display a software-mode boot gives the guest (`profile.rs`).
@@ -514,7 +517,7 @@ impl std::error::Error for UnknownOption {}
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
     let mut o = Opts::default();
     if let Some(v) = std::env::var(DISK_CACHE_VAR).ok().filter(|v| !v.is_empty()) {
-        o.disk_fsync = disk_fsync(DISK_CACHE_VAR, &v)?;
+        o.disk_cache = disk_cache(DISK_CACHE_VAR, &v)?;
     }
     let mut it = args.into_iter();
     // A stray argument goes to the last flag when that one was ignored.
@@ -698,7 +701,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 o.net_segment = Some(v.parse().map_err(|e| anyhow::anyhow!("invalid -net-segment value '{v}': {e}"))?);
             }
             "disk-cache" => {
-                o.disk_fsync = disk_fsync("-disk-cache", &value(flag)?)?;
+                o.disk_cache = disk_cache("-disk-cache", &value(flag)?)?;
             }
             "create-avd" => o.create_avd = Some(value(flag)?),
             "profile" => {
@@ -794,12 +797,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
 /// The variable that sets `-disk-cache` for a boot without the flag, such as every one `simee boot` starts (#5618).
 const DISK_CACHE_VAR: &str = "SIMEE_DISK_CACHE";
 
-/// Whether the disk cache mode `v`, given by `from`, has the guest's flushes fsync on the host.
-fn disk_fsync(from: &str, v: &str) -> Result<bool> {
+/// The disk cache mode `v`, given by `from`.
+fn disk_cache(from: &str, v: &str) -> Result<DiskCache> {
     match v {
-        "fsync" | "writethrough" | "safe" => Ok(true),
-        "unsafe" | "writeback" | "none" => Ok(false),
-        other => bail!("{from} takes unsafe or fsync, not '{other}'"),
+        "auto" => Ok(DiskCache::AfterFirstBoot),
+        "fsync" | "writethrough" | "safe" => Ok(DiskCache::Always),
+        "unsafe" | "writeback" | "none" => Ok(DiskCache::Never),
+        other => bail!("{from} takes auto, fsync or unsafe, not '{other}'"),
     }
 }
 
@@ -954,9 +958,10 @@ mod tests {
 
     #[test]
     fn the_disk_cache_is_a_mode_by_name_and_an_error_says_where_it_came_from() {
-        assert!(disk_fsync("-disk-cache", "fsync").expect("fsync"));
-        assert!(!disk_fsync(DISK_CACHE_VAR, "unsafe").expect("unsafe"));
-        let err = disk_fsync(DISK_CACHE_VAR, "sometimes").expect_err("no such mode").to_string();
+        assert_eq!(disk_cache("-disk-cache", "fsync").expect("fsync"), DiskCache::Always);
+        assert_eq!(disk_cache(DISK_CACHE_VAR, "unsafe").expect("unsafe"), DiskCache::Never);
+        assert_eq!(disk_cache(DISK_CACHE_VAR, "auto").expect("auto"), DiskCache::default());
+        let err = disk_cache(DISK_CACHE_VAR, "sometimes").expect_err("no such mode").to_string();
         assert!(err.contains("SIMEE_DISK_CACHE") && err.contains("sometimes"), "{err}");
     }
 

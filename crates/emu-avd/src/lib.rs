@@ -1347,18 +1347,15 @@ impl Env {
             }
             let disks = state_dir(&dir);
             private::private_dir(&disks).map_err(|e| io(&disks, e))?;
-            for f in CLONED_DISKS {
+            // Each lands whole or not at all (#431), the user data last: with it in place the others are (#3273).
+            for f in CLONED_DISKS.into_iter().rev() {
                 let from = src_disks.join(f);
                 if from.is_file() {
-                    let to = disks.join(f);
-                    // The key is what a guest boots with: it lands whole or not at all (#431).
-                    if f == "encryptionkey.img" {
-                        clone::clone_file_atomic(&from, &to)?;
-                    } else {
-                        clone::clone_file(&from, &to)?;
-                    }
+                    clone::clone_file_atomic(&from, &disks.join(f))?;
                 }
             }
+            relocate::sync_dir(&disks);
+            relocate::sync_dir(&dir);
             Ok(())
         })();
         drop(lock);

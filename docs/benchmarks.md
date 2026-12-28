@@ -43,6 +43,13 @@ emu's rows measured on a Mac (M3 Max) up to 2026-12-26 ran Google's prebuilt ren
 there. Since then emu on Apple silicon loads simee's own build of it (#2102). The two haven't been compared
 yet ([pending](benchmarks-pending.md)); `SIMEE_RENDERER_SOURCE=prebuilt` runs a script on Google's again.
 
+emu's Android rows up to 2026-12-28 ran with `-disk-cache unsafe`, the default then: a guest's flush never waited for the drive.
+Since then it does once a device's first boot is over (`auto`, #3273). The rows with a first boot, an `adb install` or a disk write in
+them are due a rerun on a quiet host ([pending](benchmarks-pending.md)): the cold boots of
+[API 36](#android-emu-against-the-sdk-emulator), [API 29 and 30's first boots](#api-29-and-30-first-boots-and-idle-host-cpu), the cold
+boot of [software mode on KVM](#android-software-mode-on-kvm-githubs-x86_64-runner), and the first boots, installs and disk writes under
+[shared hosted machines](#shared-hosted-machines). `SIMEE_DISK_CACHE=unsafe` runs a script the old way.
+
 The SDK emulator's rows measured on a Mac up to 2026-12-26 don't record which graphics it used, and most likely compare
 its software graphics with emu on the host GPU ([which rows, and why](#which-graphics-the-sdk-emulator-used)).
 

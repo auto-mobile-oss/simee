@@ -254,6 +254,8 @@ fn run_own(
             }
             if cpu == Cpu::Kvm && is_kvms(&e) { anyhow::Error::msg(without_kvm_hint(&format!("{e:#}"), named.as_deref())) } else { e }
         })?;
+        // The machine is gone, so a first boot's disks are whole, booted or not.
+        inst.new_disks.keep();
         let lost = drive.lost();
         if lost.is_some() {
             stop.store(true, Ordering::SeqCst);

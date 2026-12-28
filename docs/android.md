@@ -2665,14 +2665,27 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `-verbose` now also marks the orderly exit's own steps (flushing the logs, removing the
   advertisement, removing the display socket), so a slow one is printed by name, and a stop
   that overruns names it.
-- **Plain `fsync` for guest flushes, and `-disk-cache unsafe` by default.** `std`'s `sync_data`
-  is `F_FULLFSYNC` on macOS, which drains the drive cache. It was 75% of the userdata disk
-  thread's time, and APEX decompression on first boot took more than 270 s; with plain `fsync`
-  it takes about 70 s. That is the cost of `-disk-cache fsync`, where every guest flush reaches
-  the host as an `fsync`. The default is `-disk-cache unsafe` (`apps/emu/src/args.rs`): guest flushes stay in the host page cache and a
-  persistent disk syncs once when the machine stops. Writes sit in the host page cache either
-  way, so an emulator crash loses nothing; a host crash or power loss can lose what the guest
-  believed was flushed. Whether the default should change, and its measurement, are #3273.
+- **Guest flushes reach the drive once a device's first boot is over (`-disk-cache auto`, #3273).** A first
+  boot syncs thousands of files that a second try would write again, so its flushes end in the host's
+  memory. Its disks have names of their own until Android reports boot completed
+  (`.userdata.img.first-boot`, `apps/emu/src/first_boot.rs`). Then, while the guest runs on, flushes
+  start to reach the drive, everything written so far is synced, and the disks get their names, the
+  user data first. A power cut before that leaves no device, and the next start runs the first boot
+  again; one after it leaves a whole one. `-disk-cache fsync` flushes from the start, and `unsafe`
+  never: the disks sync when the machine stops. An `emu` crash loses nothing the guest had written in
+  any mode, during a first boot too, as the host's memory outlives it. Without KVM
+  it is the same on simee's own CPU.
+- **A flush on macOS is `F_BARRIERFSYNC`.** Plain `fsync` leaves the drive free to write in any order,
+  and `F_FULLFSYNC` (`std`'s `sync_all`) empties the drive's cache each time, which made a first boot
+  take minutes. A barrier keeps the order, which is what a guest's journal needs. What was synced in
+  the last moments can still be in the drive's cache when the power goes. The power cuts were tested on Linux, none on a Mac.
+- **What `-disk-cache auto` costs.** Boots take about as long as with `unsafe`. Large
+  writes on Linux wait for the drive: an install, push or copy of a gigabyte can take a few times as long on a slow one, and hardly
+  longer on a fast one. Making a device from its image's golden on Linux waits until the drive has the copy, a second or more where
+  the file system has no copy-on-write files (ext4); that wait is to go before the next release (#5786). On a Mac the difference was
+  small. This comes from shared machines and a Mac in use, so [benchmarks.md](benchmarks.md) has no row for it yet.
+- **To go back,** start `emu` with `-disk-cache unsafe`, or set `SIMEE_DISK_CACHE=unsafe` for every device simee boots. An existing
+  device can change at any start. What a power cut then takes is in [farm.md](farm.md#with-no-notice).
 - **Zero-copy disk I/O.** `pread`/`pwrite` go straight between the image and guest RAM, one
   worker thread per disk, so the vCPU that kicked a queue goes back to the guest at once.
 - **One syscall per block request, no kicks while draining.** Linux sends a 128 KiB request as
