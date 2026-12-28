@@ -49,6 +49,8 @@ const MAX_REFUSED: usize = 5;
 /// How many times iOS is asked for Notification Center: a banner, which stays about 5 s, takes the
 /// swipe for itself.
 const OPENS: usize = 6;
+/// How many banners are flicked away before one of those tries.
+const MAX_BANNERS: usize = 40;
 /// The most rows one iOS `clear_all` swipes away.
 const MAX_CLEARED: usize = 100;
 const REPLY: &str = "Reply";
@@ -385,7 +387,7 @@ impl<'a> Tray<'a> {
         let mut opened = None;
         for tries in 0..if self.platform == Platform::Ios { OPENS } else { 1 } {
             if tries > 1 {
-                self.flick_banner()?;
+                self.flick_banners()?;
             }
             if self.stock {
                 self.statusbar("expand-notifications")?;
@@ -405,15 +407,23 @@ impl<'a> Tray<'a> {
         done
     }
 
-    /// Flicks away the banner that takes the swipe Notification Center opens with. Where many wait,
-    /// the next one is only a moment behind; the list keeps them all.
-    fn flick_banner(&mut self) -> Result<(), String> {
-        let banner = tray::tray_rows(&self.read()?).first().map(|r| r.bounds);
-        let Some(b) = banner else { return Ok(()) };
-        let x = b.x + b.width / 2;
-        self.drag((x, b.y + b.height / 2), (x, 1))?;
-        // Until it is out it still takes the swipe.
-        self.io.sleep_ms(4 * POLL_MS);
+    /// Flicks away the banners that take the swipe Notification Center opens with, until none has
+    /// come for two reads: where many wait, the next is a moment behind. The list keeps them all.
+    fn flick_banners(&mut self) -> Result<(), String> {
+        let mut quiet = 0;
+        for _ in 0..MAX_BANNERS {
+            let banner = tray::tray_rows(&self.read()?).first().map(|r| r.bounds);
+            if let Some(b) = banner {
+                quiet = 0;
+                let x = b.x + b.width / 2;
+                self.drag((x, b.y + b.height / 2), (x, 1))?;
+            } else if quiet == 1 {
+                break;
+            } else {
+                quiet += 1;
+            }
+            self.io.sleep_ms(4 * POLL_MS);
+        }
         Ok(())
     }
 
@@ -1060,12 +1070,17 @@ impl<'a> Tray<'a> {
             if ios_cover_sheet::detect(&frame).is_none() {
                 return Ok(Some(()));
             }
-            let open = tray::drawn_out(&frame, row).first().map(|(window, n)| (*window, n.key.clone()));
+            let open = tray::drawn_out(&frame, row).first().and_then(|(_, n)| n.bounds);
             let due = t.io.now_ms().saturating_sub(tapped) >= STEP_MS;
-            let next = open.or_else(|| (due && stands(&frame, row)).then(|| (row.window, row.key.clone())));
-            if let Some((window, key)) = next {
-                // Refused when it slid shut since the read.
-                let _ = t.act(window, &key, "click", json!({}));
+            if open.is_some() || (due && stands(&frame, row)) {
+                if let Some(b) = open {
+                    // By its place, which is quicker than by its key: it is there for a second or two,
+                    // and once it has slid shut the same row is under the touch.
+                    t.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2}))?;
+                } else {
+                    // Refused when it moved since the read.
+                    let _ = t.act(row.window, &row.key, "click", json!({}));
+                }
                 tapped = t.io.now_ms();
                 t.io.sleep_ms(2 * POLL_MS);
             }

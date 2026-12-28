@@ -273,6 +273,7 @@ impl Io for Phone {
             "swipe" if call["y1"] != call["y2"] => {}
             // The Send button is at 300, 700.
             "tap" if self.field && call["x"] == 320 && call["y"] == 720 => self.field = false,
+            "tap" if self.drawn.is_some() => self.act("swipe-action", "click", &Value::Null),
             "swipe" => {
                 let at = call["y1"].as_i64().unwrap_or(0) as i32;
                 let first = if self.ios { 200 } else { 100 };
@@ -430,11 +431,11 @@ fn ios_taps_through_a_stack_and_the_open_button() {
     let r = f.call(json!({"action": "tap", "title": "Bob", "timeout_ms": 100})).expect("opened");
     assert_eq!((&r["notification"]["text"], f.open), (&json!("Ship it"), false));
     // Open, the stack, the row, its Open button; the app is in front, so no Home.
-    assert_eq!(f.methods(), ["global_action", "act", "act", "act"]);
+    assert_eq!(f.methods(), ["global_action", "act", "act", "tap"]);
     // A row whose key changed under the first tap is read again.
     let mut f = Phone { grouped: vec!["Ada", "Bob"], moved: true, ..iphone(&TWO) };
     f.call(json!({"action": "tap", "title": "Ada"})).expect("opened");
-    assert_eq!(f.methods(), ["global_action", "act", "act", "act", "act"]);
+    assert_eq!(f.methods(), ["global_action", "act", "act", "act", "tap"]);
 }
 
 #[test]
