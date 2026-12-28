@@ -45,8 +45,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub mod reads;
 
 use emu_x86cache::{
-    Block, BlockId, Cache, Claim, Copied, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, PageId, Patch, Polled, Refused,
-    Settling, Sibling, Source, Waiting,
+    Block, BlockId, Cache, Claim, Copied, Evictions, Exclusive, Grace, Host as Code, Inside, Link, Linked, NewCode, PageId, Patch, Polled,
+    Refused, Settling, Sibling, Source, Waiting,
 };
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{Exit, ExitKind, Key, Moves, Spot, Unit, What};
@@ -364,7 +364,7 @@ impl Memory {
 }
 
 impl Code for Memory {
-    fn write(&self, id: BlockId, at: u32, code: &[u8]) {
+    fn write(&self, NewCode { id, at, code, .. }: NewCode<'_>) {
         let len = code.len() as u32;
         self.truth.look(true);
         self.truth.written(id, at, len);

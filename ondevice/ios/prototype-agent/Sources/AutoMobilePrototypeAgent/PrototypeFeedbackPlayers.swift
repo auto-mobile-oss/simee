@@ -101,8 +101,7 @@
                     .hostAuthorities() : [:],
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: secureStorage,
-                auth: KeychainPrototypeSecureValueStore.moduleStore("auth"),
-                commerce: KeychainPrototypeSecureValueStore.moduleStore("commerce"),
+                auth: KeychainPrototypeSecureValueStore.authSessions(),
                 share: UIKitShareSheet(),
                 media: PrototypeMediaModule(engine: AVPlayerPrototypeVideoEngine(), library: .shared),
                 deviceMedia: deviceMedia

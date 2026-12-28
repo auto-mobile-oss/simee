@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
+use sim_core::error_detail::coded;
 use sim_prototype::compose_export::{ComposeOptions, export_compose};
 use sim_prototype::embed_export::{NoGlyphs, export_embed};
 use sim_prototype::swiftui_export::export_swiftui;
@@ -32,7 +33,7 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
     if format != "web"
         && let Some(name) = ["frame", "assets"].into_iter().find(|n| p.get(n).is_some_and(|v| !v.is_null()))
     {
-        return Err(format!("`{name}` is for format web only"));
+        return Err(coded("bad_request", format!("`{name}` is for format web only")));
     }
     let overwrite = opt_bool(p, "overwrite")?.unwrap_or(false);
     // The format is checked before the spec is read.
@@ -40,7 +41,7 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
         return Err(format!("`format` is compose, swiftui, embed or web, not `{format}`"));
     }
     if format == "web" && path.is_none() {
-        return Err("format web needs `path`, an absolute path for the page: it is over 200 KB".into());
+        return Err(coded("bad_request", "format web needs `path`, an absolute path for the page: it is over 200 KB"));
     }
     let spec = crate::prototype::load_spec(spec, false)?;
     let mut out = json!({"id": spec.get("id"), "format": format});

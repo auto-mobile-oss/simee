@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use emu_hvf::GuestRam;
-use emu_x86cache::{Block, BlockId, PageId, Patch};
+use emu_x86cache::{Block, BlockId, NewCode, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
 use emu_x86gen::{Counts, ExitKind, HostCpu, Key, Point, Unit, generate, generate_counting};
@@ -429,11 +429,12 @@ impl Cpu {
     fn put(&mut self, key: Key, unit: Unit) -> Block {
         let start = self.next;
         self.next += (unit.code.len() as u32).next_multiple_of(16);
-        self.code.write(start, &unit.code);
         let mut blocks = self.table.0.lock().expect("the blocks");
+        let (of, id) = (self.code.id(), BlockId(blocks.len() as u32));
+        self.code.write_block(NewCode { of, id, at: start, code: &unit.code });
         blocks.push(Entered { start, key, unit });
         self.seen.blocks += 1;
-        Block { id: BlockId(blocks.len() as u32 - 1), entry: start }
+        Block { of, id, entry: start }
     }
 
     /// Points an exit at a block, as the cache would.
@@ -445,7 +446,7 @@ impl Cpu {
         assert_eq!(e.kind == ExitKind::Alone, b.key.mode.has(CodeMode::ALONE));
         self.seen.alone_linked += u64::from(e.kind == ExitKind::Alone);
         let to = if e.kind == ExitKind::OtherPage { b.start + b.unit.outer.expect("an outer entry") } else { b.start };
-        self.code.patch(Patch { at: a.start + e.at, to });
+        self.code.patch(Patch { of: self.code.id(), at: a.start + e.at, to });
         self.seen.linked += 1;
     }
 

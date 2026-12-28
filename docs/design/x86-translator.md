@@ -975,17 +975,17 @@ pub struct Key { pub pc: u64, /** The physical page's address. */ pub frame: u64
 /// Host instructions the generator may use besides x86-64-v2.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostCpu { pub bmi2: bool, /** The guest's TSC is the host's plus an offset. */ pub tsc: bool, /** An ordered read of it waits. */ pub waits: bool, /** Blocks count their runs. */ pub count: bool }
-/// A block's host code, before it has an address.
+/// A block's host code, before it has an address. The fields are private, with getters: only the generator fills one (#5011).
 #[derive(Clone, Debug, Default)]
 pub struct Unit {
-    pub code: Vec<u8>,
+    code: Vec<u8>,
     /// Bytes of guest code it came from, from `Key::pc` on.
-    pub source_len: u16,
-    pub exits: Vec<Exit>,
+    source_len: u16,
+    exits: Vec<Exit>,
     /// In order of `host`: from here on, a fault belongs to this guest instruction.
-    pub points: Vec<Point>,
+    points: Vec<Point>,
     /// Where links from another page arrive: compares the number of the block's own page, then goes on to its start.
-    pub outer: Option<u32>,
+    outer: Option<u32>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit { /** Offset of the 32-bit displacement to patch, a multiple of 4. */ pub at: u32, pub kind: ExitKind, pub target: u64 }
@@ -1031,15 +1031,21 @@ pub mod area {
 pub struct PageId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockId(pub u32);
+/// Which cache something is of. Only a cache makes the next three, and its code memory refuses another's (#5011).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheId(/* private */);
 /// A published block. `entry` is its offset in the cache. Good until the vCPU that found it polls or leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Block { pub id: BlockId, pub entry: u32 }
+pub struct Block { /* private, with getters: */ of: CacheId, id: BlockId, entry: u32 }
 /// Point the displacement at offset `at` to offset `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Patch { pub at: u32, pub to: u32 }
+pub struct Patch { /* private, with getters: */ of: CacheId, at: u32, to: u32 }
+/// A new block's code.
+#[derive(Clone, Copy, Debug)]
+pub struct NewCode<'a> { /* private, with getters: */ of: CacheId, id: BlockId, at: u32, code: &'a [u8] }
 /// The code's memory and the vCPUs' tables. `write`, `patch` and `forget` are called with the cache's lock held, which keeps them in order.
 pub trait Host {
-    fn write(&self, id: BlockId, at: u32, code: &[u8]);
+    fn write(&self, new: NewCode<'_>);
     /// Without the lock, beside `patch`.
     fn read(&self, at: u32, into: &mut [u8]);
     fn patch(&self, patch: Patch);
@@ -1153,9 +1159,9 @@ pub enum Error { #[error("{0}")] Unavailable(String), #[error("{0}: {1}")] Os(&'
 /// The code cache's memory: written through one mapping, run through another.
 pub struct CodeMemory { /* private */ }
 impl CodeMemory {
-    pub fn new(bytes: u32) -> Result<CodeMemory, Error>;
-    pub fn write(&self, at: u32, code: &[u8]);
-    pub fn write_block(&self, id: BlockId, at: u32, code: &[u8]);
+    /// For the code of one cache, which has no other.
+    pub fn for_cache(cache: &Cache) -> Result<CodeMemory, Error>;
+    pub fn write_block(&self, new: NewCode<'_>);
     pub fn patch(&self, p: Patch);
     /// Returns when no thread can still run what was there before.
     pub fn serialize(&self);

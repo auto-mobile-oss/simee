@@ -36,39 +36,3 @@ final class ManualClock: PrototypeClock {
         return timer
     }
 }
-
-/// Wall time and timers that only `advance` moves.
-final class SteppedClock: PrototypeClock {
-    final class Timer: PrototypeTimerHandle {
-        let at: Int
-        var fire: (() -> Void)?
-        init(at: Int, _ fire: @escaping () -> Void) {
-            self.at = at
-            self.fire = fire
-        }
-
-        func cancel() { fire = nil }
-    }
-
-    private(set) var nowMilliseconds = 0
-    private var timers: [Timer] = []
-
-    func schedule(afterMilliseconds delay: Int, _ fire: @escaping () -> Void) -> any PrototypeTimerHandle {
-        let timer = Timer(at: nowMilliseconds + delay, fire)
-        timers.append(timer)
-        return timer
-    }
-
-    func advance(_ milliseconds: Int) {
-        let end = nowMilliseconds + milliseconds
-        while let next = timers.filter({ $0.fire != nil && $0.at <= end }).min(by: { $0.at < $1.at }) {
-            nowMilliseconds = max(nowMilliseconds, next.at)
-            let fire = next.fire
-            next.fire = nil
-            timers.removeAll { $0.fire == nil }
-            fire?()
-        }
-        nowMilliseconds = end
-        timers.removeAll { $0.fire == nil }
-    }
-}

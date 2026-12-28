@@ -31,6 +31,8 @@ emu-x86run.workspace = true
 emu-x86walk.workspace = true
 
 [dev-dependencies]
+emu-x86cache = { workspace = true, features = ["forge"] }
+emu-x86gen = { workspace = true, features = ["forge"] }
 # The assembler the tests' guests are written with.
 iced-x86.workspace = true
 
