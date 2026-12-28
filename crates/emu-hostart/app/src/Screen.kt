@@ -105,16 +105,21 @@ class Screen {
    * skips that, and Compose only finishes a scroll's layout when it draws. Recorded, not rendered.
    */
   private fun frame(ms: Long) {
-    pump(ms)
+    Spans.of("pump") { pump(ms) }
     focus()
+    var drew = false
     for (w in windows()) {
       val dirty = w.root.get("mDirty") as Rect
       if (dirty.isEmpty) continue
       dirty.setEmpty()
-      recording.setPosition(0, 0, w.view.width, w.view.height)
-      w.view.draw(recording.beginRecording(w.view.width, w.view.height))
-      recording.endRecording()
+      drew = true
+      Spans.of("draw") {
+        recording.setPosition(0, 0, w.view.width, w.view.height)
+        w.view.draw(recording.beginRecording(w.view.width, w.view.height))
+        recording.endRecording()
+      }
     }
+    if (drew) Spans.drawn(this)
   }
 
   /** Whether the main thread has work queued for the next [ms]: Compose updates its nodes 100 ms after a change. */
