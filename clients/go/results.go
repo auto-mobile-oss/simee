@@ -1698,15 +1698,16 @@ type DeviceSnapshotResultSnapshotsItem struct {
 
 // DeviceTypesResultItem is part of a result.
 type DeviceTypesResultItem struct {
-	FormFactor    *string `json:"form_factor"`
-	Identifier    string  `json:"identifier"`
-	Model         string  `json:"model"`
-	Name          string  `json:"name"`
-	Platform      string  `json:"platform"`
-	ProductFamily string  `json:"product_family"`
-	ScreenHeight  float64 `json:"screen_height"`
-	ScreenScale   float64 `json:"screen_scale"`
-	ScreenWidth   float64 `json:"screen_width"`
+	Families      []string `json:"families,omitzero"`
+	FormFactor    *string  `json:"form_factor"`
+	Identifier    string   `json:"identifier"`
+	Model         string   `json:"model"`
+	Name          string   `json:"name"`
+	Platform      string   `json:"platform"`
+	ProductFamily string   `json:"product_family"`
+	ScreenHeight  float64  `json:"screen_height"`
+	ScreenScale   float64  `json:"screen_scale"`
+	ScreenWidth   float64  `json:"screen_width"`
 }
 
 // DevicesResultItem is part of a result.
@@ -5907,6 +5908,43 @@ type RepairInputResultBefore struct {
 	DtuhiddActive *bool `json:"dtuhidd_active"`
 	// One of "legacy", "dtuhidd", "unknown".
 	Path string `json:"path"`
+}
+
+// RequirementResolveResult is part of a result.
+type RequirementResolveResult struct {
+	Create      *RequirementResolveResultCreate       `json:"create,omitzero"`
+	Device      *string                               `json:"device,omitzero"`
+	Matches     []RequirementResolveResultMatchesItem `json:"matches"`
+	Refusal     *RequirementResolveResultRefusal      `json:"refusal,omitzero"`
+	Requirement map[string]any                        `json:"requirement,omitzero"`
+}
+
+// RequirementResolveResultCreate is part of a result.
+type RequirementResolveResultCreate struct {
+	ApiLevel   *float64 `json:"api_level,omitzero"`
+	CloneOf    *string  `json:"clone_of,omitzero"`
+	FormFactor *string  `json:"form_factor,omitzero"`
+	Hardware   *string  `json:"hardware,omitzero"`
+	Runtime    *string  `json:"runtime,omitzero"`
+}
+
+// RequirementResolveResultMatchesItem is part of a result.
+type RequirementResolveResultMatchesItem struct {
+	ApiLevel   *float64 `json:"api_level,omitzero"`
+	Booted     bool     `json:"booted"`
+	Device     string   `json:"device"`
+	FormFactor *string  `json:"form_factor,omitzero"`
+	Hardware   *string  `json:"hardware,omitzero"`
+	Held       bool     `json:"held"`
+	Runtime    *string  `json:"runtime,omitzero"`
+}
+
+// RequirementResolveResultRefusal is part of a result.
+type RequirementResolveResultRefusal struct {
+	Code         string   `json:"code"`
+	Message      string   `json:"message"`
+	RetryAfterMs *float64 `json:"retry_after_ms,omitzero"`
+	Retryable    bool     `json:"retryable"`
 }
 
 // ResetResult is part of a result.
