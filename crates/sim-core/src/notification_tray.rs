@@ -3,7 +3,8 @@
 //! sends the gestures. The rules are AutoMobile's `systemTray`: a title or text matches whole
 //! first, ignoring case, then in part.
 //!
-//! - Android: a row is SystemUI's `expandableNotificationRow`; a group holds its children's rows.
+//! - Android: a row is SystemUI's `expandableNotificationRow`, or on API 30, where it has no id,
+//!   what holds the parts of one; a group holds its children's rows.
 //!   The list itself comes from `dumpsys notification`, so a row is only looked up by what a listed
 //!   notification reads.
 //! - iOS: a row is a `ListCell` whose label is `APP, now, Title, Body` (a stack adds `Grouped`). No
@@ -12,10 +13,12 @@
 use serde_json::{Value, json};
 
 use crate::a11y::Bounds;
-use crate::a11y::wire::{Node, ObserveFrame};
+use crate::a11y::wire::{Node, ObserveFrame, Window};
 
 const SYSTEM_UI: &str = "com.android.systemui";
 const ROW: &str = "expandableNotificationRow";
+/// The parts a row holds directly: its content, open, on a lock screen, or its children's rows.
+const ROW_PARTS: [&str; 3] = ["expanded", "expandedPublic", "notification_children_container"];
 /// What only an open shade holds, beside its rows.
 const SHADE: [&str; 3] = ["notification_stack_scroller", "notification_panel", ROW];
 
@@ -112,11 +115,22 @@ pub fn reads(n: &Node, text: &str) -> bool {
 
 // ---- Android's shade -------------------------------------------------------------------------
 
-/// Whether the shade is open: a heads-up banner has the same rows, in a window without the focus.
+/// SystemUI's windows in use. A `uiautomator dump` holds the active window alone and doesn't say it
+/// has the focus, so there SystemUI's is in use when no other has nodes (#5745).
+fn in_use(frame: &ObserveFrame) -> impl Iterator<Item = &Window> {
+    let read = |w: &&Window| w.root.is_some();
+    let alone = frame.source == "uiautomator" && frame.windows.iter().filter(read).count() == 1;
+    frame.windows.iter().filter(read).filter(move |w| (w.focused || alone) && w.app.as_deref() == Some(SYSTEM_UI))
+}
+
+/// Whether the shade is open: a heads-up banner has the same rows, in a window that isn't in use.
 pub fn shade_open(frame: &ObserveFrame) -> bool {
-    let open = |w: &&crate::a11y::wire::Window| w.focused && w.app.as_deref() == Some(SYSTEM_UI);
-    let roots = frame.windows.iter().filter(open).filter_map(|w| w.root.as_ref());
-    roots.flat_map(Node::walk).any(|n| SHADE.contains(&id(n)))
+    in_use(frame).filter_map(|w| w.root.as_ref()).flat_map(Node::walk).any(|n| SHADE.contains(&id(n)))
+}
+
+/// Whether `n` is a notification's row.
+fn is_row(n: &Node) -> bool {
+    has_id(n, ROW) || (id(n).is_empty() && n.children.iter().any(|c| ROW_PARTS.contains(&id(c))))
 }
 
 /// A notification's row in the shade.
@@ -131,7 +145,7 @@ pub struct ShadeRow<'a> {
 /// The rows shown, each group before its children.
 pub fn shade_rows(frame: &ObserveFrame) -> Vec<ShadeRow<'_>> {
     fn collect<'a>(window: i64, n: &'a Node, group: Option<&'a Node>, out: &mut Vec<ShadeRow<'a>>) {
-        let row = has_id(n, ROW) && n.bounds.is_some_and(|b| b.width > 0 && b.height > 0);
+        let row = is_row(n) && n.bounds.is_some_and(|b| b.width > 0 && b.height > 0);
         if row {
             out.push(ShadeRow { window, node: n, group });
         }
@@ -146,14 +160,13 @@ pub fn shade_rows(frame: &ObserveFrame) -> Vec<ShadeRow<'_>> {
 
 /// What scrolls the shade on: never an app behind it.
 pub fn shade_scroller(frame: &ObserveFrame) -> Option<(i64, &Node)> {
-    let own = frame.windows.iter().filter(|w| w.focused && w.app.as_deref() == Some(SYSTEM_UI));
-    own.filter_map(|w| Some((w.id, w.root.as_ref()?.walk().into_iter().find(|n| offers(n, "scroll_forward"))?))).next()
+    in_use(frame).filter_map(|w| Some((w.id, w.root.as_ref()?.walk().into_iter().find(|n| offers(n, "scroll_forward"))?))).next()
 }
 
 /// The nodes of `row` itself, without the rows of a group's children.
 pub fn own(row: &Node) -> Vec<&Node> {
     let mut out = vec![row];
-    for c in row.children.iter().filter(|c| !has_id(c, ROW)) {
+    for c in row.children.iter().filter(|c| !is_row(c)) {
         out.extend(own(c));
     }
     out
