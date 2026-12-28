@@ -115,11 +115,13 @@ sleep 5
 systemctl is-active simee-spot.service simee-devices.service
 start=$(now)
 echo '{"action": "terminate", "time": "2026-01-01T00:02:00Z"}' >"$work/notice"
-while systemctl is-active -q simee-devices.service; do
+# "deactivating" is a unit still at it, which `is-active -q` takes for one that has stopped.
+until [[ $(systemctl is-active simee-devices.service) =~ ^(inactive|failed)$ ]]; do
   [ $(($(now) - start)) -lt 120000 ] || fail "the devices' unit didn't stop within the two minutes"
   sleep 0.2
 done
 took=$(($(now) - start))
 sudo journalctl -u simee-devices.service -u simee-spot.service --no-pager | tee "$out/journal.txt"
 [ "$(running)" = 0 ] || fail "$(running) devices run after the unit stopped"
+[ "$(systemctl show -P Result simee-devices.service)" = success ] || fail "the devices' unit failed"
 echo "Two devices were down $((took / 1000)) s after the notice." | tee "$out/table-units.md"
