@@ -48,7 +48,8 @@
                 select: { index in
                     model.select(index: index, pager: node.pager, key: node.stateKey, then: node.onTap ?? [])
                     return selection()
-                }
+                },
+                touched: { model.consumeDeadTap() }
             )
             .padding(.leading, insets.left)
             .padding(.trailing, insets.right)
@@ -91,12 +92,24 @@
         let tint: UIColor?
         /// Asks for the item and answers which one is selected afterwards.
         let select: @MainActor (Int) -> Int
+        /// A tap anywhere on the bar, on an item or beside them.
+        let touched: @MainActor () -> Void
 
         @MainActor
-        final class Coordinator: NSObject, UITabBarDelegate {
+        final class Coordinator: NSObject, UITabBarDelegate, UIGestureRecognizerDelegate {
             var items: [Item] = []
             var select: @MainActor (Int) -> Int
-            init(select: @escaping @MainActor (Int) -> Int) { self.select = select }
+            var touched: @MainActor () -> Void
+            init(select: @escaping @MainActor (Int) -> Int, touched: @escaping @MainActor () -> Void) {
+                self.select = select
+                self.touched = touched
+            }
+
+            @objc func tapped() { touched() }
+
+            func gestureRecognizer(
+                _: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer
+            ) -> Bool { true }
 
             /// UIKit reports a tap on the selected item too, which runs the node's `onTap` as well.
             func tabBar(_ bar: UITabBar, didSelect item: UITabBarItem) {
@@ -106,22 +119,30 @@
             }
         }
 
-        func makeCoordinator() -> Coordinator { Coordinator(select: select) }
+        func makeCoordinator() -> Coordinator { Coordinator(select: select, touched: touched) }
 
         func makeUIView(context: Context) -> UITabBar {
             let bar = UITabBar()
             bar.delegate = context.coordinator
+            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
+            tap.cancelsTouchesInView = false
+            tap.delegate = context.coordinator
+            bar.addGestureRecognizer(tap)
             return bar
         }
 
         func updateUIView(_ bar: UITabBar, context: Context) {
             let coordinator = context.coordinator
             coordinator.select = select
+            coordinator.touched = touched
             bar.tintColor = tint
             if coordinator.items != items || bar.items == nil {
                 coordinator.items = items
                 bar.setItems(items.enumerated().map { index, item in
-                    let entry = UITabBarItem(title: item.showsLabel ? item.label : nil, image: item.image, tag: index)
+                    // Without a title UIKit names the tab after its image. A copy: symbol images are shared.
+                    let image = item.image?.withRenderingMode(item.image?.renderingMode ?? .automatic)
+                    image?.accessibilityLabel = item.label
+                    let entry = UITabBarItem(title: item.showsLabel ? item.label : nil, image: image, tag: index)
                     entry.accessibilityLabel = item.label
                     return entry
                 }, animated: false)

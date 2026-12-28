@@ -368,7 +368,8 @@
                 "switch", "checkbox", "button", "slider", "chip", "radioGroup", "listItem", "iconButton",
                 "fab", "segmentedButton", "topAppBar", "timePicker", "datePicker", "dialog", "snackbar", "searchBar",
                 "menu", "popover", "tooltip",
-                "select",
+                // An item runs the bar's `onTap`; the bar itself is no button (#4074).
+                "select", "tabBar", "bottomNav",
             ].contains(node.type)
         }
 
@@ -1162,7 +1163,12 @@
                 ))
                 // Keep dead-tap consumption outermost so its simultaneous gesture accompanies
                 // the node's tap handlers instead of winning inner-first gesture arbitration.
-                .modifier(PrototypeHandledTapModifier(node: node, model: model))
+                .modifier(PrototypeHandledTapModifier(
+                    node: node,
+                    model: model,
+                    // UIKit's bar consumes its taps itself: a gesture here would lay a button over its tabs.
+                    ownsTaps: platformInputs && ["tabBar", "bottomNav"].contains(node.type)
+                ))
                 .modifier(IdentifierModifier(
                     // The search bar's editable field owns the node identifier.
                     identifier: node.type == "searchBar" ? nil : node.testTag,
@@ -1355,13 +1361,14 @@
     private struct PrototypeHandledTapModifier: ViewModifier {
         let node: PrototypeNode
         let model: PrototypeModel
+        var ownsTaps = false
 
         private var handlesTap: Bool {
-            node.onTap != nil || node.onDoubleTap != nil || [
+            !ownsTaps && (node.onTap != nil || node.onDoubleTap != nil || [
                 "textField", "searchBar", "switch", "checkbox", "button", "slider", "chip",
                 "radioGroup", "listItem", "iconButton", "fab", "segmentedButton", "timePicker",
                 "datePicker", "tabBar", "bottomNav", "select",
-            ].contains(node.type)
+            ].contains(node.type))
         }
 
         @ViewBuilder
