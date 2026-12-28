@@ -1045,6 +1045,9 @@ At most 3600 each; a running server keeps the windows it started with.
   and simee never calls sudo. `--dry-run` prints the unit, and `--root DIR` writes it into an image. The
   service runs as `--user`, by default whoever ran sudo, never root unless named. It starts at boot
   and again 5 s after it dies. The emulators it started run on without it, and leases and sessions are on disk.
+  On macOS its output goes to `/var/log/simee-<command>.log`, which `install` makes for that account and `uninstall`
+  leaves there. With `--root`, make the file yourself: without it launchd doesn't start the service (exit code 78). launchd
+  waits at most 60 s for the server to stop (macOS 26), whatever the plist asks for.
 - **`ready`** (`simee ready`, and `GET /readyz` of `simee mcp --http`: [mcp.md](mcp.md#over-http)) is true while
   every platform the pools use can run devices, the goldens are there, each pool has `warm_min`
   members booted, and a session would find room under the ceiling or a running device nobody holds.
