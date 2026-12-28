@@ -27,6 +27,17 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - run: cargo test --locked --release -p simee-emu-x86soft --test delay --no-run
+      - name: The new unit test, and that it finds the mistake
+        run: |
+          t=tests::a_miss_lets_a_request_in f=crates/emu-x86soft/src/translate.rs
+          cargo test --locked --release -p simee-emu-x86soft --lib "$t" 2>&1 | tee unit.log
+          grep -q '1 passed' unit.log
+          cp "$f" kept.rs
+          sed -i 's/if area.has_requests() {/if false {/' "$f"
+          ! cmp -s "$f" kept.rs
+          if cargo test --locked --release -p simee-emu-x86soft --lib "$t" > planted.log 2>&1; then echo "error: the mistake isn't found"; exit 1; fi
+          grep -E 'left|right|test result' planted.log
+          mv kept.rs "$f"
       - name: Delays
         run: |
           grep -m1 'model name' /proc/cpuinfo; nproc
