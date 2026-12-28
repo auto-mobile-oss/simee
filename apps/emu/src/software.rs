@@ -303,6 +303,8 @@ fn run_own(
             }
             if cpu == Cpu::Kvm && is_kvms(&e) { anyhow::Error::msg(without_kvm_hint(&format!("{e:#}"), named.as_deref())) } else { e }
         })?;
+        // The machine is gone, so a first boot's disks are whole, booted or not.
+        inst.new_disks.keep();
         let lost = drive.lost();
         if lost.is_some() {
             stop.store(true, Ordering::SeqCst);
@@ -655,7 +657,9 @@ pub fn boot(
         Board::Qemu(qemu, accel, _) => {
             let mut cfg = inst.soft_config(opts, qemu, accel, held.qemu_pid.clone())?;
             fold::announce_at_boot(&mut cfg.on_guest_event, fold.as_ref());
-            match emu_vmm::soft::run(cfg, stop)? {
+            let ended = emu_vmm::soft::run(cfg, stop)?;
+            inst.new_disks.keep();
+            match ended {
                 // 130 or 143 when a signal stopped it.
                 emu_vmm::soft::Exit::PowerOff | emu_vmm::soft::Exit::Stopped => crate::on_signal::stopped_code(),
                 emu_vmm::soft::Exit::Failed(why) => {
