@@ -94,7 +94,7 @@ fn the_time_a_row_shows_tells_those_apart_that_came_at_other_times() {
         (rows[0].time, rows[1].time) = (Some(first.to_owned()), Some(second.to_owned()));
         place(&rows, list, (true, true), 0).into_iter().map(|can| can.into_iter().collect()).collect::<Vec<Vec<usize>>>()
     };
-    assert_eq!(place("vor 48 Min.", "vor 5 Min.", &list), [[1], [0]]);
+    assert_eq!(place("48分前", "5分前", &list), [[1], [0]]);
     // The screen may be a minute behind.
     assert_eq!(place("47 minutes ago", "4 minutes ago", &list), [[1], [0]]);
     // What is no count of minutes says nothing, nor does any on one of over an hour.
