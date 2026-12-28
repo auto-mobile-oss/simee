@@ -17,7 +17,6 @@ mkdir -p "$out"
 out=$(realpath "$out")
 adb_bin=${ANDROID_HOME:?}/platform-tools/adb
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/hard.XXXXXX")
-export ADB_TRACE=transport,sockets
 export SIMEE_STATE_DIR=$work/state ANDROID_AVD_HOME=$work/disk/avd
 table=$out/table.md failed=0 loop="" serial=""
 
