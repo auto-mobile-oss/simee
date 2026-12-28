@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::app;
 use crate::backend::Backend;
+use crate::prototype_exports::{self, PrototypeExport};
 use crate::prototype_guide;
 use crate::rpc::{INTERNAL_ERROR, RpcError};
 use crate::tools::{self, Toolsets};
@@ -101,6 +102,8 @@ pub enum Target {
     PrototypeStarter(String),
     /// `simee://prototype/icons?query=…`: the icon names that contain `query`.
     PrototypeIcons(String),
+    /// `simee://prototype/{id}/{web|embed|compose|swiftui}`: a shown prototype in that format (`prototype_export`).
+    PrototypeExport(PrototypeExport),
     /// The device view's page.
     View,
 }
@@ -194,6 +197,7 @@ impl Target {
             Target::SdkEvents { .. } => "sdk_events",
             Target::Db(_) => "db_query",
             Target::PrototypeGuide | Target::PrototypeStarter(_) | Target::PrototypeIcons(_) => "prototype",
+            Target::PrototypeExport(_) => "prototype_export",
             Target::View => tools::VIEW_TOOL,
         }
     }
@@ -213,6 +217,7 @@ impl Target {
             Target::DeviceLinks(d) => leaf(d, "links"),
             Target::PrototypeGuide => prototype_guide::GUIDE.into(),
             Target::PrototypeStarter(name) => format!("{}{name}", prototype_guide::STARTER_PREFIX),
+            Target::PrototypeExport(export) => export.uri(),
             Target::PrototypeIcons(query) if query.is_empty() => prototype_guide::ICONS.into(),
             Target::PrototypeIcons(query) => format!("{}?query={}", prototype_guide::ICONS, encode(query)),
             Target::View => app::URI.into(),
@@ -280,7 +285,7 @@ pub fn canonical(uri: &str, toolsets: &Toolsets) -> Option<String> {
 }
 
 /// Percent-encodes everything but unreserved characters, so a device name is one path segment.
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -292,7 +297,7 @@ fn encode(s: &str) -> String {
     out
 }
 
-fn decode(s: &str) -> Option<String> {
+pub(crate) fn decode(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let (mut out, mut i) = (Vec::new(), 0);
     while i < bytes.len() {
@@ -319,6 +324,10 @@ pub fn device_uri(device: &str, leaf: &str) -> String {
 pub fn parse(uri: &str) -> Option<Target> {
     if uri == app::URI {
         return Some(Target::View);
+    }
+    // Before the icons, whose name an id can start with.
+    if let Some(export) = prototype_exports::parse(uri) {
+        return Some(Target::PrototypeExport(export));
     }
     if let Some(rest) = uri.strip_prefix(prototype_guide::ICONS).or_else(|| uri.strip_prefix(prototype_guide::ICONS_ALIAS)) {
         let query = match rest {
@@ -498,6 +507,7 @@ pub fn templates(toolsets: &Toolsets) -> Value {
          "description": "The icon names a prototype spec can use that contain `query` in any case: at most 100, with how many there are \
                          in all. Also read as `automobile:prototype/icons?query=…`, the name validation errors give."},
     ]);
+    let exports = prototype_exports::templates();
     let served = |t: &Value| {
         let sample = t["uriTemplate"]
             .as_str()
@@ -508,10 +518,15 @@ pub fn templates(toolsets: &Toolsets) -> Value {
             .replace("{path}", "p")
             .replace("{session}", "s")
             .replace("{?sql,limit}", "")
-            .replace("{?query}", "?query=home");
+            .replace("{?query}", "?query=home")
+            .replace("{id}", "p")
+            .replace("{?device,frame,revision}", "")
+            .replace("{?device,revision}", "");
         parse(&sample).is_some_and(|target| toolsets.contains(target.method()))
     };
-    Value::Array(all.as_array().into_iter().flatten().filter(|t| served(t)).cloned().chain([crate::outputs::template()]).collect())
+    Value::Array(
+        all.as_array().into_iter().flatten().chain(&exports).filter(|t| served(t)).cloned().chain([crate::outputs::template()]).collect(),
+    )
 }
 
 /// `resources/list`: the fixed resources, then each device's. A screen is listed for a booted
@@ -581,7 +596,7 @@ pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
 
 /// A method's failure as a resource error: a device or a resource its platform lacks is not found;
 /// anything else (a device that isn't running) is the server's to report.
-fn failed(uri: &str, message: String) -> RpcError {
+pub(crate) fn failed(uri: &str, message: String) -> RpcError {
     if message.contains("no device matches") || message.contains("isn't available on") || message.contains("not yet available on") {
         RpcError::invalid_params("Resource not found").with_data(json!({"uri": uri, "reason": message}))
     } else {
@@ -598,7 +613,7 @@ fn json_text(uri: &str, value: &Value) -> Value {
 /// needs the device running (apps, logs, preferences) fails saying the device is parked. Nobody
 /// asked for it to run: a client reads a resource, or a subscription polls it, every second or two.
 /// A listing names no device and is read as it is.
-fn passive_call(backend: &dyn Backend, method: &str, mut params: Value) -> Result<Value, String> {
+pub(crate) fn passive_call(backend: &dyn Backend, method: &str, mut params: Value) -> Result<Value, String> {
     if params.get("device").is_some() {
         params[sim_api::PASSIVE] = Value::Bool(true);
     }
@@ -665,6 +680,7 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
             let starter = prototype_guide::STARTERS.iter().find(|s| s.name == name).ok_or_else(|| not_found(uri))?;
             json!({"uri": uri, "mimeType": "application/json", "text": starter.spec})
         }
+        Target::PrototypeExport(export) => export.contents(backend, uri)?,
         Target::PrototypeIcons(query) => json_text(uri, &prototype_guide::icons(&query)),
         Target::Devices => json_text(uri, &call("devices", json!({}))?),
         Target::Runtimes => json_text(uri, &call("runtimes", json!({}))?),
@@ -999,6 +1015,8 @@ pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
             who.sort();
             Some(hash_of(&who.join("\n")))
         }
+        // A prototype by its revision, so no page is drawn to learn that nothing changed.
+        Target::PrototypeExport(export) => export.revision(backend).map(|at| hash_of(&at)),
         // The devices without their leases' countdowns: a lease taken or ended is a change, a second passing isn't.
         Target::Devices => {
             let mut rows = passive_call(backend, "devices", json!({})).ok()?;
@@ -1274,6 +1292,10 @@ mod tests {
                 "sdk-events",
                 "db-query",
                 "prototype-icons",
+                "prototype-web",
+                "prototype-embed",
+                "prototype-compose",
+                "prototype-swiftui",
                 "output"
             ]
         );
@@ -1288,7 +1310,10 @@ mod tests {
                 .replace("{store}", "s")
                 .replace("{path}", "p")
                 .replace("{?sql,limit}", "?sql=SELECT%201&limit=5")
-                .replace("{?query}", "?query=home");
+                .replace("{?query}", "?query=home")
+                .replace("{id}", "home")
+                .replace("{?device,frame,revision}", "?device=d&frame=pixel-9&revision=2")
+                .replace("{?device,revision}", "?device=d&revision=2");
             assert!(parse(&uri).is_some() || crate::outputs::is(&uri), "{uri}");
         }
     }
@@ -1514,7 +1539,7 @@ mod tests {
         };
         // `links` is `lifecycle`'s, so a core server serves neither link resource (#427), nor the tree and app details.
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps", "output"]);
-        assert_eq!(names(&Toolsets::all()).len(), 23);
+        assert_eq!(names(&Toolsets::all()).len(), 27);
         // A database query reads through `db_query`, the `files` toolset's.
         let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
         assert!(read(&fake, &core, db).is_err() && canonical(db, &core).is_none());

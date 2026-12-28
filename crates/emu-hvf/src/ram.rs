@@ -863,6 +863,38 @@ impl GuestRam {
         let rc = unsafe { libc::mincore(self.ptr.add(start).cast(), n, vec.as_mut_ptr().cast()) };
         (rc == 0).then(|| vec.iter().filter(|&&v| v & 1 != 0).count() as u64 * page as u64)
     }
+
+    /// How many bytes of guest `[addr, addr + len)` have host memory of their own, counting whole host
+    /// pages. [`GuestRam::resident`] also counts a page that was only read: on Linux that is the kernel's
+    /// one shared page of zeroes, which costs nothing, and any process that reads this one's memory puts
+    /// it there (GitHub's hosted runners have one, #5685). So ask this whether freed memory went back.
+    /// Private memory that KSM hasn't merged; the same as `resident` on hosts other than Linux.
+    #[cfg(unix)]
+    pub fn held(&self, addr: u64, len: u64) -> Option<u64> {
+        #[cfg(not(target_os = "linux"))]
+        return self.resident(addr, len);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::FileExt;
+            let off = self.offset(addr, len as usize).ok()?;
+            // SAFETY: sysconf has no preconditions.
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            let page = usize::try_from(page).ok().filter(|&p| p > 0)?;
+            let first = (self.ptr.addr() + off) / page;
+            let n = (self.ptr.addr() + off + len as usize).div_ceil(page) - first;
+            let mut entries = vec![0u8; n * 8];
+            std::fs::File::open("/proc/self/pagemap").ok()?.read_exact_at(&mut entries, first as u64 * 8).ok()?;
+            let (entries, _) = entries.as_chunks::<8>();
+            Some(entries.iter().filter(|e| own_page(u64::from_ne_bytes(**e))).count() as u64 * page as u64)
+        }
+    }
+}
+
+/// Whether a `/proc/<pid>/pagemap` entry is a page only this process maps, in memory (bits 63 and 56)
+/// or swapped out (bit 62). The shared page of zeroes has bit 63 alone.
+#[cfg(target_os = "linux")]
+fn own_page(entry: u64) -> bool {
+    entry & (1 << 62) != 0 || entry & (1 << 63) != 0 && entry & (1 << 56) != 0
 }
 
 /// Replaces `n` bytes of anonymous memory at `host` with fresh zero-fill-on-demand pages, which
@@ -1423,7 +1455,7 @@ mod tests {
         let after = phys_footprint().expect("footprint");
         assert!(touched >= before + LEN * 3 / 4, "touching commits: {before} -> {touched}");
         assert!(after + LEN * 3 / 4 <= touched, "discard releases: {touched} -> {after}");
-        assert_eq!(ram.resident(B, LEN), Some(0), "no page of the range is resident");
+        assert_eq!(ram.held(B, LEN), Some(0), "no page of the range is held");
         assert_eq!(ram.read_u64(B + LEN / 2), Ok(0));
         assert!(ram.resident(B, LEN).is_some_and(|r| r > 0 && r <= 0x4000), "one page back after a read");
     }
@@ -1438,6 +1470,23 @@ mod tests {
         let r = ram.resident(B, 0x10_0000).expect("resident");
         assert!((0x8000..=0x10000).contains(&r), "{r:#x}");
         assert_eq!(ram.resident(B, 0x20_0000), None, "outside the RAM");
+    }
+
+    /// Another process may read a freed range at any time (#5685): that costs no memory, and a write does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_that_was_only_read_is_not_held() {
+        const B: u64 = 0x4000_0000;
+        const LEN: u64 = 1 << 20;
+        let ram = GuestRam::new(B, LEN).expect("alloc");
+        ram.write(B, &vec![1u8; LEN as usize]).expect("fill");
+        assert_eq!(ram.held(B, LEN), Some(LEN), "written");
+        assert_eq!(ram.discard(B, LEN).expect("discard"), LEN);
+        ram.read(B, &mut vec![0u8; LEN as usize]).expect("read");
+        assert_eq!((ram.resident(B, LEN), ram.held(B, LEN)), (Some(LEN), Some(0)), "read after it was freed");
+        ram.write(B + 0x8000, &[1]).expect("write");
+        assert!(ram.held(B, LEN).is_some_and(|h| h > 0 && h <= 0x1_0000), "one page written");
+        assert_eq!(ram.held(B, LEN + 1), None, "outside the RAM");
     }
 
     /// Two shared mappings of one memfd, as QEMU's guest RAM and a vhost-user backend's view of

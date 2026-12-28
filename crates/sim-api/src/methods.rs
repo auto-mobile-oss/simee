@@ -1473,14 +1473,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype_export",
-        "spec, format(compose|swiftui|embed|web), path?, package?, overwrite?, frame?, assets?",
+        "spec | id, format(compose|swiftui|embed|web), device?, revision?, path?, package?, overwrite?, frame?, assets?",
         "A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose \
          (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web \
-         package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with \
+         package mounts. The spec is checked first. Instead of spec, id is a prototype `prototype` has shown from this server, as last shown or patched, or at \
+         a kept revision (dismissed ones too); device picks one shown on several (with spec it says nothing), and device, revision, revisions (the kept ones) and device_revision come back too. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with \
          no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents \
          is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a \
          browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it \
-         needs path, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB) and also returns frame, \
+         is over 200 KB, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB; by id, those its device was sent, and \
+         an iOS prototype's default frame is iphone-16) and also returns frame, \
          icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. `prototype {action: serve}` is a page that follows a shown prototype",
     ),
     (
@@ -6804,7 +6806,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Turns a prototype spec into code on the host; no device (#2533).
-        m if crate::prototype_export::is_method(m) => crate::prototype_export::call(p),
+        m if crate::prototype_export::is_method(m) => crate::prototype_export::call(s, p),
         m if crate::prototype_stamp::is_method(m) => crate::prototype_stamp::call(p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),

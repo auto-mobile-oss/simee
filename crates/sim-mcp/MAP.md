@@ -18,6 +18,7 @@ the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no F
 - `outputs.rs` (`simee://outputs/{id}`, #4774: results over `SIMEE_MCP_INLINE_MAX_BYTES` kept as files and answered with a summary and a `resource_link`, and the host files a result names; read whole or in ranges for an hour by the client that made the call, the policy asked again)
 - `policy.rs`
 - `prompts/` (the MCP prompts and their tests (`prompts.rs`, with the argument variants each is rendered with))
+- `prototype_exports.rs` (`simee://prototype/{id}/{web,embed,compose,swiftui}`, #2533: a shown prototype through `prototype_export`, also under AutoMobile's `automobile:` name)
 - `prototype_guide.rs` (the prototype authoring guide printed from `sim-prototype`'s contract, and the starter specs in `prototype_starters/`, copies of reference concepts a test keeps equal; resources, outside `tools/list`, #4062)
 - `resources.rs` (`simee://` URIs)
 - `scope.rs` (session-scoped bearer tokens, #4282: `session_open`'s `mcp` mints one confined to the session's device, `session_close` and the session's end revoke it; `Scoping` is the backend wrapper `http.rs` puts in front of the real one)

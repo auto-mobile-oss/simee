@@ -515,6 +515,10 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://prototype/guide` | What a prototype spec can say: fields, nodes, actions, events, platform modules with the runtimes that serve each, limits; printed from the validator's contract, so a test fails when it drifts (`prototype`) |
 | `simee://prototype/starters/{chat,ride,band}` | Valid starter specs (a messaging app, ride-hailing, a fitness-band companion) to show with `prototype` and edit (#4062) |
 | `simee://prototype/icons{?query}` | The icon names a spec can use that contain `query`, at most 100, with how many there are in all; also read as `automobile:prototype/icons?query=…`, which the validator's unknown icon error names (`prototype`) |
+| `simee://prototype/{id}/web{?device,frame,revision}` | A prototype shown from this server, as one HTML page in a device frame (`text/html`): `frame` a frame's id (default `pixel-9`, or `iphone-16` for one shown on iOS), `revision` a kept revision (default the latest), `device` the one meant when it was shown on several (`prototype_export`, #2533) |
+| `simee://prototype/{id}/embed{?device,revision}` | The same prototype as the JSON envelope AutoMobile's web library mounts (`application/json`) |
+| `simee://prototype/{id}/compose{?device,revision}` | The same as one Kotlin file with Jetpack Compose (`text/x-kotlin`) |
+| `simee://prototype/{id}/swiftui{?device,revision}` | The same as one Swift file with SwiftUI (`text/x-swift`) |
 | `simee://devices/{device}/links` | The links the device is in (`links` with `device`); a subscription says when one goes `active`, `pending` or `broken` |
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |
@@ -551,7 +555,7 @@ not a space. `simee://device/{device}…` is read as
 A resource is served only when the server serves the tool it reads through (`processes` is the
 `debug` toolset's, `prefs_read` the `prefs` toolset's, `runtimes`, `device_types` and
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
-toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
+toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide, starters and exports the `debug` toolset's, since `prototype` and `prototype_export` are there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `simee://outputs/{id}` is served by every server, to the client that made the call.
 `resources/list` includes each device's resources that apply to it (screens for a booted device,
