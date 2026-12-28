@@ -2,11 +2,12 @@
 // ActivityThread, LoadedApk, PhoneWindow and ViewRootImpl run, and in-process stand-ins answer the system services they
 // ask, an activity stack and window layout included. Then does the steps it was given, in this one process, and ends.
 //
-//   SimeeRunner --results FILE ... --main simee.host.HostApp LIB RESOURCES APK ACTIVITY WORK STEPS [REVIEWED]
+//   SimeeRunner --results FILE ... --main simee.host.HostApp LIB RESOURCES APK ACTIVITY WORK STEPS NATIVES [REVIEWED [TOKEN]]
 //
 // LIB is native/hostapp.c built for this host, RESOURCES the image's framework-res.apk, ACTIVITY a class name or empty
 // for the launcher's, STEPS a file of JSON lines (`sim_core::host_app::Step::to_json`), and REVIEWED, for a strict run,
-// a file of the stand-ins that may be used. RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
+// a file of the stand-ins that may be used, else empty. With TOKEN the run stays after its steps and takes changes from
+// the host until that is gone (Live.kt). RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
 package simee.host
 
 import android.app.ActivityThread
@@ -35,7 +36,13 @@ object HostApp {
   /** An exception on a thread other than the main one, which on a device ends the app. */
   @Volatile private var crash: String? = null
 
-  @Synchronized private fun write(event: String, o: JSONObject) = results.write("${o.put("event", event)}\n".toByteArray())
+  /** In a run that stays, the host's end of it. */
+  private var live: Live? = null
+
+  @Synchronized private fun write(event: String, o: JSONObject) {
+    results.write("${o.put("event", event)}\n".toByteArray())
+    live?.tell(event, o)
+  }
 
   private fun ms(since: Long) = (System.nanoTime() - since) / 1_000_000
 
@@ -49,6 +56,7 @@ object HostApp {
     } catch (t: Throwable) {
       write("failed", JSONObject().put("error", t.toString()).put("stack", trace(t)).put("stood_in", StoodIn.take()))
     }
+    Spans.write()
     write("done", JSONObject())
   }
 
@@ -63,8 +71,11 @@ object HostApp {
     val (lib, resources, apk, activity, work) = args
     val steps = File(args[5]).readLines().filter { it.isNotBlank() }.map(::JSONObject)
     System.load(lib)
-    prepareFramework(File(resources), File(work), File(args[6]))
-    args.getOrNull(7)?.let { reviewed ->
+    Spans.begin(File(work))
+    Spans.of("framework") { prepareFramework(File(resources), File(work), File(args[6])) }
+    val token = args.getOrNull(8)
+    if (token != null) live = Live()
+    args.getOrNull(7)?.ifEmpty { null }?.let { reviewed ->
       StoodIn.strict(File(reviewed).readLines().toSet()) {
         // From whichever thread asked, before it gets its answer.
         write("refused", JSONObject().put("stood_in", it))
@@ -72,7 +83,7 @@ object HostApp {
         Runtime.getRuntime().halt(0)
       }
     }
-    val config = configuration()
+    val config = Spans.of("configuration") { configuration() }
     val fakes = FakeServices()
     field(ServiceManager::class.java, "sCache").set(null, fakes)
     // Asked only for a service the cache has none of.
@@ -80,28 +91,32 @@ object HostApp {
       { _ -> if (name.endsWith('2')) Fake.noService(Class.forName("android.os.Service")) else null }
     }
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
-    val permissions = Permissions(File(resources))
+    // What an app's process does as it starts: the framework's modules (media, telephony, NFC) find their services by it.
+    method(android.app.ActivityThread::class.java, "initializeMainlineModules", 0).on(null)
+    val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
-    val app = App(File(apk), File(work, "app").apply { mkdirs() }, permissions)
+    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, permissions) }
     permissions.app = app
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling("libsimee_loader.dylib")
-    if (loader.isFile) Natives.loadLibraries(loader, File(apk), File(app.info.nativeLibraryDir))
+    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir)) }
     val stack = Stack(app, config, permissions)
-    fakes.answers = services(app, config, stack, permissions)
+    fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
-    val thread = bind(app, config)
+    val thread = Spans.of("bind_application") { bind(app, config) }
     stack.thread = thread
+    if (token != null) live?.attach(token)
     frames()
     val component = ComponentName(app.name, activity.ifEmpty { app.launcher() })
     val info = checkNotNull(app.activity(component)) { "${component.className} is not an activity in the APK's manifest" }
-    stack.launch(info, Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    Spans.of("launch_activity") { stack.launch(info, Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     val screen = Screen()
-    screen.settle()
+    Spans.of("settle") { screen.settle() }
     crash?.let { error("the app crashed $it") }
     write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("stood_in", StoodIn.take()))
     val session = Session(screen)
-    for (step in steps) if (!perform(step, session, stack, screen)) return
+    for (step in steps) if (!Spans.of("step") { perform(step, session, stack, screen) }) return
+    live?.serve(screen) { crash?.let { error("the app crashed $it") } }
   }
 
   /** Does one step and tells it; false when no other can follow. */
@@ -122,9 +137,8 @@ object HostApp {
       crashed("on main: ${trace(t)}")
     }
     crash?.let(::crashed)
-    val seen = try { screen.observe() } catch (t: Throwable) { null }
     answer.put("ok", ok).put("ms", ms(at)).put("activities", JSONArray(stack.names)).put("home", stack.home)
-      .put("texts", JSONArray(seen?.nodes.orEmpty().map { it.first }.filter { it.isNotEmpty() }))
+      .put("texts", JSONArray(screen.texts()))
       .put("stood_in", StoodIn.take())
     write("step", answer)
     return ok

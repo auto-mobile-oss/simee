@@ -61,6 +61,7 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   without `testTagsAsResourceId` has its tags (`TestTagReader`). The calls take at most 1 s of a snapshot.
 - The Playground has an "Accessibility Fields" screen (`automobile://playground/demos/a11y/fields`):
   Compose test tags outside resource ids, and a container with a title (#4466).
+- The Playground has a Notifications screen (`automobile://notifications`): a plain notification, conversations and a bubble (#2471).
 - #4059: a secure storage key is read a second time before it is deleted as unrecoverable, and the spec
   validator refuses `lastGenerated` in a platform callback with no `generate` of its own.
 - #4056: `PrototypeSpecModels.generated.kt` (and the iOS agent's `.swift`) is written by simee's
@@ -73,5 +74,5 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
 - #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in CtrlProxy and the app shell.
   `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.
 - #4094: `commerce.purchase` and `commerce.restore` run on a built-in fake store: `PrototypeStoreSession`, `PrototypeCommerceModule` and `PrototypePurchaseSheet`, registered in CtrlProxy and the app shell.
-  `test/fixtures/prototype-store/` is simee's, and the Kotlin rules replay it. `PrototypeModuleStore` keeps what both fakes store.
+  `test/fixtures/prototype-store/` is simee's, and the Kotlin and Swift rules both replay it. `PrototypeModuleStore` keeps what both fakes store.
 - #4074: a scroll's `edgeEffect` is drawn as a gradient fade and `prototype_scroll_edge_effect_v1` is advertised.

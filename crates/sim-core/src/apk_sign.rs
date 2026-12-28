@@ -392,10 +392,13 @@ pub mod testing {
             };
             let method: u16 = if *deflate { 8 } else { 0 };
             let at = out.len() as u32;
-            let sizes = [(packed.len() as u32).to_le_bytes(), (data.len() as u32).to_le_bytes()].concat();
+            let mut crc = flate2::Crc::new();
+            crc.update(data);
+            // The checksum, and the sizes packed and not.
+            let sizes = [crc.sum(), packed.len() as u32, data.len() as u32].map(u32::to_le_bytes).concat();
             out.extend_from_slice(&[0x50, 0x4b, 3, 4, 20, 0, 0, 0]);
             out.extend_from_slice(&method.to_le_bytes());
-            out.extend_from_slice(&[0; 8]);
+            out.extend_from_slice(&[0; 4]);
             out.extend_from_slice(&sizes);
             out.extend_from_slice(&(name.len() as u16).to_le_bytes());
             out.extend_from_slice(&4u16.to_le_bytes());
@@ -404,7 +407,7 @@ pub mod testing {
             out.extend_from_slice(&packed);
             directory.extend_from_slice(&[0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0]);
             directory.extend_from_slice(&method.to_le_bytes());
-            directory.extend_from_slice(&[0; 8]);
+            directory.extend_from_slice(&[0; 4]);
             directory.extend_from_slice(&sizes);
             directory.extend_from_slice(&(name.len() as u16).to_le_bytes());
             directory.extend_from_slice(&[0; 12]);

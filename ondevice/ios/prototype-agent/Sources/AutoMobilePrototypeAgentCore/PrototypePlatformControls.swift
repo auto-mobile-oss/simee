@@ -1,7 +1,7 @@
 import Foundation
 
 extension PrototypeTheme {
-    /// Whether the simple inputs (switch, checkbox, radio group, segmented button, select) follow iOS
+    /// Whether the simple inputs (switch, checkbox, radio group, segmented button, select) and the bars follow iOS
     /// rather than the Material drawing. Only an authored `design: platform` asks for it: a spec
     /// without a design keeps the look it had (#4074).
     var drawsPlatformInputs: Bool { design == .platform }
@@ -39,6 +39,12 @@ struct PrototypeSegments: Equatable, Sendable {
 }
 
 extension PrototypeNode {
+    /// Whether the system's navigation bar draws the title large: as `ios.navigationTitle` says, or for
+    /// the two variants with a title row of its own.
+    var largeNavigationTitle: Bool {
+        ios?.navigationTitle.map { $0 == "large" } ?? ["medium", "large"].contains(variant ?? "")
+    }
+
     /// The option the bound key holds, nil when it names none.
     func selectedOption(state: [String: JSONValue]) -> Int? {
         guard let value = stateKey.flatMap({ state[$0]?.stringValue }) else { return nil }

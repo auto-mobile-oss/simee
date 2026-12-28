@@ -284,6 +284,9 @@ def _unit_tests(
         args = ["$(rlocationpath :tests_jvm)", "_main/" + native.package_name()] + (["--android", _RUNNER] if android else []),
         data = [":tests_jvm"],
         shard_count = shards if shards > 1 else None,
+        # On grotz a machine runs 16 actions at once whatever each needs. These JVMs keep up to two cores busy
+        # (2026-12-28, docs/bazel.md), so each takes two of the 16 places.
+        exec_properties = {"min-cores": "2"} if android else {},
         tags = tags,
     )
 
@@ -496,6 +499,7 @@ def android_app_module(
         version_code = 1,
         application_id_suffix = "",
         debuggable = True,
+        proguard_specs = [],
         deps = [],
         neverlink_deps = [],
         compose = False,
@@ -530,6 +534,7 @@ def android_app_module(
       version_code: versionCode.
       application_id_suffix: the debug build type's applicationIdSuffix.
       debuggable: the debug build type's isDebuggable.
+      proguard_specs: R8 rule files; with any, R8 shrinks the APK's code (never its resources).
       deps: implementation dependencies.
       neverlink_deps: compileOnly dependencies.
       compose: whether the Compose compiler applies.
@@ -618,6 +623,7 @@ def android_app_module(
         manifest = ":app_manifest",
         resource_files = native.glob(["src/main/res/**"], allow_empty = True) + res,
         manifest_values = manifest_values,
+        proguard_specs = proguard_specs,
         deps = [":lib"],
         visibility = ["//visibility:public"],
     )

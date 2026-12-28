@@ -76,7 +76,8 @@ screen: `EmbeddedPrototypeDemo.swift` and its row in `DemosTab.swift` are left o
 prototype renderer, one Swift module that took 65 s of the 74 s the fixtures added to a build with
 nothing cached (2026-12-24), and simee builds the renderer through `prototype-agent`. simee added the
 Playground's Device Events screen (`DeviceEventsDemo.swift`), with its row, the `automobile` URL scheme
-and the Face ID usage text (#4207).
+and the Face ID usage text (#4207), and its
+Notifications screen (`NotificationsDemo.swift`), with its row, `NSUserActivityTypes` and `Playground.entitlements` (#2471).
 
 Not imported: the Xcode projects, `project.yml`, `Configurations/` and `CameraPosterInjection/build.sh`, whose settings are in the `BUILD.bazel` files (no
 signing identity or team: a simulator build is ad-hoc signed); the SDK's and `highlight-core`'s
@@ -127,3 +128,5 @@ contributors, so the imported tree stays Apache-2.0 under `ondevice/android/LICE
   `AVAudioPrototypeRecorder`), in an app whose Info.plist has `NSMicrophoneUsageDescription`; the viewers don't have it.
 - #4094: `auth.signIn` and `auth.signOut` run on a built-in fake identity provider: `PrototypeAuthModule` and `PrototypeSignInSheet`, registered in the prototype agent where the app has a Keychain.
   `test/fixtures/prototype-auth/` is simee's, and the Kotlin and Swift rules both replay it.
+- #4094: `commerce.purchase` and `commerce.restore` run on a built-in fake store: `PrototypeStoreSession`, `PrototypeCommerceModule` and `PrototypePurchaseSheet`, registered in the prototype agent where the app has a Keychain.
+  `test/fixtures/prototype-store/` is simee's, and the Kotlin and Swift rules both replay it. `PrototypeModuleStore` keeps what both fakes store.
