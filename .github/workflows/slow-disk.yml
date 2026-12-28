@@ -8,6 +8,10 @@ name: Slow disk
 
 on:
   workflow_dispatch:
+    inputs:
+      boot_timeout:
+        description: Seconds `simee boot` may take (empty, its default)
+        default: ""
   pull_request:
     paths:
       - "scripts/ci/slow-disk.sh"
@@ -68,6 +72,8 @@ jobs:
           target/release/simee tooling setup --platform android --plan-token "$token"
           df -h "$RUNNER_TEMP"
       - name: Boot and stop
+        env:
+          SLOW_BOOT_TIMEOUT: ${{ inputs.boot_timeout || 900 }}
         run: scripts/ci/slow-disk.sh target/release/simee slow ${{ matrix.delay }} ${{ matrix.mbps }} ${{ matrix.iops }}
       - name: Summary
         if: ${{ !cancelled() }}

@@ -11,6 +11,9 @@
 # 2. A stop with `simee shutdown` and one with SIGINT, each right after the guest wrote 400 MB.
 # 3. All devices at once against one after another, from an empty page cache, <rounds> times.
 #
+# SLOW_BOOT_TIMEOUT: seconds `simee boot` may take, in place of its default, to see how long a boot
+# takes that the default ends.
+#
 # It fails when a command gives up although the device was getting on: that is what it looks for.
 # Times are for comparing runs in one job, never for docs/benchmarks.md.
 set -euo pipefail
@@ -92,7 +95,7 @@ echo "::endgroup::"
 boot() {
   local name=$1 log=$out/$2.log start p serial rc=0
   start=$(now)
-  timeout 1700 "$simee" boot "$name" >"$log" 2>&1 </dev/null || rc=$?
+  timeout 1700 "$simee" boot "$name" ${SLOW_BOOT_TIMEOUT:+--timeout "$SLOW_BOOT_TIMEOUT"} >"$log" 2>&1 </dev/null || rc=$?
   ms=$(($(now) - start)) said=booted
   [ "$rc" != 0 ] || return 0
   said="gave up: $(tail -1 "$log" | cut -c1-200 | tr '|' '/')"
