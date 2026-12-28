@@ -1514,6 +1514,9 @@ enum Cmd {
         /// A name to find the session by: `simee sessions --label`.
         #[arg(long)]
         label: Option<String>,
+        /// How system alerts are answered while the session is open: report, allow, deny or allow_once (`system-alert-policy` sets matches).
+        #[arg(long, value_name = "MODE")]
+        system_alert_policy: Option<String>,
         /// A random UUID (version 4) of yours: the same command run again returns the session it opened instead of a second one.
         #[arg(long)]
         request_id: Option<String>,
@@ -5386,7 +5389,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let found = call("requirement_resolve", json!({"requirements": requirements}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&found)?)?
         }
-        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, request_id } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, system_alert_policy, request_id } => {
+            let policy = system_alert_policy.map(|mode| json!({"mode": mode}));
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
                 out,
@@ -5395,7 +5399,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     "session_open",
                     one_shot(
                         "session_open",
-                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label, "request_id": request_id})
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label, "system_alert_policy": policy, "request_id": request_id})
                     )
                 )?)?
             )?

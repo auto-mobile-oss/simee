@@ -25,6 +25,9 @@ pub struct HostAppArgs {
     /// End the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
+    /// Run the app's code as you, with your files and network: only for an app of your own. Needed on Linux, which has no sandbox yet.
+    #[arg(long)]
+    pub no_sandbox: bool,
     /// How long the run may take (default 120).
     #[arg(long)]
     pub timeout_s: Option<u64>,
@@ -74,6 +77,9 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
         if v {
             p[k] = json!(true);
         }
+    }
+    if a.no_sandbox {
+        p["sandbox"] = json!(false);
     }
     Ok(p)
 }
@@ -131,6 +137,7 @@ mod tests {
             steps: vec![],
             steps_file: None,
             strict: false,
+            no_sandbox: false,
             timeout_s: None,
             install: false,
             system_image: None,
@@ -150,13 +157,14 @@ mod tests {
             steps_file: Some(file.to_string_lossy().into_owned()),
             steps: vec!["screenshot a.png".into(), "screenshot".into(), "text  x ".into()],
             strict: true,
+            no_sandbox: true,
             timeout_s: Some(9),
             ..args()
         })
         .expect("params");
         let shot = format!("screenshot {}", cwd.join("a.png").display());
         assert_eq!(p["steps"], json!(["tap Skip", "back", shot, "screenshot", "text  x "]));
-        assert_eq!((p["strict"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(9)));
+        assert_eq!((p["strict"].as_bool(), p["sandbox"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(false), Some(9)));
         assert!(params(&HostAppArgs { steps_file: Some("/no/such/steps".into()), ..args() }).is_err());
     }
 
