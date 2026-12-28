@@ -516,6 +516,49 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
         ),
         what: "Vulkan sleeps while it waits for the host (#5470)",
     },
+    // API 37.2 Wear, whose GLES library is that of the phones
+    VendorFix {
+        api: 37,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "129aa4d38918998e2803c43465a6724255be02208e160e73a1e1222ee3697e12",
+        edits: &waits::<_, _, 14>(
+            [0x28_1381, 0x28_14e7, 0x28_189f, 0x28_1c58, 0x28_1e90, 0x28_2063, 0x28_2250, 0x28_24c2],
+            [0x28_1154, 0x28_1995, 0x28_1b8e, 0x28_1ce2, 0x28_1f5a, 0x28_2312],
+        ),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
+    },
+    // API 36 TV and Wear, whose GLES library is that of `default`
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "63c56e45de8572178bf6669ff32080b0853bf11236e55ad0f4da4d14549a8a1a",
+        edits: &waits::<_, _, 14>(
+            [0x12_b4a2, 0x12_b61c, 0x12_ba30, 0x12_bd62, 0x12_be33, 0x12_bf62, 0x12_c0b6, 0x12_c272, 0x12_c3c6],
+            [0x12_b370, 0x12_bb20, 0x12_bcce, 0x12_c172, 0x12_c47a],
+        ),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
+    },
+    // API 34 Wear
+    VendorFix {
+        api: 34,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "64180ad163746b33a25457b2c7f9c74afca51b59a8425d20fdb5213876fc8d28",
+        edits: &waits::<_, _, 14>(
+            [0x17_49d1, 0x17_4c47, 0x17_52a8, 0x17_56c8, 0x17_59c8, 0x17_5d33, 0x17_5fd8, 0x17_624d],
+            [0x17_46b4, 0x17_53a1, 0x17_5589, 0x17_5752, 0x17_5a55, 0x17_605d],
+        ),
+        what: "Vulkan sleeps while it waits for the host (#5470)",
+    },
+    VendorFix {
+        api: 34,
+        path: "/lib64/libOpenglSystemCommon.so",
+        sha256: "347d35845ea90c4f1ab4068cf57d99dd9823564479b38882d829cd18fb250ce9",
+        edits: &waits::<_, _, 14>(
+            [0x1d_76c1, 0x1d_7937, 0x1d_7f98, 0x1d_83b8, 0x1d_86b8, 0x1d_8a23, 0x1d_8cc8, 0x1d_8f3d],
+            [0x1d_73a4, 0x1d_8091, 0x1d_8279, 0x1d_8442, 0x1d_8745, 0x1d_8d4d],
+        ),
+        what: "GLES sleeps while it waits for the host (#5470)",
+    },
 ];
 
 /// What the fixes in [`WRIST_TILT`] do.

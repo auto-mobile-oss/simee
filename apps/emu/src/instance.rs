@@ -337,11 +337,21 @@ impl Instance {
         let lock = if opts.read_only {
             None
         } else {
-            let f = File::create(dir.join("instance.lock"))?;
-            if f.try_lock().is_err() {
-                bail!("AVD '{}' is already running (use -read-only to start another instance)", avd.name);
+            let at = dir.join("instance.lock");
+            let f = File::create(&at)?;
+            match emu_avd::volume::take_lock(&f, &at) {
+                Ok(()) => Some(f),
+                Err(emu_avd::volume::LockError::Held) => {
+                    bail!("AVD '{}' is already running (use -read-only to start another instance)", avd.name);
+                }
+                Err(emu_avd::volume::LockError::Unsafe(why)) => {
+                    bail!(
+                        "not starting '{}': {why} in {}, so a second emulator could corrupt its disks (docs/storage.md)",
+                        avd.name,
+                        dir.display()
+                    );
+                }
             }
-            Some(f)
         };
         if opts.wipe_data && opts.read_only {
             bail!("-wipe-data and -read-only can't be combined");
@@ -3107,6 +3117,20 @@ fn boot_props(avd: &Avd, opts: &Opts, ram_bytes: u64) -> Vec<(String, String)> {
         }
     }
     props
+}
+
+/// Gives the host an adb key before a boot when it has none (#5662), so that the guest gets it on its first boot
+/// (`androidboot.qemu.adb.pubkey`). Only real boots call it: a dry run writes nothing.
+#[cfg(boots)]
+pub fn ensure_adb_key() {
+    let Some(dir) = emu_avd::adbkey::android_dir() else { return };
+    match emu_avd::adbkey::AdbKey::ensure_public(&dir) {
+        Ok(false) => {}
+        Ok(true) => {
+            eprintln!("emu: wrote {}, which the host didn't have, so that this device trusts its adb", dir.join("adbkey.pub").display())
+        }
+        Err(e) => eprintln!("emu: warning: this device may say unauthorized to adb: the host has no adb key and making one failed: {e}"),
+    }
 }
 
 #[cfg(test)]

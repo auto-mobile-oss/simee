@@ -354,6 +354,7 @@ pub mod vendor_fix;
 pub mod vision;
 #[cfg(not(target_family = "wasm"))]
 pub mod visual_baseline;
+pub mod volume;
 pub mod wake_unlock;
 pub mod watch_look;
 pub mod wav;
