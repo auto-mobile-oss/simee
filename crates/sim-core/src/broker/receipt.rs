@@ -143,6 +143,12 @@ pub struct Acquisition {
     pub phases: AcquisitionPhases,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Baseline>,
+    /// The device type or AVD profile the device is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_type: Option<String>,
+    /// Android only: its image's API level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_level: Option<u64>,
     /// Absent for a hosted device, which isn't reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_baseline: Option<ResetBaseline>,
@@ -427,6 +433,8 @@ mod tests {
             completed_at_ms: Some(done),
             phases: AcquisitionPhases { create_ms: create, total_ms: Some(total), ..Default::default() },
             baseline: None,
+            device_type: None,
+            api_level: None,
             reset_baseline: None,
         }
     }
