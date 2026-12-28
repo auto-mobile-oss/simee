@@ -169,7 +169,7 @@ struct Plan {
     media: Option<media::Ask>,
 }
 
-/// How often a connection that shows a prototype is read between calls, and for how long. CtrlProxy pings
+/// How often a connection to CtrlProxy that shows a prototype is read between calls, and for how long. CtrlProxy pings
 /// every 15 s, closes a connection that answered none for 60 s, and dismisses what it showed.
 const KEEP_EVERY: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(5) };
 const KEEP_WAIT: Duration = Duration::from_millis(20);
@@ -632,7 +632,8 @@ fn run_shared(shared: &Arc<Mutex<State>>, device: &str, plan: &Plan, connect: im
             let (shared, device, serial) = (shared.clone(), device.to_owned(), host.serial);
             std::thread::spawn(move || pump(&shared, &device, serial));
         }
-        if !state.kept && state.shows(device) {
+        // Not on iOS until it has run on a simulator (#4055).
+        if !state.kept && state.shows(device) && shown_on(&state, device) == Some(ShownOn::Android) {
             state.kept = true;
             let (shared, device) = (shared.clone(), device.to_owned());
             std::thread::spawn(move || keep(&shared, &device));

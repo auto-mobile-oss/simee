@@ -945,3 +945,20 @@ fn a_ping_between_calls_is_answered_while_a_prototype_is_shown() {
     drop(shared);
     server.join().unwrap();
 }
+
+/// The agent's connection is read by calls alone until the reading has run on a simulator (#4055).
+#[test]
+fn an_agents_connection_is_not_read_between_calls() {
+    const DEVICE: &str = "simulator-4055";
+    let (agent, seen) = fake_agent(answering());
+    let shared = device_state(DEVICE);
+    lock(&shared).adopt(DEVICE, Link::Agent(agent));
+    let on = |p: Value| run_shared(&shared, DEVICE, &parse(&p).unwrap(), || Err("no agent to connect to".into()));
+    on(json!({"action": "show", "spec": spec("one")})).unwrap();
+    assert!(lock(&shared).shows(DEVICE));
+    assert!(!lock(&shared).kept);
+    on(json!({"action": "dismiss", "id": "home"})).unwrap();
+    lock(&DEVICES).remove(DEVICE);
+    drop(shared);
+    drop(seen);
+}

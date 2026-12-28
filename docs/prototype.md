@@ -191,6 +191,10 @@ What this doesn't do yet:
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
 
+On Android simee also reads the connection between calls, which keeps CtrlProxy from closing it. On iOS it
+doesn't yet, unless the spec needs the host for requests or channels: an event waits until the next call. Prototypes on
+iOS have been checked on iOS 27.2 simulators only.
+
 ### Video, audio and captions
 
 An `assets` file is known by its first bytes. Images, fonts and shaders go in one message. MP4, WebM, M4A,
