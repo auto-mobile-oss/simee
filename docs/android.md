@@ -3592,21 +3592,23 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 - Hypervisor.framework refuses to map over a mapping, so a replacement leaves a gap: 14 us for 256 KiB
   (M3 Max, macOS 26). A vCPU that reads there meanwhile exits and tries the instruction again.
 - With a renderer build emu doesn't know, API 34 goes without `GlDirectMem` and maps blobs; `screencap`
-  and a Vulkan app were right that way on API 34 Automotive. API 33 can't: it asks the renderer for the
-  blob's size, which the renderer never fills in, and `vkAllocateMemory` aborts. emu says so on stderr.
+  and a Vulkan app were right that way on API 34 Automotive. API 33 asks the renderer for the blob's size
+  (`vkGetMemoryHostAddressInfoGOOGLE`). Google's 37.3.10 and fork releases before `simee-2026.12.30` never
+  fill it in, and `vkAllocateMemory` then aborts the app, so API 33 maps blobs only with a newer fork
+  release (`Renderer::tells_blob_size`). With the others nothing is shared, and emu says so on stderr.
 - Because the memory outlives `vkFreeMemory`, it has to be Metal's: Hypervisor.framework keeps those
   pages, and `malloc`'s go to their next owner (`discard_probe`'s `guest_ram_cover` tests). So emu does
   this only with KosmicKrisp, or MoltenVK with `MVK_CONFIG_USE_MTLHEAP=1`, which emu sets unless the user
   has, and without the `EMU_RENDERER_FEATURES` that take the memory from elsewhere (such as
   `VulkanAllocateHostMemory:enabled`). Otherwise, as with lavapipe, API 34 goes without `GlDirectMem` too:
   its blobs are shared memory there, which emu holds until the unmap ([#5219](https://github.com/auto-mobile-oss/simee/issues/5219)).
-  API 33 shares nothing then, and emu says so on stderr.
+  API 33 does the same with a renderer that tells it the size.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
-  blobs. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
+  blobs, as does API 33 with such a renderer (it boots there only with `EMU_GUEST_EGL=angle`, and its screen
+  still doesn't come up, #2239). emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
   guest never sees memory that was freed and used again. google-xr 34 maps blobs even with
   `GlDirectMem`.
-- Not done: API 33 on Linux with `EMU_GUEST_EGL=angle`, where the memory still isn't shared (it doesn't
-  finish booting in any case), a guest in QEMU, and Windows hosts.
+- Not done: a guest in QEMU, and Windows hosts, where emu boots no guest with graphics yet (#247).
 
 ### API 34 on x86-64 Linux
 

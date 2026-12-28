@@ -378,6 +378,87 @@ class PrototypePlatformRuntimeTest {
     }
   }
 
+  /** What a call reports: its id, then `success` or the error's code. */
+  private fun reported(events: List<PrototypeEvent>) =
+    outcomes(events).map {
+      val payload = it.payload!!.jsonObject
+      val code = (payload["error"] as? JsonObject)?.get("code") ?: payload.getValue("outcome")
+      payload.getValue("callId").jsonPrimitive.content to code.jsonPrimitive.content
+    }
+
+  @Test
+  fun `a newer call into an overlapping place ends the older one`() = runTest {
+    // The sheet stays busy until the older call has ended, as a sign-in's does.
+    for ((older, newer) in
+      listOf(
+        "/data/result" to "/data/result",
+        "/data/result/deep" to "/data/result",
+        "/data/result" to "/data/result/deep",
+      )) {
+      var open = false
+      val module = FakePlatformModule()
+      module.execute = { call ->
+        check(!open) { "A sheet is already open" }
+        open = true
+        try {
+          delay((call.args["delayMs"] as? JsonPrimitive)?.long ?: 0)
+          PlatformCallResult.Success(call.args.getValue("message"))
+        } finally {
+          open = false
+        }
+      }
+      val events = mutableListOf<PrototypeEvent>()
+      val base = spec()
+      val nested = JsonObject(base.data!! + ("result" to obj("deep" to JsonPrimitive("old"))))
+      val runtime = runtime(module, events, base.copy(data = nested), inFlight = 1)
+      val wrote =
+        listOf(PrototypeSetDataAction("/data/observed", obj("value" to JsonPrimitive("x"))))
+      runtime.tap(action(1_000, into = older).copy(onSuccess = wrote, onError = wrote))
+      runCurrent()
+      runtime.tap(action(10, into = newer))
+      advanceTimeBy(2_000)
+      runCurrent()
+      assertEquals(listOf("call-1" to "cancelled", "call-2" to "success"), reported(events))
+      assertEquals("no follow-up", JsonPrimitive("old"), runtime.current.spec.data!!["observed"])
+      assertEquals(PrototypeScalar.Text("success"), runtime.current.state["status"])
+      runtime.close()
+    }
+  }
+
+  @Test
+  fun `calls into separate places both finish`() = runTest {
+    val module =
+      FakePlatformModule().apply {
+        execute = { call ->
+          delay(10)
+          PlatformCallResult.Success(call.args.getValue("message"))
+        }
+      }
+    val events = mutableListOf<PrototypeEvent>()
+    val runtime = runtime(module, events)
+    runtime.tap(action(into = "/data/result"))
+    runtime.tap(action(into = "/data/results"))
+    runtime.tap(action(into = null))
+    advanceTimeBy(20)
+    runCurrent()
+    assertEquals(List(3) { "call-${it + 1}" to "success" }, reported(events).sortedBy { it.first })
+    runtime.close()
+  }
+
+  @Test
+  fun `a newer call that cannot start still ends the older one`() = runTest {
+    val module = FakePlatformModule().apply { execute = { awaitCancellation() } }
+    val events = mutableListOf<PrototypeEvent>()
+    val runtime = runtime(module, events)
+    runtime.tap(action())
+    runCurrent()
+    val unresolved = mapOf("message" to obj("event" to JsonPrimitive("/count")))
+    runtime.tap(PrototypePlatformAction("test.echo", unresolved, into = "/data/result"))
+    runCurrent()
+    assertEquals(listOf("call-1" to "cancelled", "call-2" to "invalid_args"), reported(events))
+    runtime.close()
+  }
+
   @Test
   fun `replacement cancellation is settled before old runtime closes`() = runTest {
     val module = FakePlatformModule().apply { execute = { awaitCancellation() } }
@@ -542,13 +623,12 @@ class PrototypePlatformRuntimeTest {
       PrototypePlatformAction(
         "test.echo",
         mapOf("message" to obj("event" to JsonPrimitive("/count"))),
-        into = "/data/observed",
       )
     val runtime =
       runtime(
         module,
         events,
-        spec(mapOf("test.tick" to listOf(action(10, follow = listOf(follow))))),
+        spec(mapOf("test.tick" to listOf(action(10, into = null, follow = listOf(follow))))),
       )
     runCurrent()
     module.events.emit(PlatformEvent("test.tick", obj("count" to JsonPrimitive(3))))
@@ -561,7 +641,6 @@ class PrototypePlatformRuntimeTest {
       listOf(JsonPrimitive("hello"), JsonPrimitive("hello"), JsonPrimitive(3), JsonPrimitive(5)),
       module.calls.map { it.args["message"] },
     )
-    assertEquals(JsonPrimitive(5), runtime.current.spec.data!!["observed"])
     runtime.tap(
       PrototypePlatformAction(
         "test.echo",
