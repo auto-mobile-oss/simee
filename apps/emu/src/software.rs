@@ -552,7 +552,7 @@ pub fn boot(
                 }
                 emu_vmm::request_stop(&stop);
             };
-            let Some((sig, forced)) = crate::on_signal::watch(&signals, limit, stopping) else { return };
+            let Some((sig, forced)) = crate::on_signal::watch(&signals, limit, stopping, emu_vmm::writing_disks) else { return };
             match forced {
                 crate::on_signal::Forced::Second(_) => eprintln!("emu: a second signal: exiting without finishing the shutdown"),
                 crate::on_signal::Forced::Overrun => eprintln!("emu: shutdown took over 15 s; exiting"),

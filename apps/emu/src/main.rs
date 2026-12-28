@@ -179,6 +179,8 @@ fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held
 #[cfg(boots)]
 fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: impl Fn(String) -> String + Send + Sync + 'static) {
     let held = held.clone();
+    // Whoever asked for the stop waits as long as the disks take (`Running::writing_out`).
+    emu_vmm::on_disk_release(emu_avd::mark_writing_out);
     emu_vmm::on_teardown_overrun(move |reason| {
         let why = match reason {
             emu_vmm::StopReason::Fault(msg) => Some(format!("guest fault: {}", fault(msg.clone()))),
@@ -935,7 +937,7 @@ fn boot(
                 }
                 emu_vmm::request_stop(&stop);
             };
-            let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping) else { return };
+            let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping, emu_vmm::writing_disks) else { return };
             if forced != on_signal::Forced::Overrun {
                 eprintln!("emu: a second signal: exiting without finishing the shutdown");
                 exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
