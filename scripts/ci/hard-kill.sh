@@ -135,7 +135,10 @@ for wait_s in 0 2 10; do
   sleep "$wait_s"
   stop
   boot "unsynced-$wait_s"
-  echo "| a setting and a file, $wait_s s before | setting $(sh 'settings get global simee_n' | grep -qx "s$wait_s" && echo yes || echo no), file $(sh 'cat /data/local/tmp/unsynced' | grep -qx "s$wait_s" && echo yes || echo no) |" | tee -a "$table"
+  setting=no file=no
+  [ "$(sh 'settings get global simee_n')" != "s$wait_s" ] || setting=yes
+  [ "$(sh 'cat /data/local/tmp/unsynced')" != "s$wait_s" ] || file=yes
+  echo "| $wait_s s before | setting: $setting, file: $file |" | tee -a "$table"
 done
 stop
 
