@@ -120,6 +120,7 @@ of `prototype-template/` beside simee or one directory up and the checkout's `on
 It is refused, with nothing written, when:
 
 - the spec needs a capability the template doesn't list in its `capabilities.json` (its network, shaders and media);
+- the spec records: an app doesn't have `audioRecorder` yet, and the error names `prototype_platform_audioRecorder_v1`;
 - `requires.background` names work that needs a foreground service;
 - an asset is video, audio, captions or a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.

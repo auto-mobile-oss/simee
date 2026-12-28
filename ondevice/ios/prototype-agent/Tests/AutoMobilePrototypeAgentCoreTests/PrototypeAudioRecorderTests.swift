@@ -43,12 +43,12 @@ final class PrototypeAudioRecorderTests: XCTestCase {
 
     private var directory = URL(fileURLWithPath: "/")
     private var recorder = FakeRecorder()
-    private var now = 0
+    private var clock = Clock()
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("simee-voice-\(UUID().uuidString)")
         recorder = FakeRecorder()
-        now = 0
+        clock = Clock()
     }
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
@@ -62,12 +62,18 @@ final class PrototypeAudioRecorderTests: XCTestCase {
         let left = Readings(readings)
         return PrototypeAudioRecorderModule(
             recorder: recorder, media: media, directory: directory.appendingPathComponent("notes"),
-            nowMs: { [unowned self] in now },
-            wait: { [weak self] ms in
-                if await left.take() { await self?.pass(ms) }
+            nowMs: { [clock] in clock.now },
+            wait: { [clock] ms in
+                if await left.take() { await clock.pass(ms) }
                 else { try? await Task.sleep(for: .seconds(60)) }
             }
         )
+    }
+
+    @MainActor
+    private final class Clock {
+        private(set) var now = 0
+        func pass(_ ms: Int) { now += ms }
     }
 
     private actor Readings {
@@ -78,8 +84,6 @@ final class PrototypeAudioRecorderTests: XCTestCase {
             return left >= 0
         }
     }
-
-    private func pass(_ ms: Int) { now += ms }
 
     private func recordings() -> [String] {
         (try? FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("notes").path)) ?? []
@@ -231,7 +235,7 @@ final class PrototypeAudioRecorderTests: XCTestCase {
         let media = media()
         let module = module(media)
         _ = await call(module, "start")
-        now = 400
+        clock.pass(400)
         module.inBackground(true)
         XCTAssertFalse(recorder.open)
         let refused = await call(module, "stop")

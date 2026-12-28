@@ -210,14 +210,19 @@ prototype_agent_swift() {
 # effects: the Mac tests never see its UIKit half, and this needs no Metal Toolchain. Its contract
 # must be written.
 check_prototype_agent() {
-  local dir=$1 sdk swift=() f
-  mkdir -p "$dir"
+  local dir sdk swift=() f
+  mkdir -p "$1"
+  dir=$(cd "$1" && pwd)
   sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
   echo 'enum PrototypeEffectsMetallib { static let base64 = "" }' >"$dir/PrototypeEffectsMetallib.swift"
   while IFS= read -r -d '' f; do swift+=("$f"); done < <(prototype_agent_swift)
-  xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$sdk" -swift-version 6 \
-    -warnings-as-errors -Onone -whole-module-optimization -module-name AutoMobilePrototypeAgent -parse-as-library \
-    -c -o "$dir/AutoMobilePrototypeAgent.o" "${swift[@]}" "$dir/PrototypeEffectsMetallib.swift" >&2
+  # Files in batches, one a core, each to an object in the directory it runs in.
+  (
+    cd "$dir"
+    xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$sdk" -swift-version 6 \
+      -warnings-as-errors -Onone -enable-batch-mode -j "$(getconf _NPROCESSORS_ONLN)" -module-name AutoMobilePrototypeAgent \
+      -parse-as-library -c "${swift[@]}" "$dir/PrototypeEffectsMetallib.swift"
+  ) >&2
 }
 
 # The prototype agent (ondevice/ios/prototype-agent, #2528), as upstream's
