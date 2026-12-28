@@ -1,0 +1,60 @@
+# Every private name fakes.m, probe.m and unavailable.m depend on: part|class|+ or - method, or part|function|name.
+display|FBSDisplayMode|-_initWithWidth:height:scale:refreshRate:gamut:hdr:
+display|FBSDisplayIdentity|-_initWithType:UIKitMainLike:displayID:connectionType:connectionSeed:pid:external:uniqueIdentifier:secure:alwaysConnected:root:
+display|FBSDisplayConfiguration|-_initWithIdentity:hardwareIdentifier:name:deviceName:seed:comparable:tags:currentMode:preferredMode:otherModes:cloningSupported:overscanned:overscanCompensation:safeOverscanRatio:pixelSize:nativeBounds:bounds:pixelDensity:latency:originatingConfiguration:validityCheck:
+display|FBSDisplayConfiguration|-CADisplay
+display|FBSDisplayConfiguration|-_initWithImmutableDisplay:originalDisplay:isMainDisplay:assertIfInvalid:
+screen|_UIScreenInitialDisplayConfigurationLoader|-initialDisplayContext
+screen|UISApplicationSupportDisplayEdgeInfo|+defaultDisplayEdgeInfoForceInsets:
+screen|UISDisplayContext|-initWithDisplayConfiguration:displayEdgeInfo:
+display server|function|BKSDisplayServicesStart
+scene|UIApplication|-_compellApplicationLaunchToCompleteUnconditionally
+scene|UIApplication|+_workspaceCallOutQueue
+scene|UIApplication|-_workspace
+scene|UIApplication|-workspace:didCreateScene:withTransitionContext:completion:
+scene|BSProcessHandle|+processHandle
+scene|UIApplicationSceneSpecification|+specification
+scene|UIMutableApplicationSceneSettings|+settings
+scene|UIMutableApplicationSceneSettings|-setDisplayConfiguration:
+scene|UIMutableApplicationSceneSettings|-setFrame:
+scene|UIMutableApplicationSceneSettings|-setForeground:
+scene|UIMutableApplicationSceneSettings|-setInterfaceOrientation:
+scene|UIMutableApplicationSceneSettings|-setDeviceOrientation:
+scene|UIMutableApplicationSceneSettings|-setStatusBarHeight:
+scene|UIMutableApplicationSceneSettings|-setUserInterfaceStyle:
+scene|UIMutableApplicationSceneSettings|-setSafeAreaInsetsPortrait:
+scene|UIMutableApplicationSceneSettings|-setHomeAffordanceOverlayAllowance:
+scene|UIMutableApplicationSceneSettings|-setPeripheryInsets:
+scene|UIMutableApplicationSceneSettings|-setCornerRadiusConfiguration:
+scene|UIMutableApplicationSceneSettings|-setLevel:
+scene|UIMutableApplicationSceneSettings|-setDeactivationReasons:
+scene|BSCornerRadiusConfiguration|-initWithTopLeft:bottomLeft:bottomRight:topRight:
+scene|FBSMutableSceneParameters|+parametersForSpecification:
+scene|FBSMutableSceneParameters|-setSettings:
+scene|FBSSceneIdentityToken|+pseudoTokenWithIdentifier:
+scene|FBSSceneIdentity|+identityForIdentifier:
+scene|FBSScene|-_initWithUpdater:identityToken:identity:parameters:hostHandle:
+scene|UIApplicationSceneTransitionContext|-init
+window context|CAContext|+remoteContextWithOptions:
+window context|CAContext|+localContextWithOptions:
+display ticks|CADisplay|+displays
+display ticks|CADisplay|+mainDisplay
+display ticks|CADynamicFrameRateSource|-initWithDisplay:
+display ticks|CADisplayLink|+displayLinkWithTarget:selector:
+display ticks|CADisplayLink|+displayLinkWithDisplay:target:selector:
+display ticks|CADisplayLink|+setWillFireHandler:
+display ticks|CADisplayLink|+dispatchDeferredDisplayLinks
+display ticks|CADisplayLink|+dispatchDeferredDisplayLink:
+display ticks|CADisplayLink|+dispatchDeferredDisplayLinksWithDisplayId:
+event routing|BKSHIDEventDeliveryManager|+sharedInstance
+event routing|BKSHIDEventObserver|+sharedInstance
+dictation|AFDictationConnection|-_tellSpeechDelegateAvailabilityChanged
+touches|function|BKSHIDEventSetDigitizerInfo
+touches|function|IOHIDEventCreateDigitizerEvent
+touches|function|IOHIDEventCreateDigitizerFingerEventWithQuality
+touches|function|IOHIDEventAppendEvent
+touches|function|IOHIDEventSetIntegerValue
+touches|UIApplication|-_enqueueHIDEvent:
+touches|UIWindow|-_contextId
+share sheet|UIActivityViewController|-_createMainPresenterIfNeeded
+keyboard|_UIRemoteKeyboards|-queue_failedConnection:

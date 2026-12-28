@@ -8,7 +8,12 @@
 extern void real_main(void (*)(xpc_connection_t)) __asm("_xpc_main");
 static void serve(void (*handler)(xpc_connection_t)) {
   xpc_connection_t l = xpc_connection_create(NULL, NULL);
-  xpc_connection_set_event_handler(l, ^(xpc_object_t e) { if (xpc_get_type(e) == XPC_TYPE_CONNECTION) handler((xpc_connection_t)e); });
+  // The service asks launchd for one process per connection (_MultipleInstances). One process serves them all here, one
+  // request at a time: iOS 26.5's compiler crashes when two compiles share a process.
+  dispatch_queue_t one = dispatch_queue_create("compiles", NULL);
+  xpc_connection_set_event_handler(l, ^(xpc_object_t e) {
+    if (xpc_get_type(e) != XPC_TYPE_CONNECTION) return;
+    xpc_connection_set_target_queue((xpc_connection_t)e, one); handler((xpc_connection_t)e); });
   xpc_connection_resume(l);
   mach_port_t (*port)(xpc_object_t) = dlsym(RTLD_DEFAULT, "xpc_endpoint_copy_listener_port_4sim");
   mach_port_array_t to; mach_msg_type_number_t n = 0;
