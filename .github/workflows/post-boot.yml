@@ -37,12 +37,12 @@ jobs:
     name: ${{ matrix.tag }} ${{ matrix.n }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        tag: [google_apis, default]
-        n: [1, 2]
+        tag: [google_apis]
+        n: [1, 2, 3, 4, 5, 6]
     env:
       TAG: ${{ matrix.tag }}
     steps:
@@ -67,7 +67,7 @@ jobs:
           "$RUNNER_TEMP/bin/emu" -provision 36 -tag "$TAG" -abi x86_64
           "$RUNNER_TEMP/bin/emu" -provision-renderer
           lscpu | grep 'Model name'
-      - run: scripts/ci/post-boot.sh "$RUNNER_TEMP/bin/emu" "$ANDROID_HOME/system-images/android-36/$TAG/x86_64" out 4 120
+      - run: scripts/ci/post-boot-arms.sh "$RUNNER_TEMP/bin/emu" "$ANDROID_HOME/system-images/android-36/$TAG/x86_64" out 60 ${{ matrix.n }}
       - if: always()
         run: cat out/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
       - if: always()
