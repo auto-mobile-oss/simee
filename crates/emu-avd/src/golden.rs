@@ -38,11 +38,11 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::{Avd, CLONED_DISKS, Env, Error, Result, parse_ini, read, state_dir};
+use crate::relocate::sync_dir;
+use crate::{Avd, CLONED_DISKS, Env, Error, Result, parse_ini, read, state_dir, write_synced};
 
 /// Where goldens live, under the AVD home.
 pub const GOLDEN_DIR: &str = ".simee-golden";
@@ -374,7 +374,7 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
             now_unix()
         );
         let ini = partial.join("golden.ini");
-        File::create(&ini).and_then(|mut f| f.write_all(body.as_bytes()).and_then(|()| f.sync_all())).map_err(|e| io(&ini, e))?;
+        write_synced(&ini, &body)?;
         sync_dir(&partial);
         let dest = root.join(&key.name);
         std::fs::rename(&partial, &dest).map_err(|e| io(&dest, e))?;
@@ -392,11 +392,6 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
             Err(e)
         }
     }
-}
-
-/// Puts `dir`'s names on the drive; best effort (a directory can't always be opened or synced).
-fn sync_dir(dir: &Path) {
-    let _ = File::open(dir).and_then(|d| d.sync_all());
 }
 
 /// The slower of two ways a disk was copied: a reflink beats a sparse copy, which beats a full
