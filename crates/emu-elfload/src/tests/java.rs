@@ -202,7 +202,7 @@ impl Case {
         static FILES: AtomicUsize = AtomicUsize::new(0);
         let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         METHOD[1].store(0x108, Ordering::Relaxed);
-        assert_eq!(Java_simee_host_Natives_loader(env(), at(0), at(0), arts_load as *const () as i64), 1);
+        assert_eq!(Java_simee_host_Natives_loader(env(), at(0), at(0), at(0), arts_load as *const () as i64), 1);
         java(|j| *j = Java::default());
         let n = FILES.fetch_add(1, Ordering::Relaxed);
         Case { path: std::env::temp_dir().join(format!("simee-elfload-{}-{n}.so", std::process::id())), _one: one }

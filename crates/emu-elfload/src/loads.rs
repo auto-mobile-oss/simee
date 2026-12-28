@@ -19,10 +19,11 @@ use crate::memory::Entry;
 use crate::{bionic, calls, sys, thread};
 
 /// Android's own libraries, which this loader stands in for.
-const SYSTEM: [&str; 18] = [
+const SYSTEM: [&str; 19] = [
     "libc.so",
     "libm.so",
     "libdl.so",
+    "libstdc++.so",
     "liblog.so",
     "libandroid.so",
     "libz.so",
@@ -42,6 +43,8 @@ const SYSTEM: [&str; 18] = [
 
 struct Loads {
     libraries: Libraries,
+    /// Android's own, by name.
+    system: BTreeMap<&'static str, LibId>,
     loaded: BTreeMap<LibId, &'static Loaded>,
     /// A global reference to each class loader, by its `LoaderId`.
     class_loaders: Vec<ClassLoader>,
@@ -68,11 +71,11 @@ fn lock() -> Held {
 
 impl Default for Loads {
     fn default() -> Loads {
-        let mut libraries = Libraries::new();
+        let (mut libraries, mut system) = (Libraries::new(), BTreeMap::new());
         for name in SYSTEM {
-            libraries.provide(name);
+            system.insert(name, libraries.provide(name));
         }
-        Loads { libraries, loaded: BTreeMap::new(), class_loaders: Vec::new() }
+        Loads { libraries, system, loaded: BTreeMap::new(), class_loaders: Vec::new() }
     }
 }
 
@@ -125,7 +128,7 @@ pub fn loading() -> Option<Object> {
 /// Takes `Runtime.nativeLoad` over; `original` is ART's function for it.
 #[cfg_attr(in_process, unsafe(no_mangle))]
 #[allow(non_snake_case)]
-pub extern "C" fn Java_simee_host_Natives_loader(e: Env, class: Object, runtime: Object, original: i64) -> u8 {
+pub extern "C" fn Java_simee_host_Natives_loader(e: Env, class: Object, runtime: Object, system: Object, original: i64) -> u8 {
     ART.store(original as usize, Ordering::Release);
     calls::ready(e, class);
     if !thread::ready() || !jni::ready(e) {
@@ -136,7 +139,26 @@ pub extern "C" fn Java_simee_host_Natives_loader(e: Env, class: Object, runtime:
         signature: c"(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/String;".as_ptr(),
         function: native_load as *const c_void,
     };
-    u8::from(e.register(runtime, &[method]) == 0 && !e.thrown())
+    let named = Method {
+        name: c"mapLibraryName".as_ptr(),
+        signature: c"(Ljava/lang/String;)Ljava/lang/String;".as_ptr(),
+        function: map_library_name as *const c_void,
+    };
+    u8::from(e.register(runtime, &[method]) == 0 && e.register(system, &[named]) == 0 && !e.thrown())
+}
+
+/// `System.mapLibraryName` as on Android: an app looks for its libraries' files by the answer.
+extern "C" fn map_library_name(e: Env, _class: Object, name: Object) -> Object {
+    // A null name leaves its exception to the caller.
+    let Some(name) = e.text(name) else { return std::ptr::null_mut() };
+    let file = [b"lib", name.to_bytes(), b".so"].concat();
+    e.string(&CString::new(file).unwrap_or_default())
+}
+
+/// The framework's own library of that name, which it has no path for, as this host has it.
+fn hosts(e: Env, path: &CStr) -> Option<Object> {
+    let name = path.to_bytes().strip_suffix(b".so").filter(|n| !n.contains(&b'/'))?;
+    Some(e.string(&CString::new([name, b".dylib"].concat()).ok()?))
 }
 
 /// Answers null, or a string that says what went wrong.
@@ -145,9 +167,17 @@ pub unsafe extern "C" fn native_load(e: Env, class: Object, file: Object, class_
     let mut magic = [0; 4];
     let read = std::fs::File::open(OsStr::from_bytes(path.to_bytes())).and_then(|mut f| f.read_exact(&mut magic));
     if read.is_err() || magic != *b"\x7fELF" {
+        let framework = hosts(e, &path);
+        let file = framework.unwrap_or(file);
         // SAFETY: the address `Java_simee_host_Natives_loader` was given, of ART's own function for this method, with
         // the arguments ART made for it.
-        return unsafe { std::mem::transmute::<usize, NativeLoad>(ART.load(Ordering::Acquire))(e, class, file, class_loader, caller) };
+        let failed = unsafe { std::mem::transmute::<usize, NativeLoad>(ART.load(Ordering::Acquire))(e, class, file, class_loader, caller) };
+        // One of the framework's that this host lacks: its natives are among those that stand-ins answer, which are listed.
+        if framework.is_some() && !failed.is_null() && !e.thrown() {
+            say!("the framework's {} isn't on this host: stand-ins answer for it", path.to_string_lossy());
+            return std::ptr::null_mut();
+        }
+        return failed;
     }
     let Err(why) = load(e, &path, class_loader) else { return std::ptr::null_mut() };
     say!("{}: not loaded: {why}", path.to_string_lossy());
@@ -343,7 +373,10 @@ pub fn dlopen(name: &str, only_loaded: bool, from: u64) -> Result<LibId, String>
     let mut held = lock();
     let caller = held.get_or_insert_default();
     let owner = caller.libraries.linker().owner(from);
-    let loader = owner.and_then(|o| caller.libraries.linker().loader(o)).ok_or("no library of an app asks for it")?;
+    let Some(loader) = owner.and_then(|o| caller.libraries.linker().loader(o)) else {
+        // One of Android's own asks, or an app in its name (`__loader_dlopen`): it sees Android's own.
+        return caller.system.get(base).copied().ok_or_else(|| format!("library \"{name}\" not found: no library of an app asks for it"));
+    };
     let beside = owner.and_then(|o| caller.loaded.get(&o)).map_or_else(String::new, |l| l.library.path.to_string_lossy().into_owned());
     let first = loop {
         let l = held.get_or_insert_default();

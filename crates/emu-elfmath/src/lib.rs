@@ -40,7 +40,7 @@ pub use bytes::{gnu_symbols, hash_symbols, strings_end, u32_at, u64_at};
 pub use image::{MAX_IMAGE, PAGE, Segment, SegmentKind, code, fits, kind_at, page_down, page_up, plan, segment_kind};
 pub use jni::{Arguments, MOST_ARGUMENTS, Reader, arguments, in_registers, packed};
 pub use layout::{Array, Fill, Function, Item, LARGEST, Layout, Pages, Part, REACH, Room, Site, Slot, Template, Words};
-pub use relocate::RelrWalk;
+pub use relocate::{PackedWalk, RelrWalk, Unpacked};
 
 /// This crate's files, by name in `src/`.
 #[cfg(feature = "source")]

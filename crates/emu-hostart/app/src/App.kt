@@ -53,7 +53,11 @@ class App(from: File, data: File, private val allowed: Permissions, private val 
   private val services = pkg.services.map { PackageParser.generateServiceInfo(it, FLAGS, state, 0).own() }
   val providers: List<ProviderInfo> = pkg.providers.map { PackageParser.generateProviderInfo(it, FLAGS, state, 0).own() }
 
-  private fun <T : android.content.pm.ComponentInfo> T.own(): T = apply { applicationInfo = info }
+  /** The parser leaves the process out where the manifest names none. */
+  private fun <T : android.content.pm.ComponentInfo> T.own(): T = apply {
+    applicationInfo = info
+    processName = processName ?: info.processName
+  }
 
   fun activity(c: ComponentName) = activities.find { it.name == c.className }
 

@@ -51,6 +51,27 @@ object HostApp {
       write("failed", JSONObject().put("error", t.toString()).put("stack", trace(t)).put("stood_in", StoodIn.take()))
     }
     write("done", JSONObject())
+    over = true
+  }
+
+  /** Whether the run ended by itself. */
+  @Volatile private var over = false
+
+  /** What a thread threw and nobody caught, before the app's own handler is told, which may end the process. */
+  @Volatile private var uncaught: String? = null
+
+  /** An app may end its own process, as one does that can't go on: said, with where it did. */
+  private fun tellAnExit() {
+    method(Thread::class.java, "setUncaughtExceptionPreHandler", 1)
+      .on(null, Thread.UncaughtExceptionHandler { t, e -> uncaught = "on ${t.name}: ${trace(e)}" })
+    Runtime.getRuntime().addShutdownHook(Thread {
+      if (over) return@Thread
+      val by = Thread.getAllStackTraces().entries.find { (_, s) -> s.any { it.className == "java.lang.Runtime" && it.methodName == "exit" } } ?: return@Thread
+      val where = by.value.dropWhile { it.className != "java.lang.Runtime" }.joinToString("") { "\n\tat $it" }
+      val first = uncaught?.let { "$it\n" } ?: ""
+      write("failed", JSONObject().put("error", "the app ended its own process").put("stack", "${first}ended on ${by.key.name}:$where".take(6000)).put("stood_in", StoodIn.take()))
+      write("done", JSONObject())
+    })
   }
 
   /** A run with no app: which of the framework's natives this host lacks, once all that answer them are there. */
@@ -73,6 +94,7 @@ object HostApp {
         Runtime.getRuntime().halt(0)
       }
     }
+    tellAnExit()
     val config = configuration()
     val fakes = FakeServices()
     field(ServiceManager::class.java, "sCache").set(null, fakes)
@@ -87,6 +109,8 @@ object HostApp {
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
     val app = App(File(apk), File(work, "app").apply { mkdirs() }, permissions, File(work, "signers.txt").readLines().filter { it.isNotBlank() }.map(::Signature))
     permissions.app = app
+    // What /proc says of the process, which some apps read their own name from.
+    File(work, "cmdline").writeText("${app.info.processName}\u0000")
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling("libsimee_loader.dylib")
     if (loader.isFile) Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir))

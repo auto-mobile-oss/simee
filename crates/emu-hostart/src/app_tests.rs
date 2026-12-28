@@ -56,8 +56,8 @@ fn every_native_the_program_declares_is_in_the_c_file() {
     for name in declared {
         // The two that stay unregistered show what an unregistered native looks like.
         let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
-        // The loader's is `emu-elfload`'s.
-        assert_eq!(here, !name.starts_with("missing") && name != "loader", "{name}");
+        // These two are `emu-elfload`'s.
+        assert_eq!(here, !name.starts_with("missing") && !["loader", "ready"].contains(&name), "{name}");
     }
 }
 

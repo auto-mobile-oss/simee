@@ -163,4 +163,23 @@ structure relocate.RelrWalk where
   «at» : Std.U64
   bits : Std.U64
 
+/-- [simee_emu_elfmath::relocate::Unpacked]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 85:0-89:1
+    Visibility: public -/
+structure relocate.Unpacked where
+  «at» : Std.U64
+  info : Std.U64
+  addend : Std.U64
+
+/-- [simee_emu_elfmath::relocate::PackedWalk]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 95:0-103:1
+    Visibility: public -/
+structure relocate.PackedWalk where
+  place : Std.U64
+  left : Std.U64
+  group : Std.U64
+  flags : Std.U64
+  step : Std.U64
+  now : relocate.Unpacked
+
 end simee.elfmath

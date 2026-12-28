@@ -36,8 +36,15 @@ class Sharing : Activity() {
     val said = listOf("simee.fixture.one", "simee.fixture.two", "simee.fixture.none").map {
       packageManager.resolveContentProvider(it, PackageManager.GET_META_DATA)?.metaData?.getString("paths")
     }
-    setContentView(TextView(this).apply { text = "PROVIDERS: $said, ${android.os.StatFs("/data").blockSizeLong > 0}, ${flags()}"; setPadding(0, 300, 0, 0) })
+    setContentView(TextView(this).apply { text = "PROVIDERS: $said, ${android.os.StatFs("/data").blockSizeLong > 0}, ${flags()}, ${memory()}"; setPadding(0, 300, 0, 0) })
   }
+}
+
+/** Whether the system tells of this process's memory and of the phone's. */
+private fun Activity.memory(): Boolean {
+  val manager = getSystemService(android.app.ActivityManager::class.java)
+  val phone = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+  return manager.getProcessMemoryInfo(intArrayOf(android.os.Process.myPid())).single().totalPss > 0 && phone.availMem in 1..phone.totalMem && !phone.lowMemory
 }
 
 /** Whether the flags to open a file with have Android's numbers, which a library of the app expects, and work with them. */

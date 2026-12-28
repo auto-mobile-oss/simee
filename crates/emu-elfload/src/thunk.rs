@@ -107,6 +107,15 @@ pub fn read(register: u32, key: u64, slow: u64, at: u64, site: u64) -> Option<Ve
     Some(code)
 }
 
+/// What takes the place of `svc` at `site`, written at `at`: `entry` does what the kernel would, and changes x0 alone.
+pub fn kernel(entry: u64, at: u64, site: u64) -> Option<Vec<u32>> {
+    let mut code = vec![0xf81f_0ffe]; // str x30, [sp, #-16]!
+    code.extend(address(30, entry));
+    code.extend([0xd63f_03c0, 0xf841_07fe]); // blr x30; ldr x30, [sp], #16
+    code.push(branch(at + 4 * code.len() as u64, site + 4)?);
+    Some(code)
+}
+
 /// Where a thread-local variable is, for the code that asks (TLSDESC): given its descriptor in x0, answers the
 /// variable's distance from the thread pointer, and changes no other register. The descriptor's second word leads to
 /// two more: the slot of the library's block, in bytes from the thread pointer, and the variable's place in the block.

@@ -2750,4 +2750,671 @@ def relocate.RelrWalk.address
   let (o, i, i1, i2) ← relocate.RelrWalk.address_loop self
   ok (o, { next := i, «at» := i1, bits := i2 })
 
+/-- [simee_emu_elfmath::relocate::signed]: loop body 0:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 65:4-81:1 -/
+@[rust_loop_body]
+def relocate.signed_loop.body
+  (table : Slice Std.U8) (value : Std.U64) (shift : Std.U32) («at» : Std.U64)
+  :
+  Result (ControlFlow (Std.U64 × Std.U32 × Std.U64) (Option (Std.U64 ×
+    Std.U64)))
+  := do
+  if shift < 64#u32
+  then
+    let i := Slice.len table
+    let i1 ← lift (UScalar.cast .U64 i)
+    if «at» >= i1
+    then ok (done none)
+    else
+      let i2 ← lift (UScalar.cast .Usize «at»)
+      let i3 ← Slice.index_usize table i2
+      let byte ← lift (UScalar.cast .U64 i3)
+      let at1 ← «at» + 1#u64
+      let i4 ← lift (byte &&& 127#u64)
+      let i5 ← i4 <<< shift
+      let value1 ← lift (value ||| i5)
+      let shift1 ← shift + 7#u32
+      if byte < 128#u64
+      then
+        if byte >= 64#u64
+        then
+          if shift1 < 64#u32
+          then
+            let i6 ← core.num.U64.MAX <<< shift1
+            let value2 ← lift (value1 ||| i6)
+            ok (done (some (value2, at1)))
+          else ok (done (some (value1, at1)))
+        else ok (done (some (value1, at1)))
+      else ok (cont (value1, shift1, at1))
+  else ok (done none)
+
+/-- [simee_emu_elfmath::relocate::signed]: loop 0:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 65:4-81:1 -/
+@[rust_loop]
+def relocate.signed_loop
+  (table : Slice Std.U8) (value : Std.U64) (shift : Std.U32) («at» : Std.U64)
+  :
+  Result (Option (Std.U64 × Std.U64))
+  := do
+  loop
+    (fun (value1, shift1, at1) => relocate.signed_loop.body table value1 shift1
+      at1)
+    (value, shift, «at»)
+
+/-- [simee_emu_elfmath::relocate::signed]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 61:0-81:1 -/
+@[reducible]
+def relocate.signed
+  (table : Slice Std.U8) («at» : Std.U64) :
+  Result (Option (Std.U64 × Std.U64))
+  := do
+  relocate.signed_loop table 0#u64 0#u32 «at»
+
+/-- [simee_emu_elfmath::relocate::{impl core::clone::Clone for simee_emu_elfmath::relocate::Unpacked}::clone]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:9-84:14
+    Visibility: public -/
+def relocate.Unpacked.Insts.CoreCloneClone.clone
+  (self : relocate.Unpacked) : Result relocate.Unpacked := do
+  ok self
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::clone::Clone for simee_emu_elfmath::relocate::Unpacked}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:9-84:14 -/
+@[reducible]
+def relocate.Unpacked.Insts.CoreCloneClone : core.clone.Clone relocate.Unpacked
+  := {
+  clone := relocate.Unpacked.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::marker::Copy for simee_emu_elfmath::relocate::Unpacked}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:16-84:20 -/
+@[reducible]
+def relocate.Unpacked.Insts.CoreMarkerCopy : core.marker.Copy relocate.Unpacked
+  := {
+  cloneInst := relocate.Unpacked.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_elfmath::relocate::{impl core::fmt::Debug for simee_emu_elfmath::relocate::Unpacked}::fmt]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:22-84:27
+    Visibility: public -/
+def relocate.Unpacked.Insts.CoreFmtDebug.fmt
+  (self : relocate.Unpacked) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU64 self.at
+  let dyn1 := Dyn.mk _ core.fmt.DebugU64 self.info
+  let dyn2 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self.addend
+  core.fmt.Formatter.debug_struct_field3_finish f (toStr
+    "Unpacked at info addend") dyn dyn1 dyn2
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::fmt::Debug for simee_emu_elfmath::relocate::Unpacked}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:22-84:27 -/
+@[reducible]
+def relocate.Unpacked.Insts.CoreFmtDebug : core.fmt.Debug relocate.Unpacked
+  := {
+  fmt := relocate.Unpacked.Insts.CoreFmtDebug.fmt
+}
+
+/-- [simee_emu_elfmath::relocate::{impl core::cmp::PartialEq<simee_emu_elfmath::relocate::Unpacked> for simee_emu_elfmath::relocate::Unpacked}::eq]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:29-84:38
+    Visibility: public -/
+def relocate.Unpacked.Insts.CoreCmpPartialEqUnpacked.eq
+  (self : relocate.Unpacked) (other : relocate.Unpacked) : Result Bool := do
+  if self.at = other.at
+  then
+    if self.info = other.info
+    then ok (self.addend = other.addend)
+    else ok false
+  else ok false
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::cmp::PartialEq<simee_emu_elfmath::relocate::Unpacked> for simee_emu_elfmath::relocate::Unpacked}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:29-84:38 -/
+@[reducible]
+def relocate.Unpacked.Insts.CoreCmpPartialEqUnpacked : core.cmp.PartialEq
+  relocate.Unpacked relocate.Unpacked := {
+  eq := relocate.Unpacked.Insts.CoreCmpPartialEqUnpacked.eq
+}
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::marker::StructuralPartialEq for simee_emu_elfmath::relocate::Unpacked}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:29-84:38 -/
+@[reducible]
+def relocate.Unpacked.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq relocate.Unpacked := {
+}
+
+/-- [simee_emu_elfmath::relocate::{impl core::cmp::Eq for simee_emu_elfmath::relocate::Unpacked}::assert_fields_are_eq]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:40-84:42
+    Visibility: public -/
+def relocate.Unpacked.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : relocate.Unpacked) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::cmp::Eq for simee_emu_elfmath::relocate::Unpacked}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 84:40-84:42 -/
+@[reducible]
+def relocate.Unpacked.Insts.CoreCmpEq : core.cmp.Eq relocate.Unpacked := {
+  partialEqInst := relocate.Unpacked.Insts.CoreCmpPartialEqUnpacked
+  assert_fields_are_eq :=
+    relocate.Unpacked.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [simee_emu_elfmath::relocate::{impl core::clone::Clone for simee_emu_elfmath::relocate::PackedWalk}::clone]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:9-94:14
+    Visibility: public -/
+def relocate.PackedWalk.Insts.CoreCloneClone.clone
+  (self : relocate.PackedWalk) : Result relocate.PackedWalk := do
+  ok self
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::clone::Clone for simee_emu_elfmath::relocate::PackedWalk}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:9-94:14 -/
+@[reducible]
+def relocate.PackedWalk.Insts.CoreCloneClone : core.clone.Clone
+  relocate.PackedWalk := {
+  clone := relocate.PackedWalk.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::marker::Copy for simee_emu_elfmath::relocate::PackedWalk}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:16-94:20 -/
+@[reducible]
+def relocate.PackedWalk.Insts.CoreMarkerCopy : core.marker.Copy
+  relocate.PackedWalk := {
+  cloneInst := relocate.PackedWalk.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_elfmath::relocate::{impl core::fmt::Debug for simee_emu_elfmath::relocate::PackedWalk}::fmt]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:22-94:27
+    Visibility: public -/
+def relocate.PackedWalk.Insts.CoreFmtDebug.fmt
+  (self : relocate.PackedWalk) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU64 self.place
+  let dyn1 := Dyn.mk _ core.fmt.DebugU64 self.left
+  let dyn2 := Dyn.mk _ core.fmt.DebugU64 self.group
+  let dyn3 := Dyn.mk _ core.fmt.DebugU64 self.flags
+  let dyn4 := Dyn.mk _ core.fmt.DebugU64 self.step
+  let dyn5 :=
+    Dyn.mk _ (core.fmt.DebugShared relocate.Unpacked.Insts.CoreFmtDebug)
+      self.now
+  let s :=
+    Array.to_slice (Array.make 6#usize [ dyn, dyn1, dyn2, dyn3, dyn4, dyn5 ])
+  core.fmt.Formatter.debug_struct_fields_finish f (toStr
+    "PackedWalk place left group flags step now") s
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::fmt::Debug for simee_emu_elfmath::relocate::PackedWalk}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:22-94:27 -/
+@[reducible]
+def relocate.PackedWalk.Insts.CoreFmtDebug : core.fmt.Debug relocate.PackedWalk
+  := {
+  fmt := relocate.PackedWalk.Insts.CoreFmtDebug.fmt
+}
+
+/-- [simee_emu_elfmath::relocate::{impl core::cmp::PartialEq<simee_emu_elfmath::relocate::PackedWalk> for simee_emu_elfmath::relocate::PackedWalk}::eq]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:29-94:38
+    Visibility: public -/
+def relocate.PackedWalk.Insts.CoreCmpPartialEqPackedWalk.eq
+  (self : relocate.PackedWalk) (other : relocate.PackedWalk) :
+  Result Bool
+  := do
+  if self.place = other.place
+  then
+    if self.left = other.left
+    then
+      if self.group = other.group
+      then
+        if self.flags = other.flags
+        then
+          if self.step = other.step
+          then
+            relocate.Unpacked.Insts.CoreCmpPartialEqUnpacked.eq self.now
+              other.now
+          else ok false
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::cmp::PartialEq<simee_emu_elfmath::relocate::PackedWalk> for simee_emu_elfmath::relocate::PackedWalk}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:29-94:38 -/
+@[reducible]
+def relocate.PackedWalk.Insts.CoreCmpPartialEqPackedWalk : core.cmp.PartialEq
+  relocate.PackedWalk relocate.PackedWalk := {
+  eq := relocate.PackedWalk.Insts.CoreCmpPartialEqPackedWalk.eq
+}
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::marker::StructuralPartialEq for simee_emu_elfmath::relocate::PackedWalk}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:29-94:38 -/
+@[reducible]
+def relocate.PackedWalk.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq relocate.PackedWalk := {
+}
+
+/-- [simee_emu_elfmath::relocate::{impl core::cmp::Eq for simee_emu_elfmath::relocate::PackedWalk}::assert_fields_are_eq]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:40-94:42
+    Visibility: public -/
+def relocate.PackedWalk.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : relocate.PackedWalk) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [simee_emu_elfmath::relocate::{impl core::cmp::Eq for simee_emu_elfmath::relocate::PackedWalk}]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 94:40-94:42 -/
+@[reducible]
+def relocate.PackedWalk.Insts.CoreCmpEq : core.cmp.Eq relocate.PackedWalk := {
+  partialEqInst := relocate.PackedWalk.Insts.CoreCmpPartialEqPackedWalk
+  assert_fields_are_eq :=
+    relocate.PackedWalk.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [simee_emu_elfmath::relocate::{simee_emu_elfmath::relocate::PackedWalk}::start]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 108:4-124:5
+    Visibility: public -/
+def relocate.PackedWalk.start
+  (table : Slice Std.U8) (most : Std.U64) :
+  Result (Option relocate.PackedWalk)
+  := do
+  let i := Slice.len table
+  if i < 4#usize
+  then ok none
+  else
+    let i1 ← Slice.index_usize table 0#usize
+    if i1 != 65#u8
+    then ok none
+    else
+      let i2 ← Slice.index_usize table 1#usize
+      if i2 != 80#u8
+      then ok none
+      else
+        let i3 ← Slice.index_usize table 2#usize
+        if i3 != 83#u8
+        then ok none
+        else
+          let i4 ← Slice.index_usize table 3#usize
+          if i4 != 50#u8
+          then ok none
+          else
+            let o ← relocate.signed table 4#u64
+            match o with
+            | none => ok none
+            | some n =>
+              let (left, place) := n
+              let o1 ← relocate.signed table place
+              match o1 with
+              | none => ok none
+              | some n1 =>
+                let («at», place1) := n1
+                if left > most
+                then ok none
+                else
+                  ok (some
+                    {
+                      place := place1,
+                      left,
+                      group := 0#u64,
+                      flags := 0#u64,
+                      step := 0#u64,
+                      now := { «at», info := 0#u64, addend := 0#u64 }
+                    })
+
+/-- [simee_emu_elfmath::relocate::{simee_emu_elfmath::relocate::PackedWalk}::left]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 127:4-129:5
+    Visibility: public -/
+def relocate.PackedWalk.impl.left
+  (self : relocate.PackedWalk) : Result Std.U64 := do
+  ok self.left
+
+/-- [simee_emu_elfmath::relocate::{simee_emu_elfmath::relocate::PackedWalk}::number]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 132:4-140:5 -/
+def relocate.PackedWalk.number
+  (self : relocate.PackedWalk) (table : Slice Std.U8) :
+  Result ((Option Std.U64) × relocate.PackedWalk)
+  := do
+  let o ← relocate.signed table self.place
+  match o with
+  | none => ok (none, self)
+  | some p => let (n, place) := p
+              ok (some n, { self with place })
+
+/-- [simee_emu_elfmath::relocate::{simee_emu_elfmath::relocate::PackedWalk}::head]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 143:4-173:5 -/
+def relocate.PackedWalk.head
+  (self : relocate.PackedWalk) (table : Slice Std.U8) :
+  Result (Bool × relocate.PackedWalk)
+  := do
+  let (o, self1) ← relocate.PackedWalk.number self table
+  match o with
+  | none => ok (false, self1)
+  | some n =>
+    let (o1, self2) ←
+      relocate.PackedWalk.number { self1 with group := n } table
+    match o1 with
+    | none => ok (false, self2)
+    | some n1 =>
+      let i ← lift (n1 &&& 2#u64)
+      if i != 0#u64
+      then
+        let (o2, self3) ←
+          relocate.PackedWalk.number { self2 with flags := n1 } table
+        match o2 with
+        | none => ok (false, self3)
+        | some n2 =>
+          let i1 ← lift (self3.flags &&& 1#u64)
+          if i1 != 0#u64
+          then
+            let (o3, self4) ←
+              relocate.PackedWalk.number { self3 with step := n2 } table
+            match o3 with
+            | none => ok (false, self4)
+            | some n3 =>
+              let i2 ← lift (self4.flags &&& 8#u64)
+              if i2 = 0#u64
+              then
+                ok (true,
+                  {
+                    self4
+                      with
+                      now := { self4.now with info := n3, addend := 0#u64 }
+                  })
+              else
+                let i3 ← lift (self4.flags &&& 4#u64)
+                if i3 != 0#u64
+                then
+                  let (o4, self5) ←
+                    relocate.PackedWalk.number
+                      { self4 with now := { self4.now with info := n3 } } table
+                  match o4 with
+                  | none => ok (false, self5)
+                  | some n4 =>
+                    let i4 ←
+                      lift (core.num.U64.wrapping_add self5.now.addend n4)
+                    ok (true,
+                      { self5 with now := { self5.now with addend := i4 } })
+                else
+                  ok (true,
+                    { self4 with now := { self4.now with info := n3 } })
+          else
+            let i2 ← lift (self3.flags &&& 8#u64)
+            if i2 = 0#u64
+            then
+              ok (true,
+                {
+                  self3
+                    with
+                    step := n2, now := { self3.now with addend := 0#u64 }
+                })
+            else
+              let i3 ← lift (self3.flags &&& 4#u64)
+              if i3 != 0#u64
+              then
+                let (o3, self4) ←
+                  relocate.PackedWalk.number { self3 with step := n2 } table
+                match o3 with
+                | none => ok (false, self4)
+                | some n3 =>
+                  let i4 ←
+                    lift (core.num.U64.wrapping_add self4.now.addend n3)
+                  ok (true,
+                    { self4 with now := { self4.now with addend := i4 } })
+              else ok (true, { self3 with step := n2 })
+      else
+        let i1 ← lift (n1 &&& 1#u64)
+        if i1 != 0#u64
+        then
+          let (o2, self3) ←
+            relocate.PackedWalk.number { self2 with flags := n1 } table
+          match o2 with
+          | none => ok (false, self3)
+          | some n2 =>
+            let i2 ← lift (self3.flags &&& 8#u64)
+            if i2 = 0#u64
+            then
+              ok (true,
+                {
+                  self3
+                    with
+                    now := { self3.now with info := n2, addend := 0#u64 }
+                })
+            else
+              let i3 ← lift (self3.flags &&& 4#u64)
+              if i3 != 0#u64
+              then
+                let (o3, self4) ←
+                  relocate.PackedWalk.number
+                    { self3 with now := { self3.now with info := n2 } } table
+                match o3 with
+                | none => ok (false, self4)
+                | some n3 =>
+                  let i4 ←
+                    lift (core.num.U64.wrapping_add self4.now.addend n3)
+                  ok (true,
+                    { self4 with now := { self4.now with addend := i4 } })
+              else
+                ok (true, { self3 with now := { self3.now with info := n2 } })
+        else
+          let i2 ← lift (n1 &&& 8#u64)
+          if i2 = 0#u64
+          then
+            ok (true,
+              {
+                self2
+                  with
+                  flags := n1, now := { self2.now with addend := 0#u64 }
+              })
+          else
+            let i3 ← lift (n1 &&& 4#u64)
+            if i3 != 0#u64
+            then
+              let (o2, self3) ←
+                relocate.PackedWalk.number { self2 with flags := n1 } table
+              match o2 with
+              | none => ok (false, self3)
+              | some n2 =>
+                let i4 ← lift (core.num.U64.wrapping_add self3.now.addend n2)
+                ok (true,
+                  { self3 with now := { self3.now with addend := i4 } })
+            else ok (true, { self2 with flags := n1 })
+
+/-- [simee_emu_elfmath::relocate::{simee_emu_elfmath::relocate::PackedWalk}::filled]: loop body 0:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 177:8-183:5 -/
+@[rust_loop_body]
+def relocate.PackedWalk.filled_loop.body
+  (table : Slice Std.U8) (self : relocate.PackedWalk) :
+  Result (ControlFlow relocate.PackedWalk (Bool × relocate.PackedWalk))
+  := do
+  if self.group = 0#u64
+  then
+    let (b, self1) ← relocate.PackedWalk.head self table
+    if b
+    then ok (cont self1)
+    else ok (done (false, self1))
+  else ok (done (true, self))
+
+/-- [simee_emu_elfmath::relocate::{simee_emu_elfmath::relocate::PackedWalk}::filled]: loop 0:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 177:8-183:5 -/
+@[rust_loop]
+def relocate.PackedWalk.filled_loop
+  (self : relocate.PackedWalk) (table : Slice Std.U8) :
+  Result (Bool × relocate.PackedWalk)
+  := do
+  loop
+    (fun self1 => relocate.PackedWalk.filled_loop.body table self1)
+    self
+
+/-- [simee_emu_elfmath::relocate::{simee_emu_elfmath::relocate::PackedWalk}::filled]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 176:4-183:5 -/
+@[reducible]
+def relocate.PackedWalk.filled
+  (self : relocate.PackedWalk) (table : Slice Std.U8) :
+  Result (Bool × relocate.PackedWalk)
+  := do
+  relocate.PackedWalk.filled_loop self table
+
+/-- [simee_emu_elfmath::relocate::{simee_emu_elfmath::relocate::PackedWalk}::next]:
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 186:4-217:5
+    Visibility: public -/
+def relocate.PackedWalk.next
+  (self : relocate.PackedWalk) (table : Slice Std.U8) :
+  Result ((Option relocate.Unpacked) × relocate.PackedWalk)
+  := do
+  if self.left = 0#u64
+  then ok (none, self)
+  else
+    let (b, self1) ← relocate.PackedWalk.filled self table
+    if b
+    then
+      let i ← lift (self1.flags &&& 2#u64)
+      if i != 0#u64
+      then
+        let i1 ← lift (core.num.U64.wrapping_add self1.now.at self1.step)
+        let i2 ← lift (self1.flags &&& 1#u64)
+        if i2 = 0#u64
+        then
+          let (o, self2) ←
+            relocate.PackedWalk.number
+              { self1 with now := { self1.now with «at» := i1 } } table
+          match o with
+          | none => ok (none, self2)
+          | some n =>
+            let i3 ← lift (self2.flags &&& 12#u64)
+            if i3 = 8#u64
+            then
+              let (o1, self3) ←
+                relocate.PackedWalk.number
+                  { self2 with now := { self2.now with info := n } } table
+              match o1 with
+              | none => ok (none, self3)
+              | some n1 =>
+                let i4 ← lift (core.num.U64.wrapping_add self3.now.addend n1)
+                let i5 ← self3.group - 1#u64
+                let i6 ← self3.left - 1#u64
+                ok (some { self3.now with addend := i4 },
+                  {
+                    self3
+                      with
+                      left := i6,
+                      group := i5,
+                      now := { self3.now with addend := i4 }
+                  })
+            else
+              let i4 ← self2.group - 1#u64
+              let i5 ← self2.left - 1#u64
+              ok (some { self2.now with info := n },
+                {
+                  self2
+                    with
+                    left := i5,
+                    group := i4,
+                    now := { self2.now with info := n }
+                })
+        else
+          let i3 ← lift (self1.flags &&& 12#u64)
+          if i3 = 8#u64
+          then
+            let (o, self2) ←
+              relocate.PackedWalk.number
+                { self1 with now := { self1.now with «at» := i1 } } table
+            match o with
+            | none => ok (none, self2)
+            | some n =>
+              let i4 ← lift (core.num.U64.wrapping_add self2.now.addend n)
+              let i5 ← self2.group - 1#u64
+              let i6 ← self2.left - 1#u64
+              ok (some { self2.now with addend := i4 },
+                {
+                  self2
+                    with
+                    left := i6,
+                    group := i5,
+                    now := { self2.now with addend := i4 }
+                })
+          else
+            let i4 ← self1.group - 1#u64
+            let i5 ← self1.left - 1#u64
+            ok (some { self1.now with «at» := i1 },
+              {
+                self1
+                  with
+                  left := i5,
+                  group := i4,
+                  now := { self1.now with «at» := i1 }
+              })
+      else
+        let (o, self2) ← relocate.PackedWalk.number self1 table
+        match o with
+        | none => ok (none, self2)
+        | some n =>
+          let i1 ← lift (core.num.U64.wrapping_add self2.now.at n)
+          let i2 ← lift (self2.flags &&& 1#u64)
+          if i2 = 0#u64
+          then
+            let (o1, self3) ←
+              relocate.PackedWalk.number
+                { self2 with now := { self2.now with «at» := i1 } } table
+            match o1 with
+            | none => ok (none, self3)
+            | some n1 =>
+              let i3 ← lift (self3.flags &&& 12#u64)
+              if i3 = 8#u64
+              then
+                let (o2, self4) ←
+                  relocate.PackedWalk.number
+                    { self3 with now := { self3.now with info := n1 } } table
+                match o2 with
+                | none => ok (none, self4)
+                | some n2 =>
+                  let i4 ←
+                    lift (core.num.U64.wrapping_add self4.now.addend n2)
+                  let i5 ← self4.group - 1#u64
+                  let i6 ← self4.left - 1#u64
+                  ok (some { self4.now with addend := i4 },
+                    {
+                      self4
+                        with
+                        left := i6,
+                        group := i5,
+                        now := { self4.now with addend := i4 }
+                    })
+              else
+                let i4 ← self3.group - 1#u64
+                let i5 ← self3.left - 1#u64
+                ok (some { self3.now with info := n1 },
+                  {
+                    self3
+                      with
+                      left := i5,
+                      group := i4,
+                      now := { self3.now with info := n1 }
+                  })
+          else
+            let i3 ← lift (self2.flags &&& 12#u64)
+            if i3 = 8#u64
+            then
+              let (o1, self3) ←
+                relocate.PackedWalk.number
+                  { self2 with now := { self2.now with «at» := i1 } } table
+              match o1 with
+              | none => ok (none, self3)
+              | some n1 =>
+                let i4 ← lift (core.num.U64.wrapping_add self3.now.addend n1)
+                let i5 ← self3.group - 1#u64
+                let i6 ← self3.left - 1#u64
+                ok (some { self3.now with addend := i4 },
+                  {
+                    self3
+                      with
+                      left := i6,
+                      group := i5,
+                      now := { self3.now with addend := i4 }
+                  })
+            else
+              let i4 ← self2.group - 1#u64
+              let i5 ← self2.left - 1#u64
+              ok (some { self2.now with «at» := i1 },
+                {
+                  self2
+                    with
+                    left := i5,
+                    group := i4,
+                    now := { self2.now with «at» := i1 }
+                })
+    else ok (none, self1)
+
 end simee.elfmath

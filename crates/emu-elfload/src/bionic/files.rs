@@ -17,8 +17,8 @@ same_but_errno! {
     rmdir(path: Path) -> c_int;
     remove(path: Path) -> c_int;
     getcwd(to: *mut c_char, size: usize) -> *mut c_char;
-    read(file: c_int, to: *mut c_void, size: usize) -> isize;
-    write(file: c_int, from: *const c_void, size: usize) -> isize;
+    readlinkat(directory: c_int, path: Path, to: *mut c_char, size: usize) -> isize;
+    mkstemp(name: *mut c_char) -> c_int;
     readlink(path: Path, to: *mut c_char, size: usize) -> i64;
     access(path: Path, mode: c_int) -> c_int;
     unlink(path: Path) -> c_int;
@@ -83,7 +83,7 @@ pub unsafe extern "C" fn openat(directory: c_int, path: Path, flags: c_int, mode
 pub struct Stat {
     dev: u64,
     ino: u64,
-    mode: u32,
+    pub mode: u32,
     nlink: u32,
     uid: u32,
     gid: u32,
@@ -134,6 +134,14 @@ pub unsafe extern "C" fn lstat(path: Path, to: *mut Stat) -> c_int {
     unsafe { put_stat(to, |s| sys::lstat(path, s)) }
 }
 
+/// `read` and `write`, where the file may be one of Linux's that a Mac has none of.
+pub unsafe extern "C" fn read(file: c_int, to: *mut c_void, size: usize) -> isize {
+    unsafe { super::events::read(file, to, size).unwrap_or_else(|| put(sys::read(file, to, size))) }
+}
+pub unsafe extern "C" fn write(file: c_int, from: *const c_void, size: usize) -> isize {
+    unsafe { super::events::write(file, from, size).unwrap_or_else(|| put(sys::write(file, from, size))) }
+}
+
 pub unsafe extern "C" fn fstat(file: c_int, to: *mut Stat) -> c_int {
     unsafe { put_stat(to, |s| sys::fstat(file, s)) }
 }
@@ -143,8 +151,11 @@ pub unsafe extern "C" fn fstatat(directory: c_int, path: Path, to: *mut Stat, fl
 }
 
 pub unsafe extern "C" fn statvfs(path: Path, to: *mut [u64; 14]) -> c_int {
+    unsafe { volume(|s| sys::statvfs(path, s), to) }
+}
+unsafe fn volume(ask: impl FnOnce(*mut sys::StatVfs) -> c_int, to: *mut [u64; 14]) -> c_int {
     let mut s = MaybeUninit::uninit();
-    let r = put(unsafe { sys::statvfs(path, s.as_mut_ptr()) });
+    let r = put(ask(s.as_mut_ptr()));
     if r == 0 {
         let s = unsafe { s.assume_init() };
         let [blocks, free, available, files, files_free, files_available] = s.counts.map(u64::from);
@@ -159,8 +170,14 @@ pub unsafe extern "C" fn statvfs(path: Path, to: *mut [u64; 14]) -> c_int {
 /// Android's `struct statfs`: the kind of file system, which is said to be ext4, as a phone's may be; the Mac's have
 /// numbers of their own.
 pub unsafe extern "C" fn statfs(path: Path, to: *mut [u64; 15]) -> c_int {
+    unsafe { short(|s| statvfs(path, s), to) }
+}
+pub unsafe extern "C" fn fstatfs(file: c_int, to: *mut [u64; 15]) -> c_int {
+    unsafe { short(|s| volume(|v| sys::fstatvfs(file, v), s), to) }
+}
+unsafe fn short(ask: impl FnOnce(*mut [u64; 14]) -> c_int, to: *mut [u64; 15]) -> c_int {
     let mut s = [0; 14];
-    let r = unsafe { statvfs(path, &raw mut s) };
+    let r = ask(&raw mut s);
     if r == 0 {
         let [block, fragment, blocks, free, available, files, files_free, _, id, flags, longest_name, ..] = s;
         unsafe { to.write([0xef53, block, blocks, free, available, files, files_free, id, longest_name, fragment, flags, 0, 0, 0, 0]) };
@@ -475,4 +492,28 @@ pub unsafe extern "C" fn utimes(path: Path, times: *const [[i64; 2]; 2]) -> c_in
     }
     let times = times.map(|t| TimeSpec { seconds: t[0], nanoseconds: t[1] * 1000 });
     put(unsafe { sys::utimensat(-2, path, &times, 0) })
+}
+pub unsafe extern "C" fn rewinddir(d: *mut Directory) {
+    unsafe { sys::rewinddir((*d).host) }
+}
+/// An open file's length; `None`, with the reason in `errno`, for none.
+pub unsafe fn length(file: c_int) -> Option<i64> {
+    let mut s = MaybeUninit::<Stat>::uninit();
+    (unsafe { fstat(file, s.as_mut_ptr()) } == 0).then(|| unsafe { s.assume_init() }.size)
+}
+
+/// An answer of its own for each caller. It answers an error's number.
+pub unsafe extern "C" fn readdir_r(d: *mut Directory, entry: *mut Entry, to: *mut *mut Entry) -> c_int {
+    let before = super::errno();
+    set_errno(0);
+    let found = unsafe { readdir(d) };
+    let failed = super::errno();
+    set_errno(before);
+    unsafe {
+        if !found.is_null() {
+            std::ptr::copy_nonoverlapping(found, entry, 1);
+        }
+        to.write(if found.is_null() { found } else { entry });
+    }
+    if found.is_null() { failed } else { 0 }
 }

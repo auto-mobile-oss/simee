@@ -178,7 +178,8 @@ fun bind(app: App, config: Configuration): ActivityThread {
   val data = kind.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
   data.set("processName", app.info.processName)
   data.set("appInfo", app.info)
-  data.set("providers", app.providers)
+  // Those of this process: a disabled one, or one of another process, never starts here.
+  data.set("providers", app.providers.filter { it.enabled && it.applicationInfo.enabled && (it.multiprocess || it.processName == app.info.processName) })
   data.set("config", config)
   data.set("compatInfo", CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO)
   data.set("disabledCompatChanges", LongArray(0))

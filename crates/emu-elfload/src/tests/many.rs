@@ -307,7 +307,20 @@ fn a_library_is_opened_by_another() {
         assert!(dlerror().is_null());
         // This test isn't a library's code.
         assert_eq!(std::mem::transmute::<u64, Dlopen>(dlopen)(c"libb.so".as_ptr(), 2), 0);
-        assert_eq!(CStr::from_ptr(dlerror()), c"dlopen failed: no library of an app asks for it");
+        assert_eq!(CStr::from_ptr(dlerror()), c"dlopen failed: library \"libb.so\" not found: no library of an app asks for it");
+        // The linker's own function is told who asks: that library of an app, or none, which sees Android's alone.
+        let from = |name: &CStr, who| {
+            std::mem::transmute::<u64, unsafe extern "C" fn(*const i8, c_int, u64) -> u64>(find(c"__loader_dlopen").unwrap())(
+                name.as_ptr(),
+                2,
+                who,
+            )
+        };
+        assert!(
+            from(c"libb.so", nowhere) != 0 && from(c"libc.so", 0) != 0 && from(c"/system/lib64/libc.so", 0) == from(c"libc.so", nowhere)
+        );
+        assert_eq!(from(c"libart.so", 0), 0);
+        assert!(!dlerror().is_null());
         assert!(dlerror().is_null());
         let dlsym = std::mem::transmute::<u64, Dlsym>(dlsym);
         assert_eq!(

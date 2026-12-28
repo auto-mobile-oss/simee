@@ -261,6 +261,7 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
+    mapped::for_arm64(req.apk)?;
     let signers: Vec<String> = mapped::signers(req.apk)?.iter().map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
     put("signers.txt", signers.join("\n").as_bytes())?;
     let text = |p: &Path| p.display().to_string();

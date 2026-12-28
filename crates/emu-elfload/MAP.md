@@ -7,7 +7,9 @@ time, as the library ART's process loads, and `lib.rs` embeds it. `emu-elfmath` 
 which library comes next, and this crate maps, writes and calls.
 
 - `android.rs` (the end of a process that calls what the host doesn't have, with the names)
-- `bionic/` (Android's C library over the Mac's: `mod.rs` the table by name, `checked.rs` the fortified functions, `files.rs`, `maps.rs` memory, locks and `poll`, `print.rs` the printf family with Android's `long double`, `streams.rs` `FILE`s, `text.rs` characters and locales, `users.rs` users and groups, `threads.rs` mutexes, keys and a thread's exit)
+- `assets.rs` (the app's assets, through its `AssetManager`)
+- `bionic/` (Android's C library over the Mac's: `mod.rs` the table by name, `checked.rs` the fortified functions, `data.rs` variables that libraries read, `zlib.rs` the Mac's zlib, `events.rs` `epoll`, `eventfd` and `timerfd` on kqueues, `files.rs`, `kernel.rs` Linux's system calls, `maps.rs` memory, locks and `poll`, `print.rs` the printf family with Android's `long double`, `process.rs` limits, properties and memory by size, `signals.rs` signal numbers, sets and handlers, `sockets.rs` addresses, options and messages without a network, `streams.rs` `FILE`s, `text.rs` characters and locales, `users.rs` users and groups, `threads.rs` mutexes, semaphores, keys and a thread's exit)
+- `bitmap.rs` (`libjnigraphics.so`: a Java Bitmap's size and pixels)
 - `calls.rs` (arguments Android and Apple pass differently: variable ones, and those on the stack)
 - `dl.rs` (`dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr`, `dl_iterate_phdr`)
 - `errno.rs` (error numbers and their texts, as Android has them)
@@ -16,6 +18,7 @@ which library comes next, and this crate maps, writes and calls.
 - `lib.rs` (`LIBRARY`, the embedded bytes, and what keeps a file from doing harm before its code runs)
 - `library.rs` (one library, from its file to its functions: read, map, link)
 - `loads.rs` (`Runtime.nativeLoad`: which libraries are loaded, in `emu-libset`'s order, and running their code)
+- `looper.rs` (`ALooper`: a thread's Looper, and the files a library has it watch)
 - `memory.rs` (the image and the pages of code written at run time)
 - `plan.rs` (a file's headers, tables and relocations, from its bytes)
 - `quad.rs` (Android's 128-bit `long double`: arithmetic and text)

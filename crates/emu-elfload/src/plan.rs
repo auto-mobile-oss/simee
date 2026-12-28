@@ -2,7 +2,9 @@
 //! knows where the ELF format puts each number. The tables are read in the file and never in the image, so no
 //! relocation can change one after it was checked.
 
-use emu_elfmath::{Layout, PAGE, Part, Segment, SegmentKind, gnu_symbols, hash_symbols, segment_kind, strings_end, u32_at, u64_at};
+use emu_elfmath::{
+    Layout, PAGE, PackedWalk, Part, Segment, SegmentKind, gnu_symbols, hash_symbols, segment_kind, strings_end, u32_at, u64_at,
+};
 
 /// The most program headers a library may have.
 const HEADERS: u64 = 64;
@@ -41,6 +43,7 @@ pub struct Tables<'a> {
     pub strings: &'a [u8],
     pub symbols: Symbols<'a>,
     pub relr: &'a [u8],
+    pub packed: &'a [u8],
     pub rela: &'a [u8],
     pub plt: &'a [u8],
     /// Where its initializers' addresses are once they are relocated, and how many bytes they take.
@@ -197,12 +200,15 @@ impl<'a> Tables<'a> {
                 // DF_SYMBOLIC and DF_1_GLOBAL.
                 30 => symbolic |= value & 2 != 0,
                 0x6fff_fffb => global = value & 2 != 0,
-                2..40 => entries[tag as usize] = value,
+                2..38 => entries[tag as usize] = value,
                 // Android's own names for DT_RELR and DT_RELRSZ.
                 0x6fff_e000 => entries[RELR] = value,
                 0x6fff_e001 => entries[RELRSZ] = value,
                 0x6fff_fef5 => gnu = value,
-                0x6000_000f | 0x6000_0011 => return no("its relocations are in Android's packed form"),
+                // DT_ANDROID_RELA and its size: Android's own packed form.
+                0x6000_0011 => entries[PACKED] = value,
+                0x6000_0012 => entries[PACKEDSZ] = value,
+                0x6000_000f => entries[REL] = value,
                 _ => {}
             }
         }
@@ -224,6 +230,7 @@ impl<'a> Tables<'a> {
         }
         let (rela, plt) = (table(RELA, entries[RELASZ], 8)?, table(JMPREL, entries[PLTRELSZ], 8)?);
         let relr = table(RELR, entries[RELRSZ], 8)?;
+        let packed = table(PACKED, entries[PACKEDSZ], 1)?;
         // Neither table says how long it is.
         let from = |at: u64| if at == 0 { None } else { image.rest(at, 4).map(|p| bytes(file, p)) };
         let count = from(entries[HASH]).and_then(hash_symbols).or_else(|| from(gnu).and_then(gnu_symbols)).unwrap_or(0);
@@ -237,6 +244,7 @@ impl<'a> Tables<'a> {
             strings,
             symbols: Symbols { table: symbols, count },
             relr,
+            packed,
             rela,
             plt,
             init: (entries[INIT], entries[INITSZ]),
@@ -264,6 +272,9 @@ const INIT: usize = 25;
 const INITSZ: usize = 27;
 const RELRSZ: usize = 35;
 const RELR: usize = 36;
+// Of no tag below 40.
+const PACKED: usize = 38;
+const PACKEDSZ: usize = 39;
 
 impl Symbols<'_> {
     pub fn get(&self, n: u32) -> Option<Symbol> {
@@ -291,12 +302,39 @@ impl Symbols<'_> {
 pub fn relocations(table: &[u8]) -> impl Iterator<Item = Relocation> + '_ {
     (0..table.len() as u64 / 24).map_while(|i| {
         let (at, info, addend) = (u64_at(table, 24 * i)?, u64_at(table, 24 * i + 8)?, u64_at(table, 24 * i + 16)?);
-        let target = match info as u32 {
-            1027 => Target::Image,
-            1025 | 1026 | 257 => Target::Symbol((info >> 32) as u32),
-            1031 => Target::Variable((info >> 32) as u32),
-            other => Target::Unknown(other),
+        Some(relocation(at, info, addend))
+    })
+}
+
+fn relocation(at: u64, info: u64, addend: u64) -> Relocation {
+    let target = match info as u32 {
+        1027 => Target::Image,
+        1025 | 1026 | 257 => Target::Symbol((info >> 32) as u32),
+        1031 => Target::Variable((info >> 32) as u32),
+        other => Target::Unknown(other),
+    };
+    Relocation { at, addend, target }
+}
+
+/// The relocations of Android's packed table, of which an image has room for `most`. The last is an error when the
+/// table isn't whole.
+pub fn unpacked(table: &[u8], most: u64) -> impl Iterator<Item = Read<Relocation>> + '_ {
+    let mut walk = if table.is_empty() { None } else { Some(PackedWalk::start(table, most)) };
+    std::iter::from_fn(move || {
+        let broken = || Some(no("its packed relocations are broken"));
+        let Some(w) = walk.as_mut()?.as_mut() else {
+            walk = None;
+            return broken();
         };
-        Some(Relocation { at, addend, target })
+        if w.left() == 0 {
+            return None;
+        }
+        match w.next(table) {
+            Some(r) => Some(Ok(relocation(r.at, r.info, r.addend))),
+            None => {
+                walk = None;
+                broken()
+            }
+        }
     })
 }

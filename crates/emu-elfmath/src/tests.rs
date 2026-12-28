@@ -259,3 +259,55 @@ fn packed_as_apple_does() {
     assert_eq!(places, [0, 1, 2, 4, 8, 16, 24, 32]);
     assert_eq!((packed(0, 0), packed(u64::MAX, 8)), (None, None));
 }
+
+/// `n` as signed LEB128.
+fn leb(n: i64, to: &mut std::vec::Vec<u8>) {
+    let mut n = n;
+    loop {
+        let (byte, rest) = (n as u8 & 127, n >> 7);
+        if rest == 0 && byte < 64 || rest == -1 && byte >= 64 {
+            return to.push(byte);
+        }
+        to.push(byte | 128);
+        n = rest;
+    }
+}
+
+#[test]
+fn androids_packed_relocations_come_one_by_one() {
+    let table = |numbers: &[i64]| {
+        let mut t = std::vec::Vec::from(*b"APS2");
+        numbers.iter().for_each(|&n| leb(n, &mut t));
+        t
+    };
+    let read = |t: &[u8]| {
+        let mut w = PackedWalk::start(t, 100)?;
+        let mut all = std::vec::Vec::new();
+        while w.left() != 0 {
+            all.push(w.next(t).map(|r| (r.at, r.info, r.addend as i64))?);
+        }
+        Some(all)
+    };
+    // Three that share step and kind, with an addend each; an empty group; two with nothing shared and no addends; one
+    // that shares its addend, which adds to the last, now 0.
+    let numbers = [6, 0x1000, 3, 2 | 1 | 8, 8, 1027, 0x4000, 16, -32, 0, 0, 2, 0, 0x100, 1 << 32 | 1025, -8, 257, 1, 4 | 8, -5, 8, 1027];
+    let t = table(&numbers);
+    let expected = [
+        (0x1008, 1027, 0x4000),
+        (0x1010, 1027, 0x4010),
+        (0x1018, 1027, 0x3ff0),
+        (0x1118, 1 << 32 | 1025, 0),
+        (0x1110, 257, 0),
+        (0x1118, 1027, -5),
+    ];
+    assert_eq!(read(&t).as_deref(), Some(&expected[..]));
+    for short in 0..t.len() {
+        assert_eq!(read(&t[..short]), None, "{short} bytes");
+    }
+    assert_eq!(PackedWalk::start(&t, 5), None, "more than there is room for");
+    assert_eq!(read(&table(&[-1, 0])), None, "2^64 - 1 of them");
+    let mut long = std::vec::Vec::from(*b"APS2");
+    long.extend([255; 10]);
+    assert_eq!(read(&long), None, "a number that doesn't end");
+    assert_eq!(read(&table(&[0, 0])), Some(std::vec![]));
+}
