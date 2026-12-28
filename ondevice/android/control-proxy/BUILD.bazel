@@ -23,6 +23,9 @@ android_app_module(
         "//ondevice/android/prototype-compose",
         "//ondevice/android/prototype-saved",
     ],
+    # One JVM took about 2 minutes on GitHub's runners, and over the limit of 300 s when R8 shrinks the two prototype
+    # app templates beside it.
+    shards = 4,
     test_jvm_flags = ["--add-opens=java.base/java.time=ALL-UNNAMED"],
     test_srcs_dirs = ["src/testCompatibility"],
     test_deps = [
