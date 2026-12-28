@@ -13,22 +13,23 @@
 use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::apps::Adb;
 use sim_android::{Android, Device};
 use sim_core::app_ops::{self as ops, Command, Op};
 use sim_core::error_detail::coded;
+use sim_core::notification_feed::{Arrival, Cursor, package_of};
 use sim_core::notification_policy as np;
 use sim_core::notifications::{self as notes, Look, Notification};
 use sim_core::platform::Platform;
 
 use crate::android_ime::{Agent, DeviceAgent};
-use crate::params::{app_param, opt_bool, str_param};
+use crate::params::{app_param, opt_bool, opt_whole, str_param};
 
 /// The methods this module serves.
-pub(crate) const METHODS: [&str; 4] = ["app_ops", "notification_policy", "notifications", "notification_post"];
+pub(crate) const METHODS: [&str; 5] = ["app_ops", "notification_policy", "notifications", "notifications_watch", "notification_post"];
 
 /// How long one command may take.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -171,6 +172,21 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             (
                 |_: &mut ()| Ok((list_request(p)?, d.adb_stock(android)?)),
                 |_: &mut (), (req, adb): (ListRequest, Adb)| notifications_run(&adb, &req),
+            ),
+        ),
+        "notifications_watch" => crate::backend::run(
+            "notifications_watch",
+            Platform::Android,
+            p,
+            &mut (),
+            |_| api,
+            (
+                |_: &mut ()| native_check(d, android, watch_request(p)),
+                |_: &mut (), (req, agent): (WatchRequest, DeviceAgent)| run_native(&agent, |g| notifications_watch(g, &req, WATCH_POLL)),
+            ),
+            (
+                |_: &mut ()| Ok((watch_request(p)?, d.adb_stock(android)?)),
+                |_: &mut (), (req, adb): (WatchRequest, Adb)| notifications_watch(&adb, &req, WATCH_POLL),
             ),
         ),
         "notification_post" => crate::backend::run(
@@ -454,6 +470,38 @@ mod tests {
         assert!(e.contains("lists no notification tagged ci with its text"), "{e}");
     }
 
+    /// #5630: a new one, one posted again and one gone, each app's own, and a wait that ends with one.
+    #[test]
+    fn a_watch_answers_what_the_list_gained_and_lost_after_its_cursor() {
+        let dump = |notes: &[(&str, &str, u64)]| {
+            let records = notes.iter().map(|(app, tag, at)| {
+                format!("    NotificationRecord(0x1: pkg={app} id=1 tag={tag} importance=3 key=0|{app}|1|{tag}|10: Notification(channel=c flags=0x0))\n      mUpdateTimeMs={at}\n")
+            });
+            out(&format!("  Notification List:\n{}", records.collect::<String>()))
+        };
+        let ask = |p: Value, replies: Vec<Result<Value, String>>| {
+            let agent = Scripted::new(replies);
+            let got = run_native(&agent, |g| notifications_watch(g, &watch_request(&p).expect("req"), Duration::ZERO)).expect("read");
+            (got, agent.asked.borrow().len())
+        };
+        let (a, b) = (("a.chat", "x", 5), ("a.mail", "y", 5));
+        let (start, _) = ask(json!({"wait_ms": 60_000}), vec![dump(&[a, b])]);
+        assert_eq!((&start["added"], &start["removed"]), (&json!([]), &json!([])), "it only starts, without a wait");
+        let cursor = start["cursor"].as_str().expect("cursor");
+        let (got, reads) =
+            ask(json!({"cursor": cursor, "wait_ms": 60_000}), vec![dump(&[a, b]), dump(&[("a.chat", "x", 9), ("a.chat", "z", 9)])]);
+        let added: Vec<_> = got["added"].as_array().into_iter().flatten().map(|n| (n["tag"].as_str(), n["again"].as_bool())).collect();
+        assert_eq!((added, reads), (vec![(Some("x"), Some(true)), (Some("z"), Some(false))], 2));
+        assert_eq!(got["removed"], json!([{"key": "0|a.mail|1|y|10", "bundle_id": "a.mail"}]));
+        // Another app's come and go unsaid, and the cursor has them.
+        let (none, _) = ask(json!({"cursor": cursor, "bundle_id": "a.none"}), vec![dump(&[a])]);
+        assert_eq!((&none["added"], &none["removed"]), (&json!([]), &json!([])));
+        let (after, _) = ask(json!({"cursor": none["cursor"]}), vec![dump(&[a])]);
+        assert_eq!(after["removed"], json!([]));
+        assert!(watch_request(&json!({"cursor": "f3|"})).expect_err("another feed's").contains("notifications_watch"));
+        assert!(watch_request(&json!({"wait_ms": "soon"})).expect_err("no number").contains("`wait_ms`"));
+    }
+
     /// A picture is checked on the host, named to `cmd` by its place on the device, and has to be in the notification listed.
     #[test]
     fn a_picture_is_posted_from_the_device_and_read_back() {
@@ -608,6 +656,52 @@ pub(crate) fn notifications_run(g: &impl Guest, req: &ListRequest) -> Result<Val
     let all: Vec<Value> =
         active(g)?.iter().filter(|n| req.package.as_ref().is_none_or(|p| *p == n.package)).map(Notification::to_json).collect();
     Ok(json!({"count": all.len(), "notifications": all}))
+}
+
+/// How often a waiting `notifications_watch` reads the list again.
+const WATCH_POLL: Duration = Duration::from_millis(500);
+/// The longest one call waits, as for the other feeds.
+const MAX_WATCH: Duration = Duration::from_secs(60);
+
+/// `notifications_watch`'s parameters: the app, where the caller's reading stands, and the wait.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WatchRequest {
+    package: Option<String>,
+    cursor: Option<Cursor>,
+    wait: Duration,
+}
+
+pub(crate) fn watch_request(p: &Value) -> Result<WatchRequest, String> {
+    let wait = Duration::from_millis(opt_whole(p, "wait_ms")?.unwrap_or(0)).min(MAX_WATCH);
+    Ok(WatchRequest { package: package(p)?, cursor: str_param(p, "cursor").map(Cursor::parse).transpose()?, wait })
+}
+
+/// `notifications_watch` on either path (#5630): what the list gained and lost after the cursor. The
+/// cursor is of the whole list, whatever app is asked for, so a caller can ask for another with it.
+fn notifications_watch(g: &impl Guest, req: &WatchRequest, poll: Duration) -> Result<Value, String> {
+    let deadline = Instant::now() + req.wait;
+    let of_app = |package: Option<&str>| req.package.is_none() || package == req.package.as_deref();
+    loop {
+        let list: Vec<Value> = active(g)?.iter().map(Notification::to_json).collect();
+        let now = Cursor::of(&list);
+        let Some(then) = &req.cursor else {
+            return Ok(json!({"cursor": now.encode(), "added": [], "removed": []}));
+        };
+        let mut added = Vec::new();
+        for mut n in list.into_iter().filter(|n| of_app(n["bundle_id"].as_str())) {
+            if let Some(how) = then.arrival(&n) {
+                n["again"] = json!(how == Arrival::Again);
+                added.push(n);
+            }
+        }
+        let gone = then.gone(&now).map(|key| (key, package_of(key))).filter(|(_, package)| of_app(*package));
+        let removed: Vec<Value> = gone.map(|(key, package)| json!({"key": key, "bundle_id": package})).collect();
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !added.is_empty() || !removed.is_empty() || left.is_zero() {
+            return Ok(json!({"cursor": now.encode(), "added": added, "removed": removed}));
+        }
+        std::thread::sleep(poll.min(left));
+    }
 }
 
 /// `notification_post`'s parameters, checked before anything reaches the device.
