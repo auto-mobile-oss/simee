@@ -50,6 +50,7 @@ jobs:
           CONFIG: ${{ matrix.where == 'grotz' && '--config=rbe-android' || '--config=cache --jobs=64' }}
           WHERE: ${{ matrix.where }}
         run: |
+          set -o pipefail
           run() {
             local name=$1 start=$SECONDS rc=0; shift
             export BAZEL_FLAGS="$CONFIG $* --config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --profile=$RUNNER_TEMP/$name.json.gz --test_output=errors --keep_going"
