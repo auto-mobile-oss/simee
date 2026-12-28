@@ -282,7 +282,7 @@
 - `runtime_label.rs` (how a runtime id reads in a list: `iOS 26.5`, `iOS 27.2 (iPhone19.4)`, `Android 36 · google_apis`)
 - `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
 - `safe_area.rs` (a device's safe area as the running OS reports it, #190: the insets a full-screen app keeps clear of, the cutout and where the numbers came from, for `safe_area` and the desktop's overlay)
-- `scratch.rs` (a test's scratch directory, fresh under the temp directory and removed on drop even when the test panics; #2754)
+- `scratch.rs` (a test's scratch directory, fresh under the temp directory and removed on drop even when the test panics; #2754; `Ballast`, a file that fills a small file system for tests of a full disk)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
 - `screen_graph.rs` (an app's screens and the calls between them, learned from the accessibility tree, #4035: matching a frame to a known screen, transitions as selectors with typed text left out, the cheapest path; `nav_graph.rs` is the SDK's);
 - `screen_lock.rs` (Android's screen lock credential, #2473: `locksettings set-pin|set-password|clear` commands, a request that never prints or logs its credential, and the reading of output that exits 0 on failure)
