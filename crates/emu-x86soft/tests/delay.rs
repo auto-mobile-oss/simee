@@ -282,7 +282,7 @@ fn an_interrupt_waits_a_millisecond_at_most() {
 #[test]
 #[ignore = "throwaway"]
 fn soak() {
-    for round in 0..10 {
+    for round in 0..3 {
         for what in ["a page of nop", "a page of nop, written each time"] {
             let arm = ARMS.iter().find(|a| a.what == what).expect("an arm");
             let all = delays(Engine::Translate, arm, 200_000);

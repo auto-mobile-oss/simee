@@ -661,15 +661,20 @@ impl Books {
 
     /// Empties the oldest region, whose blocks are all cleared out. Which one it was.
     pub fn empty_oldest(&mut self) -> u32 {
+        let t0 = std::time::Instant::now();
         let oldest = self.regions.evict();
         let region = &mut self.region[oldest as usize];
         debug_assert_eq!(self.cleared, region.blocks.len());
+        let (had, pages) = (region.blocks.len(), self.pages.len());
         region.blocks.clear();
         region.exits.clear();
         region.spots.clear();
+        let t1 = std::time::Instant::now();
         self.index.clear(oldest as usize);
+        let t2 = std::time::Instant::now();
         self.cleared = 0;
         self.sweep_pages();
+        println!("EMPTY {had} blocks {:?}, index {:?}, {pages} pages of {} {:?}", t1 - t0, t2 - t1, self.pages.capacity(), t2.elapsed());
         self.evictions = self.evictions.wrapping_add(1);
         oldest
     }

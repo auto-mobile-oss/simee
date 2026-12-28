@@ -711,8 +711,11 @@ impl Vcpu<'_> {
                     Err(Refused::Full(seen)) => {
                         // Nobody is in there, and whoever comes back forgets the way first. Of several vCPUs that found
                         // it full, one makes room.
+                        let t0 = std::time::Instant::now();
                         let stopped = grace.exclusive(cpu, &|c| code.poke(c));
+                        let t1 = std::time::Instant::now();
                         bus.counters.evictions += u64::from(!cache.evict(&stopped, seen, &code).gone().is_empty());
+                        println!("FULL stop {:?}, evict {:?}", t1 - t0, t1.elapsed());
                     }
                     Err(Refused::Changed) => return Made::Changed,
                     Err(Refused::Broken) => return Made::NotNow,
