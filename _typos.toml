@@ -114,6 +114,8 @@ extend-ignore-re = [
 x_optin = "x_optin"
 # AccessKit's API name (`NodeRef::labelled_by`), British spelling upstream.
 labelled_by = "labelled_by"
+# The NFS server's command (scripts/check-volumes.sh).
+exportfs = "exportfs"
 # A field of AboutLibraries' notices (bazel/android/notices.py).
 organisationUrl = "organisationUrl"
 # KVM's flag, misspelled in the kernel's own header (crates/emu-kvm/src/x86.rs).

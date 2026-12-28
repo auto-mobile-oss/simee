@@ -59,14 +59,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "doctor",
         "",
-        "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches \
-         the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
+        "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it \
+         removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
          {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
          home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
          named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free \
-         disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
+         disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each \
+         one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
     ),
@@ -1626,7 +1627,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "What happens to the broker's sessions as a feed (#5461), a long poll like failures_watch's: without a cursor it answers {cursor, events: []} (where the feed stands now; `sessions` has the past); \
          with the cursor, the events after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. `session` takes only that session's. An event is `opened`, `closed` (by `session_close`), `lapsed` \
          (`reason` `idle_timeout` or `owner_lapsed`), `device_lost` (its emulator exited without being stopped, or the device was deleted) or `recovered` (its device lease was gone after a restart and was taken again), with at_ms, session \
-         (which names its receipt: `session_status`), device, platform, owner and label; an end also has the `reason`, `clean` and `reset_reason` of its `session_close`, and comes when the device is free again, after its reset. \
+         (which names its receipt: `session_status`), device, platform, owner (the name its client gave, else the lease's) and label; an end also has the `reason`, `clean` and `reset_reason` of its `session_close`, and comes when the device is free again, after its reset. \
          While a call waits, the open sessions' devices are looked at every 2 s. The events are kept with their sessions (30 days after the end) and outlive the server. At most 500 an answer (more: true says call again); missed_possible: true says \
          the cursor is older than what is kept. Needs no device",
     ),
@@ -9775,6 +9776,11 @@ pub(crate) mod tests {
             .map(|h| json!([h["form_factor"], h["booted"], h["held"], h["reusable"]]))
             .collect();
         assert_eq!(json!(counts), json!([["phone", 3, 2, 1], ["watch", 1, 0, 1]]));
+        // For a client limited to one of them, the counts are of that one.
+        let mine = call(&mut s, "farm_status", &json!({crate::WITHIN: {"devices": ["farm-lease-b"]}})).expect("status");
+        let android: Vec<_> = mine["headroom"].as_array().into_iter().flatten().filter(|h| h["platform"] == "android").collect();
+        assert_eq!(android.len(), 1, "no watch of its own: {mine}");
+        assert_eq!((&android[0]["booted"], &android[0]["held"], &android[0]["reusable"]), (&json!(1), &json!(1), &json!(0)));
         crate::lease::act_in_test("release", "farm-lease-a", "session:ses_1");
         crate::lease::act_in_test("release", "farm-lease-b", "alice");
     }

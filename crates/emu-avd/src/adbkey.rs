@@ -122,6 +122,32 @@ impl AdbKey {
         Ok(key)
     }
 
+    /// Makes sure `dir` has an `adbkey.pub` for a boot to pass to the guest (#5662): from `adbkey` when only that is there,
+    /// else as a new pair. True when it wrote one. Without it, a device whose first boot comes before adb's own first use is
+    /// not authorized, and an image that takes the key only on its first boot never is.
+    pub fn ensure_public(dir: &Path) -> Result<bool, String> {
+        AdbKey::ensure_public_with(dir, AdbKey::generate)
+    }
+
+    /// [`AdbKey::ensure_public`] with the key maker passed in, as [`AdbKey::load_or_create_with`] has it.
+    fn ensure_public_with(dir: &Path, make: impl FnOnce() -> Result<AdbKey, String>) -> Result<bool, String> {
+        if matches!(crate::debug_boot::host_key(dir), crate::debug_boot::HostKey::Public(_)) {
+            return Ok(false);
+        }
+        let private = dir.join("adbkey");
+        // An adb server that starts at the same moment may still be writing its own.
+        let key = if private.exists() {
+            read_key_settling(&private, 10, Duration::from_millis(50))?
+        } else {
+            AdbKey::load_or_create_with(dir, make)?
+        };
+        let public = dir.join("adbkey.pub");
+        match write_new(&public, format!("{}\n", key.public_line()).as_bytes(), 0o644) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("{}: {e}", public.display())),
+            _ => Ok(true),
+        }
+    }
+
     /// The host's key ([`android_dir`]), loaded once per process.
     pub fn host() -> Result<Arc<AdbKey>, String> {
         let dir = android_dir().ok_or("no home directory for adb's key (ANDROID_USER_HOME and HOME are unset)")?;
@@ -192,6 +218,29 @@ mod tests {
         assert_eq!(android_dir_in(&vars(&[("ANDROID_USER_HOME", "/u")])), Some(PathBuf::from("/u")), "no HOME needed");
         assert_eq!(android_dir_in(&vars(&[("USERPROFILE", "p")])), Some(PathBuf::from("p").join(".android")));
         assert_eq!(android_dir_in(&vars(&[])), None);
+    }
+
+    #[test]
+    fn a_boot_finds_a_public_key_whatever_the_host_had() {
+        let line = AdbKey::from_pem(PEM).expect("key").public_line().split(' ').next().expect("base64").to_owned();
+        let public = |dir: &Path| std::fs::read_to_string(dir.join("adbkey.pub")).expect("adbkey.pub");
+        let never = || -> Result<AdbKey, String> { panic!("the host has a key") };
+        // Nothing: the pair is made, and the next boot leaves it alone.
+        let dir = scratch("ensure");
+        assert_eq!(AdbKey::ensure_public_with(&dir, || AdbKey::from_pem(PEM)), Ok(true));
+        assert!(public(&dir).starts_with(&line) && dir.join("adbkey").is_file());
+        assert_eq!(AdbKey::ensure_public_with(&dir, never), Ok(false));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Only the private key: its public line.
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("adbkey"), PEM).expect("adbkey");
+        assert_eq!(AdbKey::ensure_public_with(&dir, never), Ok(true));
+        assert!(public(&dir).starts_with(&line));
+        // adb's own is kept as it is.
+        std::fs::write(dir.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
+        assert_eq!(AdbKey::ensure_public_with(&dir, never), Ok(false));
+        assert_eq!(public(&dir), "QAAAAB== user@host\n");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

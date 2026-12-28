@@ -1837,6 +1837,7 @@ class DoctorResult(TypedDict):
     macos: Dict[str, Any]
     os: Literal["mac_os", "linux", "windows"]
     summary: DoctorResultSummary
+    volumes: List[DoctorResultVolumesItem]
     xcode: Dict[str, Any]
 
 
@@ -1884,6 +1885,25 @@ class DoctorResultSummary(TypedDict):
     ok: float
     ready: bool
     warn: float
+
+
+class DoctorResultVolumesItem(TypedDict):
+    case_sensitive: Optional[bool]
+    clones: Optional[bool]
+    exec: Optional[bool]
+    free_bytes: Optional[float]
+    fsync: Optional[bool]
+    holes: Optional[bool]
+    kind: Optional[str]
+    locks: Optional[Union[Literal["work"], Literal["refused"], Literal["shared"]]]
+    modes: Optional[bool]
+    network: Optional[bool]
+    path: str
+    problem: Optional[str]
+    punch: Optional[bool]
+    rename: Optional[bool]
+    sockets: Optional[bool]
+    uses: List[Literal["avd", "sdk", "state", "cache"]]
 
 
 class _DragAndDropResult(TypedDict):
