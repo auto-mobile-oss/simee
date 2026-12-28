@@ -247,7 +247,8 @@ fn sync_dir(dir: &Path) {
     }
 }
 
-fn free_bytes(path: &Path) -> Option<u64> {
+/// What the file system of `path`, or of its nearest directory that exists, has free.
+pub fn free_bytes(path: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         path.ancestors().find_map(|p| rustix::fs::statvfs(p).ok()).map(|s| s.f_bavail.saturating_mul(s.f_frsize))
@@ -261,7 +262,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 
 /// Tries a clone and a hole in the nearest directory of `home` that exists. `like` is a file of
 /// the AVD: a clone works only within one volume.
-fn abilities(home: &Path, like: &Path) -> Abilities {
+pub fn abilities(home: &Path, like: &Path) -> Abilities {
     let Some(dir) = home.ancestors().find(|p| p.is_dir()) else { return Abilities::default() };
     static N: AtomicU64 = AtomicU64::new(0);
     let probe = dir.join(format!(".simee-probe-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -277,7 +278,7 @@ fn abilities(home: &Path, like: &Path) -> Abilities {
 }
 
 /// Fails unless both files hold the same bytes; several threads read them a piece at a time.
-fn same_bytes(a: &Path, b: &Path) -> Result<()> {
+pub fn same_bytes(a: &Path, b: &Path) -> Result<()> {
     let (fa, fb) = (File::open(a).map_err(io_at(a))?, File::open(b).map_err(io_at(b))?);
     let len = fa.metadata().map_err(io_at(a))?.len();
     let mut same = len == fb.metadata().map_err(io_at(b))?.len();
@@ -668,7 +669,7 @@ impl Env {
 }
 
 /// A name for the move of `name` from `from` to `to`: FNV-1a, enough to tell plans apart.
-fn token(name: &str, from: &Path, to: &Path) -> String {
+pub fn token(name: &str, from: &Path, to: &Path) -> String {
     let text = format!("{name}\n{}\n{}", from.display(), to.display());
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
     format!("{hash:016x}")

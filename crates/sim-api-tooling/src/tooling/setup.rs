@@ -347,6 +347,14 @@ pub fn plan(v: &SetupView, o: &Options) -> Result<Value, String> {
     Ok(plan_json(&p, &token, &probe))
 }
 
+/// Makes the directory `xcode_install` installs into: `xcodes` refuses one that isn't there (#5612).
+fn make_directory(s: &Step) -> Result<(), String> {
+    let Some(dir) = (s.id == "xcode_install").then(|| s.argv.iter().skip_while(|a| *a != "--directory").nth(1)).flatten() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't make the directory {dir}: {e}"))
+}
+
 /// `tooling_setup`: the reviewed plan, run.
 pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     let Some(given) = o.plan_token.as_deref() else {
@@ -408,7 +416,14 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         call_step("setup", i as u64, total, s.what.clone());
         let started = unix(SystemTime::now());
         // A cancelled call starts nothing more.
-        let outcome = if call_canceled() { Exec::Cancelled } else { (v.exec)(s) };
+        let outcome = if call_canceled() {
+            Exec::Cancelled
+        } else {
+            match make_directory(s) {
+                Ok(()) => (v.exec)(s),
+                Err(tail) => Exec::Failed { status: "not started".into(), tail },
+            }
+        };
         let mut r = entry("done");
         match &outcome {
             Exec::Done => {}

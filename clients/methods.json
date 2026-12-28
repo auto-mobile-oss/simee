@@ -11272,9 +11272,18 @@
     },
     {
       "deprecated": null,
-      "description": "Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call",
+      "description": "Move a shut-down device to the directory `to` (absolute, on any volume): Android, an AVD directory, for a simee run with that `--avd-dir`; iOS, a device set, for `--ios-device-set`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while the device runs, or when `to` has a device of that name. Android: its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. iOS: CoreSimulator gives the copy a UDID of its own (`udid`); its apps, their containers and settings come along, and `repathed.left` names files that still hold the old path. A golden or a linked simulator is refused. A long call",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -11293,6 +11302,10 @@
             ],
             "type": "string"
           },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
           "to": {
             "type": "string"
           }
@@ -11306,6 +11319,9 @@
       "name": "relocate",
       "output_schema": {
         "properties": {
+          "backend_used": {
+            "type": "string"
+          },
           "blocked": {
             "type": "string"
           },
@@ -11332,6 +11348,9 @@
           "executed": {
             "type": "boolean"
           },
+          "fallback_reason": {
+            "type": "string"
+          },
           "files": {
             "type": "number"
           },
@@ -11356,10 +11375,81 @@
           "plan_token": {
             "type": "string"
           },
+          "previous_udid": {
+            "type": "string"
+          },
+          "relocated": {
+            "properties": {
+              "checkpoint_failed": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "checkpointed": {
+                "type": "number"
+              },
+              "files": {
+                "type": "number"
+              },
+              "links": {
+                "type": "number"
+              },
+              "reindexed": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "relocate_s": {
+                "type": "number"
+              },
+              "verified": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "files",
+              "links",
+              "checkpointed",
+              "verified",
+              "relocate_s"
+            ],
+            "type": "object"
+          },
+          "repathed": {
+            "properties": {
+              "dropped": {
+                "type": "number"
+              },
+              "files": {
+                "type": "number"
+              },
+              "left": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "links": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "files",
+              "links",
+              "dropped",
+              "left"
+            ],
+            "type": "object"
+          },
           "resumes": {
             "type": "boolean"
           },
           "to": {
+            "type": "string"
+          },
+          "udid": {
             "type": "string"
           }
         },
@@ -11379,9 +11469,10 @@
         ],
         "type": "object"
       },
-      "parameters": "device, to, dry_run?(true), plan_token?",
+      "parameters": "device, to, dry_run?(true), plan_token?; iOS: set?, backend?(auto|native|stock)",
       "platforms": [
-        "Android"
+        "Android",
+        "iOS"
       ],
       "toolsets": [
         "lifecycle"
