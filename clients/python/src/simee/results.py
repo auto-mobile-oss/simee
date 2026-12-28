@@ -1316,6 +1316,22 @@ class CrashAppResult(_CrashAppResult, total=False):
     note: str
 
 
+class _CrashReportsResult(TypedDict):
+    pending: Optional[bool]
+    reports: List[str]
+    unreported: List[CrashReportsResultUnreportedItem]
+
+
+class CrashReportsResult(_CrashReportsResult, total=False):
+    pending_unknown: str
+
+
+class CrashReportsResultUnreportedItem(TypedDict):
+    pid: float
+    process: str
+    reason: str
+
+
 class _CreateResult(TypedDict):
     available: bool
     device_type_id: str

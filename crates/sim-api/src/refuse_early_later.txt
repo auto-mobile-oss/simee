@@ -49,7 +49,6 @@ containers
 content_size
 contrast_check
 crash_app
-crash_reports
 ctrlproxy
 defaults_read
 defaults_write
