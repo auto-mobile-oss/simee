@@ -1542,7 +1542,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "host_app",
         "apk, activity?, steps?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
-        "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). \
+        "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
@@ -3659,7 +3659,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or \
          an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. \
          With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply \
-         presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all \
+         presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all \
          dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
          unless it was open (iOS closes it with Home), and find and wait on Android open nothing. \
          Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \

@@ -50,7 +50,8 @@ struct Request {
 
 impl Request {
     fn parse(p: &Value) -> Result<Request, String> {
-        let apk = optional_path(p, "apk")?.ok_or("`host_app` needs `apk`, the app's APK file on this host")?;
+        let apk = optional_path(p, "apk")?
+            .ok_or("`host_app` needs `apk`, the app's APK or bundle (.apkm, .xapk, .apks, or a directory of splits) on this host")?;
         let activity = str_param(p, "activity").map(str::to_owned);
         if activity.as_deref().is_some_and(|a| !a.contains('.') || a.contains(['/', ' '])) {
             return Err("`activity` is a class name with its package, such as com.example.MainActivity".into());
@@ -110,7 +111,7 @@ fn run_with(host: &Host, compiler: Compiler<'_>, sandbox: FindSandbox<'_>, p: &V
         p,
         &mut (),
         |_| None,
-        (|_: &mut ()| span("start.check", || check(host, sandbox, &req)), |_: &mut (), found| act(host, compiler, &req, found)),
+        (|_: &mut ()| check(host, sandbox, &req), |_: &mut (), found| act(host, compiler, &req, found)),
         (
             |_: &mut ()| {
                 Err::<(), String>("host_app has no stock path yet: do the steps on a booted device with launch, act and observe".into())
@@ -125,6 +126,8 @@ struct Found {
     build: &'static Build,
     runtime: Option<PathBuf>,
     image: PathBuf,
+    /// The APK, or a copy ART can map; for a bundle, a directory with its APKs.
+    apk: PathBuf,
     /// The APK's own native libraries that won't load.
     libraries: Vec<StoodIn>,
     sandbox: Option<Sandbox>,
@@ -132,10 +135,17 @@ struct Found {
 
 fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, String> {
     let build = host.support()?;
-    if !req.apk.is_file() {
-        return Err(format!("apk {} isn't a file", req.apk.display()));
+    if !req.apk.exists() {
+        return Err(format!("apk {} isn't there", req.apk.display()));
     }
-    let libraries: Vec<StoodIn> = app::not_loaded(&req.apk).map_err(|e| e.to_string())?.iter().map(|l| StoodIn::library(l)).collect();
+    let copy = || app::mappable(&req.apk, &cache(host), &crate::progress::call_canceled);
+    let apk = span("start.mappable_copy", copy).map_err(|e| e.to_string())?;
+    span("start.check", || check_copy(host, sandbox, req, build, apk))
+}
+
+/// The rest of it, on what ART will map.
+fn check_copy(host: &Host, sandbox: FindSandbox<'_>, req: &Request, build: &'static Build, apk: PathBuf) -> Result<Found, String> {
+    let libraries: Vec<StoodIn> = app::not_loaded(&apk).map_err(|e| e.to_string())?.iter().map(|l| StoodIn::library(l)).collect();
     let unknown: Vec<&str> = libraries.iter().filter(|l| l.harmless().is_none()).map(|l| l.name.as_str()).collect();
     if req.strict && !unknown.is_empty() {
         return Err(format!("strict: the APK has native libraries that don't load on this host (issue 5573): {}", unknown.join(", ")));
@@ -143,17 +153,22 @@ fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, 
     let sandbox = if req.sandbox { Some(sandbox().map_err(|e| e.to_string())?) } else { None };
     let runtime = host.installed_runtime(build, req.install)?;
     let image = host.image(build.profile, req.system_image.as_deref(), req.install)?;
-    Ok(Found { build, runtime, image, libraries, sandbox })
+    Ok(Found { build, runtime, image, apk, libraries, sandbox })
+}
+
+/// What this method makes once and keeps.
+fn cache(host: &Host) -> PathBuf {
+    host.sdk_root.join("simee/host-art/host-app")
 }
 
 fn act(host: &Host, compiler: Compiler<'_>, req: &Request, mut found: Found) -> Result<Value, String> {
     let libraries = std::mem::take(&mut found.libraries);
     let build = found.build;
-    let ready = ready(host, compiler, &req.apk, found)?;
+    let ready = ready(host, compiler, found)?;
     launch(host, req, build, libraries, &ready)
 }
 
-fn ready(host: &Host, compiler: Compiler<'_>, apk: &Path, found: Found) -> Result<Ready, String> {
+fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, String> {
     let text = |e: emu_hostart::Error| e.to_string();
     let canceled = &crate::progress::call_canceled;
     let profile = found.build.profile;
@@ -163,10 +178,8 @@ fn ready(host: &Host, compiler: Compiler<'_>, apk: &Path, found: Found) -> Resul
         let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
         Ok::<_, String>((framework, resources))
     })?;
-    let cache = host.sdk_root.join("simee/host-art/host-app");
-    let native = span("start.native", || app::native(&cache, compiler, canceled)).map_err(text)?;
-    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: PathBuf::new() };
-    ready.apk = span("start.mappable_copy", || app::mappable(apk, &cache, canceled)).map_err(text)?;
+    let native = span("start.native", || app::native(&cache(host), compiler, canceled)).map_err(text)?;
+    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: found.apk };
     let work = WorkDir::new(&host.work_root)?;
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     ready.stubs = span("start.stubs", || app::stubs(&ready.host(), &dir, compiler)).map_err(text)?;
@@ -188,7 +201,7 @@ impl Staying {
         let req = Request::parse(&json!({"apk": apk, "steps": []}))?;
         let mut found = check(&host, &Sandbox::of_host, &req)?;
         let libraries = std::mem::take(&mut found.libraries);
-        Ok(Staying { ready: ready(&host, &app::find_compiler, apk, found)?, work: WorkDir::new(&host.work_root)?, libraries })
+        Ok(Staying { ready: ready(&host, &app::find_compiler, found)?, work: WorkDir::new(&host.work_root)?, libraries })
     }
 
     /// The APK's native libraries that don't load here.
@@ -241,7 +254,6 @@ struct Ready {
     sandbox: Option<Sandbox>,
     /// What answers the framework's missing natives.
     stubs: PathBuf,
-    /// The APK, or a copy ART can map.
     apk: PathBuf,
 }
 

@@ -284,6 +284,9 @@ def _unit_tests(
         args = ["$(rlocationpath :tests_jvm)", "_main/" + native.package_name()] + (["--android", _RUNNER] if android else []),
         data = [":tests_jvm"],
         shard_count = shards if shards > 1 else None,
+        # On grotz a machine runs 16 actions at once whatever each needs. These JVMs keep up to two cores busy
+        # (2026-12-28, docs/bazel.md), so each takes two of the 16 places.
+        exec_properties = {"min-cores": "2"} if android else {},
         tags = tags,
     )
 
