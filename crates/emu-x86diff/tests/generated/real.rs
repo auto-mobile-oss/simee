@@ -44,6 +44,19 @@ fn cut(case: &Case) -> Option<(usize, &'static str)> {
     own.into_iter().chain([of(&left)]).flatten().min_by_key(|(n, _)| *n)
 }
 
+/// A number from the environment: the nightly run asks for more cases, and for other ones each night.
+fn asked(name: &str, otherwise: u64) -> u64 {
+    std::env::var(name).map_or(otherwise, |n| n.parse().unwrap_or_else(|e| panic!("{name}={n}: {e}")))
+}
+
+fn cases_asked() -> u64 {
+    asked("EMU_X86DIFF_CASES", 100)
+}
+
+fn seed_asked() -> u64 {
+    asked("EMU_X86DIFF_SEED", 1)
+}
+
 /// Compares `cases` of each form and prints the report. Every form was compared, but those listed.
 fn compare(cases: u64) {
     if kvm().is_none() {
@@ -55,11 +68,12 @@ fn compare(cases: u64) {
     assert_eq!(o.writes, [(0x47f8, vec![3, 0, 0, 0, 0, 0, 0, 0])]);
 
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let plan = Plan { modes: vec![Mode::Bits64], groups: GROUPS.to_vec(), cases, threads, cut, ..Plan::default() };
+    let seed = seed_asked();
+    let plan = Plan { modes: vec![Mode::Bits64], groups: GROUPS.to_vec(), cases, seed, threads, cut, ..Plan::default() };
     let real = || Kvm::new().map(|k| Box::new(k) as Box<dyn Engine>).map_err(|e| e.to_string());
     let generated = || Ok(Box::new(Generated::new()) as Box<dyn Engine>);
     let report = campaign::run(&plan, &real, &generated, if is_amd() { &on_amd } else { &leeway }).expect("both engines");
-    println!("{}\n{report}", host_cpu());
+    println!("{}, EMU_X86DIFF_SEED={seed}\n{report}", host_cpu());
     assert!(report.passed());
     // A case that is cut short excuses its form, so ask which were.
     let listed: Vec<&str> = LEFT.split_whitespace().collect();
@@ -348,7 +362,7 @@ fn a_store_faults_unless_an_exception_holds_it_back() {
 
 #[test]
 fn generated_code_agrees_with_the_cpu() {
-    compare(std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100));
+    compare(cases_asked());
 }
 
 #[test]
@@ -420,10 +434,10 @@ fn near_each_other(rng: &mut Rng) -> Case {
 fn accesses_with_one_check_agree_with_the_cpu() {
     let Some(mut kvm) = kvm() else { return };
     let mut generated = Generated::new();
-    let times = std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(100);
+    let (times, seed) = (cases_asked(), seed_asked());
     let (mut faults, mut wrong) = (0, Vec::new());
     for n in 0..times * 10 {
-        let mut rng = Rng::new(Rng::derive(4840, n));
+        let mut rng = Rng::new(Rng::derive(4839 + seed, n));
         let cases: Vec<Case> = (0..64).map(|_| near_each_other(&mut rng)).collect();
         for ((case, real), own) in cases.iter().zip(kvm.run(&cases)).zip(generated.run(&cases)) {
             faults += u64::from(matches!(real.end, End::Vector { vector, .. } if vector != 3));
