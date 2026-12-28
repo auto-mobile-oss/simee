@@ -1760,6 +1760,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("wear", |p| unless_native(p, || crate::wear::request(p).map(drop))),
     ("ble_peripheral", |p| crate::ble_peripheral::request(p).map(drop)),
     ("window_mode", |p| unless_native(p, || crate::tasks::request(p).map(drop))),
+    ("crash_reports", crate::android_crash::crash_reports_request),
     ("failures_watch", crate::android_crash::failures_watch_request),
     ("logs_watch", |p| crate::android_logs::watch_request(p).map(drop)),
     ("stand_ins", |p| crate::android_stand_ins::app(p).map(drop)),
