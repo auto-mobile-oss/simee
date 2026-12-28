@@ -43,13 +43,23 @@ for arm in stock sleep; do
   mode=emu; [ "$arm" = sleep ] || mode=emu:EMU_GUEST_WAITS=stock
   BOOT_TIMEOUT=300 android_boot "$mode" "$avd" "$port" "$out/$arm-emu.log" -accel on -gpu lavapipe || { echo "NOBOOT $arm"; "$BENCH_ADB" devices; tail -5 "$out/$arm-emu.log"; android_stop "$BOOT_PID" "$port"; continue; }
   echo "BOOT $arm $BOOT_S s; $(grep -c 'sleeps while it waits' "$out/$arm-emu.log") libraries sleep"
-  sleep 90
+  sleep 60
+  if [[ $2 = *wear* ]]; then
+    # On its charger a watch shows only its charging screen, and off it it soon sleeps.
+    sh_ settings put system screen_off_timeout 3600000
+    sh_ settings put global stay_on_while_plugged_in 0
+    for c in "power ac off" "power status discharging" "power capacity 90"; do "$BENCH_ADB" -s "$serial" emu $c; done
+    sleep 3
+    sh_ input keyevent WAKEUP; sleep 2; sh_ input keyevent HOME; sleep 2
+    echo "POWER $arm $(sh_ dumpsys battery | grep -E 'powered|status|level' | xargs); $(sh_ dumpsys power | grep -m1 mWakefulness=)"
+  fi
+  sleep 25
   shot "$arm-home"
   echo "HOME $arm $(sh_ cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1); focus: $(sh_ dumpsys window | grep -m1 mCurrentFocus)"
   echo "SETTINGS $arm $(sh_ cmd package resolve-activity --brief -a android.settings.SETTINGS | tail -1)"
   scene idle sleep 30
   if [[ $2 = *tv* ]]; then scene home-keys keys DPAD_RIGHT DPAD_RIGHT DPAD_LEFT DPAD_LEFT DPAD_DOWN DPAD_UP
-  else scene home-vertical drag 50 85 50 25; sh_ input keyevent HOME; sleep 2; scene home-horizontal drag 85 50 15 50; fi
+  else scene home-vertical drag 50 85 50 25; sh_ input keyevent HOME; sleep 2; scene home-horizontal drag 85 50 15 50; sh_ input keyevent WAKEUP; sh_ input keyevent HOME; sleep 2; fi
   sh_ am start -W -a android.settings.SETTINGS | grep -E "Status|Activity|TotalTime|Error" | xargs
   sleep 10
   shot "$arm-settings-open"
