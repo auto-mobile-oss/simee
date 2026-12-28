@@ -66,6 +66,8 @@ jobs:
           # The runner's own avdmanager, in this SDK: it uses the one it is in.
           mkdir -p "$ANDROID_HOME/cmdline-tools"
           cp -R /usr/local/lib/android/sdk/cmdline-tools/latest "$ANDROID_HOME/cmdline-tools/latest"
+          # avdmanager makes no AVD without the stock emulator's package.
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator > sdkmanager.log || { tail -5 sdkmanager.log; exit 1; }
           df -h "$RUNNER_TEMP"
       - name: Boot it everywhere
         run: scripts/ci/storage-boot.sh target/release/simee storage
