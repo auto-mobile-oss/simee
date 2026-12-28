@@ -2071,18 +2071,14 @@ type FailuresWatchResultFailuresItem struct {
 
 // FarmCeilingResult is part of a result.
 type FarmCeilingResult struct {
-	Android      *float64                      `json:"android"`
-	AndroidBoots *float64                      `json:"android_boots"`
-	AndroidVcpus *float64                      `json:"android_vcpus"`
-	ByFormFactor FarmCeilingResultByFormFactor `json:"by_form_factor"`
-	Ceiling      *float64                      `json:"ceiling"`
-	Ios          *float64                      `json:"ios"`
-	IosBoots     *float64                      `json:"ios_boots"`
-}
-
-// FarmCeilingResultByFormFactor is part of a result.
-type FarmCeilingResultByFormFactor struct {
-	Name float64 `json:"name"`
+	Android      *float64           `json:"android"`
+	AndroidBoots *float64           `json:"android_boots"`
+	AndroidVcpus *float64           `json:"android_vcpus"`
+	ByFormFactor map[string]float64 `json:"by_form_factor"`
+	Ceiling      *float64           `json:"ceiling"`
+	Ios          *float64           `json:"ios"`
+	IosBoots     *float64           `json:"ios_boots"`
+	SleepHold    string             `json:"sleep_hold"`
 }
 
 // FarmStatusResult is part of a result.
@@ -2095,6 +2091,7 @@ type FarmStatusResult struct {
 	Queue      []FarmStatusResultQueueItem    `json:"queue"`
 	Recordings *FarmStatusResultRecordings    `json:"recordings"`
 	Running    float64                        `json:"running"`
+	SleepHold  *FarmStatusResultSleepHold     `json:"sleep_hold"`
 }
 
 // FarmStatusResultHeadroomItem is part of a result.
@@ -2146,6 +2143,16 @@ type FarmStatusResultRecordingsBacklog struct {
 	Bytes      float64 `json:"bytes"`
 	Ceiling    float64 `json:"ceiling"`
 	Recordings float64 `json:"recordings"`
+}
+
+// FarmStatusResultSleepHold is part of a result.
+type FarmStatusResultSleepHold struct {
+	Error *string  `json:"error,omitzero"`
+	Held  bool     `json:"held"`
+	Pid   *float64 `json:"pid,omitzero"`
+	// One of "auto", "never".
+	Setting string   `json:"setting"`
+	Since   *float64 `json:"since,omitzero"`
 }
 
 // FaultResult is part of a result.
@@ -5520,6 +5527,36 @@ type PrototypeResultPrototypesItemRevisionsItem struct {
 	TimeMs    float64 `json:"time_ms"`
 }
 
+// PrototypeStampResult is part of a result.
+type PrototypeStampResult struct {
+	Assets        []string `json:"assets"`
+	AssetsMissing []string `json:"assets_missing"`
+	Bytes         float64  `json:"bytes"`
+	DurationMs    float64  `json:"duration_ms"`
+	// One of "asset", "monogram", "template".
+	Icon           string   `json:"icon"`
+	IconBackground string   `json:"icon_background"`
+	Id             string   `json:"id"`
+	Label          string   `json:"label"`
+	LinkScheme     string   `json:"link_scheme"`
+	Package        string   `json:"package"`
+	Path           string   `json:"path"`
+	Permissions    []string `json:"permissions"`
+	// One of "android".
+	Platform         string                       `json:"platform"`
+	Sha256           string                       `json:"sha256"`
+	Signer           string                       `json:"signer"`
+	SplashBackground string                       `json:"splash_background"`
+	Template         PrototypeStampResultTemplate `json:"template"`
+}
+
+// PrototypeStampResultTemplate is part of a result.
+type PrototypeStampResultTemplate struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Sha256 string `json:"sha256"`
+}
+
 // PullFileResult is part of a result.
 type PullFileResult struct {
 	Apks []PullFileResultApksItem `json:"apks,omitzero"`
@@ -6671,15 +6708,17 @@ type SensorResult2 struct {
 // SessionCloseResult is part of a result.
 type SessionCloseResult struct {
 	// One of "reuse", "create".
-	Admission   string                     `json:"admission"`
-	Clean       bool                       `json:"clean"`
-	CloseReason string                     `json:"close_reason"`
-	Created     *bool                      `json:"created,omitzero"`
-	Device      string                     `json:"device"`
-	Installed   []string                   `json:"installed,omitzero"`
-	Lease       SessionCloseResultLease    `json:"lease"`
-	Liveness    SessionCloseResultLiveness `json:"liveness"`
-	Owner       string                     `json:"owner"`
+	Admission     string                     `json:"admission"`
+	AlreadyClosed *bool                      `json:"already_closed,omitzero"`
+	Clean         bool                       `json:"clean"`
+	CloseReason   string                     `json:"close_reason"`
+	Created       *bool                      `json:"created,omitzero"`
+	Device        string                     `json:"device"`
+	Installed     []string                   `json:"installed,omitzero"`
+	Label         *string                    `json:"label,omitzero"`
+	Lease         SessionCloseResultLease    `json:"lease"`
+	Liveness      SessionCloseResultLiveness `json:"liveness"`
+	Owner         string                     `json:"owner"`
 	// One of "android", "ios".
 	Platform    string         `json:"platform"`
 	Receipt     map[string]any `json:"receipt"`
@@ -6688,8 +6727,10 @@ type SessionCloseResult struct {
 	Reset       bool           `json:"reset"`
 	ResetError  *string        `json:"reset_error,omitzero"`
 	ResetLeft   map[string]any `json:"reset_left,omitzero"`
-	Session     string         `json:"session"`
-	// One of "closed".
+	// One of "no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote".
+	ResetReason *string `json:"reset_reason,omitzero"`
+	Session     string  `json:"session"`
+	// One of "closed", "failed".
 	State string `json:"state"`
 }
 
@@ -6703,6 +6744,7 @@ type SessionCloseResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
+	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionHeartbeatResult is part of a result.
@@ -6714,9 +6756,11 @@ type SessionHeartbeatResult struct {
 type SessionOpenResult struct {
 	// One of "reuse", "create".
 	Admission string                    `json:"admission"`
+	Artifacts map[string]any            `json:"artifacts,omitzero"`
 	Created   *bool                     `json:"created,omitzero"`
 	Device    string                    `json:"device"`
 	Installed []string                  `json:"installed,omitzero"`
+	Label     *string                   `json:"label,omitzero"`
 	Lease     SessionOpenResultLease    `json:"lease"`
 	Liveness  SessionOpenResultLiveness `json:"liveness"`
 	Mcp       *SessionOpenResultMcp     `json:"mcp,omitzero"`
@@ -6724,6 +6768,7 @@ type SessionOpenResult struct {
 	// One of "android", "ios".
 	Platform    string                   `json:"platform"`
 	Receipt     SessionOpenResultReceipt `json:"receipt"`
+	Replayed    *bool                    `json:"replayed,omitzero"`
 	Requirement map[string]any           `json:"requirement"`
 	Session     string                   `json:"session"`
 	// One of "open".
@@ -6740,6 +6785,7 @@ type SessionOpenResultLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
+	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionOpenResultMcp is part of a result.
@@ -6757,6 +6803,75 @@ type SessionOpenResultReceipt struct {
 	Session     string         `json:"session"`
 }
 
+// SessionStatusResult is part of a result.
+type SessionStatusResult struct {
+	// One of "reuse", "create".
+	Admission   *string                     `json:"admission,omitzero"`
+	Clean       *bool                       `json:"clean,omitzero"`
+	CloseReason *string                     `json:"close_reason,omitzero"`
+	Device      string                      `json:"device"`
+	Label       *string                     `json:"label,omitzero"`
+	Lease       SessionStatusResultLease    `json:"lease"`
+	Liveness    SessionStatusResultLiveness `json:"liveness"`
+	Owner       string                      `json:"owner"`
+	// One of "android", "ios".
+	Platform    string         `json:"platform"`
+	Receipt     map[string]any `json:"receipt"`
+	Released    *bool          `json:"released,omitzero"`
+	Requirement map[string]any `json:"requirement"`
+	Reset       *bool          `json:"reset,omitzero"`
+	ResetError  *string        `json:"reset_error,omitzero"`
+	ResetLeft   map[string]any `json:"reset_left,omitzero"`
+	// One of "no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote".
+	ResetReason *string `json:"reset_reason,omitzero"`
+	Session     string  `json:"session"`
+	// One of "open", "closed", "failed".
+	State string `json:"state"`
+}
+
+// SessionStatusResult2 is part of a result.
+type SessionStatusResult2 struct {
+	// One of "opening".
+	State string `json:"state"`
+}
+
+// SessionStatusResultLease is part of a result.
+type SessionStatusResultLease struct {
+	Owner string `json:"owner"`
+}
+
+// SessionStatusResultLiveness is part of a result.
+type SessionStatusResultLiveness struct {
+	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
+	IdleS      float64  `json:"idle_s"`
+	OneShot    bool     `json:"one_shot"`
+	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
+}
+
+// SessionWatchResult is part of a result.
+type SessionWatchResult struct {
+	Cursor         string                         `json:"cursor"`
+	Events         []SessionWatchResultEventsItem `json:"events"`
+	MissedPossible *bool                          `json:"missed_possible,omitzero"`
+	More           *bool                          `json:"more,omitzero"`
+}
+
+// SessionWatchResultEventsItem is part of a result.
+type SessionWatchResultEventsItem struct {
+	AtMs   float64 `json:"at_ms"`
+	Clean  *bool   `json:"clean,omitzero"`
+	Device string  `json:"device"`
+	// One of "opened", "closed", "lapsed", "device_lost", "recovered".
+	Event string  `json:"event"`
+	Label *string `json:"label,omitzero"`
+	Owner string  `json:"owner"`
+	// One of "android", "ios".
+	Platform    string  `json:"platform"`
+	Reason      *string `json:"reason,omitzero"`
+	ResetReason *string `json:"reset_reason,omitzero"`
+	Session     string  `json:"session"`
+}
+
 // SessionsResult is part of a result.
 type SessionsResult struct {
 	Sessions []SessionsResultSessionsItem `json:"sessions"`
@@ -6766,16 +6881,24 @@ type SessionsResult struct {
 type SessionsResultSessionsItem struct {
 	// One of "reuse", "create".
 	Admission   *string                            `json:"admission,omitzero"`
+	Clean       *bool                              `json:"clean,omitzero"`
 	CloseReason *string                            `json:"close_reason,omitzero"`
 	Device      string                             `json:"device"`
+	Label       *string                            `json:"label,omitzero"`
 	Lease       SessionsResultSessionsItemLease    `json:"lease"`
 	Liveness    SessionsResultSessionsItemLiveness `json:"liveness"`
 	Owner       string                             `json:"owner"`
 	// One of "android", "ios".
 	Platform    string         `json:"platform"`
 	Receipt     map[string]any `json:"receipt"`
+	Released    *bool          `json:"released,omitzero"`
 	Requirement map[string]any `json:"requirement"`
-	Session     string         `json:"session"`
+	Reset       *bool          `json:"reset,omitzero"`
+	ResetError  *string        `json:"reset_error,omitzero"`
+	ResetLeft   map[string]any `json:"reset_left,omitzero"`
+	// One of "no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote".
+	ResetReason *string `json:"reset_reason,omitzero"`
+	Session     string  `json:"session"`
 	// One of "open", "closed", "failed".
 	State string `json:"state"`
 }
@@ -6790,6 +6913,7 @@ type SessionsResultSessionsItemLiveness struct {
 	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
+	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
 // SetUiStateResult is part of a result.

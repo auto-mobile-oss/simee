@@ -492,6 +492,8 @@ const NEVER: &[&str] = &[
     "pool_drain",
     "pool_delete",
     "device_incidents",
+    "session_status",
+    "session_watch",
     "sessions",
     "session_heartbeat",
     "plan_list",
@@ -499,6 +501,7 @@ const NEVER: &[&str] = &[
     "plan_runs",
     "plan_cancel",
     "prototype_export",
+    "prototype_stamp",
     "record_calls",
     "demo_list",
 ];

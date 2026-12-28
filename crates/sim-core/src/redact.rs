@@ -93,6 +93,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "wake_and_unlock" => &["pin"],
         // The screen lock PIN biometric's Android enroll confirms in Settings (#2473).
         "biometric" => &["pin"],
+        // Whoever has it gets the session back (#5478).
+        "session_open" | "session_status" => &["request_id"],
         _ => &[],
     }
 }
@@ -110,6 +112,8 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("mem_artifact", "content", "a boolean: whether to include contents"),
     ("stream_start", "input", "a boolean: whether the stream takes input"),
     ("record_mark", "label", "a name the caller gives a mark, shown with it"),
+    ("session_open", "label", "a name the caller gives a session"),
+    ("sessions", "label", "the name that picks sessions"),
     ("record_save", "label", "a name the caller gives a saved recording"),
     ("focus_navigate", "label", "the text of the element to focus: what the screen shows, not what is typed"),
     ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
@@ -137,6 +141,8 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("ble_peripheral", "value", "a simulated characteristic's bytes in hex: a test fixture, not typed text"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
     ("prototype_export", "spec", "a prototype's design document, not typed text"),
+    ("prototype_stamp", "spec", "a prototype's design document, not typed text"),
+    ("prototype_stamp", "label", "the name the caller gives the app, shown under its icon"),
     ("prototype", "spec", "a prototype's design document, not typed text"),
     ("locale", "value", "language tags, a region, a time zone or a flag"),
     ("intent", "data", "an intent's data URI; credentials in it are masked by scrub_string"),

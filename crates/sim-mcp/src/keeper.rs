@@ -1,7 +1,7 @@
 //! Heartbeats for the broker sessions a client opened through this server (#5119): `session_heartbeat`
-//! every 2 s from `session_open` until `session_close`, until the session ends some other way, or until
+//! as often as the open's answer says (`liveness.heartbeat_s`, 2 s) from `session_open` until `session_close`, until the session ends some other way, or until
 //! the client's server goes away. The model between two tool calls can't send one itself; a session
-//! nobody calls is still released after its 2 idle minutes.
+//! nobody calls is still released after its idle window.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -27,11 +27,12 @@ impl Keeper {
         Keeper { backend, every, held: Mutex::default() }
     }
 
-    /// Heartbeats `session` until [`Keeper::release`]; `ended` runs if the session ends before, with
-    /// the `session_ended:` error that says why.
-    pub fn hold(&self, session: &str, ended: impl FnOnce(&str) + Send + 'static) {
+    /// Heartbeats the session `opened` answered until [`Keeper::release`]; `ended` runs if the session
+    /// ends before, with the `session_ended:` error that says why.
+    pub fn hold(&self, session: &str, opened: &Value, ended: impl FnOnce(&str) + Send + 'static) {
         let (stop, stopped) = channel::<()>();
-        let (backend, every, params) = (self.backend.clone(), self.every, json!({"session": session}));
+        let every = opened["liveness"]["heartbeat_s"].as_u64().map_or(self.every, |s| Duration::from_secs(s.max(1)));
+        let (backend, params) = (self.backend.clone(), json!({"session": session}));
         let beat = move || {
             while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
                 // Any other failure (a server starting again) may pass: the next one tries again.
@@ -60,19 +61,18 @@ impl Keeper {
 /// A server's backend: the sessions opened through it are heartbeated while the server lives.
 impl Backend for Keeper {
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
-        if method == "session_open"
-            && let Some(key) = ["one_shot", "idle_s"].iter().find(|k| !params[**k].is_null())
-        {
-            return Err(format!(
-                "invalid_requirement: `{key}` is only for the one-shot CLI (`simee session-open`): this server heartbeats the session, \
-                 which is released 120 s after its last call ends"
-            ));
+        if method == "session_open" && !params["one_shot"].is_null() {
+            return Err(
+                "invalid_requirement: `one_shot` is only for the one-shot CLI (`simee session-open`): this server heartbeats the session, \
+                 which is released when its idle window (`idle_s`) has passed since its last call"
+                    .into(),
+            );
         }
         let result = self.backend.call(method, params);
         match (method, &result) {
             ("session_open", Ok(opened)) => {
                 if let Some(session) = opened["session"].as_str() {
-                    self.hold(session, |_| ());
+                    self.hold(session, opened, |_| ());
                 }
             }
             ("session_close", Ok(_)) => self.release(params["session"].as_str().unwrap_or_default()),
@@ -148,7 +148,7 @@ mod tests {
         let (fake, keeper) = rig();
         let (tx, ended) = channel();
         fake.answer("session_heartbeat", Err("no server".into()));
-        keeper.hold("s1", move |why| {
+        keeper.hold("s1", &Value::Null, move |why| {
             let _ = tx.send(why.to_owned());
         });
         wait_for("two tries", || fake.called("session_heartbeat").len() >= 2);
@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn only_the_one_shot_cli_may_ask_for_a_longer_window() {
         let (fake, keeper) = rig();
-        for params in [json!({"idle_s": 600}), json!({"one_shot": true, "idle_s": 600}), json!({"one_shot": true})] {
+        for params in [json!({"one_shot": true, "idle_s": 600}), json!({"one_shot": true})] {
             let refused = keeper.call("session_open", &params).expect_err("refused");
             assert!(refused.contains("only for the one-shot CLI"), "{refused}");
         }

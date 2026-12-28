@@ -18,7 +18,10 @@ object StoodIn {
   private val seen = HashSet<String>()
   private var fresh = JSONArray()
 
-  /** For a strict run: the ones that may be used (`kind name`). Any other ends the run, through [end]. */
+  /**
+   * For a strict run: the ones that may be used (`kind name`; a name that ends in a colon is any that starts so). Any
+   * other ends the run, through [end].
+   */
   private var allowed: Set<String>? = null
   private lateinit var end: (JSONObject) -> Unit
 
@@ -32,7 +35,9 @@ object StoodIn {
   val isStrict get() = allowed != null
 
   private fun refuse(one: JSONObject) {
-    if (allowed?.contains("${one.getString("kind")} ${one.getString("name")}") == false) end(one)
+    val allowed = allowed ?: return
+    val name = "${one.getString("kind")} ${one.getString("name")}"
+    if (name !in allowed && "${name.substringBefore(": ")}:" !in allowed) end(one)
   }
 
   @Synchronized

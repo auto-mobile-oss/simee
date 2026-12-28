@@ -3253,6 +3253,7 @@ dependencies = [
  "simee-netshape",
  "simee-winpipe",
  "toml_edit",
+ "zip",
 ]
 
 [[package]]
