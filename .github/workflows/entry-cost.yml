@@ -1,0 +1,38 @@
+name: x86 interrupt delay
+# Throwaway (simee#4837): how long an interrupt waits for a guest that never halts. The limits are in the test, fixed before this run:
+# in translated code 99.9 % within 1 ms, the longest within 1 ms and the host's own longest pause, a short loop's median within 1 us.
+# Passes when all three runs on both machines pass.
+on:
+  push:
+    branches: [x86-entry-cost/4837-delay]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+jobs:
+  delay:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo test --locked --release -p simee-emu-x86soft --test delay --no-run
+      - name: Delays
+        run: |
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          bad=0
+          for i in 1 2 3; do
+            echo "run $i"
+            cargo test --locked --release -p simee-emu-x86soft --test delay -- --ignored --nocapture || bad=1
+          done
+          exit $bad
