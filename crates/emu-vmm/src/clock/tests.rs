@@ -431,6 +431,30 @@ fn the_cpu_that_sleeps_wakes_for_its_alarm_a_rouse_and_a_stop() {
     }
 }
 
+/// A step, a resume and another rate bring a sleeping guest's alarm closer: it looks again at once.
+#[test]
+fn a_change_of_the_clock_is_told_to_a_sleeping_guest() {
+    type Change = fn(&GuestClock);
+    let changes: [(&str, Change); 3] = [
+        ("a step", |c| {
+            c.step(SEC).expect("stepped");
+        }),
+        ("a resume", |c| {
+            c.resume().expect("resumed");
+        }),
+        ("a rate", |c| {
+            c.set_rate(Rate::parse("10").expect("a rate")).expect("set");
+        }),
+    ];
+    for (what, change) in changes {
+        let rig = Rig::new();
+        let told = || rig.clock.sleep.told.load(Ordering::SeqCst);
+        let before = told();
+        change(&rig.clock);
+        assert!(told() > before, "{what}");
+    }
+}
+
 /// The guest is on its way to wake for its alarm: a step that went on would make it late.
 #[test]
 fn a_step_waits_for_a_guest_whose_alarm_is_due() {

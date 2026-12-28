@@ -549,7 +549,7 @@ impl GuestClock {
     /// The guest's last vCPU, `idx`, suspended the machine on a board whose alarm can't wake it by itself: waits until the alarm is due,
     /// someone rouses the guest ([`GuestClock::rouse`]) or `stopping` says so. The vCPU is out of the clock's gate meanwhile.
     pub fn sleep(&self, idx: usize, stopping: impl Fn() -> bool) {
-        /// What a stop, or a change of the clock that nobody told of, costs at most.
+        /// What a stop that nobody told of costs at most.
         const LOOK: Duration = Duration::from_secs(1);
         /// For an alarm that stays just ahead: the guest's clock is frozen.
         const LEAST: Duration = Duration::from_millis(1);
@@ -720,6 +720,8 @@ impl GuestClock {
         };
         // A release that failed ran the guest on in real time: not frozen.
         let released = self.try_release(&b);
+        // A sleeping guest's alarm may be nearer in real time now, or due.
+        self.tell_sleeper();
         self.set_frozen(frozen && released.is_ok());
         released?;
         self.wake_driver();
@@ -801,6 +803,7 @@ impl GuestClock {
         // A failed step may have run the guest on in real time (a release whose offset couldn't
         // be programmed, a hold that timed out): frozen is what holds now, not what held before.
         self.sync_frozen();
+        self.tell_sleeper();
         let (substeps, deadlines) = result?;
         self.plain.store(locked(&self.model).is_plain(), Ordering::SeqCst);
         self.wake_driver();
@@ -835,7 +838,6 @@ impl GuestClock {
             if !asleep {
                 continue;
             }
-            self.tell_sleeper();
             slept.naps += 1;
             slept.left_ns -= jump;
             if alarm <= jump {
