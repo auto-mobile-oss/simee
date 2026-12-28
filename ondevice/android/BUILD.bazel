@@ -25,13 +25,15 @@ filegroup(
     ],
 )
 
-# The modules that must not package privileged or transport code.
+# The modules that must not package privileged or transport code, and the icons R8 must leave in the templates.
 test_suite(
     name = "dependency_boundaries",
     tests = [
         "//ondevice/android/control-proxy:dependency_boundary",
         "//ondevice/android/prototype-app-shell:dependency_boundary",
+        "//ondevice/android/prototype-app-shell:shrunk_icons",
         "//ondevice/android/prototype-app-shell/map:dependency_boundary",
+        "//ondevice/android/prototype-app-shell/map:shrunk_icons",
         "//ondevice/android/prototype-compose:dependency_boundary",
         "//ondevice/android/prototype-recorder:dependency_boundary",
         "//ondevice/android/prototype-saved:dependency_boundary",

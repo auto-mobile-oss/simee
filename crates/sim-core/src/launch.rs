@@ -79,18 +79,8 @@ pub fn intent_params(component: &str, p: &Value) -> Value {
 /// <<<`, then `signal 11 (SIGSEGV), …`) of any of its processes.
 pub fn crash_of(log: &str, package: &str) -> Option<String> {
     let ours = |process: &str| process.strip_prefix(package).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
-    let lines: Vec<&str> = log.lines().map(str::trim).collect();
-    lines.iter().enumerate().rev().find_map(|(i, line)| {
-        let java = line.strip_prefix("Process: ").and_then(|l| l.split(',').next()).is_some_and(ours);
-        let native = line.split_once(">>> ").and_then(|(_, l)| l.split_once(" <<<")).is_some_and(|(p, _)| ours(p));
-        let mut after = lines[i + 1..].iter();
-        match (java, native) {
-            (true, _) => after.next().map(|l| (*l).to_owned()),
-            (_, true) => after.take(6).find(|l| l.starts_with("signal ")).map(|l| (*l).to_owned()),
-            _ => None,
-        }
-        .filter(|l| !l.is_empty())
-    })
+    let crashes = crate::crash_drain::android_ended(log);
+    crashes.into_iter().rev().find(|c| ours(&c.process) && !c.reason.is_empty()).map(|c| c.reason)
 }
 
 /// How long an iOS `launch` watches the new process by default (#4203): an app that dies in its

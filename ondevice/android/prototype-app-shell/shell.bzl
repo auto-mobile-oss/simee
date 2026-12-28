@@ -14,6 +14,12 @@ SHELL_DEPS = [
     "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
 ]
 
+# R8's rules for both: a template holds the code a prototype can reach, not all of its libraries' (#5729).
+SHELL_PROGUARD_SPECS = [
+    "//ondevice/android/prototype-app-shell:shell.pro",
+    "//ondevice/android/prototype-app-shell:icon_keep_rules",
+]
+
 SHELL_TEST_DEPS = [
     "@maven//:junit_junit",
     "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",

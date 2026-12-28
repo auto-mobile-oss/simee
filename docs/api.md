@@ -191,13 +191,19 @@ server's HID client outlives the command). The output is byte for byte the same.
   `HOME`, `TMPDIR`, and the `adb` that `PATH` finds, which the Android backend falls back to). `PATH`
   itself is not part of it (a pyenv shim or an extra directory changed it without changing any
   result), nor are the client's own switches (`SIMEE_SOCKET`, `SIMEE_IN_PROCESS`,
-  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE` and `SIMEE_LOG_*`.
+  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE`, `SIMEE_CALL_SPANS*` and `SIMEE_LOG_*`.
 - **Call trace** (#2738, opt-in). With `SIMEE_CALL_TRACE=<file>` set where calls run (`simee serve`,
   or the CLI in process), each call appends one JSON line: `method`, `device`, `ms` (the call's time),
   `ok`, for `wait_idle` its `waited_ms` and `frames`, and for a two-backend method the path that ran
   (`backend_used`: `native` or `stock`). No parameter, result or error text is written. It measures a
   harness that drives simee, such as how much of each step is the idle wait, and shows which method
   a tool called for a step (`scripts/automobile-harness-android.sh`'s method steps, #3466).
+- **Call spans** (opt-in). With `SIMEE_CALL_SPANS=<file>` set where `simee serve` runs, each request on its socket
+  appends one JSON line, `method` and `spans`: the steps its time went to, each with `name`, `start_ns` and `end_ns` (the
+  host's monotonic clock), `cpu_ns` (its own thread's), `thread` and `process`. `prototype_stamp` and `host_app` name
+  their steps, and a `host_app` run's process adds its own (`"process": "app"`), with the sections Android and Compose
+  mark for a trace. `SIMEE_CALL_SPANS_TEXT` holds texts, one per line: the first frame that shows one is noted (`look`)
+  and rendered (`pixels`). No parameter or result is written, but a section's name is whatever the app gave it.
 - **Fallback.** No server, a stale socket file, another build or environment, a server from before
   the handshake (it answers "unknown method"), or one that doesn't answer in time (suspended,
   wedged): the command runs in the CLI's own process. A forwarded command has no timeout after the
@@ -1156,6 +1162,20 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `crash_reports {wait_ms}` (#4283) waits, at most 60 s, for reports that are still to come, and answers `{reports, pending, unreported}`
+  instead of the list. Call it after an app crashed and before `session_close`, which waits for a report only in a session that
+  captures crashes. The call reads the device's log once, for the processes that crashed in the 2 minutes before it, then reads the
+  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process by its pid. A crash after the call began isn't
+  waited for. `pending: true` names in `unreported` what still has no report at the end; `pending: null`, with the reason in
+  `pending_unknown`, is a log that couldn't be read, and then nothing is waited for.
+  On iOS a crash is a line of `launchd_sim` that says a process `exited due to` SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP or
+  SIGSYS, or was terminated with `reportType:CrashLog`. On one iOS 27.2 simulator's kept log
+  (2026-12-25 to 27), all 16 of the host's reports of a crashed process had such a line, the slowest report 60 s after it. The other 10
+  reports were of processes killed for not stopping in time (`XPC_EXIT_REASON_SIGTERM_TIMEOUT`): those have no such line and aren't waited
+  for. A crash can also stay without a report: `intelligencetasksd`, crashing every 20 minutes, got one for few of its crashes, and
+  such a process stays in `unreported`. On Android a crash is a Java exception or a native signal in logcat's `crash`
+  buffer. An ANR isn't one, DropBox limits how many entries it takes of one app, and with `bundle_id` a process whose name doesn't
+  start with the package isn't seen.
 - `stand_ins` (#5473), Android only, lists what the device's apps used that it only stands in for or lacks, once per app and feature
   since the device booted: `{app, feature, instead, evidence, at}`, where `instead` is what the device does instead and `evidence` the
   log line that shows it. It reads the device's `main` and `system` log by `logs`' two paths and knows three kinds of line. The Play

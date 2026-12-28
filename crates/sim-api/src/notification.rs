@@ -17,17 +17,24 @@ use serde_json::{Map, Value, json};
 use sim_core::a11y::Role;
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::ios_cover_sheet::{self, CoverSheet};
+use sim_core::notification_feed::Cursor;
 use sim_core::notification_tray::{self as tray, Item, TrayRow, Wanted};
 use sim_core::platform::Platform;
 
 use crate::by_selector::{Io, parsed};
-use crate::params::{app_param, opt_u64, str_param};
+use crate::params::{app_param, opt_bool, opt_u64, str_param};
 
 /// How long a match is waited for.
 const TIMEOUT_MS: u64 = 5_000;
 const MAX_TIMEOUT_MS: u64 = 60_000;
+/// The same for `wait`: a push through a real service can take minutes on a device just booted.
+const MAX_WAIT_MS: u64 = 300_000;
+/// How often `wait` reads the list.
+const WAIT_POLL_MS: u64 = 500;
 /// How long the tray has to open, a row to go, a button to show.
 const STEP_MS: u64 = 3_000;
+/// How long the shade has to go by the reader's action before `cmd statusbar` closes it.
+const CLOSE_MS: u64 = 1_000;
 const POLL_MS: u64 = 150;
 /// How many times a tray is scrolled, or a group in it opened, for one row.
 const MAX_MOVES: usize = 20;
@@ -43,6 +50,7 @@ const MAX_NAMED: usize = 80;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Find,
+    Wait,
     Tap,
     Dismiss,
     Reply,
@@ -53,6 +61,7 @@ impl Action {
     fn name(self) -> &'static str {
         match self {
             Action::Find => "find",
+            Action::Wait => "wait",
             Action::Tap => "tap",
             Action::Dismiss => "dismiss",
             Action::Reply => "reply",
@@ -69,6 +78,10 @@ pub(crate) struct Request {
     wanted: Wanted,
     button: Option<String>,
     reply: Option<String>,
+    /// What `wait` counts as there already; without one, what is there when it starts.
+    cursor: Option<Cursor>,
+    /// `wait` is for none to arrive.
+    absent: bool,
     timeout_ms: u64,
 }
 
@@ -76,16 +89,17 @@ impl Request {
     pub(crate) fn parse(p: &Value) -> Result<Request, String> {
         let action = match str_param(p, "action").ok_or("missing `action`: find, tap, dismiss, reply or clear_all")? {
             "find" => Action::Find,
+            "wait" => Action::Wait,
             "tap" => Action::Tap,
             "dismiss" => Action::Dismiss,
             "reply" => Action::Reply,
             "clear_all" => Action::ClearAll,
-            other => return Err(format!("`action` is find, tap, dismiss, reply or clear_all, not `{other}`")),
+            other => return Err(format!("`action` is find, wait, tap, dismiss, reply or clear_all, not `{other}`")),
         };
         let given = |k: &str| str_param(p, k).filter(|v| !v.trim().is_empty()).map(str::to_owned);
         let app = app_param(p).map(str::to_owned);
         let wanted = Wanted { key: given("key"), app, title: given("title"), text: given("text"), contains: given("contains") };
-        if action != Action::ClearAll && wanted == Wanted::default() {
+        if !matches!(action, Action::ClearAll | Action::Wait) && wanted == Wanted::default() {
             return Err("give `key`, `bundle_id`, `title`, `text` or `contains`: which notification".into());
         }
         let (button, reply) = (given("button"), given("reply"));
@@ -95,11 +109,16 @@ impl Request {
         if reply.is_some() != (action == Action::Reply) {
             return Err(if reply.is_some() { "`reply` is for action reply" } else { "missing `reply`: the text to send" }.into());
         }
-        let timeout_ms = opt_u64(p, "timeout_ms").unwrap_or(TIMEOUT_MS);
-        if timeout_ms > MAX_TIMEOUT_MS {
-            return Err(format!("`timeout_ms` is at most {MAX_TIMEOUT_MS}"));
+        let (cursor, absent) = (str_param(p, "cursor").map(Cursor::parse).transpose()?, opt_bool(p, "absent")?);
+        if action != Action::Wait && (cursor.is_some() || absent.is_some()) {
+            return Err("`cursor` and `absent` are for wait".into());
         }
-        Ok(Request { action, wanted, button, reply, timeout_ms })
+        let timeout_ms = opt_u64(p, "timeout_ms").unwrap_or(TIMEOUT_MS);
+        let most = if action == Action::Wait { MAX_WAIT_MS } else { MAX_TIMEOUT_MS };
+        if timeout_ms > most {
+            return Err(format!("`timeout_ms` is at most {most} for {}", action.name()));
+        }
+        Ok(Request { action, wanted, button, reply, cursor, absent: absent == Some(true), timeout_ms })
     }
 }
 
@@ -110,6 +129,13 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
     let done = match platform {
         Platform::Android => t.android(&req),
         Platform::Ios => {
+            if req.action == Action::Wait {
+                return Err(
+                    "`wait` is Android's for now (#5630): iOS lists no notifications, and Notification Center covers the app while it is read; \
+                     `find` waits for one that is shown there"
+                        .into(),
+                );
+            }
             if req.wanted.key.is_some() {
                 return Err("`key` is Android's: iOS names no notification; give `bundle_id`, `title`, `text` or `contains`".into());
             }
@@ -351,13 +377,18 @@ impl<'a> Tray<'a> {
         if !self.open()? {
             return Ok(());
         }
+        let closed = |t: &mut Self, ms| t.until(ms, |t| Ok((!t.open()?).then_some(())));
         if self.platform == Platform::Ios {
             self.send("button", json!({"button": "home"}))?;
-        } else if self.stock || self.send("global_action", json!({"action": "dismiss_notification_shade"})).is_err() {
-            // The reader's action is API 31 and later.
+        } else {
+            // The reader's action is API 31 and later: API 30 takes it and does nothing (#5745).
+            let asked = !self.stock && self.send("global_action", json!({"action": "dismiss_notification_shade"})).is_ok();
+            if asked && closed(self, CLOSE_MS)?.is_some() {
+                return Ok(());
+            }
             self.statusbar("collapse")?;
         }
-        self.until(STEP_MS, |t| Ok((!t.open()?).then_some(())))?.ok_or_else(|| "they were told to close".to_owned())
+        closed(self, STEP_MS)?.ok_or_else(|| "they were told to close".to_owned())
     }
 
     /// Types `reply` into the field `field` finds once it shows, and presses the button `send` finds.
@@ -383,8 +414,10 @@ impl<'a> Tray<'a> {
     }
 
     fn android(&mut self, req: &Request) -> Result<Value, String> {
-        if req.action == Action::ClearAll {
-            return self.clear_android(&req.wanted);
+        match req.action {
+            Action::ClearAll => return self.clear_android(&req.wanted),
+            Action::Wait => return self.wait_android(req),
+            _ => {}
         }
         let mut seen = Vec::new();
         // A group's header repeats its notifications.
@@ -420,10 +453,56 @@ impl<'a> Tray<'a> {
             _ => {
                 let (frame, window, key) = t.row_android(&hit)?;
                 let n = node(&frame, window, &key)?;
-                t.press(&frame, window, n)
+                match tray::in_view(&frame, n).filter(|b| !tray::offers(n, "click") && Some(*b) != n.bounds) {
+                    // Partly under the shelf: the middle of what isn't.
+                    Some(b) => t.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2})).map(drop),
+                    None => t.press(&frame, window, n),
+                }
             }
         })?;
         Ok(out)
+    }
+
+    /// `wait` (#5630): the first match posted after the cursor, or with `absent` that none is until
+    /// the time is up. One posted again counts as an arrival: a chat's next message has its key.
+    fn wait_android(&mut self, req: &Request) -> Result<Value, String> {
+        let mut then = req.cursor.clone();
+        loop {
+            let list = self.listed()?;
+            let now = Cursor::of(&list);
+            let from = then.get_or_insert_with(|| now.clone());
+            let came: Vec<Value> = list.into_iter().filter(|n| from.arrival(n).is_some()).collect();
+            // A group's header repeats its notifications.
+            let real = |n: &&Value| n["group_summary"] != json!(true) || req.wanted.key.is_some();
+            let hit =
+                if req.wanted == Wanted::default() { came.iter().find(real) } else { req.wanted.pick(&came, item).into_iter().find(real) };
+            self.waited_ms = self.io.now_ms().saturating_sub(self.start);
+            match hit {
+                Some(n) if req.absent => {
+                    let app = text(n, "bundle_id").unwrap_or("an app");
+                    return Err(format!(
+                        "a notification arrived after {} ms: {} of {app}, key `{}`",
+                        self.waited_ms,
+                        name(n),
+                        text(n, "key").unwrap_or("")
+                    ));
+                }
+                Some(n) => return Ok(json!({"notification": n, "cursor": now.encode()})),
+                None if self.waited_ms >= req.timeout_ms && req.absent => return Ok(json!({"absent": true, "cursor": now.encode()})),
+                None if self.waited_ms >= req.timeout_ms => {
+                    let names: Vec<_> = came.iter().take(crate::by_selector::SHOWN).map(name).collect();
+                    let from = if req.cursor.is_some() { "the cursor" } else { "the call" };
+                    let hint = if req.cursor.is_some() { "" } else { " (`find` takes one that was there; `cursor` says since when)" };
+                    return Err(format!(
+                        "no notification matched in {} ms; arrived since {from}: {}{hint}",
+                        req.timeout_ms,
+                        list_or_none(&names)
+                    ));
+                }
+                None if self.io.canceled() => return Err("canceled".into()),
+                None => self.io.sleep_ms(WAIT_POLL_MS.min(req.timeout_ms - self.waited_ms)),
+            }
+        }
     }
 
     /// The row of `n`, in the frame that shows it: its group opened, or the shade scrolled to it.
@@ -440,6 +519,8 @@ impl<'a> Tray<'a> {
             alike(|a, b| a["title"] == b["title"] && a["text"] == b["text"] && !reads_as(a, b)).any(|o| o["group_summary"] != json!(true));
         let mut opened: Vec<String> = Vec::new();
         let mut last = Vec::new();
+        // Whether the shade was scrolled for a row that lies under its shelf.
+        let mut raised = false;
         for _ in 0..MAX_MOVES {
             let frame = self.read()?;
             let row = drawn_as(n).into_iter().find_map(|(title, text)| tray::shade_row(&frame, title, text, false));
@@ -463,6 +544,14 @@ impl<'a> Tray<'a> {
             }
             if let Some(r) = row {
                 let (window, key) = (r.window, r.node.key.clone());
+                if tray::in_view(&frame, r.node).is_none()
+                    && !std::mem::replace(&mut raised, true)
+                    && let Some((window, scroller)) = tray::shade_scroller(&frame)
+                {
+                    self.act(window, &scroller.key, "scroll_forward", json!({}))?;
+                    self.io.sleep_ms(2 * POLL_MS);
+                    continue;
+                }
                 return Ok((frame, window, key));
             }
             let shown: Vec<String> = tray::shade_rows(&frame).iter().map(|r| r.node.key.clone()).collect();
@@ -509,7 +598,7 @@ impl<'a> Tray<'a> {
         } else if !self.stock && n["clearable"] == json!(false) {
             return Err(format!("{title} can't be dismissed: its app keeps it there"));
         } else {
-            let b = row.bounds.ok_or("the notification's row has no place on the screen")?;
+            let b = tray::in_view(&frame, row).ok_or("the notification's row has no place on the screen")?;
             let y = b.y + b.height / 2;
             self.drag((b.x + b.width / 10, y), (b.x + b.width * 9 / 10, y))?;
         }
