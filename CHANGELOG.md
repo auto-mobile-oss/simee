@@ -9,6 +9,11 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 
 ## [0.6.0] - 2026-12-28
 
+### Known limits
+
+- Android: when the guest is busy, a sound recording made in it can lose part of its sound, usually everything after some point ([#5683](https://github.com/auto-mobile-oss/simee/issues/5683)).
+- `host_app` is experimental, and on a Mac it has only been run with System Integrity Protection off: whether it works with it on, as macOS ships, is unknown (#4487).
+
 ### Added
 
 - `startup_time` on Android can start a named `activity`, compile the app first (`compilation`), empty the page cache before
