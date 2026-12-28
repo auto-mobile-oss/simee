@@ -30,4 +30,8 @@ jobs:
       - name: Soak
         run: |
           grep -m1 'model name' /proc/cpuinfo; nproc
-          cargo test --locked --release -p simee-emu-x86soft --test delay soak -- --ignored --nocapture
+          for arm in fixed old fixed old; do
+            echo "SOAK arm $arm"
+            cat $arm.rs.txt > crates/emu-x86cache/src/books.rs
+            cargo test --locked --release -p simee-emu-x86soft --test delay soak -- --ignored --nocapture
+          done

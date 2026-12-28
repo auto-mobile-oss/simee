@@ -716,16 +716,11 @@ impl Cache {
         if books.evictions != seen.0 {
             return Removed::default();
         }
-        let t0 = std::time::Instant::now();
-        let cleared = books.clear_out(&self.table, usize::MAX, true, host);
-        let t1 = std::time::Instant::now();
+        books.clear_out(&self.table, usize::MAX, true, host);
         // Whoever enters next forgets its tables, though none of these blocks may have been found any more.
         self.tell(&mut books, host);
-        let t2 = std::time::Instant::now();
         self.unwatch(&mut books, usize::MAX);
-        let t3 = std::time::Instant::now();
         let start = books.empty_oldest() * books.regions.region_size();
-        println!("EVICT cleared {cleared} in {:?}, told {:?}, unwatched {:?}, emptied {:?}", t1 - t0, t2 - t1, t3 - t2, t3.elapsed());
         Removed { gone: std::iter::once(start..start + books.regions.region_size()).collect(), told: true }
     }
 

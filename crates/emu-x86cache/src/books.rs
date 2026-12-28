@@ -514,8 +514,9 @@ impl Books {
         self.exit(e).to = NONE;
     }
 
-    /// Nobody finds the block or gets to it through a link any more. Links from region `going` aren't
-    /// patched: nobody runs them again.
+    /// Nobody finds the block or gets to it through a link any more, and its own links are taken back too. Else a block that is made again
+    /// and again would leave one each time in the list of the block it goes on to, and removing that one would patch them all.
+    /// Links from region `going` aren't patched: nobody runs them again.
     fn remove(&mut self, table: &Table, b: At, going: Option<usize>, host: &dyn Host) -> Range<u32> {
         let r = *self.block(b);
         let (key, id, gone) = {
@@ -549,6 +550,16 @@ impl Books {
             self.numbered(next).blocks -= 1;
         }
         self.block(b).incoming = NONE;
+        for i in 0..usize::from(r.exits) {
+            let e = At::new(b.region(), r.exits_at as usize + i);
+            let Exit { at, stub, to, .. } = *self.exit(e);
+            if to != NONE {
+                self.unlink(e);
+                if going != Some(b.region()) {
+                    host.patch(Patch { of: self.id, at, to: stub });
+                }
+            }
+        }
         self.index.bury(b.region(), b.index());
         gone
     }
@@ -633,7 +644,6 @@ impl Books {
                 let next = (i..to.min(i + TOGETHER)).map(|i| self.indexed(At::new(r, i)));
                 table.touch(next.filter(|b| b.is_alive()).map(|b| b.packed()));
             }
-            let Record { exits_at, exits, .. } = self.region[r].blocks[i];
             let b = self.indexed(At::new(r, i));
             let (key, alive) = (b.packed(), b.is_alive());
             if alive {
@@ -641,16 +651,6 @@ impl Books {
                     self.waiting.push(key.frame());
                 }
                 self.remove(table, At::new(r, i), going, host);
-            }
-            for e in 0..usize::from(exits) {
-                let e = At::new(r, exits_at as usize + e);
-                let Exit { at, stub, to, .. } = *self.exit(e);
-                if to != NONE {
-                    self.unlink(e);
-                    if !stopped {
-                        host.patch(Patch { of: self.id, at, to: stub });
-                    }
-                }
             }
             // One that made the host panic comes again.
             self.cleared = i + 1;
@@ -661,20 +661,15 @@ impl Books {
 
     /// Empties the oldest region, whose blocks are all cleared out. Which one it was.
     pub fn empty_oldest(&mut self) -> u32 {
-        let t0 = std::time::Instant::now();
         let oldest = self.regions.evict();
         let region = &mut self.region[oldest as usize];
         debug_assert_eq!(self.cleared, region.blocks.len());
-        let (had, pages) = (region.blocks.len(), self.pages.len());
         region.blocks.clear();
         region.exits.clear();
         region.spots.clear();
-        let t1 = std::time::Instant::now();
         self.index.clear(oldest as usize);
-        let t2 = std::time::Instant::now();
         self.cleared = 0;
         self.sweep_pages();
-        println!("EMPTY {had} blocks {:?}, index {:?}, {pages} pages of {} {:?}", t1 - t0, t2 - t1, self.pages.capacity(), t2.elapsed());
         self.evictions = self.evictions.wrapping_add(1);
         oldest
     }

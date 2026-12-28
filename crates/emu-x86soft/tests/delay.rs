@@ -211,7 +211,7 @@ fn delays(engine: Engine, arm: &Arm, rounds: u32) -> Vec<Duration> {
                 let waited = sent.elapsed();
                 took.push(waited);
                 let c = g.machine.counters(0);
-                if waited > Duration::from_micros(500) {
+                if waited > Duration::from_millis(100) {
                     let d = |f: fn(&simee_emu_x86soft::Counters) -> u64| f(&c) - f(&before);
                     println!(
                         "LONG {}: {i} waited {waited:.1?}, the sender away {gap:.1?}; blocks {} copied {} lookups {} entries {} interpreted {} invalidated {} watched {} retired {} evictions {} walks {}",
@@ -288,7 +288,9 @@ fn soak() {
             let all = delays(Engine::Translate, arm, 200_000);
             let over = |us| all.iter().filter(|d| **d > Duration::from_micros(us)).count();
             println!(
-                "SOAK {round} {what}: over 300 us {}, 500 us {}, 1 ms {}, longest {:.1?}",
+                "SOAK {round} {what}: median {:.2?}, 99.9 % {:.1?}, over 300 us {}, 500 us {}, 1 ms {}, longest {:.1?}",
+                all[all.len() / 2],
+                all[all.len() / 1000 * 999],
                 over(300),
                 over(500),
                 over(1000),
