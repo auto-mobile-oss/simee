@@ -169,27 +169,28 @@ fn framework_key(host: &Host<'_>) -> Result<Vec<u8>> {
 }
 
 /// `apk`, or a copy of it that ART maps its code from: from one whose dex files are compressed, as release builds'
-/// are, ART unpacks all of them into its memory at each start. A copy is kept by the hash of its APK, the last few.
+/// are, ART unpacks all of them into its memory at each start. A copy is kept by the hash of its APK, the last few. Of a
+/// bundle, a directory with the APKs in it that this host wants.
 pub fn mappable(apk: &Path, cache: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<PathBuf> {
     mapped::app(apk, &cache.join("apks"), canceled)
 }
 
-/// The native libraries an APK carries that won't load here, by file name: all of them where there is no [`LOADER`],
+/// The native libraries an app ([`mappable`]'s file or directory) carries that won't load here, by file name: all of them where there is no [`LOADER`],
 /// and those it has no arm64 build of where there is.
-pub fn not_loaded(apk: &Path) -> Result<Vec<String>> {
-    not_loaded_with(LOADER.is_some(), apk)
+pub fn not_loaded(app: &Path) -> Result<Vec<String>> {
+    not_loaded_with(LOADER.is_some(), app)
 }
 
-fn not_loaded_with(loader: bool, apk: &Path) -> Result<Vec<String>> {
-    let file = std::fs::File::open(apk).map_err(Error::io(apk))?;
-    let zip =
-        zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| Error::Setup(format!("{}: not an APK: {e}", apk.display())))?;
+fn not_loaded_with(loader: bool, app: &Path) -> Result<Vec<String>> {
     let named = |n: &str| {
         let mut parts = n.split('/');
         let (lib, abi, file, end) = (parts.next(), parts.next()?, parts.next()?, parts.next());
         (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| (file.to_owned(), abi == "arm64-v8a"))
     };
-    let all: Vec<(String, bool)> = zip.file_names().filter_map(|n| named(&n.ok()?)).collect();
+    let mut all: Vec<(String, bool)> = Vec::new();
+    for apk in mapped::apks(app)? {
+        all.extend(mapped::open(&apk)?.file_names().filter_map(|n| named(&n.ok()?)));
+    }
     let loads = |file: &str| loader && all.iter().any(|(f, arm64)| *arm64 && f == file);
     let mut found: Vec<String> = all.iter().filter(|(f, _)| !loads(f)).map(|(f, _)| f.clone()).collect();
     found.sort();
