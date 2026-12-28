@@ -32,6 +32,9 @@ object Natives {
   /** SystemClock's uptime on System.nanoTime()'s clock: a frame compares the two, and on a Mac they differ. */
   @JvmStatic external fun oneClock(systemClock: Class<*>): Boolean
 
+  /** How many ms this process's threads but the calling one have run, together. */
+  @JvmStatic external fun othersRan(): Long
+
   /** SystemProperties.find() finds nothing: layoutlib 15 ends the process there ("supported only on device"). */
   @JvmStatic external fun noHandles(systemProperties: Class<*>): Boolean
 

@@ -207,6 +207,12 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-hostart]
 opt-level = 0
+[profile.ci.package.simee-emu-elfload]
+opt-level = 0
+[profile.ci.package.simee-emu-elfmath]
+opt-level = 0
+[profile.ci.package.simee-emu-libset]
+opt-level = 0
 [profile.ci.package.simee-emu-sdk]
 opt-level = 0
 [profile.ci.package.simee-emu-sparse]

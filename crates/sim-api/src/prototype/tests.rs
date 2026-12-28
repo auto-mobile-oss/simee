@@ -12,6 +12,7 @@ use tungstenite::Message;
 use super::*;
 
 mod items;
+mod kept;
 mod media;
 mod preview;
 

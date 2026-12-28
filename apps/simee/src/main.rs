@@ -2814,7 +2814,7 @@ enum Cmd {
         /// compose, swiftui, embed or web (one HTML file to open in a browser).
         #[arg(long, default_value = "compose")]
         format: String,
-        /// The file to write, which web needs; without it the code is printed.
+        /// The file to write; without it the code is printed (a web page is over 200 KB).
         #[arg(long, short)]
         output: Option<std::path::PathBuf>,
         /// compose: the Kotlin package.

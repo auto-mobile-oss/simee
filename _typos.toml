@@ -125,6 +125,11 @@ dbe9 = "dbe9"
 dd10dbe2 = "dd10dbe2"
 
 [default.extend-words]
+# ELF's relocation tables with addends, `.rela.dyn`; and names of hypotheses in the Lean proofs, `h` and what it is about.
+rela = "rela"
+haa = "haa"
+hav = "hav"
+hge = "hge"
 # simee's own x86-64 CPU (crates/emu-x86*): DAA and AAS, the decimal adjustments; ENTERD and SETP, as iced-x86 names
 # the forms; the interrupt stack table (IST) of a 64-bit TSS; MXCSR's underflow flag UE; `kvm_fpu`'s x87 registers, FPR;
 # `CMOVcc` cut in two.

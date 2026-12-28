@@ -27,9 +27,9 @@
 //! What depends on arm64 is in `thunk`, `thread` and `jni`'s entry, and what depends on macOS in `sys`: x86-64 Linux
 //! needs those, and its relocation types in `plan`.
 
-/// The library for ART's process, a Mach-O one, or `None` on a host it isn't built for.
+// `LIBRARY` too, with what the build script made.
 #[cfg(all(library, not(in_process)))]
-pub const LIBRARY: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR"), "/libsimee_loader.dylib")));
+include!(concat!(env!("OUT_DIR"), "/library.rs"));
 /// The library for ART's process, a Mach-O one, or `None` on a host it isn't built for.
 #[cfg(not(any(library, in_process)))]
 pub const LIBRARY: Option<&[u8]> = None;

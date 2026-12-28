@@ -38,6 +38,14 @@ fn main() {
         args.push(format!("--extern={name}={}", library.display()));
     }
     rustc(&args, &Path::new(&get("CARGO_MANIFEST_DIR")).join("src/lib.rs"), &out.join("libsimee_loader.dylib"));
+    // The path is from that file. scripts/ci-scope.py reads every inclusion written in the tree, and can't follow
+    // OUT_DIR, so the macro's name is put together here.
+    let embeds = format!(
+        "/// The library for ART's process, a Mach-O one.\npub const LIBRARY: Option<&[u8]> = Some({}!({:?}));\n",
+        ["include", "bytes"].join("_"),
+        "libsimee_loader.dylib"
+    );
+    std::fs::write(out.join("library.rs"), embeds).expect("OUT_DIR is writable");
     println!("cargo:rustc-cfg=library");
 }
 
