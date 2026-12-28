@@ -366,6 +366,7 @@ mod tests {
         assert!(asked.contains(&"logcat -b crash -d -v raw -T 999880.0".to_owned()), "{asked:?}");
 
         // Pid 4000's only entry is from before the window: another process's, so this crash is unreported.
+        window(&rig); // `dropbox` put its own `date` there.
         rig.guest_file("logcat.txt", &java(4000));
         let mut clock = Slept(Instant::now(), Duration::ZERO, || {});
         let got = drained(&mut clock, limit, &rig.adb(SERIAL), Some("com.example.app"), Vec::new).expect("drained");
