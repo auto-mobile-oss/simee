@@ -1307,7 +1307,7 @@ twice in a row on one AVD, and each boot reached `sys.boot_completed`. That is t
 | API 37.2 `default`, `google_apis`, `google_apis_playstore`, `google_apis_ps16k` | yes | none |
 | Android TV and Google TV, API 36 | yes | none |
 | Wear OS, API 36 (`android-wear-signed`) | yes | the image's sensors service (`android.hardware.sensors-service.multihal`), 3 and 5 times a boot; 5 and 3 on KVM |
-| Wear OS, API 37.2 (`android-wear-signed`) | yes | the image's UWB service (`android.hardware.uwb-service`), 67 and 39 times a boot; 31 and 29 on KVM |
+| Wear OS, API 37.2 (`android-wear-signed`) | yes | the image's UWB service (`android.hardware.uwb-service`), 67 and 39 times a boot; 31 and 29 on KVM. Fixed since: it got the wrong kind of port (#5676) |
 | Automotive, API 36.1 | yes | none |
 | Automotive, API 34 and 35 | yes | on a slow host (above) |
 | Android XR headset, API 34 (`google-xr`) | yes | none in 4 boots. On KVM, System UI crashed twice in 1 of 2 boots and Android restarted each time; not explained yet |

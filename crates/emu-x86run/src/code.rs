@@ -4,11 +4,10 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use emu_x86cache::{BlockId, Patch};
+use emu_x86cache::{BlockId, Cache, CacheId, NewCode, Patch};
 use emu_x86math::{REGIONS, Regions};
 
 use crate::area::Pages;
-use crate::ram::new_stamp;
 use crate::sys::{self, LARGE_PAGE, Mapping, PAGE, membarrier, memfd};
 use crate::{Error, Serialized};
 
@@ -26,8 +25,8 @@ pub struct CodeMemory {
     stored: Stored,
     /// How often [`CodeMemory::serialize`] was called. Raised before it does anything.
     serialized: AtomicU32,
-    /// Another number for each. Its address could be a dropped one's.
-    stamp: u64,
+    /// The cache whose code this holds. Another for each code memory, which an address wouldn't be: a dropped one's comes again.
+    id: CacheId,
 }
 
 /// The code of the blocks before this one is stored. Written for each block, so it has cache lines of its own: every vCPU reads the
@@ -83,18 +82,24 @@ fn sync_core() -> bool {
 }
 
 impl CodeMemory {
-    /// Room for `bytes` of code, 64 KiB at least, committed as it is written.
+    /// Room for the code of `cache`, committed as it is written. A cache has one: the second is refused.
+    pub fn for_cache(cache: &Cache) -> Result<CodeMemory, Error> {
+        let (id, bytes) = cache.claim().ok_or_else(|| Error::Unavailable("the code cache has a code memory already".into()))?;
+        Self::with(id, bytes, sync_core())
+    }
+
+    /// Room for `bytes` of code, 64 KiB at least, of no cache: nothing that a [`Cache`] makes goes in here.
     pub fn new(bytes: u32) -> Result<CodeMemory, Error> {
-        Self::with(bytes, sync_core())
+        Self::with(CacheId::new(), bytes, sync_core())
     }
 
     /// [`CodeMemory::new`] as it is on a host without `membarrier`, for the tests.
     #[doc(hidden)]
     pub fn new_without_membarrier(bytes: u32) -> Result<CodeMemory, Error> {
-        Self::with(bytes, false)
+        Self::with(CacheId::new(), bytes, false)
     }
 
-    fn with(bytes: u32, sync_core: bool) -> Result<CodeMemory, Error> {
+    fn with(id: CacheId, bytes: u32, sync_core: bool) -> Result<CodeMemory, Error> {
         // The first call looks up where the number is, which can sleep. `entering` can't have that after its instruction.
         let _ = sys::cpu_number();
         let too_small = || Error::Os("a code cache under 64 KiB", io::ErrorKind::InvalidInput.into());
@@ -123,16 +128,14 @@ impl CodeMemory {
             barrier,
             stored: Stored(AtomicU32::new(0)),
             serialized: AtomicU32::new(0),
-            stamp: new_stamp(),
+            id,
         })
     }
 
     /// Stores a block's code at `at`, where no thread can be.
     ///
-    /// Nothing checks what the bytes do, and [`Area::run`](crate::Area::run) runs them: the caller promises that they are code
-    /// that keeps `emu_x86gen`'s contract. That promise would make this an `unsafe fn`, had the crates that call it not forbidden
-    /// all `unsafe` code; whoever writes here takes it on.
-    pub fn write(&self, at: u32, code: &[u8]) {
+    /// Nothing checks what the bytes do, and [`Area::run`](crate::Area::run) runs them: from outside this crate only a [`NewCode`] gets here.
+    pub(crate) fn write(&self, at: u32, code: &[u8]) {
         let start = at as usize;
         assert!(code.len() <= self.writable.len() && start <= self.writable.len() - code.len(), "code outside the cache");
         if at.is_multiple_of(self.regions.region_size()) {
@@ -159,11 +162,14 @@ impl CodeMemory {
         }
     }
 
-    /// [`CodeMemory::write`] for a block that others will find. The code of every block before `id` is stored by now, too.
-    pub fn write_block(&self, id: BlockId, at: u32, code: &[u8]) {
-        self.write(at, code);
+    /// Stores a block that others will find. The code of every block before it is stored by now, too.
+    ///
+    /// Panics when it is another cache's.
+    pub fn write_block(&self, new: NewCode<'_>) {
+        assert!(new.of() == self.id, "code of another cache");
+        self.write(new.at(), new.code());
         // Release, and after the bytes: a vCPU that reads this and then serializes gets them.
-        self.stored.0.store(id.0.wrapping_add(1), Ordering::Release);
+        self.stored.0.store(new.id().0.wrapping_add(1), Ordering::Release);
     }
 
     /// The code of the block at offset `at`, whose bytes the caller has seen published and which stays where it is. Its links may be
@@ -180,20 +186,23 @@ impl CodeMemory {
         }
     }
 
-    /// Points the jump whose displacement is at `p.at` to `p.to`, while threads may be running it. That `p` came from the
-    /// cache for a block that was written here is the caller's promise, as in [`CodeMemory::write`].
+    /// Points a jump of a block that was written here to another place, while threads may be running it.
+    ///
+    /// Panics when `p` is another cache's.
     ///
     /// One store of 4 aligned bytes, which a CPU fetches whole: a thread takes the old way or the new.
     /// Release, so that it finds the target's code, stored before, when it takes the new one.
     pub fn patch(&self, p: Patch) {
-        assert!((p.to as usize) < self.writable.len() && (p.at as usize) < self.writable.len() - 3, "a patch outside the cache");
-        let displacement = emu_x86math::patch(p.at.into(), p.to.into()).expect("a displacement that isn't aligned");
+        assert!(p.of() == self.id, "a patch of another cache");
+        let (at, to) = (p.at(), p.to());
+        assert!((to as usize) < self.writable.len() && (at as usize) < self.writable.len() - 3, "a patch outside the cache");
+        let displacement = emu_x86math::patch(at.into(), to.into()).expect("a displacement that isn't aligned");
         // SAFETY: 4 bytes inside the mapping, aligned as `emu_x86math::patch` checked. Every other write to
         // them is this store, or `write` before the block was published.
-        unsafe { AtomicI32::from_ptr(self.writable.ptr().add(p.at as usize).cast()).store(displacement, Ordering::Release) };
+        unsafe { AtomicI32::from_ptr(self.writable.ptr().add(at as usize).cast()).store(displacement, Ordering::Release) };
     }
 
-    /// Returns when no thread can run what was there before the last [`CodeMemory::write`] or [`CodeMemory::patch`]: every CPU that is
+    /// Returns when no thread can run what was there before the last [`CodeMemory::write_block`] or [`CodeMemory::patch`]: every CPU that is
     /// running translated code has executed a serializing instruction since (SDM volume 3A, 11.1.3, "Handling Self- and Cross-Modifying
     /// Code"), and a vCPU that is outside does so on its way in.
     pub fn serialize(&self) {
@@ -204,7 +213,7 @@ impl CodeMemory {
             Barrier::SyncCore => {
                 assert!(membarrier(libc::MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE), "membarrier: {}", io::Error::last_os_error());
             }
-            Barrier::Ask(asked) => asked.serialize(self.stamp, wanted),
+            Barrier::Ask(asked) => asked.serialize(self.id.number(), wanted),
         }
     }
 
@@ -220,8 +229,9 @@ impl CodeMemory {
         (offset < self.runnable.len()).then_some(offset as u32)
     }
 
-    pub(crate) fn stamp(&self) -> u64 {
-        self.stamp
+    /// The cache whose code this holds.
+    pub fn id(&self) -> CacheId {
+        self.id
     }
 
     pub(crate) fn range(&self) -> std::ops::Range<usize> {
@@ -259,7 +269,7 @@ impl CodeMemory {
         if asks {
             // Dekker's pattern with `Asked::serialize`, all of it SeqCst: either it sees `running` here, and
             // waits for the vCPU, or this sees its `wanted`.
-            pages.running.store(self.stamp, Ordering::SeqCst);
+            pages.running.store(self.id.number(), Ordering::SeqCst);
         }
         let serialized = self.serialized.load(Ordering::SeqCst);
         let done = &mut mark.done;
@@ -377,7 +387,7 @@ mod tests {
     fn a_patch_is_one_displacement_seen_through_the_other_mapping() {
         let code = CodeMemory::new(1 << 20).expect("code memory");
         code.write(0x100, &[0xcc; 16]);
-        code.patch(Patch { at: 0x104, to: 0x40 });
+        code.patch(Patch { of: code.id(), at: 0x104, to: 0x40 });
         // SAFETY: reads 16 bytes of the runnable mapping, which nothing writes any more.
         let seen = unsafe { std::slice::from_raw_parts(code.address(0x100) as *const u8, 16) };
         let expect = (0x40i32 - 0x108).to_le_bytes();

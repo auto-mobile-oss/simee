@@ -133,7 +133,7 @@ pub enum Code {
 
 impl Code {
     /// Every code: a new one goes here and in `error_detail::CODES`.
-    pub const ALL: [Code; 10] = [
+    pub const ALL: [Code; 11] = [
         Code::InvalidRequirement,
         Code::UnsupportedHardware,
         Code::MissingRuntime,
@@ -144,6 +144,7 @@ impl Code {
         Code::HostBackoff,
         Code::AppUnavailable,
         Code::NotReady,
+        Code::StateUnavailable,
     ];
 
     pub fn as_str(self) -> &'static str {
