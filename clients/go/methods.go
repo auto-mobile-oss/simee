@@ -938,13 +938,13 @@ func (c *Client) Ready(ctx context.Context, params ReadyParams) (result ReadyRes
 
 // FarmCeilingParams is what Client.FarmCeiling takes.
 type FarmCeilingParams struct {
-	Android      *int `json:"android,omitzero"`
-	AndroidBoots *int `json:"android_boots,omitzero"`
-	AndroidVcpus *int `json:"android_vcpus,omitzero"`
-	ByFormFactor any  `json:"by_form_factor,omitzero"`
-	Ceiling      *int `json:"ceiling,omitzero"`
-	Ios          *int `json:"ios,omitzero"`
-	IosBoots     *int `json:"ios_boots,omitzero"`
+	Android      *int           `json:"android,omitzero"`
+	AndroidBoots *int           `json:"android_boots,omitzero"`
+	AndroidVcpus *int           `json:"android_vcpus,omitzero"`
+	ByFormFactor map[string]any `json:"by_form_factor,omitzero"`
+	Ceiling      *int           `json:"ceiling,omitzero"`
+	Ios          *int           `json:"ios,omitzero"`
+	IosBoots     *int           `json:"ios_boots,omitzero"`
 	// One of "auto", "never".
 	SleepHold *string `json:"sleep_hold,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.

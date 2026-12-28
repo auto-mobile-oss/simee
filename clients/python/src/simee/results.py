@@ -2070,15 +2070,11 @@ class FarmCeilingResult(TypedDict):
     android: Optional[float]
     android_boots: Optional[float]
     android_vcpus: Optional[float]
-    by_form_factor: FarmCeilingResultByFormFactor
+    by_form_factor: Dict[str, float]
     ceiling: Optional[float]
     ios: Optional[float]
     ios_boots: Optional[float]
     sleep_hold: str
-
-
-class FarmCeilingResultByFormFactor(TypedDict):
-    name: float
 
 
 class FarmStatusResult(TypedDict):

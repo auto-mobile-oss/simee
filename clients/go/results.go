@@ -2071,19 +2071,14 @@ type FailuresWatchResultFailuresItem struct {
 
 // FarmCeilingResult is part of a result.
 type FarmCeilingResult struct {
-	Android      *float64                      `json:"android"`
-	AndroidBoots *float64                      `json:"android_boots"`
-	AndroidVcpus *float64                      `json:"android_vcpus"`
-	ByFormFactor FarmCeilingResultByFormFactor `json:"by_form_factor"`
-	Ceiling      *float64                      `json:"ceiling"`
-	Ios          *float64                      `json:"ios"`
-	IosBoots     *float64                      `json:"ios_boots"`
-	SleepHold    string                        `json:"sleep_hold"`
-}
-
-// FarmCeilingResultByFormFactor is part of a result.
-type FarmCeilingResultByFormFactor struct {
-	Name float64 `json:"name"`
+	Android      *float64           `json:"android"`
+	AndroidBoots *float64           `json:"android_boots"`
+	AndroidVcpus *float64           `json:"android_vcpus"`
+	ByFormFactor map[string]float64 `json:"by_form_factor"`
+	Ceiling      *float64           `json:"ceiling"`
+	Ios          *float64           `json:"ios"`
+	IosBoots     *float64           `json:"ios_boots"`
+	SleepHold    string             `json:"sleep_hold"`
 }
 
 // FarmStatusResult is part of a result.
