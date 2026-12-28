@@ -18,8 +18,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arm: main, ref: a237fdfb70597d004550fa2d3d67d2157b9ef124 }
-          - { arm: fix, ref: 1bde03b4d29e37a349e7be40a8792dd7840d9de0 }
+          - { arm: fix, ref: main }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,7 +43,7 @@ jobs:
       fail-fast: false
       max-parallel: 12
       matrix:
-        image: [36-google_apis]
+        image: [36-google_apis, 35-google_apis, 33-google_apis, 30-google_apis]
         replica: [0]
         rounds: [1]
     steps:
@@ -58,7 +57,7 @@ jobs:
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk ANDROID_AVD_HOME=$RUNNER_TEMP/avd SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
           mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME" out
-          for a in main fix; do gh run download "$GITHUB_RUN_ID" --repo auto-mobile-oss/simee --name "simee-$a" --dir "bin/$a"; done
+          for a in fix; do gh run download "$GITHUB_RUN_ID" --repo auto-mobile-oss/simee --name "simee-$a" --dir "bin/$a"; done
           chmod +x bin/*/emu bin/*/simee
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libx11-6 libxext6 \
