@@ -33,18 +33,37 @@ jobs:
             target/release/emu
             target/release/simee
 
+  lib:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: auto-mobile-oss/gfxstream
+          ref: work/host-address-info-size
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends clang-15 lld-15 llvm-15 libstdc++-11-dev ninja-build pkg-config python3 curl libdrm-dev libxcb1-dev libx11-dev
+          simee/build.sh --work "$RUNNER_TEMP/build" --version bench build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lib
+          path: ${{ runner.temp }}/build/out
+
   # What each Vulkan driver reports and draws.
   look:
     name: look ${{ matrix.image }} ${{ matrix.replica }}
-    needs: simee
+    needs: [simee, lib]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       max-parallel: 12
       matrix:
-        image: [36-google_apis, 35-google_apis]
-        replica: [0, 1]
+        image: [33-google_apis, 33-default]
+        replica: [0]
         rounds: [1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,6 +78,8 @@ jobs:
           mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME" out
           for a in fix; do gh run download "$GITHUB_RUN_ID" --repo auto-mobile-oss/simee --name "simee-$a" --dir "bin/$a"; done
           chmod +x bin/*/emu bin/*/simee
+          gh run download "$GITHUB_RUN_ID" --repo auto-mobile-oss/simee --name lib --dir lib
+          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android33-clang" -O1 -o vk scripts/ci/vk.c -lvulkan -lEGL
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libx11-6 libxext6 \
             libxcb1 libxcb-shm0 libwayland-client0 libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1
