@@ -66,7 +66,6 @@ if requires:
 print(json.dumps({"spec": spec, "template": template, "path": f"{out}/{name}.apk", "overwrite": True}, separators=(",", ":")))
 ' "$1" "$2" "$3" "$4" "$BENCH_WORK" >"$BENCH_WORK/$1.params"
 }
-median_ms() { python3 -I -c 'import json, sys; print("%.1f" % (json.load(open(sys.argv[1]))["results"][0]["median"] * 1000))' "$BENCH_WORK/$1.json"; }
 # time_one NAME ARGS...: hyperfine over `simee call ARGS`, its median.
 time_one() {
   local name=$1 cmd
@@ -77,7 +76,7 @@ time_one() {
     echo failed
     return
   }
-  median_ms "$name"
+  hyperfine_median_ms "$BENCH_WORK/$name.json" 1
 }
 arms=(base)
 params base "$base" '{"type":"column","children":[{"type":"text","text":"Hello"},{"type":"button","label":"Go"}]}' ''

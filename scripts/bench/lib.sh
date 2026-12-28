@@ -156,6 +156,17 @@ median() {
   grep -E '^-?[0-9.]+$' | sort -n | awk '{ v[NR] = $1 } END { if (NR % 2) print v[(NR + 1) / 2]; else if (NR) printf "%.3f\n", (v[NR / 2] + v[NR / 2 + 1]) / 2 }'
 }
 
+# hyperfine_median_ms FILE DIGITS: the median run of the one command in hyperfine's JSON export, in ms.
+# hyperfine 2 lists each run in `measurements`, in place of 1's `times`.
+hyperfine_median_ms() {
+  python3 -I -c '
+import json, statistics, sys
+r = json.load(open(sys.argv[1]))["results"][0]
+times = r.get("times") or [m["time_wall_clock"]["value"] for m in r["measurements"]]
+print("%.*f" % (int(sys.argv[2]), statistics.median(times) * 1000))
+' "$1" "$2"
+}
+
 # bench_target ID...: devices this run measures that were already running.
 bench_target() { BENCH_TARGETS+=("$@"); }
 

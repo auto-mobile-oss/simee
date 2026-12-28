@@ -71,8 +71,6 @@ shot="$root/shot.png"
 builds=("$BENCH_SIMEE")
 [ -n "$baseline" ] && builds+=("$baseline")
 label() { if [ -z "$baseline" ]; then echo simee; elif [ "$1" = "$BENCH_SIMEE" ]; then echo after; else echo before; fi; }
-# median_ms NAME: the median of hyperfine's export $BENCH_WORK/NAME.json, in ms.
-median_ms() { python3 -I -c 'import json, sys; print(f"{json.load(open(sys.argv[1]))["results"][0]["median"] * 1000:.2f}")' "$BENCH_WORK/$1.json"; }
 time_one() {
   hyperfine -N -w 5 -r "$runs" --export-json "$BENCH_WORK/$1.json" "$2" >"$BENCH_WORK/$1.log" 2>&1 || {
     cat "$BENCH_WORK/$1.log" >&2
@@ -80,7 +78,7 @@ time_one() {
   }
 }
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
-  time_one true /bin/true && bench_sample floor "/bin/true, median ms" "$(median_ms true)"
+  time_one true /bin/true && bench_sample floor "/bin/true, median ms" "$(hyperfine_median_ms "$BENCH_WORK/true.json" 2)"
   order=("${builds[@]}")
   [ $((BENCH_ROUND % 2)) = 0 ] && [ ${#builds[@]} = 2 ] && order=("${builds[1]}" "${builds[0]}")
   for bin in "${order[@]}"; do
@@ -93,7 +91,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     for step in "version:--version" "help:help" "screenshot:screenshot $avd $shot"; do
       name=${step%%:*}
       if time_one "$a-$name" "$bin ${step#*:}"; then
-        bench_sample "$a" "simee $name, median ms" "$(median_ms "$a-$name")"
+        bench_sample "$a" "simee $name, median ms" "$(hyperfine_median_ms "$BENCH_WORK/$a-$name.json" 2)"
       else
         bench_sample "$a" "simee $name, median ms" failed
       fi

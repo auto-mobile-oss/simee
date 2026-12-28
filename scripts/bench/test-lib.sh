@@ -258,6 +258,10 @@ EMU_X86_BOARD=qemu EMU_QEMU=/q boot_once
 check "and EMU_X86_BOARD and EMU_QEMU" "$(grep -qx 'source=fork board=qemu qemu=/q' "$work/boot.log" && echo ok)"
 EMU_X86_BOARD=qemu EMU_QEMU=/q boot_once emu:EMU_X86_BOARD=
 check "but an arm's own settings win" "$(grep -qx 'source=fork board= qemu=/q' "$work/boot.log" && echo ok)"
+echo '{"results":[{"command":"x","median":0.002,"times":[0.001,0.002,0.009]}]}' >"$work/hf1.json"
+echo '{"schema_version":2,"results":[{"measurements":[{"time_wall_clock":{"value":0.004,"unit":"second"}},{"time_wall_clock":{"value":0.001,"unit":"second"}}]}]}' >"$work/hf2.json"
+check "hyperfine_median_ms: hyperfine 1's times" "$([ "$(hyperfine_median_ms "$work/hf1.json" 2)" = 2.00 ] && echo ok)"
+check "hyperfine_median_ms: hyperfine 2's measurements" "$([ "$(hyperfine_median_ms "$work/hf2.json" 1)" = 2.5 ] && echo ok)"
 cpu_said() { # emu's line, what guest_cpu makes of it
   printf 'emu: booting\n%s\nemu: boot completed in 9.1s\n' "$1" >"$work/cpu.log"
   [ "$(guest_cpu "$work/cpu.log")" = "$2" ] && echo ok
