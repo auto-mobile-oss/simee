@@ -531,6 +531,14 @@ simee plan-run <udid> $PWD/ondevice/ios/Playground/test-plans/playground-discove
   --param query=networking --param 'title=Networking Best Practices' --param duration=12:55     # by hand
 ```
 
+The notification methods on what the Playgrounds post (#2471): each platform's Notifications screen (`ondevice/*/FIXTURES.md`)
+posts a plain notification and messages with a Reply action. With the Playground installed (`simee install`):
+
+```bash
+SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all playground_
+SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e --run-ignored all playground_notifications_are
+```
+
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
 `ios-xctestrun` (the placeholder), and `ctrlproxy-<variant>-app`, `-ui-test-runner` and `-xctestrun` for each runner
 variant (`iphone`, `tvos`, `visionos`, `watchos`), `ios-fixture` for each fixture app (`ios:fixtures`, or `ios` with `--bazel`), and with `ios:prototype-agent` (not part of `ios`'s default, so CI's

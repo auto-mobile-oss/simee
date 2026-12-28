@@ -14,7 +14,6 @@
 //!   `observe`. `simctl` has neither, so there is no stock path.
 
 use serde_json::{Map, Value, json};
-use sim_core::a11y::Role;
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::ios_cover_sheet::{self, CoverSheet};
 use sim_core::notification_feed::Cursor;
@@ -239,6 +238,14 @@ struct Tray<'a> {
     warning: Option<String>,
 }
 
+/// What an opened iOS notification answered with.
+enum Opened {
+    /// The button asked for: its window, key and label.
+    Button(i64, String, Option<String>),
+    /// The reply's field, with no button to press first.
+    Field,
+}
+
 impl<'a> Tray<'a> {
     fn new(io: &'a mut dyn Io, platform: Platform, p: &Value) -> Tray<'a> {
         let own = if platform == Platform::Ios { "set" } else { "platform" };
@@ -375,7 +382,7 @@ impl<'a> Tray<'a> {
     /// Puts the tray away, if it is still up: what was tapped may have closed it.
     fn close(&mut self) -> Result<(), String> {
         if !self.open()? {
-            return Ok(());
+            return self.gone();
         }
         let closed = |t: &mut Self, ms| t.until(ms, |t| Ok((!t.open()?).then_some(())));
         if self.platform == Platform::Ios {
@@ -384,11 +391,28 @@ impl<'a> Tray<'a> {
             // The reader's action is API 31 and later: API 30 takes it and does nothing (#5745).
             let asked = !self.stock && self.send("global_action", json!({"action": "dismiss_notification_shade"})).is_ok();
             if asked && closed(self, CLOSE_MS)?.is_some() {
-                return Ok(());
+                return self.gone();
             }
             self.statusbar("collapse")?;
         }
-        closed(self, STEP_MS)?.ok_or_else(|| "they were told to close".to_owned())
+        closed(self, STEP_MS)?.ok_or_else(|| "they were told to close".to_owned())?;
+        self.gone()
+    }
+
+    /// Waits until Android's closed shade has slid away: until then it takes the next tap. A stock
+    /// read is of the window under it, and takes longer than the shade does.
+    fn gone(&mut self) -> Result<(), String> {
+        if self.platform == Platform::Ios || self.stock {
+            return Ok(());
+        }
+        let mut last = None;
+        self.until(STEP_MS, |t| {
+            let parts = tray::shade_parts(&t.read()?);
+            let still = parts.is_empty() || last.as_ref() == Some(&parts);
+            last = Some(parts);
+            Ok(still.then_some(()))
+        })
+        .map(drop)
     }
 
     /// Types `reply` into the field `field` finds once it shows, and presses the button `send` finds.
@@ -667,9 +691,10 @@ impl<'a> Tray<'a> {
                 _ if req.action == Action::Dismiss => t.dismiss_ios(&row),
                 None => t.tap_ios(&row),
                 Some(b) => {
-                    out["button"] = json!(t.button_ios(&row, b)?);
-                    let Some(reply) = &req.reply else { return Ok(()) };
-                    t.answer_in(reply, |n| n.role == Role::TextField, |n| tray::offers(n, "click") && tray::reads(n, "Send"))
+                    if let Some(said) = t.button_ios(&row, b, req.reply.is_some())? {
+                        out["button"] = json!(said);
+                    }
+                    req.reply.as_deref().map_or(Ok(()), |reply| t.answer_ios(reply))
                 }
             }
         })?;
@@ -746,21 +771,81 @@ impl<'a> Tray<'a> {
         Err(format!("{} was tapped, but Notification Center is still up", called(row.title.as_deref(), row.text.as_deref())))
     }
 
-    /// Holds the row for its buttons and presses the one that says `label`; answers its own label.
-    fn button_ios(&mut self, row: &TrayRow, label: &str) -> Result<String, String> {
-        self.act(row.window, &row.key, "long_click", json!({}))?;
+    /// Opens the row and presses the button that says `label`; answers its own label, or `None` where
+    /// a reply's field opened by itself: iOS shows no button for a notification's only action when it
+    /// takes text.
+    fn button_ios(&mut self, row: &TrayRow, label: &str, replying: bool) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
-        let hit = self.until(STEP_MS, |t| {
+        self.act(row.window, &row.key, "long_click", json!({}))?;
+        let mut hit = self.opened_ios(row, label, replying, &mut shown)?;
+        // iOS 27 takes a hold in Notification Center for a tap, or for nothing: there a short swipe
+        // draws out a View button, which opens the notification.
+        if hit.is_none() && shown.is_empty() && self.view_ios(row)? {
+            hit = self.opened_ios(row, label, replying, &mut shown)?;
+        }
+        match hit.ok_or_else(|| format!("the notification has no button `{label}`; it shows {}", list_or_none(&shown)))? {
+            Opened::Field => Ok(None),
+            Opened::Button(window, key, said) => {
+                self.act(window, &key, "click", json!({}))?;
+                Ok(Some(said.unwrap_or_else(|| label.to_owned())))
+            }
+        }
+    }
+
+    /// What of an opened notification answers `label`, once it shows; `shown` has its buttons. Gives
+    /// up early on a row that a tap would have drawn aside.
+    fn opened_ios(&mut self, row: &TrayRow, label: &str, replying: bool, shown: &mut Vec<String>) -> Result<Option<Opened>, String> {
+        let found = self.until(STEP_MS, |t| {
             let frame = t.read()?;
-            let buttons = frame.windows.iter().flat_map(|w| w.root.iter().flat_map(Node::walk).map(move |n| (w.id, n)));
-            let buttons: Vec<_> = buttons.filter(|(_, n)| n.role == Role::Button && !tray::has_id(n, "ListCell")).collect();
-            shown = buttons.iter().filter_map(|(_, n)| n.label.clone()).collect();
-            Ok(buttons.into_iter().find(|(_, n)| tray::reads(n, label)).map(|(w, n)| (w, n.key.clone(), n.label.clone())))
+            let buttons = tray::own_buttons(&frame);
+            if let Some((w, n)) = buttons.iter().find(|(_, n)| tray::reads(n, label)) {
+                return Ok(Some(Some(Opened::Button(*w, n.key.clone(), n.label.clone()))));
+            }
+            if replying && tray::reply_field(&frame).is_some() {
+                return Ok(Some(Some(Opened::Field)));
+            }
+            *shown = buttons.iter().filter_map(|(_, n)| n.label.clone()).collect();
+            Ok((shown.is_empty() && tray::drawn_out(&frame, row).iter().any(|(_, n)| tray::reads(n, "Open"))).then_some(None))
         })?;
-        let (window, key, said) =
-            hit.ok_or_else(|| format!("the notification has no button `{label}`; it shows {}", list_or_none(&shown)))?;
-        self.act(window, &key, "click", json!({}))?;
-        Ok(said.unwrap_or_else(|| label.to_owned()))
+        Ok(found.flatten())
+    }
+
+    /// Swipes the row a little aside and presses View; false where it has none.
+    fn view_ios(&mut self, row: &TrayRow) -> Result<bool, String> {
+        let (b, y) = (row.bounds, row.bounds.y + row.bounds.height / 2);
+        for _ in 0..2 {
+            self.drag((b.x + b.width * 8 / 10, y), (b.x + b.width / 2, y))?;
+            let pressed = self.until(STEP_MS, |t| {
+                let frame = t.read()?;
+                let view = tray::drawn_out(&frame, row).into_iter().find(|(_, n)| tray::reads(n, "View")).map(|(w, n)| (w, n.key.clone()));
+                // Refused while the row still moves: pressed again on the next read.
+                Ok(view.filter(|(w, key)| t.act(*w, key, "click", json!({})).is_ok()).map(drop))
+            })?;
+            if pressed.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Types `reply` beside the Send button and presses it.
+    fn answer_ios(&mut self, reply: &str) -> Result<(), String> {
+        let field = self.until(STEP_MS, |t| Ok(tray::reply_field(&t.read()?).map(|(w, field, _)| (w, field.key.clone()))))?;
+        let (window, key) = field.ok_or("the button opened no field to reply in")?;
+        self.act(window, &key, "set_text", json!({"text": reply}))?;
+        // The keyboard may leave once the text is in, and the field moves down with it. Its window
+        // stays, unseen, over the button: a press by the button's key is refused as covered.
+        let mut last = None;
+        let at = self.until(STEP_MS, |t| {
+            let at = tray::reply_field(&t.read()?).and_then(|(_, _, send)| send.bounds);
+            let still = at.is_some() && at == last;
+            last = at;
+            Ok(at.filter(|_| still))
+        })?;
+        let b = at.ok_or("the reply is typed, but there is no Send button: nothing was sent")?;
+        self.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2}))?;
+        self.until(STEP_MS, |t| Ok(tray::reply_field(&t.read()?).is_none().then_some(())))?
+            .ok_or_else(|| "Send was pressed, but the reply is still in its field".to_owned())
     }
 
     /// Swipes a row (or a whole stack) away: a long swipe clears it, a shorter one draws out its
