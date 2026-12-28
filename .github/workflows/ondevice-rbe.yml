@@ -53,16 +53,15 @@ jobs:
           run() {
             local name=$1 start=$SECONDS rc=0; shift
             export BAZEL_FLAGS="$CONFIG $* --config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --profile=$RUNNER_TEMP/$name.json.gz --test_output=errors --keep_going"
-            scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/$name" android > "$RUNNER_TEMP/$name.log" 2>&1 || rc=$?
-            grep -nE "ERROR|FAILED|error:|command not found|No such file" "$RUNNER_TEMP/$name.log" | head -60 || true
-            tail -n 40 "$RUNNER_TEMP/$name.log"
+            scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/$name" android 2>&1 | tee "$RUNNER_TEMP/$name.log" || rc=$?
             echo "RESULT $WHERE $name: $((SECONDS - start)) s, exit $rc, $(grep -E 'INFO: [0-9]+ processes' "$RUNNER_TEMP/$name.log" | tail -1)" | tee -a "$GITHUB_STEP_SUMMARY"
             grep -E 'Elapsed time|Critical Path' "$RUNNER_TEMP/$name.log" | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
             bazel clean >/dev/null 2>&1; bazel shutdown
             return "$rc"
           }
           failed=0
-          run cold --noremote_accept_cached || failed=1
+          # Not on the runner: 65 minutes of it starved the machine until GitHub lost it (run 52287412909).
+          [ "$WHERE" = runner ] || run cold --noremote_accept_cached || failed=1
           run warm || failed=1
           echo "internal const val MEASURED_RUN = \"$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$WHERE\"" >> ondevice/android/control-proxy/src/main/kotlin/dev/jasonpearson/automobile/ctrlproxy/AsyncActionRunner.kt
           run changed || failed=1
