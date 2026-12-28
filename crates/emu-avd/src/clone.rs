@@ -695,6 +695,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// `SIMEE_TEST_FULL_DISK`: a directory on a small file system of its own, which this fills (#5615).
+    #[test]
+    #[ignore = "fills the file system it is given: scripts/check-volumes.sh"]
+    fn a_really_full_disk_leaves_no_part_of_a_clone() {
+        let full = std::path::PathBuf::from(std::env::var_os("SIMEE_TEST_FULL_DISK").expect("SIMEE_TEST_FULL_DISK"));
+        let dir = tmp("full-disk");
+        let src = dir.join("src.img");
+        std::fs::write(&src, vec![0x5a; 8 << 20]).expect("src");
+        let ballast = sim_core::scratch::Ballast::fill(&full, 2 << 20);
+        let to = full.join("key.img");
+        for clone in [clone_file, clone_file_atomic] {
+            let err = clone(&src, &to).expect_err("the disk is full");
+            assert!(matches!(&err, Error::Io(_, e) if e.kind() == io::ErrorKind::StorageFull), "{err}");
+            assert!(to.symlink_metadata().is_err(), "half a clone is left");
+            assert!(partials(&full).is_empty(), "{:?}", partials(&full));
+        }
+        drop(ballast);
+        clone_file_atomic(&src, &to).expect("there is space again");
+        assert_same_content(&src, &to, "copy");
+        std::fs::remove_file(&to).expect("clean");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The temporary files an atomic clone of `key.img` left in `dir`.
     fn partials(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
