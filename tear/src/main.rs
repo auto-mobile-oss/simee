@@ -46,6 +46,7 @@ mod vcpu_stop;
 mod vhal;
 mod virtio_pci;
 mod ws;
+mod x86_apic_timer;
 mod x86_clocks;
 mod x86_ioapic;
 mod x86_ioapic_refused;
@@ -70,6 +71,7 @@ fn main() {
         Box::new(audio_ring::AudioRingTest),
         Box::new(virtio_pci::VirtioPciTest),
         Box::new(x86_timers::X86TimersTest),
+        Box::new(x86_apic_timer::X86ApicTimerTest),
         Box::new(x86_ioapic::X86IoapicTest),
         Box::new(x86_ioapic_refused::X86IoapicRefusedTest),
         Box::new(x86_clocks::X86ClocksTest),
