@@ -212,6 +212,8 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   Android build tools (`SIMEE_ANDROID_SDK_TOOLS=linux`, `bazel/android/sdk.bzl`). `SIMEE_GROTZ=off` builds here, a
   `--config=cache` or `rbe` in `BAZEL_FLAGS` replaces the choice, and when grotz fails or can't be reached the script builds here by itself. The
   release key's signing always runs here. By hand: `bazel --bazelrc=$HOME/.config/simee/grotz.bazelrc build --config=android --config=rbe-android //ondevice/android:apks`.
+  Every APK and all tests, on 2026-12-28, each once: nothing cached 703 s from a Mac (`--jobs=64`), and 1,043 s from a GitHub runner
+  with `--jobs=32`; nothing changed 55 s; control-proxy changed 341 s (both from that runner).
 - **Maven versions.** `ondevice/android/maven.MODULE.bazel` is where they are: every artifact the
   BUILD files name and every one those need, each at one version for the whole build.
   `maven_install.json` is its lock. To bump one, or every one a BOM names, run
