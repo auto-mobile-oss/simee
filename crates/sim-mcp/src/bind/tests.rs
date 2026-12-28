@@ -31,7 +31,7 @@ fn farm() -> Arc<Fake> {
         "sessions",
         Ok(json!({"sessions": [
             {"session": "s-0", "device": "phone-b", "owner": "session:s-0"},
-            {"session": "s-1", "device": "phone-a", "owner": "session:s-1"},
+            {"session": "s-1", "device": "phone-a", "owner": "ci", "lease": {"owner": "session:s-1"}},
         ]})),
     );
     fake
