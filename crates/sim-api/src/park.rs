@@ -11,14 +11,16 @@
 //! processes running boards [`BOARD`] for its duration, a park is refused while one on its device
 //! is aboard, and a call that boards while a park runs waits for it, then unparks.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::park::{self, Before, Ledger, MAX_PASSES, PARKED_DIR, Proc, Unparked, ledger_file};
+use sim_core::platform::Platform;
 
 /// How often the sweeper stops new descendants of parked devices: `launchd_sim` started 2 jobs in
 /// 60 minutes on iOS 27.2 (#474's research), each running until the next sweep.
@@ -357,14 +359,52 @@ fn drop_stale<T: Tree>(t: &mut T, store: &Store, udid: &str) {
     }
 }
 
-/// A call in flight on a device, as it named it (resolved only when a park asks).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A call in flight on a device, as it named it: looked up when a park asks, unless the call has
+/// found its device by then ([`found`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Flight {
     pub method: String,
     /// The `device` parameter (`booted` when it gave none).
     pub query: String,
     /// The call's iOS device set (`None`: the default set).
     pub set: Option<String>,
+    /// The call's `platform` parameter: a device of the other platform isn't its.
+    pub platform: Option<Platform>,
+    /// The AVD home the call looks its device up in: `booted` there is no device of another home.
+    pub avd_home: PathBuf,
+    /// The device the call found, by platform and exact id. What `query` names can change while the
+    /// call runs (`booted` is another device, or several, once a second one boots); this can't.
+    pub device: Option<(Platform, String)>,
+}
+
+impl Flight {
+    /// Whether the call is on the device `id` of `platform`: the one it found, else what `named`
+    /// says of its query.
+    pub(crate) fn is_on(&self, platform: Platform, id: &str, named: impl FnOnce(&Flight) -> bool) -> bool {
+        if self.platform.is_some_and(|p| p != platform) {
+            return false;
+        }
+        match &self.device {
+            Some((p, found)) => *p == platform && found.eq_ignore_ascii_case(id),
+            None => named(self),
+        }
+    }
+}
+
+thread_local! {
+    /// This thread's calls aboard [`BOARD`], outermost first (a call may make others): their ids
+    /// and queries.
+    static ABOARD_HERE: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The call this thread is running looked `query` up and found the device `id`: a park from now on
+/// goes by that, not by what `query` names by then. Nothing for any other query (a second device
+/// the call looks up), or once the call's device is known.
+pub(crate) fn found(platform: Platform, query: &str, id: &str) {
+    let Some(call) = ABOARD_HERE.with_borrow(|a| a.last().filter(|(_, q)| q == query).map(|(call, _)| *call)) else { return };
+    if let Some(f) = BOARD.lock().aboard.get_mut(&call) {
+        f.device.get_or_insert_with(|| (platform, id.to_owned()));
+    }
 }
 
 #[derive(Default)]
@@ -410,11 +450,6 @@ impl Board {
         let id = f.next;
         f.aboard.insert(id, flight);
         Boarded { board: self, id }
-    }
-
-    /// [`Board::board`] with this process's bound on the wait.
-    pub(crate) fn board_call(&self, method: &str, query: &str, set: Option<String>) -> Boarded<'_> {
-        self.board(Flight { method: method.to_owned(), query: query.to_owned(), set }, PARK_WAIT)
     }
 
     /// Starts a park, unless a call that `names` the device is in flight: then `Err` says which
@@ -481,6 +516,25 @@ impl Drop for Boarded<'_> {
     fn drop(&mut self) {
         self.board.lock().aboard.remove(&self.id);
         self.board.changed.notify_all();
+    }
+}
+
+/// A call aboard [`BOARD`] that this thread runs, so [`found`] can say which device it is on.
+pub(crate) struct Call {
+    boarded: Boarded<'static>,
+}
+
+/// [`Board::board`] on [`BOARD`], for the call this thread is about to run.
+pub(crate) fn board_call(method: &str, query: &str, set: Option<String>, platform: Option<Platform>, avd_home: &Path) -> Call {
+    let flight = Flight { method: method.to_owned(), query: query.to_owned(), set, platform, avd_home: avd_home.to_owned(), device: None };
+    let boarded = BOARD.board(flight, PARK_WAIT);
+    ABOARD_HERE.with_borrow_mut(|a| a.push((boarded.id, query.to_owned())));
+    Call { boarded }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        ABOARD_HERE.with_borrow_mut(|a| a.retain(|(id, _)| *id != self.boarded.id));
     }
 }
 
@@ -920,7 +974,7 @@ mod tests {
         let (_scratch, store) = Scratch::new("race");
         let mut host = Fake::device();
         park_device(&mut host, &store, UDID).expect("park");
-        let flight = Flight { method: "tap".into(), query: UDID.into(), set: None };
+        let flight = Flight { method: "tap".into(), query: UDID.into(), ..Flight::default() };
         let p = json!({"x": 1});
         let boarded = board.board(flight, PARK_WAIT);
         // A park of that device is refused while the refused call is in flight: it never freezes it.
@@ -1030,7 +1084,7 @@ mod tests {
     #[test]
     fn a_park_checks_calls_outside_the_boards_lock() {
         let board = Board::new();
-        let call = |q: &str| Flight { method: "launch".into(), query: q.into(), set: None };
+        let call = |q: &str| Flight { method: "launch".into(), query: q.into(), ..Flight::default() };
         let other = board.board(call("another"), PARK_WAIT);
         // Checking a call boards another (it would deadlock under the lock); the park still sees
         // the call that boarded during its check, and it names the device.
@@ -1067,7 +1121,7 @@ mod tests {
     #[test]
     fn a_park_is_refused_while_a_call_on_its_device_is_in_flight() {
         let board = Board::new();
-        let call = |q: &str| Flight { method: "launch".into(), query: q.into(), set: None };
+        let call = |q: &str| Flight { method: "launch".into(), query: q.into(), ..Flight::default() };
         let names_mine = |f: &Flight| f.query == UDID;
         let launch = board.board(call(UDID), PARK_WAIT);
         let other = board.board(call("another"), PARK_WAIT);

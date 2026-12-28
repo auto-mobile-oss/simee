@@ -91,6 +91,8 @@ object HostApp {
       { _ -> if (name.endsWith('2')) Fake.noService(Class.forName("android.os.Service")) else null }
     }
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
+    // What an app's process does as it starts: the framework's modules (media, telephony, NFC) find their services by it.
+    method(android.app.ActivityThread::class.java, "initializeMainlineModules", 0).on(null)
     val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
     val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, permissions) }

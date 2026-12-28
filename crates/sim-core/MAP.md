@@ -81,6 +81,7 @@
 - `core_data.rs` (Core Data and SwiftData stores by their own names, #2518: the model a store keeps in `Z_MODELCACHE` read from its keyed archive, laid over the database's tables, and the common table expressions that let SQL name entities and attributes)
 - `coresim_leftovers.rs` (CoreSimulator's per-device temp and log directories of devices that are gone, #2748: UDID parsing from the directory name, running UDIDs from `ps`, and the orphan verdict from known sets, running devices and the newest file's age)
 - device/runtime models (labeled with platform and form factor) and selection
+- `crash_drain.rs` (`crash_reports {wait_ms}`, #4283: the processes that crashed read from launchd's exit lines on iOS and the crash log buffer on Android, the wait for the reports that name them, and `pending`)
 - `crop.rs` (a rectangle of the screen in its screenshot, #4778: padding, clipping, units to pixels)
 - `curl_retry.rs` (trying a download again after a failed `curl`, #5645: which exit codes and HTTP statuses are transient and how long to wait; never curl's own `--retry`, whose exit code can't be trusted on macOS 27.3.1)
 - `db_stamp.rs` (a SQLite database's change token, #185: what `db_query` answers as `token` and takes back as `if_changed`, derived from the main file and its `-wal`)
