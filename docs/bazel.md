@@ -282,7 +282,8 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `debuggable` is false that way (rules_android made every `fastbuild` app debuggable);
   `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
-  Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
+  Gradle allows); `bazel/rules_android-r8-memory.patch` tells Bazel that R8 may take 8 GB, so two don't run
+  side by side on a 16 GB machine; `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
   friend paths into two modules, as control-proxy's tests do.
 - **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
   prototype renderer, the saved-prototype store, the template apps, ProtoViewer or CtrlProxy packages a
@@ -298,10 +299,15 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `baseline-prof.txt` are kept for a port; commit f6ba2c6eb is the last with the Gradle side.
 - **Android Studio** can't open `ondevice/android` as a project any more. Google's Bazel plugin for it is
   untried here.
-- **CI.** The job builds and tests with `--config=cache`, with no Actions cache for what Bazel
+- **CI.** The job builds and tests on grotz (`--config=rbe-android`), and on the runner when grotz fails or the
+  pull request comes from a fork, with no Actions cache for what Bazel
   downloads ([build.md](build.md#the-on-device-repository-cache-2026-12-23)):
   grotz caches every action, so a pull request recompiles and retests only the modules its change
-  reaches. The actions run on the runner; now that the SDK is an input like any other, running them
-  on grotz is an experiment to measure (#4431). A warm run is about 5,600 cache lookups, so the
+  reaches. A warm run is about 5,600 cache lookups, so the
   job runs with `--jobs=64`: the lookups wait on the network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
   that the runner ran out of space.
+- **Places on grotz.** A grotz machine runs 16 actions at once and shares its 16 cores among them, however many
+  threads each has. An Android module's tests ask for two of those places (`min-cores` in `bazel/android/defs.bzl`): each
+  JVM kept 1.0 to 2.0 cores busy (nine test processes one at a time on a Mac, 2026-12-28, once each). Set only `min-cores`: `max-cores` needs
+  cgroups v2, which grotz's machines lack. grotz honors it: 24 actions that sleep 10 s took 23 s, and 71 s
+  with `min-cores` 8 (2026-12-28, once each).
