@@ -547,9 +547,20 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "system_alert" => &["via", "window", "key"],
         // Frame times are each encoder's own: the bytes, segments and the span differ between the paths, and so do the
         // ids, the directory and what only the native path has (a lease and a shared encoder).
-        "record_start" => {
-            &["id", "dir", "lease_token", "lease_s", "shared_encoder", "fps", "max_size", "size", "segment_s", "screen_note", "reason"]
-        }
+        "record_start" => &[
+            "id",
+            "dir",
+            "lease_token",
+            "lease_s",
+            "shared_encoder",
+            "fps",
+            "max_size",
+            "bitrate",
+            "size",
+            "segment_s",
+            "screen_note",
+            "reason",
+        ],
         "record_stop" => {
             &["id", "dir", "bytes", "span", "video", "clock", "tracks", "warnings", "origin", "created", "updated", "keep", "markers"]
         }

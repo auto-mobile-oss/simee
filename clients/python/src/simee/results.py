@@ -5847,6 +5847,8 @@ class _RecordStartResult(TypedDict):
 
 
 class RecordStartResult(_RecordStartResult, total=False):
+    bitrate: float
+    bitrate_note: str
     reason: str
     screen_note: str
 

@@ -5796,6 +5796,8 @@ type RecordSaveResultSpan struct {
 
 // RecordStartResult is part of a result.
 type RecordStartResult struct {
+	Bitrate       *float64 `json:"bitrate,omitzero"`
+	BitrateNote   *string  `json:"bitrate_note,omitzero"`
 	Device        string   `json:"device"`
 	Dir           string   `json:"dir"`
 	Fps           float64  `json:"fps"`

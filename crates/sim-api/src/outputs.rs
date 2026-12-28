@@ -698,7 +698,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("streams", "[{...@stream}]"),
     (
         "record_start",
-        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, max_duration_s: number|null, fps: number, max_size: number|null, dir: string, reason?: string, screen_note?: string}",
+        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, max_duration_s: number|null, fps: number, max_size: number|null, bitrate?: number, bitrate_note?: string, dir: string, reason?: string, screen_note?: string}",
     ),
     ("record_stop", "object"),
     ("record_status", "{...@take} | {ring: string|object, takes: [{...@take}]}"),
