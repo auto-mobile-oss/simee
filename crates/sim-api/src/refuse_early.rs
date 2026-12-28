@@ -136,6 +136,7 @@ const IOS: &[(&str, Early)] = &[
     ("open_url", |p| need_str(p, "url").and_then(|_| open_url_route(p)).map(drop)),
     ("clone", |p| clone_name(p).map(drop)),
     ("logs_watch", |p| crate::ios_logs::WatchOptions::parse(p).map(drop)),
+    ("crash_reports", |p| sim_core::crash_drain::wait_ms(p).map(drop)),
     ("failures_watch", |p| crate::ios_failures::Request::parse(p).map(drop)),
     ("cert_install", |p| crate::certs::ios_install(p).map(drop)),
     ("cert_remove", |p| crate::certs::removal(p).map(drop)),
@@ -692,6 +693,10 @@ mod tests {
     #[test]
     fn android_refuses_the_calls_its_handlers_refuse_by_parameters_and_nothing_valid() {
         let refused = |method: &str, p: Value| android(method, p).expect_err(method);
+        // `crash_reports`: the app's name and the wait.
+        assert!(refused("crash_reports", json!({"bundle_id": "not a package"})).contains("package"));
+        assert!(refused("crash_reports", json!({"wait_ms": -1})).contains("`wait_ms` must be a whole number"));
+        assert_eq!(android("crash_reports", json!({"bundle_id": "com.example.app", "wait_ms": 500})), Ok(()));
         // `failures_watch`: the app's name, the cursor, the wait.
         assert!(refused("failures_watch", json!({"bundle_id": "not a package"})).contains("package"));
         assert!(refused("failures_watch", json!({"cursor": "nope"})).contains("`cursor`"));
@@ -877,6 +882,7 @@ mod tests {
         assert!(refused("cert_install", json!({})).contains("`pem`"));
         assert!(refused("cert_remove", json!({})).contains("`fingerprint`"));
         assert!(refused("logs_watch", json!({"cursor": 3})).contains("cursor"));
+        assert!(refused("crash_reports", json!({"wait_ms": "soon"})).contains("`wait_ms` must be a whole number"));
         assert!(refused("failures_watch", json!({"cursor": "f2||"})).contains("iOS `failures_watch`"));
         assert!(refused("read", json!({})).contains("`path`"));
         assert!(refused("rm", json!({})).contains("`path`"));

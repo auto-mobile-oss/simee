@@ -28034,7 +28034,7 @@
       "android": "material"
     },
     "topAppBar": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "divider": {
@@ -28078,11 +28078,11 @@
       "android": "neutral"
     },
     "tabBar": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "bottomNav": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "bottomSheet": {

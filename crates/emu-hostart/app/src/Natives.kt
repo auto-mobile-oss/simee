@@ -51,6 +51,19 @@ object Natives {
   /** VirtualRefBasePtr's two natives, for real. */
   @JvmStatic external fun strongRefs(pointer: Class<*>): Boolean
 
+  /** Has android.os.Trace's sections, and this program's spans, kept from here on. */
+  @JvmStatic external fun spans(trace: Class<*>): Boolean
+
+  @JvmStatic external fun spanBegin(name: String)
+
+  @JvmStatic external fun spanEnd()
+
+  /** A span of this thread's from [began] to [now], both System.nanoTime()'s. */
+  @JvmStatic external fun spanSince(name: String, began: Long, now: Long)
+
+  /** The spans so far, a JSON object a line (`sim_core::spans::Span`). */
+  @JvmStatic external fun writeSpans(path: String): Boolean
+
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
 
@@ -64,12 +77,14 @@ object Natives {
   @JvmStatic external fun loader(runtime: Class<*>, original: Long): Boolean
 
   /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
-  fun loadLibraries(file: File, apk: File, dir: File) {
+  fun loadLibraries(file: File, apks: List<File>, dir: File) {
     dir.mkdirs()
-    ZipFile(apk).use { zip ->
+    for (apk in apks) ZipFile(apk).use { zip ->
       for (e in zip.entries()) {
         val name = e.name.substringAfterLast('/')
         if (e.name != "lib/arm64-v8a/$name" || !name.endsWith(".so")) continue
+        // The base's, as the package manager keeps the first of two with one name.
+        if (File(dir, name).exists()) continue
         zip.getInputStream(e).use { from -> File(dir, name).outputStream().use { from.copyTo(it) } }
         // What a Mac's System.mapLibraryName has a library looked for as.
         Files.createSymbolicLink(File(dir, name.removeSuffix(".so") + ".dylib").toPath(), Paths.get(name))

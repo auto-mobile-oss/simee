@@ -18,6 +18,28 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertNil(try spec(theme: "").theme)
     }
 
+    func testTheNavigationTitleIsLargeForATallVariantUnlessTheSpecSays() throws {
+        func large(_ fields: String) throws -> Bool {
+            try decodeSpec("""
+            {"id":"bar","window":{"placement":{"type":"fullscreen"}},"root":{"type":"topAppBar","title":"Inbox"\(fields)}}
+            """).root.largeNavigationTitle
+        }
+        XCTAssertFalse(try large(""))
+        XCTAssertFalse(try large(",\"variant\":\"centerAligned\""))
+        XCTAssertTrue(try large(",\"variant\":\"medium\""))
+        XCTAssertTrue(try large(",\"variant\":\"large\""))
+        XCTAssertFalse(try large(",\"variant\":\"large\",\"ios\":{\"navigationTitle\":\"inline\"}"))
+        XCTAssertTrue(try large(",\"ios\":{\"navigationTitle\":\"large\"}"))
+    }
+
+    /// Its tag names the bar once; as a leaf it was copied onto the items and onto elements over them.
+    func testABarIsAContainerWhateverItsOnTap() {
+        for type in ["tabBar", "bottomNav", "topAppBar"] {
+            XCTAssertEqual(prototypeAccessibilityGrouping(type: type, tappable: true), .contain)
+            XCTAssertEqual(prototypeAccessibilityGrouping(type: type, tappable: false), .contain)
+        }
+    }
+
     func testSegmentsShareTheWidthAndMirrorInRightToLeft() {
         let size = CGSize(width: 300, height: 32)
         let ltr = PrototypeSegments(count: 3, size: size, rightToLeft: false)
