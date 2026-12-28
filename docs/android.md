@@ -164,8 +164,9 @@ on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.
 The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Settings scroll on three of the five images measured, with no clear change on `default` of API 35 and 34
 ([benchmarks](benchmarks.md#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582)).
 On API 37.2, 37.0 and 36.1 the two together take 7 to 14% off a Settings scroll and 4 to 11% off launcher swipes
-([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623), #5623). Images with 16 KiB pages and the API 36.1 car image
-have the same builds of the driver, and the watch image of API 37.2 and the watch and TV images of API 36 one of the two, so they get the change too, unmeasured.
+([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623), #5623).
+With 16 KiB pages (`google_apis_ps16k` of API 37.2, 36.1, 36 and 35, the same builds of the driver) they take 8 to 16% off a Settings scroll, and 9 to 21% off launcher swipes on all but API 36.1, which shows no clear change there
+([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-with-16-kib-pages-5623)). The API 36.1 car image has the same builds too, and the watch image of API 37.2 and the watch and TV images of API 36 one of the two, so they get the change too, unmeasured.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
