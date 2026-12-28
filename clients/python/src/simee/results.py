@@ -1906,6 +1906,7 @@ class DoctorResultVolumesItem(TypedDict):
     fsync: Optional[bool]
     holes: Optional[bool]
     kind: Optional[str]
+    largest_device: Optional[DoctorResultVolumesItemLargestDevice]
     locks: Optional[Union[Literal["work"], Literal["refused"], Literal["shared"]]]
     modes: Optional[bool]
     network: Optional[bool]
@@ -1915,6 +1916,12 @@ class DoctorResultVolumesItem(TypedDict):
     rename: Optional[bool]
     sockets: Optional[bool]
     uses: List[Literal["avd", "sdk", "state", "cache"]]
+    write_bytes_per_s: Optional[float]
+
+
+class DoctorResultVolumesItemLargestDevice(TypedDict):
+    bytes: float
+    name: str
 
 
 class _DragAndDropResult(TypedDict):
@@ -2060,6 +2067,7 @@ class _FailuresWatchResult(TypedDict):
 class FailuresWatchResult(_FailuresWatchResult, total=False):
     incomplete: str
     missed_possible: bool
+    rebooted: bool
 
 
 class _FailuresWatchResultFailuresItem(TypedDict):
@@ -3533,6 +3541,7 @@ class _LogsWatchResult(TypedDict):
 class LogsWatchResult(_LogsWatchResult, total=False):
     missed: bool
     more: bool
+    rebooted: bool
 
 
 class LsResultItem(TypedDict):
@@ -4283,19 +4292,28 @@ class NotificationPostResult2(_NotificationPostResult2, total=False):
 
 class NotificationPostResultNotification(TypedDict):
     actions: List[str]
+    big_text: Optional[str]
     bundle_id: str
     channel: Optional[str]
     clearable: bool
+    conversation_title: Optional[str]
+    entries: List[NotificationPostResultNotificationEntriesItem]
     group_summary: bool
     id: float
     importance: Optional[float]
     key: str
+    lines: List[str]
     ongoing: bool
     picture: bool
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+
+
+class NotificationPostResultNotificationEntriesItem(TypedDict):
+    sender: Optional[str]
+    text: Optional[str]
 
 
 class _NotificationResult(TypedDict):
@@ -4343,19 +4361,28 @@ class NotificationsResult2NotificationsItem(TypedDict):
 
 class NotificationsResultNotificationsItem(TypedDict):
     actions: List[str]
+    big_text: Optional[str]
     bundle_id: str
     channel: Optional[str]
     clearable: bool
+    conversation_title: Optional[str]
+    entries: List[NotificationsResultNotificationsItemEntriesItem]
     group_summary: bool
     id: float
     importance: Optional[float]
     key: str
+    lines: List[str]
     ongoing: bool
     picture: bool
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+
+
+class NotificationsResultNotificationsItemEntriesItem(TypedDict):
+    sender: Optional[str]
+    text: Optional[str]
 
 
 class NotifyResult(TypedDict):
@@ -5847,6 +5874,8 @@ class _RecordStartResult(TypedDict):
 
 
 class RecordStartResult(_RecordStartResult, total=False):
+    bitrate: float
+    bitrate_note: str
     reason: str
     screen_note: str
 
@@ -7390,15 +7419,23 @@ class Store(TypedDict):
 
 
 class _StreamStartResult(TypedDict):
+    bitrate: float
     device: str
+    fps: float
     lease_ttl_s: float
+    max_size: Optional[float]
+    shared: bool
     stream_id: str
     whip_resource: str
 
 
 class StreamStartResult(_StreamStartResult, total=False):
+    bitrate_note: str
     input: bool
     input_note: str
+    reason: str
+    screen_note: str
+    whep_url: str
 
 
 class _StreamStatusResult(TypedDict):

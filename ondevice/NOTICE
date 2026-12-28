@@ -23,7 +23,8 @@ Boost, glslang, SQLite and others), its gestures library holds code of the Andro
 Framework and the Android Support Library, and its Java utilities (android-sdk-geojson and
 android-sdk-turf) are Copyright (c) 2018 Mapbox under the MIT License. ProtoViewer links that module and
 shows all of their license texts in its licenses screen
-(ondevice/android/protoviewer/license-config/licenses/); CtrlProxy does not link it.
+(ondevice/android/protoviewer/license-config/licenses/); the `map` template of stamped apps
+(ondevice/android/prototype-app-shell/map) links it too; CtrlProxy and the `base` template do not.
 
 ondevice/android/prototype-video-media3 links AndroidX Media3 (androidx.media3:media3-exoplayer and the
 modules it needs, https://github.com/androidx/media), Copyright The Android Open Source Project, under the

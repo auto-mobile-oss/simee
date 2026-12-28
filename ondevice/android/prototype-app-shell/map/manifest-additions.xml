@@ -1,0 +1,3 @@
+  <!-- MapLibre's manifest requires Vulkan 1.0. A device without it shows the prototype's other nodes.
+    The permissions MapLibre asks for go when a prototype is stamped, which writes the spec's own. -->
+  <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="false" tools:replace="android:required"/>

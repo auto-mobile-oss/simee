@@ -1908,23 +1908,31 @@ type DoctorResultSummary struct {
 
 // DoctorResultVolumesItem is part of a result.
 type DoctorResultVolumesItem struct {
-	CaseSensitive *bool    `json:"case_sensitive"`
-	Clones        *bool    `json:"clones"`
-	Exec          *bool    `json:"exec"`
-	FreeBytes     *float64 `json:"free_bytes"`
-	Fsync         *bool    `json:"fsync"`
-	Holes         *bool    `json:"holes"`
-	Kind          *string  `json:"kind"`
+	CaseSensitive *bool                                 `json:"case_sensitive"`
+	Clones        *bool                                 `json:"clones"`
+	Exec          *bool                                 `json:"exec"`
+	FreeBytes     *float64                              `json:"free_bytes"`
+	Fsync         *bool                                 `json:"fsync"`
+	Holes         *bool                                 `json:"holes"`
+	Kind          *string                               `json:"kind"`
+	LargestDevice *DoctorResultVolumesItemLargestDevice `json:"largest_device"`
 	// One of "work".One of "refused".One of "shared".
-	Locks   *string  `json:"locks"`
-	Modes   *bool    `json:"modes"`
-	Network *bool    `json:"network"`
-	Path    string   `json:"path"`
-	Problem *string  `json:"problem"`
-	Punch   *bool    `json:"punch"`
-	Rename  *bool    `json:"rename"`
-	Sockets *bool    `json:"sockets"`
-	Uses    []string `json:"uses"`
+	Locks          *string  `json:"locks"`
+	Modes          *bool    `json:"modes"`
+	Network        *bool    `json:"network"`
+	Path           string   `json:"path"`
+	Problem        *string  `json:"problem"`
+	Punch          *bool    `json:"punch"`
+	Rename         *bool    `json:"rename"`
+	Sockets        *bool    `json:"sockets"`
+	Uses           []string `json:"uses"`
+	WriteBytesPerS *float64 `json:"write_bytes_per_s"`
+}
+
+// DoctorResultVolumesItemLargestDevice is part of a result.
+type DoctorResultVolumesItemLargestDevice struct {
+	Bytes float64 `json:"bytes"`
+	Name  string  `json:"name"`
 }
 
 // DragAndDropResult is part of a result.
@@ -2062,6 +2070,7 @@ type FailuresWatchResult struct {
 	Failures       []FailuresWatchResultFailuresItem `json:"failures"`
 	Incomplete     *string                           `json:"incomplete,omitzero"`
 	MissedPossible *bool                             `json:"missed_possible,omitzero"`
+	Rebooted       *bool                             `json:"rebooted,omitzero"`
 }
 
 // FailuresWatchResultFailuresItem is part of a result.
@@ -3496,10 +3505,11 @@ type LogsResult2 struct {
 
 // LogsWatchResult is part of a result.
 type LogsWatchResult struct {
-	Cursor string   `json:"cursor"`
-	Lines  []string `json:"lines"`
-	Missed *bool    `json:"missed,omitzero"`
-	More   *bool    `json:"more,omitzero"`
+	Cursor   string   `json:"cursor"`
+	Lines    []string `json:"lines"`
+	Missed   *bool    `json:"missed,omitzero"`
+	More     *bool    `json:"more,omitzero"`
+	Rebooted *bool    `json:"rebooted,omitzero"`
 }
 
 // LsResultItem is part of a result.
@@ -4240,20 +4250,30 @@ type NotificationPostResult2 struct {
 
 // NotificationPostResultNotification is part of a result.
 type NotificationPostResultNotification struct {
-	Actions      []string `json:"actions"`
-	BundleId     string   `json:"bundle_id"`
-	Channel      *string  `json:"channel"`
-	Clearable    bool     `json:"clearable"`
-	GroupSummary bool     `json:"group_summary"`
-	Id           float64  `json:"id"`
-	Importance   *float64 `json:"importance"`
-	Key          string   `json:"key"`
-	Ongoing      bool     `json:"ongoing"`
-	Picture      bool     `json:"picture"`
-	SubText      *string  `json:"sub_text"`
-	Tag          *string  `json:"tag"`
-	Text         *string  `json:"text"`
-	Title        *string  `json:"title"`
+	Actions           []string                                        `json:"actions"`
+	BigText           *string                                         `json:"big_text"`
+	BundleId          string                                          `json:"bundle_id"`
+	Channel           *string                                         `json:"channel"`
+	Clearable         bool                                            `json:"clearable"`
+	ConversationTitle *string                                         `json:"conversation_title"`
+	Entries           []NotificationPostResultNotificationEntriesItem `json:"entries"`
+	GroupSummary      bool                                            `json:"group_summary"`
+	Id                float64                                         `json:"id"`
+	Importance        *float64                                        `json:"importance"`
+	Key               string                                          `json:"key"`
+	Lines             []string                                        `json:"lines"`
+	Ongoing           bool                                            `json:"ongoing"`
+	Picture           bool                                            `json:"picture"`
+	SubText           *string                                         `json:"sub_text"`
+	Tag               *string                                         `json:"tag"`
+	Text              *string                                         `json:"text"`
+	Title             *string                                         `json:"title"`
+}
+
+// NotificationPostResultNotificationEntriesItem is part of a result.
+type NotificationPostResultNotificationEntriesItem struct {
+	Sender *string `json:"sender"`
+	Text   *string `json:"text"`
 }
 
 // NotificationResult is part of a result.
@@ -4300,20 +4320,30 @@ type NotificationsResult2NotificationsItem struct {
 
 // NotificationsResultNotificationsItem is part of a result.
 type NotificationsResultNotificationsItem struct {
-	Actions      []string `json:"actions"`
-	BundleId     string   `json:"bundle_id"`
-	Channel      *string  `json:"channel"`
-	Clearable    bool     `json:"clearable"`
-	GroupSummary bool     `json:"group_summary"`
-	Id           float64  `json:"id"`
-	Importance   *float64 `json:"importance"`
-	Key          string   `json:"key"`
-	Ongoing      bool     `json:"ongoing"`
-	Picture      bool     `json:"picture"`
-	SubText      *string  `json:"sub_text"`
-	Tag          *string  `json:"tag"`
-	Text         *string  `json:"text"`
-	Title        *string  `json:"title"`
+	Actions           []string                                          `json:"actions"`
+	BigText           *string                                           `json:"big_text"`
+	BundleId          string                                            `json:"bundle_id"`
+	Channel           *string                                           `json:"channel"`
+	Clearable         bool                                              `json:"clearable"`
+	ConversationTitle *string                                           `json:"conversation_title"`
+	Entries           []NotificationsResultNotificationsItemEntriesItem `json:"entries"`
+	GroupSummary      bool                                              `json:"group_summary"`
+	Id                float64                                           `json:"id"`
+	Importance        *float64                                          `json:"importance"`
+	Key               string                                            `json:"key"`
+	Lines             []string                                          `json:"lines"`
+	Ongoing           bool                                              `json:"ongoing"`
+	Picture           bool                                              `json:"picture"`
+	SubText           *string                                           `json:"sub_text"`
+	Tag               *string                                           `json:"tag"`
+	Text              *string                                           `json:"text"`
+	Title             *string                                           `json:"title"`
+}
+
+// NotificationsResultNotificationsItemEntriesItem is part of a result.
+type NotificationsResultNotificationsItemEntriesItem struct {
+	Sender *string `json:"sender"`
+	Text   *string `json:"text"`
 }
 
 // NotifyResult is part of a result.
@@ -5796,6 +5826,8 @@ type RecordSaveResultSpan struct {
 
 // RecordStartResult is part of a result.
 type RecordStartResult struct {
+	Bitrate       *float64 `json:"bitrate,omitzero"`
+	BitrateNote   *string  `json:"bitrate_note,omitzero"`
 	Device        string   `json:"device"`
 	Dir           string   `json:"dir"`
 	Fps           float64  `json:"fps"`
@@ -7369,12 +7401,20 @@ type Store struct {
 
 // StreamStartResult is part of a result.
 type StreamStartResult struct {
-	Device       string  `json:"device"`
-	Input        *bool   `json:"input,omitzero"`
-	InputNote    *string `json:"input_note,omitzero"`
-	LeaseTtlS    float64 `json:"lease_ttl_s"`
-	StreamId     string  `json:"stream_id"`
-	WhipResource string  `json:"whip_resource"`
+	Bitrate      float64  `json:"bitrate"`
+	BitrateNote  *string  `json:"bitrate_note,omitzero"`
+	Device       string   `json:"device"`
+	Fps          float64  `json:"fps"`
+	Input        *bool    `json:"input,omitzero"`
+	InputNote    *string  `json:"input_note,omitzero"`
+	LeaseTtlS    float64  `json:"lease_ttl_s"`
+	MaxSize      *float64 `json:"max_size"`
+	Reason       *string  `json:"reason,omitzero"`
+	ScreenNote   *string  `json:"screen_note,omitzero"`
+	Shared       bool     `json:"shared"`
+	StreamId     string   `json:"stream_id"`
+	WhepUrl      *string  `json:"whep_url,omitzero"`
+	WhipResource string   `json:"whip_resource"`
 }
 
 // StreamStatusResult is part of a result.

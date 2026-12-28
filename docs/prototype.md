@@ -153,15 +153,25 @@ are stored unpacked, so a player can seek in them.
 A stamped spec can be up to 4 MiB.
 
 simee picks the template from the capabilities the spec needs, out of a table in `sim_core::prototype_template`, and
-says which it was in `template.name`. There is one today, `base`: `prototype-app-shell-base-debug.apk`, which
-`scripts/ondevice-build.sh android` builds. A spec with a `map` needs the `map` template, which doesn't exist yet
-(#4684), and is refused by that name. An APK says in its `capabilities.json` which template it is. simee takes
-`--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process serving the call, then the newest
-of `prototype-template/` beside simee or one directory up and the checkout's `ondevice/out/android/`.
+says which it was in `template.name`. `scripts/ondevice-build.sh android` builds both:
+
+| Template | APK | For |
+| --- | --- | --- |
+| `base` | `prototype-app-shell-base-debug.apk`, 25,533,103 B | every spec without a map. It links no HTTP client |
+| `map` | `prototype-app-shell-map-debug.apk`, 44,843,451 B | a spec with a `map` (#4684): the same shell with MapLibre, whose HTTP client refuses every request ("The `map` node on Android" below) |
+
+Both are the Bazel builds of 2026-12-28, with no R8 and all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
+`map` one. The app stamped from a template is about its size.
+
+A spec whose template isn't built is refused with that template's name. An APK says in its `capabilities.json`
+which template it is. simee takes `--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process
+serving the call, then the newest of `prototype-template/` beside simee or one directory up and the checkout's
+`ondevice/out/android/`.
 
 It is refused, with nothing written, when:
 
-- the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders);
+- the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders; a map, when
+  `--template` names `base`);
 - the spec records: an app doesn't have `audioRecorder` yet, and the error names `prototype_platform_audioRecorder_v1`;
 - `requires.background` names work that needs a foreground service;
 - an asset is a shader;
@@ -169,8 +179,7 @@ It is refused, with nothing written, when:
 
 What this doesn't do yet:
 
-- No `map` template (#4684).
-- No release ships the template (#2459), so today it takes a checkout that has built it.
+- No release ships the templates (#2459), so today it takes a checkout that has built them.
 - No `https` links, and nothing lists or expires stamped apps.
 - The window behind the first frame, after the splash screen, stays light.
 - Android only.
@@ -187,6 +196,8 @@ What this doesn't do yet:
 | At a time | several | one: a new one takes its place |
 | `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |
 | `assets` | images, fonts, shaders, video, audio, captions | images, video, audio, captions |
+
+Prototypes on iOS have been checked on iOS 27.2 simulators only.
 
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
@@ -351,7 +362,8 @@ writes the recording there as a device media item (mono AAC, `audio/mp4`, `sourc
   up to the limit.
 - Without the permission `start` fails with `permission_denied`, and the status says so. CtrlProxy can't show
   Android's dialog from an overlay: grant it with `adb shell pm grant dev.jasonpearson.automobile.ctrlproxy
-  android.permission.RECORD_AUDIO`. iOS doesn't record yet.
+  android.permission.RECORD_AUDIO`. On iOS the app the agent runs in is asked, so its Info.plist needs
+  `NSMicrophoneUsageDescription`; without it, or without an audio input, the module isn't there.
 
 To do without a microphone, answer the calls:
 
@@ -364,8 +376,8 @@ The first shows `recording` and opens no microphone. The second takes exactly on
 recording if one runs. The level can't be simulated. On simee's own Android emulator `mic_source {source:
 "tone"}` gives the guest a sound to record.
 
-CtrlProxy advertises `prototype_platform_audioRecorder_v1`. The iOS agent, ProtoViewer, the iOS Viewer, saved
-prototypes and stamped apps don't record.
+CtrlProxy and the agent of `prototype_launch` advertise `prototype_platform_audioRecorder_v1`. ProtoViewer, the
+iOS Viewer, saved prototypes and stamped apps don't record.
 
 ## Bluetooth Low Energy
 
@@ -645,16 +657,18 @@ in a module of its own, `ondevice/android/prototype-map-maplibre`, on the owner'
 2026-12-20: an optional module for ProtoViewer and apps stamped from it, never in CtrlProxy; a plain
 offline style; no bundled tile source or key; the APK size recorded (below).
 
-- **Who links it.** `protoviewer` does. `control-proxy` never does: its `:dependency_boundary` test
+- **Who links it.** `protoviewer` and the `map` template of stamped apps (`prototype-app-shell/map`)
+  do. `control-proxy` never does: its `:dependency_boundary` test
   (`//ondevice/android:dependency_boundaries`) fails when the app packages anything of
   `org.maplibre.gl` or the module, and `PrototypeRuntimeIsolationTest` fails if MapLibre loads in it
-  or it registers `map` or advertises a `prototype_platform_map*` capability. The app shell template
-  does not link it yet (#4684).
+  or it registers `map` or advertises a `prototype_platform_map*` capability. The `base` template's
+  boundary test forbids OkHttp, so MapLibre too; the `map` template's allows the HTTP artifacts
+  MapLibre brings, by name, and no others (#4684).
 - **What it advertises.** A host that registers `PrototypeMapModule(MapLibrePrototypeEngine())`
   advertises `prototype_platform_map_v1` and, from the module's `callCapabilities`,
-  `prototype_platform_map_maplibre_v1`. They come from the registered module, so they are not in
-  `prototype-capabilities.json`'s Android list. A host without the module refuses a spec with a `map`
-  node: `Unsupported capabilities: prototype_platform_map_v1`. A `backend: "google"` map is refused
+  `prototype_platform_map_maplibre_v1`. They come from the registered module, so of
+  `prototype-capabilities.json`'s Android lists only the `map` template's (`app_shell_map`) has them. A
+  host without the module refuses a spec with a `map` node: `Unsupported capabilities: prototype_platform_map_v1`. A `backend: "google"` map is refused
   everywhere (`prototype_platform_map_google_v1`).
 - **What draws what.** MapLibre draws the base map, the camera and the polylines. Compose draws each
   marker over it at the point MapLibre projects its coordinate to, so a marker is a real
@@ -723,8 +737,7 @@ growth. The growth of the Bazel build's APKs was not measured: they hold all fou
 libraries, and compress them. These are APK bytes, not Play's per-device download size, and
 not a row of `docs/benchmarks.md`: a size, measured once, for the owner's condition.
 
-Not there yet: the stamped app shell template (it links no HTTP stack by an explicit rule and
-MapLibre brings OkHttp, so a map-capable template needs the owner's call, #4684).
+The stamped apps' `map` template has all four ABIs too: "As an Android app of its own" above has both templates' sizes.
 
 ## The `videoPlayer` node
 
