@@ -184,6 +184,22 @@ What this doesn't do yet:
 - The window behind the first frame, after the splash screen, stays light.
 - Android only.
 
+### Where a start's time goes
+
+`scripts/bench/prototype-frame.py` times the way from a spec to its first rendered frame on [host ART](host-app.md), in
+four phases: *validate* (the JSON, the contract, limits and capability gates), *send* (the app stamped and signed, its
+mappable copy, the sandbox check, the process started), *load* (the runtime, the framework, the APK, the activity, the
+spec read again in the app) and *render* (composition, layout, drawing, pixels). What no step covers is a row of its own.
+
+```bash
+python3 -I scripts/bench/prototype-frame.py --template unshrunk=<template.apk> --template r8=<other.apk>
+```
+
+It runs three specs of its own (a small app, a team chat, a professional network) three ways: `cold` with none of
+simee's caches, `new` as an agent's next spec finds them, and `again` for the same app in a new process. There is no
+fourth, a new spec handed to an app that runs on host ART: a stamped app takes patches on an emulator only, so today
+each revision is a new app and a new process.
+
 ## Showing one on a device
 
 `prototype` has the same actions and answers on both platforms; what draws the spec differs:

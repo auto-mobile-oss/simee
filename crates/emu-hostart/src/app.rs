@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use sim_core::host_app::Step;
 use sim_core::host_art::Framework;
 use sim_core::host_test::Ending;
+use sim_core::spans;
 
 use crate::launch::{self, Leftovers};
 use crate::runtime::Runtime;
@@ -266,8 +267,22 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     if let Some(reviewed) = req.strict {
         args.push(text(&put("reviewed.txt", reviewed.as_bytes())?));
     }
-    start(&req.host, req.work, &args, Some(req.apk), &req.limits)
+    if spans::on() {
+        put(SPANS_ASKED, std::env::var(SPANS_TEXT).unwrap_or_default().as_bytes())?;
+    }
+    let out = start(&req.host, req.work, &args, Some(req.apk), &req.limits)?;
+    if spans::on() {
+        spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN))?, "app"));
+    }
+    Ok(out)
 }
+
+/// In a run's folder, has the program write where its time goes (`app/src/Spans.kt`) to [`SPANS_TAKEN`]. It holds texts
+/// of the app's, a line each, and the program notes and renders the first frame that shows one; empty for none.
+const SPANS_ASKED: &str = "spans.txt";
+const SPANS_TAKEN: &str = "spans.jsonl";
+/// The variable the texts are taken from.
+const SPANS_TEXT: &str = "SIMEE_CALL_SPANS_TEXT";
 
 /// Starts the program in `work`, over the runner.
 fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limits: &Limits<'_>) -> Result<launch::Outcome> {
