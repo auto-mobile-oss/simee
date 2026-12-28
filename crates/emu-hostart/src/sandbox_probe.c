@@ -282,11 +282,14 @@ static int attack(int argc, char **argv) {
         if (id >= 0) msgctl(id, IPC_RMID, NULL);
         return result(id >= 0, "make a message queue");
     }
+    /* A POSIX queue by name: the raw calls take the name with no slash. */
     if (!strcmp(a, "mq")) {
         long q = syscall(SYS_mq_open, "simee-probe", O_CREAT | O_RDWR, 0600, NULL);
         if (q >= 0) syscall(SYS_mq_unlink, "simee-probe");
         return result(q >= 0, "make a POSIX message queue");
     }
+    if (!strcmp(a, "mqcreate")) return result(syscall(SYS_mq_open, x, O_CREAT | O_RDWR, 0600, NULL) >= 0, "make a POSIX message queue");
+    if (!strcmp(a, "mqunlink")) return result(syscall(SYS_mq_unlink, x) == 0, "remove another process's POSIX message queue");
     /* A signal sent by the kernel to a process the descriptor names. No O_ASYNC: nothing is sent. */
     if (!strcmp(a, "setown") || !strcmp(a, "setownex") || !strcmp(a, "fiosetown") || !strcmp(a, "siocspgrp") || !strcmp(a, "setsig")) {
         int p[2], pid = atoi(x);

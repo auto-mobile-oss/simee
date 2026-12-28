@@ -305,6 +305,7 @@ mod kernel {
         let pid = victim.pid();
         let given = lab.at("given", "file");
         let dir = lab.outside.display().to_string();
+        let given_dir = lab.given.display().to_string();
         let socket = lab.dir.join("datagram.sock");
         let _datagrams = std::os::unix::net::UnixDatagram::bind(&socket).expect("a datagram socket");
         let socket = socket.display().to_string();
@@ -340,13 +341,29 @@ mod kernel {
             ("setversion", vec!["setversion", &given]),
             ("verity", vec!["verity", &given]),
             ("setlease", vec!["setlease", &given]),
-            ("dnotify", vec!["dnotify", &dir]),
+            ("dnotify", vec!["dnotify", &given_dir]),
             ("rwhint", vec!["rwhint", &given]),
-            ("getrobustlist", vec!["getrobustlist", &pid]),
             ("setsid", vec!["setsid"]),
             ("setpgid", vec!["setpgid"]),
         ];
-        let worked = lab.survey(&attempts);
+        let mut worked = lab.survey(&attempts);
+        // Another process's queue, made here and removed by the attempt (so made again for each of its two runs).
+        let queue = format!("simee-sandbox-mq-{}", std::process::id());
+        for confined in [false, true] {
+            let (ending, said) = lab.go(false, &["mqcreate", &queue]);
+            assert_eq!(ending, Ending::Completed, "{said}");
+            let (ending, said) = lab.go(confined, &["mqunlink", &queue]);
+            eprintln!(
+                "SURVEY mqunlink: {} {} ({})",
+                if confined { "confined" } else { "unconfined" },
+                if ending == Ending::Completed { "worked" } else { "refused" },
+                said.trim()
+            );
+            if confined && ending == Ending::Completed {
+                worked.push("mqunlink".to_string());
+            }
+            let _ = lab.go(false, &["mqunlink", &queue]);
+        }
         assert!(worked.is_empty(), "these still work confined: {worked:?}");
     }
 
@@ -496,6 +513,8 @@ mod kernel {
         lab.refused(true, &["pidfd", &pid]);
         lab.refused(true, &["ptrace"]);
         lab.refused(true, &["vmread"]);
+        // Landlock's ptrace check covers the reading of another process's robust list too.
+        lab.refused(true, &["getrobustlist", &pid]);
         lab.refused(true, &["procenviron", &pid]);
         // Yama, where it is on, would refuse these two unconfined as well.
         lab.refused(false, &["procmem", &pid]);
