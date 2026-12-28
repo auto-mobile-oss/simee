@@ -72,3 +72,5 @@ serde_json.workspace = true
 sim-android = { workspace = true, features = ["testing"] }
 # `script::write_script`: the held `emu`.
 sim-core = { workspace = true, features = ["testing"] }
+# `tests/e2e_host_app.rs`: a copy of an APK without its native library.
+zip.workspace = true

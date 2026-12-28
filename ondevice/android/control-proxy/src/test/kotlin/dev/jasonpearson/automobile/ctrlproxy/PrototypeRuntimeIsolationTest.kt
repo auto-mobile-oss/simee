@@ -234,6 +234,7 @@ class PrototypeRuntimeIsolationTest {
         "audio",
         "links",
         "settings",
+        "media",
         "share",
       )
     private val ACTIVITY_IDENTITY_MODULES = setOf("biometric", "secureStorage")
@@ -245,14 +246,18 @@ class PrototypeRuntimeIsolationTest {
      * them here (#4095), so CtrlProxy asks Android for none. A radio backend takes `ble` out.
      */
     private val SIMULATED_ONLY_MODULES = setOf("ble")
-    private val debugModules = if (BuildConfig.DEBUG) setOf("test", "media") else emptySet()
+    private val debugModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
     /**
      * Per-call capabilities a registered module deliberately does not advertise, so the host
-     * refuses those calls: notifications are only posted at once (#4092).
+     * refuses those calls: notifications are only posted at once (#4092), and a player has one
+     * source, not a queue (#4078).
      */
     private val EXEMPT_CALL_CAPABILITIES =
-      mapOf("notifications" to setOf("prototype_platform_notifications_scheduled_v1"))
-    /** Of [debugModules], the ones whose calls need permissions: the fake media player has none. */
+      mapOf(
+        "notifications" to setOf("prototype_platform_notifications_scheduled_v1"),
+        "media" to setOf("prototype_platform_media_queue_v1"),
+      )
+    /** Of [debugModules], the ones whose calls need permissions. */
     private val debugPermissionedModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
 
     // These requirements live in Kotlin validators, outside the per-call JSON contract.

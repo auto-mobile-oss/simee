@@ -2710,6 +2710,11 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                 && let (Some(out), Some(abis)) = (out.as_object_mut(), abis_of(&d, &android).as_object())
             {
                 out.extend(abis.clone());
+                // Only while it is so: the device looks hung then, and this is why.
+                let waits = d.disk_waits();
+                if !waits.is_empty() {
+                    out.insert("disk_full".into(), json!(waits));
+                }
             }
             Ok(out)
         }

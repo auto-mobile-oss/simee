@@ -2071,19 +2071,14 @@ type FailuresWatchResultFailuresItem struct {
 
 // FarmCeilingResult is part of a result.
 type FarmCeilingResult struct {
-	Android      *float64                      `json:"android"`
-	AndroidBoots *float64                      `json:"android_boots"`
-	AndroidVcpus *float64                      `json:"android_vcpus"`
-	ByFormFactor FarmCeilingResultByFormFactor `json:"by_form_factor"`
-	Ceiling      *float64                      `json:"ceiling"`
-	Ios          *float64                      `json:"ios"`
-	IosBoots     *float64                      `json:"ios_boots"`
-	SleepHold    string                        `json:"sleep_hold"`
-}
-
-// FarmCeilingResultByFormFactor is part of a result.
-type FarmCeilingResultByFormFactor struct {
-	Name float64 `json:"name"`
+	Android      *float64           `json:"android"`
+	AndroidBoots *float64           `json:"android_boots"`
+	AndroidVcpus *float64           `json:"android_vcpus"`
+	ByFormFactor map[string]float64 `json:"by_form_factor"`
+	Ceiling      *float64           `json:"ceiling"`
+	Ios          *float64           `json:"ios"`
+	IosBoots     *float64           `json:"ios_boots"`
+	SleepHold    string             `json:"sleep_hold"`
 }
 
 // FarmStatusResult is part of a result.
@@ -2991,14 +2986,23 @@ type IncreaseContrastResult struct {
 
 // InfoResult is part of a result.
 type InfoResult struct {
-	AvdDir      *string        `json:"avd_dir,omitzero"`
-	DataPath    *string        `json:"data_path,omitzero"`
-	Device      Device         `json:"device"`
-	Input       map[string]any `json:"input,omitzero"`
-	Profile     *Profile       `json:"profile,omitzero"`
-	Running     map[string]any `json:"running,omitzero"`
-	RuntimeRoot *string        `json:"runtime_root,omitzero"`
-	SystemImage *string        `json:"system_image,omitzero"`
+	AvdDir      *string                  `json:"avd_dir,omitzero"`
+	DataPath    *string                  `json:"data_path,omitzero"`
+	Device      Device                   `json:"device"`
+	DiskFull    []InfoResultDiskFullItem `json:"disk_full,omitzero"`
+	Input       map[string]any           `json:"input,omitzero"`
+	Profile     *Profile                 `json:"profile,omitzero"`
+	Running     map[string]any           `json:"running,omitzero"`
+	RuntimeRoot *string                  `json:"runtime_root,omitzero"`
+	SystemImage *string                  `json:"system_image,omitzero"`
+}
+
+// InfoResultDiskFullItem is part of a result.
+type InfoResultDiskFullItem struct {
+	Disk    string  `json:"disk"`
+	Image   string  `json:"image"`
+	Seconds float64 `json:"seconds"`
+	Writes  float64 `json:"writes"`
 }
 
 // InspectCaResult is part of a result.
@@ -5521,6 +5525,36 @@ type PrototypeResultPrototypesItemRevisionsItem struct {
 	Operation string  `json:"operation"`
 	Revision  float64 `json:"revision"`
 	TimeMs    float64 `json:"time_ms"`
+}
+
+// PrototypeStampResult is part of a result.
+type PrototypeStampResult struct {
+	Assets        []string `json:"assets"`
+	AssetsMissing []string `json:"assets_missing"`
+	Bytes         float64  `json:"bytes"`
+	DurationMs    float64  `json:"duration_ms"`
+	// One of "asset", "monogram", "template".
+	Icon           string   `json:"icon"`
+	IconBackground string   `json:"icon_background"`
+	Id             string   `json:"id"`
+	Label          string   `json:"label"`
+	LinkScheme     string   `json:"link_scheme"`
+	Package        string   `json:"package"`
+	Path           string   `json:"path"`
+	Permissions    []string `json:"permissions"`
+	// One of "android".
+	Platform         string                       `json:"platform"`
+	Sha256           string                       `json:"sha256"`
+	Signer           string                       `json:"signer"`
+	SplashBackground string                       `json:"splash_background"`
+	Template         PrototypeStampResultTemplate `json:"template"`
+}
+
+// PrototypeStampResultTemplate is part of a result.
+type PrototypeStampResultTemplate struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Sha256 string `json:"sha256"`
 }
 
 // PullFileResult is part of a result.

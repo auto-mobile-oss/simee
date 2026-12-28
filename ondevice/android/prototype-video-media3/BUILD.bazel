@@ -1,0 +1,40 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
+load("//bazel/android:defs.bzl", "android_lib_module")
+
+# The `media` module's player on Media3's ExoPlayer, for the apps that opt in (docs/prototype.md).
+android_lib_module(
+    package = "dev.jasonpearson.automobile.prototype.video.media3",
+    opt_ins = ["dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi"],
+    exports = ["//ondevice/android/prototype-compose"],
+    robolectric_sdks = [24],
+    test_deps = [
+        "@maven//:androidx_test_core",
+        "@maven//:junit_junit",
+        "@maven//:org_robolectric_robolectric",
+    ],
+    deps = [
+        "@maven//:androidx_media3_media3_common",
+        "@maven//:androidx_media3_media3_datasource",
+        "@maven//:androidx_media3_media3_exoplayer",
+    ],
+)
+
+# The core player only: no HTTP stack, no streaming formats, no media session, no player UI (#4078).
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":prototype-video-media3",
+    forbidden_groups = [
+        "androidx.media3:media3-datasource-okhttp",
+        "androidx.media3:media3-exoplayer-dash",
+        "androidx.media3:media3-exoplayer-hls",
+        "androidx.media3:media3-session",
+        "androidx.media3:media3-ui",
+        "androidx.media3:media3-ui-compose",
+        "com.squareup.okhttp3",
+        "io.ktor",
+    ],
+    modules = [
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
+    ],
+)

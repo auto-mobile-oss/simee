@@ -23,8 +23,8 @@ interface PrototypePerRuntimeModule {
 
 /**
  * A module that needs the shown spec (#14257), such as one that loads the spec's media players. The
- * runtime calls [configure] when its platform modules start, on every replacement, and after a data
- * action when a player's queue is in `/data`.
+ * runtime calls [configure] when its platform modules start, on every replacement and patch, and
+ * after a data action when a player's queue is in `/data`.
  */
 @InternalAutoMobilePrototypeApi
 interface PrototypeSpecAwareModule {
@@ -35,6 +35,12 @@ interface PrototypeSpecAwareModule {
 @InternalAutoMobilePrototypeApi
 interface PrototypeAssetAwareModule {
   fun useAssets(source: PrototypeAssetSource?)
+}
+
+/** A module that works only while the prototype is in the foreground, as its timers do. */
+@InternalAutoMobilePrototypeApi
+interface PrototypeForegroundAwareModule {
+  fun onForeground(foreground: Boolean)
 }
 
 /**

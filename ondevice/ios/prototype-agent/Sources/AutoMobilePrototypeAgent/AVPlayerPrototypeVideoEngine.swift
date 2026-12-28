@@ -1,0 +1,227 @@
+#if canImport(UIKit)
+    import AVFoundation
+    import UIKit
+
+    /// Plays uploaded video and audio with `AVPlayer`, from files only (#4078).
+    @MainActor
+    struct AVPlayerPrototypeVideoEngine: PrototypeVideoEngine {
+        func makePlayer(_ listener: any PrototypeVideoPlayerListener) -> any PrototypeVideoPlayer {
+            AVPrototypeVideoPlayer(listener)
+        }
+    }
+
+    /// The view a player draws into. Its layer gives the player up on `close`, or when it goes.
+    @MainActor
+    final class PrototypeVideoSurfaceView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+
+        var playerLayer: AVPlayerLayer? { layer as? AVPlayerLayer }
+    }
+
+    @MainActor
+    private final class AVPrototypeVideoPlayer: NSObject, PrototypeVideoPlayer {
+        private let player = AVPlayer()
+        private let listener: any PrototypeVideoPlayerListener
+        private weak var surface: PrototypeVideoSurfaceView?
+        private var observations: [NSKeyValueObservation] = []
+        private var rate = 1.0
+        private var loop = false
+        private var wantsPlay = false
+        private var ended = false
+        private var failed = false
+        private var released = false
+        /// Where a seek still under way goes: `currentTime` says the old place until it is there.
+        private var seeking: (id: Int, target: Int)?
+        private var seeks = 0
+
+        init(_ listener: any PrototypeVideoPlayerListener) {
+            self.listener = listener
+            super.init()
+            player.automaticallyWaitsToMinimizeStalling = false
+            // The end is handled here, so that a loop never pauses.
+            player.actionAtItemEnd = .none
+        }
+
+        var phase: PrototypeVideoPhase {
+            if ended { return .ended }
+            return player.currentItem?.status == .readyToPlay ? .ready : .loading
+        }
+
+        var playing: Bool { wantsPlay }
+
+        var buffering: Bool {
+            wantsPlay && phase == .ready && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        }
+
+        var positionMs: Int { seeking?.target ?? Swift.max(0, Self.milliseconds(player.currentTime()) ?? 0) }
+
+        var durationMs: Int { player.currentItem.flatMap { Self.milliseconds($0.duration) } ?? -1 }
+
+        var aspect: Double? {
+            guard let size = player.currentItem?.presentationSize, size.width > 0, size.height > 0 else { return nil }
+            return size.width / size.height
+        }
+
+        func load(_ file: PrototypeMediaFile, startMs: Int) {
+            // The stored file has no extension, which AVFoundation would tell the type by.
+            let asset = AVURLAsset(url: file.url, options: [AVURLAssetOverrideMIMETypeKey: file.mimeType])
+            let item = AVPlayerItem(asset: asset)
+            observations = [
+                item.observe(\.status) { [weak self] _, _ in Self.onMain { [weak self] in self?.itemChanged() } },
+                item.observe(\.duration) { [weak self] _, _ in Self.onMain { [weak self] in self?.changed() } },
+                item.observe(\.presentationSize) { [weak self] _, _ in Self.onMain { [weak self] in self?.changed() } },
+                player
+                    .observe(\.timeControlStatus) { [weak self] _, _ in Self.onMain { [weak self] in
+                        self?.flowChanged()
+                    } },
+            ]
+            let center = NotificationCenter.default
+            center.addObserver(
+                self, selector: #selector(reachedEnd), name: AVPlayerItem.didPlayToEndTimeNotification, object: item
+            )
+            center.addObserver(
+                self, selector: #selector(stoppedShort), name: AVPlayerItem.failedToPlayToEndTimeNotification,
+                object: item
+            )
+            player.replaceCurrentItem(with: item)
+            if startMs > 0 { seek(startMs) }
+        }
+
+        func play() {
+            wantsPlay = true
+            player.playImmediately(atRate: Float(rate))
+        }
+
+        func pause() {
+            wantsPlay = false
+            player.pause()
+        }
+
+        func seek(_ positionMs: Int) {
+            ended = false
+            seeks += 1
+            let id = seeks
+            seeking = (id, positionMs)
+            let time = CMTime(value: CMTimeValue(positionMs), timescale: 1000)
+            // Exact: a frame a second away would make a spec's position and its picture disagree.
+            player
+                .seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    Self.onMain { [weak self] in self?.arrived(id) }
+                }
+        }
+
+        func setRate(_ rate: Double) {
+            self.rate = rate
+            if wantsPlay { player.rate = Float(rate) }
+        }
+
+        func setVolume(_ volume: Double) {
+            player.volume = Float(volume)
+            player.isMuted = volume <= 0
+        }
+
+        func setLoop(_ loop: Bool) { self.loop = loop }
+
+        func show(_ surface: AnyObject?) {
+            guard !released else { return }
+            let next = surface as? PrototypeVideoSurfaceView
+            if self.surface !== next, self.surface?.playerLayer?.player === player {
+                self.surface?.playerLayer?.player = nil
+            }
+            self.surface = next
+            next?.playerLayer?.player = player
+        }
+
+        func close() {
+            guard !released else { return }
+            show(nil)
+            released = true
+            wantsPlay = false
+            observations.forEach { $0.invalidate() }
+            observations = []
+            NotificationCenter.default.removeObserver(self)
+            player.pause()
+            // The item holds the decoder and the open file, and goes with this.
+            player.replaceCurrentItem(with: nil)
+        }
+
+        private func changed() {
+            guard !released else { return }
+            listener.playerChanged()
+        }
+
+        private func itemChanged() {
+            guard !released else { return }
+            if player.currentItem?.status == .failed { fail(player.currentItem?.error) }
+            else { listener.playerChanged() }
+        }
+
+        /// A pause nobody here asked for is the system's: a call came in, or another app took the sound.
+        private func flowChanged() {
+            guard !released else { return }
+            if wantsPlay, player.timeControlStatus == .paused, phase == .ready { wantsPlay = false }
+            listener.playerChanged()
+        }
+
+        private func arrived(_ id: Int) {
+            guard !released, seeking?.id == id else { return }
+            seeking = nil
+            listener.playerChanged()
+        }
+
+        private func fail(_ error: (any Error)?) {
+            guard !failed else { return }
+            failed = true
+            listener.playerFailed(Self.code(error), error?.localizedDescription ?? "the file can't be played")
+        }
+
+        private func finished() {
+            guard !released, !ended else { return }
+            if loop {
+                seek(0)
+                if wantsPlay { player.playImmediately(atRate: Float(rate)) }
+                return
+            }
+            ended = true
+            wantsPlay = false
+            player.pause()
+            listener.playerEnded()
+        }
+
+        // Notifications come on whatever thread posted them.
+        @objc
+        private nonisolated func reachedEnd(_: Notification) {
+            Self.onMain { [weak self] in self?.finished() }
+        }
+
+        @objc
+        private nonisolated func stoppedShort(_ notification: Notification) {
+            let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            Self.onMain { [weak self] in
+                guard let self, !released else { return }
+                fail(error)
+            }
+        }
+
+        private nonisolated static func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
+            Task { @MainActor in work() }
+        }
+
+        private static func milliseconds(_ time: CMTime) -> Int? {
+            guard time.isNumeric else { return nil }
+            return Int((time.seconds * 1000).rounded())
+        }
+
+        private static func code(_ error: (any Error)?) -> PrototypeMediaError {
+            guard let error = error as NSError? else { return .decode }
+            if error.domain == NSCocoaErrorDomain || error.domain == NSPOSIXErrorDomain { return .sourceNotFound }
+            guard error.domain == AVFoundationErrorDomain else { return .decode }
+            switch AVError.Code(rawValue: error.code) {
+            case .fileFormatNotRecognized, .failedToParse, .fileTypeDoesNotSupportSampleReferences,
+                 .formatUnsupported, .decoderNotFound:
+                return .unsupportedFormat
+            default: return .decode
+            }
+        }
+    }
+#endif

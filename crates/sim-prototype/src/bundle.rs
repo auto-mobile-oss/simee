@@ -9,7 +9,7 @@ pub(crate) mod manifest;
 mod refs;
 mod zip;
 
-pub(crate) use refs::image_references;
+pub(crate) use refs::{asset_references, image_references};
 
 use crate::asset;
 use std::borrow::Cow;
