@@ -7,6 +7,7 @@
 //
 // No jni.h, which would take a JDK: the few functions used are named by their place in JNI's function table, which
 // the JNI specification fixes.
+#include <dlfcn.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -35,43 +36,30 @@ static uint8_t answer(env e, object owner, const method *m, int32_t n) {
 
 static void nothing(void) {}
 
-// One function for each stub, so that it can count its calls: an app told that something worked when nothing
-// happened is this approach's main risk, and the counts say where. A stub's number is its place here.
-#define STUBS 8192
-static unsigned calls[STUBS];
-#define HIT(n) __atomic_fetch_add(&calls[n], 1, __ATOMIC_RELAXED)
-#define ONE(n) \
-  static int64_t z##n(void) { HIT(0##n); return 0; } \
-  static int64_t p##n(void) { HIT(0##n); return (int64_t)(uintptr_t)nothing; } \
-  static double d##n(void) { HIT(0##n); return 0; }
-#define NAMES(n) {(void *)z##n, (void *)p##n, (void *)d##n},
-// Octal digits, so that a stub's name is also its number.
-#define O1(m, a) m(a##0) m(a##1) m(a##2) m(a##3) m(a##4) m(a##5) m(a##6) m(a##7)
-#define O2(m, a) O1(m, a##0) O1(m, a##1) O1(m, a##2) O1(m, a##3) O1(m, a##4) O1(m, a##5) O1(m, a##6) O1(m, a##7)
-#define O3(m, a) O2(m, a##0) O2(m, a##1) O2(m, a##2) O2(m, a##3) O2(m, a##4) O2(m, a##5) O2(m, a##6) O2(m, a##7)
-#define O4(m, a) O3(m, a##0) O3(m, a##1) O3(m, a##2) O3(m, a##3) O3(m, a##4) O3(m, a##5) O3(m, a##6) O3(m, a##7)
-#define ALL(m) O4(m, 0) O4(m, 1)
-ALL(ONE)
-static void *const stubs[STUBS][3] = {ALL(NAMES)};
+// The library of the framework's missing natives (src/stubs.rs), which ART finds by their names: how often each was
+// called. An app told that something worked when nothing happened is this approach's main risk, and the counts say where.
+static const int32_t *calls;
+static int32_t stubs;
 
 // ArtMethod::data_, a native method's function: 16 bytes in on a 64-bit ART 15 and 16.
 EXPORT int64_t Java_simee_host_Natives_entry(env e, object c, int64_t art_method) { return *(int64_t *)(art_method + 16); }
 
-EXPORT uint8_t Java_simee_host_Natives_stub(env e, object c, object owner, object name, object signature, int32_t number, uint8_t pointer) {
-  if (number < 0 || number >= STUBS) return 0;
-  const char *n = GET_CHARS(e)(e, name, 0), *s = GET_CHARS(e)(e, signature, 0), *ret = s;
-  while (*ret != ')') ret++;
-  // A float's zero is a double's: the same register.
-  method m = {n, s, stubs[number][ret[1] == 'J' && pointer ? 1 : ret[1] == 'F' || ret[1] == 'D' ? 2 : 0]};
-  uint8_t took = answer(e, owner, &m, 1);
-  RELEASE_CHARS(e)(e, name, n);
-  RELEASE_CHARS(e)(e, signature, s);
-  return took;
+// Has the library at path, which ART has loaded, answer pointers with nothing.
+EXPORT uint8_t Java_simee_host_Natives_count(env e, object c, object path, int32_t n) {
+  const char *p = GET_CHARS(e)(e, path, 0);
+  void *library = dlopen(p, RTLD_NOW);
+  RELEASE_CHARS(e)(e, path, p);
+  void **pointer = library ? dlsym(library, "simee_nothing") : 0;
+  calls = library ? dlsym(library, "simee_calls") : 0;
+  if (!pointer || !calls) return 0;
+  *pointer = (void *)nothing;
+  stubs = n;
+  return 1;
 }
 
 EXPORT object Java_simee_host_Natives_calls(env e, object c) {
-  object a = NEW_INTS(e)(e, STUBS);
-  if (a) SET_INTS(e)(e, a, 0, STUBS, (const int32_t *)calls);
+  object a = NEW_INTS(e)(e, stubs);
+  if (a) SET_INTS(e)(e, a, 0, stubs, calls);
   return a;
 }
 

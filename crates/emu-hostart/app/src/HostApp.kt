@@ -45,19 +45,26 @@ object HostApp {
   fun main(args: Array<String>) {
     results = FileOutputStream(args[0], true)
     try {
-      run(args.drop(1))
+      if (args[3] == "--missing-natives") listMissing(args[1], args[2], args[4]) else run(args.drop(1))
     } catch (t: Throwable) {
       write("failed", JSONObject().put("error", t.toString()).put("stack", trace(t)).put("stood_in", StoodIn.take()))
     }
     write("done", JSONObject())
   }
 
+  /** A run with no app: which of the framework's natives this host lacks, once all that answer them are there. */
+  private fun listMissing(lib: String, resources: String, out: String) {
+    System.load(lib)
+    systemResources(File(resources))
+    File(out).writeText(Natives.missingInBootJars().joinToString("") { "$it\n" })
+  }
+
   private fun run(args: List<String>) {
     val (lib, resources, apk, activity, work) = args
     val steps = File(args[5]).readLines().filter { it.isNotBlank() }.map(::JSONObject)
     System.load(lib)
-    prepareFramework(File(resources), File(work))
-    args.getOrNull(6)?.let { reviewed ->
+    prepareFramework(File(resources), File(work), File(args[6]))
+    args.getOrNull(7)?.let { reviewed ->
       StoodIn.strict(File(reviewed).readLines().toSet()) {
         // From whichever thread asked, before it gets its answer.
         write("refused", JSONObject().put("stood_in", it))
@@ -121,11 +128,11 @@ object HostApp {
   }
 
   /** The framework as an app's process finds it, before anything of the app's runs. */
-  private fun prepareFramework(resources: File, work: File) {
+  private fun prepareFramework(resources: File, work: File, natives: File) {
     systemResources(resources)
     // Marks the fonts as sent by system_server, or binding looks for /system/etc's.
     field(android.graphics.Typeface::class.java, "sSystemFontMapBuffer").set(null, java.nio.ByteBuffer.allocate(0))
-    println("stubbed ${Natives.stubMissing()} natives")
+    Natives.answerMissing(natives, natives.resolveSibling("${natives.nameWithoutExtension}.txt"))
     check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
     check(Natives.strongRefs(Class.forName("com.android.internal.util.VirtualRefBasePtr"))) { "VirtualRefBasePtr was not replaced" }
     // API 36's are other methods, and layoutlib 16 answers them.

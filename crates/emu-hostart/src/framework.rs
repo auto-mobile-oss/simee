@@ -107,10 +107,11 @@ fn image_id(build_prop: &str, api: u32) -> String {
     )
 }
 
-/// What an extraction was made for: the profile it patched for and the layoutlib it matches.
+/// What an extraction was made for: the profile it patched for, the layoutlib it matches, and that ART can map its dex:
+/// one made before that (#5610) is made again.
 fn stamp(profile: &ApiProfile) -> String {
     let real: Vec<String> = profile.real_critical.iter().map(|(c, m)| format!("{c}.{m}")).collect();
-    format!("api={} layoutlib={} critical={} real={}\n", profile.api, profile.layoutlib, rewritten(profile).join(","), real.join(","))
+    format!("api={} layoutlib={} dex=mapped critical={} real={}\n", profile.api, profile.layoutlib, rewritten(profile).join(","), real.join(","))
 }
 
 /// The classes [`patch_jars`] rewrites.
@@ -406,7 +407,7 @@ mod tests {
     #[test]
     fn the_stamp_names_what_the_extraction_was_patched_for() {
         let a = stamp(host_art::LINUX_X86_64.api_profile(35).expect("35"));
-        assert!(a.starts_with("api=35 layoutlib=15.0.1 critical=android.graphics.Bitmap"), "{a}");
+        assert!(a.starts_with("api=35 layoutlib=15.0.1 dex=mapped critical=android.graphics.Bitmap"), "{a}");
         assert!(a.contains(",android.view.MotionEvent real=android.view.MotionEvent.nativeGetSurfaceRotation"), "{a}");
     }
 
