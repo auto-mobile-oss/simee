@@ -644,6 +644,7 @@ fn open_session(
         started_at_ms: now_ms,
         deadline,
         remote: None,
+        within: p.get(crate::WITHIN),
     };
     let mut tried = Vec::new();
     loop {
@@ -693,7 +694,8 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         Err(e) if req.state.is_some() => return Err(e.into()),
         listed => listed.unwrap_or_default(),
     };
-    let (kept, devices): (Vec<Listed>, Vec<Listed>) = list_devices(t, req.platform)?.into_iter().partition(|d| is_golden(d, &goldens));
+    let (kept, devices): (Vec<Listed>, Vec<Listed>) =
+        list_devices(t, req.platform)?.into_iter().filter(|d| open.may_take(&d.id)).partition(|d| is_golden(d, &goldens));
     let records = open.store.read()?;
     let open_devices = in_sessions(&records);
     // The rows name a runtime, not its release: that is read only when the requirement asks for one.
@@ -733,6 +735,10 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         }
     }
     if matches.is_empty() {
+        if !open.may_make() {
+            let why = "no device this client may touch meets the requirement, and it may not make one";
+            return Err(refuse(Code::UnsupportedHardware, why).into());
+        }
         let host = host(t);
         if host.verdict != Verdict::Admit {
             return Err(host_busy(host.verdict, &host.held_by.into_iter().collect::<Vec<_>>(), Vec::new()));
@@ -877,6 +883,18 @@ struct Opening<'a> {
     started_at_ms: u64,
     deadline: &'a Deadline<'a>,
     remote: Option<Remote>,
+    /// The devices it may take, and whether it may make one ([`crate::WITHIN`]); `None`: any.
+    within: Option<&'a Value>,
+}
+
+impl Opening<'_> {
+    fn may_take(&self, id: &str) -> bool {
+        self.within.is_none_or(|w| w["devices"].as_array().is_some_and(|ids| ids.iter().any(|d| d == id)))
+    }
+
+    fn may_make(&self) -> bool {
+        self.within.is_none_or(|w| w["create"] == true)
+    }
 }
 
 /// Stores the session of a device made ready. Its idle window and its client's first heartbeat run
@@ -1001,6 +1019,7 @@ fn open_remote(
                     started_at_ms: now_ms,
                     deadline,
                     remote,
+                    within: None,
                 },
                 &target,
                 ready,

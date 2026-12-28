@@ -1240,6 +1240,34 @@ fn a_state_that_was_not_restored_fails_the_open_and_gives_the_device_back() {
 }
 
 #[test]
+fn a_session_held_to_some_devices_takes_or_makes_no_other() {
+    let dir = state_dir("within");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Shutdown")]);
+    let within = |devices: Value, create: bool| {
+        let mut p = want();
+        p[crate::WITHIN] = json!({"devices": devices, "create": create});
+        p
+    };
+    let err = t.open(&dir, &within(json!([]), false)).expect_err("none is its own");
+    assert!(err.starts_with("unsupported_hardware:") && err.contains("may not make one"), "{err}");
+    assert!(t.leases.is_empty() && t.called("create").is_empty() && t.called("boot").is_empty());
+    assert_eq!(t.open(&dir, &within(json!(["b"]), false)).expect("b")["device"], "b", "though `a` runs");
+    let err = t.open(&dir, &within(json!(["b"]), false)).expect_err("held");
+    assert!(err.starts_with("device_cap:"), "{err}");
+    let made = t.open(&dir, &within(json!([]), true)).expect("a new one");
+    assert_eq!((&made["created"], t.called("create").len()), (&json!(true), 1));
+    assert!(!t.leases.contains_key("a"));
+    // A golden that isn't in the list is none.
+    let mut t = Fake::new(&[("GOLD", "Shutdown")]);
+    t.platform = "ios";
+    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true}]);
+    let mut p = json!({"requirements": {"platform": "ios", "state": "golden-17"}});
+    p[crate::WITHIN] = json!({"devices": [], "create": true});
+    assert!(t.open(&state_dir("within-golden"), &p).expect_err("another's").starts_with("state_unavailable:"));
+    assert!(t.called("clone").is_empty());
+}
+
+#[test]
 fn a_golden_is_cloned_once_and_reset_after() {
     let dir = state_dir("state-golden");
     let mut t = Fake::new(&[("GOLD", "Shutdown"), ("other", "Booted")]);

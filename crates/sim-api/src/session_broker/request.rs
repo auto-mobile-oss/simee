@@ -34,7 +34,10 @@ impl Request {
     pub fn read(p: &Value) -> Result<Option<Request>, String> {
         let Some(id) = text(p, "request_id")? else { return Ok(None) };
         request_id::check(&id).map_err(|e| coded("invalid_request_id", e))?;
-        Ok(Some(Request { key: request_id::digest(&id), params: request_id::params_digest(p) }))
+        // What the server adds of the client's devices changes with the host, and is no other request.
+        let mut asked = p.clone();
+        asked.as_object_mut().map(|fields| fields.remove(crate::WITHIN));
+        Ok(Some(Request { key: request_id::digest(&id), params: request_id::params_digest(&asked) }))
     }
 
     fn path(&self, state: &Path) -> PathBuf {

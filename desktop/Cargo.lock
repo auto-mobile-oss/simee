@@ -2752,6 +2752,7 @@ dependencies = [
  "simee-emu-ext4",
  "simee-emu-hvf",
  "simee-emu-proto",
+ "simee-emu-sparse",
  "simee-winpipe",
  "thiserror",
 ]
