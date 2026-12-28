@@ -6,7 +6,8 @@ name: Release
 # the tag). Pushing a `vX.Y.Z` tag by hand does the same for that tag. Run it by hand
 # (workflow_dispatch) for a dry run on any branch: binaries are built and the crates are packaged
 # and verified, but nothing is uploaded. A release PR (a `release/` branch, as scripts/release.sh
-# opens) runs the same dry run, as does a PR that changes this workflow or scripts/release/, so a
+# opens) runs the same dry run, as does a PR that changes this workflow or scripts/release/ (its tests and the profile's
+# scripts aside: release-mode.sh), so a
 # target that can't build or launch fails on the PR instead of after the merge (v0.5.0's
 # x86_64-apple-darwin link and its arm64 binary that needed macOS 26 both showed only after its
 # tag). Other PRs that touch Cargo.toml start the run and skip at `version`.
@@ -45,8 +46,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.v.outputs.version }}
-      # release: build, package and upload. dry-run: build and package only. skip: nothing to do.
+      # release: build, package and upload. dry-run: build and package only. profile: the `profile` job alone. skip: nothing to do.
       mode: ${{ steps.v.outputs.mode }}
+      build: ${{ steps.v.outputs.mode == 'release' || steps.v.outputs.mode == 'dry-run' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,7 +104,7 @@ jobs:
   # Intel is compiled on Apple silicon, whose hosted runners take about half as long; `launch` starts it on an Intel Mac.
   build:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: true
       matrix:
@@ -278,9 +280,10 @@ jobs:
   # `build`'s Linux leg would add to every release. Whatever fails here, `linux-archive` ships the plain one and warns.
   profile:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true' || needs.version.outputs.mode == 'profile'
     runs-on: ubuntu-22.04
-    continue-on-error: true
+    # On its own it is what the pull request changed, so there a failure is red.
+    continue-on-error: ${{ needs.version.outputs.mode != 'profile' }}
     # Its steps' own limits, all reached, are under this one: a job that runs out of time isn't a failure that may be ignored.
     timeout-minutes: 100
     steps:
@@ -344,12 +347,15 @@ jobs:
       - name: What became of it
         env:
           STEPS: "counting build ${{ steps.pgo-counters.outcome }}, training boot ${{ steps.pgo-boot.outcome }}, build ${{ steps.pgo-build.outcome }}, tests ${{ steps.pgo-test.outcome }}, its boot ${{ steps.pgo-check.outcome }}"
-        run: echo "emu with a profile (Linux x86_64) - $STEPS" | tee -a "$GITHUB_STEP_SUMMARY"
+          ALONE: ${{ needs.version.outputs.mode == 'profile' && !(steps.pgo-test.outcome == 'success' && steps.pgo-check.outcome == 'success') }}
+        run: |
+          echo "emu with a profile (Linux x86_64) - $STEPS" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$ALONE" != true ] || { echo "::error::no emu with a profile that passed its tests and booted"; exit 1; }
 
   # The Linux x86_64 archive: `build`'s, with `profile`'s `emu` in it when that one passed its tests and booted.
   linux-archive:
     needs: [version, build, profile]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
@@ -410,7 +416,7 @@ jobs:
   # with a notice otherwise: docs/release-packages.md.
   desktop:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -520,7 +526,7 @@ jobs:
   desktop-windows:
     needs: [version, build, desktop]
     # Another leg of `desktop` that failed doesn't stop it.
-    if: ${{ !cancelled() && needs.version.outputs.mode != 'skip' && needs.build.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.outputs.build == 'true' && needs.build.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -588,7 +594,7 @@ jobs:
   # and C sources the crates embed, which a Linux build skips.
   package:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -607,7 +613,7 @@ jobs:
   # it.
   launch:
     needs: [version, build]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -637,7 +643,7 @@ jobs:
   # A failure is red in the dry run; like the rest of the desktop, it doesn't hold up a release.
   desktop-launch:
     needs: [version, desktop]
-    if: ${{ !cancelled() && needs.version.outputs.mode != 'skip' }}
+    if: ${{ !cancelled() && needs.version.outputs.build == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -672,7 +678,7 @@ jobs:
   # script before it installs anything. Publishing waits for it.
   install:
     needs: [version, build, linux-archive]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -840,7 +846,7 @@ jobs:
   # `image-push`.
   image:
     needs: [version, linux-archive]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.build == 'true'
     uses: ./.github/workflows/oci-image.yml
     with:
       version: ${{ needs.version.outputs.version }}

@@ -69,6 +69,32 @@ check "a manual run is a dry run" "$(is grep -qx 'mode=dry-run' <<<"$out")"
 run EVENT=pull_request HEAD_REF=release/1.2.3 FAKE_GH_FAIL=1
 check "a release PR is a dry run" "$(is grep -qx 'mode=dry-run' <<<"$out")"
 
+# Any other pull request: by the files it changes.
+commit() { git -C "$work/repo" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m "$1"; }
+git -C "$work/repo" init -q
+commit base
+changes() { # <mode> <name> <path>...
+  local want=$1 name=$2 f
+  shift 2
+  git -C "$work/repo" rm -rqf --cached . 2>/dev/null
+  commit empty
+  for f in "$@"; do
+    mkdir -p "$work/repo/$(dirname "$f")"
+    echo x >"$work/repo/$f"
+    git -C "$work/repo" add "$f"
+  done
+  commit change
+  run EVENT=pull_request HEAD_REF=work/x FAKE_GH_FAIL=1
+  check "$name" "$(is test "$(sed -n 's/^mode=//p' <<<"$out")" = "$want")"
+}
+changes skip "a pull request that changes no release file runs nothing" Cargo.lock crates/a/src/lib.rs
+changes dry-run "one that changes the workflow is a dry run" .github/workflows/release.yml
+changes dry-run "one that changes a release script is a dry run" scripts/release/install.sh
+changes profile "one that changes the profile's script runs its job alone" crates/a/Cargo.toml scripts/release/pgo.sh
+changes profile "…with its test and its reader too" scripts/release/pgo.sh scripts/release/test-pgo.sh scripts/release/profile-dropped.py
+changes dry-run "…and with another release script it is a dry run" scripts/release/pgo.sh scripts/release/make-dmg.sh
+changes skip "one that changes only a test of these scripts runs nothing" scripts/release/test-pgo.sh
+
 # The workflow's version step (#4136): it must take the decision from the script, as a statement of
 # its own so a failed lookup stops the step, and not ask the API itself.
 wf="$here/../../.github/workflows/release.yml"
