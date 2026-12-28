@@ -2011,3 +2011,161 @@ fn launch_works_right_after_a_language_change() {
     }
     call("terminate", json!({"device": avd, "bundle_id": "com.android.settings"})).ok();
 }
+
+const PLAYGROUND: &str = "dev.jasonpearson.automobile.playground";
+
+/// Runs `run` with a caller of API methods, the Playground's Notifications screen in front with nothing posted, and its
+/// notifications allowed; puts the permission back and takes back what was posted. Skipped where the Playground isn't installed.
+fn with_playground_notifications(run: impl FnOnce(&mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value)) {
+    use serde_json::{Value, json};
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    if !ok(&["apps", &avd]).contains(PLAYGROUND) {
+        eprintln!("skipped: the Playground isn't installed (scripts/ondevice-build.sh android)");
+        return;
+    }
+    struct Restore(String, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let mut session = sim_api::Session::default();
+            let mut call = |method: &str, mut p: Value| {
+                p["device"] = json!(self.0);
+                sim_api::call_method(&mut session, method, &p)
+            };
+            let clear = json!({"elementId": format!("{PLAYGROUND}:id/notifications_clear")});
+            call("open_url", json!({"url": "automobile://notifications", "bundle_id": PLAYGROUND})).ok();
+            call("tap", json!({"selector": clear, "search_ms": 5000})).ok();
+            call("notification", json!({"action": "dismiss", "title": "simee e2e", "text": "another app's", "timeout_ms": 0})).ok();
+            call("terminate", json!({"bundle_id": PLAYGROUND})).ok();
+            if !self.1 {
+                call("notification_policy", json!({"bundle_id": PLAYGROUND, "enabled": false})).ok();
+            }
+            call("button", json!({"button": "home"})).ok();
+        }
+    }
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(avd);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    // Null below API 33, where an app may post from the start.
+    let allowed = call("notification_policy", json!({"bundle_id": PLAYGROUND}))["notifications_enabled"] != json!(false);
+    let _restore = Restore(avd.clone(), allowed);
+    if !allowed {
+        call("notification_policy", json!({"bundle_id": PLAYGROUND, "enabled": true}));
+    }
+    call("open_url", json!({"url": "automobile://notifications", "bundle_id": PLAYGROUND}));
+    playground_press(&mut call, "clear");
+    playground_shows(&mut call, "Posted: none");
+    run(&mut call);
+}
+
+/// Taps the button of the Playground's Notifications screen whose id ends in `button`.
+fn playground_press(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, button: &str) {
+    let id = format!("{PLAYGROUND}:id/notifications_{button}");
+    call("tap", serde_json::json!({"selector": {"elementId": id}, "search_ms": 10_000}));
+}
+
+fn playground_shows(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, text: &str) {
+    let seen = call("wait_for", serde_json::json!({"for": "text_equals", "text": text, "timeout_ms": 10_000}));
+    assert_eq!(seen["matched"], true, "{text}: {seen}");
+}
+
+/// The Playground's notifications once there are `count` (a moment after a post, a tap or a reply), group headers aside.
+fn playground_lists(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, count: usize) -> Vec<serde_json::Value> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let all = call("notifications", serde_json::json!({"bundle_id": PLAYGROUND}));
+        let mut list = all["notifications"].as_array().expect("a list").clone();
+        list.retain(|n| n["group_summary"] != true);
+        if list.len() == count {
+            return list;
+        }
+        assert!(std::time::Instant::now() < until, "expected {count}: {all}");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// A one-to-one conversation (`MessagingStyle`, a long-lived shortcut, a Reply action), by `backend`: listed by its sender and
+/// message, answered with the text the app then shows, opened by a tap, and dismissed.
+fn a_conversation_is_driven(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, backend: &str) {
+    use serde_json::json;
+    playground_press(call, "post_message");
+    let n = &playground_lists(call, 1)[0];
+    assert_eq!((&n["title"], &n["text"], &n["conversation_title"]), (&json!("Ada"), &json!("Lunch at noon?"), &json!(null)), "{n}");
+    assert_eq!((&n["actions"], &n["clearable"]), (&json!(["Reply"]), &json!(true)), "{n}");
+    let ada = |action: &str| json!({"action": action, "bundle_id": PLAYGROUND, "title": "Ada", "backend": backend});
+    let mut reply = ada("reply");
+    reply["reply"] = json!("At noon");
+    let sent = call("notification", reply);
+    assert_eq!((&sent["button"], &sent["warning"]), (&json!("Reply"), &json!(null)), "{sent}");
+    playground_shows(call, "Reply: At noon");
+    // The app posted it again with the answer in it: still Ada's message.
+    let n = &playground_lists(call, 1)[0];
+    assert_eq!((&n["title"], &n["text"]), (&json!("Ada"), &json!("Lunch at noon?")), "{n}");
+    call("notification", ada("tap"));
+    playground_shows(call, "Opened: message");
+    playground_lists(call, 0);
+    playground_press(call, "post_message");
+    let gone = call("notification", ada("dismiss"));
+    assert_eq!(gone["notification"]["text"], "Lunch at noon?", "{gone}");
+    playground_lists(call, 0);
+}
+
+/// `notifications`, `notification` and `notification_post` (#2471) on what the Playground posts: a plain notification, a
+/// conversation, one with a title of its own (whose row doesn't read as the list does), and one with a bubble. `clear_all` for
+/// one app leaves another's. Not checked here: that the conversations are in the shade's Conversations section and that the
+/// bubble floats, which a person looks at (ondevice/android/FIXTURES.md).
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all playground_notifications_are`
+#[test]
+#[ignore = "needs a running AVD with the Playground installed; holds UiAutomation while it runs"]
+fn playground_notifications_are_found_opened_answered_and_cleared() {
+    use serde_json::json;
+    with_playground_notifications(|call| {
+        call("notification_post", json!({"tag": "simee_e2e", "title": "simee e2e", "text": "another app's"}));
+        let mine = |action: &str, title: &str| json!({"action": action, "bundle_id": PLAYGROUND, "title": title});
+        playground_press(call, "post_plain");
+        let n = &playground_lists(call, 1)[0];
+        assert_eq!((&n["title"], &n["text"], &n["actions"]), (&json!("Build finished"), &json!("All checks passed"), &json!([])), "{n}");
+        let found = call("notification", mine("find", "build finished"));
+        assert_eq!(found["notification"]["key"], n["key"], "{found}");
+        call("notification", mine("tap", "Build finished"));
+        playground_shows(call, "Opened: plain");
+        playground_lists(call, 0);
+
+        a_conversation_is_driven(call, "auto");
+
+        playground_press(call, "post_group");
+        let n = &playground_lists(call, 1)[0];
+        assert_eq!(
+            (&n["title"], &n["text"], &n["conversation_title"]),
+            (&json!("Lunch club: Grace"), &json!("Booked a table"), &json!("Lunch club")),
+            "{n}"
+        );
+        call("notification", mine("dismiss", "Lunch club: Grace"));
+        playground_lists(call, 0);
+
+        for button in ["post_plain", "post_message", "post_group"] {
+            playground_press(call, button);
+        }
+        playground_lists(call, 3);
+        let cleared = call("notification", json!({"action": "clear_all", "bundle_id": PLAYGROUND}));
+        assert_eq!((cleared["cleared"].as_array().map(Vec::len), &cleared["kept"]), (Some(3), &json!(0)), "{cleared}");
+        playground_lists(call, 0);
+        call("notification", json!({"action": "find", "bundle_id": "com.android.shell", "title": "simee e2e"}));
+
+        playground_press(call, "post_bubble");
+        let n = &playground_lists(call, 1)[0];
+        assert_eq!((&n["title"], &n["text"]), (&json!("Grace"), &json!("Pop this open")), "{n}");
+    });
+}
+
+/// The conversation of the test above through adb alone: `cmd statusbar`, `uiautomator dump` and `input`.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a_playground_conversation`
+#[test]
+#[ignore = "needs a running AVD with the Playground installed; stops simee's UI reader"]
+fn a_playground_conversation_is_answered_through_stock() {
+    with_playground_notifications(|call| a_conversation_is_driven(call, "stock"));
+}
