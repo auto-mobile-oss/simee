@@ -916,9 +916,14 @@ impl Avd {
     }
 
     /// Whether the `uwb` port is a plain named port rather than a console, decided as stock
-    /// does: from `vendor-build.prop` ([`uwb_serial_port`]).
+    /// does: from `vendor-build.prop` ([`uwb_serial_port`]). An image that ships none (the API
+    /// 37.2 watch, #5676) is asked itself: its init script says which device the UWB service opens.
     pub fn uwb_serial_port(&self) -> bool {
-        uwb_serial_port(&self.vendor_build_props())
+        if self.sysdir.join("vendor-build.prop").is_file() {
+            return uwb_serial_port(&self.vendor_build_props());
+        }
+        self.image_feature("Uwb") == Some(true)
+            && vendor_fix::vendor_text(&self.system_image(), RANCHU_RC).is_some_and(|rc| uwb_service_opens_uwb0(&rc))
     }
 
     /// Whether the image is Android Automotive, decided as stock does: from `build.prop`. An
@@ -1831,6 +1836,18 @@ pub fn uwb_serial_port(vendor_props: &BTreeMap<String, String>) -> bool {
     vendor_props.get("ro.vendor.uwb.dev").is_some_and(|d| d == "/dev/uwb0")
 }
 
+/// The emulator's own init script, in the vendor partition.
+const RANCHU_RC: &str = "/etc/init/hw/init.ranchu.rc";
+
+/// Whether an init script starts the UWB service on `/dev/uwb0`:
+/// `service vendor.uwb_hal /vendor/bin/hw/android.hardware.uwb-service /dev/uwb0`.
+fn uwb_service_opens_uwb0(rc: &str) -> bool {
+    rc.lines().any(|l| {
+        let mut words = l.split_whitespace();
+        words.next() == Some("service") && words.next() == Some("vendor.uwb_hal") && words.any(|w| w == "/dev/uwb0")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2477,6 +2494,16 @@ mod tests {
         assert!(!uwb_serial_port(&BTreeMap::new()));
         assert!(!uwb_serial_port(&props("ro.vendor.build.id=BP4A\n")));
         assert!(!uwb_serial_port(&props("ro.vendor.uwb.dev=/dev/hvc2\n")));
+    }
+
+    #[test]
+    fn an_init_script_says_which_device_the_uwb_service_opens() {
+        // The API 37.2 watch's init.ranchu.rc.
+        let rc = "on property:vendor.qemu.vport.uwb=*\n    symlink ${vendor.qemu.vport.uwb} /dev/uwb0\n    start vendor.uwb_hal\n\nservice vendor.uwb_hal /vendor/bin/hw/android.hardware.uwb-service /dev/uwb0\n    class hal\n";
+        assert!(uwb_service_opens_uwb0(rc));
+        assert!(!uwb_service_opens_uwb0(&rc.replace("uwb-service /dev/uwb0", "uwb-service /dev/hvc2")), "the link alone doesn't count");
+        assert!(!uwb_service_opens_uwb0(&rc.replace("service vendor.uwb_hal", "# service vendor.uwb_hal")));
+        assert!(!uwb_service_opens_uwb0(""));
     }
 
     #[test]
