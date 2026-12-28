@@ -1,0 +1,60 @@
+name: x86 kvm-unit-tests without KVM
+# Throwaway (simee#4831): kvm-unit-tests on simee's own CPU, beside QEMU on KVM.
+on:
+  push:
+    branches: [x86-entry-cost/4831-apic]
+permissions:
+  contents: read
+jobs:
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - name: Build x86_boot
+        run: cargo build --locked --release -p simee-emu-vmm --example x86_boot
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends qemu-system-x86 gcc make binutils
+      - name: Build kvm-unit-tests
+        run: |
+          git clone -q --depth 1 -b v2026-04-17 https://gitlab.com/kvm-unit-tests/kvm-unit-tests.git "$RUNNER_TEMP/kut"
+          cd "$RUNNER_TEMP/kut"
+          [ "$(git rev-parse HEAD)" = ea91ac1763561b23e7eba3f7c1fa3d45f29b89be ]
+          ./configure --arch=x86_64
+          make -j"$(nproc)" > build.log 2>&1 || { tail -30 build.log; exit 1; }
+      # simee's own CPU against QEMU on KVM. The scripts are those of the KVM comparison; the wrapper names the CPU and waits longer.
+      - name: Run
+        run: |
+          printf '%s\n' '#!/usr/bin/env bash' 'args=(); while [ $# -gt 0 ]; do args+=("$1"); [ "$1" != --timeout ] || { args+=(400); shift; }; shift; done' \
+            'EMU_X86_CPU=soft exec target/release/examples/x86_boot "${args[@]}"' > soft-boot
+          chmod +x soft-boot
+          scripts/ci/kvm-unit-tests.sh "$RUNNER_TEMP/kut" "$PWD/soft-boot" units <<P
+          2 apic
+          1 apic
+          2 smptest
+          4 smptest
+          1 tsc
+          1 tsc_adjust
+          1 eventinj
+          1 idt_test
+          1 memory
+          1 pcid
+          1 umip
+          P
+      - if: always()
+        run: |
+          lscpu | grep 'Model name'
+          grep -h "guest CPU" units/*.err | sort | uniq -c
+          sed 's/^/took part: /' units/summary.txt
+          for f in units/*apic*.native units/*apic*.qemu; do echo "took part: == $f"; grep -aE '^(FAIL|SKIP|SUMMARY)|DONE' "$f" | tr -d '\r' | sed 's/^/took part: /'; done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-unit-tests-soft
+          path: units/
