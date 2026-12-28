@@ -252,12 +252,12 @@ fn unplugged(_: u64) -> bool {
 mod tests {
     use super::*;
 
-    /// A directory of the test's own (nextest runs each test in its own process).
+    /// A directory of the test's own, by name: Bazel runs the tests in one process.
     struct Temp(PathBuf);
 
     impl Temp {
-        fn new() -> Temp {
-            let dir = std::env::temp_dir().join(format!("simee-mounts-{}", std::process::id()));
+        fn new(test: &str) -> Temp {
+            let dir = std::env::temp_dir().join(format!("simee-mounts-{test}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("temp dir");
             Temp(dir)
         }
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_missing_drive_gets_no_directory_and_a_plain_one_is_not_remembered() {
-        let state = Temp::new();
+        let state = Temp::new("missing");
         if cfg!(target_os = "macos") {
             let dir = Path::new("/Volumes/simee-no-such-drive/avd");
             assert_eq!(check(dir, Some(&state.0)).expect("missing").point, Path::new("/Volumes/simee-no-such-drive"));
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn a_remembered_mount_that_is_a_plain_directory_now_is_missing() {
-        let state = Temp::new();
+        let state = Temp::new("remembered");
         let dir = state.0.join("ebs");
         std::fs::create_dir(&dir).expect("mount point");
         let avd = dir.join("avd");
