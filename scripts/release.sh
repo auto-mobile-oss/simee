@@ -34,6 +34,10 @@ old="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
 # workspace.package.version and the `version = "=X"` pins on the internal path dependencies.
 sed -i.bak -e "s/^version = \"$old\"$/version = \"$new\"/" -e "s/version = \"=$old\" }/version = \"=$new\" }/" Cargo.toml
 rm Cargo.toml.bak
+# The release each client installs (docs/clients.md).
+sed -i.bak -e "s/^VERSION = \"$old\"$/VERSION = \"$new\"/" clients/python/src/simee/install.py
+sed -i.bak -e "s/^const Version = \"$old\"$/const Version = \"$new\"/" clients/go/*.go
+rm clients/python/src/simee/install.py.bak clients/go/*.go.bak
 cargo update --workspace --offline
 # The desktop and website workspaces depend on the crates by path: resolving each records their
 # new version.
