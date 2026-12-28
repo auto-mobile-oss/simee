@@ -332,6 +332,7 @@ pub mod signal;
 pub mod signpost;
 #[cfg(not(target_family = "wasm"))]
 pub mod signposts;
+#[cfg(not(target_family = "wasm"))]
 pub mod sim_move;
 pub mod simctl_failure;
 pub mod soft_keyboard;
