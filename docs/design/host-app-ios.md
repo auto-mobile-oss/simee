@@ -46,15 +46,15 @@ Always on. The profile is the one Android's `host_app` uses: the app reads and w
 `.app` and the system's files, and can't use the network, start a program or signal one. The launcher confines itself
 with it and then becomes the app; if either fails, nothing runs. Before each run it checks that something forbidden is stopped.
 
-Tried on 2026-12-28 **[verified]**, on macOS 27.3 with System Integrity Protection off:
+Tried on 2026-12-28 with a changed copy of the research launcher **[verified]**, on macOS 27.3.1 with System Integrity Protection off:
 
-- The Gallery app on 27.2 and 26.5, and the Playground on 27.2, ran under the profile, with typing, the accessibility tree and a picture.
+- The Playground, on 27.2 and on 26.5, ran under the profile: a tap, typed text, the accessibility tree and a picture.
 - Reading and writing a file outside, connecting to 127.0.0.1, starting a program and signaling the launcher were each refused.
   Without the profile each one worked.
 
 **What is outside it:** the launcher serves the GPU to the app through macOS's own `MTLSimImplementation`, as CoreSimulator does,
 and that runs as you. So a hostile app would have the GPU service to attack: another reason for only your own apps. The
-shader compiler gets the profile too.
+shader compiler is to get the profile too; in the trial it ran without it.
 
 ## System Integrity Protection
 
