@@ -185,6 +185,7 @@ fn broadcasts_go_as_on_a_phone() {
     of.sort_unstable();
     let want = [
         ("nothing here answers: simee.fixture.NOBODY", false),
+        ("nothing here receives: simee.fixture.EARLY", true),
         ("nothing here receives: simee.fixture.GUARDED", true),
         ("nothing here receives: simee.fixture.LACKED", true),
         ("nothing here receives: simee.fixture.STICKY", true),
@@ -243,6 +244,26 @@ fn a_media_session_opens() {
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
+}
+
+/// An app finds its own content provider by each of its names, with the metadata AndroidX's FileProvider asks for, and
+/// the size of /data; the same when another activity of its starts the screen and ends.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_content_provider_is_found_by_name() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-sharing");
+    let apk = dir.join("sharing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    for from in ["Sharing", "Forwarding"] {
+        let args = [apk.to_str().expect("a path"), "--activity", &format!("simee.fixture.broadcasts.{from}"), "--step", "observe"];
+        let (passed, v) = host_app(&args);
+        assert!(passed, "{v:#}");
+        let texts = v["steps"][0]["texts"].as_array().expect("texts");
+        assert!(texts.iter().any(|t| t == "PROVIDERS: [shared, shared, null], true, true, true, true"), "{v:#}");
+        assert!(v["output"].as_str().is_some_and(|o| o.contains("toast: a word")), "{v:#}");
+    }
 }
 
 /// Code in a split of a bundle is found, and a library in another, as the parts of one installed app.

@@ -74,12 +74,18 @@ pub fn clone_file(from: &Path, to: &Path) -> Result<CloneKind> {
 /// the rename. A leftover of the old fixed `.partial` name is removed first; a killed run's
 /// unique partial is not (nothing knows it is dead), it is just an unused sparse file.
 pub fn clone_file_atomic(from: &Path, to: &Path) -> Result<CloneKind> {
-    clone_atomic_with(from, to, reflink, copy_data, copy_metadata)
+    clone_atomic_with(from, to, true, reflink, copy_data, copy_metadata)
+}
+
+/// [`clone_file_atomic`] without waiting for the drive: whole to whoever opens it, but a power cut can still
+/// take its data (`golden_clone` tells when one came).
+pub(crate) fn clone_file_unsynced(from: &Path, to: &Path) -> Result<CloneKind> {
+    clone_atomic_with(from, to, false, reflink, copy_data, copy_metadata)
 }
 
 /// [`clone_file_atomic`] with the clone steps given, so tests can stall or fail a copy after its
 /// partial file exists.
-fn clone_atomic_with(from: &Path, to: &Path, reflink: Reflink, copy: CopyData, meta: CopyMeta) -> Result<CloneKind> {
+fn clone_atomic_with(from: &Path, to: &Path, sync: bool, reflink: Reflink, copy: CopyData, meta: CopyMeta) -> Result<CloneKind> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Ok(meta) = to.symlink_metadata() {
         return Err(if meta.is_symlink() {
@@ -101,7 +107,7 @@ fn clone_atomic_with(from: &Path, to: &Path, reflink: Reflink, copy: CopyData, m
     // `clone_with` refuses an existing `tmp` and creates it exclusively; a failure removes it.
     let kind = clone_with(from, &tmp, reflink, copy, meta)?;
     let installed = File::open(&tmp)
-        .and_then(|f| f.sync_all())
+        .and_then(|f| if sync { f.sync_all() } else { Ok(()) })
         .map_err(|e| io(&tmp, e))
         .and_then(|()| std::fs::rename(&tmp, to).map_err(|e| io(to, e)));
     if let Err(e) = installed {
@@ -109,7 +115,7 @@ fn clone_atomic_with(from: &Path, to: &Path, reflink: Reflink, copy: CopyData, m
         return Err(e);
     }
     // Make the rename itself durable; best effort (a directory can't always be opened or synced).
-    if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty())
+    if let Some(dir) = to.parent().filter(|d| sync && !d.as_os_str().is_empty())
         && let Ok(d) = File::open(dir)
     {
         let _ = d.sync_all();
@@ -750,7 +756,7 @@ mod tests {
         // Failing after the partial file was written: still no key, and the partial is removed.
         let src = dir.join("src.img");
         std::fs::write(&src, b"0123456789abcdef").expect("src");
-        let err = clone_atomic_with(&src, &dst, unsupported_reflink, copy_half_then_fail, copy_metadata).expect_err("disk full");
+        let err = clone_atomic_with(&src, &dst, true, unsupported_reflink, copy_half_then_fail, copy_metadata).expect_err("disk full");
         assert!(err.to_string().contains("disk full"), "{err}");
         assert!(dst.symlink_metadata().is_err(), "a half-written key is never installed");
         assert!(partials(&dir).is_empty(), "{:?}", partials(&dir));
@@ -802,7 +808,7 @@ mod tests {
                     s.spawn(move || {
                         // B starts while A's partial file exists.
                         std::thread::sleep(std::time::Duration::from_millis(10 * i as u64));
-                        clone_atomic_with(src, dst, unsupported_reflink, copy_slowly, copy_metadata)
+                        clone_atomic_with(src, dst, true, unsupported_reflink, copy_slowly, copy_metadata)
                     })
                 })
                 .collect();

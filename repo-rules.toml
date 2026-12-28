@@ -76,6 +76,14 @@ at = [
 ]
 
 [[agree]]
+id = "desktop-version"
+why = "the desktop shows the release's version (About, Info.plist, Windows file properties); scripts/release.sh writes both"
+at = [
+  { file = "Cargo.toml", pattern = '^version = "(.+)"' },
+  { file = "desktop/Cargo.toml", pattern = '^version = "(.+)"' },
+]
+
+[[agree]]
 id = "rune-rev"
 why = "bump every Rune rev together, in desktop/ and website/"
 at = [

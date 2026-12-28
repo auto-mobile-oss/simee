@@ -721,13 +721,14 @@ mismatch and on a fixture that now matches but is still listed
 | `tabBar`, `bottomNav` | `UITabBar` |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
 | `menu` | the system's menu, opened at its parent; before iOS 17.4 the Material one |
+| `bottomSheet` | drawn as the system's sheet, which would cover a dialog opened from it and the dismiss control; `ios.sheet.sizing` is ignored |
 | `dialog` | laid out as the system's alert, which takes no content from a spec and gives its buttons no test ids |
 | `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
 
 Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
 option already chosen still runs `onTap`. The tag of a tab bar names the bar, and
-its items go by their labels; `onScroll: minimize` leaves their icons, still named. A list item's trailing switch and
-sheets are still drawn as Material. Android's look is Material 3 either way.
+its items go by their labels; `onScroll: minimize` leaves their icons, still named. A dialog and a sheet have the system's
+surface unless `theme.colors` is set. A list item's trailing switch is still drawn as Material. Android's look is Material 3 either way.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
 it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where

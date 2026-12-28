@@ -44,6 +44,11 @@ pub fn clone_file(from: &Path, to: &Path) -> Result<CloneKind> {
     }
 }
 
+/// [`clone_file_atomic`]: this host can't tell a power cut later (`golden_clone`), so nothing is left unsynced here.
+pub(crate) fn clone_file_unsynced(from: &Path, to: &Path) -> Result<CloneKind> {
+    clone_file_atomic(from, to)
+}
+
 /// [`clone_file`] for a file that must never be seen half-written, even if the process is killed
 /// mid-copy (`encryptionkey.img`): the copy is made under `.<name>.partial` beside `to`, then
 /// renamed into place. `to` must not exist, and a symlink there counts as existing: it is refused,
