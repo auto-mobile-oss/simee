@@ -35,6 +35,7 @@ sim-recording = { package = "simee-recording", path = "../crates/sim-recording" 
 sim-encode = { package = "simee-encode", path = "../crates/sim-encode" }
 sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
+emu-lapic = { package = "simee-emu-lapic", path = "../crates/emu-lapic" }
 emu-libset = { package = "simee-emu-libset", path = "../crates/emu-libset", features = ["tear"] }
 emu-x86cache = { package = "simee-emu-x86cache", path = "../crates/emu-x86cache", features = ["forge", "tear"] }
 emu-x86cpu = { package = "simee-emu-x86cpu", path = "../crates/emu-x86cpu" }

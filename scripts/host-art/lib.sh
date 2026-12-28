@@ -167,7 +167,7 @@ hart_setup() {
 }
 
 # simee's own natives, from its fork of Android's sources, at the release `host_test` pins.
-HART_NATIVES_URL=https://raw.githubusercontent.com/auto-mobile-oss/host-art/art-16.0.0_r4-1/natives/natives.cpp
+HART_NATIVES_URL=https://raw.githubusercontent.com/auto-mobile-oss/host-art/art-16.0.0_r4-2/natives/natives.cpp
 HART_NATIVES_SHA1=876aa6eb87348ca8cc40cbac02386368de05362d
 
 # hart_natives <class lists>: builds simee's own natives (natives.cpp above) for the classes of
