@@ -23,8 +23,8 @@ env:
   CARGO_NET_RETRY: 10
   # Accepts the Android SDK License for the packages emu -provision downloads (#3029, #3622): CI has no terminal to ask at.
   SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
-  ARMS: ${{ inputs.arms || 'pinned+lavapipe pinned+lavapipe' }}
-  ROUNDS: ${{ inputs.rounds || '4' }}
+  ARMS: ${{ inputs.arms || 'pinned+swiftshader simee-2026.12.28+lavapipe-26.2.8-11 google+swiftshader google+lavapipe' }}
+  ROUNDS: ${{ inputs.rounds || '3' }}
   IMAGE: ${{ inputs.image || '36-default' }}
 
 jobs:
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: ${{ fromJSON(inputs.runners == '6' && '[1,2,3,4,5,6]' || inputs.runners == '3' && '[1,2,3]' || inputs.runners == '2' && '[1,2]' || '[7]') }}
+        n: ${{ fromJSON(inputs.runners == '6' && '[1,2,3,4,5,6]' || inputs.runners == '3' && '[1,2,3]' || inputs.runners == '2' && '[1,2]' || '[1]') }}
     steps:
       # The runner exports ANDROID_SDK_ROOT for its preinstalled SDK, and emu prefers it, so both point at ours.
       - name: Paths
