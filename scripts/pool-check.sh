@@ -5,7 +5,8 @@
 #   scripts/pool-check.sh [android|ios]...     # both by default, one after the other
 #
 # Knobs: N (devices per platform, default 4), TIMEOUT (s for each state to be reached, default 900),
-# SIMEE (the binary, default target/release/simee).
+# SIMEE (the binary, default target/release/simee), BOOTS (devices of a platform booting at once, default no limit but
+# the host's verdict: four new simulators at once took a 16-core Mac's load average past 900).
 #
 # The devices are new ones the pool makes (tagged `pool`), under a state directory of the run's own,
 # so no pool, lease or ceiling of the host's is read or changed. An EXIT trap drains and deletes the
@@ -16,6 +17,7 @@ cd "$(dirname "$0")/.."
 
 simee=${SIMEE:-$PWD/target/release/simee}
 n=${N:-4}
+boots=${BOOTS:-0}
 timeout=${TIMEOUT:-900}
 die() {
   echo "pool-check: $1" >&2
@@ -71,6 +73,8 @@ until_idle() {
     sleep 5
   done
 }
+# In the run's own state directory, so the host's ceiling stays as it is.
+[ "$boots" = 0 ] || call farm_ceiling "{\"android_boots\":$boots,\"ios_boots\":$boots}" >/dev/null
 step() { echo "== $pool: $1 ($SECONDS s)"; }
 # Fails the check unless $2 is 0.
 expect() { # description, result
