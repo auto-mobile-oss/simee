@@ -412,7 +412,8 @@ fn worst(a: CloneKind, b: CloneKind) -> CloneKind {
 
 /// Clones `golden`'s disks into AVD `avd`'s `simee/` directory. The AVD's instance lock is held,
 /// so one that is running (or has user data already) is refused. Each disk is cloned under a
-/// temporary name and renamed, so an interrupted clone leaves no half-written disk to boot.
+/// temporary name, put on the drive and renamed, so neither a kill nor a power cut leaves a
+/// half-written disk to boot (#3273).
 fn apply(golden: &Golden, avd: &Avd) -> Result<CloneKind> {
     let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
     let dst = state_dir(&avd.dir);
@@ -427,12 +428,12 @@ fn apply(golden: &Golden, avd: &Avd) -> Result<CloneKind> {
     }
     let mut kind = CloneKind::Reflink;
     let result = (|| {
-        for (f, _) in &golden.disks {
-            let tmp = dst.join(format!(".{f}.partial"));
-            let _ = std::fs::remove_file(&tmp);
-            kind = worst(kind, clone_file(&golden.dir.join(f), &tmp)?);
+        // The user data last: with it in place the others are, and a start without it is a first boot.
+        let (data, others): (Vec<_>, Vec<_>) = golden.disks.iter().partition(|(f, _)| f == "userdata.img");
+        for (f, _) in others.into_iter().chain(data) {
             let to = dst.join(f);
-            std::fs::rename(&tmp, &to).map_err(|e| io(&to, e))?;
+            let _ = std::fs::remove_file(&to);
+            kind = worst(kind, clone_file_atomic(&golden.dir.join(f), &to)?);
         }
         Ok(kind)
     })();

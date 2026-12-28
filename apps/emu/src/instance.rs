@@ -177,6 +177,8 @@ pub struct Instance {
     /// `-shell`: host input for the guest console, which each boot's UART attaches to.
     #[cfg_attr(not(hv), allow(dead_code))]
     pub console_in: Option<std::sync::Arc<emu_vmm::devices::pl011::ConsoleIn>>,
+    /// The disks a first boot is making, and whether the guest's flushes reach the drive (#3273).
+    pub new_disks: std::sync::Arc<crate::first_boot::NewDisks>,
     _lock: Option<File>,
     /// The locks of `-data`'s, `-cache`'s, `-encryption-key`'s and `-sdcard`'s files ([`lock_disk`]), when their
     /// writes go to disk.
@@ -394,7 +396,9 @@ impl Instance {
         }
         if opts.wipe_data {
             // The disks the flags name are the ones this boot resets (#3592).
-            wipe(&dir, &[userdata_image(avd, opts), cache_image(avd, opts), key_image(avd, opts)])?;
+            let disks = [userdata_image(avd, opts), cache_image(avd, opts), key_image(avd, opts)];
+            let made = disks.each_ref().map(|d| crate::first_boot::made_at(d));
+            wipe(&dir, &[disks, made].concat())?;
         }
         if opts.writable_system {
             for (image, own, copy) in writable_images(avd, opts) {
@@ -409,8 +413,23 @@ impl Instance {
         // (`emu-ext4`) and writes only metadata, so the image stays sparse. `-data` names another
         // file, created the same way when it is missing, as stock 37.2.13 creates it (#3592).
         let userdata = userdata_image(avd, opts);
+        let (cache, key) = (cache_image(avd, opts), key_image(avd, opts));
+        if !opts.read_only && crate::first_boot::clear(&[&userdata, &cache, &key]).context("an interrupted first boot's disks")? {
+            eprintln!("emu: the first boot of '{}' was interrupted: starting it over", avd.name);
+        }
         // A first boot, as stock tells one: no user data yet (a new AVD, or `-wipe-data`).
         let first_boot = !userdata.exists();
+        // The disks it makes get their names when it is over (`first_boot`). Under `-read-only` the
+        // guest's writes are discarded, so what is made here is all there will be.
+        let mut new_disks = Vec::new();
+        let mut making = |disk: &Path| {
+            if !first_boot || opts.read_only || disk.symlink_metadata().is_ok() {
+                return disk.to_path_buf();
+            }
+            new_disks.push(disk.to_path_buf());
+            crate::first_boot::made_at(disk)
+        };
+        let (userdata, cache, key) = (making(&userdata), making(&cache), making(&key));
         // Only the hypervisor's boots rebuild their machine on a guest reset, which the
         // authorization's reboot relies on. Decided before user data exists: its marker
         // (`authorize-pending`) is what makes a start after an interrupted first boot retry.
@@ -433,7 +452,6 @@ impl Instance {
         if first_boot {
             create_userdata(&userdata, opts.images.data_bytes.unwrap_or_else(|| avd.data_partition_bytes()))?;
         }
-        let cache = cache_image(avd, opts);
         let new_cache = !cache.exists();
         emu_vmm::disk::ensure_sparse(&cache, opts.images.cache_bytes.unwrap_or(CACHE_BYTES))?;
         for (flag, asked, disk, made) in
@@ -445,12 +463,11 @@ impl Instance {
         }
         let key_src = avd.sysdir.join("encryptionkey.img");
         if key_src.is_file() {
-            let key_dst = key_image(avd, opts);
-            if !key_dst.exists() {
-                emu_avd::golden::clone_file_atomic(&key_src, &key_dst)?;
+            if !key.exists() {
+                emu_avd::golden::clone_file_atomic(&key_src, &key)?;
             }
         } else {
-            emu_vmm::disk::ensure_sparse(&key_image(avd, opts), 18 << 20)?;
+            emu_vmm::disk::ensure_sparse(&key, 18 << 20)?;
         }
         // `<run dir>/ports/<port>.lock` (`emu_avd::port_lock_dir`), which launchers (sim-android's
         // allocator) also look at.
@@ -640,6 +657,7 @@ impl Instance {
             console_log,
             logcat,
             first_boot_key,
+            new_disks: crate::first_boot::NewDisks::new(opts.disk_cache, new_disks),
         })
     }
 
@@ -705,14 +723,15 @@ impl Instance {
     /// The machine for a guest whose CPU is the host's, or software (`emulated`).
     #[cfg(boots)]
     fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
+        self.new_disks.watch();
         let mut plan = self.plan(opts);
         plan.stretch_timeouts(emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?, "");
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
         for d in &plan.disks {
-            if !d.path.is_file() {
-                bail!("missing disk image {}", d.path.display());
+            if !d.file().is_file() {
+                bail!("missing disk image {}", d.file().display());
             }
         }
         plan.warn_unpatched();
@@ -745,7 +764,7 @@ impl Instance {
             initrd: Some(initrd),
             cmdline: plan.cmdline,
             disks: plan.disks,
-            disk_fsync: opts.disk_fsync,
+            disk_fsync: self.new_disks.flushes(),
             disk_waits: self.disk_waits.clone(),
             rng: true,
             balloon: self.balloon.clone(),
@@ -800,11 +819,13 @@ impl Instance {
                 let authorize = self.first_boot_key.clone().filter(|f| f.pending());
                 let serial = format!("emulator-{}", self.console_port);
                 let booted = self.booted.clone();
+                let new_disks = self.new_disks.clone();
                 let adb = self.delay_adb(opts);
                 let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
                 let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
+                        new_disks.boot_completed();
                         // `-delay-adb`: held clients go to adbd now (the first-boot key push
                         // below needs adb too).
                         if let Some(adb) = &adb {
@@ -992,6 +1013,8 @@ impl Instance {
         });
         let started = std::time::Instant::now();
         let adb = self.delay_adb(opts);
+        self.new_disks.watch();
+        let new_disks = self.new_disks.clone();
         let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
         let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
         Ok(emu_vmm::soft::Config {
@@ -1004,12 +1027,14 @@ impl Instance {
             initrd,
             cmdline: plan.cmdline,
             disks: plan.disks,
-            disk_fsync: opts.disk_fsync,
+            // QEMU takes its cache mode at the start, so `auto` is safe from there, first boot included.
+            disk_fsync: opts.disk_cache != crate::first_boot::DiskCache::Never,
             adb: self.adb.clone(),
             gpu,
             boot_props: plan.boot_props,
             on_guest_event: Some(std::sync::Arc::new(move |event: &str| {
                 if event == "bootcomplete" {
+                    new_disks.boot_completed();
                     if let Some(adb) = &adb {
                         adb.open();
                     }
@@ -1542,7 +1567,14 @@ impl BootPlan {
     fn with_overrides(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>, debug_boot: bool, hda_override: Option<&str>) -> BootPlan {
         let dir = emu_avd::state_dir(&avd.dir);
         let user_mode = if opts.read_only { DiskMode::Ephemeral } else { DiskMode::Persistent };
-        let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string(), patch: None };
+        let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec {
+            slot,
+            made_at: crate::first_boot::opened(&path),
+            path,
+            mode,
+            serial: serial.to_string(),
+            patch: None,
+        };
         // `-writable-system` (#3593): the AVD's own copies, which keep the guest's writes as stock's
         // `system.img.qcow2` and `vendor.img.qcow2` do; without it the SDK's images, writes discarded.
         // `-system` and `-vendor` (#3592) name other images to read, or for a writable boot, the

@@ -86,8 +86,8 @@ pub struct MachineConfig {
     pub initrd: Option<Vec<u8>>,
     pub cmdline: String,
     pub disks: Vec<DiskSpec>,
-    /// fsync persistent disks when the guest flushes (`-disk-cache fsync`); default off.
-    pub disk_fsync: bool,
+    /// Whether the guest's flushes of persistent disks reach the drive (`-disk-cache`), now: it may change while it runs.
+    pub disk_fsync: Arc<std::sync::atomic::AtomicBool>,
     /// The disks whose writes wait for space on the host (console `disk status`).
     pub disk_waits: Arc<crate::virtio::blk::Waits>,
     pub rng: bool,

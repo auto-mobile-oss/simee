@@ -14,6 +14,29 @@ pub fn socket_drained(sock: std::os::fd::BorrowedFd<'_>) -> std::io::Result<bool
     Ok(unread == 0)
 }
 
+/// Hands `file`'s writes to the drive, in order with later ones: what a guest's disk flush promises.
+/// macOS' plain fsync leaves the drive free to write them in any order, which a power cut shows;
+/// `F_BARRIERFSYNC` doesn't, and costs far less than emptying the drive's cache (`F_FULLFSYNC`,
+/// std's `sync_all`; #3273 measured both). A volume without barriers gets the plain one.
+pub fn ordered_sync(file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is this open file's, and the command takes no argument.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY)) {
+            return Err(e);
+        }
+    }
+    #[cfg(unix)]
+    return rustix::fs::fsync(file).map_err(std::io::Error::from);
+    #[cfg(not(unix))]
+    return file.sync_data();
+}
+
 /// Gives the host the memory this process freed but its allocator still holds, and returns how much
 /// went back in bytes. glibc keeps a heap per thread, so what many threads freed at once (a guest's
 /// renderer contexts at a reboot) otherwise stays resident; 0 with any other allocator, which this
