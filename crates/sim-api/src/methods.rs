@@ -1189,8 +1189,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
-         uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
-         and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
+         uses it, or record at what is in force); a bitrate asked for doesn't change a running encoder, and bitrate_note says so. Returns once \
+         the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force and bitrate, what the encoder was opened with. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
          renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
          of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through \
          a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each \
@@ -3623,7 +3623,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "notifications",
         "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
         "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
-         importance, title, text, sub_text, ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
+         importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, \
+         actions: [label]}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are \
+         what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's \
          guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
          stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: \
          {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose \
@@ -3634,7 +3636,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "notification",
         "device, action(find|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); iOS: set?",
         "Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
-         contains (part of the title or the text) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
+         contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
          timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply \
          presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all \
          dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \

@@ -955,6 +955,25 @@ fn a_recording_asking_for_other_encoder_settings_than_the_one_running_is_refused
     rig.rec.stop_all();
 }
 
+#[test]
+fn a_recording_that_joins_is_told_the_bitrate_the_encoder_was_opened_with() {
+    let rig = Rig::new();
+    let first = rig.start(json!({"video": {"bitrate": 1_000_000}}));
+    assert_eq!((&first["bitrate"], first.get("bitrate_note")), (&json!(1_000_000), None), "{first}");
+    // `medium` has the fps and size in force, and a bitrate of its own.
+    for video in [json!({"bitrate": 2_500_000}), json!({"quality": "medium"})] {
+        let joined = rig.start(json!({"video": video}));
+        assert_eq!((&joined["shared_encoder"], &joined["bitrate"]), (&json!(true), &json!(1_000_000)), "{joined}");
+        let note = joined["bitrate_note"].as_str().expect("a note");
+        assert!(note.contains("2500000, wasn't used") && note.contains("1000000 bit/s"), "{note}");
+    }
+    for video in [json!({}), json!({"bitrate": 1_000_000})] {
+        let joined = rig.start(json!({"video": video}));
+        assert_eq!((&joined["bitrate"], joined.get("bitrate_note")), (&json!(1_000_000), None), "{joined}");
+    }
+    rig.rec.stop_all();
+}
+
 // ---------------------------------------------------------------------------------------------
 // One encode for a stream and a recording.
 

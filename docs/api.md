@@ -78,7 +78,7 @@ default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
 | What | Flag | Variable | `host.toml` | Default |
 | --- | --- | --- | --- | --- |
 | State | `--state-dir` | `SIMEE_STATE_DIR` | `state_dir` | above |
-| Cache: what simee can make again (built helpers, unpacked kernels, renderer checks) | `--cache-dir` | `SIMEE_CACHE_DIR` | `cache_dir` | `~/Library/Caches/simee`, on Linux too |
+| Cache: what simee can make again (built helpers, unpacked kernels, renderer checks; when redirected, also Mesa's compiled shaders) | `--cache-dir` | `SIMEE_CACHE_DIR` | `cache_dir` | `~/Library/Caches/simee`, on Linux too |
 | Kept downloads: SDK packages (`sdk/`) and iOS runtime images (`runtimes/`), and `install.sh`'s release archives (`simee/`), looked at before downloading | `--download-dir` | `SIMEE_DOWNLOAD_DIR` | `download_dir` | none are kept |
 | Run: locks (console ports, disk files), network segments, sockets whose own path would be too long | `--run-dir` | `SIMEE_RUN_DIR` | `run_dir` | locks in `~/Library/Caches/simee`, segments in `$XDG_RUNTIME_DIR/simee` or `~/.simee/run`, sockets in `/tmp/simee-<uid>` |
 | Performance store, recordings | | `SIMEE_PERF_DIR` | | `SIMEE_STATE_DIR/perf`, else `~/.simee/perf` |
@@ -98,8 +98,8 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
 - adb's key and log, the emulator's console token (`~/.emulator_console_auth_token`) and its running-emulator files
   (`~/Library/Caches/TemporaryItems/avd/running`, on Linux `$XDG_RUNTIME_DIR/avd/running`) stay where Android's own tools
   look for them.
-- On Linux, Mesa's compiled shaders still go to `~/.cache/mesa_shader_cache`, not to the cache directory. Set
-  `MESA_SHADER_CACHE_DIR` to a directory that exists to move them.
+- Mesa's compiled shaders stay in Mesa's own place (on Linux `~/.cache/mesa_shader_cache`) unless the cache directory is
+  redirected; a `MESA_SHADER_CACHE_DIR` of yours wins.
 
 **Where devices, images and SDKs are** (#5612). These set what the platform's own tools read, so `adb`, `avdmanager` and
 `simctl` can see the same devices:
