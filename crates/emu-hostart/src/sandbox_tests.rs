@@ -337,6 +337,12 @@ mod kernel {
             ("file_setattr", vec!["file_setattr", &given]),
             ("open_tree_attr", vec!["open_tree_attr", &dir]),
             ("quotactl_fd", vec!["quotactl_fd", &dir]),
+            ("setversion", vec!["setversion", &given]),
+            ("verity", vec!["verity", &given]),
+            ("setlease", vec!["setlease", &given]),
+            ("dnotify", vec!["dnotify", &dir]),
+            ("rwhint", vec!["rwhint", &given]),
+            ("getrobustlist", vec!["getrobustlist", &pid]),
             ("setsid", vec!["setsid"]),
             ("setpgid", vec!["setpgid"]),
         ];
@@ -440,6 +446,7 @@ mod kernel {
             vec!["thread", "fork"],
             vec!["mmapexec"],
             vec!["socketpair"],
+            vec!["pipeioctl"],
         ] {
             lab.allowed(&args);
         }

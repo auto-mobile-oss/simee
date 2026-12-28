@@ -38,6 +38,17 @@
 #include <linux/sockios.h>
 #include <linux/fs.h>
 #include <poll.h>
+#include <mqueue.h>
+
+#ifndef F_SET_RW_HINT
+#define F_SET_RW_HINT 1036
+#endif
+#ifndef F_SETLEASE
+#define F_SETLEASE 1024
+#endif
+#ifndef F_NOTIFY
+#define F_NOTIFY 1026
+#endif
 
 extern char **environ;
 static int argc_;
@@ -272,7 +283,7 @@ static int attack(int argc, char **argv) {
         return result(id >= 0, "make a message queue");
     }
     if (!strcmp(a, "mq")) {
-        long q = syscall(SYS_mq_open, "/simee-probe", O_CREAT | O_RDWR, 0600, NULL);
+        long q = syscall(SYS_mq_open, "simee-probe", O_CREAT | O_RDWR, 0600, NULL);
         if (q >= 0) syscall(SYS_mq_unlink, "simee-probe");
         return result(q >= 0, "make a POSIX message queue");
     }
@@ -326,11 +337,40 @@ static int attack(int argc, char **argv) {
         struct { unsigned long long xflags; unsigned int extsize, nextents, projid, cowextsize; } fa = {0};
         return result(syscall(468, AT_FDCWD, x, &fa, sizeof fa, 0) == 0 && syscall(469, AT_FDCWD, x, &fa, sizeof fa, 0) == 0, "set a file's attributes by name (file_setattr)");
     }
-    if (!strcmp(a, "open_tree_attr")) return result(syscall(467, AT_FDCWD, x, 1 /* OPEN_TREE_CLONE */, NULL, 0) >= 0, "clone a mount (open_tree_attr)");
+    if (!strcmp(a, "open_tree_attr")) return result(syscall(467, AT_FDCWD, x, 0, NULL, 0) >= 0, "open a mount point (open_tree_attr)");
     if (!strcmp(a, "quotactl_fd")) {
         int fd = open(x, O_RDONLY);
         unsigned int fmt = 0;
-        return result(fd >= 0 && syscall(443, fd, (0x80 << 8) | 0x00000004 /* Q_GETFMT, USRQUOTA */, 0, &fmt) == 0, "ask for quotas (quotactl_fd)");
+        return result(fd >= 0 && syscall(443, fd, (0x800004 << 8) /* Q_GETFMT, USRQUOTA */, 0, &fmt) == 0, "ask for quotas (quotactl_fd)");
+    }
+    /* More changes through a descriptor opened for reading, and the calls that hold up or watch other processes. */
+    if (!strcmp(a, "setversion") || !strcmp(a, "verity") || !strcmp(a, "setlease") || !strcmp(a, "dnotify") || !strcmp(a, "rwhint")) {
+        int fd = open(x, O_RDONLY);
+        if (fd < 0) return result(0, "open a file for reading");
+        if (!strcmp(a, "setversion")) {
+            long v = 0;
+            return result(ioctl(fd, FS_IOC_GETVERSION, &v) == 0 && ioctl(fd, FS_IOC_SETVERSION, &v) == 0, "set a file's version by descriptor");
+        }
+        if (!strcmp(a, "verity")) {
+            struct fsverity_enable_arg { unsigned int version, hash_algorithm, block_size, salt_size; unsigned long long salt_ptr; unsigned int sig_size, __reserved1; unsigned long long sig_ptr, __reserved2[11]; } arg = {1, 1, 4096};
+            return result(ioctl(fd, _IOW('f', 133, struct fsverity_enable_arg), &arg) == 0, "make a file read-only for good (fs-verity)");
+        }
+        if (!strcmp(a, "setlease")) return result(fcntl(fd, F_SETLEASE, F_RDLCK) == 0, "take a lease on a file");
+        if (!strcmp(a, "dnotify")) return result(fcntl(fd, F_NOTIFY, 1 /* DN_ACCESS */) == 0, "watch a folder (dnotify)");
+        unsigned long long hint = 2;
+        return result(fcntl(fd, F_SET_RW_HINT, &hint) == 0, "set a file's write hint");
+    }
+    if (!strcmp(a, "getrobustlist")) {
+        void *head;
+        size_t len;
+        return result(syscall(SYS_get_robust_list, atoi(x), &head, &len) == 0, "read another process's robust list");
+    }
+    /* What a run does ask of a descriptor: a pipe's bytes, and its flags. */
+    if (!strcmp(a, "pipeioctl")) {
+        int p[2], n = 0, one = 1;
+        if (pipe(p) != 0 || write(p[1], "abc", 3) != 3) return result(0, "make a pipe");
+        return result(ioctl(p[0], FIONREAD, &n) == 0 && n == 3 && ioctl(p[0], FIONBIO, &one) == 0 && ioctl(p[0], FIOCLEX) == 0 &&
+                          ioctl(p[0], FIONCLEX) == 0, "ask a pipe how much is in it");
     }
     /* A child that leaves the process group the run is stopped by. */
     if (!strcmp(a, "setsid") || !strcmp(a, "setpgid")) {
