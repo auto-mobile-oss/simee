@@ -269,9 +269,34 @@ impl TrayRow {
     }
 }
 
-/// The rows with a place on the screen, top to bottom.
+/// The rows with a place of their own on the screen, top to bottom: not those iOS piles up at the
+/// bottom edge, where a touch on one lands on another. Scrolled on, they have one.
 pub fn tray_rows(frame: &ObserveFrame) -> Vec<TrayRow> {
     let height = frame.displays.first().map(|d| d.height);
+    let rows = laid_rows(frame);
+    let own = |i: usize| height.is_none_or(|h| on_screen(&rows[i], h)) && !overlapped(&rows, i);
+    (0..rows.len()).filter(|i| own(*i)).map(|i| rows[i].clone()).collect()
+}
+
+fn on_screen(r: &TrayRow, height: i32) -> bool {
+    (0..height).contains(&(r.bounds.y + r.bounds.height / 2))
+}
+
+/// Whether the `i`th shares its place with the row above or below it.
+fn overlapped(rows: &[TrayRow], i: usize) -> bool {
+    let end = |r: &TrayRow| r.bounds.y + r.bounds.height * 9 / 10;
+    i.checked_sub(1).is_some_and(|above| rows[i].bounds.y < end(&rows[above]))
+        || rows.get(i + 1).is_some_and(|below| below.bounds.y < end(&rows[i]))
+}
+
+/// Whether the `i`th of [`laid_rows`] can be touched: on a screen of `height`, below the status bar
+/// (a touch there scrolls the list to its top), and clear of the rows around it.
+pub fn in_reach(rows: &[TrayRow], i: usize, height: i32) -> bool {
+    on_screen(&rows[i], height) && rows[i].bounds.y >= height / 10 && !overlapped(rows, i)
+}
+
+/// Every row Notification Center has laid out, those above and below the screen too, top to bottom.
+pub fn laid_rows(frame: &ObserveFrame) -> Vec<TrayRow> {
     let named = |name: &str| -> Vec<TrayRow> {
         let nodes = frame.windows.iter().flat_map(|w| w.root.iter().flat_map(Node::walk).map(move |n| (w.id, n)));
         nodes.filter(|(_, n)| has_id(n, name)).filter_map(|(w, n)| tray_row(w, n)).collect()
@@ -280,7 +305,7 @@ pub fn tray_rows(frame: &ObserveFrame) -> Vec<TrayRow> {
     if rows.is_empty() {
         rows = named("NotificationShortLookView");
     }
-    rows.retain(|r| r.bounds.height > 0 && height.is_none_or(|h| (0..h).contains(&(r.bounds.y + r.bounds.height / 2))));
+    rows.retain(|r| r.bounds.height > 0);
     rows.sort_by_key(|r| r.bounds.y);
     rows
 }
@@ -311,11 +336,13 @@ fn tray_row(window: i64, cell: &Node) -> Option<TrayRow> {
     })
 }
 
-/// The buttons a swipe drew out beside `row`, left to right.
+/// The buttons a swipe drew out beside `row`, left to right: as high as it is, from its top. iOS
+/// puts others with the same identifier under a row's text (`Keep…` and `Turn Off…`, which ask
+/// whether its app may go on notifying).
 pub fn drawn_out<'a>(frame: &'a ObserveFrame, row: &TrayRow) -> Vec<(i64, &'a Node)> {
-    let level = row.bounds.y..row.bounds.y + row.bounds.height;
+    let level = row.bounds.y - row.bounds.height / 4..row.bounds.y + row.bounds.height / 4;
     let nodes = frame.windows.iter().flat_map(|w| w.root.iter().flat_map(Node::walk).map(move |n| (w.id, n)));
-    let beside = |n: &Node| n.bounds.is_some_and(|b| b.width > 0 && level.contains(&(b.y + b.height / 2)));
+    let beside = |n: &Node| n.bounds.is_some_and(|b| b.width > 0 && level.contains(&b.y));
     let mut out: Vec<_> = nodes.filter(|(_, n)| has_id(n, "swipe-action-button-identifier") && beside(n)).collect();
     out.sort_by_key(|(_, n)| n.bounds.map(|b| b.x));
     out

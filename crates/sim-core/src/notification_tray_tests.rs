@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::a11y::Bounds;
 
 fn n(id: &str, label: &str, at: [i32; 4], actions: &[&str], children: Vec<Value>) -> Value {
     json!({"key": format!("{id}/{label}"), "role": "group", "label": label, "identifier": id, "actions": actions,
@@ -97,14 +98,17 @@ fn cell(y: i32, head: &str, title: &str, body: &str, extra: Vec<Value>) -> Value
 
 #[test]
 fn notification_centers_cells_are_read_by_their_labels() {
-    let open = n("swipe-action-button-identifier", "Open", [10, 300, 80, 70], &["click"], vec![]);
+    let button = |label: &str, at| n("swipe-action-button-identifier", label, at, &["click"], vec![]);
+    let open = button("Open", [10, 300, 80, 70]);
+    // iOS asks under a row whether its app may go on.
+    let asked = vec![button("Keep…", [20, 440, 170, 25]), button("Turn Off…", [200, 440, 170, 25])];
     let f = frame(
         "ios",
         "com.apple.springboard",
         true,
         vec![
             n("ListCell", "", [10, 0, 380, 200], &["click"], vec![]),
-            cell(400, "MESSAGES, Grouped, 5m ago", "Ada", "Lunch, today?", vec![]),
+            cell(400, "MESSAGES, Grouped, 5m ago", "Ada", "Lunch, today?", asked),
             cell(300, "MAPS, now", "Traffic", "Leave now", vec![open]),
             cell(500, "1 minute ago", "Lone", "banner", vec![]),
             cell(900, "MAPS, now", "Below", "the screen", vec![]),
@@ -234,4 +238,22 @@ fn a_row_partly_under_the_shelf_is_reached_above_it() {
     assert_eq!(seen(list(row(953, 209, "Orders")), "Line one"), Some((743, 209)));
     assert_eq!(seen(list(row(1060, 60, "Orders")), "Orders"), None);
     assert_eq!(seen(vec![row(100, 80, "Orders")], "Orders"), Some((100, 80)), "no list, nothing over it");
+}
+
+#[test]
+fn a_row_in_the_pile_at_the_bottom_or_under_the_status_bar_is_out_of_reach() {
+    let row = |y: i32, height: i32| TrayRow {
+        window: 1,
+        key: String::new(),
+        bounds: Bounds { x: 42, y, width: 1122, height },
+        app: None,
+        title: Some("Order".into()),
+        text: None,
+        time: None,
+        stacked: false,
+    };
+    // As iOS 27.2 drew them: a swipe at the last one's third cleared the one before it.
+    let rows = [row(57, 198), row(1540, 198), row(1762, 198), row(1930, 196), row(2023, 185), row(2073, 162)];
+    let reach: Vec<bool> = (0..rows.len()).map(|i| in_reach(&rows, i, 2622)).collect();
+    assert_eq!(reach, [false, true, false, false, false, false]);
 }

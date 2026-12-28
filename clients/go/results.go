@@ -4290,9 +4290,12 @@ type NotificationResult struct {
 	Cursor         *string          `json:"cursor,omitzero"`
 	FallbackReason *string          `json:"fallback_reason,omitzero"`
 	Kept           *float64         `json:"kept,omitzero"`
+	Locked         *bool            `json:"locked,omitzero"`
 	Notification   map[string]any   `json:"notification,omitzero"`
-	WaitedMs       float64          `json:"waited_ms"`
-	Warning        *string          `json:"warning,omitzero"`
+	// One of "store", "screen".
+	Source   *string `json:"source,omitzero"`
+	WaitedMs float64 `json:"waited_ms"`
+	Warning  *string `json:"warning,omitzero"`
 }
 
 // NotificationsResult is part of a result.
@@ -4307,14 +4310,41 @@ type NotificationsResult struct {
 // NotificationsResult2 is part of a result.
 type NotificationsResult2 struct {
 	// One of "native".
-	BackendUsed   *string                                 `json:"backend_used,omitzero"`
+	BackendUsed   string                                  `json:"backend_used"`
 	Count         float64                                 `json:"count"`
 	Notifications []NotificationsResult2NotificationsItem `json:"notifications"`
-	Warning       *string                                 `json:"warning,omitzero"`
+	// One of "store".
+	Source string `json:"source"`
 }
 
 // NotificationsResult2NotificationsItem is part of a result.
 type NotificationsResult2NotificationsItem struct {
+	App        *string `json:"app"`
+	BundleId   string  `json:"bundle_id"`
+	Identifier string  `json:"identifier"`
+	Key        string  `json:"key"`
+	PostedMs   float64 `json:"posted_ms"`
+	Subtitle   *string `json:"subtitle"`
+	Text       *string `json:"text"`
+	Thread     *string `json:"thread"`
+	Title      *string `json:"title"`
+	UpdatedMs  float64 `json:"updated_ms"`
+}
+
+// NotificationsResult3 is part of a result.
+type NotificationsResult3 struct {
+	// One of "native".
+	BackendUsed    *string                                 `json:"backend_used,omitzero"`
+	Count          float64                                 `json:"count"`
+	FallbackReason *string                                 `json:"fallback_reason,omitzero"`
+	Notifications  []NotificationsResult3NotificationsItem `json:"notifications"`
+	// One of "screen".
+	Source  string  `json:"source"`
+	Warning *string `json:"warning,omitzero"`
+}
+
+// NotificationsResult3NotificationsItem is part of a result.
+type NotificationsResult3NotificationsItem struct {
 	App     *string `json:"app"`
 	Stacked bool    `json:"stacked"`
 	Text    *string `json:"text"`
@@ -4360,6 +4390,38 @@ type NotificationsWatchResult struct {
 	Cursor         string                                `json:"cursor"`
 	FallbackReason *string                               `json:"fallback_reason,omitzero"`
 	Removed        []NotificationsWatchResultRemovedItem `json:"removed"`
+}
+
+// NotificationsWatchResult2 is part of a result.
+type NotificationsWatchResult2 struct {
+	Added []NotificationsWatchResult2AddedItem `json:"added"`
+	// One of "native".
+	BackendUsed string                                 `json:"backend_used"`
+	Cursor      string                                 `json:"cursor"`
+	Removed     []NotificationsWatchResult2RemovedItem `json:"removed"`
+	// One of "store".
+	Source string `json:"source"`
+}
+
+// NotificationsWatchResult2AddedItem is part of a result.
+type NotificationsWatchResult2AddedItem struct {
+	Again      bool    `json:"again"`
+	App        *string `json:"app"`
+	BundleId   string  `json:"bundle_id"`
+	Identifier string  `json:"identifier"`
+	Key        string  `json:"key"`
+	PostedMs   float64 `json:"posted_ms"`
+	Subtitle   *string `json:"subtitle"`
+	Text       *string `json:"text"`
+	Thread     *string `json:"thread"`
+	Title      *string `json:"title"`
+	UpdatedMs  float64 `json:"updated_ms"`
+}
+
+// NotificationsWatchResult2RemovedItem is part of a result.
+type NotificationsWatchResult2RemovedItem struct {
+	BundleId *string `json:"bundle_id"`
+	Key      string  `json:"key"`
 }
 
 // NotificationsWatchResultAddedItem is part of a result.

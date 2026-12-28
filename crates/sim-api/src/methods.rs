@@ -3621,42 +3621,44 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "notifications",
-        "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
+        "device, bundle_id?, backend?(auto|native|stock); iOS: source?(store|screen), set?",
         "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
          importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, \
          actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are \
          what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's \
          guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
-         stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: \
-         {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose \
-         others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl \
-         neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+         stock when the agent can't run. iOS (iPhone and iPad): those the simulator keeps as delivered (#5632), newest first, read on the host, so nothing opens on the screen and a \
+         locked device answers: {count, source: \"store\", notifications: [{key, bundle_id, app: its name, identifier: the request's, title, subtitle, text, thread, posted_ms, updated_ms}]}; no stock path, since simctl lists none. \
+         With source: screen, or where that store can't be read (fallback_reason says why), the answer has source: \"screen\" and the rows are what Notification Center draws, opened for it and closed again: {app: the name as the row shows it, title, text, time: as the \
+         row says it, stacked: it tops a stack of its app's, whose others aren't listed}, without keys, and a locked device is an error. key names one notification until it is dismissed or opened, its app takes \
+         it back, or (iOS) the app is removed; one posted again under its Android id or iOS identifier keeps its key and gets a new updated_ms. `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
     ),
     (
         "notifications_watch",
-        "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock)",
-        "Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers \
+        "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock); iOS: set?",
+        "The notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers \
          {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for \
          either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); \
          removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or \
-         two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center",
+         two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`; on iOS a store that can't be read is an error",
     ),
     (
         "notification",
-        "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); Android: cursor?, absent?; iOS: set?",
-        "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
-         contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
-         timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or \
+        "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, cursor?, absent?, backend?(auto|native|stock); iOS: unlock?, set?",
+        "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (from `notifications`), bundle_id, title, text and \
+         contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender, on iOS of the subtitle) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
+         timeout_ms (5000, at most 60000); none is an error that names what is there. wait (#5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or \
          an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. \
          With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply \
          presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all \
          dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
-         unless it was open (iOS closes it with Home), and find and wait on Android open nothing. \
-         Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \
-         cursor?: where the list stands after a wait, absent?, \
+         unless it was open (iOS closes it with Home), and find and wait open nothing. \
+         Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed, kept?: how many Android's apps hold, \
+         cursor?: where the list stands after a wait, absent?, locked?: true when unlock unlocked it, \
          waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
-         another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center \
-         (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+         another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row \
+         that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a \
+         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
     ),
     (
         "notification_post",
@@ -4528,6 +4530,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "set_ui_state",
     // The active notifications, and one found, tapped, dismissed or answered (#2471).
     "notifications",
+    "notifications_watch",
     "notification",
     "share_sheet",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
@@ -4650,8 +4653,6 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
-    // Android's list as a feed (#5630); iOS has no list outside Notification Center.
-    "notifications_watch",
     // A prototype spec as an APK, made on the host; no device (`prototype_stamp.rs`, #4050).
     "prototype_stamp",
     // An AVD to another AVD home (#5613).
@@ -7426,7 +7427,7 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let screen = sim_core::geometry::Size { width: side("width")?, height: side("height")? };
         return routed_around(s, method, &sim_core::coordinate_space::to_pixels(p, max, screen)?);
     }
-    // The tray (#2471): read by this session's `observe`, acted on by its gestures. iOS has no other list of notifications.
+    // The tray (#2471): read by this session's `observe`, acted on by its gestures. A simulator whose store of them can't be read is asked for the rows it draws.
     if method == "notification" || method == "notifications" {
         let req = (method == "notification").then(|| crate::notification::Request::parse(p)).transpose()?;
         let (platform, _) = resolve(s, p)?;
@@ -7441,8 +7442,16 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         if let Some(req) = req {
             return crate::notification::run(&mut live, platform, p, &req);
         }
+        let screen = crate::notification::from_screen(platform, p)?;
         if platform == Platform::Ios {
-            return crate::notification::list_ios(&mut live, p);
+            if screen {
+                return crate::notification::list_drawn(&mut live, p, None);
+            }
+            // `backend: native` is the store alone: what `notification` asks for.
+            return match routed(live.session, method, p) {
+                Err(e) if str_param(p, "backend").is_none_or(|b| b == "auto") => crate::notification::list_drawn(&mut live, p, Some(&e)),
+                answer => answer,
+            };
         }
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.

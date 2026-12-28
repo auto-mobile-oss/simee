@@ -705,6 +705,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "set_ui_state",
     "notification",
     "notifications",
+    "notifications_watch",
     "nav_graph",
     "navigate_to",
     "explore",

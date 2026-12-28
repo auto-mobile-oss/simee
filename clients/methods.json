@@ -44867,7 +44867,7 @@
     },
     {
       "deprecated": null,
-      "description": "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+      "description": "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): those the simulator keeps as delivered (#5632), newest first, read on the host, so nothing opens on the screen and a locked device answers: {count, source: \"store\", notifications: [{key, bundle_id, app: its name, identifier: the request's, title, subtitle, text, thread, posted_ms, updated_ms}]}; no stock path, since simctl lists none. With source: screen, or where that store can't be read (fallback_reason says why), the answer has source: \"screen\" and the rows are what Notification Center draws, opened for it and closed again: {app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}, without keys, and a locked device is an error. key names one notification until it is dismissed or opened, its app takes it back, or (iOS) the app is removed; one posted again under its Android id or iOS identifier keeps its key and gets a new updated_ms. `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
       "input_schema": {
         "properties": {
           "backend": {
@@ -44898,6 +44898,14 @@
           },
           "set": {
             "description": "iOS only",
+            "type": "string"
+          },
+          "source": {
+            "description": "iOS only",
+            "enum": [
+              "store",
+              "screen"
+            ],
             "type": "string"
           }
         },
@@ -45099,6 +45107,100 @@
                         "null"
                       ]
                     },
+                    "bundle_id": {
+                      "type": "string"
+                    },
+                    "identifier": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "posted_ms": {
+                      "type": "number"
+                    },
+                    "subtitle": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "thread": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updated_ms": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bundle_id",
+                    "app",
+                    "identifier",
+                    "title",
+                    "subtitle",
+                    "text",
+                    "thread",
+                    "posted_ms",
+                    "updated_ms"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "enum": [
+                  "store"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "count",
+              "notifications",
+              "source",
+              "backend_used"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "backend_used": {
+                "enum": [
+                  "native"
+                ],
+                "type": "string"
+              },
+              "count": {
+                "type": "number"
+              },
+              "fallback_reason": {
+                "type": "string"
+              },
+              "notifications": {
+                "items": {
+                  "properties": {
+                    "app": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "stacked": {
                       "type": "boolean"
                     },
@@ -45132,19 +45234,26 @@
                 },
                 "type": "array"
               },
+              "source": {
+                "enum": [
+                  "screen"
+                ],
+                "type": "string"
+              },
               "warning": {
                 "type": "string"
               }
             },
             "required": [
               "count",
-              "notifications"
+              "notifications",
+              "source"
             ],
             "type": "object"
           }
         ]
       },
-      "parameters": "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, bundle_id?, backend?(auto|native|stock); iOS: source?(store|screen), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -45155,7 +45264,7 @@
     },
     {
       "deprecated": null,
-      "description": "Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center",
+      "description": "The notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`; on iOS a store that can't be read is an error",
       "input_schema": {
         "properties": {
           "backend": {
@@ -45187,6 +45296,10 @@
             ],
             "type": "string"
           },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
           "wait_ms": {
             "description": "milliseconds",
             "type": "integer"
@@ -45199,204 +45312,326 @@
       },
       "name": "notifications_watch",
       "output_schema": {
-        "properties": {
-          "added": {
-            "items": {
-              "properties": {
-                "actions": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "again": {
-                  "type": "boolean"
-                },
-                "big_text": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "bundle_id": {
-                  "type": "string"
-                },
-                "channel": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "clearable": {
-                  "type": "boolean"
-                },
-                "conversation_title": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "entries": {
-                  "items": {
-                    "properties": {
-                      "sender": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
+        "anyOf": [
+          {
+            "properties": {
+              "added": {
+                "items": {
+                  "properties": {
+                    "actions": {
+                      "items": {
+                        "type": "string"
                       },
-                      "text": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      }
+                      "type": "array"
                     },
-                    "required": [
-                      "sender",
-                      "text"
-                    ],
-                    "type": "object"
+                    "again": {
+                      "type": "boolean"
+                    },
+                    "big_text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "bundle_id": {
+                      "type": "string"
+                    },
+                    "channel": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "clearable": {
+                      "type": "boolean"
+                    },
+                    "conversation_title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "entries": {
+                      "items": {
+                        "properties": {
+                          "sender": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "text": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sender",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "group_summary": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "number"
+                    },
+                    "importance": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "lines": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "ongoing": {
+                      "type": "boolean"
+                    },
+                    "picture": {
+                      "type": "boolean"
+                    },
+                    "posted_ms": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "sub_text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "tag": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updated_ms": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
                   },
-                  "type": "array"
+                  "required": [
+                    "key",
+                    "bundle_id",
+                    "id",
+                    "tag",
+                    "channel",
+                    "importance",
+                    "title",
+                    "text",
+                    "sub_text",
+                    "big_text",
+                    "lines",
+                    "conversation_title",
+                    "entries",
+                    "ongoing",
+                    "clearable",
+                    "group_summary",
+                    "picture",
+                    "actions",
+                    "posted_ms",
+                    "updated_ms",
+                    "again"
+                  ],
+                  "type": "object"
                 },
-                "group_summary": {
-                  "type": "boolean"
-                },
-                "id": {
-                  "type": "number"
-                },
-                "importance": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                },
-                "key": {
-                  "type": "string"
-                },
-                "lines": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "ongoing": {
-                  "type": "boolean"
-                },
-                "picture": {
-                  "type": "boolean"
-                },
-                "posted_ms": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                },
-                "sub_text": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "tag": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "text": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "title": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "updated_ms": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                }
+                "type": "array"
               },
-              "required": [
-                "key",
-                "bundle_id",
-                "id",
-                "tag",
-                "channel",
-                "importance",
-                "title",
-                "text",
-                "sub_text",
-                "big_text",
-                "lines",
-                "conversation_title",
-                "entries",
-                "ongoing",
-                "clearable",
-                "group_summary",
-                "picture",
-                "actions",
-                "posted_ms",
-                "updated_ms",
-                "again"
-              ],
-              "type": "object"
+              "backend_used": {
+                "enum": [
+                  "native",
+                  "stock"
+                ],
+                "type": "string"
+              },
+              "cursor": {
+                "type": "string"
+              },
+              "fallback_reason": {
+                "type": "string"
+              },
+              "removed": {
+                "items": {
+                  "properties": {
+                    "bundle_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bundle_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
             },
-            "type": "array"
-          },
-          "backend_used": {
-            "enum": [
-              "native",
-              "stock"
+            "required": [
+              "cursor",
+              "added",
+              "removed",
+              "backend_used"
             ],
-            "type": "string"
+            "type": "object"
           },
-          "cursor": {
-            "type": "string"
-          },
-          "fallback_reason": {
-            "type": "string"
-          },
-          "removed": {
-            "items": {
-              "properties": {
-                "bundle_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+          {
+            "properties": {
+              "added": {
+                "items": {
+                  "properties": {
+                    "again": {
+                      "type": "boolean"
+                    },
+                    "app": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "bundle_id": {
+                      "type": "string"
+                    },
+                    "identifier": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "posted_ms": {
+                      "type": "number"
+                    },
+                    "subtitle": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "thread": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updated_ms": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bundle_id",
+                    "app",
+                    "identifier",
+                    "title",
+                    "subtitle",
+                    "text",
+                    "thread",
+                    "posted_ms",
+                    "updated_ms",
+                    "again"
+                  ],
+                  "type": "object"
                 },
-                "key": {
-                  "type": "string"
-                }
+                "type": "array"
               },
-              "required": [
-                "key",
-                "bundle_id"
-              ],
-              "type": "object"
+              "backend_used": {
+                "enum": [
+                  "native"
+                ],
+                "type": "string"
+              },
+              "cursor": {
+                "type": "string"
+              },
+              "removed": {
+                "items": {
+                  "properties": {
+                    "bundle_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bundle_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "enum": [
+                  "store"
+                ],
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "cursor",
+              "added",
+              "removed",
+              "source",
+              "backend_used"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "cursor",
-          "added",
-          "removed",
-          "backend_used"
-        ],
-        "type": "object"
+        ]
       },
-      "parameters": "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock)",
+      "parameters": "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
-        "Android"
+        "Android",
+        "iOS"
       ],
       "toolsets": [
         "settings"
@@ -45404,11 +45639,10 @@
     },
     {
       "deprecated": null,
-      "description": "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait on Android open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+      "description": "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender, on iOS of the subtitle) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (#5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed, kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, locked?: true when unlock unlocked it, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
       "input_schema": {
         "properties": {
           "absent": {
-            "description": "Android only",
             "type": "boolean"
           },
           "action": {
@@ -45441,7 +45675,6 @@
             "type": "string"
           },
           "cursor": {
-            "description": "Android only",
             "type": "string"
           },
           "device": {
@@ -45477,6 +45710,10 @@
           },
           "title": {
             "type": "string"
+          },
+          "unlock": {
+            "description": "iOS only",
+            "type": "boolean"
           }
         },
         "required": [
@@ -45527,8 +45764,18 @@
           "kept": {
             "type": "number"
           },
+          "locked": {
+            "type": "boolean"
+          },
           "notification": {
             "type": "object"
+          },
+          "source": {
+            "enum": [
+              "store",
+              "screen"
+            ],
+            "type": "string"
           },
           "waited_ms": {
             "type": "number"
@@ -45543,7 +45790,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); Android: cursor?, absent?; iOS: set?",
+      "parameters": "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, cursor?, absent?, backend?(auto|native|stock); iOS: unlock?, set?",
       "platforms": [
         "Android",
         "iOS"
