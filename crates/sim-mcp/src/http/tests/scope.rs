@@ -524,6 +524,147 @@ mod later_tokens {
     }
 }
 
+/// #5506: destructive tools the session's opener agreed to ahead of time.
+mod preauthorized {
+    use super::*;
+
+    const WIPE: &str = "clear_container";
+
+    /// `session_open` on `phone-a` over the socket's front.
+    fn open(farm: &Farm, session: &str, mcp: Value) -> Result<String, String> {
+        farm.fake.answer("session_open", Ok(opened(session, "phone-a")));
+        socket(farm, "session_open", json!({"requirements": {}, "mcp": mcp}))
+    }
+
+    /// A call over the socket's front that answers a token: its value.
+    fn socket(farm: &Farm, method: &str, params: Value) -> Result<String, String> {
+        let answer = farm.running.front().call(method, &params, &mut |m, p| farm.fake.call(m, p))?;
+        let file = answer["mcp"]["token_file"].as_str().expect("a token file").to_owned();
+        Ok(std::fs::read_to_string(file).expect("token file").trim().to_owned())
+    }
+
+    /// Whether `tool` ran for the token's client, which can't be asked and passed no `confirm`.
+    fn runs(farm: &Farm, token: &str, tool: &str, args: Value) -> bool {
+        let before = farm.fake.called(tool).len();
+        let reply = farm.scoped(token).call("tools/call", json!({"name": tool, "arguments": args}));
+        let ran = farm.fake.called(tool).len() > before;
+        assert_eq!(ran, !is_error(&reply), "{reply}");
+        if !ran {
+            assert!(reply.to_string().contains("refused: "), "{reply}");
+        }
+        ran
+    }
+
+    fn wipe() -> Value {
+        json!({"bundle_id": "com.example"})
+    }
+
+    #[test]
+    fn a_named_tool_runs_unasked_on_the_sessions_device_and_nothing_else_does() {
+        let farm = Farm::new("grant");
+        let token = open(&farm, "s-one", json!({"toolsets": ["all"], "preauthorized": [WIPE]})).expect("opens");
+        assert!(runs(&farm, &token, WIPE, wipe()));
+        assert_eq!(farm.fake.called(WIPE)[0]["device"], "phone-a");
+        assert!(runs(&farm, &token, WIPE, json!({"bundle_id": "com.example", "device": "phone-a"})));
+        // Another device, another set's device of that name, and a tool that wasn't named.
+        assert!(!runs(&farm, &token, WIPE, json!({"bundle_id": "com.example", "device": "phone-b"})));
+        assert!(!runs(&farm, &token, WIPE, json!({"bundle_id": "com.example", "set": "other"})));
+        assert!(!runs(&farm, &token, "uninstall", wipe()));
+        // Without the grant, as ever.
+        let plain = open(&farm, "s-two", json!({"toolsets": ["all"]})).expect("opens");
+        assert!(!runs(&farm, &plain, WIPE, wipe()));
+        // It dies with the session.
+        farm.fake.answer("session_close", Ok(json!({})));
+        farm.running.front().call("session_close", &json!({"session": "s-one"}), &mut |m, p| farm.fake.call(m, p)).expect("closes");
+        let mut late = Client::connect(farm.running.addr());
+        late.token = Some(token);
+        let (reply, _) = late.request("tools/call", json!({"name": WIPE, "arguments": wipe()}));
+        assert_ended(&reply, "s-one", "closed");
+    }
+
+    /// Over MCP nobody can preauthorize, not even a client with the server's own token.
+    #[test]
+    fn no_mcp_client_can_grant_it() {
+        let mut farm = Farm::new("grant-mcp");
+        farm.fake.answer("session_open", Ok(opened("s-one", "phone-a")));
+        for names in [json!([WIPE]), json!([]), json!("all")] {
+            let ask = json!({"name": "session_open", "arguments": {"requirements": {}, "mcp": {"preauthorized": names}}});
+            let reply = farm.admin.call("tools/call", ask);
+            assert!(is_error(&reply) && reply.to_string().contains("never over MCP"), "{reply}");
+        }
+        assert!(farm.fake.called("session_open").is_empty(), "refused before a device is taken");
+        // Nor pass on what the opener granted, or take it with the token that has it.
+        let token = open(&farm, "s-one", json!({"toolsets": ["all"], "preauthorized": [WIPE]})).expect("opens");
+        let ask = json!({"name": "session_token", "arguments": {"session": "s-one", "preauthorized": [WIPE]}});
+        let reply = farm.admin.call("tools/call", ask.clone());
+        assert!(is_error(&reply) && reply.to_string().contains("never over MCP"), "{reply}");
+        assert!(is_error(&farm.scoped(&token).call("tools/call", ask)));
+        // A token it may ask for has no grant.
+        let reply =
+            farm.admin.call("tools/call", json!({"name": "session_token", "arguments": {"session": "s-one", "inline_token": true}}));
+        let plain = reply["result"]["structuredContent"]["mcp"]["token"].as_str().expect("a token").to_owned();
+        assert!(!runs(&farm, &plain, WIPE, wipe()) && runs(&farm, &token, WIPE, wipe()));
+    }
+
+    #[test]
+    fn a_later_token_has_only_what_it_names_of_what_the_session_was_opened_with() {
+        let farm = Farm::new("grant-later");
+        open(&farm, "s-one", json!({"toolsets": ["all"], "preauthorized": [WIPE, "kill"]})).expect("opens");
+        let later = |ask: Value| {
+            let mut params = json!({"session": "s-one"});
+            params["preauthorized"] = ask;
+            socket(&farm, "session_token", params)
+        };
+        let none = later(Value::Null).expect("a token");
+        assert!(!runs(&farm, &none, WIPE, wipe()));
+        let some = later(json!([WIPE])).expect("a token");
+        assert!(runs(&farm, &some, WIPE, wipe()) && !runs(&farm, &some, "kill", json!({"pid": 5})));
+        let refused = later(json!([WIPE, "uninstall"])).expect_err("not named at the open");
+        assert!(refused.contains("uninstall") && refused.contains("wasn't preauthorized"), "{refused}");
+    }
+
+    #[test]
+    fn only_a_tool_that_always_confirms_about_its_one_device_can_be_named() {
+        let farm = Farm::new("grant-names");
+        // The fleet's, the host's, one that deletes only for some arguments, one that never asks, a pattern, no tool.
+        for name in [
+            "erase",
+            "delete",
+            "pool_drain",
+            "reclaim",
+            "tooling_setup",
+            "recording_delete",
+            "console",
+            "network_flows",
+            "tap",
+            "*",
+            "all",
+            "nope",
+        ] {
+            let refused = open(&farm, "s-one", json!({"preauthorized": [name]})).expect_err(name);
+            assert!(refused.contains("mcp.preauthorized") && refused.contains(WIPE), "{refused}");
+        }
+        assert!(farm.fake.called("session_open").is_empty(), "refused before a device is taken");
+    }
+
+    /// The token's own rules come first: a tool they refuse can't be named, at the open or later.
+    #[test]
+    fn a_tool_the_tokens_own_rules_refuse_cant_be_named() {
+        let farm = Farm::new("grant-refused");
+        for rules in [json!({"tools_disabled": [WIPE]}), json!({"toolsets": ["host"]})] {
+            let mut ask = rules.clone();
+            ask["preauthorized"] = json!([WIPE]);
+            let refused = open(&farm, "s-one", ask).expect_err("its own rules refuse it");
+            assert!(refused.contains(WIPE) && refused.contains("own rules refuse it"), "{refused}");
+        }
+        assert!(farm.fake.called("session_open").is_empty(), "refused before a device is taken");
+        open(&farm, "s-one", json!({"toolsets": ["all"], "preauthorized": [WIPE]})).expect("opens");
+        let later = json!({"session": "s-one", "tools_disabled": [WIPE], "preauthorized": [WIPE]});
+        let refused = socket(&farm, "session_token", later).expect_err("disabled for this token");
+        assert!(refused.contains("own rules refuse it"), "{refused}");
+    }
+}
+
 /// #5461: the sessions are a resource too, and a token for one of them reads no other's.
 #[test]
 fn a_token_reads_only_its_own_session_in_the_sessions_resource() {

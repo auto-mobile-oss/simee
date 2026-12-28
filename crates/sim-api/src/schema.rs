@@ -285,7 +285,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // Android's kill and exec (#414)
         "force" => Bool,
         // shutdown's write-out of the guest's files (#5618)
-        "sync" if method == "shutdown" => Bool,
+        "sync" if matches!(method, "shutdown" | "shutdown_all") => Bool,
+        "within_s" => Int,
         "max_bytes" => Int,
         // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
         "video" => Obj,
@@ -379,7 +380,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "artifacts" if method == "session_open" => Obj,
         "session" if matches!(method, "session_close" | "session_heartbeat" | "session_token" | "session_status" | "sessions") => Str,
         // session_token (#5506): what narrows the session's first token, and how long the new one lasts.
-        "toolsets" | "tools_disabled" if method == "session_token" => Strings,
+        "toolsets" | "tools_disabled" | "preauthorized" if method == "session_token" => Strings,
         "ttl_s" if method == "session_token" => Int,
         "inline_token" if method == "session_token" => Bool,
         "all" if method == "sessions" => Bool,

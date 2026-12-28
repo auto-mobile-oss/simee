@@ -744,10 +744,27 @@ enum Cmd {
         #[arg(long, env = "SIMEE_CREATED_BY")]
         created_by: Option<String>,
     },
-    /// Shut a device down.
+    /// Shut a device down, or with --all every running device of this host.
+    ///
+    /// --all exits with an error when a device isn't down within the limit; that one goes on stopping by
+    /// itself. A server's pools boot their warm devices again: stop the server first.
     Shutdown {
-        device: String,
-        /// iOS: for a device stuck in Creating, Shutting Down or Unknown: ask the service whatever
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        device: Option<String>,
+        /// Every running device but those a session or a lease holds and those the stock emulator runs,
+        /// which are named (--force stops them too).
+        #[arg(long)]
+        all: bool,
+        /// With --all: how many seconds the devices get, 10 to 3600 (default 90).
+        #[arg(long, value_name = "SECONDS", conflicts_with = "device")]
+        within: Option<u64>,
+        /// With --all: only this platform's devices (`ios` or `android`).
+        #[arg(long, conflicts_with = "device")]
+        platform: Option<String>,
+        /// With --all: print the result as JSON.
+        #[arg(long, conflicts_with = "device")]
+        json: bool,
+        /// With --all: the devices others hold too. With one device, iOS: for a device stuck in Creating, Shutting Down or Unknown: ask the service whatever
         /// the state, then stop the device's own launchd_sim and its process tree (no other device's).
         #[arg(long)]
         force: bool,
@@ -1544,6 +1561,9 @@ enum Cmd {
         /// End it after this many seconds, if the session lasts that long.
         #[arg(long)]
         ttl_s: Option<u64>,
+        /// Tools the session was opened with preauthorized that this token keeps (comma-separated; default: none).
+        #[arg(long, value_delimiter = ',')]
+        preauthorized: Option<Vec<String>>,
     },
     /// Reset a broker session's device and release its lease; of a session that ended, say how it ended.
     SessionClose { session: String },
@@ -3530,6 +3550,25 @@ fn help_for_method<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<s
     vec![args[0].clone(), generic_cli::cli_name(method).into(), "--help".into()]
 }
 
+/// `shutdown --all`'s lines: one per device, then nothing (or that there was none).
+fn shutdown_all_lines(r: &Value) -> Vec<String> {
+    let line = |d: &Value| {
+        let name = text(&d["name"]);
+        match d["state"].as_str() {
+            Some("stopped") if d["synced"] == false => {
+                format!("{name}: stopped, but its last files may be lost: {}", text(&d["sync_error"]))
+            }
+            Some("stopped") => format!("{name}: stopped after {:.1} s", d["ms"].as_f64().unwrap_or(0.0) / 1000.0),
+            Some("left") => format!("{name}: left running: {}", text(&d["reason"])),
+            Some("stopping") if d["writing"] == true => format!("{name}: still writing its disks"),
+            Some("stopping") => format!("{name}: still stopping"),
+            _ => format!("{name}: {}", text(&d["error"])),
+        }
+    };
+    let lines: Vec<String> = items(&r["devices"]).iter().map(line).collect();
+    if lines.is_empty() { vec!["no device is running".to_owned()] } else { lines }
+}
+
 /// `exec`'s exit code for the CLI: the program's, 128 plus the signal that ended it, or `None` when it
 /// succeeded or the device didn't report how it ended.
 fn exec_exit_code(result: &Value) -> Option<i32> {
@@ -3568,7 +3607,32 @@ mod help_for_method_tests {
 #[cfg(test)]
 mod exec_exit_tests {
     use super::exec_exit_code;
+    use super::shutdown_all_lines;
     use serde_json::json;
+
+    #[test]
+    fn a_shutdown_of_everything_says_what_became_of_each_device() {
+        let r = json!({"devices": [
+            {"name": "a", "state": "stopped", "ms": 1840},
+            {"name": "b", "state": "stopped", "ms": 6000, "synced": false, "sync_error": "adb is gone"},
+            {"name": "c", "state": "stopping", "writing": true},
+            {"name": "d", "state": "stopping", "writing": false},
+            {"name": "e", "state": "failed", "error": "no"},
+            {"name": "f", "state": "left", "reason": "leased by ci"},
+        ]});
+        assert_eq!(
+            shutdown_all_lines(&r),
+            [
+                "a: stopped after 1.8 s",
+                "b: stopped, but its last files may be lost: adb is gone",
+                "c: still writing its disks",
+                "d: still stopping",
+                "e: no",
+                "f: left running: leased by ci"
+            ]
+        );
+        assert_eq!(shutdown_all_lines(&json!({"devices": []})), ["no device is running"]);
+    }
 
     #[test]
     fn the_programs_failure_is_the_commands() {
@@ -4962,7 +5026,31 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: {line}")?;
             }
         }
-        Cmd::Shutdown { device, force, no_sync } => {
+        Cmd::Shutdown { device: None, all: _, within, platform, json, force, no_sync } => {
+            let mut p = json!({});
+            for (key, v) in [
+                ("within_s", within.map(Value::from)),
+                ("platform", platform.map(Value::from)),
+                ("force", force.then_some(json!(true))),
+                ("sync", no_sync.then_some(json!(false))),
+            ] {
+                if let Some(v) = v {
+                    p[key] = v;
+                }
+            }
+            let r = call("shutdown_all", p)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                for line in shutdown_all_lines(&r) {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            if r["ok"] != true {
+                anyhow::bail!("not every device is down (within {} s)", r["within_s"]);
+            }
+        }
+        Cmd::Shutdown { device: Some(device), force, no_sync, .. } => {
             let mut p = json!({"device": device});
             if force {
                 p["force"] = json!(true);
@@ -5533,8 +5621,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 )?)?
             )?
         }
-        Cmd::SessionToken { session, toolsets, tools_disabled, ttl_s } => {
-            let params = json!({"session": session, "toolsets": toolsets, "tools_disabled": tools_disabled, "ttl_s": ttl_s});
+        Cmd::SessionToken { session, toolsets, tools_disabled, ttl_s, preauthorized } => {
+            let params = json!({"session": session, "toolsets": toolsets, "tools_disabled": tools_disabled, "ttl_s": ttl_s,
+                "preauthorized": preauthorized});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("session_token", params)?)?)?
         }
         Cmd::SessionClose { session } => {
@@ -10062,6 +10151,14 @@ mod tests {
     fn boot_many_sends_only_what_was_asked() {
         // `--settle` is the default now (kept for scripts); `--no-settle` turns it off.
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(
+            parse(&["shutdown", "--all", "--within", "60", "--platform", "android", "--force"]),
+            Ok(Cmd::Shutdown { device: None, all: true, within: Some(60), force: true, .. })
+        ));
+        assert!(matches!(parse(&["shutdown", "a", "--no-sync"]), Ok(Cmd::Shutdown { device: Some(_), all: false, no_sync: true, .. })));
+        for bad in [&["shutdown"][..], &["shutdown", "a", "--all"], &["shutdown", "a", "--within", "60"]] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
         assert!(matches!(parse(&["boot-many", "a", "--settle"]), Ok(Cmd::BootMany { no_settle: false, .. })));
         assert!(matches!(parse(&["boot-many", "a", "--no-settle"]), Ok(Cmd::BootMany { no_settle: true, .. })));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { settle_cpu: None, .. })), "the API's default");

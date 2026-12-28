@@ -544,6 +544,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             copied?: \"reflink\"|\"sparse copy\"|\"copy\", note?: string}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
+    ("shutdown_all", "{devices: [{udid: string, name: string, platform: \"android\"|\"ios\", state: \"stopped\"|\"left\"|\"stopping\"|\"failed\", ms?: number, synced?: boolean, sync_error?: string, reason?: string, writing?: boolean, error?: string}], stopped: number, left: number, stopping: number, failed: number, within_s: number, ok: boolean}"),
     ("shutdown", "null | {already?: boolean, synced?: boolean, sync_error?: string, swept?: number, killed?: number, backend_used?: string, fallback_reason?: string}"),
     ("erase", "null"),
     (
