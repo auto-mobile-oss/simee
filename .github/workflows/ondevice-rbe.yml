@@ -39,7 +39,7 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
       - name: Fetch what both need
         env:
-          CONFIG: ${{ matrix.where == 'grotz' && '--config=rbe-android --jobs=32' || '--config=cache --jobs=64' }}
+          CONFIG: ${{ matrix.where == 'grotz' && '--config=rbe-android' || '--config=cache --jobs=64' }}
         run: |
           mods=$(sed -n 's/^ANDROID_TEST_MODULES="\(.*\)"$/\1/p' scripts/ondevice-build.sh)
           targets=(//ondevice/android:apks); for m in $mods; do targets+=("//ondevice/android/$m:tests"); done
@@ -47,7 +47,7 @@ jobs:
           bazel build --nobuild --config=android $CONFIG --config=ci --repository_cache="$HOME/.cache/bazel-repo" "${targets[@]}"
       - name: Cold, warm, one changed module
         env:
-          CONFIG: ${{ matrix.where == 'grotz' && '--config=rbe-android --jobs=32' || '--config=cache --jobs=64' }}
+          CONFIG: ${{ matrix.where == 'grotz' && '--config=rbe-android' || '--config=cache --jobs=64' }}
           WHERE: ${{ matrix.where }}
         run: |
           run() {
