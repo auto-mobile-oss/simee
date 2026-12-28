@@ -29,7 +29,7 @@ jobs:
       - run: cargo test --locked --release -p simee-emu-x86soft --test delay --no-run
       - name: The new unit test, and that it finds the mistake
         run: |
-          t=tests::a_miss_lets_a_request_in f=crates/emu-x86soft/src/translate.rs
+          set -o pipefail; t=tests::a_miss_lets_a_request_in f=crates/emu-x86soft/src/translate.rs
           cargo test --locked --release -p simee-emu-x86soft --lib "$t" 2>&1 | tee unit.log
           grep -q '1 passed' unit.log
           cp "$f" kept.rs
