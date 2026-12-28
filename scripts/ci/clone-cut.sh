@@ -29,10 +29,15 @@ detach() {
   sudo losetup -d "$loop"
   loop=""
 }
+# A process that is writing to the drive goes away only when that is done: sets gone_ms, how long it took.
 kill_them() {
+  local p t0
+  t0=$(date +%s%3N)
   for p in "${pids[@]}"; do kill -KILL -- "-$p" 2>/dev/null || true; done
+  for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
+  gone_ms=$(($(date +%s%3N) - t0))
   pids=()
-  sleep 1
+  sleep 0.2
 }
 # shellcheck disable=SC2329 # the trap calls it
 cleanup() {
@@ -160,11 +165,18 @@ while [ "$SECONDS" -lt "$until" ]; do
     [ "$kind" = made ] || {
       start cut 5554 "$out/$kind-$r-first.log"
       limit=12
+      # Close to the time in which the copy goes to the drive.
+      [ "$kind" != killed ] || limit=4
     }
   fi
   at=$(awk -v r=$RANDOM -v l=$limit 'BEGIN { printf "%.1f", r / 32768 * l }')
   sleep "$at"
-  if [ "$kind" = killed ]; then kill_them; else cut_power; fi
+  if [ "$kind" = killed ]; then
+    kill_them
+    at="$at s, gone after $(awk -v m=$gone_ms 'BEGIN { printf "%.2f", m / 1000 }')"
+  else
+    cut_power
+  fi
   case $kind in
     gone) rm -rf "${root:?}" ;;
     other)

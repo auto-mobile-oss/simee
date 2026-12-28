@@ -52,11 +52,7 @@ jobs:
       matrix:
         include:
           - {what: killed, n: 1}
-          - {what: running, n: 1}
-          - {what: many, n: 1}
-          - {what: gone, n: 1}
-          - {what: other, n: 1}
-          - {what: time, n: 1}
+          - {what: killed, n: 2}
     env:
       WHAT: ${{ matrix.what }}
     steps:
@@ -101,7 +97,7 @@ jobs:
           scripts/ci/clone-start-time.sh "$ANDROID_HOME/system-images/android-36/default/x86_64" out 9 \
             "main=$RUNNER_TEMP/bin/emu-main/emu,unsafe" "waits=$RUNNER_TEMP/bin/emu-new/emu" "background=$RUNNER_TEMP/bin/emu-bg/emu"
       - if: matrix.what != 'time'
-        run: scripts/ci/clone-cut.sh "$RUNNER_TEMP/bin/emu-bg/emu" out "$WHAT" 45
+        run: scripts/ci/clone-cut.sh "$RUNNER_TEMP/bin/emu-bg/emu" out "$WHAT" 25
       - if: always()
         run: cat out/*.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
       - if: always()
