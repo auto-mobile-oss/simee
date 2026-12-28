@@ -3,7 +3,9 @@
 
 #![allow(clippy::unwrap_used)]
 
-use serde_json::{Value, json};
+#[cfg(unix)]
+use serde_json::Value;
+use serde_json::json;
 use sim_api_record::Host;
 use sim_core::platform::Platform;
 
