@@ -12,7 +12,8 @@ wait_line() {
   for _ in $(seq 1 600); do
     grep -q 'first frame' "$1" 2>/dev/null && return 0
     sleep 0.05
-  done; return 1
+  done
+  return 1
 }
 fp() { # one process prints "Footprint:", several a summary with shared pages once
   footprint --noCategories "$@" 2>/dev/null | awk '/Footprint:/ { for (i = 1; i < NF; i++) if ($i == "Footprint:") { v = $(i+1); u = $(i+2) } }
