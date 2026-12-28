@@ -376,20 +376,21 @@ fn logs_stop_stream_is_not_read_only() {
 /// The farm's ceiling (#207) holds every boot of this user's simee processes, so a client limited
 /// to some devices that sets it is asked first; reading it isn't, and an unrestricted client isn't.
 #[test]
-fn a_device_limited_client_confirms_setting_the_farm_ceiling() {
-    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
-    let limited = Arc::new(Safety::new(policy, None));
-    let set = limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1}));
-    let Verdict::Confirm(c, _) = set else { panic!("a limited client's farm_ceiling must be confirmed") };
-    assert!(c.message.contains("\"ceiling\":1") && c.message.contains("every boot"), "{}", c.message);
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1, "confirm": true})), Verdict::Confirm(..)));
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"android": 1})), Verdict::Confirm(..)), "a cap too");
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({})), Verdict::Go(..)), "a read");
-    assert!(matches!(limited.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": null})), Verdict::Go(..)), "a read");
-    let open = Safety::default();
-    assert!(matches!(open.check(&TwoSets, "agent", "farm_ceiling", &json!({"ceiling": 1})), Verdict::Go(..)), "any device: its own call");
-    assert!(may_confirm("farm_ceiling") && !may_confirm("farm_status"));
-    assert!(confirm_sentence("farm_ceiling").contains("limited to some devices"));
+fn a_device_limited_client_reads_the_farm_ceiling_and_never_sets_it() {
+    let (_, backend, guarded) = limited(r#""phone""#);
+    for (method, args) in
+        [("farm_ceiling", json!({"ceiling": 1})), ("farm_ceiling", json!({"android": 0})), ("perf_retention", json!({"raw_h": 1}))]
+    {
+        let refused = guarded.call(method, &args).expect_err("host-wide");
+        assert!(refused.starts_with(REFUSED) && refused.contains("every device on this host"), "{refused}");
+    }
+    assert_eq!(backend.total(), 0);
+    for (method, args) in [("farm_ceiling", json!({})), ("farm_ceiling", json!({"ceiling": null})), ("perf_retention", json!({}))] {
+        guarded.call(method, &args).expect("a read");
+    }
+    let (_, _, anyone) = limited(r#""phone", "*""#);
+    anyone.call("farm_ceiling", &json!({"ceiling": 1})).expect("no limit: its own call");
+    assert!(!may_confirm("farm_ceiling"));
 }
 
 /// The tooling approval policy (#863): anything that may loosen it asks (a class set to `auto` or
@@ -1347,3 +1348,5 @@ fn a_session_token_is_judged_by_its_sessions_device() {
     let (read_only, _) = guarded(r#"{"default": {"read_only": true}}"#);
     assert!(read_only.call("session_token", &json!({"session": "a"})).expect_err("a token acts").starts_with(REFUSED));
 }
+
+mod reach;

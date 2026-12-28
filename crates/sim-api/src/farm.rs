@@ -378,7 +378,12 @@ fn status(s: &mut Session, p: &Value) -> Result<Value, String> {
     let booting = booting(s);
     crate::methods::observe(s);
     let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
-    let listed: Vec<_> = platforms.iter().map(|&platform| (platform, booted_devices(s, platform, p.get("set")))).collect();
+    let mut listed: Vec<_> = platforms.iter().map(|&platform| (platform, booted_devices(s, platform, p.get("set")))).collect();
+    if let Some(within) = p.get(crate::WITHIN) {
+        for (rows, _) in listed.iter_mut().filter_map(|(_, l)| l.as_mut()) {
+            rows.retain(|r| within["devices"].as_array().is_some_and(|ids| ids.contains(&r["udid"])));
+        }
+    }
     // A phone of each platform, then every other kind that has one booted.
     let mut form_factors = FormFactor::ALL.to_vec();
     form_factors.sort_by_key(|f| *f != FormFactor::Phone);
