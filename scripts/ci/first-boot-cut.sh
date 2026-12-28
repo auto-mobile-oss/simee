@@ -17,7 +17,8 @@ adb_bin=${ANDROID_HOME:?}/platform-tools/adb serial=emulator-5554
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/first.XXXXXX")
 export ANDROID_AVD_HOME=$work/disk/avd
 state=$ANDROID_AVD_HOME/cut.avd/simee table=$out/$label.md loop="" pid=""
-sh() { timeout "${2:-30}" "$adb_bin" -s "$serial" shell "$1" </dev/null 2>/dev/null | tr -d '\r'; }
+# Never fails: `grep -c` in the guest exits with 1 when it counts nothing.
+sh() { timeout "${2:-30}" "$adb_bin" -s "$serial" shell "$1" </dev/null 2>/dev/null | tr -d '\r' || true; }
 attach() {
   loop=$(sudo losetup --find --show --direct-io=on "$work/disk.img")
   echo "0 $(sudo blockdev --getsz "$loop") linear $loop 0" | sudo dmsetup create simee-first
@@ -118,7 +119,7 @@ while [ "$SECONDS" -lt "$until" ]; do
     clone)
       at=$((RANDOM % 31))
       sleep "$at"
-      when="$at s after it was made ($(grep -oE 'in [0-9.]+ s, [a-z ]+' "$out/$label-$r-create.log" | tail -1))"
+      when="$at s after it was made ($(grep -oE 'in [0-9.]+ s, [a-z ]+' "$out/$label-$r-create.log" | tail -1 || true))"
       ;;
     1)
       at=$(awk -v r=$RANDOM 'BEGIN { printf "%.1f", 0.3 + r / 32768 * 12 }')
@@ -126,13 +127,13 @@ while [ "$SECONDS" -lt "$until" ]; do
       when="$at s after the start"
       ;;
     2)
-      booted "$out/$label-$r-first.log" 240
+      booted "$out/$label-$r-first.log" 240 || true
       at=$(awk -v r=$RANDOM 'BEGIN { printf "%.1f", r / 32768 * 4 }')
       sleep "$at"
       when="$at s after boot completed ($took)"
       ;;
     *)
-      booted "$out/$label-$r-first.log" 240
+      booted "$out/$label-$r-first.log" 240 || true
       sleep 3
       at=$((RANDOM % 61 + 20))
       sums=$out/$label-$r-sums
