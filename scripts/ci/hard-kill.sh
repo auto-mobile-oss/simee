@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ends an x86_64 Android device the hard way while the guest writes, many times, and boots it again (#5618):
 #
-#   scripts/ci/hard-kill.sh <simee> <output dir> <kill|power> <unsafe|fsync> <rounds>
+#   scripts/ci/hard-kill.sh <simee> <output dir> <kill|power> <auto|fsync|unsafe> <rounds>
 #
 # Linux with KVM, root through sudo. `kill`: emu gets SIGKILL. `power`: the host is gone too, with all it
 # held in memory: the round goes on from a copy of what had reached the disk at that moment, as after a
@@ -9,10 +9,11 @@
 #
 # Every third round ends the device while it boots, the others while an app's worth of files is written,
 # each with fsync and then reported. After each, the device must boot within simee's default time, be the
-# same device (not wiped) and be writable. After a `kill`, and after a `power` with `fsync`, every reported
-# file must be whole. With `unsafe` a power cut may lose them; the table counts how many.
+# same device (not wiped) and be writable. After a `kill`, and after a `power` without `unsafe`, every reported
+# file must be whole. With `unsafe` a power cut may lose them or damage the device; the table counts both. A
+# device counts as damaged only when its kernel says its file system is; any other that doesn't boot fails.
 set -euo pipefail
-simee=$(realpath "${1:?simee}") out=${2:?output dir} how=${3:?kill or power} cache=${4:?unsafe or fsync} rounds=${5:?rounds}
+simee=$(realpath "${1:?simee}") out=${2:?output dir} how=${3:?kill or power} cache=${4:?auto, fsync or unsafe} rounds=${5:?rounds}
 mkdir -p "$out"
 out=$(realpath "$out")
 adb_bin=${ANDROID_HOME:?}/platform-tools/adb
@@ -54,12 +55,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$cache" = fsync ]; then
-  mkdir "$work/fsync"
-  printf '#!/bin/sh\nexec "%s" "$@" -disk-cache fsync\n' "$(realpath "$(dirname "$simee")/emu")" >"$work/fsync/emu"
-  chmod +x "$work/fsync/emu"
-  export SIMEE_EMU=$work/fsync/emu
-fi
+export SIMEE_DISK_CACHE=$cache
 
 mkdir "$work/disk"
 truncate -s 24G "$work/disk.img"
@@ -99,6 +95,10 @@ boot() {
   }
   ms=$(($(now) - start))
   serial=$(sed -n 's/^emu: hard on \(emulator-[0-9]*\) .*/\1/p' "$ANDROID_AVD_HOME/hard.avd/simee/emu.log" | tail -1)
+}
+# damage CONSOLE: what the guest's kernel said is wrong with its file system, if it did.
+damage() {
+  grep -aoE 'EXT4-fs error .*' "$1" 2>/dev/null | head -1 | tr -d '\r' | tr '|' '/' | cut -c1-200 || true
 }
 end_it() {
   local p
@@ -171,7 +171,7 @@ done'
   echo "| Round | Ended | Boot after it | Reported files whole | Result |"
   echo "|---|---|---|---|---|"
 } | tee -a "$table"
-bad=0 lost=0 total=0
+bad=0 lost=0 total=0 damaged=0
 keep_good
 for ((r = 1; r <= rounds; r++)); do
   : >"$out/sums-$r"
@@ -212,11 +212,16 @@ for ((r = 1; r <= rounds; r++)); do
     while [ -n "$(pid_of)" ]; do sleep 0.1; done
   else
     result="didn't boot"
+    if [ "$how-$cache" = power-unsafe ]; then
+      why=$(damage "$out/after-$r.console.log")
+      [ -z "$why" ] || result="damaged: $why" damaged=$((damaged + 1))
+    fi
   fi
   echo "| $r | $when | $took | $whole | $result |" | tee -a "$table"
   sync
   if [ "$result" != ok ]; then
-    bad=$((bad + 1)) failed=1
+    bad=$((bad + 1))
+    [[ "$result" == damaged:* ]] || failed=1
     # Go on from the last device that was well.
     p=$(pid_of)
     [ -z "$p" ] || kill -KILL "$p"
@@ -230,6 +235,6 @@ for ((r = 1; r <= rounds; r++)); do
 done
 {
   echo
-  echo "$how, -disk-cache $cache: $((rounds - bad)) of $rounds rounds came back well; $lost of $total synced files lost."
+  echo "$how, -disk-cache $cache: $((rounds - bad)) of $rounds rounds came back well, $damaged damaged; $lost of $total synced files lost."
 } | tee -a "$table"
 exit "$failed"
