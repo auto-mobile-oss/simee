@@ -503,8 +503,9 @@ longest pause, a short loop's median within 1 µs.
 | `rep movsb` to the next byte | 17 to 20 µs | 40 to 52 µs | 111 µs |
 
 Before misses looked, `pop rsp` waited up to 0.6 ms in the median and 3.8 ms at most, and `rep movsb` to the next byte 0.3 to 0.4 ms in the median.
-Not explained: in the twelve runs before these, three had a wait of 1.07 to 3.00 ms for the page that is written each time, and nothing was
-changed for it.
+These longest waits are of 20,000 interrupts, not a bound. With 2 million on each of two Xeon 6975P-C (2026-12-28, run 52382732911), the page
+that is written each time had 242 waits over 0.3 ms, most of them 0.7 to 0.8 ms and about 20,600 interrupts apart, and the longest was 1.5 ms.
+The same page unwritten had two, of 1.2 and 2.2 ms.
 
 With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
 `popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
