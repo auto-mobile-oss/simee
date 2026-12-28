@@ -28,7 +28,12 @@ rounds, has no noisy measure, and the host was not under thermal pressure or on 
 end. A run with `--load` (lib.sh: a busy host on purpose, BENCH_LOAD) records the load and is
 never publishable. `--renderers` names a file of `arm<tab>renderer` lines, one per boot
 (lib.sh's bench_renderer): the record keeps each arm's, and an arm that ran on more than one is not
-publishable. Only publishable results go into the published tables; `check` says which are.
+publishable. Only publishable results go into the published tables; `check` says which are, and how many
+values it judged.
+
+A Python benchmark that reports many small steps may name the values it publishes (`finish`'s `published`): only those
+are judged and written to the result, and the rest goes to `<name>-<time>-causes.json`, which is never published. The
+list is in the script, committed before the run (docs/research/bench-protocol.md).
 
 Benchmarks written in Python load this file with importlib (python3 -I leaves the script's own
 directory off sys.path), so there is one copy of the format.
@@ -342,9 +347,29 @@ def read_renderers(path):
     return by_arm
 
 
-def finish(name, samples, host_start, host_end, out, args='', arms=None, note='', renderers=None):
+CAUSES = 'For finding causes. Not judged by the noise budgets, and never published or quoted.'
+
+
+def split(samples, published):
+    """(the samples of the values `published` names for each arm, the others, the named ones no sample has)."""
+    names = {arm: list(published(arm)) for arm in dict.fromkeys(s['arm'] for s in samples)}
+    listed = [s for s in samples if s['metric'] in names[s['arm']]]
+    there = {(s['arm'], s['metric']) for s in listed}
+    return (listed, [s for s in samples if s['metric'] not in names[s['arm']]],
+            [f'{metric} ({arm}) was not measured' for arm in names for metric in names[arm] if (arm, metric) not in there])
+
+
+def finish(name, samples, host_start, host_end, out, args='', arms=None, note='', renderers=None, published=None, reasons=()):
     """Writes the JSON result to `out` and returns the Markdown table. `samples` are dicts with
-    round, arm, metric, value (a number or a word) and load1."""
+    round, arm, metric, value (a number or a word) and load1. `published` answers the names of an arm's values that
+    are published: only they are judged, each of them has to be there, and the rest goes to a file of its own.
+    `reasons` are the benchmark's own for a run that must not be published as it is."""
+    left_out, why = [], list(reasons)
+    if published is not None:
+        samples, left_out, absent = split(samples, published)
+        why += absent
+        if str(host_start.get('simee_commit') or '').endswith('-dirty'):
+            why.append('uncommitted changes: the list of published values has to be committed before the run')
     order_arms, order_metrics = [], []
     for s in samples:
         if s['arm'] not in order_arms:
@@ -375,6 +400,10 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
                  os.environ.get('BENCH_SCRIPT') or sys.argv[0], noisy, failed,
                  load_spec(os.environ.get('BENCH_LOAD', '')))
     rec['noisy'] = noisy
+    rec['not_publishable'] += why
+    rec['publishable'] = not rec['not_publishable']
+    rec['judged'] = len({(s['arm'], s['metric']) for s in samples})
+    rec['left_out'] = len({(s['arm'], s['metric']) for s in left_out})
     if renderers:
         rec['renderers'] = renderers
         mixed = [f'{arm} ran on more than one renderer: {"; ".join(rs)}' for arm, rs in renderers.items() if len(rs) > 1]
@@ -384,6 +413,8 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
               'record': rec, 'arms': order_arms, 'medians': medians, 'spread': spread_by_arm, 'samples': samples}
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     write_json(out, result)
+    if published is not None:
+        write_json(os.path.splitext(out)[0] + '-causes.json', {'benchmark': name, 'never_published': CAUSES, 'samples': left_out})
     write_json(out[:-5] + '.host.json' if out.endswith('.json') else out + '.host.json', rec)
     lines = [f'| Measure | {" | ".join(order_arms)} |', '| --- |' + ' --- |' * len(order_arms)]
     for m in order_metrics:
@@ -453,7 +484,10 @@ def check(paths):
                     why.append('a busy host on purpose (--load): never a docs/benchmarks.md row')
         except (OSError, ValueError, KeyError) as e:
             ok, why = False, [f'no host record ({e})']
-        print(f'{"publishable    " if ok else "NOT publishable"} {path}' + ('' if ok else ': ' + '; '.join(why)))
+            rec = {}
+        left = f', {rec["left_out"]} left out and never published' if rec.get('left_out') else ''
+        count = f' ({rec["judged"]} values judged{left})' if 'judged' in rec else ''
+        print(f'{"publishable    " if ok else "NOT publishable"} {path}{count}' + ('' if ok else ': ' + '; '.join(why)))
         bad += not ok
     return 1 if bad else 0
 

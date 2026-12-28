@@ -120,6 +120,15 @@ SECTIONS = [
     ('Choreographer#doFrame', ('render', 'frame callbacks')),
 ]
 LOOK = 'look'
+# The values of each case that are published, and so judged by the noise budgets: fixed before a run and never changed
+# after one (docs/research/bench-protocol.md). Every other value is for finding causes. `again` validates no spec.
+START = ['send', 'load', 'render', 'first frame', 'settled', 'answered']
+PUBLISHED = {
+    'cold': ['validate', *START],
+    'new': ['validate', *START],
+    'again': START,
+    'patch': ['first frame with the change', 'last frame with the change', 'simee: patch checked', 'app: answer', 'whole call, the screen at rest'],
+}
 # In place of a time, for a start that has none.
 MISSED = 'missed'
 REST = ('', 'not explained')
@@ -166,6 +175,11 @@ def add(into, parts):
 
 def one(spans, name, process=''):
     return next((s for s in spans if s['name'] == name and s.get('process', '') == process), None)
+
+
+def published(arm):
+    """The names of an arm's values that are published."""
+    return PUBLISHED[arm.split()[-1]]
 
 
 def missed(start):
@@ -491,18 +505,21 @@ def main():
     arms.sort(key=lambda a: CASES.index(a.split()[-1]))
     with open(base + '.trace.json', 'w') as f:
         json.dump(traced, f)
-    summary = summarize.finish('prototype-frame', samples, before, summarize.host(), base + '.json', ' '.join(sys.argv[1:]), arms, args.note)
-    text = [f'## {case}\n\n{table(samples, [a for a in arms if a.endswith(" " + case)])}\n' for case in CASES if any(a.endswith(' ' + case) for a in arms)]
-    text.append('The three largest parts:\n')
-    text += [f'- {arm}: ' + ', '.join(f'{name} {value:.0f} ms' for name, value in largest(samples, arm)) for arm in arms if not arm.endswith(' patch')]
-    text += ['', *summary.split('\n\n', 1)[1].splitlines()]
-    left_out = [f'{s["arm"]}, round {s["round"]} (load {s["load1"]})' for s in samples if s['value'] == MISSED]
-    if left_out:
-        text.append(f'LEFT OUT, not to be published: {len(left_out)} starts ended before their content was drawn: ' + '; '.join(left_out))
-    with open(base + '.md', 'w') as f:
-        f.write('\n'.join(text) + '\n')
-    print('\n'.join(text))
-    return 1 if left_out else 0
+    starts = [r for r in records if 'start' in r]
+    cut = [f'{r["arm"]}, round {r["round"]}, load {r["load1"]}' for r in starts if missed(r['start'])]
+    reasons = [f'{len(cut)} of {len(starts)} starts ended before their content was drawn: ' + '; '.join(cut)] if cut else []
+    summary = summarize.finish('prototype-frame', samples, before, summarize.host(), base + '.json', ' '.join(sys.argv[1:]), arms, args.note,
+                               published=published, reasons=reasons)
+    own = [s for s in samples if s['metric'] in published(s['arm'])]
+    cases = [(case, [a for a in arms if a.endswith(' ' + case)]) for case in CASES]
+    text = [f'## {case}\n\n{table(own, of)}\n' for case, of in cases if of] + summary.split('\n\n', 1)[1].splitlines()
+    causes = [f'# {summarize.CAUSES}\n'] + [f'## {case}\n\n{table(samples, of)}\n' for case, of in cases if of] + ['The three largest parts:\n']
+    causes += [f'- {arm}: ' + ', '.join(f'{name} {value:.0f} ms' for name, value in largest(samples, arm)) for arm in arms if not arm.endswith(' patch')]
+    for path, lines in ((base + '.md', text), (base + '-causes.md', causes)):
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+    print('\n'.join([*text, '', f'Every step: {base}-causes.md ({summarize.CAUSES})']))
+    return 1 if cut else 0
 
 
 if __name__ == '__main__':
