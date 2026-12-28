@@ -2074,15 +2074,11 @@ class FarmCeilingResult(TypedDict):
     android: Optional[float]
     android_boots: Optional[float]
     android_vcpus: Optional[float]
-    by_form_factor: FarmCeilingResultByFormFactor
+    by_form_factor: Dict[str, float]
     ceiling: Optional[float]
     ios: Optional[float]
     ios_boots: Optional[float]
     sleep_hold: str
-
-
-class FarmCeilingResultByFormFactor(TypedDict):
-    name: float
 
 
 class FarmStatusResult(TypedDict):
@@ -3016,11 +3012,19 @@ class _InfoResult(TypedDict):
 class InfoResult(_InfoResult, total=False):
     avd_dir: Optional[str]
     data_path: str
+    disk_full: List[InfoResultDiskFullItem]
     input: Optional[Dict[str, Any]]
     profile: Optional[Profile]
     running: Optional[Dict[str, Any]]
     runtime_root: Optional[str]
     system_image: Optional[str]
+
+
+class InfoResultDiskFullItem(TypedDict):
+    disk: str
+    image: str
+    seconds: float
+    writes: float
 
 
 class _InspectCaResult(TypedDict):
@@ -5567,6 +5571,32 @@ class PrototypeResultPrototypesItemRevisionsItem(TypedDict):
     operation: Literal["show", "patch"]
     revision: float
     time_ms: float
+
+
+class PrototypeStampResult(TypedDict):
+    assets: List[str]
+    assets_missing: List[str]
+    bytes: float
+    duration_ms: float
+    icon: Literal["asset", "monogram", "template"]
+    icon_background: str
+    id: str
+    label: str
+    link_scheme: str
+    package: str
+    path: str
+    permissions: List[str]
+    platform: Literal["android"]
+    sha256: str
+    signer: str
+    splash_background: str
+    template: PrototypeStampResultTemplate
+
+
+class PrototypeStampResultTemplate(TypedDict):
+    name: str
+    path: str
+    sha256: str
 
 
 class _PullFileResult(TypedDict):

@@ -32,6 +32,15 @@ pub(crate) fn image_references(spec: &Value) -> Vec<String> {
     References::of(spec).images
 }
 
+/// The images and fonts `spec` names.
+pub(crate) fn asset_references(spec: &Value) -> Vec<String> {
+    let references = References::of(spec);
+    let mut all = references.images;
+    all.extend(references.fonts);
+    dedupe(&mut all);
+    all
+}
+
 impl References {
     pub(super) fn read(spec: &[u8]) -> Result<References> {
         let document = json::parse(spec, C::SpecInvalidJson, "spec.json", Some(C::SpecInvalid))?;

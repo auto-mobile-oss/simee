@@ -1022,6 +1022,7 @@ private fun RenderPrototypeNodeContent(
     "chart" -> RenderPrototypeChart(node, modifier)
     "webView" -> RenderPrototypeWebView(node, modifier, interact)
     "map" -> RenderPrototypeMap(node, modifier, interact)
+    "videoPlayer" -> RenderPrototypeVideoPlayer(node, modifier, interact)
     "timePicker" ->
       PrototypeCheckedControl(node, parentModifier) {
         RenderPrototypeTimePicker(node, modifier, controlInteract)

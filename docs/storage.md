@@ -273,6 +273,17 @@ Which file systems have what, tested by `scripts/check-volumes.sh`:
 
 Run the devices of a network drive from one machine only.
 
+## A full disk
+
+When the host has no space left for something an Android guest writes, the write waits. `emu` tries it again twice a second until there is
+space, so nothing is lost. Everything else the guest does goes on: reads, writes to blocks that already have space, flushes. Apps that
+wait for the write look hung, and may crash if it takes minutes; Android itself ran on through a wait of 9 minutes.
+
+- `emu` says so once when it starts and once when it ends; `simee info` has `disk_full` meanwhile (the disk, its image file, how many
+  writes wait and for how long), and so does the console's `disk status`.
+- Shutting the device down still works. The waiting writes fail then, and `emu` says how many.
+- Only "no space" and "over quota" wait. Any other write error, as from a drive that was unplugged, goes to the guest at once.
+
 ## Slow disks
 
 simee works on spinning disks and throttled network volumes; boots and stops take longer there. `simee shutdown` waits while a device

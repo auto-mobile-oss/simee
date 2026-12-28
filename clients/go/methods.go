@@ -938,13 +938,13 @@ func (c *Client) Ready(ctx context.Context, params ReadyParams) (result ReadyRes
 
 // FarmCeilingParams is what Client.FarmCeiling takes.
 type FarmCeilingParams struct {
-	Android      *int `json:"android,omitzero"`
-	AndroidBoots *int `json:"android_boots,omitzero"`
-	AndroidVcpus *int `json:"android_vcpus,omitzero"`
-	ByFormFactor any  `json:"by_form_factor,omitzero"`
-	Ceiling      *int `json:"ceiling,omitzero"`
-	Ios          *int `json:"ios,omitzero"`
-	IosBoots     *int `json:"ios_boots,omitzero"`
+	Android      *int           `json:"android,omitzero"`
+	AndroidBoots *int           `json:"android_boots,omitzero"`
+	AndroidVcpus *int           `json:"android_vcpus,omitzero"`
+	ByFormFactor map[string]any `json:"by_form_factor,omitzero"`
+	Ceiling      *int           `json:"ceiling,omitzero"`
+	Ios          *int           `json:"ios,omitzero"`
+	IosBoots     *int           `json:"ios_boots,omitzero"`
 	// One of "auto", "never".
 	SleepHold *string `json:"sleep_hold,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
@@ -2579,6 +2579,26 @@ type PrototypeExportParams struct {
 // PrototypeExport calls `prototype_export`: A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it needs path, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB) and also returns frame, icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. Not yet: a live preview Platforms: Android, iOS.
 func (c *Client) PrototypeExport(ctx context.Context, params PrototypeExportParams) (result PrototypeExportResult, err error) {
 	err = c.do(ctx, "prototype_export", params, params.Extra, false, &result)
+	return result, err
+}
+
+// PrototypeStampParams is what Client.PrototypeStamp takes.
+type PrototypeStampParams struct {
+	Path           string           `json:"path"`
+	Spec           any              `json:"spec"`
+	Assets         []map[string]any `json:"assets,omitzero"`
+	Icon           *string          `json:"icon,omitzero"`
+	IconBackground *string          `json:"icon_background,omitzero"`
+	Label          *string          `json:"label,omitzero"`
+	Overwrite      *bool            `json:"overwrite,omitzero"`
+	Template       *string          `json:"template,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// PrototypeStamp calls `prototype_stamp`: A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from the template app. The package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images and fonts the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path (absolute), by default the one beside simee or in the checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the template can't do (named), media assets, and background work. A file at path with other contents is kept unless overwrite: true. Not yet: maps, which need a template of their own (#4684), https links, iOS Platforms: Android.
+func (c *Client) PrototypeStamp(ctx context.Context, params PrototypeStampParams) (result PrototypeStampResult, err error) {
+	err = c.do(ctx, "prototype_stamp", params, params.Extra, false, &result)
 	return result, err
 }
 
