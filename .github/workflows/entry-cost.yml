@@ -1,0 +1,65 @@
+name: x86 given up, boots
+# Throwaway, never for main: first boots of API 36 without KVM before and after simee#5247, on one machine, by turns.
+on:
+  push:
+    branches: ["x86-entry-cost/**"]
+permissions:
+  contents: read
+# Fixed before the run: a boot isn't slower when the median after is at most 3 % above the one before, 8 boots each, all of them booted.
+jobs:
+  cost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - name: No KVM
+        run: sudo rm -f /dev/kvm
+      - name: Build both
+        run: |
+          read -r BEFORE AFTER < .github/entry-cost.txt
+          for arm in before after; do
+            [ $arm = before ] && at=$BEFORE || at=$AFTER
+            git worktree add "$RUNNER_TEMP/$arm" "$at"
+            (cd "$RUNNER_TEMP/$arm" && CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --locked --release -p simee-emu -p simee)
+            mkdir -p "$RUNNER_TEMP/bin-$arm"
+            cp "$RUNNER_TEMP/target/release/simee" "$RUNNER_TEMP/target/release/emu" "$RUNNER_TEMP/bin-$arm/"
+          done
+          sha256sum "$RUNNER_TEMP"/bin-*/emu
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - name: By turns
+        env:
+          SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+        run: |
+          lscpu | grep 'Model name'
+          export ANDROID_HOME="$RUNNER_TEMP/sdk" ANDROID_SDK_ROOT="$RUNNER_TEMP/sdk"
+          mkdir out
+          for i in 1 2 3 4 5 6 7 8; do
+            [ $((i % 2)) = 0 ] && arms="before after" || arms="after before"
+            for arm in $arms; do
+              export ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$arm-$i"
+              rc=0
+              scripts/ci/x86-user-boot.sh "$RUNNER_TEMP/bin-$arm/simee" "out/$arm-$i" soft > "out/$arm-$i.log" 2>&1 || rc=$?
+              echo "round $i: $arm took $(cat "out/$arm-$i/boot-ms.txt" 2>/dev/null || echo none) ms, exit $rc"
+              rm -rf "$RUNNER_TEMP/avd-$arm-$i"
+            done
+          done
+          python3 - <<'P'
+          import glob, statistics as s
+          r = {a: sorted(int(open(f).read()) for f in glob.glob(f"out/{a}-*/boot-ms.txt")) for a in ("before", "after")}
+          b, a = (s.median(r[x]) for x in ("before", "after"))
+          print(f"boots: before {b:.0f} ms {r['before']}, after {a:.0f} ms {r['after']}, {100 * (a / b - 1):+.1f} % took part {len(r['before'])}+{len(r['after'])}")
+          P
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: given-up-boots
+          path: out
