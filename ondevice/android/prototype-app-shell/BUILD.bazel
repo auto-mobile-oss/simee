@@ -34,6 +34,7 @@ third_party_notices(
 
 exports_files(
     [
+        "attach_entry_test.py",
         "icon_keep_rules.py",
         "shell.pro",
         "shrunk_icons_test.sh",
@@ -64,6 +65,14 @@ sh_test(
         ":prototype-app-shell",
         "//:ondevice/schemas/prototype-spec-contract.json",
     ],
+)
+
+# R8 kept the method simee's host ART calls by name.
+sh_test(
+    name = "attach_entry",
+    srcs = ["attach_entry_test.py"],
+    args = ["$(locations :prototype-app-shell)"],
+    data = [":prototype-app-shell"],
 )
 
 # What the `map` template is built from too (map/BUILD.bazel).

@@ -30,8 +30,8 @@ mod shortcuts;
 mod tlb;
 
 use known::Known;
-use shortcuts::Shortcuts;
-use tlb::Tlb;
+pub(crate) use shortcuts::Shortcuts;
+pub(crate) use tlb::Tlb;
 
 const PAGE: usize = 4096;
 /// As the guest's CPUID says, and as every x86-64 host has them.
