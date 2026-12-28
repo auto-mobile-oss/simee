@@ -6,7 +6,6 @@
 //! with the thread is `emu-libset`'s to say.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::arch::naked_asm;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
@@ -208,32 +207,45 @@ unsafe extern "C" fn end(pointer: *mut c_void) {
     }
 }
 
-/// Calls [`make`] with every register live: a read of the thread pointer is one instruction to compiled code, which
-/// keeps values in every other register over it. Only x30, which the caller saved, is lost.
-#[unsafe(naked)]
-extern "C" fn make_keeping_registers() {
-    naked_asm!(
-        "sub sp, sp, #720",
-        "stp x0, x1, [sp]", "stp x2, x3, [sp, #16]", "stp x4, x5, [sp, #32]", "stp x6, x7, [sp, #48]",
-        "stp x8, x9, [sp, #64]", "stp x10, x11, [sp, #80]", "stp x12, x13, [sp, #96]", "stp x14, x15, [sp, #112]",
-        "stp x16, x17, [sp, #128]", "stp x29, x30, [sp, #144]",
-        "mrs x0, nzcv", "str x0, [sp, #160]",
-        "stp q0, q1, [sp, #176]", "stp q2, q3, [sp, #208]", "stp q4, q5, [sp, #240]", "stp q6, q7, [sp, #272]",
-        "stp q8, q9, [sp, #304]", "stp q10, q11, [sp, #336]", "stp q12, q13, [sp, #368]", "stp q14, q15, [sp, #400]",
-        "stp q16, q17, [sp, #432]", "stp q18, q19, [sp, #464]", "stp q20, q21, [sp, #496]", "stp q22, q23, [sp, #528]",
-        "stp q24, q25, [sp, #560]", "stp q26, q27, [sp, #592]", "stp q28, q29, [sp, #624]", "stp q30, q31, [sp, #656]",
-        "add x29, sp, #144",
-        "bl {make}",
-        "ldp q0, q1, [sp, #176]", "ldp q2, q3, [sp, #208]", "ldp q4, q5, [sp, #240]", "ldp q6, q7, [sp, #272]",
-        "ldp q8, q9, [sp, #304]", "ldp q10, q11, [sp, #336]", "ldp q12, q13, [sp, #368]", "ldp q14, q15, [sp, #400]",
-        "ldp q16, q17, [sp, #432]", "ldp q18, q19, [sp, #464]", "ldp q20, q21, [sp, #496]", "ldp q22, q23, [sp, #528]",
-        "ldp q24, q25, [sp, #560]", "ldp q26, q27, [sp, #592]", "ldp q28, q29, [sp, #624]", "ldp q30, q31, [sp, #656]",
-        "ldr x0, [sp, #160]", "msr nzcv, x0",
-        "ldp x29, x30, [sp, #144]", "ldp x16, x17, [sp, #128]",
-        "ldp x14, x15, [sp, #112]", "ldp x12, x13, [sp, #96]", "ldp x10, x11, [sp, #80]", "ldp x8, x9, [sp, #64]",
-        "ldp x6, x7, [sp, #48]", "ldp x4, x5, [sp, #32]", "ldp x2, x3, [sp, #16]", "ldp x0, x1, [sp]",
-        "add sp, sp, #720",
-        "ret",
-        make = sym make,
-    )
+/// A function that calls `$with` and changes no register but those `$with` writes back: it gets the address of x0 to x17
+/// as they were.
+macro_rules! keeping_registers {
+    ($(#[$doc:meta])* $visible:vis $name:ident, $with:ident) => {
+        $(#[$doc])*
+        #[unsafe(naked)]
+        $visible extern "C" fn $name() {
+            std::arch::naked_asm!(
+                "sub sp, sp, #720",
+                "stp x0, x1, [sp]", "stp x2, x3, [sp, #16]", "stp x4, x5, [sp, #32]", "stp x6, x7, [sp, #48]",
+                "stp x8, x9, [sp, #64]", "stp x10, x11, [sp, #80]", "stp x12, x13, [sp, #96]", "stp x14, x15, [sp, #112]",
+                "stp x16, x17, [sp, #128]", "stp x29, x30, [sp, #144]",
+                "mrs x0, nzcv", "str x0, [sp, #160]",
+                "stp q0, q1, [sp, #176]", "stp q2, q3, [sp, #208]", "stp q4, q5, [sp, #240]", "stp q6, q7, [sp, #272]",
+                "stp q8, q9, [sp, #304]", "stp q10, q11, [sp, #336]", "stp q12, q13, [sp, #368]", "stp q14, q15, [sp, #400]",
+                "stp q16, q17, [sp, #432]", "stp q18, q19, [sp, #464]", "stp q20, q21, [sp, #496]", "stp q22, q23, [sp, #528]",
+                "stp q24, q25, [sp, #560]", "stp q26, q27, [sp, #592]", "stp q28, q29, [sp, #624]", "stp q30, q31, [sp, #656]",
+                "add x29, sp, #144",
+                "mov x0, sp",
+                "bl {with}",
+                "ldp q0, q1, [sp, #176]", "ldp q2, q3, [sp, #208]", "ldp q4, q5, [sp, #240]", "ldp q6, q7, [sp, #272]",
+                "ldp q8, q9, [sp, #304]", "ldp q10, q11, [sp, #336]", "ldp q12, q13, [sp, #368]", "ldp q14, q15, [sp, #400]",
+                "ldp q16, q17, [sp, #432]", "ldp q18, q19, [sp, #464]", "ldp q20, q21, [sp, #496]", "ldp q22, q23, [sp, #528]",
+                "ldp q24, q25, [sp, #560]", "ldp q26, q27, [sp, #592]", "ldp q28, q29, [sp, #624]", "ldp q30, q31, [sp, #656]",
+                "ldr x0, [sp, #160]", "msr nzcv, x0",
+                "ldp x29, x30, [sp, #144]", "ldp x16, x17, [sp, #128]",
+                "ldp x14, x15, [sp, #112]", "ldp x12, x13, [sp, #96]", "ldp x10, x11, [sp, #80]", "ldp x8, x9, [sp, #64]",
+                "ldp x6, x7, [sp, #48]", "ldp x4, x5, [sp, #32]", "ldp x2, x3, [sp, #16]", "ldp x0, x1, [sp]",
+                "add sp, sp, #720",
+                "ret",
+                with = sym $with,
+            )
+        }
+    };
+}
+pub(crate) use keeping_registers;
+
+keeping_registers! {
+    /// Calls [`make`] with every register live: a read of the thread pointer is one instruction to compiled code, which
+    /// keeps values in every other register over it. Only x30, which the caller saved, is lost.
+    make_keeping_registers, make
 }

@@ -198,7 +198,7 @@ impl<'a> Image<'a> {
 
     /// Replaces the instructions that can't stay, each with a jump to code of its own. `stop` gives the code that ends
     /// the process and names what was called. Answers how many read the thread pointer.
-    pub fn replace(&mut self, key: u64, slow: u64, stop: impl Fn(Foreign) -> Vec<u32>) -> Result<usize, String> {
+    pub fn replace(&mut self, key: u64, slow: u64, stop: impl Fn() -> Vec<u32>) -> Result<usize, String> {
         let sites = std::mem::take(&mut self.sites);
         let (base, room) = (self.base(), self.room.at());
         for (i, &(site, what)) in sites.iter().enumerate() {
@@ -206,7 +206,9 @@ impl<'a> Image<'a> {
             let (from, to) = (base + site.at(), base + room + 4 * place as u64);
             let code = match what {
                 Foreign::Read(n) => thunk::read(n, key, slow, to, from),
-                Foreign::Write | Foreign::Call => Some(stop(what)),
+                Foreign::Caches(n) => thunk::caches(n, to, from),
+                Foreign::Call => thunk::kernel(crate::bionic::kernel::entry as *const () as u64, to, from),
+                Foreign::Write => Some(stop()),
             };
             let (Some(code), Some(jump)) = (code, branch(from, to)) else { return Err("a branch doesn't reach".into()) };
             self.area.words(room as usize)[place..place + code.len()].copy_from_slice(&code);

@@ -10,6 +10,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Broadcasts.kt"),
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
+    include_str!("../app/src/Flags.kt"),
     include_str!("../app/src/HostApp.kt"),
     include_str!("../app/src/Live.kt"),
     include_str!("../app/src/Natives.kt"),
@@ -28,6 +29,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Loading.kt"),
     include_str!("../app/fixture/Playing.kt"),
+    include_str!("../app/fixture/Sharing.kt"),
 ];
 
 #[test]
@@ -56,9 +58,19 @@ fn every_native_the_program_declares_is_in_the_c_file() {
     for name in declared {
         // The two that stay unregistered show what an unregistered native looks like.
         let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
-        // The loader's is `emu-elfload`'s.
-        assert_eq!(here, !name.starts_with("missing") && name != "loader", "{name}");
+        // These are `emu-elfload`'s.
+        assert_eq!(here, !name.starts_with("missing") && !["loader", "ready", "proc", "threadId"].contains(&name), "{name}");
     }
+}
+
+#[test]
+fn an_app_may_read_the_images_shared_libraries() {
+    let dir = Scratch::new("emu-hostart-app-shared");
+    for name in ["framework.jar", "framework-res.apk", "org.apache.http.legacy.jar", "a.b.jar", "a.b.xml"] {
+        std::fs::write(dir.path().join(name), "").expect("a file");
+    }
+    let found = shared_libraries(&dir.path().join("framework-res.apk"));
+    assert_eq!(found, ["a.b.jar", "org.apache.http.legacy.jar"].map(|n| dir.path().join(n)));
 }
 
 #[test]
@@ -153,6 +165,7 @@ echo '{"event":"done"}' >> "$R"
         );
         let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
         assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err());
+        let apk = signed_app(&dir);
         let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
         let out = run(&Request {
             host: Host {
@@ -165,7 +178,7 @@ echo '{"event":"done"}' >> "$R"
             },
             stubs: Path::new("/x/missing.so"),
             work: &work,
-            apk: Path::new("/x/app.apk"),
+            apk: &apk,
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             strict: Some("service a.B.c\n"),
@@ -177,11 +190,24 @@ echo '{"event":"done"}' >> "$R"
         let read = |f: &str| std::fs::read_to_string(work.join(f)).expect(f);
         let args = read("args");
         let args: Vec<&str> = args.lines().collect();
-        assert_eq!(args[..5], ["--main", MAIN, native.library.to_str().expect("utf8"), "/fw/framework-res.apk", "/x/app.apk"]);
+        assert_eq!(
+            args[..5],
+            ["--main", MAIN, native.library.to_str().expect("utf8"), "/fw/framework-res.apk", apk.to_str().expect("utf8")]
+        );
         assert_eq!(args[5], "", "the launcher's activity");
         assert_eq!(args[8], "/x/missing.so");
         assert!(read("given-steps").contains(&*screenshot(&work, 0).to_string_lossy()), "its picture stays in the run's folder");
         assert_eq!(read("given-reviewed"), "service a.B.c\n");
+        assert!(!read("signers.txt").is_empty(), "who signed the app");
+    }
+
+    /// An APK with a signer: a run reads who signed its app.
+    fn signed_app(dir: &Path) -> std::path::PathBuf {
+        let apk = dir.join("app.apk");
+        let plain = sim_core::apk_sign::testing::zip(&[("AndroidManifest.xml", b"m", false)]);
+        let cert = sim_core::apk_sign::testing::fake_cert(7, "someone");
+        std::fs::write(&apk, sim_core::apk_sign::testing::signed(&plain, 0x7109_871a, &cert)).expect("written");
+        apk
     }
 
     /// The program's side of a run that stays: its standard input is the socket, both ways, and it ends with it.
@@ -222,7 +248,7 @@ cat > /dev/null
             },
             stubs: Path::new("/x/missing.so"),
             work: &work,
-            apk: Path::new("/x/app.apk"),
+            apk: &signed_app(&dir),
             activity: None,
             steps: &[],
             strict: None,
