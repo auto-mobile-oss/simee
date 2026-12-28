@@ -21,7 +21,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+/** On Robolectric for the `Log` a failed close writes to. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
 class AppAttachStreamsTest {
   private class Target : AttachTarget {
     override val appInstanceId = "test-instance"
