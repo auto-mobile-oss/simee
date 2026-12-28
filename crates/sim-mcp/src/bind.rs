@@ -89,7 +89,7 @@ pub(crate) fn bind(session: &str, backend: Arc<dyn Backend>, base: &Safety, ever
     let ended = Arc::new(OnceLock::new());
     let keeper = Keeper::new(backend.clone(), every);
     let told = ended.clone();
-    keeper.hold(session, move |why| {
+    keeper.hold(session, row, move |why| {
         let _ = told.set(why.to_owned());
     });
     Ok(Binding {

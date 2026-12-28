@@ -1821,6 +1821,14 @@ impl Device {
         console::send(self.running()?.console_port, commands)
     }
 
+    /// The disks whose writes wait because the host has no space left (#5615). None on the stock
+    /// emulator, which says nothing of it, and on an emu from before `disk status`.
+    pub fn disk_waits(&self) -> Vec<sim_core::disk_wait::DiskWait> {
+        let Some(r) = self.running.as_ref().filter(|r| r.simee) else { return Vec::new() };
+        let lines = console::send(r.console_port, &["disk status".to_owned()]).unwrap_or_default();
+        lines.iter().filter_map(|l| sim_core::disk_wait::DiskWait::from_line(l)).collect()
+    }
+
     /// Saves, loads or deletes a snapshot of the whole machine through the stock emulator's
     /// console (`verb`: save, load or delete), waiting up to `timeout`. simee's emu can't yet (#173).
     pub fn vm_snapshot(&self, verb: &str, name: &str, timeout: Duration) -> Result<(), String> {

@@ -4,10 +4,10 @@
 #
 #   scripts/ci/shutdown-time.sh <simee> <output dir> <rounds>
 #
-# Linux with KVM. Three guests: idle, one that writes all the time, and one whose CPUs are stopped (it
-# answers nothing). Each round boots the device, writes a file, and shuts it down at once. With the
-# sync the file must be there on the next boot, except on the guest that is stopped, whose shutdown
-# must only not wait past the sync's limit.
+# Linux with KVM. Four guests: idle, one that writes all the time, one whose adb daemon hangs (it takes
+# connections and answers nothing) and one whose adb daemon is gone. Each round boots the device, writes a
+# file, and shuts it down at once. With the sync the file must be there on the next boot. The guests that
+# can't be asked must be down soon after the sync's 5 s, and the shutdown must say that it didn't sync.
 set -euo pipefail
 simee=$(realpath "${1:?simee}") out=${2:?output dir} rounds=${3:?rounds}
 mkdir -p "$out"
@@ -37,9 +37,20 @@ boot() {
   }
   serial=$(sed -n 's/^emu: stop on \(emulator-[0-9]*\) .*/\1/p' "$ANDROID_AVD_HOME/stop.avd/simee/emu.log" | tail -1)
 }
+# Runs a line as the guest's root that ends the connection it comes over.
+as_root() {
+  "$adb_bin" -s "$serial" root >/dev/null
+  sleep 2
+  timeout 10 "$adb_bin" -s "$serial" wait-for-device
+  timeout 5 "$adb_bin" -s "$serial" shell "$1" </dev/null >/dev/null 2>&1 || true
+  if timeout 3 "$adb_bin" -s "$serial" shell true </dev/null >/dev/null 2>&1; then
+    echo "::error::adb still answers after '$1'"
+    exit 1
+  fi
+}
 # down <guest> <sync|no-sync>: one timed shutdown; its line goes to the rows.
 down() {
-  local guest=$1 how=$2 flags=() start ms
+  local guest=$1 how=$2 flags=() start
   [ "$how" = sync ] || flags=(--no-sync)
   start=$(now)
   timeout 120 "$simee" shutdown stop "${flags[@]}" 2>"$out/down.err" || {
@@ -61,7 +72,7 @@ for ((r = 1; r <= rounds; r++)); do
   # The order turns each round, so neither way always comes after the other.
   ways=(sync no-sync)
   [ $((r % 2)) = 1 ] || ways=(no-sync sync)
-  for guest in idle writing stopped; do
+  for guest in idle writing hung gone; do
     for how in "${ways[@]}"; do
       boot
       writer=""
@@ -72,7 +83,12 @@ for ((r = 1; r <= rounds; r++)); do
       fi
       sleep 5
       sh "echo $guest-$how-$r >/data/local/tmp/last"
-      [ "$guest" != stopped ] || "$adb_bin" -s "$serial" emu avd stop >"$out/avd-stop.txt" 2>&1 || cat "$out/avd-stop.txt"
+      # shellcheck disable=SC2016 # the guest's shell expands it
+      case $guest in
+        hung) as_root 'kill -STOP $(pidof adbd)' ;;
+        gone) as_root 'stop adbd' ;;
+        *) ;;
+      esac
       down "$guest" "$how"
       [ -z "$writer" ] || wait "$writer" || true
       boot
@@ -83,10 +99,21 @@ for ((r = 1; r <= rounds; r++)); do
       sh 'rm -f /data/local/tmp/load*; sync'
       "$simee" shutdown stop
       while [ -n "$(pid_of)" ]; do sleep 0.1; done
-      if [ "$how" = sync ] && [ "$guest" != stopped ] && [ "$kept" = no ]; then
-        echo "::error::$guest: a file written before the shutdown is gone"
-        failed=1
-      fi
+      [ "$how" = sync ] || continue
+      case $guest in
+        idle | writing)
+          if [ "$kept" = no ]; then
+            echo "::error::$guest: a file written before the shutdown is gone"
+            failed=1
+          fi
+          ;;
+        *)
+          if [ ! -s "$out/down.err" ] || [ "$ms" -gt 8000 ]; then
+            echo "::error::$guest: down after $ms ms, and it said: $(cat "$out/down.err")"
+            failed=1
+          fi
+          ;;
+      esac
     done
   done
 done
@@ -94,7 +121,7 @@ python3 -I - "$rows" <<'PY' | tee "$table"
 import statistics, sys
 rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
 print("| Guest | Shutdown | Median | Lowest to highest | File written just before kept |\n|---|---|---|---|---|")
-for guest in ("idle", "writing", "stopped"):
+for guest in ("idle", "writing", "hung", "gone"):
     for how in ("no-sync", "sync"):
         ms = sorted(int(r[2]) for r in rows if r[:2] == [guest, how])
         kept = sum(r[3] == "yes" for r in rows if r[:2] == [guest, how])

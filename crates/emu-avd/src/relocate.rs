@@ -205,7 +205,7 @@ fn replace(at: &Path, text: &str) -> Result<()> {
     let mut tmp = at.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    let done = std::fs::write(&tmp, text).and_then(|()| File::open(&tmp)?.sync_all()).and_then(|()| std::fs::rename(&tmp, at));
+    let done = std::fs::write(&tmp, text).and_then(|()| sync_file(&tmp)).and_then(|()| std::fs::rename(&tmp, at));
     if let Err(e) = done {
         let _ = std::fs::remove_file(&tmp);
         return Err(Error::Io(at.to_path_buf(), e));
@@ -214,6 +214,30 @@ fn replace(at: &Path, text: &str) -> Result<()> {
         sync_dir(dir);
     }
     Ok(())
+}
+
+/// Puts what was written to `at` on the disk.
+#[cfg(not(windows))]
+fn sync_file(at: &Path) -> io::Result<()> {
+    File::open(at)?.sync_all()
+}
+
+/// Puts what was written to `at` on the disk. Windows does that only through a handle that may write, which a
+/// read-only file gives nobody: it is writable for the moment.
+#[cfg(windows)]
+fn sync_file(at: &Path) -> io::Result<()> {
+    let kept = std::fs::metadata(at)?.permissions();
+    if kept.readonly() {
+        let mut open = kept.clone();
+        #[allow(clippy::permissions_set_readonly_false)] // Windows' attribute; it gives no other user access
+        open.set_readonly(false);
+        std::fs::set_permissions(at, open)?;
+    }
+    let done = File::options().write(true).open(at).and_then(|f| f.sync_all());
+    if kept.readonly() {
+        std::fs::set_permissions(at, kept)?;
+    }
+    done
 }
 
 /// Best effort: not every file system syncs a directory.
@@ -355,7 +379,7 @@ fn copy(from: &Path, known_as: &Path, to: &Path, home: &Path, step: Step, stoppe
         if let (Ok(f), Ok(at)) = (File::options().write(true).open(&dst), meta.modified()) {
             let _ = f.set_modified(at);
         }
-        File::open(&dst).and_then(|f| f.sync_all()).map_err(io_at(&dst))?;
+        sync_file(&dst).map_err(io_at(&dst))?;
     }
     // Last, and the deepest first: a directory without write permission would take no file.
     for (rel, meta) in all.iter().rev().filter(|(_, m)| m.is_dir()) {
@@ -549,6 +573,10 @@ impl Env {
         if f.from.is_dir() {
             go("set the old directory aside")?;
             remove_dir(&gone)?;
+            // Windows doesn't rename a directory that holds an open file, the lock's included. Nor does it for an
+            // emulator that starts right now: that one's lock file is open, and this fails.
+            #[cfg(windows)]
+            drop(held.take());
             std::fs::rename(&f.from, &gone).map_err(io_at(&f.from))?;
         }
         go("remove the old pointer")?;

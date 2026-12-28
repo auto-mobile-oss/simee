@@ -23,6 +23,7 @@ pub mod parse;
 #[cfg(target_os = "macos")]
 mod pass;
 pub mod ring;
+pub mod sleep_hold;
 pub mod sysfs;
 pub mod threads;
 pub mod usage;

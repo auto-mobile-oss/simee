@@ -159,6 +159,11 @@ pub(crate) fn ring_usage() -> ring::RingUsage {
     GLOBAL.get().map(|r| r.ring_usage()).unwrap_or_default()
 }
 
+/// How many recordings this process is making now. The always-on rings are none.
+pub(crate) fn running() -> usize {
+    GLOBAL.get().map_or(0, |r| r.running())
+}
+
 /// What the host's recordings take and what waits for the transcode, for `farm_status`; `null`
 /// when the directory can't be read.
 pub(crate) fn host_usage() -> Value {
@@ -1427,6 +1432,12 @@ impl Recorders {
             })
             .clone();
         feeder.push(feed::Line { mono_ns, body });
+    }
+
+    /// How many takes are being made: not one that failed and waits for its `record_stop`.
+    pub(crate) fn running(&self) -> usize {
+        let native = self.takes().values().filter(|t| !t.progress().ended).count();
+        native + self.stock().values().filter(|t| t.running()).count()
     }
 
     #[cfg(any(feature = "inspect", test))]

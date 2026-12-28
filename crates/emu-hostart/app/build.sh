@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Builds HostApp.dex from src/*.kt, the checked-in dex host_app runs an APK's activity with
 # (crates/emu-hostart/src/app.rs): kotlinc against the framework of Android 16, then R8, which leaves out the parts of
-# the Kotlin library nothing uses. The same dex runs on Android 15 and 16. Needs a JDK 17 or newer and curl; the pinned
+# the Kotlin library nothing uses. The same dex runs on Android 15 and 16. fixture/*.kt, the app host_app's end to end
+# test runs, becomes fixture/Broadcasts.dex the same way. Needs a JDK 17 or newer and curl; the pinned
 # jars (about 300 MB, the framework most of it) are fetched into the cache pinned.sh names and checked by SHA-256.
 #
-#   crates/emu-hostart/app/build.sh           # rewrites HostApp.dex and HostApp.sha256
+#   crates/emu-hostart/app/build.sh           # rewrites the two dex files and HostApp.sha256
 #   crates/emu-hostart/app/build.sh --check   # fails when either is stale (rebuilds into a temp dir)
 #
 # A change to a source needs this run: a test in emu-hostart fails while the recorded SHA-256 of the sources differs
@@ -38,29 +39,39 @@ trap 'rm -rf "$work"' EXIT
 compiler_path=""
 for p in "${compiler[@]}"; do compiler_path+="${compiler_path:+:}$cache/${p%% *}"; done
 std=$cache/kotlin-stdlib-$kotlin.jar
-mkdir -p "$work/stubs" "$work/classes" "$work/dex"
+mkdir -p "$work/stubs"
 # The two interfaces Robolectric's build of the framework adds to its classes: compiled against, left out of the dex.
 javac --release 17 -nowarn -Xlint:none -d "$work/stubs" "$here"/stubs/org/robolectric/internal/bytecode/*.java
-java -cp "$compiler_path" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -nowarn \
-  -Xskip-metadata-version-check -jvm-target 17 -module-name hostapp \
-  -cp "$cache/$framework:$work/stubs:$std" -d "$work/classes" "$here"/src/*.kt
-jar --create --file "$work/classes.jar" --date 2026-01-01T00:00:00Z -C "$work/classes" simee
 # The JDK as the library, for what the Kotlin library overrides. R8 can't read Robolectric's framework, and only
 # misses it for the program's own classes, which are all kept.
 java_home=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')
-if ! java -cp "$cache/r8-9.6.3.jar" com.android.tools.r8.R8 --release --min-api 26 --lib "$java_home" \
-  --pg-conf "$here/keep.txt" --output "$work/dex" "$work/classes.jar" "$std" 2>"$work/r8.log"; then
-  tail -20 "$work/r8.log" >&2
-  exit 1
-fi
-src_sha=$(cat "$here"/src/*.kt "$here/keep.txt" | sha256sum | cut -d' ' -f1)
+
+# Builds $work/$1/classes.dex from the Kotlin files after it.
+dex() {
+  local out=$work/$1
+  shift
+  mkdir -p "$out/classes"
+  java -cp "$compiler_path" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -nowarn \
+    -Xskip-metadata-version-check -jvm-target 17 -module-name hostapp \
+    -cp "$cache/$framework:$work/stubs:$std" -d "$out/classes" "$@"
+  jar --create --file "$out/classes.jar" --date 2026-01-01T00:00:00Z -C "$out/classes" simee
+  if ! java -cp "$cache/r8-9.6.3.jar" com.android.tools.r8.R8 --release --min-api 26 --lib "$java_home" \
+    --pg-conf "$here/keep.txt" --output "$out" "$out/classes.jar" "$std" 2>"$work/r8.log"; then
+    tail -20 "$work/r8.log" >&2
+    exit 1
+  fi
+}
+dex app "$here"/src/*.kt
+dex fixture "$here"/fixture/*.kt
+src_sha=$(cat "$here"/src/*.kt "$here/keep.txt" "$here"/fixture/*.kt | sha256sum | cut -d' ' -f1)
 if ((check)); then
-  cmp -s "$work/dex/classes.dex" "$here/HostApp.dex" && [[ $(cat "$here/HostApp.sha256") == "$src_sha" ]] || {
-    echo "HostApp.dex is not what src builds: run crates/emu-hostart/app/build.sh" >&2
+  cmp -s "$work/app/classes.dex" "$here/HostApp.dex" && cmp -s "$work/fixture/classes.dex" "$here/fixture/Broadcasts.dex" && [[ $(cat "$here/HostApp.sha256") == "$src_sha" ]] || {
+    echo "a dex is not what its sources build: run crates/emu-hostart/app/build.sh" >&2
     exit 1
   }
   exit 0
 fi
-cp "$work/dex/classes.dex" "$here/HostApp.dex"
+cp "$work/app/classes.dex" "$here/HostApp.dex"
+cp "$work/fixture/classes.dex" "$here/fixture/Broadcasts.dex"
 echo "$src_sha" >"$here/HostApp.sha256"
-ls -l "$here/HostApp.dex"
+ls -l "$here/HostApp.dex" "$here/fixture/Broadcasts.dex"
