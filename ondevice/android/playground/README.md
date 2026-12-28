@@ -37,5 +37,8 @@ The app includes a Docs Demo Index screen (Home > Demos) with deterministic demo
 - Shared row id list: an XML RecyclerView of 60 rows that all share one resource id
 - Control shapes: flat Text/Switch siblings, switches sharing one resource id and a readout-less slider
 
+`automobile://notifications` opens a screen that posts a plain notification, conversations with a Reply action and a bubble, and
+shows the reply and the tap that came back ([../FIXTURES.md](../FIXTURES.md)).
+
 Demo screens use stable labels and Compose test tags for repeatable automation. Deep links are
 listed in `android/docs/playground-deep-links.md`.

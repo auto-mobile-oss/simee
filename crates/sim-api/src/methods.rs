@@ -1542,7 +1542,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "host_app",
         "apk, activity?, steps?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
-        "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). \
+        "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
@@ -2437,7 +2437,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image or audio is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. serve (id?): a web page of the device's prototypes in this process, on 127.0.0.1 behind a random token in its address, \
          that a browser reloads by itself on each show and patch: {preview: {running, url (the list), page_url (id's), port}}; add &frame=<a prototype_export frame> to page_url for another \
          device frame. It ends on stop, with this process, or after 30 minutes with no page open. One connection per device, kept between calls; a broken one is reported and dropped, never \
-         replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
+         replayed (the request may have run), and the next call connects afresh. device: host-art (#5769) needs no device: show stamps the spec into an app of its own (`prototype_stamp`) and runs it on this Mac's ART (`host_app`), confined and \
+         with no network, and it stays, so patch changes the running app and keeps its state. It takes show, patch, dismiss, status, inspect and await_event, with the same answers; via says which way a show or patch went (host_art, ctrlproxy or prototype_agent). A show there \
+         starts the app again (restarted) and returns stood_in; a patch returns screen: {drawn, first_frame_ms, last_frame_ms (from the request's arrival in the app), settled, texts}, null when the app didn't say in time. At most 2 such apps run, in the server that started them: a third \
+         ends the one unused the longest (ended), and so do 5 minutes without a call about it. Native only: stock answers unsupported, since adb and simctl \
          have no command for a prototype. Returns {backend_used}",
     ),
     (
@@ -3656,7 +3659,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or \
          an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. \
          With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply \
-         presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all \
+         presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all \
          dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
          unless it was open (iOS closes it with Home), and find and wait on Android open nothing. \
          Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \
@@ -6891,6 +6894,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Turns a prototype spec into code on the host; no device (#2533).
         m if crate::prototype_export::is_method(m) => crate::prototype_export::call(s, p),
         m if crate::prototype_stamp::is_method(m) => crate::prototype_stamp::call(p),
+        // Shown by an app this host's ART runs (#5769): no device is looked for.
+        "prototype" if crate::prototype::host_art::is_named(p) => crate::prototype::host_art::call(p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // Reads a device through existing read methods; no device when every check is an answer (#2563).

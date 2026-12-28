@@ -49,6 +49,8 @@ fn a_banner_is_not_the_shade() {
     assert!(shade_open(&shade(true)));
     assert!(!shade_open(&shade(false)));
     assert!(!shade_open(&frame("android", "com.example.app", true, vec![])));
+    assert_eq!(shade_parts(&shade(false)), shade_parts(&shade(true)));
+    assert!(!shade_parts(&shade(false)).is_empty() && shade_parts(&frame("android", "com.example.app", true, vec![])).is_empty());
 }
 
 #[test]

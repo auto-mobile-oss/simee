@@ -33,6 +33,29 @@ bazel build //ondevice/ios/Playground             # one of them
 
 `scripts/automobile-harness.sh <udid>` installs the built apps before it drives the device.
 
+## Notifications
+
+The Playground's Notifications screen (`NotificationsDemo.swift`, Demos > Notifications) is simee's own (#2471). Open it with
+`automobile://playground/demos/notifications`, or launch the app with `PLAYGROUND_INITIAL_TAB=demos` and
+`PLAYGROUND_DEEP_LINK=notifications` in its environment. The first post asks for the notification permission.
+
+| Id | What it does or shows |
+| --- | --- |
+| `notifications_post_plain` | Posts `Build finished`, `All checks passed` |
+| `notifications_post_message` | Posts `Ada`, `Lunch at noon?` as a communication notification: an incoming `INSendMessageIntent` with a sender and an avatar, donated and put on the content with `updating(from:)`, with a Reply action |
+| `notifications_clear` | Takes both back and forgets what came of them |
+| `notifications_posted` | `Posted: plain`, `message`, `not allowed`, or `failed: <domain> <code>` |
+| `notifications_reply` | `Reply: <the last text a Reply sent>` |
+| `notifications_opened` | `Opened: <the last one tapped>` |
+
+Apple gives an app communication notifications by the Communication Notifications capability, the
+`com.apple.developer.usernotifications.communication` entitlement, and `INSendMessageIntent` in `NSUserActivityTypes`. The
+Playground has both. A simulator build is ad-hoc signed with the entitlement in it, as the CarPlay fixture's is; a build for a
+phone needs a profile with the capability. Whether the simulator then draws the avatar is for a person to look at: Ada's is a
+white A on orange, in place of the app's icon.
+
+`playground_notifications_are_found_opened_answered_and_cleared` in `apps/simee/tests/e2e.rs` drives it.
+
 ## Plans
 
 `Playground/test-plans/` has a plan that searches the Playground's list and opens what it finds, and a
