@@ -1543,7 +1543,7 @@ fn repeated_comparisons_do_what_the_interpreter_does() {
     }
     println!("{:?}", cpu.seen);
     assert!(cpu.seen.faults > 2000 && cpu.seen.misses > 20_000 && cpu.seen.parts > 100, "{:?}", cpu.seen);
-    assert!(cpu.seen.strings_interpreted < 15_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
+    assert!(cpu.seen.strings_interpreted < 10_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
 }
 
 /// `jrcxz` and `jecxz`, which changes no flags and looks at half of the register.
