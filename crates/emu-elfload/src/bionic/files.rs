@@ -280,6 +280,10 @@ pub unsafe extern "C" fn mkdirat(directory: c_int, path: Path, mode: u32) -> c_i
     put(unsafe { sys::mkdirat(at(directory), path, mode as u16) })
 }
 
+pub unsafe extern "C" fn mkfifo(path: Path, mode: u32) -> c_int {
+    put(unsafe { sys::mkfifo(path, mode as u16) })
+}
+
 pub unsafe extern "C" fn readlinkat(directory: c_int, path: Path, to: *mut c_char, size: usize) -> isize {
     put(unsafe { sys::readlinkat(at(directory), path, to, size) })
 }

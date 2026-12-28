@@ -16,7 +16,8 @@ class Permissions(resources: File) {
   /** Set once the app's manifest has been read, which asks for [splits] already. */
   var app: App? = null
 
-  private val system by lazy { defined(resources) }
+  /** The system's own, by name. */
+  val system by lazy { defined(resources) }
   private val splits = splits(resources.resolveSibling("platform.xml"))
   private val allowed = HashSet<String>()
 

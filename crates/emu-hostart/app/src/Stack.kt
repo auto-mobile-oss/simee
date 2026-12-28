@@ -71,8 +71,16 @@ class Stack(private val app: App, private val config: Configuration, private val
       "startActivities" to { a -> (a[3] as Array<*>).map { start(it as Intent, null, a[5] as IBinder?, null, -1) }.min() },
     )
 
+  /** Whether it is the token of an activity that is there. */
+  fun has(token: Any?) = of(token)?.finishing == false
+
+  /** A result for the activity of [token], if it is still there. */
+  fun result(token: Any?, who: String?, request: Int, code: Int, data: Intent?) {
+    main.post { of(token)?.let { deliver(it, who, request, code, data) } }
+  }
+
   /** From the app: resolved now, for its answer, and started once the app's own message is over. */
-  private fun start(asked: Intent, type: String?, resultTo: IBinder?, who: String?, request: Int): Int {
+  fun start(asked: Intent, type: String?, resultTo: IBinder?, who: String?, request: Int): Int {
     if (asked.action == "android.content.pm.action.REQUEST_PERMISSIONS") {
       StoodIn.add(StoodIn.OUTSIDE, "the permission dialog: granted")
       val names = asked.getStringArrayExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES").orEmpty()
@@ -168,10 +176,10 @@ class Stack(private val app: App, private val config: Configuration, private val
 }
 
 /**
- * What system_server's bindApplication call does in the app's process. [made] gets the thread before anything of the app's
+ * What system_server's bindApplication call does in the app's process. [disabled] are the changes in behavior the app doesn't get, and [made] gets the thread before anything of the app's
  * runs: its Application and providers may send broadcasts and start services at once, from any thread.
  */
-fun bind(app: App, config: Configuration, made: (ActivityThread) -> Unit): ActivityThread {
+fun bind(app: App, config: Configuration, disabled: LongArray, made: (ActivityThread) -> Unit): ActivityThread {
   val make: Constructor<*> = ActivityThread::class.java.getDeclaredConstructor().apply { isAccessible = true }
   val thread = make.newInstance() as ActivityThread
   field(ActivityThread::class.java, "sMainThreadHandler").set(null, thread.handler)
@@ -186,7 +194,7 @@ fun bind(app: App, config: Configuration, made: (ActivityThread) -> Unit): Activ
   data.set("providers", app.providers.filter { it.enabled && it.applicationInfo.enabled && (it.multiprocess || it.processName == app.info.processName) })
   data.set("config", config)
   data.set("compatInfo", CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO)
-  data.set("disabledCompatChanges", LongArray(0))
+  data.set("disabledCompatChanges", disabled)
   data.set("mLoggableCompatChanges", LongArray(0))
   data.set("buildSerial", "unknown")
   method(ActivityThread::class.java, "handleBindApplication", 1).on(thread, data)

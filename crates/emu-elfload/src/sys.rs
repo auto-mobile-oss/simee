@@ -318,6 +318,7 @@ unsafe extern "C" {
     pub fn chmod(path: S, mode: u16) -> c_int;
     pub fn fchmod(file: c_int, mode: u16) -> c_int;
     pub fn mkdir(path: S, mode: u16) -> c_int;
+    pub fn mkfifo(path: S, mode: u16) -> c_int;
     pub fn umask(mask: u16) -> u16;
     pub fn mkdirat(directory: c_int, path: S, mode: u16) -> c_int;
     pub fn renameat(from_directory: c_int, from: S, to_directory: c_int, to: S) -> c_int;
@@ -448,6 +449,17 @@ unsafe extern "C" {
     pub fn powf(a: f32, b: f32) -> f32;
     pub fn bsearch(key: *const c_void, base: *const c_void, n: usize, size: usize, order: Order) -> P;
     pub fn qsort(base: P, n: usize, size: usize, order: Order);
+    pub fn lfind(key: *const c_void, base: *const c_void, n: *mut usize, size: usize, order: Order) -> P;
+    pub fn tsearch(key: *const c_void, root: *mut P, order: Order) -> P;
+    pub fn tfind(key: *const c_void, root: *const P, order: Order) -> P;
+    pub fn tdelete(key: *const c_void, root: *mut P, order: Order) -> P;
+    pub fn twalk(root: *const c_void, each: extern "C" fn(*const c_void, c_int, c_int));
+    pub fn strtok(s: *mut c_char, by: S) -> *mut c_char;
+    pub fn stpcpy(to: *mut c_char, from: S) -> *mut c_char;
+    pub fn wcschr(s: *const u32, c: u32) -> *mut u32;
+    pub fn scalbn(x: f64, n: c_int) -> f64;
+    pub fn scalbnf(x: f32, n: c_int) -> f32;
+    pub fn sleep(seconds: u32) -> u32;
     pub fn strcasecmp(a: S, b: S) -> c_int;
     pub fn strncasecmp(a: S, b: S, n: usize) -> c_int;
     pub fn strcat(to: *mut c_char, from: S) -> *mut c_char;

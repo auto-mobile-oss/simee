@@ -22,6 +22,7 @@ which library comes next, and this crate maps, writes and calls.
 - `memory.rs` (the image and the pages of code written at run time)
 - `plan.rs` (a file's headers, tables and relocations, from its bytes)
 - `quad.rs` (Android's 128-bit `long double`: arithmetic and text)
+- `said.rs` (what the loader and the log say, on the standard error the process began with)
 - `sys.rs` (the system calls, declared by hand: the library links no crate)
 - `tests/` (`made.rs` builds libraries byte by byte; `many.rs` several at once, `java.rs` a stand-in for ART, `mac.rs`, `registers.rs`, `calls.rs`, `bionic.rs`, `pure.rs`)
 - `tests.rs` (what the tests share, such as the check that pages are given back)

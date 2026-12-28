@@ -37,7 +37,7 @@ pub const LIBRARY: Option<&[u8]> = None;
 /// Says something on ART's standard error, where the caller of `host_app` reads it.
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 macro_rules! say {
-    ($($t:tt)*) => { eprintln!("loader: {}", format_args!($($t)*)) };
+    ($($t:tt)*) => { crate::said::line(format_args!("loader: {}", format_args!($($t)*))) };
 }
 
 #[cfg(any(in_process, test))]
@@ -89,6 +89,8 @@ mod loads;
 mod looper;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod memory;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod said;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod sys;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]

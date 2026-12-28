@@ -12,8 +12,6 @@ import android.content.pm.ProviderInfo
 import android.content.pm.ResolveInfo
 import android.content.pm.Signature
 import android.content.pm.SharedLibraryInfo
-import android.content.pm.SigningDetails
-import android.content.pm.SigningInfo
 import android.content.pm.VersionedPackage
 import android.content.pm.pkg.FrameworkPackageUserState
 import java.io.File
@@ -23,7 +21,7 @@ import java.io.File
  * with its base and splits, and [signers] whose certificates it is signed with; none of an unsigned one, or one signed
  * only the way Android 6 knows. [framework] is where the image's shared libraries are.
  */
-class App(from: File, data: File, private val framework: File, private val allowed: Permissions, private val signers: List<Signature>) {
+class App(from: File, data: File, private val framework: File, private val allowed: Permissions, private val signers: List<Signature>, private val platform: Platform) {
   private val pkg = PackageParser().parsePackage(from, 0)
   private val splits: Array<String>? = pkg.splitCodePaths
 
@@ -115,8 +113,8 @@ class App(from: File, data: File, private val framework: File, private val allow
   /** The package manager's answers about this app. An unknown component is null: NameNotFoundException. */
   val answers: Map<String, Answer> =
     mapOf<String, Answer>(
-      "getApplicationInfo" to { a -> info.takeIf { a[0] == name } },
-      "getPackageInfo" to { a -> if (a[0] == name) packageInfo(a[1] as Long) else null },
+      "getApplicationInfo" to { a -> if (a[0] == name) info else platform.application.takeIf { a[0] == Platform.NAME } },
+      "getPackageInfo" to { a -> if (a[0] == name) packageInfo(a[1] as Long) else if (a[0] == Platform.NAME) platform.info(a[1] as Long) else null },
       "getActivityInfo" to { a -> activity(a[0] as ComponentName) },
       "getReceiverInfo" to { a -> receivers.find { it.name == (a[0] as ComponentName).className } },
       "getServiceInfo" to { a -> services.find { it.name == (a[0] as ComponentName).className } },
@@ -126,10 +124,11 @@ class App(from: File, data: File, private val framework: File, private val allow
       "queryIntentActivities" to { a -> ParceledListSlice(resolved(a)) },
       "getSdkSandboxPackageName" to { _ -> "com.android.sdksandbox" },
       "getPackagesForUid" to { _ -> arrayOf(name) },
-      "getPackageUid" to { _ -> info.uid },
-      "checkSignatures" to { a -> if (a[0] == name && a[1] == name) PackageManager.SIGNATURE_MATCH else PackageManager.SIGNATURE_UNKNOWN_PACKAGE },
-      "hasSigningCertificate" to { a -> a[0] == name && signers.any { signedBy(it, a[1] as ByteArray, a[2] as Int) } },
-      "hasSystemFeature" to { a -> a[0] == PackageManager.FEATURE_TOUCHSCREEN },
+      "getPackageUid" to { a -> if (a[0] == name) info.uid else if (a[0] == Platform.NAME) platform.application.uid else -1 },
+      "checkSignatures" to { a -> if (a.take(2).any { it != name && it != Platform.NAME }) PackageManager.SIGNATURE_UNKNOWN_PACKAGE else if (a[0] == a[1]) PackageManager.SIGNATURE_MATCH else PackageManager.SIGNATURE_NO_MATCH },
+      "hasSigningCertificate" to { a -> (if (a[0] == name) signers else platform.signers.takeIf { a[0] == Platform.NAME }).orEmpty().any { signedBy(it, a[1] as ByteArray, a[2] as Int) } },
+      "hasSystemFeature" to { a -> a[0] in FEATURES && a[1] as Int <= 0 },
+      "getSystemAvailableFeatures" to { _ -> ParceledListSlice(FEATURES.map { f -> android.content.pm.FeatureInfo().apply { name = f } }) },
     ) + allowed.packages + Properties(apks[0], name).answers
 
   private fun signedBy(signer: Signature, certificate: ByteArray, type: Int): Boolean {
@@ -150,13 +149,7 @@ class App(from: File, data: File, private val framework: File, private val allow
       it.providers = providers.toTypedArray()
       it.services = services.toTypedArray()
       it.receivers = receivers.toTypedArray()
-      if (signers.isNotEmpty()) {
-        @Suppress("DEPRECATION")
-        if (flags and PackageManager.GET_SIGNATURES.toLong() != 0L) it.signatures = signers.toTypedArray()
-        if (flags and PackageManager.GET_SIGNING_CERTIFICATES.toLong() != 0L) {
-          it.signingInfo = SigningInfo(SigningDetails(signers.toTypedArray(), SigningDetails.SignatureSchemeVersion.SIGNING_BLOCK_V2))
-        }
-      }
+      it.signedBy(signers, flags)
       if (flags and PackageManager.GET_PERMISSIONS.toLong() != 0L) {
         it.permissions = permissions.values.toTypedArray()
         it.requestedPermissions = requested.toTypedArray()

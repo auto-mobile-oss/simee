@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one with a media session (Playing.kt) and one that finds a content provider (Sharing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
+<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that sends PendingIntents (Asking.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one with a media session (Playing.kt) and one that finds a content provider (Sharing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="simee.fixture.broadcasts">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.BROADCAST_STICKY" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <application android:label="Broadcasts">
     <uses-library android:name="org.apache.http.legacy" android:required="false" />
     <uses-library android:name="simee.fixture.nobodys" android:required="false" />
@@ -13,6 +14,8 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <activity android:name=".Answering" android:exported="false" />
+    <activity android:name=".Asking" android:exported="true" />
     <activity android:name=".Keeping" android:exported="true" />
     <activity android:name=".Loading" android:exported="true" />
     <activity android:name=".Playing" android:exported="true" />
@@ -21,6 +24,7 @@
     <provider android:name=".Shared" android:authorities="simee.fixture.one;simee.fixture.two" android:exported="false">
       <meta-data android:name="paths" android:value="shared" />
     </provider>
+    <service android:name=".Working" android:exported="false" />
     <receiver android:name=".Named" android:exported="false">
       <intent-filter android:priority="5">
         <action android:name="simee.fixture.ORDERED" />

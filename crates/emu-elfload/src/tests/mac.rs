@@ -64,6 +64,20 @@ pub fn ends(test: &str, what: &str) -> bool {
     false
 }
 
+/// An app that sends its standard error somewhere else, as one does that logs it, doesn't lose what the loader says.
+#[test]
+fn what_the_loader_says_stays_on_the_first_standard_error() {
+    if !ends("mac::what_the_loader_says_stays_on_the_first_standard_error", "said: later") {
+        return;
+    }
+    crate::said::keep();
+    let elsewhere = std::fs::File::create("/dev/null").unwrap();
+    // SAFETY: an open file in place of another, in this process alone.
+    assert_eq!(unsafe { crate::sys::dup2(std::os::fd::AsRawFd::as_raw_fd(&elsewhere), 2) }, 2);
+    crate::said::line(format_args!("said: later"));
+    std::process::exit(97);
+}
+
 #[test]
 fn plain_loads() {
     assert_eq!(on_load(&load(&Made::new()).unwrap()), 0x1_0001);
@@ -105,6 +119,11 @@ fn initializers() {
     m.initializers(INITS, &[CODE]);
     m.packed(&[INITS]);
     assert_eq!(load(&m).unwrap().init.len(), 1);
+    m.tag(12, CODE + 12);
+    let l = load(&m).unwrap();
+    assert_eq!((l.init.len(), l.init[0].address() - l.init[1].address()), (2, 12), "the old kind first");
+    m.tag(12, DATA);
+    assert_eq!(load(&m).unwrap_err(), "an initializer is not in its code");
 }
 
 #[test]

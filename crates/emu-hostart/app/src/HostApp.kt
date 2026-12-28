@@ -123,8 +123,9 @@ object HostApp {
     Thread(providers, "providers").start()
     val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
-    val signers = File(work, "signers.txt").readLines().filter { it.isNotBlank() }.map(::Signature)
-    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers) }
+    fun signers(of: String) = File(work, "$of.txt").readLines().filter { it.isNotBlank() }.map(::Signature)
+    val platform = Platform(File(resources), signers("platform-signers"), permissions)
+    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers("signers"), platform) }
     permissions.app = app
     // What /proc says of the process, which some apps read their own name from.
     File(work, "cmdline").writeText("${app.info.processName}\u0000")
@@ -135,7 +136,7 @@ object HostApp {
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
     providers.get()
-    val thread = Spans.of("bind_application") { bind(app, config) { stack.thread = it } }
+    val thread = Spans.of("bind_application") { bind(app, config, disabledChanges(File(resources).parentFile!!, app.info.targetSdkVersion)) { stack.thread = it } }
     if (token != null) live?.attach(token)
     frames()
     val component = ComponentName(app.name, activity.ifEmpty { app.launcher() })
@@ -190,6 +191,13 @@ object HostApp {
     }
     SystemProperties.set("debug.choreographer.vsync", "false")
     libcore.io.Libcore.os = Offline(libcore.io.Libcore.os, work.path)
+    // What java.lang.System read of the kernel before: libraries tell Android from others by it.
+    val kernel = libcore.io.Libcore.os.uname()
+    (field(System::class.java, "unchangeableProps").get(null) as java.util.Properties).apply {
+      put("os.name", kernel.sysname)
+      put("os.version", kernel.release)
+      put("os.arch", kernel.machine)
+    }
     // Asked of the file system /data is on, which a host has none of: no database would open.
     field(Class.forName("android.database.sqlite.SQLiteGlobal"), "sDefaultPageSize").set(null, 4096)
     if (kotlin.math.abs(System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()) > 1000) {

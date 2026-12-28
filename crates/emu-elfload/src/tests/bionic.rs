@@ -158,7 +158,12 @@ fn files_are_androids() {
             f!(c"linkat", fn(c_int, *const c_char, c_int, *const c_char, c_int) -> c_int)(-100, file.as_ptr(), -100, sub.as_ptr(), 0),
             0
         );
-        assert_eq!(f!(c"unlink", fn(*const c_char) -> c_int)(sub.as_ptr()), 0);
+        let unlink = f!(c"unlink", fn(*const c_char) -> c_int);
+        assert_eq!(unlink(sub.as_ptr()), 0);
+        let mkfifo = f!(c"mkfifo", fn(*const c_char, u32) -> c_int);
+        assert_eq!((mkfifo(sub.as_ptr(), 0o600), mkfifo(sub.as_ptr(), 0o600), errno()), (0, -1, 17));
+        assert_eq!(f!(c"stat", fn(*const c_char, *mut u64) -> c_int)(sub.as_ptr(), s.as_mut_ptr()), 0);
+        assert_eq!((s[2] as u32, unlink(sub.as_ptr())), (0o010_600, 0), "a pipe with a name");
         assert_eq!(f!(c"utime", fn(*const c_char, *const [i64; 2]) -> c_int)(file.as_ptr(), &[1000, 2000]), 0);
         assert_eq!(f!(c"stat", fn(*const c_char, *mut u64) -> c_int)(file.as_ptr(), s.as_mut_ptr()), 0);
         assert_eq!((s[9], s[11]), (1000, 2000));
@@ -420,6 +425,18 @@ fn text_and_numbers_are_as_the_headers_say() {
         let mut n = [3, 1, 2];
         f!(c"qsort", fn(*mut i32, usize, usize, extern "C" fn(*const c_void, *const c_void) -> c_int))(n.as_mut_ptr(), 3, 4, order);
         assert_eq!(n, [1, 2, 3]);
+        type Sorted = unsafe extern "C" fn(*const i32, *mut *mut c_void, extern "C" fn(*const c_void, *const c_void) -> c_int) -> *mut c_void;
+        let (add, find, drop) = (named::<Sorted>(c"tsearch"), named::<Sorted>(c"tfind"), named::<Sorted>(c"tdelete"));
+        let mut root = std::ptr::null_mut();
+        // A node starts with the element it was made for.
+        let first = add(&n[1], &mut root, order).cast::<*const i32>();
+        assert_eq!((*first, add(&2, &mut root, order).cast()), (&raw const n[1], first), "one like it is there");
+        add(&n[2], &mut root, order);
+        assert_eq!((find(&3, &mut root, order).is_null(), find(&1, &mut root, order).is_null()), (false, true));
+        drop(&n[2], &mut root, order);
+        assert!(find(&3, &mut root, order).is_null());
+        drop(&n[1], &mut root, order);
+        assert!(root.is_null(), "an empty tree");
         let mut now = [0i64; 2];
         assert_eq!(f!(c"gettimeofday", fn(*mut [i64; 2], *mut c_void) -> c_int)(&mut now, std::ptr::null_mut()), 0);
         assert!(now[0] > 1_700_000_000 && (0..1_000_000).contains(&now[1]), "{now:?}");
@@ -697,6 +714,25 @@ fn signals_are_androids() {
         assert_eq!(raise(10), 0);
         assert_eq!(came()[0], 10);
         assert_eq!(sys::sigaltstack(&theirs, std::ptr::null_mut()), 0);
+    }
+}
+
+#[test]
+fn a_block_that_cleans_up_does_it_when_asked() {
+    extern "C" fn add(n: *mut c_void) {
+        // SAFETY: the number below.
+        unsafe { *n.cast::<i32>() += 1 };
+    }
+    let (mut block, mut n) = ([0usize; 3], 0i32);
+    // SAFETY: a block of three pointers, as Android's, and a number of this test's.
+    unsafe {
+        let push = f!(c"__pthread_cleanup_push", fn(*mut [usize; 3], extern "C" fn(*mut c_void), *mut i32));
+        let pop = f!(c"__pthread_cleanup_pop", fn(*mut [usize; 3], c_int));
+        for (run, now) in [(0, 0), (1, 1)] {
+            push(&mut block, add, &mut n);
+            pop(&mut block, run);
+            assert_eq!(n, now);
+        }
     }
 }
 

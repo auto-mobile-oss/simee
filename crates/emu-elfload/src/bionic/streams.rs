@@ -253,7 +253,7 @@ unsafe extern "C" fn sscanf_with(r: &mut Registers, stack: *const u8) {
 /// The log is this process's error output here: the Mac's own system log is not for an app's lines.
 fn log(priority: c_int, tag: &str, text: &str) {
     let letter = usize::try_from(priority).ok().and_then(|p| b"  VDIWEF".get(p)).copied().map_or('?', char::from);
-    eprintln!("{letter} {tag}: {text}");
+    crate::said::line(format_args!("{letter} {tag}: {text}"));
 }
 unsafe fn text<'a>(s: *const c_char) -> std::borrow::Cow<'a, str> {
     if s.is_null() { "".into() } else { unsafe { CStr::from_ptr(s) }.to_string_lossy() }

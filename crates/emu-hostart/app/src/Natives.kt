@@ -129,17 +129,24 @@ object Natives {
   /** The native method that a library's Java_package_Class_method[__arguments] is: its class, name, signature and ArtMethod. */
   @JvmStatic
   fun exported(loader: ClassLoader?, symbol: String): Array<Any>? {
-    val split = symbol.removePrefix("Java_").split("__", limit = 2)
+    // A name that starts with an underscore has two in a row as well, the second of them part of "_1".
+    val split = symbol.removePrefix("Java_").split(Regex("__(?![0-3])"), limit = 2)
     fun plain(s: String) = Regex("_(0[0-9a-f]{4}|[123])|_").replace(s) {
       when (val code = it.groupValues[1]) { "" -> "/"; "1" -> "_"; "2" -> ";"; "3" -> "["; else -> code.drop(1).toInt(16).toChar().toString() }
     }
     val name = plain(split[0])
     val c = try { Class.forName(name.substringBeforeLast('/').replace('/', '.'), false, loader) } catch (e: ClassNotFoundException) { return null }
-    val m = c.declaredMethods.firstOrNull {
-      Modifier.isNative(it.modifiers) && it.name == name.substringAfterLast('/') && (split.size == 1 || signature(it).substringBefore(')') == "(" + plain(split[1]))
-    } ?: return null
-    return arrayOf(c, m.name, signature(m), artMethod.getLong(m).toString())
+    // Not getDeclaredMethods, which wants every class that any of them names: a library made for more than Android names some of a desktop's.
+    val all = unchecked.invoke(c, false) as Array<*>
+    for (m in all) {
+      if (m !is Method || !Modifier.isNative(m.modifiers) || m.name != name.substringAfterLast('/')) continue
+      val signature = try { signature(m) } catch (e: NoClassDefFoundError) { continue }
+      if (split.size == 1 || signature.substringBefore(')') == "(" + plain(split[1])) return arrayOf(c, m.name, signature, artMethod.getLong(m).toString())
+    }
+    return null
   }
+
+  private val unchecked = Class::class.java.getDeclaredMethod("getDeclaredMethodsUnchecked", java.lang.Boolean.TYPE).apply { isAccessible = true }
 
   private fun signature(m: Method) =
     m.parameterTypes.joinToString("", "(", ")") { descriptor(it) } + descriptor(m.returnType)

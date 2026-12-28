@@ -8,6 +8,7 @@ use super::*;
 const SOURCES: &[&str] = &[
     include_str!("../app/src/App.kt"),
     include_str!("../app/src/Broadcasts.kt"),
+    include_str!("../app/src/Changes.kt"),
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
     include_str!("../app/src/Flags.kt"),
@@ -15,7 +16,9 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Keys.kt"),
     include_str!("../app/src/Live.kt"),
     include_str!("../app/src/Natives.kt"),
+    include_str!("../app/src/Pending.kt"),
     include_str!("../app/src/Permissions.kt"),
+    include_str!("../app/src/Platform.kt"),
     include_str!("../app/src/Properties.kt"),
     include_str!("../app/src/Reflect.kt"),
     include_str!("../app/src/Running.kt"),
@@ -27,6 +30,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/StoodIn.kt"),
     include_str!("../app/src/Windows.kt"),
     include_str!("../app/keep.txt"),
+    include_str!("../app/fixture/Asking.kt"),
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Keeping.kt"),
     include_str!("../app/fixture/Loading.kt"),
@@ -168,12 +172,13 @@ echo '{"event":"done"}' >> "$R"
         let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
         assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err());
         let apk = signed_app(&dir);
+        let resources = system(&dir);
         let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
         let out = run(&Request {
             host: Host {
                 runtime: &runtime,
                 framework: &framework(),
-                resources: Path::new("/fw/framework-res.apk"),
+                resources: &resources,
                 native: &native,
                 sandbox: None,
                 canceled: &|| false,
@@ -194,13 +199,21 @@ echo '{"event":"done"}' >> "$R"
         let args: Vec<&str> = args.lines().collect();
         assert_eq!(
             args[..5],
-            ["--main", MAIN, native.library.to_str().expect("utf8"), "/fw/framework-res.apk", apk.to_str().expect("utf8")]
+            ["--main", MAIN, native.library.to_str().expect("utf8"), resources.to_str().expect("utf8"), apk.to_str().expect("utf8")]
         );
         assert_eq!(args[5], "", "the launcher's activity");
         assert_eq!(args[8], "/x/missing.so");
         assert!(read("given-steps").contains(&*screenshot(&work, 0).to_string_lossy()), "its picture stays in the run's folder");
         assert_eq!(read("given-reviewed"), "service a.B.c\n");
         assert!(!read("signers.txt").is_empty(), "who signed the app");
+        assert_eq!(read("platform-signers.txt"), read("signers.txt"), "and the system, alike here");
+    }
+
+    /// The system's own package, signed as the app is.
+    fn system(dir: &Path) -> std::path::PathBuf {
+        let resources = dir.join("framework-res.apk");
+        std::fs::copy(signed_app(dir), &resources).expect("a copy");
+        resources
     }
 
     /// An APK with a signer: a run reads who signed its app.
@@ -231,6 +244,7 @@ cat > /dev/null
         );
         let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
         let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
+        let resources = system(&dir);
         let (ours, theirs) = UnixStream::pair().expect("pair");
         let theirs = std::fs::File::from(OwnedFd::from(theirs));
         let host = std::thread::spawn(move || {
@@ -243,7 +257,7 @@ cat > /dev/null
             host: Host {
                 runtime: &runtime,
                 framework: &framework(),
-                resources: Path::new("/fw/framework-res.apk"),
+                resources: &resources,
                 native: &native,
                 sandbox: None,
                 canceled: &|| false,

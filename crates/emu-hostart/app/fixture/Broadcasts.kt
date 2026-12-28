@@ -24,7 +24,8 @@ class Named : BroadcastReceiver() {
 
 /** In libfixture.so, which crates/emu-elfload's tests make. */
 object Own {
-  @JvmStatic external fun answer(): Int
+  /** With an underscore, which a symbol's name writes as "_1": the two of "__1" don't begin a signature. */
+  @JvmStatic external fun _answer(): Int
 }
 
 class Main : Activity() {
@@ -86,7 +87,7 @@ class Main : Activity() {
 
     // The system's own: the battery's level is answered, and the ringer mode isn't, which the run has to say.
     show("BATTERY: ${registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)}")
-    val answer = try { System.loadLibrary("fixture"); Own.answer() } catch (e: UnsatisfiedLinkError) { "not loaded" }
+    val answer = try { System.loadLibrary("fixture"); Own._answer() } catch (e: UnsatisfiedLinkError) { "not loaded" }
     show("LIBRARY: $answer")
     show("RINGER: ${registerReceiver(null, IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION))?.action}")
   }
