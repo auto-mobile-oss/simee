@@ -36,3 +36,8 @@ xcuserdata/
 /bazel-*
 /user.bazelrc
 /MODULE.bazel.lock
+
+# What building the Python client leaves behind.
+/clients/python/src/simee.egg-info/
+/clients/python/build/
+/clients/python/dist/

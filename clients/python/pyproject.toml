@@ -1,15 +1,25 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "simee"
-version = "0.0.0"
+dynamic = ["version"]
 description = "Client for simee's JSON-lines API (iOS simulators and Android emulators)."
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = []
+
+[project.urls]
+Documentation = "https://github.com/auto-mobile-oss/simee/blob/main/docs/clients.md"
+Source = "https://github.com/auto-mobile-oss/simee/tree/main/clients/python"
+Changelog = "https://github.com/auto-mobile-oss/simee/blob/main/CHANGELOG.md"
+
+# The simee release it installs by default is its own version too, so scripts/release.sh has one place to change.
+[tool.setuptools.dynamic]
+version = { attr = "simee.install.VERSION" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

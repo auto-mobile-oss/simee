@@ -1,9 +1,15 @@
 # simee (Go client)
 
 A typed client for simee's JSON-lines API. It needs only the standard library and Go 1.24 or newer. The
-module is `simee.dev/go`, package `simee`; no version of it is tagged yet. Once one is, `go get simee.dev/go` needs
-Go 1.25 or newer when it reads the repository itself: an older `go` doesn't know a module can be in a subdirectory
-of one. Versions are tagged `clients/go/v1.2.3`.
+module is `simee.dev/go`, package `simee`:
+
+```sh
+go get simee.dev/go
+```
+
+The first version is v0.7.0. Its version is the simee release it was made for, tagged `clients/go/v0.7.0`. With
+`GOPROXY=direct`, `go` reads the repository itself and has to be 1.25 or newer: an older one doesn't know a module can be
+in a subdirectory of one.
 
 ```go
 client, err := simee.Connect(ctx, simee.Options{Start: "simee"})

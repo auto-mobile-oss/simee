@@ -37,7 +37,9 @@ rm Cargo.toml.bak
 # The release each client installs (docs/clients.md).
 sed -i.bak -e "s/^VERSION = \"$old\"$/VERSION = \"$new\"/" clients/python/src/simee/install.py
 sed -i.bak -e "s/^const Version = \"$old\"$/const Version = \"$new\"/" clients/go/*.go
-rm clients/python/src/simee/install.py.bak clients/go/*.go.bak
+# The Python client's own version is that VERSION, which its lock file repeats.
+sed -i.bak -e "/^name = \"simee\"$/{n;s/^version = \"$old\"$/version = \"$new\"/;}" clients/python/uv.lock
+rm clients/python/src/simee/install.py.bak clients/go/*.go.bak clients/python/uv.lock.bak
 cargo update --workspace --offline
 # The desktop and website workspaces depend on the crates by path: resolving each records their
 # new version.
