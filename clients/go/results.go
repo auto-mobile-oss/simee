@@ -5523,6 +5523,36 @@ type PrototypeResultPrototypesItemRevisionsItem struct {
 	TimeMs    float64 `json:"time_ms"`
 }
 
+// PrototypeStampResult is part of a result.
+type PrototypeStampResult struct {
+	Assets        []string `json:"assets"`
+	AssetsMissing []string `json:"assets_missing"`
+	Bytes         float64  `json:"bytes"`
+	DurationMs    float64  `json:"duration_ms"`
+	// One of "asset", "monogram", "template".
+	Icon           string   `json:"icon"`
+	IconBackground string   `json:"icon_background"`
+	Id             string   `json:"id"`
+	Label          string   `json:"label"`
+	LinkScheme     string   `json:"link_scheme"`
+	Package        string   `json:"package"`
+	Path           string   `json:"path"`
+	Permissions    []string `json:"permissions"`
+	// One of "android".
+	Platform         string                       `json:"platform"`
+	Sha256           string                       `json:"sha256"`
+	Signer           string                       `json:"signer"`
+	SplashBackground string                       `json:"splash_background"`
+	Template         PrototypeStampResultTemplate `json:"template"`
+}
+
+// PrototypeStampResultTemplate is part of a result.
+type PrototypeStampResultTemplate struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Sha256 string `json:"sha256"`
+}
+
 // PullFileResult is part of a result.
 type PullFileResult struct {
 	Apks []PullFileResultApksItem `json:"apks,omitzero"`

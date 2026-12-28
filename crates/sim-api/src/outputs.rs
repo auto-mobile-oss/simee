@@ -1557,6 +1557,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             bytes: number, sha256: string, source?: string, path?: string}"#,
     ),
     (
+        "prototype_stamp",
+        r#"{id: string, platform: "android", package: string, label: string, link_scheme: string, permissions: [string], icon: "asset"|"monogram"|"template",
+            icon_background: string, splash_background: string, assets: [string], assets_missing: [string], signer: string,
+            template: {name: string, path: string, sha256: string}, path: string, bytes: number, sha256: string, duration_ms: number}"#,
+    ),
+    (
         "demo_list",
         r#"{dir: string, benchmarks: string, invalid: number, clips: [{path: string, feature?: string, title?: string, duration_s?: number,
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,

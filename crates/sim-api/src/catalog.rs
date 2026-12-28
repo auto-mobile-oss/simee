@@ -342,6 +342,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "prototype" => Act,
         // Writes a file only at `path`; changes nothing on a device (#2533).
         "prototype_export" => Act,
+        // Writes an APK at `path`, and once a key in simee's state; changes nothing on a device (#4050).
+        "prototype_stamp" => Act,
         "keyboard_profiles" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
@@ -895,7 +897,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
-        "prototype" | "prototype_export" => Debug,
+        "prototype" | "prototype_export" | "prototype_stamp" => Debug,
         "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,

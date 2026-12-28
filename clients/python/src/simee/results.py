@@ -5565,6 +5565,32 @@ class PrototypeResultPrototypesItemRevisionsItem(TypedDict):
     time_ms: float
 
 
+class PrototypeStampResult(TypedDict):
+    assets: List[str]
+    assets_missing: List[str]
+    bytes: float
+    duration_ms: float
+    icon: Literal["asset", "monogram", "template"]
+    icon_background: str
+    id: str
+    label: str
+    link_scheme: str
+    package: str
+    path: str
+    permissions: List[str]
+    platform: Literal["android"]
+    sha256: str
+    signer: str
+    splash_background: str
+    template: PrototypeStampResultTemplate
+
+
+class PrototypeStampResultTemplate(TypedDict):
+    name: str
+    path: str
+    sha256: str
+
+
 class _PullFileResult(TypedDict):
     backend_used: Literal["native", "stock"]
 

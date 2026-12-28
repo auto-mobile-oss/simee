@@ -73,7 +73,7 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
     out["sha256"] = json!(sim_core::desktop_fetch::sha256_hex(source.as_bytes()).map_err(|e| e.to_string())?);
     match path {
         Some(path) => {
-            write(Path::new(path), &source, overwrite)?;
+            write(Path::new(path), source.as_bytes(), overwrite)?;
             out["path"] = json!(path);
         }
         None => out["source"] = json!(source),
@@ -82,10 +82,10 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
 }
 
 /// Writes `source` at `path`; a file there with other contents stays unless `overwrite` says so.
-fn write(path: &Path, source: &str, overwrite: bool) -> Result<(), String> {
+pub(crate) fn write(path: &Path, source: &[u8], overwrite: bool) -> Result<(), String> {
     let e = |e: std::io::Error| format!("{}: {e}", path.display());
     match std::fs::read(path) {
-        Ok(old) if old == source.as_bytes() => return Ok(()),
+        Ok(old) if old == source => return Ok(()),
         Ok(_) if !overwrite => return Err(format!("{} exists with other contents; pass overwrite: true to replace it", path.display())),
         Ok(_) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

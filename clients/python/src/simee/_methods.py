@@ -787,6 +787,12 @@ class Methods:
         params.update(extra)
         return self.call("prototype_export", {k: v for k, v in params.items() if v is not None})
 
+    def prototype_stamp(self, *, path: str, spec: Any, assets: Optional[List[Any]] = None, icon: Optional[str] = None, icon_background: Optional[str] = None, label: Optional[str] = None, overwrite: Optional[bool] = None, template: Optional[str] = None, **extra: Any) -> _r.PrototypeStampResult:
+        """A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from the template app. The package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images and fonts the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path (absolute), by default the one beside simee or in the checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the template can't do (named), media assets, and background work. A file at path with other contents is kept unless overwrite: true. Not yet: maps, which need a template of their own (#4684), https links, iOS Platforms: Android."""
+        params: Dict[str, Any] = {"path": path, "spec": spec, "assets": assets, "icon": icon, "icon_background": icon_background, "label": label, "overwrite": overwrite, "template": template}
+        params.update(extra)
+        return self.call("prototype_stamp", {k: v for k, v in params.items() if v is not None})
+
     def demo_list(self, *, benchmarks: Optional[str] = None, dir: Optional[str] = None, **extra: Any) -> _r.DemoListResult:
         """Every demo clip under `dir` (default `demos`; `<area>/<feature>.yaml`, #3605, docs/demos.md) with its feature, title, duration, step count and `needs` (`macos`, `ios-simulator`, `android-emulator`, or `synthetic` for a clip that boots no device). Each file is parsed and checked: a duration of 5 to 15 s, steps and camera moments inside it, fixtures from the area's own `<area>:fixtures`, `needs` matching the devices, and every number in the caption found in the row of `benchmarks` the clip names as `benchmark` (default `docs/benchmarks.md` beside `demos`). A clip that fails is listed with its `error` (line and column for YAML) and counted in `invalid`. A relative `dir` is from the server's directory; symbolic links are skipped. Reads files; renders nothing and needs no device Platforms: Android, iOS."""
         params: Dict[str, Any] = {"benchmarks": benchmarks, "dir": dir}
@@ -2346,6 +2352,7 @@ METHOD_NAMES = (
     "sdk_capabilities",
     "sdk_request",
     "prototype_export",
+    "prototype_stamp",
     "demo_list",
     "demo_render",
     "build_app",
