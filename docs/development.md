@@ -227,7 +227,7 @@ compiled to a clear "not on Windows yet" answer instead of being left out of the
 
 CI checks it before the merge from Linux (`windows-cross-lint`, the command below), and the
 `windows` jobs run its tests on every push to main, nightly, by hand and on a pull request that
-touches a Windows-only file or carries the `ci:windows` label (#4219).
+touches a Windows-only file, adds Rust code about files or paths, or carries the `ci:windows` label (#4219).
 
 Check it from any host, without Windows: `rustup target add x86_64-pc-windows-msvc`, then
 `cargo install cargo-xwin` (it fetches the MSVC headers and libraries; no Visual Studio) and
@@ -1220,7 +1220,8 @@ and tested after it (#4219): `windows-cross-lint` runs the workspace clippy for
 `x86_64-pc-windows-msvc` on Linux (`cargo xwin clippy`, the command in "Windows"), so a change that
 breaks the Windows build or its lints fails a Linux job in `ci-ok`'s needs. `windows` and
 `windows-openh264`, the tests on a hosted Windows runner, start on a pull request only for a
-Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it) or
+Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it), for Rust
+code that adds a line about files or paths (`std::fs`, `PathBuf`, `.display()` and the like, since 2026-12-28), or for
 the `ci:windows` label (`scripts/ci/windows-scope.sh`; a label added after the last push takes effect
 on the next push or "Re-run all jobs"), beside the Linux jobs ([build.md](build.md#windows-beside-the-linux-jobs-2026-12-23)). Every push to main (coalesced like the rest of `ci.yml`), the nightly
 run and a manual run start them whatever changed. `ci-ok` waits for both when they start.
