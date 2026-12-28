@@ -5,7 +5,7 @@ a stable code, its class, and whether the same call can succeed later. `ApiError
 its subclasses are the groups a caller acts on differently.
 """
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from ._methods import ERROR_CODES
 
@@ -58,6 +58,54 @@ class RetryableError(ApiError):
 
 class LeaseError(ApiError):
     """Another client holds the device's lease."""
+
+
+class InstallError(SimeeError):
+    """simee could not be found, installed or used as asked. Itself: an archive that isn't a release's, or a
+    directory that can't be written."""
+
+
+class NotInstalled(InstallError):
+    """No `simee` was found, or the one the caller named doesn't run."""
+
+
+class UnsupportedHost(InstallError):
+    """simee has no build for this host."""
+
+
+class ChecksumMismatch(InstallError):
+    """An archive is not what its `.sha256` says. Nothing was unpacked."""
+
+
+class DownloadFailed(InstallError):
+    """The release could not be downloaded. `retryable`: the same download may succeed later (a broken
+    connection, a busy server), not when there is no such release or the URL is refused."""
+
+    def __init__(self, message: str, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class OtherVersionInstalled(InstallError):
+    """The simee at `path` is `version`, not the one asked for (empty: it doesn't run)."""
+
+    def __init__(self, message: str, path: str, version: str) -> None:
+        super().__init__(message)
+        self.path = path
+        self.version = version
+
+
+class SimeeTooOld(InstallError):
+    """This simee doesn't know a directory option the caller used."""
+
+
+class DirectoriesDiffer(InstallError):
+    """The server that answers uses other directories than the caller named. `differences` has, for each such
+    option, what was asked for and what the server uses."""
+
+    def __init__(self, message: str, differences: Dict[str, Tuple[str, Optional[str]]]) -> None:
+        super().__init__(message)
+        self.differences = differences
 
 
 def from_reply(reply: Dict[str, Any]) -> ApiError:
