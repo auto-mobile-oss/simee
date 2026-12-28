@@ -115,6 +115,7 @@ final class PrototypePlatformDriver {
         registry.configure(sensorsBlock: spec.sensorsBlock, sessionID: sessionID)
         registry.configureMedia(for: spec)
         registry.configureAuth(for: spec)
+        registry.configureCommerce(for: spec)
         do {
             return try spec.replacingPlatform(snapshot())
         } catch {
@@ -122,6 +123,7 @@ final class PrototypePlatformDriver {
             registry.configure(sensorsBlock: previousSensorsBlock, sessionID: previousSessionID)
             registry.configureMedia(for: previousSpec)
             registry.configureAuth(for: previousSpec)
+            registry.configureCommerce(for: previousSpec)
             subscribe()
             throw error
         }
@@ -134,6 +136,7 @@ final class PrototypePlatformDriver {
             where module is PrototypeSensorsModule || module is PrototypeLocationModule
             || module is PrototypeFakeMediaModule || module is PrototypeMediaModule
             || module is PrototypeAuthModule
+            || module is PrototypeCommerceModule
             || module is PrototypeAudioRecorderModule
         {
             subscriptions.removeValue(forKey: name)?.cancel()
@@ -215,7 +218,7 @@ final class PrototypePlatformDriver {
     }
 
     /// A queued outcome as the call gets it, since what it means can depend on the call: a queued pick
-    /// names media items (#4055), and a queued sign-in still signs in (#4094).
+    /// names media items (#4055), and a queued sign-in or purchase still takes effect (#4094).
     private func answer(_ call: PlatformCall, _ outcome: PlatformCallResult) -> PlatformCallResult {
         if let module = stagedModule(call) { return module.outcome(call, outcome) }
         guard case let .success(value) = outcome, let module = scripting(call.call) else { return outcome }
@@ -235,10 +238,12 @@ final class PrototypePlatformDriver {
         return module.commit(call.callId) ?? result
     }
 
-    /// Permission prompts and the account chooser wait for the user, including when the action
-    /// specifies timeoutMs. `audioRecorder.start` can show the microphone's prompt.
+    /// Permission prompts, the account chooser and the purchase sheet wait for the user, including when
+    /// the action specifies timeoutMs. `audioRecorder.start` can show the microphone's prompt.
     nonisolated static func hasDeadline(_ call: String) -> Bool {
-        call != "permissions.request" && call != "auth.signIn" && call != "audioRecorder.start"
+        ![
+            "permissions.request", "audioRecorder.start", PrototypeAuthModule.signIn, PrototypeCommerceModule.purchase,
+        ].contains(call)
     }
 
     nonisolated static func invalidArguments(_ call: PlatformCall) -> PlatformCallResult? {

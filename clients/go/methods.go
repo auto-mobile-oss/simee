@@ -2860,7 +2860,7 @@ type SessionCloseParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// SessionClose calls `session_close`: Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found` Platforms: Android, iOS.
+// SessionClose calls `session_close`: Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`. It waits for no crash report unless the session captures crashes: after a crash, call `crash_reports {wait_ms}` first Platforms: Android, iOS.
 func (c *Client) SessionClose(ctx context.Context, params SessionCloseParams) (result SessionCloseResult, err error) {
 	err = c.do(ctx, "session_close", params, params.Extra, false, &result)
 	return result, err
@@ -6190,12 +6190,13 @@ type CrashReportsParams struct {
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
+	WaitMs   *int    `json:"wait_ms,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// CrashReports calls `crash_reports`: Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`) Platforms: Android, iOS.
-func (c *Client) CrashReports(ctx context.Context, params CrashReportsParams) (result []string, err error) {
+// CrashReports calls `crash_reports`: Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or before `session_close`: until a report names each process that crashed in the 2 minutes before the call, and answers {reports (the list), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS and DropBox drop the reports of a program that keeps crashing, so an unreported process may never get one. 0 looks without waiting Platforms: Android, iOS.
+func (c *Client) CrashReports(ctx context.Context, params CrashReportsParams) (result json.RawMessage, err error) {
 	err = c.do(ctx, "crash_reports", params, params.Extra, true, &result)
 	return result, err
 }
@@ -6683,22 +6684,52 @@ type NotificationsParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Notifications calls `notifications`: The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one Platforms: Android, iOS.
+// Notifications calls `notifications`: The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one Platforms: Android, iOS.
 func (c *Client) Notifications(ctx context.Context, params NotificationsParams) (result json.RawMessage, err error) {
 	err = c.do(ctx, "notifications", params, params.Extra, true, &result)
 	return result, err
 }
 
+// NotificationsWatchParams is what Client.NotificationsWatch takes.
+type NotificationsWatchParams struct {
+	Device string `json:"device"`
+	// One of "auto", "native", "stock".
+	Backend  *string `json:"backend,omitzero"`
+	BundleId *string `json:"bundle_id,omitzero"`
+	Cursor   *string `json:"cursor,omitzero"`
+	Package  *string `json:"package,omitzero"`
+	// One of "ios", "android".
+	Platform *string `json:"platform,omitzero"`
+	WaitMs   *int    `json:"wait_ms,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// NotificationsWatch calls `notifications_watch`: Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center Platforms: Android.
+func (c *Client) NotificationsWatch(ctx context.Context, params NotificationsWatchParams) (result NotificationsWatchResult, err error) {
+	err = c.do(ctx, "notifications_watch", params, params.Extra, true, &result)
+	return result, err
+}
+
+// FollowNotificationsWatch follows `notifications_watch` until it ends, an error (the last pair) or the loop is left. The first
+// answer says where the feed stands; each later one holds what came since. It has a connection of its
+// own, so the client's other calls go on meanwhile.
+func (c *Client) FollowNotificationsWatch(ctx context.Context, params NotificationsWatchParams) iter.Seq2[NotificationsWatchResult, error] {
+	return follow[NotificationsWatchResult](ctx, c, "notifications_watch", params, params.Extra)
+}
+
 // NotificationParams is what Client.Notification takes.
 type NotificationParams struct {
-	// One of "find", "tap", "dismiss", "reply", "clear_all".
+	// One of "find", "wait", "tap", "dismiss", "reply", "clear_all".
 	Action string `json:"action"`
 	Device string `json:"device"`
+	Absent *bool  `json:"absent,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
 	BundleId *string `json:"bundle_id,omitzero"`
 	Button   *string `json:"button,omitzero"`
 	Contains *string `json:"contains,omitzero"`
+	Cursor   *string `json:"cursor,omitzero"`
 	Key      *string `json:"key,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -6712,7 +6743,7 @@ type NotificationParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Notification calls `notification`: Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find on Android opens nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade Platforms: Android, iOS.
+// Notification calls `notification`: Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait on Android open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade Platforms: Android, iOS.
 func (c *Client) Notification(ctx context.Context, params NotificationParams) (result NotificationResult, err error) {
 	err = c.do(ctx, "notification", params, params.Extra, true, &result)
 	return result, err
