@@ -6,7 +6,8 @@ name: Release
 # the tag). Pushing a `vX.Y.Z` tag by hand does the same for that tag. Run it by hand
 # (workflow_dispatch) for a dry run on any branch: binaries are built and the crates are packaged
 # and verified, but nothing is uploaded. A release PR (a `release/` branch, as scripts/release.sh
-# opens) runs the same dry run, as does a PR that changes this workflow or scripts/release/, so a
+# opens) runs the same dry run, as does a PR that changes this workflow or scripts/release/ (its tests and the profile's
+# scripts aside: release-mode.sh), so a
 # target that can't build or launch fails on the PR instead of after the merge (v0.5.0's
 # x86_64-apple-darwin link and its arm64 binary that needed macOS 26 both showed only after its
 # tag). The merge ships that dry run's files when it has the very same source tree, and builds only when it
@@ -46,11 +47,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.v.outputs.version }}
-      # release: build, package and upload. dry-run: build and package only. skip: nothing to do.
+      # release: build, package and upload. dry-run: build and package only. profile: the `profile` job alone. skip: nothing to do.
       mode: ${{ steps.v.outputs.mode }}
       # The dry run whose files this release ships; empty when it builds them.
       reuse: ${{ steps.reuse.outputs.run }}
-      build: ${{ steps.v.outputs.mode != 'skip' && steps.reuse.outputs.run == '' }}
+      build: ${{ (steps.v.outputs.mode == 'release' || steps.v.outputs.mode == 'dry-run') && steps.reuse.outputs.run == '' }}
     permissions:
       contents: read
       # For the pull request of this commit, and its dry run.
@@ -299,9 +300,10 @@ jobs:
   # `build`'s Linux leg would add to every release. Whatever fails here, `linux-archive` ships the plain one and warns.
   profile:
     needs: version
-    if: needs.version.outputs.build == 'true'
+    if: needs.version.outputs.build == 'true' || needs.version.outputs.mode == 'profile'
     runs-on: ubuntu-22.04
-    continue-on-error: true
+    # On its own it is what the pull request changed, so there a failure is red.
+    continue-on-error: ${{ needs.version.outputs.mode != 'profile' }}
     # Its steps' own limits, all reached, are under this one: a job that runs out of time isn't a failure that may be ignored.
     timeout-minutes: 100
     steps:
@@ -365,7 +367,10 @@ jobs:
       - name: What became of it
         env:
           STEPS: "counting build ${{ steps.pgo-counters.outcome }}, training boot ${{ steps.pgo-boot.outcome }}, build ${{ steps.pgo-build.outcome }}, tests ${{ steps.pgo-test.outcome }}, its boot ${{ steps.pgo-check.outcome }}"
-        run: echo "emu with a profile (Linux x86_64) - $STEPS" | tee -a "$GITHUB_STEP_SUMMARY"
+          ALONE: ${{ needs.version.outputs.mode == 'profile' && !(steps.pgo-test.outcome == 'success' && steps.pgo-check.outcome == 'success') }}
+        run: |
+          echo "emu with a profile (Linux x86_64) - $STEPS" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$ALONE" != true ] || { echo "::error::no emu with a profile that passed its tests and booted"; exit 1; }
 
   # The Linux x86_64 archive: `build`'s, with `profile`'s `emu` in it when that one passed its tests and booted.
   linux-archive:
@@ -927,7 +932,12 @@ jobs:
         run: |
           for dir in dist desktop-dist; do
             [ -d "$dir" ] || continue
-            (cd "$dir" && for sum in *.sha256; do sha256sum -c "$sum"; done)
+            for f in "$dir"/*; do
+              case $f in
+                *.sha256) (cd "$dir" && sha256sum -c "${f##*/}") ;;
+                *) [ -f "$f.sha256" ] || { echo "::error::$f has no .sha256"; exit 1; } ;;
+              esac
+            done
           done
       - name: Add the desktop assets
         env:

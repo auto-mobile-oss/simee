@@ -2,6 +2,8 @@
 # The release workflow's mode for this event (#4136): prints `version=` and `mode=` lines on stdout
 # (the workflow appends them to $GITHUB_OUTPUT), notes on stderr.
 #   release: build, package and upload. dry-run: build and package only. skip: nothing to do.
+#   profile: a pull request that changes how Linux x86_64's `emu` gets its profile and nothing else of the release: the
+#   `profile` job alone, which makes and tests one, and no Mac.
 # A failed GitHub API call is an error (exit 1), never `release`: an already-tagged version must not
 # be rebuilt and its files replaced because a lookup returned a 502 or hit a rate limit.
 # Known gap: a version that went down to a lower one without a tag still gives `release`; that is
@@ -26,8 +28,13 @@ elif [ "$EVENT" = pull_request ]; then
     mode=dry-run
   else
     changed="$(git diff --name-only HEAD^1 HEAD)"
-    if grep -qE '^(\.github/workflows/release\.yml|scripts/release/)' <<<"$changed"; then
+    # The tests of these scripts change no file of a release (ci.yml runs them).
+    ours="$(grep -E '^(\.github/workflows/release\.yml|scripts/release/)' <<<"$changed" | grep -vE '^scripts/release/test-[^/]*$' || true)"
+    if [ -n "$ours" ] && grep -qvE '^scripts/release/(pgo\.sh|profile-dropped\.py)$' <<<"$ours"; then
       mode=dry-run
+    elif [ -n "$ours" ]; then
+      echo "only the profile of Linux x86_64's emu changed: its job alone" >&2
+      mode=profile
     else
       echo "not a release PR and the release build is unchanged: no dry run" >&2
       mode=skip

@@ -54,7 +54,10 @@ binary holds the commit's id. When main moved past the release branch before the
 builds as before, and the `version` job's log says why. Two things differ from a second build: signing secrets set after the dry run
 aren't used (rerun the dry run first), and the files are as old as the dry run. GitHub keeps them 90 days, the image 7.
 
-`github-release` checks each file against its `.sha256` before it attaches any.
+Not tried in a real release yet (2026-12-28): the choice was checked against v0.6.0's own records on GitHub, and with stand-ins for the
+cases that build again. Until a release has shipped this way, read the `version` job's log and the files' names after the merge.
+
+`github-release` checks each file against its `.sha256` before it attaches any, and stops at a file that has none.
 
 ## Container image
 
