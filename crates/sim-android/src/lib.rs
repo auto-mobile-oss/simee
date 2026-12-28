@@ -254,6 +254,11 @@ const CONSOLE_GRACE: Duration = Duration::from_secs(5);
 const BOOT_POLL: Duration = Duration::from_millis(50);
 /// How often adb is asked while the log hasn't said the guest booted (emulators that never say).
 const ADB_FALLBACK: Duration = Duration::from_secs(1);
+/// How many [`ADB_FALLBACK`]s pass between two looks at an emulator simee launched and runs, once
+/// adb has answered: its log says when the guest booted, and each look is a process per device
+/// (#3928). An adb that fails outright is asked at the usual pace, so that
+/// [`ADB_HARD_FAILS`] is reached before the guest is up.
+const ADB_SELDOM: u32 = 10;
 /// How often adb is asked when it's the only signal, or after the log said boot completed but
 /// adb didn't confirm yet.
 const ADB_RETRY: Duration = Duration::from_millis(250);
@@ -2138,8 +2143,9 @@ impl Device {
     /// (its stdout and stderr are replaced by the log). Boot is detected from emu's own `emu: boot
     /// completed in X s` line, tailed in the log from where this launch began: no process per
     /// poll, and the lag is one poll (50 ms). adb is the fallback for an emulator that never prints
-    /// it (the stock one, an older emu), consulted every [`ADB_FALLBACK`] and once more to confirm
-    /// after the line appears. A child that exits fails the wait at once instead of at the timeout.
+    /// it (the stock one, an older emu), consulted every [`ADB_FALLBACK`], or [`ADB_SELDOM`] of them
+    /// once it answered for simee's emu, and once more to confirm after the line appears. That one
+    /// stays the `adb` program: its server then knows the device, for whoever runs `adb` next. A child that exits fails the wait at once instead of at the timeout.
     fn boot_launching(
         &self,
         android: &Android,
@@ -2256,11 +2262,19 @@ impl Device {
                                 None => Ok(None),
                             };
                         }
-                        Probe::Waiting => adb_seen.see(None, false),
+                        Probe::Waiting => {
+                            adb_seen.see(None, false);
+                            if slow && !printed && r.simee {
+                                next_check = Instant::now() + adb_fallback * ADB_SELDOM;
+                            }
+                        }
                         // adb wasn't asked: what it last said (and its failure streak) stands.
                         Probe::NotAsked => {}
                         Probe::AdbFailed { line, hard } => {
                             adb_seen.see(Some(line), hard);
+                            if slow && !printed && !hard && r.simee {
+                                next_check = Instant::now() + adb_fallback * ADB_SELDOM;
+                            }
                             // A broken adb says nothing about the guest: judge a guest simee runs
                             // by its display, and say why in the timeout if that never settles.
                             console_instead = r.simee && adb_seen.hard_fails >= ADB_HARD_FAILS;
@@ -6095,6 +6109,26 @@ esac
         TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
         d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 3")).expect("boots by adb");
         assert!(adb_runs(&runs) >= 1);
+    }
+
+    /// #3928: each look is a process per device, and the log says when the guest booted.
+    #[test]
+    fn a_booting_simee_device_is_seldom_asked_through_adb() {
+        let f = fixture("boot-seldom");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let (asked, up) = (f.root.join("asked"), f.root.join("up"));
+        broken_adb(&f, &format!("echo x >> {}; [ -e {} ] && echo 1; exit 0", asked.display(), up.display()));
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        let fallback = Duration::from_millis(50);
+        TEST_ADB_FALLBACK.set(Some(fallback));
+        let begun = Instant::now();
+        let script = format!("sleep 1.5; touch {}; echo 'emu: boot completed in 1.5s'; sleep 20", up.display());
+        d.boot_with(&f.android, Duration::from_secs(30), sh(&script)).expect("boots");
+        // The first look, one per ADB_SELDOM fallbacks, then the confirmation and the ANR look.
+        let most = 3 + (begun.elapsed().as_millis() / (fallback * ADB_SELDOM).as_millis()) as usize;
+        let runs = adb_runs(&asked);
+        assert!((3..=most).contains(&runs), "{runs} adb runs in {:?}, at most {most}", begun.elapsed());
     }
 
     /// Replaces the SDK's fake adb with a script that runs `body`.
