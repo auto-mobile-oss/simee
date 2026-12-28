@@ -103,6 +103,7 @@ mod contrast;
 mod db;
 mod devtools;
 mod doctor;
+mod drives;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;

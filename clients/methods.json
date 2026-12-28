@@ -2525,6 +2525,13 @@
       "same_device": true
     },
     {
+      "class": "host",
+      "code": "volume_missing",
+      "meaning": "the drive a directory option or a device is on isn't mounted; nothing was written there",
+      "retryable": true,
+      "same_device": true
+    },
+    {
       "class": "app",
       "code": "app_not_installed",
       "meaning": "the app isn't installed on the device",
