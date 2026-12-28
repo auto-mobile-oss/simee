@@ -31,7 +31,7 @@ A changed `desktop/src/**/*.rs` whose text contains `` `simee `` also reaches `l
 `every_simee_command_in_an_error_parses` reads it at run time (#3951).
 
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`, `mac`,
-`desktop`, `emu`, `streaming`, `kvm`, `arm64`, `ondevice` and `macos` (desktop or emu) as true/false: whether
+`desktop`, `emu`, `streaming`, `kvm`, `arm64`, `ondevice`, `host_app` and `macos` (desktop or emu) as true/false: whether
 the change can affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS
 release build of emu, the streaming tests (the Chromium WHEP playback tests and the MediaMTX job:
 the workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts
@@ -42,7 +42,8 @@ of `lint-test` use: `desktop_mac` skips a shared file `desktop-linux` builds too
 `simee-emu-kvm`'s tests build) or the `kvm-arm64-smoke` job (the crates whose Linux build depends
 on the architecture, the smoke test's crate, and what those build from: the x86_64 `linux` job
 lints and tests the rest the same way) or the on-device builds (`ondevice/` and scripts/ondevice-build.sh:
-the `ondevice-android` job and the iOS step of `lint-test`; no Rust job reads them), and `linux`:
+the `ondevice-android` job and the iOS step of `lint-test`; no Rust job reads them), `host_app`'s end-to-end
+tests (a step of `ondevice-android`, whose Playground they start), and `linux`:
 the x86_64 `linux` job (every workspace file some Linux build can compile, what that code names or
 includes, the scripts ci.yml runs, the lockfile and `.config/`). It also prints `tests`: the workspace crates whose
 tests the change can reach on macOS (the changed crates and every crate that depends on one,
@@ -1219,6 +1220,11 @@ ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|scripts/ondevice
                       r"|crates/sim-prototype/(?:contract|testdata/prototype-spec)/"
                       r"|scripts/ondevice-test-failures\.py$"
                       r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
+# host_app's end-to-end tests (#4487, scripts/ci/host-app.sh), a step of `ondevice-android`, which builds the
+# Playground they start: the method, what it runs on host ART and the pins of what it downloads.
+HOST_APP = re.compile(r"^(crates/emu-(?:hostart|elfload|elfmath)/|crates/emu-sdk/src/(?:hostart|pinned)\.rs$"
+                      r"|crates/sim-(?:core|api)/src/host_(?:app|art|test)(?:_tests)?\.rs$|apps/simee/src/host_app_cli\.rs$"
+                      r"|apps/simee/tests/e2e_host_app\.rs$|scripts/ci/host-app\.sh$|ondevice/android/playground/)")
 CI_YML = ".github/workflows/ci.yml"
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"
                         r"|scripts/ci-scope\.py$)")
@@ -1317,7 +1323,7 @@ def script_scopes(rust_refs, linux_refs=None):
                 continue
             for m in SCRIPT_REF.finditer(read(u)):
                 ref = m.group(0).rstrip(".")
-                if ref in LINT_ONLY or ONDEVICE.match(ref):
+                if ref in LINT_ONLY or ONDEVICE.match(ref) or HOST_APP.match(ref):
                     continue
                 if exists(ref):
                     out.setdefault(ref, set()).update(jobs)
@@ -1339,7 +1345,7 @@ def script_scopes(rust_refs, linux_refs=None):
                 continue  # only shell scripts run what they name; this one merely mentions some
             text = read(user)
             for f in scripts:
-                if f != user and named(text, f) and not out[user] <= out.get(f, set()):
+                if f != user and not HOST_APP.match(f) and named(text, f) and not out[user] <= out.get(f, set()):
                     out.setdefault(f, set()).update(out[user])
                     grew = True
     # What a used script runs from its own directory has to be there.
@@ -1391,7 +1397,7 @@ def names_simee_command(text):
     return any(DESKTOP_SIMEE_CMD in l and '"' in l and not l.lstrip().startswith("//") for l in shipped.splitlines())
 
 
-JOBS = ("lint", "mac", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "linux")
+JOBS = ("lint", "mac", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "host_app", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
 # What a Linux host's own test step runs (scripts/check.sh, `cargo xtask check`): `tests`, except that
@@ -1575,6 +1581,8 @@ def tree_scopes(paths):
             hit |= {"streaming", "streaming_mac"}
         if ONDEVICE.match(p):
             hit.add("ondevice")
+        if HOST_APP.match(p):
+            hit.add("host_app")
         if any(p == r or p.startswith(r + "/") for r in runtime_reads):
             hit.add("linux")
         if p == CI_YML and CI_SCOPES is not None:

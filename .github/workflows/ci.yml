@@ -101,6 +101,7 @@ jobs:
       windows: ${{ steps.windows.outputs.windows }}
       pr_mac: ${{ steps.mac-pr.outputs.pr_mac }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
+      host_app: ${{ steps.scope.outputs.host_app }}
       linux: ${{ steps.scope.outputs.linux }}
       tests: ${{ steps.scope.outputs.tests }}
       # What `ci-ok` expects of every job it needs (scripts/ci/ci-plan.sh, #4116).
