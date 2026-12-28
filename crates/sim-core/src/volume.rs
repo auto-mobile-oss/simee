@@ -66,8 +66,32 @@ pub struct Volume {
     /// A rename replaces a file.
     pub rename: Option<bool>,
     pub fsync: Option<bool>,
+    /// How fast it took a few megabytes, written to the drive. Tried only where it can't clone.
+    pub write_bytes_per_s: Option<u64>,
+    /// The device there that takes the most space, where it can't clone: what one more copy may take.
+    pub largest_device: Option<DeviceSize>,
     /// Why nothing could be tried, if nothing could.
     pub problem: Option<String>,
+}
+
+/// A device and the space its files take.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeviceSize {
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// What one more device costs where its disks are copied: the size of the largest one there, and the time at the
+/// speed just tried. A drive's own cache can make a few megabytes look faster than gigabytes are.
+fn copy_cost(v: &Volume) -> String {
+    let Some(d) = v.largest_device.as_ref().filter(|d| d.bytes > 0) else { return String::new() };
+    let time = match v.write_bytes_per_s.filter(|s| *s > 0).map(|s| d.bytes.div_ceil(s)) {
+        Some(0..=1) => ", about a second".to_owned(),
+        Some(s @ 2..=119) => format!(", about {s} s"),
+        Some(s) => format!(", about {} min", s.div_ceil(60)),
+        None => String::new(),
+    };
+    format!(": {:.1} GB for one like `{}`{time}", d.bytes as f64 / 1e9, d.name)
 }
 
 /// What `v` lacks that `for_what` needs, one finding each; none when it lacks nothing.
@@ -132,7 +156,8 @@ pub fn findings(for_what: Use, v: &Volume) -> Vec<Finding> {
             add("volume_punch", Level::Info, "space a device frees isn't given back there");
         }
         if no(v.clones) {
-            add("volume_clones", Level::Info, "it can't clone files, so a device made from another copies its disks");
+            let what = format!("it can't clone files, so a device made from another copies its disks{}", copy_cost(v));
+            add("volume_clones", Level::Info, &what);
         }
     }
     if matches!(for_what, Use::Sdk | Use::Cache) && no(v.exec) {
@@ -162,6 +187,8 @@ mod tests {
             case_sensitive: yes,
             rename: yes,
             fsync: yes,
+            write_bytes_per_s: None,
+            largest_device: None,
             problem: None,
         }
     }
@@ -175,6 +202,21 @@ mod tests {
         let v = Volume { problem: Some("permission denied".into()), ..good() };
         let f = findings(Use::Avd, &v);
         assert_eq!((f.len(), f[0].id, f[0].status), (1, "volume_untried", Level::Info));
+    }
+
+    #[test]
+    fn a_copied_device_has_its_size_and_time_where_they_are_known() {
+        let text = |bytes, speed| {
+            let largest_device = Some(DeviceSize { name: "Pixel".into(), bytes });
+            let v = Volume { clones: Some(false), largest_device, write_bytes_per_s: speed, ..good() };
+            findings(Use::Avd, &v).remove(0).finding
+        };
+        let ends = |t: String, end: &str| assert!(t.ends_with(end), "{t}");
+        ends(text(5_230_000_000, Some(100_000_000)), "copies its disks: 5.2 GB for one like `Pixel`, about 53 s");
+        ends(text(5_230_000_000, Some(20_000_000)), "about 5 min");
+        ends(text(100_000_000, Some(500_000_000)), "0.1 GB for one like `Pixel`, about a second");
+        ends(text(5_230_000_000, None), "5.2 GB for one like `Pixel`");
+        ends(text(0, Some(1)), "copies its disks");
     }
 
     #[test]

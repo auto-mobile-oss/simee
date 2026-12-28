@@ -110,6 +110,8 @@ extend-ignore-re = [
 ]
 
 [default.extend-identifiers]
+# Android's own field, as `Bundle.toString` prints it (#5637).
+mParcelledData = "mParcelledData"
 # rules_kotlin's kt_kotlinc_options attribute for Kotlin's -opt-in (bazel/android/kotlin/BUILD.bazel).
 x_optin = "x_optin"
 # AccessKit's API name (`NodeRef::labelled_by`), British spelling upstream.

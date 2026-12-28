@@ -400,3 +400,67 @@ fn ios_dismisses_clears_and_replies() {
     let e = iphone(&TWO).call(json!({"action": "tap", "title": "Ada", "button": "Archive"})).expect_err("no such button");
     assert!(e.contains("no button `Archive`; it shows Reply"), "{e}");
 }
+
+/// Three of an app's notifications whose own title and text are a count (#5637): the summary, a
+/// conversation and an inbox.
+struct Styled(Phone);
+
+fn styled() -> Vec<Value> {
+    let note = |key: &str, summary: bool, more: Value| {
+        let mut n = json!({"key": key, "bundle_id": "a.shop", "title": "1 new update", "text": "ada@example.com", "clearable": true,
+            "group_summary": summary, "actions": [], "big_text": null, "lines": [], "conversation_title": null, "entries": []});
+        n.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+        n
+    };
+    let said =
+        json!([{"sender": "Bo", "text": "Order 5518 is packed"}, {"sender": "Ada Lovelace", "text": "Order 5519 is out for delivery"}]);
+    vec![
+        note("g", true, json!({})),
+        note("chat", false, json!({"entries": said})),
+        note("inbox", false, json!({"lines": ["Order 5520 is late"]})),
+    ]
+}
+
+impl Io for Styled {
+    fn observe(&mut self) -> Result<Value, String> {
+        self.0.observe()
+    }
+    fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        if method == "notifications" {
+            // The conversation goes when its row does.
+            let all = styled().into_iter().filter(|n| n["key"] != "chat" || self.0.notes.iter().any(|n| n.0 == "Ada Lovelace"));
+            return Ok(json!({"notifications": all.collect::<Vec<_>>(), "backend_used": "native"}));
+        }
+        self.0.send(method, call)
+    }
+    fn now_ms(&mut self) -> u64 {
+        self.0.now
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        self.0.now += ms;
+    }
+    fn canceled(&mut self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn android_finds_and_acts_on_what_a_style_draws() {
+    let shown: [(&str, &str); 2] = [("1 new update", "ada@example.com"), ("Ada Lovelace", "Order 5519 is out for delivery")];
+    let mut f = Styled(Phone::showing(&shown));
+    let mut call = |p: Value| {
+        let req = Request::parse(&p).expect("reads");
+        run(&mut f, Platform::Android, &p, &req).map(|v| (v, f.0.notes.len()))
+    };
+    for (contains, key) in [("5519", "chat"), ("ada lovelace", "chat"), ("5518", "chat"), ("5520", "inbox")] {
+        let (r, _) = call(json!({"action": "find", "contains": contains})).expect(contains);
+        assert_eq!(r["notification"]["key"], key, "{contains}");
+    }
+    let e = call(json!({"action": "find", "contains": "9999", "timeout_ms": 200})).expect_err("none");
+    assert!(e.contains("`1 new update` (`Ada Lovelace: Order 5519 is out for delivery`)") && e.contains("(`Order 5520 is late`)"), "{e}");
+    // The row that reads as another's title and text is not the inbox's.
+    let e = call(json!({"action": "tap", "contains": "5520"})).expect_err("no row of its own");
+    assert!(e.contains("the shade shows no row for it"), "{e}");
+    let (_, left) = call(json!({"action": "dismiss", "contains": "5519"})).expect("dismissed");
+    assert_eq!(left, 1, "its own row, not the one that shows the count");
+}

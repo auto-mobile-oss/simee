@@ -21,6 +21,27 @@ fn a_probe_of_a_directory_to_come_leaves_nothing_behind() {
 }
 
 #[test]
+fn the_largest_device_is_the_one_whose_files_take_the_most() {
+    let dir = Scratch::new("simee-volume-largest");
+    assert_eq!(largest_device(&dir), None);
+    for (at, len) in [("small.avd/a", 1 << 20), ("big.avd/simee/b", 3 << 20), ("not-a-device/c", 5 << 20)] {
+        let at = dir.join(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, uneven(len)).unwrap();
+    }
+    // A hole takes nothing, where the file system keeps one. On Windows `allocated_bytes` is the length, hole and
+    // all, so a hole that counts must leave the small device the smaller one.
+    let len = if cfg!(unix) { 2 << 20 } else { 1 << 20 };
+    let hole = dir.join("small.avd/hole");
+    File::create(&hole).unwrap().set_len(len).unwrap();
+    let read = std::fs::read(&hole).unwrap();
+    assert!(read.len() as u64 == len && read.iter().all(|b| *b == 0), "a hole reads as zeros");
+    let d = largest_device(&dir).unwrap();
+    assert_eq!(d.name, "big");
+    assert!(d.bytes >= 3 << 20, "{d:?}");
+}
+
+#[test]
 fn a_held_lock_is_told_from_one_that_does_not_work() {
     let dir = Scratch::new("simee-volume-lock");
     let at = dir.join("lock");
@@ -82,6 +103,9 @@ fn every_mounted_file_system() {
         std::fs::remove_dir_all(&avd).unwrap();
         if !matches!(served, Ok(own) if Some(own) == v.sockets) {
             wrong.push(format!("{name}: the screen's socket: {served:?} (true: in the AVD)"));
+        }
+        if v.write_bytes_per_s.is_some() != (v.clones == Some(false)) {
+            wrong.push(format!("{name}: a copy's speed is for where there are no clones: {v:?}"));
         }
         if names(dir) != before {
             wrong.push(format!("{name}: the probe left {:?}", names(dir)));
