@@ -534,7 +534,7 @@ simee plan-run <udid> $PWD/ondevice/ios/Playground/test-plans/playground-discove
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
 `ios-xctestrun` (the placeholder), and `ctrlproxy-<variant>-app`, `-ui-test-runner` and `-xctestrun` for each runner
 variant (`iphone`, `tvos`, `visionos`, `watchos`), `ios-fixture` for each fixture app (`ios:fixtures`, or `ios` with `--bazel`), and with `ios:prototype-agent` (not part of `ios`'s default, so CI's
-on-device step doesn't build it) `prototype-agent-dylib` for AutoMobile's prototype agent (`ondevice/ios/prototype-agent`,
+on-device step doesn't build it, only compiles its Swift with `--test`) `prototype-agent-dylib` for AutoMobile's prototype agent (`ondevice/ios/prototype-agent`,
 an ad-hoc signed simulator dylib for this host's architecture; a few minutes of whole-module Swift, and it needs Xcode's
 Metal Toolchain, `xcodebuild -downloadComponent metalToolchain`, but not xcodegen), which `prototype_launch` inserts.
 simee looks for it in `SIMEE_PROTOTYPE_AGENT`, read from the environment of the process serving the call (a running

@@ -184,6 +184,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "definition" | "frame" if method == "prototype" => Doc,
         // A device frame's id.
         "frame" if method == "prototype_export" => Str,
+        "revision" if method == "prototype_export" => Int,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -1023,6 +1024,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("session_open", &["ttl_s", crate::WITHIN]),
     ("requirement_resolve", &[crate::WITHIN]),
     ("plan_runs", &[crate::WITHIN]),
+    ("prototype_export", &[crate::WITHIN]),
     ("farm_status", &[crate::WITHIN]),
 ];
 

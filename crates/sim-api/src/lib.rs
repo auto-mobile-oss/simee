@@ -335,9 +335,9 @@ pub use sim_camera::device::DeviceKind;
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
 
-/// A parameter `session_open`, `plan_runs` and `farm_status` take from the MCP server for a client
+/// A parameter `session_open`, `plan_runs`, `prototype_export` and `farm_status` take from the MCP server for a client
 /// limited to some devices: `{devices: [id], create?: bool}`, the only devices the session may take (and
-/// whether it may make one), whose runs count or that `headroom` counts. It only narrows a call; no schema lists it.
+/// whether it may make one), whose runs count, whose prototypes were shown or that `headroom` counts. It only narrows a call; no schema lists it.
 pub const WITHIN: &str = "_within";
 
 /// How `pools {name}` and `pool_delete` answer for a pool that isn't there.

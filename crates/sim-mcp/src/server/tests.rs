@@ -322,6 +322,10 @@ fn resources_are_listed_and_read() {
             "sdk-events",
             "db-query",
             "prototype-icons",
+            "prototype-web",
+            "prototype-embed",
+            "prototype-compose",
+            "prototype-swiftui",
             "output"
         ]
     );
