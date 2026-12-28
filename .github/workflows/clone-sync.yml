@@ -53,6 +53,8 @@ jobs:
         include:
           - {what: killed, n: 1}
           - {what: killed, n: 2}
+          - {what: running, n: 1}
+          - {what: many, n: 1}
     env:
       WHAT: ${{ matrix.what }}
     steps:
