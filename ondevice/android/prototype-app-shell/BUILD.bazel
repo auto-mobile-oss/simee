@@ -1,6 +1,7 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
-load(":shell.bzl", "SHELL_DEPS", "SHELL_TEST_DEPS")
+load(":shell.bzl", "SHELL_DEPS", "SHELL_PROGUARD_SPECS", "SHELL_TEST_DEPS")
 
 # docs/bazel.md "On-device Android".
 android_app_module(
@@ -8,6 +9,7 @@ android_app_module(
     application_id = "dev.jasonpearson.automobile.app.template",
     min_sdk = 26,
     debuggable = False,
+    proguard_specs = SHELL_PROGUARD_SPECS,
     # The `base` template's own: its name, modules and capabilities.
     extra_srcs = glob(["src/base/kotlin/**"]),
     assets = glob(["src/base/assets/**"]),
@@ -17,6 +19,49 @@ android_app_module(
     robolectric_sdks = [26, 35],
     test_deps = SHELL_TEST_DEPS,
     deps = SHELL_DEPS,
+)
+
+exports_files(
+    [
+        "attach_entry_test.py",
+        "icon_keep_rules.py",
+        "shell.pro",
+        "shrunk_icons_test.sh",
+    ],
+    visibility = ["//ondevice/android/prototype-app-shell/map:__pkg__"],
+)
+
+genrule(
+    name = "icon_keep_rules",
+    srcs = ["//:ondevice/schemas/prototype-spec-contract.json"],
+    outs = ["generated/icons.pro"],
+    cmd = "python3 $(location icon_keep_rules.py) $< > $@",
+    tools = ["icon_keep_rules.py"],
+    visibility = ["//ondevice/android/prototype-app-shell/map:__pkg__"],
+)
+
+# R8 kept the icons a spec may name, and only those.
+sh_test(
+    name = "shrunk_icons",
+    srcs = ["shrunk_icons_test.sh"],
+    args = [
+        "$(location icon_keep_rules.py)",
+        "$(location //:ondevice/schemas/prototype-spec-contract.json)",
+        "$(locations :prototype-app-shell)",
+    ],
+    data = [
+        "icon_keep_rules.py",
+        ":prototype-app-shell",
+        "//:ondevice/schemas/prototype-spec-contract.json",
+    ],
+)
+
+# R8 kept the method simee's host ART calls by name.
+sh_test(
+    name = "attach_entry",
+    srcs = ["attach_entry_test.py"],
+    args = ["$(locations :prototype-app-shell)"],
+    data = [":prototype-app-shell"],
 )
 
 # What the `map` template is built from too (map/BUILD.bazel).

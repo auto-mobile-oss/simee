@@ -396,3 +396,35 @@ pub unsafe extern "C" fn wcstold(s: *const u32, end: *mut *const u32) -> uint64x
     let text: Vec<u8> = unsafe { wide(s) }.iter().map(|&c| if c < 0x80 { c as u8 } else { 1 }).collect();
     parsed(&text, s, end)
 }
+
+/// A string for a message, or what stands for none.
+pub unsafe fn shown(s: *const c_char) -> String {
+    if s.is_null() { "?".into() } else { unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned() }
+}
+
+/// The one-byte functions, which know ASCII alone in both of Android's locales. EOF is no character.
+macro_rules! ascii {
+    ($($name:ident, $is:expr;)*) => { $(
+        pub extern "C" fn $name(c: c_int) -> c_int {
+            let is: fn(&u8) -> bool = $is;
+            u8::try_from(c).is_ok_and(|c| is(&c)).into()
+        }
+    )* };
+}
+ascii! {
+    isalnum, u8::is_ascii_alphanumeric;
+    isalpha, u8::is_ascii_alphabetic;
+    isdigit, u8::is_ascii_digit;
+    islower, u8::is_ascii_lowercase;
+    isprint, |c| (b' '..=b'~').contains(c);
+    ispunct, u8::is_ascii_punctuation;
+    isspace, |c| matches!(c, b' ' | 9..=13);
+    isupper, u8::is_ascii_uppercase;
+    isxdigit, u8::is_ascii_hexdigit;
+}
+pub extern "C" fn lower(c: c_int) -> c_int {
+    if isupper(c) != 0 { c | 0x20 } else { c }
+}
+pub extern "C" fn upper(c: c_int) -> c_int {
+    if islower(c) != 0 { c & !0x20 } else { c }
+}
