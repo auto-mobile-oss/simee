@@ -830,6 +830,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          many), killed (of those, by SIGKILL)",
     ),
     (
+        "shutdown_all",
+        "within_s?, force?, platform?; Android: sync?; iOS: set?",
+        "Shut every running device of this host down at once and say what became of each, within within_s (10-3600, default 90). \
+         A device a session or a lease holds, and one the stock emulator runs, is left running and named with its reason; force: \
+         true stops those too. Physical and hosted devices are never touched. Answers {devices, stopped, left, stopping, failed, \
+         within_s, ok}, each device {udid, name, platform, state: stopped|left|stopping|failed, ...}. Nothing is killed: one not \
+         down at the limit is `stopping` (writing: true while its emulator writes its disks out), goes on stopping by itself, and \
+         makes ok false. sync as `shutdown`'s. A running server's pools boot their warm devices again within 30 s: stop the server \
+         first (docs/farm.md). Needs no device",
+    ),
+    (
         "erase",
         "device; iOS: backend?(auto|native|stock), set?",
         "Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in \
@@ -1493,12 +1504,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another \
          package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, \
          by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or \
-         #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images and \
-         fonts the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path \
+         #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images, \
+         fonts, video, audio and captions the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path \
          (absolute), by default the smallest that can show the spec, `map` (#4684) for one with a map and `base` for any other, beside simee or in the \
          checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
          simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
-         template can't do (named), media assets, and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
+         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
          https links, iOS",
     ),
     (
@@ -1629,7 +1640,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `label` and `owner` (1-128 characters each, #5516) are names the client finds its sessions by: `sessions` filters on them, and they come back here, there and in the receipt. They give no right to the device: the calls in the session carry `lease.owner` (`session:<id>`), which `owner` also is when the client named none. An `owner` that starts with `session:` is a caller's own session, and names nothing. \
          `system_alert_policy` {mode, match?} (#5512) is the session's answer to system alerts, as the method of that name takes it: it applies to the actions on the device while the session is open, in every process and after a restart, and ends with it. \
          `request_id` (#5478) makes a retry after a lost reply safe: the same id with the same parameters returns the session it opened (`replayed: true`), also after a server restart, and waits for an open of it that is under way; with other parameters it is `request_id_conflict`, and once its session ended, `session_ended`. An open that failed opened nothing, so its id may be tried again. \
-         `reissue: true` with only the `request_id` returns that session and never opens one (`session_not_found`); `requirements` is needed otherwise. Either way a scoped `mcp` token is replaced by a new one. The id is a credential: at least 122 random bits (a version 4 UUID, or 26 random base32 characters), else `invalid_request_id`; only its digest is kept, and nothing shows it. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http` or `simee serve --mcp-http`, which have the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
+         `reissue: true` with only the `request_id` returns that session and never opens one (`session_not_found`); `requirements` is needed otherwise. Either way a scoped `mcp` token is replaced by a new one, and the session's other tokens (`session_token`) end. The new one has a `preauthorized` tool only when this call names it. The id is a credential: at least 122 random bits (a version 4 UUID, or 26 random base32 characters), else `invalid_request_id`; only its digest is kept, and nothing shows it. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false), preauthorized?} (#4282, only through `simee mcp --http` or `simee serve --mcp-http`, which have the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `preauthorized` (#5506) names destructive tools (`clear_container`, `uninstall`, `kill`, ...; default: none) the token runs without a confirmation, on this session's device only; it is taken over `simee serve`'s socket and refused over MCP. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
          Not yet: an app that was installed already and is updated from its path keeps the update. Android and iOS",
     ),
     (
@@ -1645,6 +1656,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "session",
         "Say that a broker session's client is alive (#5119). A client that isn't a one-shot command sends it every 2 s from `session_open` to `session_close`: about 10 s after the last one the session is released, its device reset. \
          It doesn't move the 2-minute idle window, which only calls carrying the session's `owner` do. `simee mcp` and the clients in `clients/` send it themselves. Returns session; `session_ended` when the session is over, and then it is time to stop. Needs no device",
+    ),
+    (
+        "session_token",
+        "session, toolsets?, tools_disabled?, ttl_s?, inline_token?, preauthorized?",
+        "Another bearer token for a session `session_open {mcp}` opened (#5506), on the same MCP endpoint and device: a harness keeps the first token and hands its agent this one. It starts from the first \
+         token's rules and only narrows them, also to those of the MCP client that asks: `toolsets` within that token's, `tools_disabled` on top of its own. It ends with the session, when `session_open` is retried or reissued by its `request_id`, or after `ttl_s` seconds if that is sooner (default: the session's end). What is asked for beyond the first token is left out, not refused: `tools` lists what the token can use, and `dropped` the tools of the \
+         `toolsets` asked for that it can't. Returns session, device, tools, dropped, ttl_s when given, and `mcp` {url, token_file}: the token is in the 0600 file, and in the reply as `mcp.token` only with `inline_token: true`. `preauthorized` names tools the session was opened with preauthorized that this token keeps (default: none), over the socket only. Only the front that opened the session (`simee mcp --http`, `simee serve --mcp-http`) \
+         can answer. A session's own token can't call it. Needs no device",
     ),
     (
         "session_status",
@@ -2397,7 +2416,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or \
          {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-3600000: the prototype's clock steps on without waiting; returns fired), \
          event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call \
-         answers: {result} or {error: {code, message?}}; for mediaLibrary.pick and camera.capture result is {files: [absolute host paths]}, 1 to 64 and exactly one, .png, .jpg, .webp, .mp4 or .webm, which are put on the device first as media items: returns items). battery, power, audio and connectivity.changed take the values \
+         answers: {result} or {error: {code, message?}}; for mediaLibrary.pick and camera.capture result is {files: [absolute host paths]}, 1 to 64 and exactly one, .png, .jpg, .webp, .mp4 or .webm, and for audioRecorder.stop exactly one .m4a, .mp3 or .ogg; they are put on the device first as media items: returns items). battery, power, audio and connectivity.changed take the values \
          to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, \
          and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: \
          [{uuid, characteristics?: [{uuid, properties, value? (hex)}]}]}]}) that ble.* calls then answer from, ble.notification {device, characteristic, value (hex)} sends a value and ble.connection {device, connection: disconnected} drops a link. auth.sessionExpired (data {}) ends a fake sign-in, and an auth.signIn outcome {result: {userId}} signs that account in. In the fake store a commerce.purchase outcome {result: {status: purchased|deferred|pending, transactionId?}} buys without its sheet, commerce.entitlementsChanged {transactionId, resolution: approved|declined} settles a deferred or pending one, and {productId, change: renew|expire|refund|gracePeriod|billingRetry} changes what is held. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
@@ -2411,9 +2430,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          {room: '/rooms/{item:/room}', frame, on?: [POST|PUT|PATCH]}}, actors?: [{on: {route: 'POST /path/:id'}|every+maxRuns, afterMs?, do: [{afterMs?, append|update|remove: \
          collection, id?, value?}]}]}; it replaces the device's backend of that id and closes its channels, and returns {backend: {id, origin, collections, ...}}. mock_backends on show: \
          {backend_id: definition}, defined first. backend_log (backend_id, since?): {backend_log}, the requests and room frames seen, the latest 200. publish (backend_id, room, frame) \
-         speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. media (#4055): op on the device media items of the shown prototype id (what an answered pick or capture gave it; each has a media: id the device mints, and \
-         goes with the prototype). list: {items}. pull: item (its id, or its thumbnail id) and path, written byte for byte: {bytes, sha256}. inject: files (as for a pick), and into, a /data pointer the one item, or the list, is written \
-         to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. serve (id?): a web page of the device's prototypes in this process, on 127.0.0.1 behind a random token in its address, \
+         speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. media (#4055): op on the device media items of the shown prototype id (what an answered pick or capture gave it, and what audioRecorder recorded; each has a media: id the device mints, and \
+         goes with the prototype). list: {items}. pull: item (its id, or its thumbnail id) and path, written byte for byte: {bytes, sha256}. inject: files (as for a pick, audio too), and into, a /data pointer the one item, or the list, is written \
+         to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image or audio is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. serve (id?): a web page of the device's prototypes in this process, on 127.0.0.1 behind a random token in its address, \
          that a browser reloads by itself on each show and patch: {preview: {running, url (the list), page_url (id's), port}}; add &frame=<a prototype_export frame> to page_url for another \
          device frame. It ends on stop, with this process, or after 30 minutes with no page open. One connection per device, kept between calls; a broken one is reported and dropped, never \
          replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
@@ -4321,6 +4340,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "app_export",
     "app_import",
     "shutdown",
+    "shutdown_all",
     // Device state, on Android over adb and the AVD's disks (#418).
     "erase",
     // A device back at its baseline in place (#2464).
@@ -4589,6 +4609,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_token",
     "session_status",
     "session_watch",
     "sessions",
@@ -6199,7 +6220,7 @@ trait Booter: Send + Sync + 'static {
 }
 
 #[derive(Clone)]
-struct Fleet {
+pub(crate) struct Fleet {
     android: sim_android::Android,
     /// The caller's iOS device set: a thread's own session works in it, not the default set.
     ios_set: Result<Option<String>, String>,
@@ -6210,7 +6231,7 @@ struct Fleet {
 }
 
 impl Fleet {
-    fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
+    pub(crate) fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
         std::sync::Arc::new(Fleet {
             android: s.android.backend().clone(),
             ios_set: s.ios.set(),
@@ -6219,7 +6240,11 @@ impl Fleet {
         })
     }
 
-    fn session(&self) -> Session {
+    pub(crate) fn android(&self) -> &sim_android::Android {
+        &self.android
+    }
+
+    pub(crate) fn session(&self) -> Session {
         let mut s = Session::with_android(self.android.clone());
         s.ios.use_set(self.ios_set.clone());
         s.android.check_guest = self.check_guest;
@@ -6853,6 +6878,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         "ready" => crate::ready::call(s),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
+        // Lists the devices and shuts each down through the table; names none itself (#5618).
+        m if crate::shutdown_all::is_method(m) => crate::shutdown_all::call(s, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
         m if crate::journal::is_method(m) => crate::journal::call(s, m, p),
         // Records what it replaces under a lease, put back when the lease ends (#2463).
@@ -11084,7 +11111,7 @@ pub(crate) mod tests {
             "requirement_resolve" | "session_open" => {
                 vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))]
             }
-            "session_close" | "session_heartbeat" | "session_status" => vec![("session", json!("nosuchsession"))],
+            "session_close" | "session_heartbeat" | "session_token" | "session_status" => vec![("session", json!("nosuchsession"))],
             // `bundle_id`, and `kind` for a request: no app is connected to the channel.
             "sdk_capabilities" => vec![("bundle_id", json!("com.example.app"))],
             "sdk_request" => vec![("bundle_id", json!("com.example.app")), ("kind", json!("screen_identity"))],
@@ -11374,6 +11401,7 @@ pub(crate) mod tests {
             "wants a `device`, an `output` and a `script` or a `demo`, and renders frames on a clock: scene_record/tests.rs runs it",
         ),
         ("shutdown", "signals the advertised process, which is this one"),
+        ("shutdown_all", "signals the advertised processes, this one among them: shutdown_all.rs runs it on ones that exit"),
         ("delete", "refuses a running device before it reads parameters"),
         ("create", "its required parameters depend on `platform`, and it creates a device"),
         ("clone", "creates a device from a golden that has booted"),

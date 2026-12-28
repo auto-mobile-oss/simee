@@ -6920,6 +6920,27 @@ class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
     owner_gone_s: float
 
 
+class _SessionTokenResult(TypedDict):
+    device: str
+    dropped: List[str]
+    mcp: SessionTokenResultMcp
+    session: str
+    tools: List[str]
+
+
+class SessionTokenResult(_SessionTokenResult, total=False):
+    ttl_s: float
+
+
+class _SessionTokenResultMcp(TypedDict):
+    token_file: str
+    url: str
+
+
+class SessionTokenResultMcp(_SessionTokenResultMcp, total=False):
+    token: str
+
+
 class _SessionWatchResult(TypedDict):
     cursor: str
     events: List[SessionWatchResultEventsItem]
@@ -7113,6 +7134,32 @@ class ShareSheetResultTargetsItem(_ShareSheetResultTargetsItem, total=False):
     app_id: str
     position: Dict[str, Any]
     suggested: bool
+
+
+class ShutdownAllResult(TypedDict):
+    devices: List[ShutdownAllResultDevicesItem]
+    failed: float
+    left: float
+    ok: bool
+    stopped: float
+    stopping: float
+    within_s: float
+
+
+class _ShutdownAllResultDevicesItem(TypedDict):
+    name: str
+    platform: Literal["android", "ios"]
+    state: Literal["stopped", "left", "stopping", "failed"]
+    udid: str
+
+
+class ShutdownAllResultDevicesItem(_ShutdownAllResultDevicesItem, total=False):
+    error: str
+    ms: float
+    reason: str
+    sync_error: str
+    synced: bool
+    writing: bool
 
 
 class ShutdownResult(TypedDict, total=False):

@@ -139,7 +139,7 @@ R=$2
 while [ "$1" != --main ]; do shift; done
 printf '%s\n' "$@" > args
 cp "$8" given-steps
-cp "$9" given-reviewed
+cp "${10}" given-reviewed
 echo '{"event":"started","package":"a.b","activity":"a.b.Main","ms":3,"stood_in":[]}' >> "$R"
 echo '{"event":"step","ok":true}' >> "$R"
 echo '{"event":"done"}' >> "$R"
@@ -149,20 +149,21 @@ echo '{"event":"done"}' >> "$R"
         assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err());
         let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
         let out = run(&Request {
-            runtime: &runtime,
-            framework: &framework(),
-            resources: Path::new("/fw/framework-res.apk"),
-            native: &native,
+            host: Host {
+                runtime: &runtime,
+                framework: &framework(),
+                resources: Path::new("/fw/framework-res.apk"),
+                native: &native,
+                sandbox: None,
+                canceled: &|| false,
+            },
+            stubs: Path::new("/x/missing.so"),
             work: &work,
             apk: Path::new("/x/app.apk"),
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             strict: Some("service a.B.c\n"),
-            sandbox: None,
-            timeout: Duration::from_secs(20),
-            output_limit: 1024,
-            on_start: &|_| {},
-            canceled: &|| false,
+            limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
         .expect("runs");
         assert_eq!(host_app::parse(&out.results).status(&out.ending, 1), "done", "{}", String::from_utf8_lossy(&out.output));
@@ -171,6 +172,7 @@ echo '{"event":"done"}' >> "$R"
         let args: Vec<&str> = args.lines().collect();
         assert_eq!(args[..5], ["--main", MAIN, native.library.to_str().expect("utf8"), "/fw/framework-res.apk", "/x/app.apk"]);
         assert_eq!(args[5], "", "the launcher's activity");
+        assert_eq!(args[8], "/x/missing.so");
         assert!(read("given-steps").contains(&*screenshot(&work, 0).to_string_lossy()), "its picture stays in the run's folder");
         assert_eq!(read("given-reviewed"), "service a.B.c\n");
     }

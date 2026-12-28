@@ -138,7 +138,8 @@ fn stamp(p: &Value, key: &dyn Fn() -> Result<AppKey, String>) -> Result<Value, S
     let opaque = |c: Option<u32>| c.map(app_icon::over_white);
     let (background, splash) = (opaque(app.icon_background), opaque(app.splash));
     let (layers, icon) = icon(str_param(p, "icon"), &files, &app.label, background.unwrap_or(TEMPLATE_BACKGROUND))?;
-    let assets: Vec<(&str, &[u8])> = files.iter().map(|(id, _, bytes)| (id.as_str(), bytes.as_slice())).collect();
+    let playable = |mime: &str| mime.starts_with("video/") || mime.starts_with("audio/");
+    let assets: Vec<(&str, &[u8], bool)> = files.iter().map(|(id, mime, bytes)| (id.as_str(), bytes.as_slice(), !playable(mime))).collect();
     let text = spec.to_string();
     let unsigned = template
         .stamp(&Stamp {

@@ -68,6 +68,18 @@ fn a_spec_with_a_map_is_an_app_of_the_map_template() {
 }
 
 #[test]
+fn a_clip_is_in_the_app_unpacked() {
+    let host = Host::new();
+    // Zeros after the header: a packed copy would be far smaller.
+    let clip = [b"\0\0\0\x18ftypisom".as_slice(), &[0; 4096]].concat();
+    std::fs::write(host.at("clip.mp4"), &clip).unwrap();
+    let out = host.stamp(&spec("a"), json!({"assets": [{"id": "clip", "path": host.at("clip.mp4")}]})).unwrap();
+    assert_eq!((&out["assets"], host.file("assets/prototype/assets/clip")), (&json!(["clip"]), clip.clone()));
+    let apk = std::fs::read(out["path"].as_str().unwrap()).unwrap();
+    assert!(apk.windows(clip.len()).any(|w| w == clip), "stored as it is");
+}
+
+#[test]
 fn a_spec_becomes_a_signed_app_of_its_own() {
     let host = Host::new();
     let mut spec = spec("news-reader");

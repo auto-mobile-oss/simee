@@ -41,8 +41,8 @@ pub struct Stamp<'a> {
     pub icon: Option<&'a Layers>,
     /// `spec.json`.
     pub spec: &'a str,
-    /// The spec's images and fonts, by id.
-    pub assets: &'a [(&'a str, &'a [u8])],
+    /// The spec's files, by id, and whether to pack each: a player seeks in one that isn't.
+    pub assets: &'a [(&'a str, &'a [u8], bool)],
 }
 
 /// The template app, read and checked.
@@ -106,8 +106,8 @@ impl<'a> Template<'a> {
         // Android 11 and later map the table from the file, so it is never packed.
         out.put(RESOURCES, table.into_bytes(), false)?;
         out.put(&format!("{PAYLOAD}spec.json"), s.spec.as_bytes().to_vec(), true)?;
-        for (id, bytes) in s.assets {
-            out.put(&format!("{PAYLOAD}assets/{id}"), bytes.to_vec(), true)?;
+        for (id, bytes, pack) in s.assets {
+            out.put(&format!("{PAYLOAD}assets/{id}"), bytes.to_vec(), *pack)?;
         }
         out.write()
     }
@@ -247,7 +247,7 @@ mod tests {
             splash: Some(0xff44_5566),
             icon,
             spec: r#"{"id":"news-reader"}"#,
-            assets: &[("logo.png", PNG)],
+            assets: &[("logo.png", PNG, true)],
         }
     }
 

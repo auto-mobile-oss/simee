@@ -6903,6 +6903,23 @@ type SessionStatusResultLiveness struct {
 	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
+// SessionTokenResult is part of a result.
+type SessionTokenResult struct {
+	Device  string                `json:"device"`
+	Dropped []string              `json:"dropped"`
+	Mcp     SessionTokenResultMcp `json:"mcp"`
+	Session string                `json:"session"`
+	Tools   []string              `json:"tools"`
+	TtlS    *float64              `json:"ttl_s,omitzero"`
+}
+
+// SessionTokenResultMcp is part of a result.
+type SessionTokenResultMcp struct {
+	Token     *string `json:"token,omitzero"`
+	TokenFile string  `json:"token_file"`
+	Url       string  `json:"url"`
+}
+
 // SessionWatchResult is part of a result.
 type SessionWatchResult struct {
 	Cursor         string                         `json:"cursor"`
@@ -7092,6 +7109,33 @@ type ShareSheetResultTargetsItem struct {
 	Position  map[string]any `json:"position,omitzero"`
 	Suggested *bool          `json:"suggested,omitzero"`
 	Title     string         `json:"title"`
+}
+
+// ShutdownAllResult is part of a result.
+type ShutdownAllResult struct {
+	Devices  []ShutdownAllResultDevicesItem `json:"devices"`
+	Failed   float64                        `json:"failed"`
+	Left     float64                        `json:"left"`
+	Ok       bool                           `json:"ok"`
+	Stopped  float64                        `json:"stopped"`
+	Stopping float64                        `json:"stopping"`
+	WithinS  float64                        `json:"within_s"`
+}
+
+// ShutdownAllResultDevicesItem is part of a result.
+type ShutdownAllResultDevicesItem struct {
+	Error *string  `json:"error,omitzero"`
+	Ms    *float64 `json:"ms,omitzero"`
+	Name  string   `json:"name"`
+	// One of "android", "ios".
+	Platform string  `json:"platform"`
+	Reason   *string `json:"reason,omitzero"`
+	// One of "stopped", "left", "stopping", "failed".
+	State     string  `json:"state"`
+	SyncError *string `json:"sync_error,omitzero"`
+	Synced    *bool   `json:"synced,omitzero"`
+	Udid      string  `json:"udid"`
+	Writing   *bool   `json:"writing,omitzero"`
 }
 
 // ShutdownResult is part of a result.

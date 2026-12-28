@@ -147,7 +147,9 @@ the result itself.
 | Links | `amp-<id>://` opens the app at the spec's `links`. An id with anything but lowercase letters, digits and single dashes, or one that ends like a digest, gets the digest in its scheme too |
 | Signature | APK Signature Schemes v2 and v3, with an RSA key simee makes on first use in `prototype-apps/` in its state directory, readable by you alone. Deleting it means uninstalling the apps before a new stamp installs |
 
-`--asset id=path` gives an image or font the spec names; the result lists the ones not given in `assets_missing`.
+`--asset id=path` gives an image, font, video, audio or captions file the spec names; the result lists the ones
+not given in `assets_missing`. The limits are `show`'s, so an app holds at most 128 MiB of media. Video and audio
+are stored unpacked, so a player can seek in them.
 A stamped spec can be up to 4 MiB.
 
 simee picks the template from the capabilities the spec needs, out of a table in `sim_core::prototype_template`, and
@@ -170,8 +172,9 @@ It is refused, with nothing written, when:
 
 - the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders; a map, when
   `--template` names `base`);
+- the spec records: an app doesn't have `audioRecorder` yet, and the error names `prototype_platform_audioRecorder_v1`;
 - `requires.background` names work that needs a foreground service;
-- an asset is video, audio, captions or a shader;
+- an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
 
 What this doesn't do yet:
@@ -281,6 +284,7 @@ device. It works the same way on Android and on iOS simulators:
 | `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
 | `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
 | `call: mediaLibrary.pick` or `camera.capture` with `outcome: {result: {files: [...]}}` | the next one gets those host files, as device media items (below) |
+| `call: audioRecorder.stop` with `outcome: {result: {files: [...]}}` | the next one gets that audio file as its recording ("Voice notes" below) |
 
 A simulated value holds over later readings of the device, in that prototype alone, until `{}` or the
 next `show`. `status` reports the module's mode as `simulated`, and events and call results made
@@ -291,7 +295,7 @@ changes nothing.
 
 A pick or a capture gives a prototype *device media items* (#4055). An item is an object in `/data`:
 `{asset, kind, mimeType, width, height, bytes, durationMs, name, source, createdAt, thumbnail}`, without
-the fields it has no value for. `asset` is its id, `media:` and a UUID the device mints, and `thumbnail`
+the fields it has no value for. `source` is `injected` for a host's file and `microphone` for a voice note. `asset` is its id, `media:` and a UUID the device mints, and `thumbnail`
 that id with `/thumb`: a JPEG of at most 512 pixels. A spec shows one with `{"type": "image", "asset":
 {"data": "/photo/asset"}}`, a tab with `"image": {"data": "/photo/thumbnail"}`, a repeat row with
 `"asset": "{item.thumbnail}"`. simee refuses a spec or a patch that names a `media:` id itself.
@@ -316,14 +320,14 @@ a spec with a `cameraPreview` is refused.
 | --- | --- |
 | `list` | `items`, oldest first |
 | `pull` with `item` and `path` | writes the item's bytes, or its thumbnail's, to an absolute host path; returns `bytes` and `sha256` |
-| `inject` with `files` | makes items without a call; `into: "/data/photo"` writes the item there, or the list of several |
+| `inject` with `files` | makes items without a call, from the files above or from `.m4a`, `.mp3` or `.ogg` audio; `into: "/data/photo"` writes the item there, or the list of several |
 | `remove` with `item` | deletes one |
 
 The files travel as [video and audio](#video-audio-and-captions) do, with `item: true` in the `begin`, which
 also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, name}` then moves the upload into
 the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
-An image is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
-full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM: such an
+An image or a recording is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
+full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM or Ogg: such an
 item has no size, duration or thumbnail there. No node plays a video item yet: a
 `videoPlayer` whose source names one stops with `source_not_found`.
 
@@ -335,6 +339,42 @@ CtrlProxy and the prototype agent of `prototype_launch` take items and advertise
 `prototype_platform_mediaLibrary_v1`, `_camera_v1`, `_camera_capture_v1` and `_media_items_v1`. ProtoViewer, the iOS
 Viewer, saved prototypes and stamped apps don't: no host hands those files, and they have no other way to
 get a picture.
+
+### Voice notes
+
+A spec with `audioRecorder` in `requires.platform` and the `microphone` permission records what the device
+hears (#4055). `audioRecorder.start` opens the microphone, `audioRecorder.stop` with `"into": "/data/note"`
+writes the recording there as a device media item (mono AAC, `audio/mp4`, `source: microphone`), and
+`audioRecorder.cancel` throws it away. `media {op: pull}` copies it to the host.
+
+- `/platform/audioRecorder` has `status`, `level` (the loudest sample since the last reading, 0 to 1) and
+  `elapsedMs`, ten times a second while it records. `audioRecorder.statusChanged` fires when the status changes, not for each reading.
+- `maxDurationMs` is at most 300000, five minutes, which is also the default. At the limit the microphone
+  closes and the recording waits for `stop`; another `start` drops it.
+- One recording runs at a time on the device. A second `start` fails with `too_many_in_flight`, and a `stop` with
+  nothing recorded with `unavailable`.
+- When the prototype leaves the screen or the device locks, the microphone closes and the recording waits for
+  `stop`. `start` is `unavailable` until it is back.
+- A dismissal, another `show`, a lost connection and a patch that leaves no `audioRecorder.stop` in the spec
+  close the microphone and delete an unfinished recording. A `persistent` prototype records on without a connection,
+  up to the limit.
+- Without the permission `start` fails with `permission_denied`, and the status says so. CtrlProxy can't show
+  Android's dialog from an overlay: grant it with `adb shell pm grant dev.jasonpearson.automobile.ctrlproxy
+  android.permission.RECORD_AUDIO`. iOS doesn't record yet.
+
+To do without a microphone, answer the calls:
+
+```json
+{"action": "simulate", "id": "draft", "call": "audioRecorder.start", "outcome": {"result": {}}}
+{"action": "simulate", "id": "draft", "call": "audioRecorder.stop", "outcome": {"result": {"files": ["/Users/me/note.m4a"]}}}
+```
+
+The first shows `recording` and opens no microphone. The second takes exactly one `.m4a`, `.mp3` or `.ogg` file, and ends a real
+recording if one runs. The level can't be simulated. On simee's own Android emulator `mic_source {source:
+"tone"}` gives the guest a sound to record.
+
+CtrlProxy advertises `prototype_platform_audioRecorder_v1`. The iOS agent, ProtoViewer, the iOS Viewer, saved
+prototypes and stamped apps don't record.
 
 ## Bluetooth Low Energy
 
