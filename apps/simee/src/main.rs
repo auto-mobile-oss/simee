@@ -444,7 +444,7 @@ enum Cmd {
         #[arg(long)]
         shaped: bool,
         /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls
-        /// included (default 120; 900 for Android in software mode).
+        /// included (default 300; 900 for Android in software mode).
         #[arg(long)]
         timeout: Option<u64>,
         /// iOS: also wait until the device is quiet (its processes' foreground CPU under 10 % of a
@@ -693,6 +693,20 @@ enum Cmd {
     /// host path in it; prints its sizes. Android: an AVD's simee disks; iOS: a simulator's data
     /// directory, without its caches.
     Export { device: String, to: String },
+    /// Move a shut-down Android virtual device to another AVD directory, on any volume. Shows the
+    /// plan (sizes, free space, what the file system can do); with `--run`, moves it. A move that
+    /// was interrupted is finished by the same command.
+    Relocate {
+        device: String,
+        /// The AVD directory to move it to, as `--avd-dir` takes it.
+        to: String,
+        /// Move it; without this, only the plan is shown.
+        #[arg(long)]
+        run: bool,
+        /// Print the result as one JSON document.
+        #[arg(long)]
+        json: bool,
+    },
     /// Pack one app into a portable bundle (a .tar file, else a new directory): `--include` names
     /// the parts (binary, data, prefs, external; default binary and data). Android: the APKs and
     /// the data directory as tar with owner and mode, over run-as or root (`--root` lets it run
@@ -4122,14 +4136,49 @@ fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Runs one device command and prints its result to `out` (and an in-device program's stderr to
-/// `err`).
-/// `boot`'s `timeout_s`: the flag when given; else 120 s, except in software mode, where nothing is sent
-/// and the API's 900 s default applies.
-fn boot_timeout(flag: Option<u64>, software: bool) -> Option<u64> {
-    flag.or(if software { None } else { Some(120) })
+/// How long `boot` stays silent before it says what it waits for, and how long between two such lines.
+const BOOT_SILENCE: Duration = Duration::from_secs(120);
+const BOOT_REMINDER: Duration = Duration::from_secs(60);
+
+/// Says on stderr that `boot` of `device` still waits, until dropped: a hang must not look silent (#5616).
+struct BootReminder {
+    /// The thread ends when this drops.
+    _stop: Option<std::sync::mpsc::Sender<()>>,
 }
 
+impl BootReminder {
+    fn start(device: &str) -> BootReminder {
+        let device = device.to_owned();
+        Self::with(BOOT_SILENCE, BOOT_REMINDER, move |waited| {
+            let what = sim_android::Android::from_env().boot_waits_for(&device);
+            eprintln!("{}", still_booting_line(&device, waited, what.as_deref()));
+        })
+    }
+
+    /// Calls `say` with the time waited, first after `silence` and then every `again`.
+    fn with(silence: Duration, again: Duration, say: impl Fn(Duration) + Send + 'static) -> BootReminder {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        let run = move || {
+            let mut next = silence;
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(next) {
+                say(started.elapsed());
+                next = again;
+            }
+        };
+        // No thread: a silent boot, as before.
+        BootReminder { _stop: std::thread::Builder::new().name("boot-reminder".into()).spawn(run).ok().map(|_| tx) }
+    }
+}
+
+/// What `boot` prints while it waits. `what`: what it waits for, when that is known.
+fn still_booting_line(device: &str, waited: Duration, what: Option<&str>) -> String {
+    let what = what.unwrap_or("the device to boot");
+    format!("simee: {device}: after {} s, still waiting for {what}; `--timeout` sets how long at most", waited.as_secs())
+}
+
+/// Runs one device command and prints its result to `out` (and an in-device program's stderr to
+/// `err`).
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     let set = transport.set.clone();
     let mut call = |method: &str, params: Value| transport.call(method, params);
@@ -4316,7 +4365,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
             let mut params = json!({"device": device, "env": env, "shaped": shaped});
-            if let Some(t) = boot_timeout(timeout, sim_android::software_mode()) {
+            if let Some(t) = timeout {
                 params["timeout_s"] = json!(t);
             }
             // Only when asked, so `boot` sends what it always has to an Android device (which
@@ -4356,7 +4405,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     params[key] = json!(camera_source(&source));
                 }
             }
-            let timed = call("boot", params)?;
+            let timed = {
+                let _reminder = BootReminder::start(&device);
+                call("boot", params)?
+            };
             // What the boot waited out on the way (an Android ANR dialog after boot, #2403).
             if let Some(note) = timed["note"].as_str() {
                 writeln!(err, "{note}")?;
@@ -4665,6 +4717,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let caches = items(&r["left_out"]).len();
             if caches > 0 {
                 writeln!(err, "simee: left out the contents of {caches} cache and tmp directories")?;
+            }
+        }
+        Cmd::Relocate { device, to, run, json } => {
+            let mut params = json!({"device": device, "to": absolute(&to)});
+            let mut r = call("relocate", params.clone())?;
+            if run {
+                params["dry_run"] = json!(false);
+                params["plan_token"] = r["plan_token"].clone();
+                r = call("relocate", params)?;
+            }
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                writeln!(out, "{}", relocate_text(&r))?;
             }
         }
         Cmd::AppExport { device, bundle_id, to, include, root } => {
@@ -7597,6 +7663,23 @@ fn runtime_text(r: &Value) -> String {
     format!("{name} ({version} - {build}) - {id}{note}\n{fix}")
 }
 
+/// `relocate`'s plan or result for a person.
+fn relocate_text(r: &Value) -> String {
+    let size = |k: &str| r[k].as_u64().map_or_else(|| "unknown".to_owned(), sim_core::storage::human_bytes);
+    let (from, to) = (text(&r["from"]), text(&r["to"]));
+    if r["executed"] == json!(true) {
+        return format!("moved {} to {to}\n{}", text(&r["device"]), text(&r["note"]));
+    }
+    let how = match (r["resumes"] == json!(true), r["clones"] == json!(true), r["keeps_holes"] == json!(true)) {
+        (true, ..) => "finishes a move that was interrupted",
+        (_, true, _) => "clones the files, so it takes no space",
+        (_, _, true) => "copies the files",
+        _ => "copies the files at full size: the file system there keeps no holes",
+    };
+    let end = r["blocked"].as_str().map_or_else(|| "nothing was moved; run it with --run".to_owned(), |b| format!("can't move it: {b}"));
+    format!("{from}\n-> {to}\n{} on disk; needs {}, {} free; {how}\n{end}", size("bytes"), size("needs_bytes"), size("free_bytes"))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -7627,11 +7710,19 @@ mod tests {
     }
 
     #[test]
-    fn boot_waits_120_s_unless_given_or_in_software_mode() {
-        assert_eq!(super::boot_timeout(None, false), Some(120));
-        assert_eq!(super::boot_timeout(None, true), None, "the API's 900 s applies");
-        assert_eq!(super::boot_timeout(Some(30), false), Some(30));
-        assert_eq!(super::boot_timeout(Some(30), true), Some(30));
+    fn a_long_boot_says_that_it_still_waits_and_for_what() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ms = std::time::Duration::from_millis;
+        let reminder = super::BootReminder::with(ms(30), ms(10), move |waited| _ = tx.send(waited));
+        let first = rx.recv_timeout(ms(30_000)).expect("first line");
+        assert!(first >= ms(30), "{first:?}");
+        assert!(rx.recv_timeout(ms(30_000)).expect("again") > first);
+        drop(reminder);
+        while rx.recv_timeout(ms(30_000)).is_ok() {}
+        assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected), "it ends with the boot");
+        let line = super::still_booting_line("pixel", ms(120_400), Some("its emulator to start"));
+        assert_eq!(line, "simee: pixel: after 120 s, still waiting for its emulator to start; `--timeout` sets how long at most");
+        assert!(super::still_booting_line("iPhone", ms(180_000), None).contains("180 s, still waiting for the device to boot"));
     }
 
     #[test]
@@ -8750,6 +8841,7 @@ mod tests {
             "frames",
             "profile",
             "clone",
+            "relocate",
             "export",
             "import",
             "app_export",

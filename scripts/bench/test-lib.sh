@@ -235,16 +235,19 @@ printf '%s\n' "emu: gfxstream renderer from /sdk/simee/renderer-fork/simee-1/lib
   "emu: gfxstream renderer from /sdk/emulator/lib64 (r37.3.10)" "emu: boot completed in 9.1s" >"$ran"
 check "emu_not_simees_renderer: not simee's own, nor Google's asked for by name" "$(no_if emu_not_simees_renderer "$ran")"
 
-# A whole android_boot: a fake emu prints its line and waits; the fake adb says the device is booted.
-printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) echo 1 ;; esac\n' >"$BENCH_ADB"
+# A whole android_boot: a fake emu prints its line and waits; the fake adb says the device is booted
+# once emu has, or a slow machine would read the log before the line is in it.
+# shellcheck disable=SC2016 # the fake's variable expands when it runs
+printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) [ ! -e "%s" ] || echo 1 ;; esac\n' "$work/booted" >"$BENCH_ADB"
 BENCH_EMU="$work/emu"
 BENCH_SDK="$work"
 # shellcheck disable=SC2016 # the fake's variable expands when it runs
-printf '#!/bin/sh\necho "source=$SIMEE_RENDERER_SOURCE board=$EMU_X86_BOARD qemu=$EMU_QEMU"\ncat "%s"\nexec sleep 30\n' "$work/says" >"$BENCH_EMU"
+printf '#!/bin/sh\necho "source=$SIMEE_RENDERER_SOURCE board=$EMU_X86_BOARD qemu=$EMU_QEMU"\ncat "%s"\n: >"%s"\nexec sleep 30\n' "$work/says" "$work/booted" >"$BENCH_EMU"
 chmod +x "$BENCH_EMU"
 BENCH_TRACK_WAIT=2
 boot_once() ( # [arm]: its status, in a subshell: bench_die exits
   BENCH_PIDS=()
+  rm -f "$work/booted"
   trap 'kill "$BOOT_PID" 2>/dev/null' EXIT
   SIMEE_RENDERER_SOURCE=fork BOOT_TIMEOUT=20 android_boot "${1:-emu}" avd 5700 "$work/boot.log" 2>"$work/boot.err"
 )

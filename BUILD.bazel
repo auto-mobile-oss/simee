@@ -105,6 +105,8 @@ filegroup(
 filegroup(
     name = "simee_mcp_repo_files",
     srcs = [
+        "clients/go/methods.go",
+        "clients/go/results.go",
         "clients/methods.json",
         "clients/python/src/simee/_methods.py",
         "clients/python/src/simee/results.py",

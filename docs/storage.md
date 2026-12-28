@@ -247,6 +247,49 @@ gone still works). Marks live in `<state dir>/storage/marks.json`. An AVD can al
 `config.ini` as `simee.created_by=test`. A marks file that doesn't parse stops every reclaim
 until it is fixed, rather than forgetting what was kept.
 
+## File systems
+
+simee's directories can be on any mounted drive (options: [api.md](api.md)). `simee doctor` tries each one with small files, which it
+removes again, and names what is missing. Its `volumes` rows (in `--json`) have every answer.
+
+| Missing there | What happens |
+|---|---|
+| Clones | A device made from another copies its disks: slower, and it takes the space |
+| Holes (exFAT, HFS+) | Every disk takes its full size at once |
+| Giving space back | Works; what a device frees stays taken |
+| File locks | `emu` starts no device there, because two emulators could corrupt its disks |
+| Unix sockets (exFAT) | A device's screen is served from the run directory instead. A camera there can't show another device's screen |
+| Private files (exFAT, and drives macOS ignores ownership on) | Works; other users of the machine can read the files |
+| Running programs (`noexec`) | The SDK and simee's helpers can't run from there |
+
+Which file systems have what, tested by `scripts/check-volumes.sh`:
+
+| | Clones | Holes | Locks | Sockets | Private files |
+|---|---|---|---|---|---|
+| APFS | yes | yes | yes | yes | yes |
+| Btrfs, XFS with reflinks | yes | yes | yes | yes | yes |
+| ext4, XFS without reflinks, tmpfs, NFS 4.2 | no | yes | yes | yes | yes |
+| exFAT | no | no | yes | no | no |
+
+Run the devices of a network drive from one machine only.
+
+## Slow disks
+
+simee works on spinning disks and throttled network volumes; boots and stops take longer there. `simee shutdown` waits while a device
+writes its disks out, for up to 10 minutes. A boot may take 300 s (`--timeout` sets another limit).
+
+Boot several devices at once (`simee boot-many`), on most slow disks too: with three devices that finished well before one after
+another. The exception is a disk that serves only about 120 requests a second (a single spinning disk or a small network volume).
+There, one of three devices often came up with Android's "System UI isn't responding" dialog, which fails that boot, and the gain in
+time was small or none. Boot one at a time on such a disk (`--concurrency 1`), and give a boot more time if it needs it
+(`--timeout`). simee doesn't measure the disk or lower the number itself. More than three devices at once weren't measured, and
+neither were iOS simulators on a slow disk.
+
+By default a guest's `fsync` doesn't wait for the drive, so a slow disk costs it nothing. With `emu -disk-cache fsync` it does:
+boots take about as long, but an app that syncs many small files waits for the disk each time.
+
+To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
+
 ## Not yet
 
 - `private_bytes` counts every file whose blocks are shared as shared, even when the clone it was shared with is gone (APFS keeps the flag), and doesn't group a clone family to count each shared block once.

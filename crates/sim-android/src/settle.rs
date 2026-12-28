@@ -199,7 +199,7 @@ fn anr_name(process: &str) -> String {
 /// The note of a boot that waited out `process`'s ANR dialog, which cleared after `waited_s`.
 pub fn boot_anr_waited(process: &str, waited_s: f64) -> String {
     format!(
-        "{} after boot: waited it out; its \"isn't responding\" dialog cleared after {waited_s:.1}s (the host was likely CPU-starved during boot)",
+        "{} after boot: waited it out; its \"isn't responding\" dialog cleared after {waited_s:.1}s (the host's CPU or disk was likely too slow for the boot)",
         anr_name(process)
     )
 }
@@ -208,9 +208,9 @@ pub fn boot_anr_waited(process: &str, waited_s: f64) -> String {
 /// the device is running, but the dialog takes its input.
 pub fn boot_anr_up(process: &str, waited_s: f64) -> String {
     format!(
-        "{} after boot: host was CPU-starved; its \"isn't responding\" dialog was still up after waiting {waited_s:.0}s. \
+        "{} after boot: the host's CPU or disk was too slow for it; its \"isn't responding\" dialog was still up after waiting {waited_s:.0}s. \
          The device is running, but the dialog takes every tap and key: answer it (Wait keeps {process} running), or shut the \
-         device down and boot it on a less loaded host",
+         device down and boot it with fewer others at once",
         anr_name(process)
     )
 }
@@ -323,7 +323,7 @@ mod tests {
         let e = wait_out_anr(|| Some(Some("com.android.systemui".to_owned())), Duration::from_millis(40), Duration::from_millis(5))
             .expect_err("still up");
         assert!(t.elapsed() >= Duration::from_millis(40) && t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
-        assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
+        assert!(e.starts_with("System UI ANR after boot: the host's CPU or disk was too slow for it;"), "{e}");
         assert!(e.contains("device is running") && e.contains("Wait keeps com.android.systemui running"), "{e}");
         assert!(boot_anr_up("com.example.app", 60.0).starts_with("ANR in com.example.app after boot"));
         assert!(boot_anr_waited("com.example.app", 2.04).contains("cleared after 2.0s"));
