@@ -1153,6 +1153,8 @@ mod tests {
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
         cpu.bus.enter();
         let code = r.inner.code().expect("a translator");
+        // As `Machine::new` does: requests go to the area's word.
+        r.inner.mail[0].bell.set_area(code.translator.area(0));
         let mut run = |data: u64, request: bool| {
             let s = cpu.regs.get_mut();
             (s.rip, s.gpr[3], s.gpr[4]) = (AT, data, 0x9_0800);
