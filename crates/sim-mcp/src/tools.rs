@@ -55,6 +55,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "perf_watch",
     // Waits up to 60 s for a log line after its cursor (#3574).
     "logs_watch",
+    // Waits up to 60 s for something to happen to a session (#5461).
+    "session_watch",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).
     "prototype_launch",
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
