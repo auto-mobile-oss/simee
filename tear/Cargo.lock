@@ -2471,6 +2471,7 @@ dependencies = [
  "simee-emu-ext4",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-lapic",
  "simee-emu-libset",
  "simee-emu-proto",
  "simee-emu-sparse",

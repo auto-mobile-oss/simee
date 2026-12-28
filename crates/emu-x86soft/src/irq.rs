@@ -72,8 +72,9 @@ pub(crate) fn send_message(cpus: &[Mail], message: crate::Message) -> bool {
 #[derive(Clone)]
 pub(crate) struct Irq {
     pub lapic: Lapic,
-    nmi: bool,
-    /// The APIC or `nmi` changed since `waiting` was worked out.
+    /// NMIs that wait: one while a handler runs, two until then.
+    nmis: u8,
+    /// The APIC or `nmis` changed since `waiting` was worked out.
     changed: bool,
     /// Something could be taken if the guest lets it.
     waiting: bool,
@@ -85,7 +86,7 @@ pub(crate) struct Irq {
 
 impl Irq {
     pub fn new(lapic: Lapic) -> Irq {
-        Irq { lapic, nmi: false, changed: true, waiting: false, published: Address::of(&lapic), refused: Vec::new() }
+        Irq { lapic, nmis: 0, changed: true, waiting: false, published: Address::of(&lapic), refused: Vec::new() }
     }
 
     /// The APIC, to change. Whoever does calls [`Irq::publish`] after.
@@ -128,12 +129,12 @@ impl Irq {
         // After the vectors: those sent before an INIT are gone with it, and until its startup IPI the APIC takes none.
         let orders = mail.take_orders();
         if orders.has_init() {
-            self.nmi = false;
+            self.nmis = 0;
             self.lapic.init();
             self.publish(mail);
         }
-        if orders.has_nmi() {
-            self.nmi |= self.lapic.accept(Delivery::Nmi, 0, false) == Asked::Nmi;
+        if orders.nmis() > 0 && self.lapic.accept(Delivery::Nmi, 0, false) == Asked::Nmi {
+            self.nmis = (self.nmis + orders.nmis()).min(2);
         }
         orders
     }
@@ -142,7 +143,7 @@ impl Irq {
     pub fn may_have(&mut self) -> bool {
         if self.changed {
             self.changed = false;
-            self.waiting = self.nmi || self.lapic.pending().is_some();
+            self.waiting = self.nmis > 0 || self.lapic.pending().is_some();
         }
         self.waiting
     }
@@ -154,8 +155,11 @@ impl Irq {
         if !self.may_have() {
             return None;
         }
-        if self.nmi && takes_nmi(s) {
-            self.nmi = false;
+        if s.blocked.nmi {
+            self.nmis = self.nmis.min(1);
+        }
+        if self.nmis > 0 && takes_nmi(s) {
+            self.nmis -= 1;
             self.changed = true;
             return Some(Event::Nmi);
         }
@@ -304,6 +308,25 @@ mod tests {
             let logical = lapic.msr_read(0x80d, NOW).ok();
             assert_eq!(logical.map(|dest| ipi(dest as u32, true)), Some(vec![id]));
         }
+    }
+
+    /// One handler runs and one more waits, however many were sent.
+    #[test]
+    fn two_nmis_at_once_are_two_and_during_a_handler_one() {
+        let (mut irq, mail) = cpu(0);
+        let mut nmis = |irq: &mut Irq, n| {
+            (0..n).for_each(|_| send(std::slice::from_ref(&mail), None, Target::All, Delivery::Nmi, 0, false));
+            irq.collect(&mail);
+        };
+        let mut s = open();
+        nmis(&mut irq, 3);
+        assert_eq!(irq.take(&s), Some(Event::Nmi));
+        s.blocked.nmi = true;
+        assert_eq!(irq.take(&s), None);
+        nmis(&mut irq, 2);
+        assert_eq!(irq.take(&s), None);
+        s.blocked.nmi = false;
+        assert_eq!([irq.take(&s), irq.take(&s)], [Some(Event::Nmi), None]);
     }
 
     #[test]
