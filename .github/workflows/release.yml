@@ -31,6 +31,8 @@ concurrency:
 permissions:
   contents: read
 
+# No Actions cache reaches a file that ships: the toolchain is installed anew (`cache: "false"`), and nothing restores Cargo's
+# registry or build output.
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -118,6 +120,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       - run: rustup target add ${{ matrix.target }}
       # OpenH264's C++ is compiled from source (docs/streaming.md "H.264 patents"); nasm is its x86
       # SIMD, and without it `openh264-sys2` skips the assembly silently (#2024). The arm64 build
@@ -285,6 +288,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       - name: Install nasm
         run: scripts/ci/apt-install.sh nasm
         timeout-minutes: 10
@@ -424,6 +428,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       - run: rustup target add ${{ matrix.target }}
       - name: Desktop build dependencies (Linux)
         if: runner.os == 'Linux'
@@ -591,6 +596,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       # Members with publish = false (simee-whep-tests, xtask) are never packaged.
       - run: cargo package --locked --workspace --exclude simee-whep-tests --exclude xtask
 
@@ -855,6 +861,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       - id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - env:
