@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `emu` for the Linux x86_64 release, built with a profile of one first boot of API 36 on simee's own x86-64 CPU
-# (docs/design/x86-translator.md "A release with a profile"). release.yml runs the steps one after another:
+# (docs/design/x86-translator.md "A release with a profile"). release.yml's `build` runs `plain`, its `profile` job, beside that
+# one, `counters` to `check` one after another, and `linux-archive` `take`:
 #
 #   pgo.sh plain      # `emu` as it is, at target/<target>/dist/emu: what ships when anything below fails
 #   pgo.sh counters   # `emu` that counts what it runs
@@ -75,14 +76,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 boot() {
-  local plain=target/$target/dist/emu log=$work/boot.log
+  local counts=$work/counters/$target/dist/emu log=$work/boot.log
   [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_AVD_HOME:-}" ] || die "set ANDROID_HOME and ANDROID_AVD_HOME"
-  # The plain one downloads and unpacks: the hashes of gigabytes would be most of the profile.
-  "$plain" -provision 36 -tag default -abi x86_64 -no-renderer
-  "$plain" -provision-renderer
-  "$plain" -create-avd train -sysdir system-images/android-36/default/x86_64 -no-golden
+  # What it counts while it downloads and unpacks goes to $work/other: the hashes of gigabytes would be most of the profile.
+  "$counts" -provision 36 -tag default -abi x86_64 -no-renderer
+  "$counts" -provision-renderer
+  "$counts" -create-avd train -sysdir system-images/android-36/default/x86_64 -no-golden
   rm -rf "$work/raw" "$profile"
-  boots "$work/counters/$target/dist/emu" "$log" LLVM_PROFILE_FILE="$work/raw/%p-%m.profraw"
+  boots "$counts" "$log" LLVM_PROFILE_FILE="$work/raw/%p-%m.profraw"
   grep -q '^emu: profile written' "$log" || die "emu wrote no profile"
   "$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-profdata" merge -o "$profile" "$work"/raw/*.profraw
 }

@@ -97,6 +97,7 @@ jobs:
   # API); `emu` carries the hypervisor entitlement: ad-hoc signed as `make emu-dist` does, or with a
   # Developer ID (and notarized) when the secrets exist (docs/release-packages.md "Signing").
   # Linux: `simee` and `emu` (KVM, or software mode without it).
+  # Intel is compiled on Apple silicon, whose hosted runners take about half as long; `launch` starts it on an Intel Mac.
   build:
     needs: version
     if: needs.version.outputs.mode != 'skip'
@@ -105,14 +106,13 @@ jobs:
       matrix:
         include:
           - {target: aarch64-apple-darwin, os: macos-26}
-          - {target: x86_64-apple-darwin, os: macos-15-intel}
+          - {target: x86_64-apple-darwin, os: macos-26}
           - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04}
           - {target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm}
           # Android devices only on Windows (docs/development.md "Windows"); Scoop installs this zip.
           - {target: x86_64-pc-windows-msvc, os: windows-latest}
     runs-on: ${{ matrix.os }}
-    # Linux x86_64: `emu` is built three times and boots twice. Its steps' own limits, all reached, are under this one.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || matrix.target == 'x86_64-unknown-linux-gnu' && 120 || 45 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,76 +139,13 @@ jobs:
           features=()
           if [ "$RUNNER_OS" != macOS ]; then features=(--features openh264); fi
           cargo build --locked --profile dist -p simee -p simee-emu --target ${{ matrix.target }} "${features[@]}"
-      # Linux x86_64 alone: `emu` with a profile of one boot of API 36 on simee's own x86-64 CPU, which takes 2 s off a boot
-      # without KVM (docs/design/x86-translator.md "A release with a profile"). It has a cargo command of its own, as the
-      # profile would call all of simee's code cold. The plain one is built first, and ships when a step after it fails: they
-      # all go on, and the last one warns.
+      # Apart, as `profile` compiles it: the two `emu` differ in the profile alone.
       - name: Build simee and emu (Linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         timeout-minutes: 30
         run: |
           cargo build --locked --profile dist -p simee --target x86_64-unknown-linux-gnu --features openh264
           scripts/release/pgo.sh plain
-      - name: "Profile: emu that counts"
-        id: pgo-counters
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        continue-on-error: true
-        timeout-minutes: 12
-        run: |
-          rustup component add llvm-tools
-          scripts/release/pgo.sh counters
-      - name: "Profile: boot API 36 with it"
-        id: pgo-boot
-        if: steps.pgo-counters.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 20
-        env:
-          SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
-          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
-          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
-          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
-        run: |
-          scripts/ci/apt-install.sh libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
-          # `exec`, here and in the check: a step that runs out of time signals its shell alone, and the script has to end its emu.
-          exec scripts/release/pgo.sh boot
-      - name: "Profile: emu with it"
-        id: pgo-build
-        if: steps.pgo-boot.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 12
-        run: scripts/release/pgo.sh build
-      - name: "Profile: the translator's tests on that build"
-        id: pgo-test
-        if: steps.pgo-build.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 20
-        run: scripts/release/pgo.sh test
-      - name: "Profile: API 36 boots with that build"
-        id: pgo-check
-        if: steps.pgo-test.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 12
-        env:
-          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
-          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
-          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
-        run: exec scripts/release/pgo.sh check
-      # Never fails the leg, which would cancel the other targets' builds.
-      - name: "Profile: which emu ships"
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          TESTED: ${{ steps.pgo-test.outcome }}
-          BOOTED: ${{ steps.pgo-check.outcome }}
-          STEPS: "counting build ${{ steps.pgo-counters.outcome }}, training boot ${{ steps.pgo-boot.outcome }}, build ${{ steps.pgo-build.outcome }}, tests ${{ steps.pgo-test.outcome }}, its boot ${{ steps.pgo-check.outcome }}"
-        run: |
-          if [ "$TESTED" = success ] && [ "$BOOTED" = success ] && scripts/release/pgo.sh take; then
-            echo "emu for Linux x86_64 has a profile of a boot" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::warning::emu for Linux x86_64 ships without a profile, so boots without KVM take longer: $STEPS"
-            echo "emu for Linux x86_64 ships **without** a profile: $STEPS" >> "$GITHUB_STEP_SUMMARY"
-          fi
       # The Linux archives are built on Ubuntu 22.04 (glibc 2.35) so they start on 22.04 and later;
       # a binary that needs a newer libc fails here, not on a user's host (#4258).
       - name: Check the glibc floor (Linux)
@@ -328,7 +265,133 @@ jobs:
           rm -r "$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.target }}
+          # `linux-archive` makes the one that ships of Linux x86_64's.
+          name: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && 'plain' || 'dist' }}-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Linux x86_64's `emu` with a profile of one boot of API 36 on simee's own x86-64 CPU, which takes 2 s off a boot without KVM
+  # (docs/design/x86-translator.md "A release with a profile"). Beside `build`, which makes the plain one: 11 to 21 minutes that
+  # `build`'s Linux leg would add to every release. Whatever fails here, `linux-archive` ships the plain one and warns.
+  profile:
+    needs: version
+    if: needs.version.outputs.mode != 'skip'
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    # Its steps' own limits, all reached, are under this one: a job that runs out of time isn't a failure that may be ignored.
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Install nasm
+        run: scripts/ci/apt-install.sh nasm
+        timeout-minutes: 10
+      - name: emu that counts
+        id: pgo-counters
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          rustup component add llvm-tools
+          scripts/release/pgo.sh counters
+      - name: Boot API 36 with it
+        id: pgo-boot
+        if: steps.pgo-counters.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
+          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
+        run: |
+          scripts/ci/apt-install.sh libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+          # `exec`, here and in the check: a step that runs out of time signals its shell alone, and the script has to end its emu.
+          exec scripts/release/pgo.sh boot
+      - name: emu with that profile
+        id: pgo-build
+        if: steps.pgo-boot.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: scripts/release/pgo.sh build
+      - name: The translator's tests on that build
+        id: pgo-test
+        if: steps.pgo-build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: scripts/release/pgo.sh test
+      - name: API 36 boots with that build
+        id: pgo-check
+        if: steps.pgo-test.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
+          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
+        run: exec scripts/release/pgo.sh check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pgo-test.outcome == 'success' && steps.pgo-check.outcome == 'success'
+        with:
+          name: emu-with-profile
+          path: target/pgo/use/x86_64-unknown-linux-gnu/dist/emu
+          if-no-files-found: error
+      - name: What became of it
+        env:
+          STEPS: "counting build ${{ steps.pgo-counters.outcome }}, training boot ${{ steps.pgo-boot.outcome }}, build ${{ steps.pgo-build.outcome }}, tests ${{ steps.pgo-test.outcome }}, its boot ${{ steps.pgo-check.outcome }}"
+        run: echo "emu with a profile (Linux x86_64) - $STEPS" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The Linux x86_64 archive: `build`'s, with `profile`'s `emu` in it when that one passed its tests and booted.
+  linux-archive:
+    needs: [version, build, profile]
+    if: needs.version.outputs.mode != 'skip'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plain-x86_64-unknown-linux-gnu
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: emu-with-profile
+          path: target/pgo/use/x86_64-unknown-linux-gnu/dist
+      - name: Which emu ships
+        run: |
+          name="simee-v$VERSION-$TARGET"
+          (cd dist && sha256sum -c "$name.tar.gz.sha256")
+          new="target/pgo/use/$TARGET/dist/emu"
+          if [ ! -f "$new" ]; then
+            echo "::warning::emu for Linux x86_64 ships without a profile, so boots without KVM take longer: see the profile job"
+            echo "emu for Linux x86_64 ships **without** a profile" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # An artifact doesn't keep the mode.
+          chmod 755 "$new"
+          tar xzf "dist/$name.tar.gz" -C dist
+          mkdir -p "target/$TARGET/dist"
+          cp "dist/$name/emu" "target/$TARGET/dist/emu"
+          scripts/release/pgo.sh take
+          scripts/release/check-glibc.sh --max 2.35 "target/$TARGET/dist/emu"
+          # One file under two names, as `build` packs it.
+          cp "target/$TARGET/dist/emu" "dist/$name/emu"
+          ln -f "dist/$name/emu" "dist/$name/emulator/emu"
+          cd dist
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          rm -r "$name"
+          echo "emu for Linux x86_64 has a profile of a boot" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-x86_64-unknown-linux-gnu
           path: dist/*
           if-no-files-found: error
 
@@ -337,18 +400,19 @@ jobs:
   # job uploaded and warns about the rest. `simee-desktop-v<version>-<target>.tar.gz` (macOS:
   # `simee.app`; Linux: `simee-desktop`) or `.zip` (Windows: `simee-desktop.exe`), each file at the
   # archive's root; a `.dmg` per macOS target; on Windows a per-user `.msi` and the CLI zip again
-  # with `simee-desktop.exe` in it, so this leg waits for `build`'s signed executables. Signing
+  # with `simee-desktop.exe` in it: `desktop-windows` packs those, so that only it waits for `build`'s
+  # signed executables and these builds start beside `build`'s. Signing
   # (Developer ID and notarization, Authenticode) runs only when its secrets exist and is skipped
   # with a notice otherwise: docs/release-packages.md.
   desktop:
-    needs: [version, build]
+    needs: version
     if: needs.version.outputs.mode != 'skip'
     strategy:
       fail-fast: false
       matrix:
         include:
           - {target: aarch64-apple-darwin, os: macos-26}
-          - {target: x86_64-apple-darwin, os: macos-15-intel}
+          - {target: x86_64-apple-darwin, os: macos-26}
           - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04}
           - {target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm}
           - {target: x86_64-pc-windows-msvc, os: windows-latest}
@@ -441,27 +505,45 @@ jobs:
           tar czf "dist/$name.tar.gz" -C "desktop/target/$TARGET/dist" simee-desktop
           cd dist
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-      # build's CLI zip holds the signed simee.exe and emu.exe the MSI and the fuller zip take.
-      - name: The CLI from build (Windows)
-        if: runner.os == 'Windows'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ runner.os == 'Windows' && 'exe' || 'desktop' }}-${{ matrix.target }}
+          path: ${{ runner.os == 'Windows' && format('desktop/target/{0}/dist/simee-desktop.exe', matrix.target) || 'dist/*' }}
+          if-no-files-found: error
+
+  # Windows's desktop packages: `desktop`'s simee-desktop.exe and `build`'s signed CLI, as a zip each and an MSI of both.
+  desktop-windows:
+    needs: [version, build, desktop]
+    # Another leg of `desktop` that failed doesn't stop it.
+    if: ${{ !cancelled() && needs.version.outputs.mode != 'skip' && needs.build.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The desktop
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist-${{ matrix.target }}
+          name: exe-x86_64-pc-windows-msvc
+          path: desktop/target/x86_64-pc-windows-msvc/dist
+      # build's CLI zip holds the signed simee.exe and emu.exe the MSI and the fuller zip take.
+      - name: The CLI from build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-x86_64-pc-windows-msvc
           path: cli
-      - name: Sign the desktop (Windows)
-        if: runner.os == 'Windows'
+      - name: Sign the desktop
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: scripts/release/windows-sign.sh "desktop/target/$TARGET/dist/simee-desktop.exe"
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
+      - name: Package
         shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          VERSION: ${{ needs.version.outputs.version }}
         run: |
           name="simee-v$VERSION-$TARGET"
           exe="desktop/target/$TARGET/dist/simee-desktop.exe"
@@ -478,12 +560,9 @@ jobs:
           sha256sum "$desktop.zip" > "$desktop.zip.sha256"
       # WiX v5, pinned (scripts/release/windows-msi.sh): packaging/windows/simee.wxs (per-user,
       # Start menu, PATH, MajorUpgrade).
-      - name: Build the MSI (Windows)
-        if: runner.os == 'Windows'
+      - name: Build the MSI
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-          VERSION: ${{ needs.version.outputs.version }}
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
@@ -495,7 +574,7 @@ jobs:
           sha256sum "$(basename "$msi")" > "$(basename "$msi").sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-${{ matrix.target }}
+          name: desktop-x86_64-pc-windows-msvc
           path: dist/*
           if-no-files-found: error
 
@@ -548,16 +627,45 @@ jobs:
           "$dir/emu" -version
           "$dir/emulator/emu" -version
 
+  # The same for each simee.app: `--list-environments` prints and exits before a window opens, once dyld has found every symbol.
+  # A failure is red in the dry run; like the rest of the desktop, it doesn't hold up a release.
+  desktop-launch:
+    needs: [version, desktop]
+    if: ${{ !cancelled() && needs.version.outputs.mode != 'skip' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: aarch64-apple-darwin, os: macos-15}
+          - {target: x86_64-apple-darwin, os: macos-15-intel}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-${{ matrix.target }}
+          path: dist
+      - name: simee.app starts
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sw_vers
+          tar xzf "dist/simee-desktop-v$VERSION-$TARGET.tar.gz"
+          codesign --verify --strict simee.app
+          simee.app/Contents/MacOS/simee-desktop --list-environments | tee environments
+          [ -s environments ]
+
   # The install line (#3672): scripts/release/install.sh on macOS and both Linux arches,
   # install.ps1 on Windows, each into a fresh user directory with --no-setup / -NoSetup, from the
-  # archives `build` just made (SIMEE_RELEASE_URL). Then `simee --version`, `emu -accel-check` (it
+  # archives this run just made (SIMEE_RELEASE_URL). Then `simee --version`, `emu -accel-check` (it
   # answers; a runner may have no hypervisor) and `simee doctor` run from the installed copy, and
   # the seconds from the install line to doctor's answer go to the job summary. On macOS the
   # archive is quarantined first, as a browser download is, and the installed `emu` must carry no
   # quarantine and the hypervisor entitlement. A `.sha256` with one digit changed must fail the
   # script before it installs anything. Publishing waits for it.
   install:
-    needs: [version, build]
+    needs: [version, build, linux-archive]
     if: needs.version.outputs.mode != 'skip'
     strategy:
       fail-fast: false
@@ -721,11 +829,11 @@ jobs:
           if (Test-Path $prefix) { throw "$prefix was created" }
           exit 0
 
-  # The container image for Android devices on Linux KVM hosts (#4245), from the Linux x86_64 archive `build`
-  # made, with an API 36 device booted in it on the runner's KVM. A failure here holds up no other job but
+  # The container image for Android devices on Linux KVM hosts (#4245), from the Linux x86_64 archive
+  # `linux-archive` made, with an API 36 device booted in it on the runner's KVM. A failure here holds up no other job but
   # `image-push`.
   image:
-    needs: [version, build]
+    needs: [version, linux-archive]
     if: needs.version.outputs.mode != 'skip'
     uses: ./.github/workflows/oci-image.yml
     with:
@@ -753,11 +861,11 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: scripts/publish.sh
 
-  # Runs once the crates are published, whatever became of the desktop job (unless the run was
+  # Runs once the crates are published, whatever became of the desktop jobs (unless the run was
   # cancelled): the desktop assets
   # that job uploaded replace or join build's, and each one missing is a warning, not a failure.
   github-release:
-    needs: [version, publish, desktop]
+    needs: [version, publish, desktop, desktop-windows]
     if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -781,7 +889,7 @@ jobs:
       - name: Add the desktop assets
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          DESKTOP: ${{ needs.desktop.result }}
+          DESKTOP: ${{ needs.desktop.result }}, its Windows packages ${{ needs.desktop-windows.result }}
         run: |
           # The Windows CLI zip with simee-desktop.exe replaces build's CLI-only one.
           if [ -d desktop-dist ]; then cp -f desktop-dist/* dist/; fi
@@ -797,7 +905,7 @@ jobs:
             [ -f "dist/$f" ] || { echo "::warning::$f is missing: the release goes out without it"; missing=1; }
           done
           if [ "$missing" = 1 ]; then
-            echo "::warning::desktop job: $DESKTOP; the Windows CLI zip may lack simee-desktop.exe. Rerun the desktop job's failed legs, then this job, to attach the rest"
+            echo "::warning::desktop job: $DESKTOP; the Windows CLI zip may lack simee-desktop.exe. Rerun the failed desktop jobs, then this one, to attach the rest"
           fi
       # The install line's scripts (#3672), so releases/latest/download/install.sh is this release's.
       - name: Add install.sh and install.ps1

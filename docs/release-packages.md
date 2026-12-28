@@ -1,6 +1,6 @@
 # Release packages
 
-What [release.yml](../.github/workflows/release.yml)'s `desktop` job uploads beside `build`'s CLI
+What [release.yml](../.github/workflows/release.yml)'s `desktop` jobs upload beside `build`'s CLI
 archives (#2083), how each is signed, and the Homebrew, Scoop and winget changes that follow a release in
 their own repositories. What a user does with them: [install.md](install.md).
 
@@ -31,19 +31,21 @@ install. MSI versions are numeric, so a prerelease `0.3.0-rc.1` installs as `0.3
 draws ICE61, a validation warning only `wix msi validate` reports: `wix build`, in
 `scripts/release/windows-msi.sh`, runs no ICEs and refuses `-sice`).
 
-The desktop is its own job so it can't hold up the crates.io publish: `publish` needs `build` and
-`package` only, and `github-release` runs after `publish` whatever the desktop job did. It
-attaches every desktop asset that job uploaded, prints a warning for each one missing, and ships
-build's CLI-only Windows zip if the Windows leg didn't replace it. Rerunning the failed desktop
-legs, then `github-release`, attaches the rest (`gh release upload --clobber`).
+The desktop is its own job so it can't hold up the crates.io publish: `publish` doesn't need it,
+and `github-release` runs after `publish` whatever it did. It starts beside `build`; only
+`desktop-windows`, which packs the Windows zips and the MSI, waits for `build`'s signed CLI. `github-release`
+attaches every desktop asset those jobs uploaded, prints a warning for each one missing, and ships
+build's CLI-only Windows zip if `desktop-windows` didn't replace it. Rerunning the failed desktop
+jobs, then `github-release`, attaches the rest (`gh release upload --clobber`).
 
 A `workflow_dispatch` run of release.yml (a dry run on any branch) builds all of it and uploads it
 as the `dist-<target>` (CLI) and `desktop-<target>` artifacts; a release also attaches it to the
-GitHub release. That dry run is the real test of these jobs: none of them runs on a pull request.
+GitHub release. That dry run is the real test of these jobs: a release pull request, or one that changes
+release.yml or `scripts/release/`, runs it too; no other does.
 
 ## Container image
 
-`image` (`oci-image.yml`) builds [packaging/oci](../packaging/oci/Dockerfile) from `build`'s Linux x86_64 archive on every
+`image` (`oci-image.yml`) builds [packaging/oci](../packaging/oci/Dockerfile) from the Linux x86_64 archive on every
 run that isn't skipped, dry runs included, boots an API 36 device in it on the runner's KVM, and keeps it for 7 days
 as the run's `oci-image` artifact (`docker load -i simee-image.tar.gz`). A failure doesn't stop the release.
 
