@@ -21,6 +21,9 @@ use crate::turn::DR7_ENABLED;
 use crate::{Env, Ran, Step, alu};
 
 const PAGE: u64 = 4096;
+/// So many elements go one at a time before whoever runs this can look for interrupts: about 10 us of them, where a page's worth of bytes
+/// was 300 (#4837).
+const AT_ONCE: usize = 128;
 
 /// One string instruction, taken apart.
 struct Elements {
@@ -96,8 +99,7 @@ fn run<E: Env>(s: &mut CpuState, env: &mut E, insn: &Insn, e: &Elements) -> Resu
     // meets a data breakpoint does.
     let single = s.rflags & rflags::TF != 0 || s.dr[7] & DR7_ENABLED != 0;
     let mut try_many = !single;
-    // No more than a page's worth, so that whoever runs this can look for interrupts.
-    for _ in 0..if single { 1 } else { PAGE / e.size as u64 } {
+    for _ in 0..if single { 1 } else { AT_ONCE } {
         if low(s, RCX, e.width) == 0 {
             break;
         }

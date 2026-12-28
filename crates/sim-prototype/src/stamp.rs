@@ -203,16 +203,27 @@ mod tests {
         plan(spec, &template(), Options::default()).unwrap()
     }
 
-    /// CtrlProxy records voice notes; an app of its own doesn't (#4055).
+    /// The capabilities the app shell lists: a voice note is an app that asks for the microphone, and a
+    /// spec that doesn't record is one that can't (#5704).
     #[test]
-    fn a_spec_that_records_is_refused_by_name() {
+    fn only_an_app_that_records_declares_the_microphone() {
         let all: Value = serde_json::from_str(include_str!("../contract/prototype-capabilities.json")).unwrap();
         let on_shell = |c: &&Value| c["on"].as_array().unwrap().contains(&json!("app_shell"));
         let shell: Vec<String> =
             all["capabilities"].as_array().unwrap().iter().filter(on_shell).map(|c| c["name"].as_str().unwrap().to_owned()).collect();
-        let recording = spec("a", json!({"requires": {"platform": ["audioRecorder"]}}));
-        let e = plan(&recording, &shell, Options::default()).unwrap_err();
-        assert!(e.contains("it lacks prototype_platform_audioRecorder_v1. Nothing was written"), "{e}");
+        let button =
+            json!({"type": "button", "label": "Record", "onTap": [{"type": "platform", "call": "audioRecorder.start", "args": {}}]});
+        let requires = json!({"platform": ["audioRecorder"], "permissions": [{"name": "microphone", "purpose": "To record a note."}]});
+        let valid = |spec: &Value| crate::validate_value(spec, &crate::ValidationOptions::default());
+        let recording = spec("a", json!({"requires": requires, "root": button}));
+        valid(&recording).unwrap();
+        let permissions = |spec: &Value| plan(spec, &shell, Options::default()).unwrap().permissions;
+        assert_eq!(permissions(&recording), ["android.permission.INTERNET", "android.permission.RECORD_AUDIO"]);
+        assert_eq!(permissions(&spec("a", json!({}))), ["android.permission.INTERNET"]);
+        // A call without the permission is no valid spec, so none gets as far as an app that can't ask.
+        let undeclared = spec("a", json!({"requires": {"platform": ["audioRecorder"]}, "root": button}));
+        let e = valid(&undeclared).unwrap_err();
+        assert!(format!("{e:?}").contains("requires permission microphone in requires.permissions"), "{e:?}");
     }
 
     #[test]

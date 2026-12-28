@@ -53,6 +53,13 @@ fn refuse_goldens_in(state: Option<&Path>, devices: &[(String, String)]) -> Resu
     reg::refuse_goldens(&r, devices.iter().map(|(u, n)| (u.as_str(), n.as_str())))
 }
 
+/// Whether the simulator is a golden. A registry that can't be read is an error, as in [`refuse_goldens`].
+pub(crate) fn is_golden(udid: &str) -> Result<bool, String> {
+    let Some(dir) = crate::state_dir() else { return Ok(false) };
+    let r = reg::read(&dir).map_err(|e| format!("can't tell whether {udid} is a golden: {e}"))?;
+    Ok(r.goldens.iter().any(|g| g.udid.eq_ignore_ascii_case(udid)))
+}
+
 /// The Xcode simee uses, as `27.2.0 (27B52)`, when its `version.plist` can be read.
 fn xcode_label() -> Option<String> {
     let dir = sim_apple_tooling::xcode_host::developer_dir().ok()?;

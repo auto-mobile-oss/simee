@@ -1174,17 +1174,20 @@ func (c *Client) Rename(ctx context.Context, params RenameParams) (result Rename
 
 // RelocateParams is what Client.Relocate takes.
 type RelocateParams struct {
-	Device    string  `json:"device"`
-	To        string  `json:"to"`
+	Device string `json:"device"`
+	To     string `json:"to"`
+	// One of "auto", "native", "stock".
+	Backend   *string `json:"backend,omitzero"`
 	DryRun    *bool   `json:"dry_run,omitzero"`
 	PlanToken *string `json:"plan_token,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// Relocate calls `relocate`: Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call Platforms: Android.
+// Relocate calls `relocate`: Move a shut-down device to the directory `to` (absolute, on any volume): Android, an AVD directory, for a simee run with that `--avd-dir`; iOS, a device set, for `--ios-device-set`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while the device runs, or when `to` has a device of that name. Android: its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. iOS: CoreSimulator gives the copy a UDID of its own (`udid`); its apps, their containers and settings come along, and `repathed.left` names files that still hold the old path. A golden or a linked simulator is refused. A long call Platforms: Android, iOS.
 func (c *Client) Relocate(ctx context.Context, params RelocateParams) (result RelocateResult, err error) {
 	err = c.do(ctx, "relocate", params, params.Extra, true, &result)
 	return result, err

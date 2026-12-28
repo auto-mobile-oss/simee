@@ -113,8 +113,8 @@ pub fn usable() -> Result<(), Error> {
     let model = with_hosts_instructions(CpuModel::android(40, None));
     let tried = CodeMemory::new(1 << 20).and_then(|_| Area::new(decodes(&model)));
     match tried {
-        Err(e @ Error::Unavailable(_)) => Err(e),
         Ok(_) | Err(Error::Os(..)) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 

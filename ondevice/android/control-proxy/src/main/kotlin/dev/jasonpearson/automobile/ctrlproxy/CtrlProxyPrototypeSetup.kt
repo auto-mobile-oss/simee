@@ -11,9 +11,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeDeviceLoc
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeMicrophone
 import dev.jasonpearson.automobile.ctrlproxy.prototype.CoroutinePrototypeScheduler
 import dev.jasonpearson.automobile.ctrlproxy.prototype.DefaultPrototypeHost
-import dev.jasonpearson.automobile.ctrlproxy.prototype.DefaultPrototypeMediaStore
 import dev.jasonpearson.automobile.ctrlproxy.prototype.OkHttpPrototypeChannelTransport
-import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetDirectory
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAudioRecorderModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBackdropSupport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBackdrops
@@ -26,18 +24,11 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpClients
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImeInset
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeInjectedMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLifecycle
-import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaStore
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRealtimeConfig
 import dev.jasonpearson.automobile.ctrlproxy.prototype.hasPrototypeTitle
 import dev.jasonpearson.automobile.ctrlproxy.prototype.retirePrototypeUploads
 import dev.jasonpearson.automobile.ctrlproxy.prototype.validatePrototypeShaderUniforms
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -140,18 +131,8 @@ private fun CtrlProxy.prototypeAudioRecorder() =
       )
     },
     lookup = { prototypeDeviceMedia.lookup(it) },
-  )
-
-internal fun prototypeMediaItemStore(cacheDir: File): PrototypeMediaStore =
-  DefaultPrototypeMediaStore(
-    PrototypeAssetDirectory(File(cacheDir, "prototype-media-items")),
-    newId = { UUID.randomUUID().toString() },
-    // java.time needs API 26.
-    clock = {
-      SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT)
-        .apply { timeZone = TimeZone.getTimeZone("UTC") }
-        .format(Date())
-    },
+    // An overlay can't show Android's dialog.
+    denied = "Microphone permission denied: grant android.permission.RECORD_AUDIO to CtrlProxy",
   )
 
 /** `via: "host"` relays over the host socket; `via: "device"` and remote images use the device. */

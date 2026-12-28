@@ -317,7 +317,7 @@ backend for the AutoMobile-style harness, not a replacement for emu KVM or a dev
    androidboot.redroid_height=1280 androidboot.redroid_gpu_mode=guest androidboot.use_memfd=true`,
    timing launch to `sys.boot_completed`, peak RSS from the container cgroup, idle CPU at 60-120 s
    and 180-300 s, and the `android-jank.sh` swipes; the same measures for the emu arms through
-   `scripts/bench/android-boot.sh` and `software-mode.sh`, cold and warm, median of 3, in one run.
+   `scripts/bench/android-boot.sh` and `soft-host.sh`, cold and warm, median of 3, in one run.
 2. A manual `workflow_dispatch` job on a GitHub x86_64 runner (binder available, KVM available, so it
    measures all three arms on one machine; `-accel off` for TCG), and the same script on an
    `ubuntu-24.04-arm` runner (binder probable, no KVM, so it is the real target). Results into

@@ -79,6 +79,17 @@ build:rbe --jobs=16
 build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --remote_download_minimal
 
+# simee's Rust crates on grotz. Programs are linked without symbol names: a full build then stores 2.25 GB in grotz's
+# cache instead of 3.10 GB. A panic still names its file and line, a backtrace no functions (docs/bazel.md "Backtraces
+# from grotz"). Not in build:rbe, which the Android build shares. No Rust that simee ships is built by Bazel.
+build:rbe-rust --config=rbe
+build:rbe-rust --linkopt=-Wl,-s
+# As in rbe-android below: a Mac and a Linux client share results only when their actions are the same to the letter.
+build:rbe-rust --host_platform=@toolchains_buildbuddy//platforms:linux_x86_64
+build:rbe-rust --cpu=k8
+build:rbe-rust --host_cpu=k8
+build:rbe-rust --shell_executable=/bin/bash
+
 # The on-device Android build with its compiles and tests on grotz, from Linux or a Mac (#4431, #4433). grotz is
 # Linux x86_64, so every tool is Linux's too: the platform tools run on, the Android build tools, the JDK.
 build:rbe-android --config=rbe

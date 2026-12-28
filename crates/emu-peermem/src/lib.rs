@@ -2,10 +2,10 @@
 //! where a ring it names lies in guest memory, how a region of its RAM fd becomes guest RAM, and
 //! which accesses to a device region it may make. No I/O and no dependencies.
 //!
-//! The peer (a frontend on a Unix socket) writes every value read here: region addresses, sizes
-//! and fd offsets, ring addresses and sizes, region access offsets and counts. `emu-vmm`'s
-//! `vhost_user` and `vfio_user` call these before they map memory, translate an address or touch a
-//! region. Charon and Aeneas translate this crate to Lean, and `verify/` proves, for every input:
+//! Somebody else chooses every value read here. `emu-vmm`'s `virtio::blob_window` calls [`round_up`]
+//! and [`fits_file`] before it maps a blob's descriptor. The rest is for a peer on a Unix socket, which
+//! `emu` had while QEMU could run its guests (up to v0.6.0): nothing calls it now.
+//! Charon and Aeneas translate this crate to Lean, and `verify/` proves, for every input:
 //!
 //! - no function panics or overflows;
 //! - [`region_ok`] accepts exactly the non-empty regions whose guest and frontend ranges both lie
