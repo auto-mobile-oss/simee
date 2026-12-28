@@ -1230,6 +1230,12 @@
                         .reportFrame(key: "modal.signIn", model: model)
                 }
             }
+            .overlay {
+                if let offer = model.purchaseOffer {
+                    PrototypePurchaseSheet(offer: offer, model: model)
+                        .reportFrame(key: "modal.purchase", model: model)
+                }
+            }
             .onChange(of: modals.map(\.identity), initial: true) { _, _ in
                 for drawer in modals
                     where drawer.type == "drawer" && !retainedDrawers.contains(where: { $0 === drawer })

@@ -31,10 +31,9 @@ pub fn made_at(disk: &Path) -> PathBuf {
     disk.with_file_name(format!(".{name}.first-boot"))
 }
 
-/// Which boot of the host this is, where it says so in a way a clock change doesn't alter.
+/// Which start of the host this is, on Linux. Elsewhere a clone waits for the drive, which is quick on a Mac's own.
 fn host_boot() -> Option<String> {
-    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    Some(id.trim().to_owned()).filter(|id| !id.is_empty())
+    if cfg!(target_os = "linux") { emu_hvf::host::host_boot() } else { None }
 }
 
 /// What a start finds of a golden's clone that never got its names.

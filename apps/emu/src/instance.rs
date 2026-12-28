@@ -420,30 +420,34 @@ impl Instance {
         let userdata = userdata_image(avd, opts);
         let (cache, key) = (cache_image(avd, opts), key_image(avd, opts));
         let cloned = opts.images.data.is_none() && goldens_clone(given, &dir, opts.read_only)?;
+        let host_boot = emu_hvf::host::host_boot();
         if !opts.read_only
             && !cloned
-            && crate::first_boot::clear(&[&userdata, &cache, &key]).context("an interrupted first boot's disks")?
+            && crate::first_boot::clear(&[&userdata, &cache, &key], host_boot.as_deref()).context("an interrupted first boot's disks")?
         {
             eprintln!("emu: the first boot of '{}' was interrupted: starting it over", avd.name);
         }
         // A first boot, as stock tells one: no user data yet (a new AVD, or `-wipe-data`).
-        let first_boot = !cloned && !userdata.exists();
+        // One that `emu` was killed in goes on as a later boot does, on the disks it made.
+        let goes_on = !cloned && crate::first_boot::goes_on(&userdata, host_boot.as_deref());
+        let first_boot = !cloned && !goes_on && !userdata.exists();
         // The disks it makes get their names when it is over (`first_boot`). Under `-read-only` the
         // guest's writes are discarded, so what is made here is all there will be.
         let mut new_disks = Vec::new();
         let mut making = |disk: &Path| {
+            if (cloned || goes_on) && opts.read_only {
+                return crate::first_boot::opened(disk).unwrap_or_else(|| disk.to_path_buf());
+            }
             if cloned && crate::first_boot::opened(disk).is_none() {
                 return disk.to_path_buf();
             }
-            if cloned && opts.read_only {
-                return crate::first_boot::made_at(disk);
-            }
-            if !(first_boot || cloned) || opts.read_only || disk.symlink_metadata().is_ok() {
+            if !(first_boot || cloned || goes_on) || opts.read_only || disk.symlink_metadata().is_ok() {
                 return disk.to_path_buf();
             }
             new_disks.push(disk.to_path_buf());
             crate::first_boot::made_at(disk)
         };
+        let data = userdata.clone();
         let (userdata, cache, key) = (making(&userdata), making(&cache), making(&key));
         // Only the hypervisor's boots rebuild their machine on a guest reset, which the
         // authorization's reboot relies on. Decided before user data exists: its marker
@@ -480,6 +484,9 @@ impl Instance {
             }
         } else {
             emu_vmm::disk::ensure_sparse(&key, 18 << 20)?;
+        }
+        if first_boot && !opts.read_only {
+            crate::first_boot::made(&data, host_boot.as_deref()).context("noting the new device's disks")?;
         }
         // `<run dir>/ports/<port>.lock` (`emu_avd::port_lock_dir`), which launchers (sim-android's
         // allocator) also look at.

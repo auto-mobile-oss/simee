@@ -1036,7 +1036,7 @@ At most 3600 each; a running server keeps the windows it started with.
 - **One service for the socket and MCP**: `simee service install ... -- --mcp-http` runs `simee serve` with an MCP
   listener at the file's `mcp.http` ([mcp.md](mcp.md#one-process-for-the-socket-and-mcp)).
 - **Goldens** are not built by an apply: build them with `golden_ensure` (iOS) or by creating an AVD of the
-  image (Android). The file names an iOS golden by its simulator's name or UDID, an Android one by its image
+  image with `emu -create-avd NAME -sysdir DIR` (Android; `simee create` makes none), as the service's user and with the file's `avd_dir`. The file names an iOS golden by its simulator's name or UDID, an Android one by its image
   (`android-36`, `system-images;android-36;default;x86_64`) or its own name.
 - **Pools stay warm by themselves**: `simee serve` and `simee mcp` run `pool_run` every 30 s while a pool
   exists. Several servers can run at once; each pool's lock lets one work on it.
@@ -1049,6 +1049,9 @@ At most 3600 each; a running server keeps the windows it started with.
   every platform the pools use can run devices, the goldens are there, each pool has `warm_min`
   members booted, and a session would find room under the ceiling or a running device nobody holds.
   `capacity` counts neither the per-form-factor caps nor the host's load: `admission_check` does.
+
+`scripts/ci/service-host.sh` checks all of this on Linux: a unit and one file, `/readyz` while a golden is missing and while
+the ceiling is full, and a session that goes on after the server is killed. The macOS unit has not been checked that way.
 
 Set `mcp.http` in the file for `--command mcp`: without it `simee mcp` speaks on stdin, which a service
 doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--http` beside them.
@@ -1103,7 +1106,7 @@ A device that must run elsewhere afterwards needs its AVD directory on a volume 
 | `emu` alone (a crash, `SIGKILL`) | Files the guest had synced are kept | The same |
 | The host (a power cut, an instance taken away) | Files the guest had synced are kept | **Anything written since the device booted can be lost or damaged**, older settings included |
 
-In both cases the device boots again (tested by `scripts/ci/hard-kill.sh`). A device whose first boot hadn't finished starts it over.
+In both cases the device boots again (tested by `scripts/ci/hard-kill.sh`). A device whose first boot hadn't finished when the host went starts it over.
 With `unsafe` a guest's `fsync` ends in the host's memory and the disks reach the drive when the device stops, which suits devices
 you throw away on a host with a slow disk: start `emu` with `-disk-cache unsafe`, or set `SIMEE_DISK_CACHE=unsafe` for the devices
 simee boots.

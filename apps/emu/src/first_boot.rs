@@ -8,6 +8,10 @@
 //! it removes what an interrupted first boot left and runs it again ([`clear`]). A disk is never
 //! removed under its real name, so a device in use can't be taken for a half-made one.
 //!
+//! That is for a host that stopped. When only `emu` was killed, the host still holds all the guest
+//! wrote, so the next start goes on with those disks. A file beside them ([`mark`]) says which start of
+//! the host they were made in (`emu_hvf::host::host_boot`); a host that can't tell starts over.
+//!
 //! An orderly stop or a guest reset before boot completed keeps the disks too: the machine is gone
 //! by then, so they are as whole as at any later stop.
 //!
@@ -52,12 +56,38 @@ fn there(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
+/// The file that says which start of the host a first boot's disks were made in, beside the user data.
+fn mark(data: &Path) -> PathBuf {
+    let mut name = made_at(data).into_os_string();
+    name.push("-host");
+    PathBuf::from(name)
+}
+
+/// Says that this boot has made all its disks, `data` the user data among them.
+pub fn made(data: &Path, host_boot: Option<&str>) -> std::io::Result<()> {
+    host_boot.map_or(Ok(()), |boot| std::fs::write(mark(data), boot))
+}
+
+/// Whether an interrupted first boot left disks the guest can go on with: all of them were made, and
+/// the host hasn't stopped since.
+pub fn goes_on(data: &Path, host_boot: Option<&str>) -> bool {
+    opened(data).is_some() && host_boot.is_some_and(|boot| std::fs::read(mark(data)).is_ok_and(|m| m == boot.as_bytes()))
+}
+
 /// Settles what an earlier first boot left of `disks`, the user data first, before a boot that
 /// holds their locks. With the user data in place that boot was over: the others get their names,
 /// if a power cut came between. Without it the boot was interrupted: what it made is removed, and
-/// this answers true.
-pub fn clear(disks: &[&Path]) -> std::io::Result<bool> {
+/// this answers true, unless this boot [`goes_on`] with it.
+pub fn clear(disks: &[&Path], host_boot: Option<&str>) -> std::io::Result<bool> {
     let Some((data, rest)) = disks.split_first() else { return Ok(false) };
+    if goes_on(data, host_boot) {
+        return Ok(false);
+    }
+    // First, so that it never speaks for the disks of a later boot.
+    let mark = mark(data);
+    if there(&mark) {
+        std::fs::remove_file(&mark)?;
+    }
     let over = there(data);
     let mut interrupted = false;
     for disk in std::iter::once(data).chain(rest) {
@@ -168,6 +198,7 @@ impl NewDisks {
         }
         // On macOS this empties the drive's own cache too (F_FULLFSYNC).
         pending.iter().try_for_each(sync)?;
+        let mark = pending.first().map(|data| mark(data));
         while let Some(disk) = pending.first() {
             std::fs::rename(made_at(disk), disk)?;
             // Best effort, as a directory can't always be synced; without it the names come a little later.
@@ -176,7 +207,8 @@ impl NewDisks {
             }
             pending.remove(0);
         }
-        if let Some(mark) = &self.mark {
+        // Without disks under their first names neither means anything, so they may stay.
+        for mark in mark.iter().chain(&self.mark) {
             let _ = std::fs::remove_file(mark);
         }
         Ok(())
@@ -186,6 +218,8 @@ impl NewDisks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOST: Option<&str> = Some("this start");
 
     fn disks(tag: &str) -> (PathBuf, [PathBuf; 3]) {
         let dir = std::env::temp_dir().join(format!("emu-first-boot-{tag}-{}", std::process::id()));
@@ -256,11 +290,41 @@ mod tests {
     #[test]
     fn an_interrupted_first_boot_is_removed_and_run_again() {
         let (dir, d) = disks("interrupted");
-        assert!(!clear(&refs(&d)).expect("nothing there"));
+        assert!(!clear(&refs(&d), HOST).expect("nothing there"));
         make(&d);
-        assert!(clear(&refs(&d)).expect("clear"), "it says so");
+        assert!(clear(&refs(&d), HOST).expect("clear"), "it says so");
         assert!(d.iter().all(|p| !p.exists() && !made_at(p).exists()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_first_boot_goes_on_when_only_emu_was_killed() {
+        let (dir, d) = disks("killed");
+        make(&d);
+        made(&d[0], HOST).expect("mark");
+        assert!(goes_on(&d[0], HOST) && !clear(&refs(&d), HOST).expect("clear"));
+        assert!(d.iter().all(|p| !p.exists() && made_at(p).is_file()), "as they were");
+        // It ends as any first boot does, and leaves nothing beside the disks.
+        NewDisks::new(DiskCache::AfterFirstBoot, d.to_vec()).keep();
+        assert!(!goes_on(&d[0], HOST));
+        assert_eq!(std::fs::read_dir(&dir).expect("ls").count(), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_first_boot_starts_over_when_the_host_stopped_or_cant_tell() {
+        for (tag, now) in [("restarted", Some("another start")), ("unknown", None)] {
+            let (dir, d) = disks(tag);
+            make(&d);
+            made(&d[0], HOST).expect("mark");
+            assert!(!goes_on(&d[0], now) && clear(&refs(&d), now).expect("clear"), "{tag}");
+            assert_eq!(std::fs::read_dir(&dir).expect("ls").count(), 0, "{tag}: the mark is gone too");
+            // Killed again before all disks were made: nothing speaks for them.
+            make(&d[..1]);
+            made(&d[0], None).expect("no mark");
+            assert!(!goes_on(&d[0], HOST) && !goes_on(&d[0], None), "{tag}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
@@ -268,7 +332,8 @@ mod tests {
         let (dir, d) = disks("between");
         make(&d);
         std::fs::rename(made_at(&d[0]), &d[0]).expect("the user data has its name");
-        assert!(!clear(&refs(&d)).expect("clear"), "that boot was over");
+        made(&d[0], HOST).expect("mark");
+        assert!(!clear(&refs(&d), HOST).expect("clear"), "that boot was over");
         assert!(d.iter().all(|p| std::fs::read(p).expect("kept") == b"first" && !made_at(p).exists()));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -281,7 +346,8 @@ mod tests {
         for p in &d {
             std::fs::write(p, b"mine").expect("in use");
         }
-        assert!(!clear(&refs(&d)).expect("clear"));
+        made(&d[0], HOST).expect("mark");
+        assert!(!clear(&refs(&d), HOST).expect("clear"));
         assert!(d.iter().all(|p| std::fs::read(p).expect("kept") == b"mine" && !made_at(p).exists()));
         let _ = std::fs::remove_dir_all(dir);
     }

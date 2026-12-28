@@ -2790,13 +2790,20 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   user data first. A power cut before that leaves no device, and the next start runs the first boot
   again; one after it leaves a whole one. `-disk-cache fsync` flushes from the start, and `unsafe`
   never: the disks sync when the machine stops. An `emu` crash loses nothing the guest had written in
-  any mode, as the host's memory outlives it, except that a first boot starts over. Without KVM
+  any mode, during a first boot too, as the host's memory outlives it. Without KVM
   it is the same on simee's own CPU; only QEMU (`EMU_X86_BOARD=qemu`, or a host that can't run simee's CPU) can't change
   its cache mode while it runs, so `auto` is `cache=writeback` there from the start.
 - **A flush on macOS is `F_BARRIERFSYNC`.** Plain `fsync` leaves the drive free to write in any order,
   and `F_FULLFSYNC` (`std`'s `sync_all`) empties the drive's cache each time, which made a first boot
   take minutes. A barrier keeps the order, which is what a guest's journal needs. What was synced in
-  the last moments can still be in the drive's cache when the power goes.
+  the last moments can still be in the drive's cache when the power goes. The power cuts were tested on Linux, none on a Mac.
+- **What `-disk-cache auto` costs.** Boots take about as long as with `unsafe` (a first boot in QEMU without KVM is slower). Large
+  writes on Linux wait for the drive: an install, push or copy of a gigabyte can take a few times as long on a slow one, and hardly
+  longer on a fast one. Making a device from its image's golden doesn't wait for the drive on Linux: its next start
+  puts the copy there while it boots, and makes it again from the golden if the host stopped before that (#5786). On a Mac the difference was
+  small. This comes from shared machines and a Mac in use, so [benchmarks.md](benchmarks.md) has no row for it yet.
+- **To go back,** start `emu` with `-disk-cache unsafe`, or set `SIMEE_DISK_CACHE=unsafe` for every device simee boots. An existing
+  device can change at any start. What a power cut then takes is in [farm.md](farm.md#with-no-notice).
 - **Zero-copy disk I/O.** `pread`/`pwrite` go straight between the image and guest RAM, one
   worker thread per disk, so the vCPU that kicked a queue goes back to the guest at once.
 - **One syscall per block request, no kicks while draining.** Linux sends a 128 KiB request as
