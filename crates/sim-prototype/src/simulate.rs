@@ -46,7 +46,23 @@ pub fn check_event(event: &str, data: &Value) -> Result<(), String> {
     if bytes > most {
         return Err(format!("the event is {bytes} bytes as the prototype gets it, over the {most}-byte limit; send less `data`"));
     }
+    if event == "commerce.entitlementsChanged" && !entitlement_change(fields) {
+        return Err("`data` for commerce.entitlementsChanged is {productId, change: renew|expire|refund|gracePeriod|billingRetry}, or \
+                    {transactionId, resolution: approved|declined} for a pending or deferred purchase"
+            .into());
+    }
     crate::ble::check_event(event, fields).map_err(|e| format!("`data`: {e}"))
+}
+
+/// What the fake store takes from a host; whether the product is held, or the transaction open, is the
+/// device's to say.
+fn entitlement_change(data: &Map<String, Value>) -> bool {
+    let one_of = |id: &str, field: &str, values: &[&str]| {
+        data.get(id).is_some_and(Value::is_string) && data.get(field).and_then(Value::as_str).is_some_and(|v| values.contains(&v))
+    };
+    data.len() == 2
+        && (one_of("productId", "change", &["renew", "expire", "refund", "gracePeriod", "billingRetry"])
+            || one_of("transactionId", "resolution", &["approved", "declined"]))
 }
 
 /// Whether `outcome` may answer the next `call`: `{result}` or `{error: {code, message?}}`.
@@ -99,6 +115,20 @@ fn result_error(call: &str, result: &Value) -> Option<String> {
                 "an auth.signIn result is {userId: an id in the spec's auth.accounts}; for a cancel, give {error: {code: \"cancelled\"}}".into()
             })
         }
+        "commerce.purchase" => {
+            let ok = |r: &Map<String, Value>| {
+                matches!(r.get("status").and_then(Value::as_str), Some("purchased" | "deferred" | "pending"))
+                    && r.get("transactionId").is_none_or(|t| t.as_str().is_some_and(|t| (1..=64).contains(&t.encode_utf16().count())))
+                    && r.keys().all(|k| k == "status" || k == "transactionId")
+            };
+            (!result.as_object().is_some_and(ok)).then(|| {
+                "a commerce.purchase result is {status: \"purchased\", \"deferred\" or \"pending\", transactionId?}; for a failed one, give {error: {code: \"cancelled\" or \"platform_error\", message?}}".into()
+            })
+        }
+        // The device answers with what it holds, so a result can't name entitlements.
+        "commerce.restore" => (!result.as_object().is_some_and(Map::is_empty)).then(|| {
+            "a commerce.restore result is {}: the device restores what it holds; change that with event commerce.entitlementsChanged".into()
+        }),
         _ => None,
     }
 }
@@ -111,12 +141,19 @@ mod tests {
     #[test]
     fn an_event_is_one_the_contract_has_with_an_object_that_fits() {
         check_event("location.updated", &json!({"latitude": 1})).unwrap();
+        for data in [json!({"productId": "pro", "change": "renew"}), json!({"transactionId": "t1", "resolution": "declined"})] {
+            check_event("commerce.entitlementsChanged", &data).unwrap();
+        }
         for (event, data, want) in [
             ("location.moved", json!({}), "unknown platform event"),
             ("location", json!({}), "unknown platform event"),
             ("share.open", json!({}), "unknown platform event"),
             ("battery.changed", json!([1]), "JSON object"),
             ("battery.changed", json!({"x": "y".repeat(4096)}), "over the 4096-byte limit"),
+            ("commerce.entitlementsChanged", json!({}), "is {productId, change"),
+            ("commerce.entitlementsChanged", json!({"productId": "pro", "change": "purchased"}), "is {productId, change"),
+            ("commerce.entitlementsChanged", json!({"productId": "pro", "change": "renew", "receipt": "r"}), "is {productId, change"),
+            ("commerce.entitlementsChanged", json!({"transactionId": "t1", "resolution": "maybe"}), "is {productId, change"),
             ("ble.adapter", json!({"peripherals": [{"id": "x"}]}), "`data`: peripherals[0].name must be"),
         ] {
             let e = check_event(event, &data).unwrap_err();
@@ -130,6 +167,9 @@ mod tests {
         let at = |name: String| std::env::temp_dir().join(name);
         for (call, outcome) in [
             ("commerce.purchase", json!({"result": {"status": "purchased"}})),
+            ("commerce.purchase", json!({"result": {"status": "pending", "transactionId": "t1"}})),
+            ("commerce.purchase", json!({"error": {"code": "platform_error", "message": "declined"}})),
+            ("commerce.restore", json!({"result": {}})),
             ("test.echo", json!({"result": null})),
             ("share.open", json!({"result": {"outcome": "shared", "target": "Mail"}})),
             ("mediaLibrary.pick", json!({"result": {"files": vec![at(format!("{}.png", "p".repeat(100))); 64]}})),
@@ -152,6 +192,10 @@ mod tests {
             ("mediaLibrary.pick", json!({"result": {"files": [at("a.gif".into())]}}), "1 to 64 absolute paths"),
             ("auth.signIn", json!({"result": {"userId": "u2", "token": "t"}}), "auth.signIn result"),
             ("auth.signIn", json!({"result": {"userId": 2}}), "auth.signIn result"),
+            ("commerce.purchase", json!({"result": {"status": "declined"}}), "commerce.purchase result"),
+            ("commerce.purchase", json!({"result": {"status": "pending", "transactionId": ""}}), "commerce.purchase result"),
+            ("commerce.purchase", json!({"result": {"status": "purchased", "receipt": "r"}}), "commerce.purchase result"),
+            ("commerce.restore", json!({"result": {"entitlements": {"pro": "active"}}}), "commerce.restore result"),
         ] {
             let e = check_outcome(call, &outcome).unwrap_err();
             assert!(e.contains(want), "{call} {outcome}: {e}");

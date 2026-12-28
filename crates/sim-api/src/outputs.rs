@@ -1555,7 +1555,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "prototype_export",
         r#"{id: any, format: "compose"|"swiftui"|"embed"|"web", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
-            frame?: string, images_missing?: [string],
+            frame?: string, images_missing?: [string], device?: string, revision?: number, revisions?: [number], device_revision?: number,
             bytes: number, sha256: string, source?: string, path?: string}"#,
     ),
     (
@@ -1662,6 +1662,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             outcome?: "recovered"|"exhausted"|"not_attempted"}}], note?: string}"#,
     ),
     ("session_heartbeat", "{session: string}"),
+    ("session_token", "{session: string, device: string, tools: [string], dropped: [string], ttl_s?: number, mcp: {url: string, token_file: string, token?: string}}"),
     (
         "sdk_capabilities",
         r#"{device: string, bundle_id: string, process: string, declared: [string], capabilities: {capabilities: [{id: string, version: number}]},

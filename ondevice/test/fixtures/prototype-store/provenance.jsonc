@@ -1,0 +1,6 @@
+{
+  "provenance": "synthetic",
+  "summary": "Fake store session corpus",
+  "source": "simee #4094",
+  "reason": "authored purchase, expiry, host event and relaunch cases shared by Kotlin and Swift",
+}

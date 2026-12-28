@@ -541,6 +541,7 @@ retried forever.
 | `session_status` | Read | session? \| request_id? | the receipt as it stands, never a token |
 | `session_close` (task) | Act | session, lease, disposition?, reply_budget_s?(30) | the final receipt, or `cleanup_pending` past the budget (the release goes on) |
 | `session_heartbeat` | Act | session | the session, or `session_ended` |
+| `session_token` | Act | session, toolsets?, tools_disabled?, ttl_s?, inline_token?(false) | another MCP token for the session, no wider than the one `session_open {mcp}` returned (docs/mcp-safety.md) |
 | `sessions` | Read | session?, owner?, label?, state?, device?, all? | sessions with device, owner, state, age |
 | `session_requirement_check` | Read | requirements | normalized and resolved requirement, or the refusal code, without acquiring anything |
 | `broker_config` | Set | defaults?, limits?(session_cap, device_cap, reset_boots), strict?(false), retention_days? | the config in force |
@@ -633,8 +634,8 @@ As built (#5478): `request_id`, `reissue` and `session_status`.
   receipt, because a client that takes any answer of `session_open` for a device would use one that is
   somebody else's by then. `session_status` has the receipt. An open that failed leaves no session, so its id may be
   tried again: a new id for each try would lose the replay's point on a retryable refusal.
-- There is no lease token to rotate yet. The scoped MCP token (#4282) is: `simee mcp --http` replaces it on a
-  replay or a reissue. Tokens live in the server's memory, so after its restart a reissue has to name `mcp` again.
+- There is no lease token to rotate yet. The scoped MCP token (#4282) is: the server with the MCP listener replaces it on a
+  replay or a reissue, and ends the tokens `session_token` made of it (#5506). Tokens live in the server's memory, so after its restart a reissue has to name `mcp` again.
 - `session_status` answers `{state: "opening"}` while the open is under way.
 
 As built (#5455): `admission: wait` and `state`.

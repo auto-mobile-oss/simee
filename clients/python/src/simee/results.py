@@ -5480,6 +5480,8 @@ class _PrototypeExportResult(TypedDict):
 
 
 class PrototypeExportResult(_PrototypeExportResult, total=False):
+    device: str
+    device_revision: float
     frame: str
     icons_missing: List[str]
     images_missing: List[str]
@@ -5487,6 +5489,8 @@ class PrototypeExportResult(_PrototypeExportResult, total=False):
     package: str
     path: str
     requires: List[str]
+    revision: float
+    revisions: List[float]
     source: str
 
 
@@ -6914,6 +6918,27 @@ class _SessionStatusResultLiveness(TypedDict):
 class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
     heartbeat_s: float
     owner_gone_s: float
+
+
+class _SessionTokenResult(TypedDict):
+    device: str
+    dropped: List[str]
+    mcp: SessionTokenResultMcp
+    session: str
+    tools: List[str]
+
+
+class SessionTokenResult(_SessionTokenResult, total=False):
+    ttl_s: float
+
+
+class _SessionTokenResultMcp(TypedDict):
+    token_file: str
+    url: str
+
+
+class SessionTokenResultMcp(_SessionTokenResultMcp, total=False):
+    token: str
 
 
 class _SessionWatchResult(TypedDict):

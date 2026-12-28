@@ -184,6 +184,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "definition" | "frame" if method == "prototype" => Doc,
         // A device frame's id.
         "frame" if method == "prototype_export" => Str,
+        "revision" if method == "prototype_export" => Int,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -377,7 +378,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_status" | "sessions") => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_token" | "session_status" | "sessions") => Str,
+        // session_token (#5506): what narrows the session's first token, and how long the new one lasts.
+        "toolsets" | "tools_disabled" if method == "session_token" => Strings,
+        "ttl_s" if method == "session_token" => Int,
+        "inline_token" if method == "session_token" => Bool,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
@@ -1020,6 +1025,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("session_open", &["ttl_s", crate::WITHIN]),
     ("requirement_resolve", &[crate::WITHIN]),
     ("plan_runs", &[crate::WITHIN]),
+    ("prototype_export", &[crate::WITHIN]),
     ("farm_status", &[crate::WITHIN]),
 ];
 

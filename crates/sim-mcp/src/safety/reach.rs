@@ -40,6 +40,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
     Some(match method {
         "session_open"
         | "session_close"
+        | "session_token"
         | "session_heartbeat"
         | "session_status"
         | "pool_run"
@@ -87,6 +88,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "device_incidents"
         | "inspect_ca"
         | "scene_get"
+        | "prototype_export"
         | "requirement_resolve" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
         | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
@@ -98,9 +100,10 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         }
         "help" | "identity" | "host" | "form_factors" | "runtimes" | "device_types" | "admission_check" | "tooling_check"
         | "tooling_sdk" | "tooling_install" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_setup_plan"
-        | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_export" | "prototype_stamp"
-        | "demo_list" | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize"
-        | "camera_sources" => Reach::Nothing,
+        | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_stamp" | "demo_list"
+        | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize" | "camera_sources" => {
+            Reach::Nothing
+        }
         VIEW_TOOL => Reach::Named,
         m if device_param(m) == Some(true) => Reach::Named,
         _ => return None,
@@ -318,7 +321,7 @@ impl Limit<'_> {
         match method {
             "session_open" if !params["provider"].is_null() => Err(unresolved_refusal(method, "a provider picks the device")),
             // By `request_id` its device is in the answer alone ([`Limit::show`]).
-            "session_close" | "session_heartbeat" | "session_status" | "session_watch" => {
+            "session_close" | "session_heartbeat" | "session_token" | "session_status" | "session_watch" => {
                 params["session"].as_str().map_or(Ok(()), |s| self.permit_session(method, s))
             }
             "pool_run" | "pool_set" | "pool_drain" | "pool_delete" => self.permit_pools(method, params),
@@ -397,7 +400,9 @@ impl Limit<'_> {
     pub fn narrowed(&self, method: &str, params: &Value) -> Result<Option<Value>, String> {
         let mut params = params.clone();
         match method {
-            "session_open" | "requirement_resolve" | "plan_runs" | "farm_status" => {
+            // A spec given in the call is nobody's.
+            "prototype_export" if params["id"].is_null() => return Ok(None),
+            "session_open" | "requirement_resolve" | "plan_runs" | "farm_status" | "prototype_export" => {
                 let mine: Vec<String> =
                     self.names(call_set(&params))?.into_iter().filter(|(id, name)| self.touches(id, name)).map(|(id, _)| id).collect();
                 params[sim_api::WITHIN] = json!({"devices": mine});

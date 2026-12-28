@@ -106,6 +106,22 @@ impl ClientPolicy {
         }
     }
 
+    /// Takes away what `other` may not do. Which devices either may touch isn't compared.
+    pub(crate) fn limit_to(&mut self, other: &ClientPolicy) {
+        self.read_only |= other.read_only;
+        self.confirm_also.extend(other.confirm_also.iter().cloned());
+        self.tools_disabled.extend(other.tools_disabled.iter().cloned());
+        if other.admission == AdmissionMode::Refuse {
+            self.admission = AdmissionMode::Refuse;
+        }
+        if let Some(theirs) = &other.toolsets {
+            self.toolsets = Some(match self.toolsets.take() {
+                Some(own) => own.intersect(theirs),
+                None => theirs.clone(),
+            });
+        }
+    }
+
     /// The tools served to this client: the server's, narrowed by the client's toolsets.
     pub fn toolsets(&self, served: &Toolsets) -> Toolsets {
         match &self.toolsets {

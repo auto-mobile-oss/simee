@@ -5426,20 +5426,24 @@ type ProfileVmResultTopItem struct {
 
 // PrototypeExportResult is part of a result.
 type PrototypeExportResult struct {
-	Bytes float64 `json:"bytes"`
+	Bytes          float64  `json:"bytes"`
+	Device         *string  `json:"device,omitzero"`
+	DeviceRevision *float64 `json:"device_revision,omitzero"`
 	// One of "compose", "swiftui", "embed", "web".
-	Format        string   `json:"format"`
-	Frame         *string  `json:"frame,omitzero"`
-	IconsMissing  []string `json:"icons_missing,omitzero"`
-	Id            any      `json:"id"`
-	ImagesMissing []string `json:"images_missing,omitzero"`
-	Name          *string  `json:"name,omitzero"`
-	Package       *string  `json:"package,omitzero"`
-	Path          *string  `json:"path,omitzero"`
-	Requires      []string `json:"requires,omitzero"`
-	Sha256        string   `json:"sha256"`
-	Source        *string  `json:"source,omitzero"`
-	Warnings      []string `json:"warnings"`
+	Format        string    `json:"format"`
+	Frame         *string   `json:"frame,omitzero"`
+	IconsMissing  []string  `json:"icons_missing,omitzero"`
+	Id            any       `json:"id"`
+	ImagesMissing []string  `json:"images_missing,omitzero"`
+	Name          *string   `json:"name,omitzero"`
+	Package       *string   `json:"package,omitzero"`
+	Path          *string   `json:"path,omitzero"`
+	Requires      []string  `json:"requires,omitzero"`
+	Revision      *float64  `json:"revision,omitzero"`
+	Revisions     []float64 `json:"revisions,omitzero"`
+	Sha256        string    `json:"sha256"`
+	Source        *string   `json:"source,omitzero"`
+	Warnings      []string  `json:"warnings"`
 }
 
 // PrototypeLaunchResult is part of a result.
@@ -6897,6 +6901,23 @@ type SessionStatusResultLiveness struct {
 	IdleS      float64  `json:"idle_s"`
 	OneShot    bool     `json:"one_shot"`
 	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
+}
+
+// SessionTokenResult is part of a result.
+type SessionTokenResult struct {
+	Device  string                `json:"device"`
+	Dropped []string              `json:"dropped"`
+	Mcp     SessionTokenResultMcp `json:"mcp"`
+	Session string                `json:"session"`
+	Tools   []string              `json:"tools"`
+	TtlS    *float64              `json:"ttl_s,omitzero"`
+}
+
+// SessionTokenResultMcp is part of a result.
+type SessionTokenResultMcp struct {
+	Token     *string `json:"token,omitzero"`
+	TokenFile string  `json:"token_file"`
+	Url       string  `json:"url"`
 }
 
 // SessionWatchResult is part of a result.

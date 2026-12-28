@@ -1324,6 +1324,38 @@ fn the_cache_has_a_cap() {
     assert!(safety.resolutions().entries.len() <= RESOLUTION_CAP);
 }
 
+/// #5506: a token reaches its session's device, so a client may only ask for one on a device it may touch.
+#[test]
+fn a_session_token_is_judged_by_its_sessions_device() {
+    struct Sessions(std::sync::atomic::AtomicUsize);
+    impl Backend for Sessions {
+        fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+            match method {
+                "sessions" => Ok(json!({"sessions": [{"session": "a", "device": "ci-1"}, {"session": "b", "device": "prod-1"}]})),
+                "info" => Ok(json!({"device": {"udid": params["device"], "name": params["device"], "state": "Booted"}})),
+                "session_token" => {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                other => Err(format!("unexpected {other}")),
+            }
+        }
+    }
+    let guarded = |policy: &str| {
+        let backend = Arc::new(Sessions(Default::default()));
+        (Arc::new(Safety::new(Policy::parse(policy).expect("policy"), None)).guard(backend.clone(), "agent"), backend)
+    };
+    let (limited, backend) = guarded(r#"{"default": {"devices": ["ci-*"]}}"#);
+    for session in ["b", "gone", ""] {
+        let refused = limited.call("session_token", &json!({"session": session})).expect_err(session);
+        assert!(refused.starts_with(REFUSED), "{refused}");
+    }
+    assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(limited.call("session_token", &json!({"session": "a"})).is_ok());
+    let (read_only, _) = guarded(r#"{"default": {"read_only": true}}"#);
+    assert!(read_only.call("session_token", &json!({"session": "a"})).expect_err("a token acts").starts_with(REFUSED));
+}
+
 /// `s1` on `U-A` (also named `phone`) and `s2` on `U-B`, each with an app it installed; the value is what
 /// `sessions` answers, `null` for an error.
 struct Farm(std::sync::Mutex<Value>);

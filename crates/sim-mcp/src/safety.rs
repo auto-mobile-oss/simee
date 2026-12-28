@@ -1576,12 +1576,15 @@ struct Forgetting {
 
 impl Backend for Forgetting {
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        if method == "session_token" {
+            return self.inner.call_for(&self.client, method, params);
+        }
         if !LIFECYCLE.contains(&method) {
             return self.inner.call(method, params);
         }
         self.safety.forget_resolutions();
         let ran = match method {
-            "session_open" => self.inner.open_session(&self.client, params),
+            "session_open" => self.inner.call_for(&self.client, method, params),
             _ => self.inner.call(method, params),
         };
         self.safety.forget_resolutions();
@@ -1795,7 +1798,7 @@ impl Backend for Guard {
             self.safety.forget_resolutions();
         }
         let ran = match method {
-            "session_open" => self.inner.open_session(&self.client, sent),
+            "session_open" | "session_token" => self.inner.call_for(&self.client, method, sent),
             _ => self.inner.call(method, sent),
         };
         if lifecycle {

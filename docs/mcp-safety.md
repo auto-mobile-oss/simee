@@ -192,7 +192,8 @@ How `devices` is applied:
   them, not set them.
 - `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`,
   `requirement_resolve` and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
-  counts only runs on devices that are still on the host and the client's. `farm_status` leaves out the others' devices (with who
+  counts only runs on devices that are still on the host and the client's. `prototype_export` with an `id`, and the
+  resources that read through it, know only the prototypes shown on those: another's is answered as one never shown. `farm_status` leaves out the others' devices (with who
   holds them) and queued boots, and counts only the client's in `headroom`'s `booted`, `held` and `reusable`; `running`, `limits` and
   what the host admits stay the whole host's, since the ceiling judges by them. `streams`, `traces`, `camera_links`, `perf_metrics`,
   `perf_records`, `perf_baselines`, `mem_artifacts`, `highlight`, `environment`, `gym_check`, `scene_describe`,
@@ -218,7 +219,7 @@ How `devices` is applied:
 ### A token for one session's device
 
 A test runner that gives an agent one device shouldn't hand it the server's token. Over
-`simee mcp --http`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
+`simee mcp --http`, and on the socket of a `simee serve --mcp-http ADDR`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
 the device, `mcp: {url, token_file}`. The file (0600, in `mcp-sessions/` under the
 state directory, or `Config::scope_dir`) holds a bearer token that:
 
@@ -254,10 +255,25 @@ says `[redacted]` after that. Whoever sees the reply has the token: a model that
 itself has it in its context, so let the runner make the call.
 
 `mcp` is refused on a server
-with no authentication (a token there would protect nothing) and by any front but `simee mcp --http`.
+with no authentication (a token there would protect nothing) and by one with no MCP listener.
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 
-Not yet: over the unix-socket API, and no CLI flag for the toolsets' default.
+**More tokens for the session (#5506).** `session_token {session, toolsets?, tools_disabled?, ttl_s?, inline_token?}` answers
+`{session, device, tools, dropped, mcp: {url, token_file}}`: another token for the same device, so a harness keeps the first one for its own
+setup and hands its agent one with fewer tools. Its rules start from those of the token `session_open` returned
+and only narrow, also to what the MCP client that asks may do itself: `toolsets` counts within that token's, `tools_disabled` adds to its own. Asking for more isn't refused: `tools` lists what the
+new token can use, and `dropped` the tools of the `toolsets` asked for that it can't. It ends when the session does, or
+after `ttl_s` seconds of the host being awake, and then gets `401` with `code: "token_expired"`. It is asked for where the
+session was opened: over the socket (`simee session-token`) or by an MCP client with the server's own token. A session's token is never served
+`session_token`, and a client limited to some devices gets one only for a session on a device it may touch.
+
+**A retried open ends them all.** `session_open` with the `request_id` of an open session (the same call again, or `reissue: true`)
+returns a new first token, and ends the old one and every token `session_token` made of it: they get the plain `401`,
+the MCP sessions they opened end, and their files are removed (the first token's file has the new one). So a harness that asks
+again gives its agent a new `session_token` too. A retry that is refused (another `mcp`, a device the client may not use)
+ends none, and `session_status` never does.
+
+Not yet: no CLI flag for the toolsets' default.
 
 Over stdio there is no token: `simee mcp --session <id>` binds the whole server to one open session, with
 the same rules (the session's device and owner by default, any other refused, no fleet tool, the policy

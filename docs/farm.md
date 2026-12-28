@@ -995,7 +995,7 @@ max = 2                             # also reset, and [pools.requirements] for d
 [sessions]                          # "Session windows" below; seconds
 idle_s = 120
 
-[mcp]                               # simee mcp only; also toolsets, read_only
+[mcp]                               # simee mcp, and simee serve --mcp-http; also toolsets, read_only
 http = "127.0.0.1:8377"
 
 [logging]
@@ -1033,6 +1033,8 @@ At most 3600 each; a running server keeps the windows it started with.
   longer names is removed; one made by hand stays, under `kept`. A pool with a device leased or in
   a session is not deleted: it is named under `failed`, and a running server tries again after 2 s, then less often, down to every 30 s. `restart` names the
   changed settings that wait for the next start: `namespace`, the directories (`state_dir` and the others), `socket`, `ports`, `mcp` and `logging`.
+- **One service for the socket and MCP**: `simee service install ... -- --mcp-http` runs `simee serve` with an MCP
+  listener at the file's `mcp.http` ([mcp.md](mcp.md#one-process-for-the-socket-and-mcp)).
 - **Goldens** are not built by an apply: build them with `golden_ensure` (iOS) or by creating an AVD of the
   image (Android). The file names an iOS golden by its simulator's name or UDID, an Android one by its image
   (`android-36`, `system-images;android-36;default;x86_64`) or its own name.

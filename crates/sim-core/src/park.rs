@@ -499,6 +499,7 @@ const NEVER: &[&str] = &[
     "session_watch",
     "sessions",
     "session_heartbeat",
+    "session_token",
     "plan_list",
     "plan_status",
     "plan_runs",

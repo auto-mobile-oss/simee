@@ -152,8 +152,15 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Resu
     let runtime = host.open_runtime(found.build, found.runtime)?;
     let framework = host.open_framework(&found.image, profile)?;
     let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
-    let native = app::native(&host.sdk_root.join("simee/host-art/host-app"), compiler, canceled).map_err(text)?;
-    launch(host, req, found.build, found.libraries, &Ready { runtime, framework, resources, native, sandbox: found.sandbox })
+    let cache = host.sdk_root.join("simee/host-art/host-app");
+    let native = app::native(&cache, compiler, canceled).map_err(text)?;
+    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: PathBuf::new() };
+    ready.apk = app::mappable(&req.apk, &cache, canceled).map_err(text)?;
+    let work = WorkDir::new(&host.work_root)?;
+    let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
+    ready.stubs = app::stubs(&ready.host(), &dir, compiler).map_err(text)?;
+    drop(work);
+    launch(host, req, found.build, found.libraries, &ready)
 }
 
 /// Everything a run needs, installed and built.
@@ -163,29 +170,39 @@ struct Ready {
     resources: PathBuf,
     native: app::Native,
     sandbox: Option<Sandbox>,
+    /// What answers the framework's missing natives.
+    stubs: PathBuf,
+    /// The APK, or a copy ART can map.
+    apk: PathBuf,
+}
+
+impl Ready {
+    fn host(&self) -> app::Host<'_> {
+        app::Host {
+            runtime: &self.runtime,
+            framework: &self.framework,
+            resources: &self.resources,
+            native: &self.native,
+            sandbox: self.sandbox.as_ref(),
+            canceled: &crate::progress::call_canceled,
+        }
+    }
 }
 
 fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<StoodIn>, with: &Ready) -> Result<Value, String> {
-    let canceled = &crate::progress::call_canceled;
     let work = WorkDir::new(&host.work_root)?;
     // The runtime wants one path for the files it is given, with no links in it.
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     crate::progress::call_progress("running the app on host ART");
     let out = app::run(&app::Request {
-        runtime: &with.runtime,
-        framework: &with.framework,
-        resources: &with.resources,
-        native: &with.native,
+        host: with.host(),
+        stubs: &with.stubs,
         work: &dir,
-        apk: &req.apk,
+        apk: &with.apk,
         activity: req.activity.as_deref(),
         steps: &req.steps,
         strict: req.strict.then(host_app::reviewed).as_deref(),
-        sandbox: with.sandbox.as_ref(),
-        timeout: req.timeout,
-        output_limit: OUTPUT_KEPT,
-        on_start: &|_| {},
-        canceled,
+        limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
     })
     .map_err(|e| e.to_string())?;
     if out.canceled {
