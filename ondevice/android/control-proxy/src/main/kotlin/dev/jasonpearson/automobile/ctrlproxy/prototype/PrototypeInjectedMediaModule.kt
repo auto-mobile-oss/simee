@@ -1,6 +1,5 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
-import dev.jasonpearson.automobile.protocol.PrototypeAssetContract
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
 import dev.jasonpearson.automobile.prototype.PlatformAvailability
 import dev.jasonpearson.automobile.prototype.PlatformCall
@@ -17,15 +16,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
-
-/** The device media items a queued `{media: [ids]}` names; null when [result] is anything else. */
-internal fun scriptedMediaIds(result: JsonElement): List<String>? {
-  val list = (result as? JsonObject)?.takeIf { it.size == 1 }?.get("media") as? JsonArray
-  return list
-    ?.map { (it as? JsonPrimitive)?.takeIf { id -> id.isString }?.content }
-    ?.takeIf { ids -> ids.all { it != null && PrototypeAssetContract.isMediaId(it) } }
-    ?.filterNotNull()
-}
 
 /**
  * `mediaLibrary` and `camera` as a host answers them (#4055). Nothing here opens a picker or a

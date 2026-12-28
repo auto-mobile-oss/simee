@@ -23,15 +23,15 @@ pub(crate) fn empty() -> Slots {
 pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
     for d in &cfg.disks {
         let disk = match d.mode {
-            DiskMode::Persistent => disk::Disk::persistent(&d.path).and_then(|mut disk| {
-                disk.set_fsync(cfg.disk_fsync);
+            DiskMode::Persistent => disk::Disk::persistent(d.file()).and_then(|mut disk| {
+                disk.set_fsync(cfg.disk_fsync.clone());
                 // `-writable-system`'s copy (#3593): the patch reads over it, never written to it.
                 for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
                     disk.shadow(*offset, data)?;
                 }
                 Ok(disk)
             }),
-            DiskMode::Ephemeral => disk::Disk::ephemeral(&d.path).and_then(|mut disk| {
+            DiskMode::Ephemeral => disk::Disk::ephemeral(d.file()).and_then(|mut disk| {
                 for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
                     disk.preload(*offset, data)?;
                 }
@@ -265,7 +265,7 @@ mod tests {
             initrd: None,
             cmdline: String::new(),
             disks: Vec::new(),
-            disk_fsync: false,
+            disk_fsync: Default::default(),
             disk_waits: Default::default(),
             rng: false,
             balloon: None,
@@ -343,8 +343,14 @@ mod tests {
     fn each_device_is_in_its_own_slot() {
         let image = std::env::temp_dir().join(format!("simee-guest-devices-{}.img", std::process::id()));
         std::fs::write(&image, vec![0u8; 1 << 20]).expect("image");
-        let disk =
-            |slot, serial: &str| DiskSpec { slot, path: image.clone(), serial: serial.into(), mode: DiskMode::Ephemeral, patch: None };
+        let disk = |slot, serial: &str| DiskSpec {
+            slot,
+            path: image.clone(),
+            made_at: None,
+            serial: serial.into(),
+            mode: DiskMode::Ephemeral,
+            patch: None,
+        };
         let handles = Arc::new(Mutex::new(None));
         let seen = handles.clone();
         let cfg = MachineConfig {
