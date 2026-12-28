@@ -41707,6 +41707,32 @@
           "device": {
             "$ref": "#/defs/device"
           },
+          "disk_full": {
+            "items": {
+              "properties": {
+                "disk": {
+                  "type": "string"
+                },
+                "image": {
+                  "type": "string"
+                },
+                "seconds": {
+                  "type": "number"
+                },
+                "writes": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "disk",
+                "writes",
+                "seconds",
+                "image"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "input": {
             "type": [
               "object",

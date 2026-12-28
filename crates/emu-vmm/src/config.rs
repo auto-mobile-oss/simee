@@ -88,6 +88,8 @@ pub struct MachineConfig {
     pub disks: Vec<DiskSpec>,
     /// fsync persistent disks when the guest flushes (`-disk-cache fsync`); default off.
     pub disk_fsync: bool,
+    /// The disks whose writes wait for space on the host (console `disk status`).
+    pub disk_waits: Arc<crate::virtio::blk::Waits>,
     pub rng: bool,
     /// virtio-balloon with free page reporting (`-balloon`; not on the stock board), and the
     /// host's handle on it.

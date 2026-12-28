@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Mounts file systems and runs emu-avd's `every_mounted_file_system` test on them (#5614): the
-# probe's answers, and a device's disk cloned, written, moved and read back.
+# probe's answers, and a device's disk cloned, written, moved and read back. Then it fills one of
+# them and checks that a guest's write waits for space (#5615).
 #
 # Linux: images on loop devices, with sudo: ext4, XFS with and without reflinks, Btrfs, exFAT,
 # tmpfs, overlayfs, and NFS from this machine to itself. macOS: disk images (no sudo): APFS,
@@ -93,3 +94,8 @@ fi
 
 SIMEE_TEST_VOLUMES=$volumes cargo nextest run -p simee-emu-avd --run-ignored only --no-capture "$@" \
   -E 'test(=volume::tests::every_mounted_file_system)'
+
+# One with a size of its own; each is unmounted and removed at the end.
+if [ "$(uname)" = Darwin ]; then full=$work/apfs; else full=$work/ext4; fi
+SIMEE_TEST_FULL_DISK=$full cargo nextest run -p simee-emu-vmm --run-ignored only --no-capture "$@" \
+  -E 'test(=virtio::blk::tests::a_really_full_disk)'

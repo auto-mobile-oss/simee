@@ -1355,7 +1355,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "info",
         "{device: @device, data_path?: string, runtime_root?: string|null, avd_dir?: string|null, system_image?: string|null,
-            profile?: @profile|null, running?: object|null, input?: object|null}",
+            profile?: @profile|null, running?: object|null, input?: object|null,
+            disk_full?: [{disk: string, writes: number, seconds: number, image: string}]}",
     ),
     (
         "network_shape",
