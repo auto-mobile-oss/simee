@@ -253,6 +253,10 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
         method(make, "build", 0).on(b)
       },
     ),
+    "android.system.keystore2.IKeystoreService/default" to Keys().answers,
+    // No screen lock and no finger: a key that asks for its owner can't be made, as on a phone without them.
+    "android.service.gatekeeper.IGateKeeperService" to mapOf("getSecureUserId" to { _ -> 0L }),
+    "auth" to mapOf("getAuthenticatorIds" to { _ -> LongArray(0) }),
     "user" to mapOf("isUserUnlockingOrUnlocked" to { _ -> true }, "isUserUnlocked" to { _ -> true }, "isUserRunning" to { _ -> true }),
     "display" to
       mapOf(
