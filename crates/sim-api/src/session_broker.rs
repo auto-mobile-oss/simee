@@ -1359,6 +1359,24 @@ pub(crate) fn enter(method: &str, p: &Value) -> Result<Option<InCall<'static>>, 
     Ok(call)
 }
 
+/// After a call that failed: when it carried a session's `owner` and says its device isn't there, the
+/// open sessions' devices are looked at, so a lost one ends its session (and the session's token) now
+/// and not when its idle window is over, which a client that tries again would keep moving.
+pub(crate) fn after_failed(t: &mut dyn Methods, p: &Value, error: &str) {
+    if p.get("owner").and_then(Value::as_str).is_some_and(|o| o.starts_with(OWNER))
+        && let Some(state) = crate::state_dir()
+    {
+        look_after(t, &Store::new(&state), error);
+    }
+}
+
+fn look_after(t: &mut dyn Methods, store: &Store, error: &str) {
+    let code = sim_core::error_detail::classify(error).code;
+    if matches!(code, "device_lost" | "device_not_booted" | "device_not_found") {
+        feed::look(t, store);
+    }
+}
+
 /// Releases sessions on time in this process from now on (a server's; [`watch`]).
 pub(crate) fn watch_sessions() {
     watch::start();
