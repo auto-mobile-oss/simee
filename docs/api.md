@@ -209,7 +209,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   answers. It is removed on a clean exit and on the SIGINT/SIGTERM drain; a file left by a process that is gone is
   replaced, and one naming a running process is refused. Removing it makes the server drain and exit.
   `--launcher-pid PID` with `--orphan-idle SECS` (default 900) drains the server, as SIGTERM does (exit code 143), once
-  that process is gone and no connection has been made or open for `SECS` (Unix only). `simee mcp --http` takes the
+  that process is gone and no connection has been made or open, nor an MCP session open with `--mcp-http`, for `SECS` (Unix only). `simee mcp --http` takes the
   same flags ([mcp.md](mcp.md) "Private daemon").
 - **Auto-start** (#116, opt-in). With `--autostart` (or `SIMEE_AUTOSTART=1`), a command whose
   method may be forwarded and that finds nothing serving the socket (no file, or a stale one)
@@ -527,6 +527,7 @@ began with has exited, or a simulator an earlier call found booted no longer is,
 | `device_observer_read_only` | ownership | no | yes | an observer's lease allows reads only |
 | `device_busy` | ownership | yes | yes | another call holds the device's turn |
 | `session_ended` | ownership | no | no | the broker session was released: open another |
+| `token_expired` | ownership | no | yes | a session token's `ttl_s` passed, and its session may go on: ask for another |
 | `session_cap` | capacity | yes | yes | the session ceiling is reached |
 | `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
 | `not_ready` | device | yes | no | `session_open`'s device wasn't ready before the deadline, or never answered; it was given back |

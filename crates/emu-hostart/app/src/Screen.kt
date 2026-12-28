@@ -141,7 +141,7 @@ class Screen {
       val runs = Natives.othersRan()
       if (due(120) || choreographer.get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }) last = now
       // At least a fourth of the time: less is a timer that ticks.
-      else if (runs - ran >= 2) worked = now
+      else if (runs - ran >= 2 || Natives.othersReady()) worked = now
       ran = runs
       val still = now - worked >= quiet || now - start >= loading
       if (still && (now - last >= quiet || now - start >= most)) return

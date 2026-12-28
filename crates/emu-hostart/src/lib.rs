@@ -33,6 +33,7 @@ pub mod run;
 pub mod runner;
 pub mod runtime;
 pub mod sandbox;
+pub mod stubs;
 
 use std::path::PathBuf;
 

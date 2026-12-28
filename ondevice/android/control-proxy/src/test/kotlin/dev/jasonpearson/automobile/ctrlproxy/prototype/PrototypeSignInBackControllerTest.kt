@@ -49,10 +49,10 @@ class PrototypeSignInBackControllerTest {
     assertFalse(host.requests.last().focusable)
   }
 
-  private object NoSessions : PrototypeAuthSessionStore {
+  private object NoSessions : PrototypeModuleStore {
     override fun load(id: String): String? = null
 
-    override fun save(id: String, session: String) = Unit
+    override fun save(id: String, text: String) = Unit
 
     override fun delete(id: String) = false
   }

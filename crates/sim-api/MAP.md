@@ -117,6 +117,7 @@ the JSON-lines unix socket API:
 - `mem_artifacts/` (memory artifacts (#686): `mem_artifacts`, `mem_artifact` and `mem_artifact_delete` over the heap dumps and reports the memory tools keep in the perf store, under a byte budget (`SIMEE_MEM_ARTIFACTS_GB`) that evicts the oldest; tests in `mem_artifacts/tests.rs`)
 - `manufacturer_profile.rs` (`manufacturer_profile`, #2484: a maker's keyboard, kill profile and display through the methods that set each, with the record that puts them back in the AVD's `simee/manufacturer_profile.json`)
 - `memtools.rs` (`mem_leaks`, `mem_heap`, `mem_vmmap` and `mem_history`: the host's `leaks`, `heap`, `vmmap --summary` and `malloc_history` run on a simulator app with a deadline and parsed, the parsers tested against captured reports)
+- `mcp_front.rs` (the MCP listener beside a socket server, #5460: `session_open` and `session_close` on the socket go through it, for the session's token)
 - `metrics.rs` (the metrics endpoint, #4281: a process-wide registry every API call feeds (`simee_calls_total`, `simee_call_seconds`, `simee_admission_refusals_total`) and the loopback-only `GET /metrics` listener `simee serve --metrics` and `simee mcp --metrics` start)
 - `mic_source.rs` (`mic_source`'s parameters and reply on both platforms, #2948, #2520, and its Android side: emu's console `audio mic`; iOS's is `app_shim.rs`)
 - `outputs.rs` (what each method returns as a JSON Schema, written in a short type grammar like `METHODS` writes parameters, for the MCP server's output schemas)
