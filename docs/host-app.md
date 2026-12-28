@@ -123,8 +123,9 @@ on the network and a native library that doesn't load here always make a run ine
   inside it.
 - A native library that doesn't load here is listed because the APK has it, whether or not the app asks for it.
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
-- `host_app` has been run with one app, our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64
-  (Android 15).
+- `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
+  it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
+  stayed on a splash screen or a message. Known gaps are `AndroidKeyStore` (#5806) and `WebView` (#5775).
 
 ## What works on a Mac and on Linux
 

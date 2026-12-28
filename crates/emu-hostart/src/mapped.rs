@@ -156,7 +156,7 @@ fn bundle(from: &Path, parts: &[String], dir: &Path, canceled: &dyn Fn() -> bool
         return Err(bad(format!("{} APKs, more than {PARTS}", parts.len())));
     }
     let mut key = Sha256::new();
-    key.update(b"1\0");
+    key.update(b"2\0");
     let files = if from.is_dir() { parts.iter().map(|p| from.join(p)).collect() } else { vec![from.to_owned()] };
     for file in files {
         let meta = std::fs::metadata(&file).map_err(Error::io(&file))?;
@@ -270,7 +270,7 @@ fn one(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
         return Ok(apk.to_owned());
     }
     let sha: String = span("copy.hash", || Sha256::digest(&bytes)).iter().take(16).map(|b| format!("{b:02x}")).collect();
-    let out = dir.join(format!("{sha}.apk"));
+    let out = dir.join(format!("{sha}-2.apk"));
     if out.is_file() {
         return Ok(out);
     }
@@ -285,15 +285,68 @@ fn one(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Refuses an app whose native libraries are all for other processors: it would stop later, at the first it asks for,
+/// with nothing that says why.
+pub fn for_arm64(app: &Path) -> Result<()> {
+    let mut kinds = std::collections::BTreeSet::new();
+    for apk in apks(app)? {
+        let zip = open(&apk)?;
+        for name in zip.file_names().filter_map(std::result::Result::ok) {
+            if let Some((kind, file)) = name.strip_prefix("lib/").and_then(|n| n.split_once('/'))
+                && file.ends_with(".so")
+            {
+                kinds.insert(kind.to_owned());
+            }
+        }
+    }
+    if kinds.is_empty() || kinds.contains("arm64-v8a") {
+        return Ok(());
+    }
+    let kinds = Vec::from_iter(kinds).join(", ");
+    Err(Error::Setup(format!(
+        "the app's native libraries are for {kinds} only, and host ART runs arm64-v8a ones: use the app's arm64-v8a APK"
+    )))
+}
+
+/// Where a copy keeps the signing block of its APK: at its own place it would be of other bytes than the copy's.
+const SIGNING: &str = "META-INF/simee.signing";
+
+/// The certificates the APK that [`app`] gave as `app` is signed with, as DER. They are read, not checked: an app asks
+/// who signed it, and nothing here is trusted for the answer.
+pub fn signers(app: &Path) -> Result<Vec<Vec<u8>>> {
+    let base = apks(app)?.into_iter().next().ok_or_else(|| Error::Setup(format!("{}: no APK in it", app.display())))?;
+    let block = match open(&base)?.by_name(SIGNING) {
+        Ok(entry) => {
+            let mut block = Vec::new();
+            entry.take(sim_core::apk_sign::MAX_BLOCK).read_to_end(&mut block).map_err(Error::io(&base))?;
+            Some(block)
+        }
+        Err(_) => {
+            let mut file = std::fs::File::open(&base).map_err(Error::io(&base))?;
+            let size = file.metadata().map_err(Error::io(&base))?.len();
+            sim_core::apk_splits::signing_block(&mut file, size)
+        }
+    };
+    let found = block.as_deref().and_then(sim_core::apk_sign::signer_certificates);
+    Ok(found.map(|(_, all)| all.into_iter().map(<[u8]>::to_vec).collect()).unwrap_or_default())
+}
+
 /// Writes the APK in `bytes` to `part` with its dex files as ART maps them; `apk` names it in errors.
 fn rewrite(apk: &Path, bytes: &[u8], part: &Path) -> Result<()> {
     let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", apk.display()));
     let mut from = zip::ZipArchive::new(Cursor::new(bytes)).map_err(bad)?;
     let mut to = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(part).map_err(Error::io(part))?));
+    if let Some(block) = sim_core::apk_splits::signing_block(&mut Cursor::new(bytes), bytes.len() as u64) {
+        to.start_file(SIGNING, stored()).map_err(bad)?;
+        to.write_all(&block).map_err(Error::io(part))?;
+    }
     let mut left = APP_DEX;
     for i in 0..from.len() {
         let entry = from.by_index(i).map_err(bad)?;
         let name = entry.name().map_err(|e| Error::Setup(format!("{}: {e}", apk.display())))?.into_owned();
+        if name == SIGNING {
+            continue;
+        }
         if !name.ends_with(".dex") {
             to.raw_copy_file(entry).map_err(bad)?;
             continue;
@@ -469,5 +522,34 @@ mod tests {
         }
         std::fs::write(&from, "gone").expect("write");
         assert_eq!(kept(&from, &dir.join("boot/rel"), &|| false).expect("there"), out);
+    }
+
+    #[test]
+    fn a_copy_says_who_signed_its_apk() {
+        let dir = sim_core::scratch::Scratch::new("hostart-mapped-signers");
+        let cert = sim_core::apk_sign::testing::fake_cert(7, "someone");
+        let plain = sim_core::apk_sign::testing::zip(&[("AndroidManifest.xml", b"m", false), ("classes.dex", &dex(1, 4096), true)]);
+        let from = dir.join("a.apk");
+        std::fs::write(&from, sim_core::apk_sign::testing::signed(&plain, 0x7109_871a, &cert)).expect("written");
+        let copy = app(&from, &dir.join("copies"), &|| false).expect("a copy");
+        assert_ne!(copy, from);
+        assert_eq!((signers(&copy).expect("read"), signers(&from).expect("read")), (vec![cert.clone()], vec![cert]));
+        std::fs::write(&from, plain).expect("written");
+        assert!(signers(&from).expect("read").is_empty());
+    }
+
+    #[test]
+    fn an_app_for_other_processors_is_refused() {
+        let dir = sim_core::scratch::Scratch::new("hostart-mapped-arm64");
+        let apk = dir.join("a.apk");
+        let of = |libraries: &[&str]| {
+            let files: Vec<(&str, &[u8], bool)> = libraries.iter().map(|n| (*n, &b"x"[..], false)).collect();
+            std::fs::write(&apk, sim_core::apk_sign::testing::zip(&files)).expect("written");
+            for_arm64(&apk).map_err(|e| e.to_string())
+        };
+        assert_eq!(of(&["AndroidManifest.xml"]), Ok(()));
+        assert_eq!(of(&["lib/armeabi-v7a/liba.so", "lib/arm64-v8a/liba.so"]), Ok(()));
+        let why = of(&["lib/x86/liba.so", "lib/armeabi-v7a/liba.so"]).expect_err("refused");
+        assert!(why.contains("for armeabi-v7a, x86 only"), "{why}");
     }
 }

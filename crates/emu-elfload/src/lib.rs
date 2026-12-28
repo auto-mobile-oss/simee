@@ -68,8 +68,12 @@ mod wide;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod android;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod assets;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 #[allow(clippy::undocumented_unsafe_blocks, reason = "compiled C code calls these; the module says what it promises, once for all")]
 mod bionic;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod bitmap;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod calls;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
@@ -81,6 +85,8 @@ mod jni;
 mod library;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod loads;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod looper;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod memory;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]

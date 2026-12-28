@@ -168,12 +168,20 @@ pub fn variable_call(n: usize) -> Vec<u32> {
 /// `simee.host.Natives`, a global reference.
 static NATIVES: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
+/// ART's JavaVM.
+static VM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+pub fn vm() -> Option<*const c_void> {
+    Some(VM.load(Ordering::Acquire).cast_const()).filter(|v| !v.is_null())
+}
+
 pub fn ready(e: Env, natives: Object) {
+    VM.store(e.vm().cast_mut(), Ordering::Release);
     NATIVES.store(e.global(natives), Ordering::Release);
 }
 
 /// What `Natives`' static method answers, an object.
-fn ask(e: Env, name: &CStr, signature: &CStr, arguments: &[i64]) -> Option<Object> {
+pub fn ask(e: Env, name: &CStr, signature: &CStr, arguments: &[i64]) -> Option<Object> {
     let natives = NATIVES.load(Ordering::Acquire);
     let id = e.static_method(natives, name.as_ptr(), signature.as_ptr());
     let answer = if id.is_null() { id } else { e.call_static(natives, id, arguments) };
