@@ -300,7 +300,7 @@ fn a_replayed_open_replaces_the_token_and_never_closes_the_session() {
     let open = |extra: Value| {
         let mut p = json!({"request_id": "an-id"});
         p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
-        scoping.call("session_open", &p)
+        Backend::call(&scoping, "session_open", &p)
     };
     let live = |token: &Value| scopes.check(Some(&format!("Bearer {}", token.as_str().expect("a token"))));
 
