@@ -211,14 +211,15 @@ static struct event *event(void) {
   events[i] = (struct event){host_ns(), clock_ns(CLOCK_THREAD_CPUTIME_ID), 0, 0, thread - 1};
   return &events[i];
 }
-static void begin(env e, object name, uint8_t own) {
+static struct event *begin(env e, object name, uint8_t own) {
   const char *n = GET_CHARS(e)(e, name, 0);
   char *kept = n ? strdup(n) : 0;
   if (n) RELEASE_CHARS(e)(e, name, n);
   struct event *at = event();
-  if (!at) return;
+  if (!at) return 0;
   at->name = kept ? kept : "?";
   if (own) at->process = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+  return at;
 }
 static void section_begin(env e, object c, int64_t tag, object name) { begin(e, name, 0); }
 static void section_end(env e, object c, int64_t tag) { event(); }
@@ -237,9 +238,8 @@ EXPORT void Java_simee_host_Natives_spanEnd(env e, object c) {
 }
 // Its processor time is all the process has used so far: nothing was counted when it began.
 EXPORT void Java_simee_host_Natives_spanSince(env e, object c, object name, int64_t began, int64_t now) {
-  begin(e, name, 1);
-  struct event *from = &events[taken - 1], *to = event();
-  if (!to) return;
+  struct event *from = begin(e, name, 1), *to = event();
+  if (!from || !to) return;
   from->wall = to->wall - (uint64_t)(now - began);
   from->cpu = from->process = 0;
   to->process = clock_ns(CLOCK_PROCESS_CPUTIME_ID);

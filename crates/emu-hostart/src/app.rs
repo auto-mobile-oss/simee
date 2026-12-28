@@ -272,7 +272,7 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     }
     let out = start(&req.host, req.work, &args, Some(req.apk), &req.limits)?;
     if spans::on() {
-        spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN))?, "app"));
+        spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
     }
     Ok(out)
 }
@@ -281,6 +281,8 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
 /// of the app's, a line each, and the program notes and renders the first frame that shows one; empty for none.
 const SPANS_ASKED: &str = "spans.txt";
 const SPANS_TAKEN: &str = "spans.jsonl";
+/// The most of it that is read: the app's process writes it.
+const MAX_SPANS: u64 = 64 << 20;
 /// The variable the texts are taken from.
 const SPANS_TEXT: &str = "SIMEE_CALL_SPANS_TEXT";
 

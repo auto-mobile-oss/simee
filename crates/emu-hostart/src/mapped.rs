@@ -120,21 +120,12 @@ pub fn app(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBu
     if out.is_file() {
         return Ok(out);
     }
-    let _lock = span("copy.lock", || lock::take(&dir.join(".lock"), COPY_WAIT, &|| {}, canceled))?;
+    let _lock = lock::take(&dir.join(".lock"), COPY_WAIT, &|| {}, canceled)?;
     if out.is_file() {
         return Ok(out);
     }
     let part = dir.join(".part");
-    span("copy.write", || write_app(apk, &mut from, &part))?;
-    span("copy.rename", || std::fs::rename(&part, &out)).map_err(Error::io(&out))?;
-    span("copy.forget", || forget(dir));
-    Ok(out)
-}
-
-/// Writes the APK `from` to `part` with its dex files stored.
-fn write_app(apk: &Path, from: &mut zip::ZipArchive<Cursor<&Vec<u8>>>, part: &Path) -> Result<()> {
-    let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", apk.display()));
-    let mut to = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(part).map_err(Error::io(part))?));
+    let mut to = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(&part).map_err(Error::io(&part))?));
     let mut left = APP_DEX;
     for i in 0..from.len() {
         let entry = from.by_index(i).map_err(bad)?;
@@ -149,7 +140,10 @@ fn write_app(apk: &Path, from: &mut zip::ZipArchive<Cursor<&Vec<u8>>>, part: &Pa
             return Err(Error::Setup(format!("{}: over {} MB of dex", apk.display(), APP_DEX >> 20)));
         }
     }
-    to.finish().map_err(bad)?.flush().map_err(Error::io(part))
+    to.finish().map_err(bad)?.flush().map_err(Error::io(&part))?;
+    std::fs::rename(&part, &out).map_err(Error::io(&out))?;
+    forget(dir);
+    Ok(out)
 }
 
 /// Removes the oldest copies in `dir` past the last [`APPS`], none younger than [`APP_KEPT`].
