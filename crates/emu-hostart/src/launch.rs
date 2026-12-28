@@ -42,6 +42,8 @@ pub struct Request<'a> {
     pub cwd: Option<&'a Path>,
     /// Makes of the command the one that is started, or stops the run ([`crate::sandbox`]).
     pub confine: Option<&'a Confine<'a>>,
+    /// What the process reads as its standard input, a socket for both ways; nothing without one.
+    pub stdin: Option<&'a std::fs::File>,
     pub timeout: Duration,
     /// The most output bytes kept, from the end.
     pub output_limit: usize,
@@ -224,7 +226,20 @@ pub fn supervise(
     on_start: &(dyn Fn(u32) + Sync),
     canceled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Supervised> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(Stdio::null());
+    supervise_reading(command, leftovers, timeout, output_limit, on_start, canceled)
+}
+
+/// [`supervise`], with the standard input `command` was given.
+fn supervise_reading(
+    command: &mut Command,
+    leftovers: Leftovers,
+    timeout: Duration,
+    output_limit: usize,
+    on_start: &(dyn Fn(u32) + Sync),
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> Result<Supervised> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.process_group(0);
     let program = PathBuf::from(command.get_program());
     let started = Instant::now();
@@ -320,7 +335,12 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     if let Some(confine) = req.confine {
         command = span("start.sandbox", || confine(&command))?;
     }
-    let seen = span("process", || supervise(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled))?;
+    command.stdin(match req.stdin {
+        Some(socket) => Stdio::from(socket.try_clone().map_err(Error::io(req.work))?),
+        None => Stdio::null(),
+    });
+    let seen =
+        span("process", || supervise_reading(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled))?;
     Ok(Outcome {
         ending: seen.ending,
         results: read_text(&results, MAX_RESULTS)?,
@@ -396,6 +416,7 @@ mod tests {
             libraries: None,
             cwd: None,
             confine: None,
+            stdin: None,
             timeout,
             output_limit: limit,
             on_start: &|_| {},
@@ -457,6 +478,7 @@ echo hello from a test
             libraries: None,
             cwd: Some(&dir),
             confine: None,
+            stdin: None,
             timeout: Duration::from_secs(20),
             output_limit: 1024,
             on_start: &|p| pid.store(p, Ordering::SeqCst),
@@ -539,6 +561,7 @@ echo hello from a test
             libraries: None,
             cwd: None,
             confine: None,
+            stdin: None,
             timeout: Duration::from_secs(60),
             output_limit: 1024,
             on_start: &|_| {},
@@ -618,6 +641,7 @@ echo hello from a test
                 libraries: None,
                 cwd: None,
                 confine: None,
+                stdin: None,
                 timeout: Duration::from_secs(20),
                 output_limit: 1024,
                 on_start: &|_| {},
@@ -643,6 +667,7 @@ echo hello from a test
             libraries: None,
             cwd: None,
             confine: None,
+            stdin: None,
             timeout: Duration::from_secs(5),
             output_limit: 10,
             on_start: &|_| {},

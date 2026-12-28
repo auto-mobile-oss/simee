@@ -13,14 +13,21 @@ import android.content.pm.ResolveInfo
 import android.content.pm.pkg.FrameworkPackageUserState
 import java.io.File
 
-/** The installed app, as the package manager would describe it, from its own manifest. */
-class App(apk: File, data: File, private val allowed: Permissions) {
-  private val pkg = PackageParser().parsePackage(apk, 0)
+/** The installed app, as the package manager would describe it, from its own manifest. [from] is its APK, or a directory with its base and splits. */
+class App(from: File, data: File, private val allowed: Permissions) {
+  private val pkg = PackageParser().parsePackage(from, 0)
+  private val splits: Array<String>? = pkg.splitCodePaths
+
+  /** Its APKs, the base first. */
+  val apks: List<File> = (listOf(pkg.baseCodePath) + splits.orEmpty()).map(::File)
   private val state = FrameworkPackageUserState.DEFAULT
   val info: ApplicationInfo =
     PackageParser.generateApplicationInfo(pkg, FLAGS, state, 0).apply {
-      sourceDir = apk.path
-      publicSourceDir = apk.path
+      sourceDir = pkg.baseCodePath
+      publicSourceDir = pkg.baseCodePath
+      splitNames = pkg.splitNames
+      splitSourceDirs = splits
+      splitPublicSourceDirs = splits
       dataDir = data.path
       credentialProtectedDataDir = data.path
       deviceProtectedDataDir = data.path
@@ -89,7 +96,7 @@ class App(apk: File, data: File, private val allowed: Permissions) {
       "getPackagesForUid" to { _ -> arrayOf(name) },
       "getPackageUid" to { _ -> info.uid },
       "hasSystemFeature" to { a -> a[0] == PackageManager.FEATURE_TOUCHSCREEN },
-    ) + allowed.packages + Properties(apk, name).answers
+    ) + allowed.packages + Properties(apks[0], name).answers
 
   private fun packageInfo(flags: Long) =
     android.content.pm.PackageInfo().also {
@@ -97,6 +104,9 @@ class App(apk: File, data: File, private val allowed: Permissions) {
       it.applicationInfo = info
       it.versionName = pkg.mVersionName
       it.setLongVersionCode(pkg.longVersionCode)
+      it.splitNames = pkg.splitNames
+      it.splitRevisionCodes = pkg.splitRevisionCodes
+      it.baseRevisionCode = pkg.baseRevisionCode
       it.activities = activities.toTypedArray()
       it.providers = providers.toTypedArray()
       it.services = services.toTypedArray()

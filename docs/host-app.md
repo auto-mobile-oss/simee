@@ -2,6 +2,7 @@
 
 `host_app` (#4487) starts an APK's activity on **host ART**, Android's runtime as a process on this host, does a
 list of steps in it, says what each showed, and ends. No device, no emulator, no KVM, and nothing left running.
+[`prototype` with `device: host-art`](prototype.md#with-no-device-host-art) is the one caller that keeps its app running, to patch it.
 
 It is experimental. No Android system runs behind the app: simee answers what the app asks of one, and where it
 only had a default answer it says so. Use it to see a screen quickly; use a device to decide that an app works.
@@ -20,6 +21,12 @@ names no device. It has a native path only: the stock path, the same steps on a 
 An Apple silicon Mac or Linux x86_64, with the runtime, layoutlib and system image that
 [host_test](host-test.md)'s `framework` takes; `--install` fetches the first two, checked against their pins. The
 first run also builds a small C library, which needs a C compiler (`xcode-select --install`, or gcc or clang).
+
+## Bundles
+
+Many apps come as a base APK with splits. `host_app` takes an `.apkm`, an `.xapk`, an `.apks` or a directory with the
+APKs in it, and uses the base, every feature, and the splits for arm64, English and the density nearest to the
+screen's 420 dpi. It unpacks them once and keeps the last few. Parts of different apps or versions are refused.
 
 ## The sandbox
 

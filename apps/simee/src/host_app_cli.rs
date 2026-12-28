@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 /// `simee host-app`'s arguments.
 #[derive(clap::Args)]
 pub struct HostAppArgs {
-    /// The app's APK file.
+    /// The app's APK, or its bundle: an `.apkm`, `.xapk` or `.apks` file, or a directory of its base and splits.
     pub apk: String,
     /// The activity's class (default: the launcher's).
     #[arg(long)]

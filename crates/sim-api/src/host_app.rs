@@ -1,6 +1,6 @@
 //! `host_app` (#4487), experimental: an APK's activity started on host ART, a list of steps done in that one process,
 //! and what each showed. No device, no emulator, no KVM, and nothing left running: the process ends with the call, as
-//! `host_test`'s do.
+//! `host_test`'s do. `prototype` on `host-art` alone keeps its app running ([`Staying`]).
 //!
 //! No system runs behind the app. `emu-hostart`'s program answers what it asks of one, and the answer of this method
 //! says where that answer was only a default (`stood_in`, `exact`: `sim_core::host_app`), so a caller can tell what a
@@ -8,7 +8,7 @@
 //!
 //! One backend so far. The stock path, the same steps on a booted device, is #5583.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use emu_hostart::app;
@@ -50,7 +50,8 @@ struct Request {
 
 impl Request {
     fn parse(p: &Value) -> Result<Request, String> {
-        let apk = optional_path(p, "apk")?.ok_or("`host_app` needs `apk`, the app's APK file on this host")?;
+        let apk = optional_path(p, "apk")?
+            .ok_or("`host_app` needs `apk`, the app's APK or bundle (.apkm, .xapk, .apks, or a directory of splits) on this host")?;
         let activity = str_param(p, "activity").map(str::to_owned);
         if activity.as_deref().is_some_and(|a| !a.contains('.') || a.contains(['/', ' '])) {
             return Err("`activity` is a class name with its package, such as com.example.MainActivity".into());
@@ -110,7 +111,7 @@ fn run_with(host: &Host, compiler: Compiler<'_>, sandbox: FindSandbox<'_>, p: &V
         p,
         &mut (),
         |_| None,
-        (|_: &mut ()| span("start.check", || check(host, sandbox, &req)), |_: &mut (), found| act(host, compiler, &req, found)),
+        (|_: &mut ()| check(host, sandbox, &req), |_: &mut (), found| act(host, compiler, &req, found)),
         (
             |_: &mut ()| {
                 Err::<(), String>("host_app has no stock path yet: do the steps on a booted device with launch, act and observe".into())
@@ -125,6 +126,8 @@ struct Found {
     build: &'static Build,
     runtime: Option<PathBuf>,
     image: PathBuf,
+    /// The APK, or a copy ART can map; for a bundle, a directory with its APKs.
+    apk: PathBuf,
     /// The APK's own native libraries that won't load.
     libraries: Vec<StoodIn>,
     sandbox: Option<Sandbox>,
@@ -132,10 +135,17 @@ struct Found {
 
 fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, String> {
     let build = host.support()?;
-    if !req.apk.is_file() {
-        return Err(format!("apk {} isn't a file", req.apk.display()));
+    if !req.apk.exists() {
+        return Err(format!("apk {} isn't there", req.apk.display()));
     }
-    let libraries: Vec<StoodIn> = app::not_loaded(&req.apk).map_err(|e| e.to_string())?.iter().map(|l| StoodIn::library(l)).collect();
+    let copy = || app::mappable(&req.apk, &cache(host), &crate::progress::call_canceled);
+    let apk = span("start.mappable_copy", copy).map_err(|e| e.to_string())?;
+    span("start.check", || check_copy(host, sandbox, req, build, apk))
+}
+
+/// The rest of it, on what ART will map.
+fn check_copy(host: &Host, sandbox: FindSandbox<'_>, req: &Request, build: &'static Build, apk: PathBuf) -> Result<Found, String> {
+    let libraries: Vec<StoodIn> = app::not_loaded(&apk).map_err(|e| e.to_string())?.iter().map(|l| StoodIn::library(l)).collect();
     let unknown: Vec<&str> = libraries.iter().filter(|l| l.harmless().is_none()).map(|l| l.name.as_str()).collect();
     if req.strict && !unknown.is_empty() {
         return Err(format!("strict: the APK has native libraries that don't load on this host (issue 5573): {}", unknown.join(", ")));
@@ -143,10 +153,22 @@ fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, 
     let sandbox = if req.sandbox { Some(sandbox().map_err(|e| e.to_string())?) } else { None };
     let runtime = host.installed_runtime(build, req.install)?;
     let image = host.image(build.profile, req.system_image.as_deref(), req.install)?;
-    Ok(Found { build, runtime, image, libraries, sandbox })
+    Ok(Found { build, runtime, image, apk, libraries, sandbox })
 }
 
-fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Result<Value, String> {
+/// What this method makes once and keeps.
+fn cache(host: &Host) -> PathBuf {
+    host.sdk_root.join("simee/host-art/host-app")
+}
+
+fn act(host: &Host, compiler: Compiler<'_>, req: &Request, mut found: Found) -> Result<Value, String> {
+    let libraries = std::mem::take(&mut found.libraries);
+    let build = found.build;
+    let ready = ready(host, compiler, found)?;
+    launch(host, req, build, libraries, &ready)
+}
+
+fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, String> {
     let text = |e: emu_hostart::Error| e.to_string();
     let canceled = &crate::progress::call_canceled;
     let profile = found.build.profile;
@@ -156,15 +178,71 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Resu
         let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
         Ok::<_, String>((framework, resources))
     })?;
-    let cache = host.sdk_root.join("simee/host-art/host-app");
-    let native = span("start.native", || app::native(&cache, compiler, canceled)).map_err(text)?;
-    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: PathBuf::new() };
-    ready.apk = span("start.mappable_copy", || app::mappable(&req.apk, &cache, canceled)).map_err(text)?;
+    let native = span("start.native", || app::native(&cache(host), compiler, canceled)).map_err(text)?;
+    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: found.apk };
     let work = WorkDir::new(&host.work_root)?;
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     ready.stubs = span("start.stubs", || app::stubs(&ready.host(), &dir, compiler)).map_err(text)?;
     drop(work);
-    launch(host, req, found.build, found.libraries, &ready)
+    Ok(ready)
+}
+
+/// An app that stays on host ART after its start, for `prototype` (#5769): always confined, one process for one APK.
+pub(crate) struct Staying {
+    ready: Ready,
+    work: WorkDir,
+    libraries: Vec<StoodIn>,
+}
+
+impl Staying {
+    /// Gets everything `apk` needs ready. Nothing is installed: `host_app` does that when it is asked to.
+    pub(crate) fn prepare(apk: &Path) -> Result<Staying, String> {
+        let host = Host::real();
+        let req = Request::parse(&json!({"apk": apk, "steps": []}))?;
+        let mut found = check(&host, &Sandbox::of_host, &req)?;
+        let libraries = std::mem::take(&mut found.libraries);
+        Ok(Staying { ready: ready(&host, &app::find_compiler, found)?, work: WorkDir::new(&host.work_root)?, libraries })
+    }
+
+    /// The APK's native libraries that don't load here.
+    pub(crate) fn libraries(&self) -> &[StoodIn] {
+        &self.libraries
+    }
+
+    /// The run's folder, the only one the app writes in.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.work.0
+    }
+
+    /// Runs the app until it ends or `canceled` says so; `on_start` gets its PID. The answer is why it ended, when that was not asked for.
+    pub(crate) fn run(
+        &self,
+        live: app::Live<'_>,
+        longest: Duration,
+        on_start: &(dyn Fn(u32) + Sync),
+        canceled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<String>, String> {
+        let dir = std::fs::canonicalize(&self.work.0).map_err(|e| format!("{}: {e}", self.work.0.display()))?;
+        let out = app::run(&app::Request {
+            host: app::Host { canceled, ..self.ready.host() },
+            stubs: &self.ready.stubs,
+            work: &dir,
+            apk: &self.ready.apk,
+            activity: None,
+            steps: &[],
+            strict: None,
+            live: Some(live),
+            limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
+        })
+        .map_err(|e| e.to_string())?;
+        if out.canceled {
+            return Ok(None);
+        }
+        Ok(host_app::parse(&out.results).error(&out.ending, &[]).map(|e| match tail_text(&out.output).trim() {
+            "" => e,
+            said => format!("{e}; it printed: {said}"),
+        }))
+    }
 }
 
 /// Everything a run needs, installed and built.
@@ -176,7 +254,6 @@ struct Ready {
     sandbox: Option<Sandbox>,
     /// What answers the framework's missing natives.
     stubs: PathBuf,
-    /// The APK, or a copy ART can map.
     apk: PathBuf,
 }
 
@@ -206,6 +283,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         activity: req.activity.as_deref(),
         steps: &req.steps,
         strict: req.strict.then(host_app::reviewed).as_deref(),
+        live: None,
         limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
     })
     .map_err(|e| e.to_string())?;
@@ -260,7 +338,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
 }
 
 /// One step of the answer.
-fn step_json(work: &std::path::Path, i: usize, req: &Request, done: &host_app::StepResult) -> Result<Value, String> {
+fn step_json(work: &Path, i: usize, req: &Request, done: &host_app::StepResult) -> Result<Value, String> {
     let mut v = json!({"step": req.lines[i], "ok": done.ok, "ms": done.ms, "texts": done.texts});
     if let Some(top) = done.activities.last() {
         v["activity"] = json!(top);

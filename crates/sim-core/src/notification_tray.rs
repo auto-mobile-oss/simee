@@ -12,8 +12,8 @@
 
 use serde_json::{Value, json};
 
-use crate::a11y::Bounds;
 use crate::a11y::wire::{Node, ObserveFrame, Window};
+use crate::a11y::{Bounds, Role};
 
 const SYSTEM_UI: &str = "com.android.systemui";
 const ROW: &str = "expandableNotificationRow";
@@ -133,6 +133,13 @@ pub fn shade_open(frame: &ObserveFrame) -> bool {
 /// Whether `n` is a notification's row.
 fn is_row(n: &Node) -> bool {
     has_id(n, ROW) || (id(n).is_empty() && n.children.iter().any(|c| ROW_PARTS.contains(&id(c))))
+}
+
+/// Where the shade's parts are, open or on their way out: a closed shade slides away for a moment
+/// after it lost the focus, and takes the taps meant for what is under it. A banner's row stays put.
+pub fn shade_parts(frame: &ObserveFrame) -> Vec<Option<Bounds>> {
+    let roots = frame.windows.iter().filter(|w| w.app.as_deref() == Some(SYSTEM_UI)).filter_map(|w| w.root.as_ref());
+    roots.flat_map(Node::walk).filter(|n| SHADE.contains(&id(n))).map(|n| n.bounds).collect()
 }
 
 /// A notification's row in the shade.
@@ -312,6 +319,24 @@ pub fn drawn_out<'a>(frame: &'a ObserveFrame, row: &TrayRow) -> Vec<(i64, &'a No
     let mut out: Vec<_> = nodes.filter(|(_, n)| has_id(n, "swipe-action-button-identifier") && beside(n)).collect();
     out.sort_by_key(|(_, n)| n.bounds.map(|b| b.x));
     out
+}
+
+/// An opened notification's reply field and the Send button beside it. The message above them reads
+/// as a text field too, in another window.
+pub fn reply_field(frame: &ObserveFrame) -> Option<(i64, &Node, &Node)> {
+    frame.windows.iter().find_map(|w| {
+        let nodes = || w.root.iter().flat_map(Node::walk);
+        let send = nodes().find(|n| n.role == Role::Button && offers(n, "click") && reads(n, "Send"))?;
+        Some((w.id, nodes().find(|n| n.role == Role::TextField)?, send))
+    })
+}
+
+/// The buttons an opened notification shows, without those of its row in the list.
+pub fn own_buttons(frame: &ObserveFrame) -> Vec<(i64, &Node)> {
+    const ROWS: [&str; 3] = ["ListCell", "ShortLook.Platter.Content.Seamless", "swipe-action-button-identifier"];
+    let windows = frame.windows.iter().filter(|w| w.kind != "keyboard");
+    let nodes = windows.flat_map(|w| w.root.iter().flat_map(Node::walk).map(move |n| (w.id, n)));
+    nodes.filter(|(_, n)| n.role == Role::Button && !ROWS.iter().any(|id| has_id(n, id))).collect()
 }
 
 /// `page`'s rows after `seen`'s, whose last ones a scroll left on screen.
