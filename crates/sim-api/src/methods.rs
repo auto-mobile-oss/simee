@@ -961,7 +961,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          those of `metrics` (default frames.fps, frames.long, frames.still, cpu.pct, mem.footprint, energy.w and host.load_per_cpu; with app: that \
          app's cpu.pct, mem.footprint and energy.w). The device is sampled once a second from the first call until 90 s after the last, with no \
          need for `SIMEE_PERF_SAMPLE`. At most 2000 times an answer (more: true says call again); missed_possible: true says the cursor is older \
-         than the raw samples kept (24 h by default). One path (the host's store), as perf_series",
+         than the raw samples kept (24 h by default). It reports no reboot: the host keeps the samples, so one loses none. One path (the host's store), as perf_series",
     ),
     ("perf_metrics", "device?", "Recorded metrics per device and the span of each tier"),
     ("perf_records", "device?, kind?, app?, from?, to?", "List performance records (traces, hangs, audits)"),
@@ -1170,7 +1170,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          to another host too, for a trusted network and never with a token; redirects are held to the same. The media server must be reachable by UDP; max_size caps the longest side (0: full size), \
          bitrate is in bit/s; input offers the `simee-input` data channel, whose touches, keys, text, buttons, rotations, folds \
          and scrolls reach the device (a server that refuses the data channel, as MediaMTX does, gets the stream without it: the result's input is false and input_note says why). One stream per device and URL, living in this process (`simee serve`) on a 30 s lease \
-         that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size) and, when not shared, the reason (and, with input, whether it is on). \
+         that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. A joined encoder keeps its bitrate: one asked for isn't used, and bitrate_note says so. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size), bitrate (what the encoder was opened with) and, when not shared, the reason (and, with input, whether it is on). \
          Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only); audio isn't streamed yet",
     ),
     (
@@ -3009,7 +3009,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications; iOS: \
          announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
-         keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
+         keeps, or the feed ended with events after it unread. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
          automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it \
          (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
@@ -3361,7 +3361,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          failures: []} (where the feed stands now; `crash_reports` has the past); with the cursor, the failures \
          filed after it (Android: the crashes, ANRs and native crashes of the device's DropBox; iOS: the crash reports the host keeps for \
          the simulator, those `crash_reports` lists), oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each failure is \
-         {at, kind(crash|anr|native_crash; iOS: crash|watchdog), tag (iOS: the report's bug_type), process, pid, package, summary, report (its text), iOS: path}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, or every report the host does, so some may have rotated out unread; incomplete says a \
+         {at, kind(crash|anr|native_crash; iOS: crash|watchdog), tag (iOS: the report's bug_type), process, pid, package, summary, report (its text), iOS: path}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, or every report the host does, so some may have rotated out unread, or (Android) ahead of the device's clock, which was set back: the feed goes on from now; \
+         rebooted: true (Android) says the device booted since the cursor, which loses no failure (iOS reports no reboot: the host keeps the reports, so none is lost); incomplete says a \
          tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. One path on each platform, as crash_reports. macOS files a report seconds after the crash (20 s measured), so wait_ms \
          on iOS should allow for that",
     ),
@@ -3371,7 +3372,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The log as a feed, a long poll: without a cursor it answers {cursor, lines: []} (where the log stands now; `logs` has the past); \
          with the cursor, the lines logged after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (at \
          most 2000 lines an answer; more: true says call again). Android: logcat as `logs` prints it, filtered as `logs` is, over adb \
-         (`logcat -T`), keeping no state on the host; the cursor is the newest timestamp seen and how many lines carry it. iOS: the \
+         (`logcat -T`), keeping no state on the host; the cursor is the newest timestamp seen, how many lines carry it and the boot. \
+         After a reboot the answer is the new boot's log from its oldest line, with rebooted: true and missed: true (what the old boot logged last is gone); \
+         missed: true alone says the device's clock was set back behind the cursor, and the feed goes on from now. Lines that rotated out of logcat's buffer unread aren't reported. iOS: the \
          device's kept `log stream` (one path, CoreSimulator): lines are numbered as they arrive, so a cursor never skips a late one, and \
          it is of one stream: after that stream ended or idled out (5 minutes unread) the answer starts again with missed: true, which \
          also says lines were dropped unread. A read keeps the stream alive. A physical iPhone refuses it",

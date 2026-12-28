@@ -402,6 +402,8 @@ pub struct Options {
     pub allow_plaintext: bool,
     pub settings: Settings,
     pub want: Want,
+    /// The `bitrate` the call named, which an encoder already running doesn't take.
+    pub bitrate_asked: Option<u32>,
 }
 
 impl std::fmt::Debug for Options {
@@ -477,7 +479,8 @@ pub fn options(p: &Value) -> Result<Options, String> {
     let whip = sim_rtc::WhipOptions { bearer_token: token.clone(), allow_plaintext, ..sim_rtc::WhipOptions::default() };
     let client = sim_rtc::WhipClient::new(&whip_url, whip).map_err(|e| format!("bad whip_url `{whip_url}`: {e}"))?;
     // One stream per destination: the URL as the client reads it.
-    Ok(Options { whip_url: client.endpoint().to_string(), token, allow_plaintext, settings, want: want(p)? })
+    let bitrate_asked = opt_int(p, "bitrate")?.map(|_| settings.bitrate);
+    Ok(Options { whip_url: client.endpoint().to_string(), token, allow_plaintext, settings, want: want(p)?, bitrate_asked })
 }
 
 fn encoder_config(s: &Settings) -> EncoderConfig {
@@ -819,6 +822,14 @@ impl Streams {
                 started["shared"] = json!(joined.shared);
                 started["fps"] = json!(config.fps);
                 started["max_size"] = json!(config.max_size);
+                started["bitrate"] = json!(config.bitrate_bps);
+                if let Some(asked) = options.bitrate_asked.filter(|&b| joined.shared && b != config.bitrate_bps) {
+                    started["bitrate_note"] = json!(format!(
+                        "`bitrate` {asked} wasn't used: the running encoder this stream joined was opened at {} bit/s \
+                         (`own_encoder: true` gets the stream one of its own)",
+                        config.bitrate_bps
+                    ));
+                }
                 if let Some(reason) = joined.reason {
                     started["reason"] = json!(reason);
                 }
@@ -2090,7 +2101,7 @@ mod tests {
             json!({
                 "stream_id": "stream-1", "whip_resource": format!("{URL}/session-0"), "lease_ttl_s": 30, "device": "iphone",
                 "whep_url": "http://127.0.0.1:8889/sim/whep",
-                "shared": false, "fps": 30, "max_size": 1280, "reason": "no other consumer is using this device's encoder yet"
+                "shared": false, "fps": 30, "max_size": 1280, "bitrate": 2_500_000, "reason": "no other consumer is using this device's encoder yet"
             })
         );
         let session = f.whip.session(0);
@@ -2280,6 +2291,30 @@ mod tests {
         for id in ["stream-1", "stream-2", "stream-3"] {
             f.call("stream_stop", json!({"stream_id": id})).expect("stop");
         }
+    }
+
+    #[test]
+    fn a_stream_that_joins_is_told_the_bitrate_the_encoder_was_opened_with() {
+        let f = fixture();
+        let first = f.start(json!({"device": "iphone", "whip_url": URL, "bitrate": 1_000_000})).expect("first");
+        assert_eq!((&first["bitrate"], first.get("bitrate_note")), (&json!(1_000_000), None), "{first}");
+        let second = f.start(json!({"device": "iphone", "whip_url": OTHER_URL, "bitrate": 4_000_000})).expect("second");
+        assert_eq!((&second["shared"], &second["bitrate"]), (&json!(true), &json!(1_000_000)), "{second}");
+        let note = second["bitrate_note"].as_str().expect("a note");
+        assert!(note.contains("4000000 wasn't used") && note.contains("1000000 bit/s") && note.contains("own_encoder"), "{note}");
+        // Nothing to say to one that named none, or the one in force.
+        for (path, p) in [("third", json!({})), ("fourth", json!({"bitrate": 1_000_000}))] {
+            let mut p = p;
+            p["device"] = json!("iphone");
+            p["whip_url"] = json!(format!("http://127.0.0.1:8889/{path}/whip"));
+            let joined = f.start(p).expect(path);
+            assert_eq!((&joined["shared"], &joined["bitrate"], joined.get("bitrate_note")), (&json!(true), &json!(1_000_000), None));
+        }
+        // An encoder of its own takes the one asked for.
+        let own = json!({"device": "iphone", "whip_url": "http://127.0.0.1:8889/own/whip", "bitrate": 4_000_000, "own_encoder": true});
+        let own = f.start(own).expect("own");
+        assert_eq!((&own["bitrate"], own.get("bitrate_note")), (&json!(4_000_000), None), "{own}");
+        f.streams.stop_all();
     }
 
     #[test]
