@@ -43,6 +43,7 @@ cargo update --workspace --offline
 # new version.
 (cd desktop && cargo metadata --offline --format-version 1 >/dev/null)
 (cd website && cargo metadata --offline --format-version 1 >/dev/null)
+(cd tear && cargo metadata --offline --format-version 1 >/dev/null)
 
 # "## [Unreleased]" keeps its heading; its entries move under the new version.
 python3 scripts/release-changelog.py "$new" "$(date +%Y-%m-%d)"
