@@ -4,7 +4,16 @@ use super::*;
 use crate::backend::fake::Scratch;
 
 fn entry(tool: &str, status: &'static str) -> Entry {
-    Entry { client: "agent".into(), tool: tool.into(), args: json!({}), status, duration_ms: 3, detail: None, admission: None }
+    Entry {
+        client: "agent".into(),
+        tool: tool.into(),
+        args: json!({}),
+        status,
+        duration_ms: 3,
+        detail: None,
+        admission: None,
+        preauthorized: None,
+    }
 }
 
 fn log_at(dir: &Scratch, max_bytes: u64) -> (AuditLog, PathBuf) {

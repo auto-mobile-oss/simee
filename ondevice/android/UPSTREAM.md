@@ -8,7 +8,7 @@ These modules were imported from AutoMobile (`auto-mobile-oss/auto-mobile`) at c
 | `control-proxy` | CtrlProxy: the accessibility service, IME and device admin receiver (`dev.jasonpearson.automobile.ctrlproxy`) |
 | `protocol` | the wire protocol shared by CtrlProxy, the SDK and the host |
 | `prototype-compose`, `prototype-saved` | the prototype renderer and the saved-prototype store CtrlProxy links |
-| `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527) |
+| `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527). `prototype-app-shell/map` is simee's own (#4684): the `map` template |
 | `prototype-map-maplibre` | not imported: simee's own (#4098), the optional `map` node renderer on MapLibre Native; ProtoViewer links it, CtrlProxy never does |
 | `prototype-video-media3` | not imported: simee's own (#4078), the `videoPlayer` node's player on Media3 ExoPlayer; CtrlProxy and the app shell link it, ProtoViewer never does |
 | `prototype-recorder` | not imported: simee's own (#4055, #5704), the `audioRecorder` module and the media items its recordings become; CtrlProxy and the app shell link it, ProtoViewer never does |

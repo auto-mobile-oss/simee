@@ -1,0 +1,55 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
+load("//bazel/android:defs.bzl", "android_app_module")
+load("//ondevice/android/prototype-app-shell:shell.bzl", "SHELL_DEPS", "SHELL_TEST_DEPS")
+
+# The `map` template (#4684): the app shell of the directory above and MapLibre, for a prototype with a
+# `map` node. Its own are its name, application id, module, capabilities and stamp points.
+android_app_module(
+    package = "dev.jasonpearson.automobile.prototype.appshell",
+    application_id = "dev.jasonpearson.automobile.app.template.map",
+    min_sdk = 26,
+    debuggable = False,
+    manifest = ":manifest",
+    extra_srcs = ["//ondevice/android/prototype-app-shell:shell_srcs"],
+    res = ["//ondevice/android/prototype-app-shell:shell_res"],
+    compose = True,
+    serialization = True,
+    robolectric_sdks = [26],
+    test_srcs = ["//ondevice/android/prototype-app-shell:shell_capabilities_test"],
+    test_deps = SHELL_TEST_DEPS + [
+        "@maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@maven//:io_mockk_mockk",
+        "@maven//:org_maplibre_gl_android_sdk",
+    ],
+    deps = SHELL_DEPS + ["//ondevice/android/prototype-map-maplibre"],
+)
+
+genrule(
+    name = "manifest",
+    srcs = [
+        "//ondevice/android/prototype-app-shell:shell_manifest",
+        "manifest-additions.xml",
+    ],
+    outs = ["generated/AndroidManifest.xml"],
+    cmd = "sed '/<manifest /r $(location manifest-additions.xml)' $(location //ondevice/android/prototype-app-shell:shell_manifest) > $@",
+)
+
+# `base`'s boundary, but for the HTTP client MapLibre is built on, which prototype-map-maplibre replaces
+# with one that refuses every request (MapTemplateTest).
+dependency_boundary_test(
+    name = "dependency_boundary",
+    allowed_artifacts = ["com.squareup.okhttp3:okhttp-android"],
+    dep = ":lib",
+    forbidden_groups = [
+        "com.squareup.okhttp3",
+        "com.squareup.retrofit2",
+        "io.ktor",
+    ],
+    modules = [
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-map-maplibre",
+        "//ondevice/android/prototype-recorder",
+        "//ondevice/android/prototype-video-media3",
+    ],
+)

@@ -11,10 +11,10 @@ use serde_json::Value;
 pub trait Backend: Send + Sync + 'static {
     fn call(&self, method: &str, params: &Value) -> Result<Value, String>;
 
-    /// `session_open` for `client`, whose rules a token made for the session starts from
+    /// `session_open` or `session_token` for `client`, whose rules bound the token they make
     /// ([`crate::scope`]). A backend that makes no token just calls it.
-    fn open_session(&self, _client: &str, params: &Value) -> Result<Value, String> {
-        self.call("session_open", params)
+    fn call_for(&self, _client: &str, method: &str, params: &Value) -> Result<Value, String> {
+        self.call(method, params)
     }
 
     /// Whether the call `method` with `params` would be allowed now, without making it: what a

@@ -50,7 +50,12 @@ image() {
   truncate -s "${size}M" "$work/$name.img"
   "$@" "$work/$name.img" >/dev/null
   mkdir "$work/$name"
-  sudo mount -o "loop$options" "$work/$name.img" "$work/$name"
+  # Jobs on one host share its loop devices, and another can take the free one first.
+  local try=1
+  until sudo mount -o "loop$options" "$work/$name.img" "$work/$name"; do
+    [ $((try++)) -lt 5 ] || return 1
+    sleep 1
+  done
   mounted+=("$work/$name")
   # exFAT has no owners: its mount options give it to this user.
   [ "$name" = exfat ] || sudo chown "$(id -u):$(id -g)" "$work/$name"

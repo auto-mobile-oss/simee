@@ -1053,6 +1053,60 @@ At most 3600 each; a running server keeps the windows it started with.
 Set `mcp.http` in the file for `--command mcp`: without it `simee mcp` speaks on stdin, which a service
 doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--http` beside them.
 
+## A machine that is taken away
+
+A spot instance gets about two minutes' notice, a power cut none. No EC2 instance was measured for this
+section: what it says was tested on Linux machines with KVM, where the notice came from a stand-in for the
+metadata service and the power cut was a disk cut off from its machine.
+
+### Shut everything down in time
+
+```bash
+simee shutdown --all                        # every running device at once, 90 s at most
+simee shutdown --all --force --within 60    # also those in a session, with a lease, or on the stock emulator
+```
+
+It prints a line per device: stopped, left running and why, or not down yet. Nothing is killed. If a device isn't down at
+the limit, the command exits with an error and the device goes on stopping. Each Android device first writes its files
+to its disks, for at most 5 s (`--no-sync` skips that). A setting Android hasn't written out yet can still be lost: it writes
+them a moment after they change.
+
+A running server boots its pools' warm devices again within 30 s, so stop the server first.
+
+### On notice, with systemd
+
+`packaging/systemd` has an example for a server installed with `simee service install`:
+
+- `simee-devices.service` runs `simee shutdown --all --force` when it is stopped. It stops after the server, also when the
+  machine shuts down in the ordinary way.
+- `simee-spot.service` runs `simee-spot-watch`, which asks the EC2 instance metadata every 5 s whether the instance will be
+  taken away, and then stops the server and the devices. simee itself never talks to the metadata service.
+
+Set `User=` in `simee-devices.service` to the user the devices run as, and the path of `simee`. If the devices were
+started with a `HOME`, `ANDROID_AVD_HOME` or `SIMEE_*` directory of their own, give the unit the same with `Environment=`: it
+finds no device otherwise. Then:
+
+```bash
+sudo install -m 755 packaging/systemd/simee-spot-watch /usr/local/bin/
+sudo install -m 644 packaging/systemd/simee-devices.service packaging/systemd/simee-spot.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now simee-devices.service simee-spot.service
+```
+
+A device that must run elsewhere afterwards needs its AVD directory on a volume that outlives the instance.
+
+### With no notice
+
+| What ends | Default (`-disk-cache unsafe`) | `-disk-cache fsync` |
+|---|---|---|
+| `emu` alone (a crash, `SIGKILL`) | Files the guest had synced are kept | The same |
+| The host (a power cut, an instance taken away) | **Files the guest had synced since the device booted can be lost**, not only unsaved ones | Files the guest had synced are kept |
+
+In both cases the device boots again (tested by `scripts/ci/hard-kill.sh`). By default a guest's `fsync` ends in the host's memory, and
+the disks reach the drive when the device stops. Keep the default for devices you can make again. For data that must outlive the
+host, start `emu` with `-disk-cache fsync`, or set `SIMEE_DISK_CACHE=fsync` for the devices simee boots; each `fsync` in the guest
+then waits for the drive.
+
 ## Metrics (`--metrics`)
 
 `simee serve --metrics [ADDR]` and `simee mcp --metrics [ADDR]` (with or without `--http`) serve
