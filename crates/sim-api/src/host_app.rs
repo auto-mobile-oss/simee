@@ -1,6 +1,6 @@
 //! `host_app` (#4487), experimental: an APK's activity started on host ART, a list of steps done in that one process,
 //! and what each showed. No device, no emulator, no KVM, and nothing left running: the process ends with the call, as
-//! `host_test`'s do.
+//! `host_test`'s do. `prototype` on `host-art` alone keeps its app running ([`Staying`]).
 //!
 //! No system runs behind the app. `emu-hostart`'s program answers what it asks of one, and the answer of this method
 //! says where that answer was only a default (`stood_in`, `exact`: `sim_core::host_app`), so a caller can tell what a
@@ -8,7 +8,7 @@
 //!
 //! One backend so far. The stock path, the same steps on a booted device, is #5583.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use emu_hostart::app;
@@ -161,7 +161,14 @@ fn cache(host: &Host) -> PathBuf {
     host.sdk_root.join("simee/host-art/host-app")
 }
 
-fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Result<Value, String> {
+fn act(host: &Host, compiler: Compiler<'_>, req: &Request, mut found: Found) -> Result<Value, String> {
+    let libraries = std::mem::take(&mut found.libraries);
+    let build = found.build;
+    let ready = ready(host, compiler, found)?;
+    launch(host, req, build, libraries, &ready)
+}
+
+fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, String> {
     let text = |e: emu_hostart::Error| e.to_string();
     let canceled = &crate::progress::call_canceled;
     let profile = found.build.profile;
@@ -177,7 +184,65 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Resu
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     ready.stubs = span("start.stubs", || app::stubs(&ready.host(), &dir, compiler)).map_err(text)?;
     drop(work);
-    launch(host, req, found.build, found.libraries, &ready)
+    Ok(ready)
+}
+
+/// An app that stays on host ART after its start, for `prototype` (#5769): always confined, one process for one APK.
+pub(crate) struct Staying {
+    ready: Ready,
+    work: WorkDir,
+    libraries: Vec<StoodIn>,
+}
+
+impl Staying {
+    /// Gets everything `apk` needs ready. Nothing is installed: `host_app` does that when it is asked to.
+    pub(crate) fn prepare(apk: &Path) -> Result<Staying, String> {
+        let host = Host::real();
+        let req = Request::parse(&json!({"apk": apk, "steps": []}))?;
+        let mut found = check(&host, &Sandbox::of_host, &req)?;
+        let libraries = std::mem::take(&mut found.libraries);
+        Ok(Staying { ready: ready(&host, &app::find_compiler, found)?, work: WorkDir::new(&host.work_root)?, libraries })
+    }
+
+    /// The APK's native libraries that don't load here.
+    pub(crate) fn libraries(&self) -> &[StoodIn] {
+        &self.libraries
+    }
+
+    /// The run's folder, the only one the app writes in.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.work.0
+    }
+
+    /// Runs the app until it ends or `canceled` says so; `on_start` gets its PID. The answer is why it ended, when that was not asked for.
+    pub(crate) fn run(
+        &self,
+        live: app::Live<'_>,
+        longest: Duration,
+        on_start: &(dyn Fn(u32) + Sync),
+        canceled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<String>, String> {
+        let dir = std::fs::canonicalize(&self.work.0).map_err(|e| format!("{}: {e}", self.work.0.display()))?;
+        let out = app::run(&app::Request {
+            host: app::Host { canceled, ..self.ready.host() },
+            stubs: &self.ready.stubs,
+            work: &dir,
+            apk: &self.ready.apk,
+            activity: None,
+            steps: &[],
+            strict: None,
+            live: Some(live),
+            limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
+        })
+        .map_err(|e| e.to_string())?;
+        if out.canceled {
+            return Ok(None);
+        }
+        Ok(host_app::parse(&out.results).error(&out.ending, &[]).map(|e| match tail_text(&out.output).trim() {
+            "" => e,
+            said => format!("{e}; it printed: {said}"),
+        }))
+    }
 }
 
 /// Everything a run needs, installed and built.
@@ -218,6 +283,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         activity: req.activity.as_deref(),
         steps: &req.steps,
         strict: req.strict.then(host_app::reviewed).as_deref(),
+        live: None,
         limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
     })
     .map_err(|e| e.to_string())?;
@@ -272,7 +338,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
 }
 
 /// One step of the answer.
-fn step_json(work: &std::path::Path, i: usize, req: &Request, done: &host_app::StepResult) -> Result<Value, String> {
+fn step_json(work: &Path, i: usize, req: &Request, done: &host_app::StepResult) -> Result<Value, String> {
     let mut v = json!({"step": req.lines[i], "ok": done.ok, "ms": done.ms, "texts": done.texts});
     if let Some(top) = done.activities.last() {
         v["activity"] = json!(top);

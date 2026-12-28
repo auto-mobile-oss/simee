@@ -2437,7 +2437,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image or audio is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. serve (id?): a web page of the device's prototypes in this process, on 127.0.0.1 behind a random token in its address, \
          that a browser reloads by itself on each show and patch: {preview: {running, url (the list), page_url (id's), port}}; add &frame=<a prototype_export frame> to page_url for another \
          device frame. It ends on stop, with this process, or after 30 minutes with no page open. One connection per device, kept between calls; a broken one is reported and dropped, never \
-         replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
+         replayed (the request may have run), and the next call connects afresh. device: host-art (#5769) needs no device: show stamps the spec into an app of its own (`prototype_stamp`) and runs it on this Mac's ART (`host_app`), confined and \
+         with no network, and it stays, so patch changes the running app and keeps its state. It takes show, patch, dismiss, status, inspect and await_event, with the same answers; via says which way a show or patch went (host_art, ctrlproxy or prototype_agent). A show there \
+         starts the app again (restarted) and returns stood_in; a patch returns screen: {drawn, first_frame_ms, last_frame_ms (from the request's arrival in the app), settled, texts}, null when the app didn't say in time. At most 2 such apps run, in the server that started them: a third \
+         ends the one unused the longest (ended), and so do 5 minutes without a call about it. Native only: stock answers unsupported, since adb and simctl \
          have no command for a prototype. Returns {backend_used}",
     ),
     (
@@ -6891,6 +6894,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Turns a prototype spec into code on the host; no device (#2533).
         m if crate::prototype_export::is_method(m) => crate::prototype_export::call(s, p),
         m if crate::prototype_stamp::is_method(m) => crate::prototype_stamp::call(p),
+        // Shown by an app this host's ART runs (#5769): no device is looked for.
+        "prototype" if crate::prototype::host_art::is_named(p) => crate::prototype::host_art::call(p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // Reads a device through existing read methods; no device when every check is an answer (#2563).

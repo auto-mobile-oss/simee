@@ -1,15 +1,17 @@
-//! The steps of a vCPU's loop around its mailbox one at a time, for the Tear model (`tear/src/x86smp.rs`): what a sender does, and what
-//! the vCPU does between two instructions, going to sleep included.
+//! A vCPU's parts for the Tear models: the steps of its loop around its mailbox one at a time ([`Steps`], `tear/src/x86smp.rs`), which are
+//! what a sender does and what the vCPU does between two instructions, going to sleep included; and its way to memory ([`View`]).
 
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
 use emu_lapic::{BASE_ENABLE, Delivery, Lapic, SVR_ENABLE};
 use emu_x86cpu::{Activity, CpuState, Event, rflags, seg};
-use emu_x86run::Doorbell;
+use emu_x86run::{Doorbell, Memory};
+use emu_x86walk::{Access, Outcome, Paging, physical, tlb::Flush, walk};
 
 use crate::irq::Irq;
 use crate::mailbox::{Mail, request};
+use crate::mmu::{Shortcuts, Tlb};
 
 /// The bits of the request word that a sender sets.
 pub const STOP: u32 = request::STOP;
@@ -126,5 +128,43 @@ impl Steps {
     /// Where its code is.
     pub fn base(&self) -> u64 {
         self.state.seg[seg::CS].base
+    }
+}
+
+/// A vCPU's way to guest memory, as the interpreter goes it (`Bus::page` and `Bus::flush`) without devices and without translated code:
+/// its TLB, the upper levels that it keeps of its walks, and the walk. For `tear/src/x86_shootdown.rs`.
+pub struct View<'a> {
+    memory: &'a Memory,
+    tlb: Tlb,
+    shortcuts: Shortcuts<'a>,
+}
+
+impl<'a> View<'a> {
+    pub fn new(memory: &'a Memory) -> View<'a> {
+        View { memory, tlb: Tlb::new(), shortcuts: Shortcuts::new() }
+    }
+
+    /// Where an access to `va` goes, or `None` for a page fault.
+    pub fn translate(&mut self, paging: &Paging, pcid: u16, va: u64, access: Access) -> Option<u64> {
+        if let Some(page) = self.tlb.usable(va, pcid, paging, access) {
+            return Some(physical(page, va));
+        }
+        let page = self.shortcuts.find(self.memory, paging, va, access).or_else(|| {
+            loop {
+                match walk(&mut &*self.memory, paging, va, access) {
+                    Outcome::Mapped(page) => return Some(page),
+                    Outcome::Again => {}
+                    _ => return None,
+                }
+            }
+        })?;
+        self.tlb.insert(va, pcid, page);
+        Some(physical(page, va))
+    }
+
+    /// What the instruction that invalidates `what` does.
+    pub fn flush(&mut self, what: Flush) {
+        self.tlb.flush(what);
+        self.shortcuts.forget();
     }
 }

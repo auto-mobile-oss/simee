@@ -50,6 +50,7 @@ mod x86_apic_timer;
 mod x86_clocks;
 mod x86_ioapic;
 mod x86_ioapic_refused;
+mod x86_shootdown;
 mod x86_timers;
 mod x86cache;
 mod x86serialize;
@@ -87,6 +88,7 @@ fn main() {
         Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::HostOffset)),
         Box::new(x86cache::GraceTest),
         Box::new(x86smp::SmpTest),
+        Box::new(x86_shootdown::X86ShootdownTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(aap_frames::AapFramesTest),
