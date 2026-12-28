@@ -19,7 +19,10 @@ budget, which is how a slow test is accepted (or its recorded time raised).
 Lists the tests that failed and then passed on nextest's retry (a `<flakyFailure>` in the report,
 #3943): a Markdown list for a job summary and, with GITHUB_ACTIONS set, a ::warning:: annotation
 each. It warns only: exit 0 whether or not there are any, 2 for a report that is missing, empty or
-malformed. A test that failed every try is a failure nextest already reports, not a flaky one.
+malformed. A test that failed every try is not flaky: nextest fails the job for it, and here it gets
+an `::error title=failed test::<binary> <test>` annotation under GITHUB_ACTIONS and a line in the
+list. scripts/ci/stale_base.py compares those annotations between runs (#4324), so the message is
+the test's name and nothing else.
 """
 
 import argparse
@@ -36,13 +39,14 @@ class Bad(Exception):
 
 def read_report(path):
     """The executed tests in the report as ({(binary, test): seconds}, [(binary, test)] that passed
-    only on a retry, sorted)."""
+    only on a retry, [(binary, test)] that failed every try), both lists sorted."""
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError) as e:
         raise Bad(f"cannot read the JUnit report {path}: {e}")
     tests = {}
     flaky = set()
+    failed = set()
     for case in root.iter("testcase"):
         if case.find("skipped") is not None:
             continue
@@ -57,9 +61,12 @@ def read_report(path):
         tests[key] = max(secs, tests.get(key, 0.0))
         if case.find("flakyFailure") is not None:
             flaky.add(key)
+        # <failure> is a test that ran and failed or timed out, <error> one that could not start.
+        if case.find("failure") is not None or case.find("error") is not None:
+            failed.add(key)
     if not tests:
         raise Bad(f"{path}: the report has no test cases")
-    return tests, sorted(flaky)
+    return tests, sorted(flaky), sorted(failed)
 
 
 def read_baseline(path):
@@ -85,6 +92,20 @@ def read_baseline(path):
     return allowed
 
 
+def report_failed(tests, failed):
+    """The tests that failed every try; prints nothing when none did."""
+    if not failed:
+        return
+    print(f"### Failed tests ({len(failed)} of {len(tests)} run)\n")
+    for b, t in failed:
+        print(f"- `{b} {t}`")
+        if os.environ.get("GITHUB_ACTIONS"):
+            # GitHub keeps the first 10 errors of a step; the list is sorted, so two runs with the
+            # same failures keep the same ones.
+            print(f"::error title=failed test::{b} {t}")
+    print()
+
+
 def report_flaky(tests, flaky):
     print(f"### Tests that passed only on a retry ({len(flaky)} of {len(tests)} run)\n")
     if not flaky:
@@ -107,12 +128,13 @@ def main():
     ap.add_argument("--margin", type=float, default=0.25, help="how far past its recorded time a baseline test may grow (fraction)")
     ap.add_argument("--baseline", default="scripts/ci/slow-tests.baseline")
     ap.add_argument("--write-baseline", action="store_true")
-    ap.add_argument("--flaky", action="store_true", help="list the tests that passed only on a retry; warn only")
+    ap.add_argument("--flaky", action="store_true", help="list the tests that failed, and those that passed only on a retry; warn only")
     args = ap.parse_args()
 
     try:
-        tests, flaky = read_report(args.report)
+        tests, flaky, failed_tests = read_report(args.report)
         if args.flaky:
+            report_failed(tests, failed_tests)
             return report_flaky(tests, flaky)
         if args.write_baseline:
             slow = sorted((k, s) for k, s in tests.items() if s > args.budget)

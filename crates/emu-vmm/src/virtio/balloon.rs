@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::queue::Queue;
-use super::{Activation, ID_BALLOON, INT_CONFIG, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, ID_BALLOON, INT_CONFIG, Interrupt, VirtioDevice, queue_bit};
 use emu_hvf::{DISCARD_GRANULE, GuestRam};
 
 pub const F_MUST_TELL_HOST: u64 = 1 << 0;
@@ -78,7 +78,7 @@ impl Release for Discard {
 /// Whether guest `[addr, addr + len)` is a non-empty range inside `mem`. A reported range that
 /// isn't is refused, never released.
 pub fn in_ram(mem: &GuestRam, addr: u64, len: u64) -> bool {
-    len > 0 && addr >= mem.base() && addr.checked_add(len).is_some_and(|end| end <= mem.end())
+    len > 0 && usize::try_from(len).is_ok_and(|len| mem.host_range(addr, len).is_some())
 }
 
 /// What the balloon has done, and the guest's latest statistics.
@@ -180,12 +180,12 @@ impl Control {
         let mut s = self.lock();
         let Some(a) = s.active.as_mut() else { return false };
         let Some(head) = a.stats_head.take() else { return false };
-        let Some((_, Some(q))) = a.queues.iter_mut().find(|(r, _)| *r == Role::Stats) else { return false };
+        let Some((index, (_, Some(q)))) = a.queues.iter_mut().enumerate().find(|(_, (r, _))| *r == Role::Stats) else { return false };
         if q.add_used(&a.mem, head, 0).is_err() {
             return false;
         }
         if q.should_notify(&a.mem) {
-            a.irq.raise(INT_USED_RING);
+            a.irq.raise_queues(queue_bit(index));
         }
         true
     }
@@ -330,7 +330,7 @@ impl VirtioDevice for Balloon {
             used = true;
         }
         if used && q.should_notify(mem) {
-            a.irq.raise(INT_USED_RING);
+            a.irq.raise_queues(queue_bit(usize::from(queue)));
         }
     }
 
@@ -391,6 +391,7 @@ fn inflate(r: &dyn Release, mem: &GuestRam, partial: &mut HashMap<u64, u8>, pfns
 mod tests {
     use super::*;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::queue::QueueConfig;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
@@ -478,7 +479,9 @@ mod tests {
         let run = RAM_BASE + 0x20_0000;
         r.mem.write(run, &[0xab; 64]).expect("dirty");
         r.drivers[REPORT as usize].push(&r.mem, &[(run, 0x20_0000, true), (run + 0x40_0000, 0x20_0000, true)]);
+        let reports = Reports::watch(&r.mem, &[r.drivers[REPORT as usize].used_idx_at()]);
         r.dev.notify(REPORT);
+        reports.completed(1, &[run]);
         assert_eq!(r.fake.calls(), [(run, 0x20_0000), (run + 0x40_0000, 0x20_0000)]);
         let snap = r.control.snapshot();
         assert_eq!((snap.reported_bytes, snap.released_bytes, snap.refused), (0x40_0000, 0x40_0000, 0));

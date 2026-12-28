@@ -6,8 +6,10 @@ Numbers are from [benchmarks.md](benchmarks.md).
 ## What stays the same
 
 Nothing downstream has to change. An Android device on emu has the stock emulator's board,
-ports, console and `emulator-<port>` serial, and boots Google's unmodified system images, so
-`adb`, `adb emu`, Gradle and test harnesses treat it as the SDK emulator. An iOS device is the
+ports, console and `emulator-<port>` serial, and boots Google's own system images, so
+`adb`, `adb emu`, Gradle and test harnesses treat it as the SDK emulator. The image files stay as
+they are; in memory emu makes [a few small changes](android.md#what-emu-changes-in-the-android-image),
+one of them to `/init`, for a faster boot of x86_64 images. An iOS device is the
 same CoreSimulator device `simctl` and Xcode see; simee is another client of the same service.
 You can mix the two: boot with simee, install with Xcode.
 
@@ -15,17 +17,23 @@ You can mix the two: boot with simee, install with Xcode.
 
 ### Faster to a usable device, in less memory
 
-| | emu | SDK emulator |
+| | emu, on the Mac's GPU | SDK emulator, software graphics (likely) |
 | --- | --- | --- |
 | Cold boot, until `sys.boot_completed` | 9.5 s | 22.9 s |
 | Warm boot, until `sys.boot_completed` | 3.5 s | 17.1 s |
 | Peak RSS, process tree, cold / warm | 3.76 / 2.09 GB | 4.99 / 3.78 GB |
-| Janky frames swiping the launcher, Pixel Tablet / phone | 0% / 0.25% | 5.6% / 6.2% |
 
-Medians of 3 boots of one API 36 AVD; the setup is in [benchmarks.md](benchmarks.md).
+Medians of 3 boots of one API 36 AVD; the setup is in [benchmarks.md](benchmarks.md). They were measured on
+a Mac with Google's build of the renderer, which was emu's default there until 2026-12-26; simee's own build,
+the default since, hasn't been measured against it yet.
 
-Guest code runs at the same speed under both, since both execute it natively on the CPU. The
-difference is the work the emulator does around the guest:
+The SDK emulator ran with no window and its default graphics. In 37.2.13.0 that is drawing on the CPU
+(lavapipe and SwANGLE). The runs kept no log of the renderer, so this is the likely case, not a recorded
+one. A rerun with `-gpu host` is due ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
+
+Guest code runs at the same speed under both, since both execute it natively on the CPU. Part of the
+difference may be the SDK emulator drawing on the CPU. The rest is the work the emulator does around the
+guest:
 
 - **Interrupts stay in the kernel.** The stock board emulates its interrupt controller in
   userspace. emu uses Hypervisor.framework's, so acknowledging an interrupt or reading the
@@ -83,13 +91,25 @@ name and that screen's coordinates.
 
 ## Where the stock tools are still ahead
 
-- Android snapshots: the SDK emulator restores a saved state in seconds. emu always boots.
+- Android whole-machine snapshots: the SDK emulator restores a saved state in seconds. emu always boots; `device_snapshot` puts back apps, their data and settings only.
 - Hosts: the SDK emulator runs on Intel Macs, Linux and Windows with hardware virtualization.
-  emu needs Apple silicon, or x86_64 Linux in software mode, which boots in 168 s against the
-  SDK emulator's 2302 s there but draws about 7 frames a second
-  ([benchmarks](benchmarks.md#android-software-mode-linux-without-kvm)). It has no Linux KVM,
-  Intel Mac or Windows backend yet.
-- Android coverage: 38 of 44 AutoMobile harness tools pass on API 37. Automotive and XR images
-  have not been booted.
+  emu needs Apple silicon or x86_64 Linux. On Linux with a usable `/dev/kvm` it runs the guest on its
+  own x86 board, whose speed against the SDK emulator has no published numbers yet
+  ([what is owed](benchmarks-pending.md)). Without KVM it runs the guest on simee's own x86-64 CPU, which
+  has none against the SDK emulator either, and against QEMU only
+  [from shared hosted machines](benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841).
+  With the guest in QEMU, the default through v0.5.1, emu booted in
+  168 s against the SDK emulator's 2302 s, and drew about 7 frames a second
+  ([benchmarks](benchmarks.md#android-software-mode-linux-without-kvm)). It can't boot a guest on
+  Intel Macs or Windows yet, and no Android image has been booted on arm64 Linux with KVM.
+- Android on Linux without KVM, on simee's own CPU: three crashes are unexplained, in 345 rounds of continuous use of the
+  API 36 Play Store image ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). Against the QEMU it replaces, it is slower
+  at code that another process has run before, in a program that starts, at random loads in a large area of memory, at some interpreters
+  and at starting programs from `adb shell`. Changing the guest's clock and the profiler don't work on it, as in QEMU.
+  `EMU_X86_BOARD=qemu` brings QEMU back for one release ([the limits](android.md#limits-of-simees-own-cpu)).
+- Android coverage: VM snapshots are the one AutoMobile harness tool that fails on API 36
+  ([the score](automobile-tool-matrix.md#harness-score)). Automotive and Android XR headset images boot, with KVM
+  and [without](android.md#images-tried-on-simees-own-cpu). Without it, on a slow host, the car and audio services of the API 34 and 35 Automotive images
+  can time out and take apps down.
 - iOS graphics debugging that lives in Xcode (view debugger, Instruments) is unchanged: use
   Xcode for it, against the same device.

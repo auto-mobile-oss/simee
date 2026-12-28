@@ -497,3 +497,29 @@ fn a_baseline_of_unknown_exactness_is_still_judged() {
     let o = evaluate(&rules[0], &fixture(true), at);
     assert!(o.reason.as_deref().is_some_and(|w| w.contains("`replace: true`")), "{o:?}");
 }
+
+/// #5024: seconds nothing moved in aren't a frame rate. They are left out, and with too few others
+/// the rule is not judged; a janky animation still fails.
+#[test]
+fn a_still_screen_is_not_judged_on_its_frame_rate() {
+    let rules = [parse_rule("frames.fps p50 >= 55 error").expect("rule")];
+    let run = |fps: &dyn Fn(i64) -> (f64, bool)| {
+        let at = |f: &dyn Fn(i64) -> f64| ((0..60).map(|s| Agg::sample(s * 1000, f(s))).collect::<Vec<_>>(), true);
+        let series =
+            Series::from([("frames.fps".to_owned(), at(&|s| fps(s).0)), (STILL_METRIC.to_owned(), at(&|s| f64::from(u8::from(fps(s).1))))]);
+        evaluate(&rules[0], &series, android())
+    };
+    let still = run(&|_| (0.0, true));
+    assert_eq!((still.verdict, still.samples), (Verdict::NotEvaluated, 0));
+    assert!(still.reason.as_deref().is_some_and(|r| r.starts_with(STILL_REASON) && r.contains("60 of 60")), "{still:?}");
+    let tick = run(&|s| (10.0, s >= 3));
+    assert_eq!((tick.verdict, tick.samples), (Verdict::NotEvaluated, 3), "a few moving seconds are too few: {tick:?}");
+    let janky = run(&|s| if s < 40 { (0.0, true) } else { (30.0, false) });
+    assert_eq!((janky.verdict, janky.value, janky.samples), (Verdict::Fail, Some(30.0), 20));
+    let smooth = run(&|s| if s < 40 { (0.0, true) } else { (60.0, false) });
+    assert_eq!((smooth.verdict, smooth.value), (Verdict::Pass, Some(60.0)));
+    // A rolled-up point is left out only when the whole of it was still.
+    let half = Agg { min: 0.0, ..Agg::sample(0, 1.0) };
+    let series = Series::from([("frames.fps".into(), (vec![Agg::sample(0, 30.0)], false)), (STILL_METRIC.into(), (vec![half], false))]);
+    assert_eq!(judged(&series, "frames.fps").1, 0);
+}

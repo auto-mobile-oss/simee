@@ -6,12 +6,14 @@ Keeps, bytes unchanged: every node type (field 3), the subgraph update events (f
 A subgraph snapshot (field 2: one when a subgraph is torn down, all of them when the trace is
 stopped) is kept with only its body nodes: the record is framed again, each kept node's bytes unchanged. Drops the updates of every
 other node (layout, display lists, environment: most of a trace), the other event kinds, and
-everything after --until (a time on the trace's clock: the sample app's `up_s`).
+every event after --until (a time on the trace's clock: the sample app's `up_s`; the snapshots
+after it stay, since the last ones name the views made before the trace).
 
 With --causes (a level 3 trace, #735) it also keeps what update causes are read from: the input
 writes (49) and Observation invalidations (41) of body nodes, the indirect attribute (44) made just
-before a body node (its link to its parent), and the added events (39) of `_External` nodes (the
-dynamic properties' inputs).
+before a body node (its link to its parent), the added events (39) of `_External` nodes (the
+dynamic properties' inputs), and the change (43) right before an input write that names its input
+(#4733).
 
     reduce.py in.ag-trace out.ag-trace [--until SECONDS] [--causes]
 """
@@ -209,18 +211,19 @@ def main():
                 if node not in added:
                     earlier.setdefault(node, type_id)
     node_type, clock = {}, 0.0
-    # The last indirect attribute event, written only if a body node is added right after it.
-    indirect = None
+    # The last indirect attribute event, written only if a body node is added right after it; and the
+    # last change event with its attribute, only if a write of that input to a body comes right after.
+    indirect = change = None
     with open(target, "wb") as out:
         for field, start, end, payload in records(buf):
             if field == 3:
                 out.write(buf[start:end])
             elif field == 2:
                 cut = snapshot(buf, payload, end, bodies, {})
-                if cut and (until is None or clock <= until):
+                if cut:
                     out.write(cut)
             elif field == 1:
-                kind, stamp, a3, _, a5 = event(buf, payload, end)
+                kind, stamp, a3, a4, a5 = event(buf, payload, end)
                 if stamp is not None:
                     clock = stamp
                 if until is not None and clock > until:
@@ -229,8 +232,11 @@ def main():
                     node_type[a3] = a5
                 body = node_type.get(a3, earlier.get(a3)) in bodies
                 before, indirect = indirect, (buf[start:end] if kind == 44 else None)
+                changed, change = change, ((a3, buf[start:end]) if kind == 43 else None)
                 if causes and kind == 39 and body and before:
                     out.write(before)
+                if causes and kind == 49 and body and changed and changed[0] == a4:
+                    out.write(changed[1])
                 if kind in (3, 4) or (kind in (7, 8, 39) and body):
                     out.write(buf[start:end])
                 elif causes and ((kind in (41, 49) and body) or (kind == 39 and a5 in externals)):

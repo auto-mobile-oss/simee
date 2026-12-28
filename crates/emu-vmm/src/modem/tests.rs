@@ -578,6 +578,9 @@ fn radio_on_registers_home_on_lte() {
     // Query forms (n = 2): unsolMode,state,lac,ci,act.
     let q = parse_reg(&r.cmd("AT+CREG?", "CREG")).expect("CREG? parses");
     assert_eq!(q, (1, Some((3, 91, 7))));
+    // API 31-35's reference RIL asks with n = 1 and still reads the technology, as stock answers.
+    r.send("AT+CGREG=1");
+    assert_eq!(r.cmd("AT+CGREG?", "CGREG"), "1,1,\"0003\",\"0000005B\",7");
 }
 
 #[test]
@@ -604,6 +607,19 @@ fn operator_queries_parse_under_the_hal_grammar() {
     r.send("AT+CFUN=0");
     assert_eq!(r.cmd(compound, "CME ERROR"), "30");
     assert_eq!(r.cmd("AT+COPS?", "CME ERROR"), "30");
+}
+
+/// The framework asks for the operator as it turns the radio on: the query that comes too early fails
+/// half way, and the HAL has to be able to parse the answer to the next one, or it drops the modem and
+/// the device never gets mobile data (#4908).
+#[test]
+fn an_operator_query_that_fails_leaves_the_name_format_alone() {
+    let mut r = Rig::up();
+    r.send("AT+CFUN=0");
+    assert_eq!(r.cmd("AT+COPS=3,0;+COPS?;+COPS=3,1;+COPS?;+COPS=3,2;+COPS?", "CME ERROR"), "30");
+    r.send("AT+CFUN=1");
+    let sel = parse_cops(&r.cmd("AT+COPS?", "COPS")).expect("COPS? parses");
+    assert_eq!((sel.mode, sel.numeric.as_str()), (0, "310260"));
 }
 
 #[test]
@@ -633,12 +649,31 @@ fn sim_and_identity_queries() {
     // SIM file reads through CRSM: sw1,sw2,hex.
     let crsm = r.cmd("AT+CRSM=176,12258,0,0,10", "CRSM");
     assert_eq!(crsm, "144,0,98101430121181157002");
+    // A file's description: an FCP template on the console port (API 33 has no mobile data without
+    // one, #5409), the GSM header for the `qemud:gsm` RIL.
+    assert!(r.cmd("AT+CRSM=192,12258,0,0,15", "CRSM").starts_with("144,0,62"));
+    r.modem.set_reference_ril(true);
+    assert_eq!(r.cmd("AT+CRSM=192,12258,0,0,15", "CRSM"), "144,0,0000000A2FE2040011A0AA01020000");
+    r.modem.set_reference_ril(false);
     let cpinr = r.cmd("AT+CPINR=\"SIM PIN\"", "CPINR");
     let mut p = P::new(&cpinr);
     p.until(b',').expect("code");
     assert_eq!(two_ints(&p.rest()), Some((3, 3)));
     assert_eq!(r.cmd("AT+CLCK=\"SC\",2,\"\",7", "CLCK"), "0");
     assert_eq!(two_ints(&r.cmd("AT+CUSATD?", "CUSATD")), Some((0, 1)));
+}
+
+#[test]
+fn a_phone_without_a_sim_answers_not_inserted() {
+    let mut r = Rig::up();
+    r.modem.remove_sim();
+    for cmd in ["AT+CPIN?", "AT+CICCID", "AT+CIMI", "AT+CRSM=176,12258,0,0,10", "AT+CLCK=\"SC\",2,\"\",7", "AT+CPINR=\"SIM PIN\""] {
+        assert_eq!(r.cmd(cmd, "CME ERROR"), "10", "{cmd}");
+    }
+    r.modem.set_reference_ril(true);
+    assert_eq!(r.cmd("AT+CPIN?", "CPIN"), "ABSENT", "as the stock modem tells the reference RIL");
+    // The phone itself still answers.
+    assert!(matches!(r.send("AT+CGSN=2").as_slice(), [Resp::Raw(v)] if v.len() == 17));
 }
 
 /// Every request the HAL sends, with the response its conversation filter waits for.
@@ -948,6 +983,47 @@ fn host_state_changes_produce_parseable_updates() {
 
     let out = r.modem.network_status();
     assert_eq!(r.read(&out).len(), 4);
+}
+
+/// A radio on the console port has one state for voice and data, the one that is off (#160); API
+/// 30's radio on the pipe hears each on its own. Both as stock 37.2.13 does.
+#[test]
+fn data_going_off_takes_a_console_port_radio_out_of_service() {
+    use RegState::{Denied, Home, Roaming, Searching, Unregistered};
+    const NAMES: [&str; 3] = ["CREG", "CGREG", "CEREG"];
+    let mut r = Rig::up();
+    let state = |line: &str| parse_reg(line).expect("parses").0;
+    for (voice, data, reported) in [
+        (Home, Unregistered, 0),
+        (Home, Searching, 2),
+        (Home, Denied, 3),
+        (Roaming, Unregistered, 0),
+        (Unregistered, Home, 0),
+        (Searching, Unregistered, 2),
+        (Home, Roaming, 5),
+        (Roaming, Home, 5),
+        (Home, Home, 1),
+    ] {
+        let outs = [r.modem.set_voice_state(voice), r.modem.set_data_state(data), r.modem.set_voice_state(voice), r.modem.network_status()];
+        for name in NAMES {
+            for out in &outs[1..] {
+                assert_eq!(state(&find(&r.read(out), name).expect(name)), reported, "+{name}, voice {voice:?}, data {data:?}");
+            }
+            assert_eq!(state(&r.cmd(&format!("AT+{name}?"), name)), reported, "AT+{name}?, voice {voice:?}, data {data:?}");
+        }
+        assert_eq!((r.modem.voice_state(), r.modem.data_state()), (voice, data), "`gsm status` keeps them apart");
+    }
+    r.modem.set_data_state(Unregistered);
+    r.modem.call_incoming("5551234").expect("a call still rings with data off");
+
+    r.modem.set_reference_ril(true);
+    let out = r.modem.set_data_state(Searching);
+    let lines = r.read(&out);
+    assert!(find(&lines, "CREG").is_none(), "voice didn't change: {lines:?}");
+    assert_eq!(state(&find(&lines, "CGREG").expect("CGREG")), 2);
+    let ask = |r: &mut Rig, at: &[u8]| String::from_utf8(r.modem.input(at)).expect("ascii");
+    assert!(ask(&mut r, b"AT+CREG?\r").starts_with("+CREG: 2,1,"), "voice is still home");
+    assert!(ask(&mut r, b"AT+CGREG?\r").starts_with("+CGREG: 2,2,"), "data is searching");
 }
 
 #[test]

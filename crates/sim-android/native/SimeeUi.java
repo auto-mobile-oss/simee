@@ -9,12 +9,13 @@
 // serves frames on the abstract socket `simee-ui`.
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests are
-// {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}, and the actions (#2115)
+// {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}, {"op":"frame","epoch","seq"} (is that frame still
+// the screen, #4470), and the actions (#2115)
 // {"op":"act","window","key","action","bundle","expect"?} and {"op":"global","action","id"}, answered
 // {"t":"acted","accepted","offered"?} or an error ("stale" when the window or key is gone). It answers in the observe/watch wire format
 // v1 (docs/observe.md): observe frames and diff frames, told apart by "frame", with every envelope
 // field but `device` and `captured_ns`, which only the host knows and the client stamps on receipt.
-// Its own replies carry "t": "pong", "unwatched", "released", "acted" or "error". `sim_core::a11y::wire` is
+// Its own replies carry "t": "pong", "frame", "unwatched", "released", "acted" or "error". `sim_core::a11y::wire` is
 // the Rust side: the same hash, and the receiver that applies the diffs.
 //
 // A frame's nodes and windows are built once as values (`obj()`: sorted maps, lists, strings,
@@ -23,7 +24,9 @@
 //
 // Watch timing follows AutoMobile's HierarchyDebouncer: a 5 ms quick debounce after an event, a
 // 100 ms animation window after a read whose structural hash (bounds left out) didn't change, and
-// at most one unsolicited read every 250 ms. A diff is pushed only when something changed.
+// at most one unsolicited read every 250 ms. A diff is pushed only when something changed. A screen
+// with a Compose view is also read every 500 ms while watched (`Watch.recheck`): Compose raises no
+// content events for this reader (#4844).
 // Accessibility events coalesce: at most one is waiting on the watch thread.
 //
 // Every watcher holds the frame the server diffs from (`Watch.base`): a watcher that joins gets
@@ -41,8 +44,17 @@
 // from content changes on their own thread (`Events`), one node read per changed source, so the
 // accessibility thread never waits on an app.
 //
+// A framework restart (`am restart`, `ctl.restart zygote`) leaves this process running with its
+// UiAutomation connection to a system_server that is gone: reads then answer nothing or fail. A
+// binder death notification on a system_server service ends the process the moment the old one dies
+// (no cost on a healthy read), and a read that finds no window checks the same binder once more, in
+// case the notification never came: it answers `restarted` and exits. Either way the pid file goes
+// and the socket closes first (and a file says why), so the host's next call starts a server on the
+// new system_server (`ui::read_restarting`) rather than reaching this one again.
+//
 // Lines on stdout (the log the host polls): "simee-ui ready pid=<pid> api=<sdk> version=<v>", or
-// "simee-ui error <code>: <why>" before exiting.
+// "simee-ui error <code>: <why>" before exiting; "simee-ui exit framework: <why>" when it exits
+// because the framework restarted.
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Notification;
@@ -55,8 +67,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.system.Os;
 import android.text.Spanned;
 import android.text.style.ClickableSpan;
 import android.text.style.URLSpan;
@@ -68,8 +82,11 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -85,20 +102,40 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 import org.json.JSONObject;
 
 public final class SimeeUi {
     static final String SOCKET = "simee-ui";
     static final String PID_FILE = "/data/local/tmp/simee-ui.pid";
+    /**
+     * One line per server that left because the framework restarted (`framework <pid>`), the last
+     * `EXIT_KEEP` kept: the host tells a watch whose server went with the framework from one
+     * another client stopped, by the pid of the server it watches, so another server's start or
+     * exit doesn't change the answer.
+     */
+    static final String EXIT_FILE = "/data/local/tmp/simee-ui.exit";
+    /** How many exits the exit file keeps (`ui.rs`'s `EXIT_KEEP`). */
+    static final int EXIT_KEEP = 8;
     /** The peers served: shell (adbd) and, on userdebug images, root. */
     static final int SHELL_UID = 2000;
     static final int ROOT_UID = 0;
@@ -113,15 +150,41 @@ public final class SimeeUi {
     static final long QUICK_MS = 5;
     static final long ANIMATION_MS = 100;
     static final long INTERVAL_MS = 250;
+    /** How long after a watch's read of a Compose screen it looks again with no event. */
+    static final long RECHECK_MS = 500;
     /** The largest request accepted (`sim_core::a11y::act::MAX_REQUEST`): room for a long `set_text`. */
     static final int MAX_REQUEST = 1 << 20;
     /**
-     * How deep a tree is read (the root is 0): a deeper subtree is left out. The Rust receiver
-     * parses with serde_json's nesting limit of 128, which a node 56 levels down still fits with
-     * room to spare (each level is a node object and its `children` array; the envelope, a diff's
-     * lists and `native.range` add 7 more). docs/observe.md gap 4.
+     * AutoMobile's read budget (`HierarchySnapshotOptions`, `ViewHierarchyExtractor.MAX_CHILDREN`;
+     * `sim_a11y::automobile`'s `MAX_DEPTH`, `MAX_NODES`, `MAX_CHILDREN`): how deep a tree is read
+     * (the root is 0), how many nodes one read visits across its windows, and how many children
+     * of a node. What a limit leaves out is named in its window's `truncation`. The Rust receiver
+     * parses frames this deep (`wire::parse_json`).
      */
-    static final int MAX_DEPTH = 56;
+    static final int MAX_DEPTH = 100;
+    static final int MAX_NODES = 10_000;
+    static final int MAX_CHILDREN = 256;
+    /**
+     * `WindowReadGuard`'s `WINDOW_READ_BUDGET_MS` and `WINDOW_READ_QUARANTINE_MS`: what one call
+     * for a window's root or for the window list may take, and how long a window that missed it
+     * is left alone. The walk below a root has no time limit, as in AutoMobile.
+     */
+    static final long WINDOW_READ_MS = 1_500;
+    static final long WINDOW_QUARANTINE_MS = 5_000;
+    /** The guard key of the window list (AutoMobile's `WINDOW_LIST_KEY`) and of the active window's root. */
+    static final int WINDOW_LIST_KEY = -1;
+    static final int ACTIVE_ROOT_KEY = -2;
+    /**
+     * Display insets (#4464): the window manager's dump is read in the process (the `window` binder's
+     * `dump`, as `dumpsys window displays` does) on every capture, so a bar an app has just hidden is
+     * hidden in the frame it is judged by, and one that takes longer than `INSETS_READ_MS` is skipped
+     * like a slow window (`guarded`, key `INSETS_KEY`).
+     */
+    static final long INSETS_READ_MS = 800;
+    static final long INSETS_QUARANTINE_MS = 5_000;
+    static final int INSETS_KEY = -3;
+    /** The first API whose window manager reports typed insets (`WindowInsets.Type`, AutoMobile's gate). */
+    static final int INSETS_API = 30;
     /** How many diffs a watcher may fall behind before they are dropped and it is resynced. */
     static final int MAX_QUEUED = 16;
     /** How many replies a client may leave unread before it is dropped. */
@@ -130,6 +193,10 @@ public final class SimeeUi {
     static final long JOIN_LIMIT_MS = 10_000;
     /** How long `release` waits for its answer to be written before the process exits. */
     static final long DRAIN_MS = 1_000;
+    /** The exit status of a server whose system_server restarted under it. */
+    static final int FRAMEWORK_EXIT = 6;
+    /** A service of system_server whose binder dies with it: `watchFramework` watches this one. */
+    static final String FRAMEWORK_SERVICE = "accessibility";
     /** A changed window whose ops number more than this and more than half its nodes is sent whole. */
     static final int WHOLE_OPS = 16;
 
@@ -146,10 +213,24 @@ public final class SimeeUi {
             "showing_hint", "text_entry_key", "extras"};
 
     static UiAutomation ua;
+    /** A system_server binder (`FRAMEWORK_SERVICE`) the connection depends on, or null when it couldn't be got. */
+    static volatile IBinder framework;
+    /** This process's pid, as the pid file names it; set once the server serves. */
+    static String ownPid = "0";
+    static String pidFile = PID_FILE;
+    static String exitFile = EXIT_FILE;
+    static volatile LocalServerSocket serverSocket;
+    /** The server no longer serves new clients or claims the pid file: set by `stopServing`. */
+    static final AtomicBoolean LEAVING = new AtomicBoolean();
+    static final AtomicBoolean RETIRING = new AtomicBoolean();
     static final Object EXTRACT = new Object();
     /** This reader instance: a `seq` means something only within it. */
     static final String EPOCH = epoch();
     static final AtomicLong SEQ = new AtomicLong();
+    /** Content-changing accessibility events seen since this reader started (AutoMobile's `frameContext` counter, #4470). */
+    static final AtomicLong CHANGES = new AtomicLong();
+    /** The newest `seq` a content change has made stale: a frame above it has seen every change so far. */
+    static final AtomicLong STALE_UPTO = new AtomicLong();
     static final Map<Integer, String> ACTIONS = new HashMap<>();
     /**
      * The fields hashed (docs/observe.md "Hashing", `wire::NODE_HASHED` and `WINDOW_HASHED`), less
@@ -160,10 +241,124 @@ public final class SimeeUi {
     static final HashSet<String> WINDOW_HASHED = new HashSet<>(Arrays.asList("kind", "pid", "app", "bounds",
             "display", "layer", "active", "focused", "title", "pip"));
     static Method sourceNodeId;
+    /**
+     * The last window-state event (a new activity or dialog in front), `{package, class}`, or null
+     * before any: the envelope's `window_state`, which the host reads `foreground_activity` from
+     * (docs/observe.md "AutoMobile's view"). Kept whether or not anyone watches.
+     */
+    static volatile String[] windowState;
     static Handler work;
     static final CopyOnWriteArrayList<Client> watchers = new CopyOnWriteArrayList<>();
     /** An `onEvent` is posted and hasn't run: further events need no other. */
     static final AtomicBoolean EVENT_POSTED = new AtomicBoolean();
+
+    /**
+     * AutoMobile's `advancesFrameContext`: the events that change what a frame shows, whether or not
+     * anyone watches (a frame read before the last client left must not pass after it comes back).
+     */
+    static boolean changesFrame(int eventType) {
+        switch (eventType) {
+            case AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED:
+            case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED:
+            case AccessibilityEvent.TYPE_WINDOWS_CHANGED:
+            case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
+            case AccessibilityEvent.TYPE_VIEW_SCROLLED:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static void raise(AtomicLong mark, long to) {
+        for (long now = mark.get(); now < to && !mark.compareAndSet(now, to); now = mark.get()) {
+            // Another thread raised it: look again.
+        }
+    }
+
+    /** When the last of `CHANGES` came, by `Watch.uptime`. */
+    static volatile long changedAt;
+
+    /** A content change was seen: every frame read so far is stale. */
+    static void noteChange() {
+        changedAt = Watch.uptime.getAsLong();
+        CHANGES.incrementAndGet();
+        raise(STALE_UPTO, SEQ.get());
+    }
+
+    /**
+     * The `seq` of a read that began when `changesAtStart` events had been seen. When another has been
+     * seen since, something changed while it was read and the frame may hold part of it: it is stale
+     * from the start.
+     */
+    static long numbered(long changesAtStart) {
+        long seq = SEQ.incrementAndGet();
+        if (CHANGES.get() != changesAtStart) {
+            raise(STALE_UPTO, seq);
+        }
+        return seq;
+    }
+
+    /** A frame a later, identical read vouched for: it is current while `CHANGES` is still `at`. */
+    static final class Revalidated {
+        final long seq;
+        final long at;
+
+        Revalidated(long seq, long at) {
+            this.seq = seq;
+            this.at = at;
+        }
+    }
+
+    static volatile Revalidated revalidated;
+
+    /**
+     * A read that began at `read.changesAtStart` found the screen as `held` (the frame the watchers
+     * hold) shows it: when nothing has changed since that read began, `held` is the screen again,
+     * though an event marked it stale, and its `seq` is current once more. (A new `seq` can't be
+     * sent without a diff the watchers would have to apply, so the held one is vouched for.)
+     */
+    static void unchanged(Obs held, Obs read) {
+        if (CHANGES.get() == read.changesAtStart) {
+            revalidated = new Revalidated(held.seq, read.changesAtStart);
+        }
+    }
+
+    /**
+     * Whether the frame `epoch`/`seq` is still the screen: it is this reader's, it was sent, and no
+     * content change was seen since its read began. A read that ends having seen a change is marked
+     * stale itself (`extract`), so a change during a read is never missed, only (rarely) over-counted.
+     */
+    static boolean current(String epoch, long seq) {
+        if (!EPOCH.equals(epoch) || seq > SEQ.get()) {
+            return false;
+        }
+        Revalidated again = revalidated;
+        return seq > STALE_UPTO.get() || again != null && again.seq == seq && again.at == CHANGES.get();
+    }
+
+    /** An event's type (replaced by a test: an `AccessibilityEvent` can't be built on a JVM). */
+    static java.util.function.ToIntFunction<AccessibilityEvent> typeOf = AccessibilityEvent::getEventType;
+
+    /** What UiAutomation tells this server of every accessibility event, on its own thread. */
+    static final UiAutomation.OnAccessibilityEventListener LISTENER = new UiAutomation.OnAccessibilityEventListener() {
+        @Override
+        public void onAccessibilityEvent(AccessibilityEvent event) {
+            int type = typeOf.applyAsInt(event);
+            if (changesFrame(type)) {
+                noteChange();
+            }
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                windowState = new String[] {nz(event.getPackageName()), nz(event.getClassName())};
+            }
+            if (watchers.isEmpty()) {
+                return;
+            }
+            Events.offer(event);
+            if (EVENT_POSTED.compareAndSet(false, true)) {
+                work.post(Watch::onEvent);
+            }
+        }
+    };
 
     static String epoch() {
         String hex = Long.toHexString(new SecureRandom().nextLong());
@@ -184,6 +379,10 @@ public final class SimeeUi {
             fail("socket", "the abstract socket @" + SOCKET + " is taken: another simee-ui server is running (" + e.getMessage() + ")", 4);
             return;
         }
+        serverSocket = server;
+        ownPid = String.valueOf(android.os.Process.myPid());
+        // A line left by an earlier process that had this pid would name this server as gone.
+        recordExit(null);
         HandlerThread a11y = new HandlerThread("simee-ui-a11y");
         a11y.start();
         try {
@@ -203,6 +402,7 @@ public final class SimeeUi {
         info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK;
         ua.setServiceInfo(info);
         initActions();
+        watchFramework();
         try {
             sourceNodeId = AccessibilityNodeInfo.class.getDeclaredMethod("getSourceNodeId");
             sourceNodeId.setAccessible(true);
@@ -213,18 +413,7 @@ public final class SimeeUi {
         watch.start();
         work = new Handler(watch.getLooper());
         Events.start();
-        ua.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
-            @Override
-            public void onAccessibilityEvent(AccessibilityEvent event) {
-                if (watchers.isEmpty()) {
-                    return;
-                }
-                Events.offer(event);
-                if (EVENT_POSTED.compareAndSet(false, true)) {
-                    work.post(Watch::onEvent);
-                }
-            }
-        });
+        ua.setOnAccessibilityEventListener(LISTENER);
         writePidFile(version);
         System.out.println("simee-ui ready pid=" + android.os.Process.myPid() + " api=" + Build.VERSION.SDK_INT + " version=" + version);
         System.out.flush();
@@ -262,6 +451,9 @@ public final class SimeeUi {
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
+                if (LEAVING.get()) {
+                    return;
+                }
                 // Backs off (10 ms doubling to 1 s) and logs the 1st, 2nd, 4th... failure in a row,
                 // so an accept that keeps failing neither spins nor floods the log.
                 failures++;
@@ -313,16 +505,152 @@ public final class SimeeUi {
         } catch (Throwable ignored) {
             // The process exits next; the system drops the connection when it does.
         }
-        new File(PID_FILE).delete();
+        new File(pidFile).delete();
         System.out.flush();
         System.exit(0);
     }
 
-    static void writePidFile(String version) {
-        try (FileOutputStream out = new FileOutputStream(PID_FILE)) {
-            out.write((android.os.Process.myPid() + " " + version + "\n").getBytes(StandardCharsets.UTF_8));
+    /**
+     * Links to the death of a system_server binder: when the framework restarts, this process's
+     * UiAutomation connection is to a system_server that no longer exists and every read is empty
+     * or fails, so the server ends and the host starts a fresh one. A binder that can't be got or
+     * linked leaves only `frameworkGone`'s check on an empty read.
+     */
+    static void watchFramework() {
+        try {
+            Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
+            IBinder binder = (IBinder) get.invoke(null, FRAMEWORK_SERVICE);
+            if (binder == null) {
+                System.out.println("simee-ui doesn't watch the framework: no `" + FRAMEWORK_SERVICE + "` service");
+                return;
+            }
+            binder.linkToDeath(() -> retire("system_server died: the framework restarted"), 0);
+            framework = binder;
+        } catch (Throwable t) {
+            System.out.println("simee-ui doesn't watch the framework: " + describe(t));
+        }
+        System.out.flush();
+    }
+
+    /** Whether the system_server binder `watchFramework` holds is dead. */
+    static boolean frameworkGone() {
+        IBinder binder = framework;
+        return binder != null && !binder.pingBinder();
+    }
+
+    /**
+     * Stops serving because the framework restarted, before anything is answered or the process
+     * ends: the pid file goes (if it still names this process) and the abstract socket is closed, so
+     * a host that probes or connects next starts a server on the new system_server instead of
+     * reusing this one, which would answer `restarted` again. The exit file says why.
+     */
+    static void stopServing() {
+        if (!LEAVING.compareAndSet(false, true)) {
+            return;
+        }
+        File pid = new File(pidFile);
+        try {
+            String text = new String(java.nio.file.Files.readAllBytes(pid.toPath()), StandardCharsets.UTF_8);
+            if (text.startsWith(ownPid + " ")) {
+                pid.delete();
+            }
+        } catch (IOException ignored) {
+            // No pid file, or none that is readable: there is nothing of this server's to remove.
+        }
+        recordExit(ownPid);
+        LocalServerSocket socket = serverSocket;
+        if (socket != null) {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // Closed with the process.
+            }
+        }
+    }
+
+    /**
+     * Rewrites the exit file with the lines that don't name this process, then `leaving` (when
+     * given) as a line `framework <pid>`, the last `EXIT_KEEP` lines in all. Failing to write it
+     * only costs the host the way to tell this exit from a stop: a `restarted` answer still says it.
+     */
+    static void recordExit(String leaving) {
+        File file = new File(exitFile);
+        java.util.ArrayList<String> lines = new java.util.ArrayList<>();
+        try {
+            for (String line : new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).split("\n")) {
+                if (!line.isEmpty() && !line.trim().equals("framework " + ownPid)) {
+                    lines.add(line);
+                }
+            }
+        } catch (IOException ignored) {
+            // No exit file yet.
+        }
+        if (leaving != null) {
+            lines.add("framework " + leaving);
+        }
+        while (lines.size() > EXIT_KEEP) {
+            lines.remove(0);
+        }
+        if (lines.isEmpty()) {
+            file.delete();
+            return;
+        }
+        // Its own temp file (the host's script names its own), so two writers don't write one.
+        File temp = new File(exitFile + "." + ownPid + ".new");
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write((String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+            return;
+        }
+        try {
+            // Replacing, as `rename` does on Android; `File.renameTo` refuses an existing target on Windows.
+            java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            System.out.println("simee-ui couldn't write " + PID_FILE + ": " + e.getMessage());
+            temp.delete();
+        }
+    }
+
+    /** Ends the process because the framework restarted, with the log line the host reads. */
+    static void retire(String why) {
+        stopServing();
+        if (!RETIRING.compareAndSet(false, true)) {
+            return;
+        }
+        System.out.println("simee-ui exit framework: " + why);
+        System.out.flush();
+        System.exit(FRAMEWORK_EXIT);
+    }
+
+    /** A read that found the framework gone: answered `restarted`, and the server exits once the answer is written. */
+    static final class FrameworkRestarted extends RuntimeException {
+        FrameworkRestarted(String why) {
+            super(why);
+        }
+    }
+
+    /**
+     * The error frame for a failed read. One that found the framework gone stops serving first (so
+     * the host's next ask reaches a new server) and ends the process once the frame is out.
+     */
+    static String readError(RuntimeException e) {
+        if (!(e instanceof FrameworkRestarted)) {
+            return error("extract", describe(e));
+        }
+        stopServing();
+        Thread t = new Thread(() -> {
+            SystemClock.sleep(DRAIN_MS);
+            retire(e.getMessage());
+        }, "simee-ui-retire");
+        t.setDaemon(true);
+        t.start();
+        return error("restarted", e.getMessage());
+    }
+
+    static void writePidFile(String version) {
+        try (FileOutputStream out = new FileOutputStream(pidFile)) {
+            out.write((ownPid + " " + version + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            System.out.println("simee-ui couldn't write " + pidFile + ": " + e.getMessage());
         }
     }
 
@@ -704,35 +1032,356 @@ public final class SimeeUi {
         /** Pre-order. */
         final LinkedHashMap<String, Node> nodes = new LinkedHashMap<>();
         final HashSet<String> keys = new HashSet<>();
+        /** Why part of this window's tree was left out, sorted: `max_depth`, `max_nodes`, `max_children`, `root_timeout`, `read_busy`. */
+        final TreeSet<String> truncation = new TreeSet<>();
+    }
+
+    /**
+     * `HierarchySnapshotBudget` (`sim_a11y::automobile::Budget`, the same arithmetic): one read's
+     * node and depth limits, shared by its windows in turn (`openScope` per window). Each window
+     * not yet read keeps a reservation of `maxNodes / (2 x slots)` nodes, so a large window early
+     * in the list can't starve the later ones.
+     */
+    static final class Budget {
+        final int maxDepth;
+        final int maxNodes;
+        final int reservation;
+        int remainingSlots;
+        int nodes;
+        /** The node count the open scope may reach. */
+        int limit;
+
+        Budget(int maxDepth, int maxNodes, int slots) {
+            this.maxDepth = maxDepth;
+            this.maxNodes = Math.max(maxNodes, 1);
+            slots = Math.max(slots, 1);
+            this.reservation = Math.max(this.maxNodes / (2 * slots), 1);
+            this.remainingSlots = slots;
+            this.limit = this.maxNodes;
+        }
+
+        /** `openScope`: the next window's share; `reserved`: it takes one of the slots. */
+        void openScope(boolean reserved) {
+            if (reserved) {
+                remainingSlots = Math.max(remainingSlots - 1, 0);
+            }
+            long held = Math.min((long) maxNodes, (long) remainingSlots * reservation);
+            limit = (int) (maxNodes - held);
+        }
+
+        /** `enter`: whether a node at `depth` may be read, counting it if so; else the reason goes to `reasons`. */
+        boolean enter(int depth, Set<String> reasons) {
+            if (depth > maxDepth) {
+                reasons.add("max_depth");
+                return false;
+            }
+            if (nodes >= limit) {
+                reasons.add("max_nodes");
+                return false;
+            }
+            nodes++;
+            return true;
+        }
+    }
+
+    /** One `\u2022` per UTF-16 unit of a password field's text, as CtrlProxy masks it: the length shows, the text never does. */
+    static String mask(String text) {
+        StringBuilder b = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            b.append('\u2022');
+        }
+        return b.toString();
+    }
+
+    static final String[] TEST_TAG_KEYS = {"androidx.compose.ui.semantics.testTag", "androidx.compose.ui.semantics.TestTag",
+            "androidx.compose.ui.testTag", "testTag", "test-tag"};
+
+    /**
+     * A Compose test tag from a node's extras (`ViewHierarchyExtractor.testTagFromExtras`): the
+     * first of the keys Compose and its wrappers use that has a non-blank value, else the first
+     * extra, in the Bundle's order, whose key contains "testtag" in any case. Null when none.
+     */
+    static String testTag(Map<String, ?> extras) {
+        if (extras == null || extras.isEmpty()) {
+            return null;
+        }
+        for (String key : TEST_TAG_KEYS) {
+            Object v = extras.get(key);
+            if (v != null && !v.toString().trim().isEmpty()) {
+                return v.toString();
+            }
+        }
+        for (Map.Entry<String, ?> e : extras.entrySet()) {
+            if (e.getKey() != null && e.getKey().toLowerCase(Locale.ROOT).contains("testtag")) {
+                return e.getValue() == null ? null : nz(e.getValue().toString());
+            }
+        }
+        return null;
+    }
+
+    /** The key Compose offers a node's `Modifier.testTag` under (`ExtraDataTestTagKey`). */
+    static final String COMPOSE_TEST_TAG = TEST_TAG_KEYS[0];
+
+    /**
+     * A node's test tag. Compose doesn't send it with the node: it names the key among the extras
+     * the node offers (`getAvailableExtraData`) and fills it in for a reader that asks (`ask`, a
+     * call into the app; its answer is the extras then). One call for each node with a tag, and
+     * none when the app set `testTagsAsResourceId`: the resource id `rid` of a Compose node is
+     * then its tag, and Compose gives its nodes no other.
+     */
+    static String testTag(Map<String, ?> sent, List<String> offered, String rid, Function<String, Map<String, String>> ask) {
+        String tag = testTag(sent);
+        String key = tag == null ? testTagKey(offered) : null;
+        if (key == null) {
+            return tag;
+        }
+        return key.equals(COMPOSE_TEST_TAG) && rid != null ? rid : testTag(ask.apply(key));
+    }
+
+    /** The key a test tag is offered under, in `testTag`'s order; null when none is. */
+    static String testTagKey(List<String> offered) {
+        if (offered == null) {
+            return null;
+        }
+        for (String key : TEST_TAG_KEYS) {
+            if (offered.contains(key)) {
+                return key;
+            }
+        }
+        for (String key : offered) {
+            if (key != null && key.toLowerCase(Locale.ROOT).contains("testtag")) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    /** What a guarded read gave: its value, or `skipped` when it ran out of time or its key is quarantined. */
+    static final class Read<T> {
+        final T value;
+        final boolean skipped;
+        /** The read never started: every pool worker was stuck (`skipped` too). It didn't time out. */
+        final boolean rejected;
+
+        Read(T value, boolean skipped) {
+            this(value, skipped, false);
+        }
+
+        Read(T value, boolean skipped, boolean rejected) {
+            this.value = value;
+            this.skipped = skipped;
+            this.rejected = rejected;
+        }
+    }
+
+    /**
+     * Reads run on a small cached pool of daemon threads, not one thread each: Android keeps an
+     * `AccessibilityInteractionClient` per calling thread for good, so a thread per call would
+     * grow memory for as long as a watch runs. An idle worker is reused (and ends after 30 s); a
+     * worker stuck in a binder call is never waited for, the next read gets another.
+     */
+    static final ThreadPoolExecutor POOL = new ThreadPoolExecutor(0, 8, 30, TimeUnit.SECONDS, new SynchronousQueue<Runnable>(), r -> {
+        Thread t = new Thread(r, "simee-ui-read");
+        t.setDaemon(true);
+        return t;
+    });
+    /** The reads that missed their time, by key: one is neither retried nor queued behind while it is stuck. */
+    static final Map<Integer, Future<?>> STUCK = new HashMap<>();
+    static final Map<Integer, Long> RETRY_AT = new HashMap<>();
+
+    /** A read's outcome handed from its worker to the caller; whichever comes second disposes of a node the other gave up on. */
+    static final class Slot<T> {
+        T value;
+        boolean done;
+        boolean abandoned;
+    }
+
+    /** How `discard` lets go of a window or a node (replaced by a test: `recycle` is the framework's own call). */
+    static java.util.function.Consumer<AccessibilityWindowInfo> windowRecycler = w -> recycle(w);
+    static java.util.function.Consumer<AccessibilityNodeInfo> nodeRecycler = n -> recycle(n);
+
+    /**
+     * Lets go of what a read gave back after its caller stopped waiting: a node, a window, a list of
+     * them, or the per-display window lists `getWindowsOnAllDisplays` answers (API 30-32 recycle them).
+     */
+    static void discard(Object late) {
+        if (late instanceof AccessibilityNodeInfo) {
+            nodeRecycler.accept((AccessibilityNodeInfo) late);
+        } else if (late instanceof AccessibilityWindowInfo) {
+            windowRecycler.accept((AccessibilityWindowInfo) late);
+        } else if (late instanceof List) {
+            for (Object item : (List<?>) late) {
+                discard(item);
+            }
+        } else if (late instanceof SparseArray) {
+            SparseArray<?> all = (SparseArray<?>) late;
+            for (int i = 0; i < all.size(); i++) {
+                discard(all.valueAt(i));
+            }
+        }
+    }
+
+    /** Runs when a read has just missed its time, before it is given up on (a test finishes the worker here). */
+    static Runnable afterTimeout = () -> {};
+
+    /**
+     * `QuarantiningWindowReadGuard.read`: `body` on a worker, given `WINDOW_READ_MS` (`timeoutMs`).
+     * A read that misses it is `skipped`, its worker left to finish alone (a node it returns late
+     * is recycled), and its key (a window id) isn't read again until that worker is done and
+     * `quarantineMs` have passed since the miss.
+     */
+    static <T> Read<T> guarded(int key, long timeoutMs, long quarantineMs, Callable<T> body) {
+        synchronized (STUCK) {
+            Future<?> stuck = STUCK.get(key);
+            Long retry = RETRY_AT.get(key);
+            if (stuck != null && !stuck.isDone() || retry != null && System.nanoTime() / 1_000_000 < retry) {
+                return new Read<>(null, true);
+            }
+            STUCK.remove(key);
+            RETRY_AT.remove(key);
+        }
+        Slot<T> slot = new Slot<>();
+        FutureTask<T> task = new FutureTask<>(() -> {
+            T v = body.call();
+            synchronized (slot) {
+                slot.value = v;
+                slot.done = true;
+                if (slot.abandoned) {
+                    discard(v);
+                }
+            }
+            return v;
+        });
+        try {
+            POOL.execute(task);
+        } catch (RejectedExecutionException e) {
+            // Every worker is stuck: this read can't be started either, which isn't a timeout.
+            return new Read<>(null, true, true);
+        }
+        try {
+            return new Read<>(task.get(timeoutMs, TimeUnit.MILLISECONDS), false);
+        } catch (TimeoutException e) {
+            afterTimeout.run();
+            synchronized (slot) {
+                slot.abandoned = true;
+                if (slot.done) {
+                    discard(slot.value);
+                }
+            }
+            synchronized (STUCK) {
+                STUCK.put(key, task);
+                RETRY_AT.put(key, System.nanoTime() / 1_000_000 + quarantineMs);
+            }
+            return new Read<>(null, true);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Read<>(null, true);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            throw cause instanceof RuntimeException ? (RuntimeException) cause : new IllegalStateException(cause);
+        }
+    }
+
+    /**
+     * Why a window has no tree: `read_failed` (reading it threw), the reason its read was skipped
+     * (`root_timeout`, `read_busy`: also in its `truncation`), else `null_root` (the framework gave
+     * no root: the app blocks accessibility, or the window is closing).
+     */
+    static String incompleteReason(boolean readFailed, String skipReason) {
+        return readFailed ? "read_failed" : skipReason != null ? skipReason : "null_root";
     }
 
     static final class Obs {
         long seq;
+        /** `CHANGES` when the read began. */
+        long changesAtStart;
         long up;
         long ms;
         String displays;
         /** `{"window":..,"node":..}` or `null`. */
         String focus = "null";
+        /** `{"package":..,"class":..}` as the last window-state event said, or null before one. */
+        String windowState;
         long structural;
+        /** A Compose view is on screen, whose changes may raise no event (`Watch.recheck`). */
+        boolean compose;
         final List<Win> windows = new ArrayList<>();
     }
 
+    /** A read since `extract` began saw a Compose view. */
+    static volatile boolean composeSeen;
+
+    /** Whether a node of this class hosts Compose content (`ComposeView`, `AndroidComposeView`). */
+    static boolean hostsCompose(String cls) {
+        return cls != null && cls.startsWith("androidx.compose.ui.platform.");
+    }
+
+    /** Run as each read begins (replaced by a test: the framework's cache isn't on a JVM). */
+    static Runnable forgetNodes = SimeeUi::forgetNodes;
+
+    /**
+     * Drops the framework's node cache, so a read is of the app's tree as it is now. The cache is
+     * dropped by events alone, and an app can send its last event before its tree has caught up (a
+     * Compose screen on a busy device): a read in between caches the old screen, and nothing drops
+     * it again. `observe` then answered the screen before the last navigation until the reader was
+     * restarted (#2468).
+     */
+    static void forgetNodes() {
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                UiAutomation.class.getMethod("clearCache").invoke(ua);
+                return;
+            }
+            Class<?> clients = Class.forName("android.view.accessibility.AccessibilityInteractionClient");
+            Object client = clients.getMethod("getInstance").invoke(null);
+            if (Build.VERSION.SDK_INT == 33) {
+                // One cache a connection since API 33; one for the process before.
+                int id = (Integer) UiAutomation.class.getMethod("getConnectionId").invoke(ua);
+                clients.getMethod("clearCache", int.class).invoke(client, id);
+                return;
+            }
+            clients.getMethod("clearCache").invoke(client);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            if (!forgetFailed) {
+                forgetFailed = true;
+                System.err.println("simee-ui: the node cache can't be cleared: " + describe(e));
+            }
+        }
+    }
+
+    static boolean forgetFailed;
+
     static Obs extract() {
         synchronized (EXTRACT) {
+            forgetNodes.run();
+            composeSeen = false;
             long start = SystemClock.uptimeMillis();
+            long changesAtStart = CHANGES.get();
+            // The read's rotation is vouched for only if no display changed from here to its end (#4473).
+            WATCH.start();
+            Map<Integer, Long> displayChanges = generations();
             Obs obs = new Obs();
             List<AccessibilityWindowInfo> windows = new ArrayList<>();
             List<Integer> displayOf = new ArrayList<>();
+            // The window list is a system_server call that can stall: past its budget, the read
+            // falls back to the active window (`selectDisplayWindows`).
+            boolean listTimedOut = false;
             if (Build.VERSION.SDK_INT >= 30) {
-                SparseArray<List<AccessibilityWindowInfo>> all = ua.getWindowsOnAllDisplays();
-                for (int i = 0; i < all.size(); i++) {
+                Read<SparseArray<List<AccessibilityWindowInfo>>> got =
+                        guarded(WINDOW_LIST_KEY, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> ua.getWindowsOnAllDisplays());
+                listTimedOut = got.skipped;
+                SparseArray<List<AccessibilityWindowInfo>> all = got.value;
+                for (int i = 0; all != null && i < all.size(); i++) {
                     for (AccessibilityWindowInfo w : all.valueAt(i)) {
                         windows.add(w);
                         displayOf.add(all.keyAt(i));
                     }
                 }
             } else {
-                for (AccessibilityWindowInfo w : ua.getWindows()) {
+                Read<List<AccessibilityWindowInfo>> got =
+                        guarded(WINDOW_LIST_KEY, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> ua.getWindows());
+                listTimedOut = got.skipped;
+                for (AccessibilityWindowInfo w : got.skipped ? new ArrayList<AccessibilityWindowInfo>() : got.value) {
                     windows.add(w);
                     displayOf.add(Display.DEFAULT_DISPLAY);
                 }
@@ -740,11 +1389,53 @@ public final class SimeeUi {
             // A window on a display that can't be described is left out: every window must be on
             // one of `displays` (docs/observe.md "Applying a diff" step 8), and a display that
             // can't be read has just gone or soon will.
+            boolean fellBack = false;
+            if (windows.isEmpty() && !listTimedOut && frameworkGone()) {
+                throw new FrameworkRestarted("system_server restarted: this server's UiAutomation connection is to the old one");
+            }
+            if (windows.isEmpty() && listTimedOut) {
+                Read<AccessibilityWindowInfo> active = guarded(ACTIVE_ROOT_KEY, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> {
+                    AccessibilityNodeInfo r = ua.getRootInActiveWindow();
+                    if (r == null) {
+                        return null;
+                    }
+                    try {
+                        return r.getWindow();
+                    } finally {
+                        recycle(r);
+                    }
+                });
+                if (active.value == null) {
+                    throw new IllegalStateException("the window list timed out and the active window couldn't be read");
+                }
+                windows.add(active.value);
+                displayOf.add(Display.DEFAULT_DISPLAY);
+                fellBack = true;
+            }
             TreeMap<Integer, Object> described = displays(new TreeSet<>(displayOf));
             if (described.isEmpty() && !windows.isEmpty()) {
+                if (frameworkGone()) {
+                    throw new FrameworkRestarted("system_server restarted: this server's UiAutomation connection is to the old one");
+                }
                 throw new IllegalStateException("no display the windows are on could be read: " + displayOf);
             }
             H structural = new H(true);
+            // A slot a window, and one more for the active window's fallback read when there are
+            // several windows (`reserveFallback`), which holds nodes back from the windows before it.
+            // Each display has its own budget, as `a11y_tree`'s host budget has (one read per display).
+            Map<Integer, int[]> counts = new HashMap<>();
+            for (int i = 0; i < windows.size(); i++) {
+                if (described.containsKey(displayOf.get(i))) {
+                    int[] c = counts.computeIfAbsent(displayOf.get(i), d -> new int[2]);
+                    c[0]++;
+                    c[1] |= windows.get(i).isActive() ? 1 : 0;
+                }
+            }
+            Map<Integer, Budget> budgets = new HashMap<>();
+            for (Map.Entry<Integer, int[]> e : counts.entrySet()) {
+                int[] c = e.getValue();
+                budgets.put(e.getKey(), new Budget(MAX_DEPTH, MAX_NODES, c[0] + (c[1] != 0 && c[0] > 1 ? 1 : 0)));
+            }
             for (int i = 0; i < windows.size(); i++) {
                 if (!described.containsKey(displayOf.get(i))) {
                     continue;
@@ -752,11 +1443,26 @@ public final class SimeeUi {
                 AccessibilityWindowInfo w = windows.get(i);
                 Win win = new Win();
                 win.id = w.getId();
+                Budget budget = budgets.get(displayOf.get(i));
+                budget.openScope(true);
+                if (fellBack) {
+                    win.truncation.add("window_list_timeout");
+                }
+                // The one call that can hang is the window's root: `getRoot()` gets its 1 500 ms, a
+                // window whose root misses it is left out of this read (quarantined for 5 s).
                 AccessibilityNodeInfo root;
+                boolean readFailed = false;
+                String skipReason = null;
                 try {
-                    root = w.getRoot();
+                    Read<AccessibilityNodeInfo> got = guarded(win.id, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> w.getRoot());
+                    root = got.value;
+                    if (got.skipped) {
+                        skipReason = got.rejected ? "read_busy" : "root_timeout";
+                        win.truncation.add(skipReason);
+                    }
                 } catch (RuntimeException e) {
                     root = null;
+                    readFailed = true;
                 }
                 String pkg = root == null ? null : nz(root.getPackageName());
                 Rect b = new Rect();
@@ -772,8 +1478,18 @@ public final class SimeeUi {
                 f.put("title", nz(w.getTitle()));
                 f.put("pip", w.isInPictureInPictureMode());
                 if (root != null) {
-                    win.root = visit(root, win, obs, "0", 0, pkg);
-                    f.put("kind", alertKind((String) f.get("kind"), win.nodes.values()));
+                    if (budget.enter(0, win.truncation)) {
+                        win.root = visit(root, win, obs, "0", 0, pkg, budget);
+                    }
+                    markDialog(f, win.nodes.values());
+                } else {
+                    // Why there is no tree (docs/observe.md "Windows"): the framework gave no root
+                    // (the app blocks accessibility, or the window is closing), or reading it threw.
+                    // A read that timed out or never started says so, not `null_root`.
+                    f.put("incomplete", incompleteReason(readFailed, skipReason));
+                }
+                if (!win.truncation.isEmpty()) {
+                    f.put("truncation", new ArrayList<Object>(win.truncation));
                 }
                 win.fields = f;
                 win.json = members(f);
@@ -787,13 +1503,32 @@ public final class SimeeUi {
                 structural.num(win.structural);
                 obs.windows.add(win);
             }
+            settleRotation(described, displayChanges);
             StringBuilder ds = new StringBuilder();
             json(ds, new ArrayList<>(described.values()));
             obs.displays = ds.toString();
+            String[] state = windowState;
+            if (state != null) {
+                StringBuilder ws = new StringBuilder("{\"package\":");
+                if (state[0] == null) {
+                    ws.append("null");
+                } else {
+                    J.quote(ws, state[0]);
+                }
+                ws.append(",\"class\":");
+                if (state[1] == null) {
+                    ws.append("null");
+                } else {
+                    J.quote(ws, state[1]);
+                }
+                obs.windowState = ws.append('}').toString();
+            }
             obs.structural = structural.h;
+            obs.compose = composeSeen;
             obs.up = SystemClock.uptimeMillis();
             obs.ms = obs.up - start;
-            obs.seq = SEQ.incrementAndGet();
+            obs.changesAtStart = changesAtStart;
+            obs.seq = numbered(changesAtStart);
             return obs;
         }
     }
@@ -867,6 +1602,20 @@ public final class SimeeUi {
         return kind;
     }
 
+    /**
+     * Sets a window's `kind` to `alert` when its tree shows a dialog (`alertKind`) and then its
+     * `origin` to the kind it had, `app` or `system` (`TYPE_SYSTEM`): AutoMobile's tap rule under
+     * the bars skips a system window, and an `alert` no longer says which it was.
+     */
+    static void markDialog(Map<String, Object> fields, Iterable<Node> nodes) {
+        String base = (String) fields.get("kind");
+        String kind = alertKind(base, nodes);
+        fields.put("kind", kind);
+        if (kind.equals("alert")) {
+            fields.put("origin", base);
+        }
+    }
+
     static boolean dialogId(String id) {
         int at = id.indexOf(":id/");
         if (at < 0) {
@@ -904,7 +1653,8 @@ public final class SimeeUi {
         return unique;
     }
 
-    static String visit(AccessibilityNodeInfo n, Win win, Obs obs, String path, int depth, String windowPkg) {
+    /** Reads `n` (already entered into `budget`) and its subtree, to the limits `truncation` names. */
+    static String visit(AccessibilityNodeInfo n, Win win, Obs obs, String path, int depth, String windowPkg, Budget budget) {
         String key = keyOf(n, path, win);
         Node node = new Node(key);
         win.nodes.put(key, node);
@@ -913,31 +1663,86 @@ public final class SimeeUi {
             J.quote(f, key);
             obs.focus = f.append('}').toString();
         }
-        if (depth < MAX_DEPTH) {
-            int count = n.getChildCount();
-            for (int i = 0; i < count; i++) {
-                AccessibilityNodeInfo child;
-                try {
-                    child = n.getChild(i);
-                } catch (RuntimeException e) {
-                    child = null;
-                }
-                if (child == null) {
-                    continue;
-                }
-                node.kids.add(visit(child, win, obs, path + "." + i, depth + 1, windowPkg));
-                recycle(child);
-            }
-        }
+        readChildren(n, depth, budget, win.truncation, FRAMEWORK, (child, i) ->
+                node.kids.add(visit(child, win, obs, path + "." + i, depth + 1, windowPkg, budget)));
         node.fields = fields(n, !node.kids.isEmpty(), windowPkg);
         node.json = members(node.fields);
         return key;
     }
 
+    /** How a tree is walked: a node's child count, its child `i` (null when it is gone) and the release of a child once read. */
+    interface Kids<N> {
+        int count(N n);
+
+        N child(N n, int i);
+
+        void release(N child);
+    }
+
+    interface ChildVisitor<N> {
+        void visit(N child, int index);
+    }
+
+    static final Kids<AccessibilityNodeInfo> FRAMEWORK = new Kids<AccessibilityNodeInfo>() {
+        public int count(AccessibilityNodeInfo n) {
+            return n.getChildCount();
+        }
+
+        public AccessibilityNodeInfo child(AccessibilityNodeInfo n, int i) {
+            try {
+                return n.getChild(i);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        public void release(AccessibilityNodeInfo child) {
+            recycle(child);
+        }
+    };
+
+    /**
+     * The walk below `n` (at `depth`) to AutoMobile's limits: at most `MAX_CHILDREN` children, each
+     * entered into `budget` (depth, then the node count) before it is read; the first one refused
+     * ends its siblings, which would be refused the same way. The reasons go to `reasons`. No time limit.
+     */
+    static <N> void readChildren(N n, int depth, Budget budget, Set<String> reasons, Kids<N> kids, ChildVisitor<N> visitor) {
+        int count = kids.count(n);
+        if (count > MAX_CHILDREN) {
+            reasons.add("max_children");
+        }
+        for (int i = 0; i < Math.min(count, MAX_CHILDREN); i++) {
+            N child = kids.child(n, i);
+            if (child == null) {
+                continue;
+            }
+            boolean read = budget.enter(depth + 1, reasons);
+            if (read) {
+                visitor.visit(child, i);
+            }
+            kids.release(child);
+            if (!read) {
+                break;
+            }
+        }
+    }
+
+    /** A node's text as a frame carries it: null when empty, and for a password field one `•` per UTF-16 unit, whatever the framework gave. */
+    static String textOf(CharSequence text, boolean password) {
+        String t = nz(text);
+        return password && t != null ? mask(t) : t;
+    }
+
     /** docs/observe.md "Nodes": `A11yNode`'s fields, with Android's own under `native`. */
     static TreeMap<String, Object> fields(AccessibilityNodeInfo n, boolean hasChildren, String windowPkg) {
         String cls = nz(n.getClassName());
-        String text = nz(n.getText());
+        if (hostsCompose(cls)) {
+            composeSeen = true;
+        }
+        int f = flags(n);
+        boolean password = (f & PASSWORD) != 0;
+        // Masked at the source (CtrlProxy does): no frame holds a password field's text.
+        String text = textOf(n.getText(), password);
         String desc = nz(n.getContentDescription());
         String rid = nz(n.getViewIdResourceName());
         String sd = Build.VERSION.SDK_INT >= 30 ? nz(n.getStateDescription()) : null;
@@ -945,7 +1750,6 @@ public final class SimeeUi {
         if (pkg == null) {
             pkg = windowPkg;
         }
-        int f = flags(n);
         String webRole = extra(n, CHROME_ROLE);
         String role = (f & EDITABLE) != 0 ? "text_field" : role(cls, (f & CLICKABLE) != 0, hasChildren, webRole);
         TreeMap<String, Object> m = obj();
@@ -995,7 +1799,7 @@ public final class SimeeUi {
         }
         nat.put("flags", names);
         nat.put("text", text);
-        nat.put("links", links(n.getText()));
+        nat.put("links", password ? null : links(n.getText()));
         nat.put("web_role", webRole);
         nat.put("url", extra(n, TARGET_URL));
         nat.put("desc", desc);
@@ -1010,6 +1814,9 @@ public final class SimeeUi {
         }
         if (Build.VERSION.SDK_INT >= 33) {
             nat.put("unique_id", nz(n.getUniqueId()));
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            nat.put("container-title", nz(n.getContainerTitle()));
         }
         AccessibilityNodeInfo.RangeInfo range = n.getRangeInfo();
         if (range != null) {
@@ -1052,6 +1859,8 @@ public final class SimeeUi {
         if (n.getDrawingOrder() != 0) {
             nat.put("drawing-order", (long) n.getDrawingOrder());
         }
+        // Last: asking for the tag reads the node again, and a frame's fields are of one read.
+        nat.put("test-tag", testTag(extras(n), offeredExtras(n), rid, key -> askExtra(n, key)));
         m.put("native", nat);
         return m;
     }
@@ -1068,6 +1877,45 @@ public final class SimeeUi {
         try {
             Bundle b = n.getExtras();
             return b == null ? null : nz(b.getCharSequence(name));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The extras `n` has for a reader that asks (API 26); null when there are none or they can't be read. */
+    static List<String> offeredExtras(AccessibilityNodeInfo n) {
+        try {
+            return Build.VERSION.SDK_INT >= 26 ? n.getAvailableExtraData() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** `n`'s extras once its app has been asked for `key`; null when the node is gone. */
+    static Map<String, String> askExtra(AccessibilityNodeInfo n, String key) {
+        try {
+            return n.refreshWithExtraData(key, new Bundle()) ? extras(n) : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The node's extras as text by key, in the Bundle's order; null when there are none or they can't be read. */
+    @SuppressWarnings("deprecation")
+    static Map<String, String> extras(AccessibilityNodeInfo n) {
+        try {
+            Bundle b = n.getExtras();
+            if (b == null || b.isEmpty()) {
+                return null;
+            }
+            Map<String, String> out = new LinkedHashMap<>();
+            for (String key : b.keySet()) {
+                Object v = key == null ? null : b.get(key);
+                if (v != null) {
+                    out.put(key, v.toString());
+                }
+            }
+            return out;
         } catch (RuntimeException e) {
             return null;
         }
@@ -1098,6 +1946,13 @@ public final class SimeeUi {
         if (clickable && !hasChildren) return "button";
         if (name.endsWith("Layout") || name.endsWith("ViewGroup") || name.equals("View") || hasChildren) return "group";
         return "other";
+    }
+
+    @SuppressWarnings("deprecation")
+    static void recycle(AccessibilityWindowInfo w) {
+        if (Build.VERSION.SDK_INT < 33) {
+            w.recycle();
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -1166,24 +2021,67 @@ public final class SimeeUi {
         }
     }
 
+    /** `DisplayManagerGlobal` and its `getRealDisplay`, or null when this release has neither. */
+    static Object displayManager;
+    static Method realDisplayMethod;
+    static boolean displayManagerTried;
+
+    static synchronized Display realDisplay(int id) {
+        if (!displayManagerTried) {
+            displayManagerTried = true;
+            try {
+                Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
+                displayManager = global.getMethod("getInstance").invoke(null);
+                realDisplayMethod = global.getMethod("getRealDisplay", int.class);
+            } catch (Throwable t) {
+                displayManager = null;
+                realDisplayMethod = null;
+            }
+        }
+        if (realDisplayMethod == null) {
+            return null;
+        }
+        try {
+            return (Display) realDisplayMethod.invoke(displayManager, id);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    static final java.util.regex.Pattern APP_DISPLAY = java.util.regex.Pattern.compile("virtual:([^,:]+),\\d+,(.+),\\d+");
+
     /**
-     * Each display a window is on that can be read, by id: id, real size, density over 160,
-     * rotation. Each is read on its own, so one that is gone (null) or throws leaves the others.
+     * The name `tap`, `swipe` and `screenshot` take for an overlay display or one an app created
+     * (#4101), which outlives its id: `overlay:<n>`, `virtual:<package>:<name>`. Null for a built-in
+     * display, and one a recording made as shell. `sim_core::display_inventory` reads the same.
+     */
+    static String displayKey(int id) {
+        try {
+            Object info = displayManager.getClass().getMethod("getDisplayInfo", int.class).invoke(displayManager, id);
+            String unique = (String) info.getClass().getField("uniqueId").get(info);
+            if (unique.startsWith("overlay:")) {
+                return unique;
+            }
+            java.util.regex.Matcher made = APP_DISPLAY.matcher(unique);
+            String key = made.matches() ? "virtual:" + made.group(1) + ":" + made.group(2) : unique;
+            return key.matches("virtual:[^,:]+:.+") && !key.startsWith("virtual:com.android.shell:") ? key : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Each display a window is on that can be read, by id: id, real size (`getRealSize`, which is
+     * the logical size: `wm size` applied and turned with the rotation, the pixels a tap is in),
+     * density over 160, rotation and its insets (#4464). Each is read on its own, so one that is
+     * gone (null) or throws leaves the others.
      */
     static TreeMap<Integer, Object> displays(TreeSet<Integer> ids) {
         TreeMap<Integer, Object> out = new TreeMap<>();
-        Object dm;
-        Method real;
-        try {
-            Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            dm = global.getMethod("getInstance").invoke(null);
-            real = global.getMethod("getRealDisplay", int.class);
-        } catch (Throwable t) {
-            return out;
-        }
+        Map<Integer, Display> shown = new HashMap<>();
         for (int id : ids) {
             try {
-                Display d = (Display) real.invoke(dm, id);
+                Display d = realDisplay(id);
                 if (d == null) {
                     continue;
                 }
@@ -1197,12 +2095,612 @@ public final class SimeeUi {
                 j.put("height", (long) size.y);
                 j.put("scale", m.densityDpi / 160.0);
                 j.put("rotation", (long) d.getRotation());
+                String key = displayKey(id);
+                if (key != null) {
+                    j.put("key", key);
+                }
                 out.put(id, j);
+                shown.put(id, d);
             } catch (Throwable t) {
                 // This display is left out, and so are its windows.
             }
         }
+        addInsets(out, shown);
         return out;
+    }
+
+    // ---- Display insets (#4464) --------------------------------------------------------------
+
+    /** One `InsetsSource` of the window manager's dump: a bar, a gesture area or a cutout side. */
+    static final class Source {
+        /** `WindowInsets.Type`'s name: `statusBars`, `navigationBars`, `captionBar`, `displayCutout`, `systemGestures`, `mandatorySystemGestures` or `tappableElement`. */
+        String type;
+        /** Left, top, right, bottom in the display's pixels as it shows. */
+        int[] frame;
+        boolean visible;
+        /** `TOP`, `BOTTOM`, `LEFT` or `RIGHT`, or null when the dump names none. */
+        String side;
+    }
+
+    static final java.util.regex.Pattern SOURCE_FRAME =
+            java.util.regex.Pattern.compile("[fF]rame=\\D*?(-?\\d+)\\D+?(-?\\d+)\\D+?(-?\\d+)\\D+?(-?\\d+)");
+    static final java.util.regex.Pattern SOURCE_VISIBLE = java.util.regex.Pattern.compile("[vV]isible=(true|false)");
+    static final java.util.regex.Pattern SOURCE_SIDE = java.util.regex.Pattern.compile("sideHint=(\\w+)");
+    static final java.util.regex.Pattern SOURCE_ID = java.util.regex.Pattern.compile("\\bid=(\\S+)");
+    static final java.util.regex.Pattern SOURCE_TYPE = java.util.regex.Pattern.compile("[tT]ype=(\\S+)");
+    static final java.util.regex.Pattern DISPLAY_ID = java.util.regex.Pattern.compile("mDisplayId=(\\d+)");
+
+    /** The `WindowInsets.Type` an `InsetsSource`'s type names (`statusBars`, or older releases' `ITYPE_STATUS_BAR`), or null for one that isn't a bar, gesture area or cutout (the keyboard). */
+    static String insetType(String raw) {
+        String t = raw.toUpperCase(Locale.ROOT).replace("_", "");
+        if (t.contains("EXTRA") || t.contains("CLIMATE")) {
+            return null;
+        }
+        if (t.contains("MANDATORY") && t.contains("GESTURE")) {
+            return "mandatorySystemGestures";
+        }
+        if (t.contains("GESTURE")) {
+            return "systemGestures";
+        }
+        if (t.contains("TAPPABLE")) {
+            return "tappableElement";
+        }
+        if (t.contains("STATUSBAR")) {
+            return "statusBars";
+        }
+        if (t.contains("NAVIGATIONBAR")) {
+            return "navigationBars";
+        }
+        if (t.contains("CAPTION")) {
+            return "captionBar";
+        }
+        if (t.contains("CUTOUT")) {
+            return "displayCutout";
+        }
+        return null;
+    }
+
+    /**
+     * The sources of each display in `dumpsys window displays`, by display id: the `InsetsSource`
+     * lines of its section, each source once (the dump lists a source again under its provider).
+     * `crates/sim-core/src/safe_area.rs` reads the same lines on the host.
+     */
+    static Map<Integer, List<Source>> parseInsetSources(String dump) {
+        Map<Integer, List<Source>> out = new HashMap<>();
+        List<Source> current = null;
+        Set<String> seen = new HashSet<>();
+        for (String raw : dump.split("\n")) {
+            String line = raw.trim();
+            if (line.startsWith("Display: ")) {
+                java.util.regex.Matcher id = DISPLAY_ID.matcher(line);
+                current = id.find() ? out.computeIfAbsent(Integer.parseInt(id.group(1)), k -> new ArrayList<>()) : null;
+                seen = new HashSet<>();
+            } else if (current != null && line.startsWith("InsetsSource")) {
+                java.util.regex.Matcher type = SOURCE_TYPE.matcher(line);
+                java.util.regex.Matcher frame = SOURCE_FRAME.matcher(line);
+                if (!type.find() || !frame.find()) {
+                    continue;
+                }
+                String name = insetType(type.group(1));
+                java.util.regex.Matcher id = SOURCE_ID.matcher(line);
+                if (name == null || !seen.add(id.find() ? id.group(1) : line)) {
+                    continue;
+                }
+                Source src = new Source();
+                src.type = name;
+                src.frame = new int[] {Integer.parseInt(frame.group(1)), Integer.parseInt(frame.group(2)),
+                        Integer.parseInt(frame.group(3)), Integer.parseInt(frame.group(4))};
+                java.util.regex.Matcher visible = SOURCE_VISIBLE.matcher(line);
+                src.visible = visible.find() && visible.group(1).equals("true");
+                java.util.regex.Matcher side = SOURCE_SIDE.matcher(line);
+                src.side = side.find() ? side.group(1) : null;
+                current.add(src);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The side of the display a source's frame lies along when the dump names none, as
+     * `InsetsSource.calculateInsets` decides: 0 top, 1 bottom, 2 left, 3 right, or -1.
+     */
+    static int sideOf(Source s, int w, int h) {
+        if (s.side != null) {
+            switch (s.side) {
+                case "TOP": return 0;
+                case "BOTTOM": return 1;
+                case "LEFT": return 2;
+                case "RIGHT": return 3;
+                default: break;
+            }
+        }
+        int l = s.frame[0], t = s.frame[1], r = s.frame[2], b = s.frame[3];
+        if (l <= 0 && r >= w) {
+            if (t <= 0) {
+                return 0;
+            }
+            if (b >= h) {
+                return 1;
+            }
+        }
+        if (t <= 0 && b >= h) {
+            if (l <= 0) {
+                return 2;
+            }
+            if (r >= w) {
+                return 3;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The edges the sources of `types` take from a display `w` by `h`, `{top, bottom, left, right}`:
+     * on each side the largest of them, as `WindowInsets.getInsets` takes it. Only the visible ones
+     * count unless `ignoreVisibility` (`getInsetsIgnoringVisibility`).
+     */
+    static int[] edges(List<Source> sources, boolean ignoreVisibility, int w, int h, String... types) {
+        int[] e = new int[4];
+        List<String> want = Arrays.asList(types);
+        for (Source s : sources) {
+            if (!want.contains(s.type) || !(ignoreVisibility || s.visible) || s.frame[2] <= s.frame[0] || s.frame[3] <= s.frame[1]) {
+                continue;
+            }
+            int side = sideOf(s, w, h);
+            if (side < 0) {
+                continue;
+            }
+            int inset = side == 0 ? s.frame[3] : side == 1 ? h - s.frame[1] : side == 2 ? s.frame[2] : w - s.frame[0];
+            e[side] = Math.max(e[side], Math.max(0, Math.min(inset, Math.max(w, h))));
+        }
+        return e;
+    }
+
+    static boolean shows(List<Source> sources, String type) {
+        for (Source s : sources) {
+            if (s.type.equals(type) && s.visible) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static TreeMap<String, Object> edgesJson(int[] e) {
+        TreeMap<String, Object> m = obj();
+        m.put("top", (long) e[0]);
+        m.put("bottom", (long) e[1]);
+        m.put("left", (long) e[2]);
+        m.put("right", (long) e[3]);
+        return m;
+    }
+
+    /** AutoMobile's `DisplayCutoutInfo.unknown()`: a cutout whose shape can't be vouched for. */
+    static TreeMap<String, Object> cutoutUnknown() {
+        TreeMap<String, Object> m = obj();
+        m.put("classification", "unknown");
+        return m;
+    }
+
+    /**
+     * AutoMobile's `DisplayCutoutInfo.fromBoundingRects` (`none` for no cutout, `notch` for one broad
+     * shallow obstruction along an edge, `hole_punch` for one small obstruction clear of every edge,
+     * else `unknown`, with the bounds kept for several). `rects` is each non-empty `{left, top, right,
+     * bottom}`, or null when the display has no cutout.
+     */
+    static TreeMap<String, Object> cutoutInfo(List<int[]> rects, int w, int h) {
+        if (rects == null) {
+            TreeMap<String, Object> none = obj();
+            none.put("classification", "none");
+            return none;
+        }
+        if (w <= 0 || h <= 0 || rects.isEmpty()) {
+            return cutoutUnknown();
+        }
+        List<Object> bounds = new ArrayList<>();
+        for (int[] r : rects) {
+            if (r[2] - r[0] <= 0 || r[3] - r[1] <= 0 || r[0] < 0 || r[1] < 0 || r[2] > w || r[3] > h) {
+                return cutoutUnknown();
+            }
+            TreeMap<String, Object> b = obj();
+            b.put("x", (long) r[0]);
+            b.put("y", (long) r[1]);
+            b.put("width", (long) (r[2] - r[0]));
+            b.put("height", (long) (r[3] - r[1]));
+            bounds.add(b);
+        }
+        String kind = "unknown";
+        if (rects.size() == 1) {
+            int[] r = rects.get(0);
+            int bw = r[2] - r[0], bh = r[3] - r[1];
+            boolean notch = ((r[1] == 0 || r[3] == h) && bw * 5 >= w && bh * 4 <= h)
+                    || ((r[0] == 0 || r[2] == w) && bh * 5 >= h && bw * 4 <= w);
+            boolean touches = r[0] == 0 || r[1] == 0 || r[2] == w || r[3] == h;
+            boolean hole = !touches && bw * 6 <= w && bh * 6 <= h && (long) bw * bh * 100 <= (long) w * h;
+            kind = notch ? "notch" : hole ? "hole_punch" : "unknown";
+        }
+        TreeMap<String, Object> m = obj();
+        m.put("classification", kind);
+        m.put("bounds", bounds);
+        return m;
+    }
+
+    /**
+     * A display's `insets` (docs/observe.md "Display insets"), AutoMobile's `ObservationInsetsInfo`
+     * from the dump's sources: the system bars visible and stable, the cutout's edges and shape, the
+     * gesture areas, `tappable_element` (the part of the bars that takes touches: the bar's height
+     * on three-button navigation, 0 on gesture navigation) and which bars are showing. Null when the
+     * dump has no source for the display.
+     */
+    static TreeMap<String, Object> insetsJson(List<Source> sources, int w, int h, List<int[]> cutout) {
+        if (sources == null || sources.isEmpty()) {
+            return null;
+        }
+        String[] bars = {"statusBars", "navigationBars", "captionBar"};
+        TreeMap<String, Object> systemBars = obj();
+        systemBars.put("visible", edgesJson(edges(sources, false, w, h, bars)));
+        systemBars.put("stable", edgesJson(edges(sources, true, w, h, bars)));
+        boolean status = shows(sources, "statusBars");
+        boolean nav = shows(sources, "navigationBars");
+        TreeMap<String, Object> chrome = obj();
+        chrome.put("visibility", status && nav ? "visible" : !status && !nav ? "hidden" : "partial");
+        chrome.put("status_bar", status ? "visible" : "hidden");
+        chrome.put("navigation_bar", nav ? "visible" : "hidden");
+        TreeMap<String, Object> m = obj();
+        m.put("source", "window-manager-dump");
+        m.put("units", "physical-pixels");
+        m.put("system_bars", systemBars);
+        m.put("display_cutout", edgesJson(edges(sources, true, w, h, "displayCutout")));
+        m.put("display_cutout_info", cutoutInfo(cutout, w, h));
+        m.put("system_gestures", edgesJson(edges(sources, false, w, h, "systemGestures")));
+        m.put("mandatory_system_gestures", edgesJson(edges(sources, false, w, h, "mandatorySystemGestures")));
+        m.put("tappable_element", edgesJson(edges(sources, false, w, h, "tappableElement")));
+        m.put("system_chrome", chrome);
+        return m;
+    }
+
+    /** `dumpsys window displays` as this process reads it: the `window` service's `dump` into a pipe. */
+    static String windowDump() throws Exception {
+        Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
+        IBinder binder = (IBinder) get.invoke(null, "window");
+        if (binder == null) {
+            throw new IllegalStateException("no `window` service");
+        }
+        FileDescriptor[] pipe = Os.pipe();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            try (FileInputStream in = new FileInputStream(pipe[0])) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+            } catch (IOException ignored) {
+                // What was read is what there is.
+            }
+        }, "simee-ui-dump");
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            binder.dump(pipe[1], new String[] {"displays"});
+        } finally {
+            Os.close(pipe[1]);
+        }
+        reader.join(INSETS_READ_MS);
+        return out.toString("UTF-8");
+    }
+
+    /** Where the dump comes from and the API level it is read on: the window service and `Build`, replaced by a test. */
+    static Callable<String> dumpSource = SimeeUi::windowDump;
+    static java.util.function.IntSupplier apiLevel = () -> Build.VERSION.SDK_INT;
+    /** Said once: a dump that can't be read fails on every capture, and the log is not for that. */
+    static boolean insetsFailureLogged;
+
+    /**
+     * Adds `insets` to each display the window manager has sources for (API 30+; none below, and
+     * none when the dump can't be read). The dump is read on every capture: the bars an app hides
+     * and shows are what a tap is judged by. A dump that can't be read or parsed (no `window`
+     * service, a refused dump, a line of a shape this release doesn't have) leaves `insets` out
+     * and the frame whole; so does a display whose own insets can't be built.
+     */
+    static void addInsets(TreeMap<Integer, Object> described, Map<Integer, Display> shown) {
+        if (apiLevel.getAsInt() < INSETS_API || described.isEmpty()) {
+            return;
+        }
+        Map<Integer, List<Source>> sources;
+        try {
+            sources = guarded(INSETS_KEY, INSETS_READ_MS, INSETS_QUARANTINE_MS, () -> parseInsetSources(dumpSource.call())).value;
+        } catch (Throwable t) {
+            if (!insetsFailureLogged) {
+                insetsFailureLogged = true;
+                System.out.println("simee-ui leaves insets out: " + describe(t));
+                System.out.flush();
+            }
+            return;
+        }
+        if (sources == null) {
+            return;
+        }
+        for (Map.Entry<Integer, Object> e : described.entrySet()) {
+            try {
+                Map<String, Object> j = cast(e.getValue());
+                int w = ((Long) j.get("width")).intValue();
+                int h = ((Long) j.get("height")).intValue();
+                TreeMap<String, Object> insets = insetsJson(sources.get(e.getKey()), w, h, cutoutOf(shown.get(e.getKey())));
+                if (insets != null) {
+                    j.put("insets", insets);
+                }
+            } catch (Throwable t) {
+                // This display has no insets; the others and the frame stay.
+            }
+        }
+    }
+
+    /** The boxes of a display's cutout (`Display.getCutout`), empty for one that can't be read, null for none. */
+    static List<int[]> cutoutOf(Display display) {
+        try {
+            android.view.DisplayCutout c = display.getCutout();
+            if (c == null) {
+                return null;
+            }
+            List<int[]> out = new ArrayList<>();
+            for (Rect r : c.getBoundingRects()) {
+                if (!r.isEmpty()) {
+                    out.add(new int[] {r.left, r.top, r.right, r.bottom});
+                }
+            }
+            return out;
+        } catch (RuntimeException ex) {
+            return new ArrayList<>();
+        }
+    }
+
+    // ---- Rotation provenance (#4473) ---------------------------------------------------------
+
+    /**
+     * Counts, per display, the changes that can invalidate the rotation a read took (AutoMobile's
+     * `RotationProvenanceTracker`): a display is added, removed or changed in its size or rotation.
+     * A read that ends with the same count and the same rotation it began with read one orientation;
+     * an A -> B -> A turn leaves the rotation as it was and the count not.
+     */
+    static final class DisplayWatch {
+        final Map<Integer, AtomicLong> generations = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Each display's size and rotation as the last event or the baseline saw them. */
+        final Map<Integer, String> last = new java.util.concurrent.ConcurrentHashMap<>();
+        volatile Handler handler;
+        /** A display's size and rotation as a change is judged by, null when it can't be read (replaced by a test). */
+        java.util.function.Function<Integer, String> stateOf = id -> {
+            Display d = realDisplay(id);
+            if (d == null) {
+                return null;
+            }
+            Point size = new Point();
+            d.getRealSize(size);
+            return size.x + "x" + size.y + "/" + d.getRotation();
+        };
+        boolean tried;
+
+        AtomicLong counter(int id) {
+            return generations.computeIfAbsent(id, k -> new AtomicLong());
+        }
+
+        long generation(int id) {
+            return counter(id).get();
+        }
+
+        /** Whether display changes are counted: they are once a listener is registered. */
+        boolean tracked() {
+            return handler != null;
+        }
+
+        /** Registers the listener once; a release without the hidden API leaves `tracked` false. */
+        synchronized void start() {
+            if (tried) {
+                return;
+            }
+            tried = true;
+            try {
+                Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
+                Object manager = global.getMethod("getInstance").invoke(null);
+                HandlerThread thread = new HandlerThread("simee-ui-display");
+                thread.start();
+                if (!attach(global, manager, new Handler(thread.getLooper()))) {
+                    thread.quit();
+                }
+            } catch (Throwable t) {
+                System.out.println("simee-ui doesn't count display changes: " + describe(t));
+                System.out.flush();
+            }
+        }
+
+        /**
+         * Takes each display's state, then registers the listener on `manager` (a `DisplayManagerGlobal`)
+         * with `h`; false when this release has no overload to register through.
+         */
+        boolean attach(Class<?> global, Object manager, Handler h) throws Exception {
+            android.hardware.display.DisplayManager.DisplayListener listener = new android.hardware.display.DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int id) {
+                    changed(id, true);
+                }
+
+                @Override
+                public void onDisplayRemoved(int id) {
+                    last.remove(id);
+                    changed(id, true);
+                }
+
+                @Override
+                public void onDisplayChanged(int id) {
+                    changed(id, false);
+                }
+            };
+            Method register = registerOverload(global.getMethods());
+            if (register == null) {
+                return false;
+            }
+            // What each display is now, so the first event on one that never turned changes nothing.
+            baseline(displayIds(global, manager));
+            register.invoke(manager, registerArgs(register, listener, h));
+            handler = h;
+            return true;
+        }
+
+        /**
+         * The `DisplayManagerGlobal.registerDisplayListener` that takes a `Handler`: `(listener,
+         * handler)` before API 33, then `(.., events)`, `(.., events, package)` and `(.., events,
+         * privateEvents)` by release, the fewest arguments first. The `Executor` overloads of the
+         * same name and arity are not it, so the second parameter is checked, not the count alone
+         * (`getMethods` has no order). Null when this release has none.
+         */
+        static Method registerOverload(Method[] methods) {
+            Method best = null;
+            for (Method m : methods) {
+                Class<?>[] types = m.getParameterTypes();
+                if (!m.getName().equals("registerDisplayListener") || types.length < 2
+                        || types[0] != android.hardware.display.DisplayManager.DisplayListener.class || types[1] != Handler.class) {
+                    continue;
+                }
+                if (best == null || types.length < best.getParameterTypes().length) {
+                    best = m;
+                }
+            }
+            return best;
+        }
+
+        /**
+         * The arguments of `register`: the listener and handler, then added, removed and changed
+         * (`DisplayManager.EVENT_FLAG_DISPLAY_*`: 7) for the first `long`, no private events, and the
+         * shell's package for a `String`.
+         */
+        static Object[] registerArgs(Method register, Object listener, Handler handler) {
+            Class<?>[] types = register.getParameterTypes();
+            Object[] args = new Object[types.length];
+            args[0] = listener;
+            args[1] = handler;
+            boolean events = true;
+            for (int i = 2; i < types.length; i++) {
+                if (types[i] == String.class) {
+                    args[i] = "com.android.shell";
+                } else if (types[i] == long.class) {
+                    args[i] = events ? 7L : 0L;
+                    events = false;
+                } else {
+                    args[i] = 0;
+                }
+            }
+            return args;
+        }
+
+        /** The ids of the displays there are now (`DisplayManagerGlobal.getDisplayIds`), none when this release won't say. */
+        static int[] displayIds(Class<?> global, Object manager) {
+            try {
+                return (int[]) global.getMethod("getDisplayIds").invoke(manager);
+            } catch (Throwable t) {
+                try {
+                    return (int[]) global.getMethod("getDisplayIds", boolean.class).invoke(manager, false);
+                } catch (Throwable u) {
+                    return new int[0];
+                }
+            }
+        }
+
+        /** Records each display's state, unless an event already has: the first change event on a display that never turned counts nothing. */
+        void baseline(int[] ids) {
+            for (int id : ids) {
+                try {
+                    String now = stateOf.apply(id);
+                    if (now != null) {
+                        last.putIfAbsent(id, now);
+                    }
+                } catch (RuntimeException e) {
+                    // This display has no baseline: its first change counts, as it did.
+                }
+            }
+        }
+
+        /** A display event: counted unless a change left the display's size and rotation as they were. */
+        void changed(int id, boolean always) {
+            String now = stateOf.apply(id);
+            if (!always) {
+                if (now == null || now.equals(last.put(id, now))) {
+                    return;
+                }
+            } else if (now != null) {
+                last.put(id, now);
+            }
+            counter(id).incrementAndGet();
+        }
+
+        /** Waits for the events delivered before this call, as AutoMobile's `synchronize`; false when that can't be proven. */
+        boolean drained() {
+            Handler h = handler;
+            if (h == null) {
+                return false;
+            }
+            CountDownLatch barrier = new CountDownLatch(1);
+            if (!h.post(barrier::countDown)) {
+                return false;
+            }
+            try {
+                return barrier.await(1_000, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    static final DisplayWatch WATCH = new DisplayWatch();
+
+    /** A display's rotation now (`Display.getRotation`), or null when it can't be read. */
+    static java.util.function.Function<Integer, Long> rotationNow = id -> {
+        try {
+            Display d = realDisplay(id);
+            return d == null ? null : (Long) (long) d.getRotation();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    };
+
+    /** Each display's change count now (a display never counted is at 0). */
+    static Map<Integer, Long> generations() {
+        Map<Integer, Long> out = new HashMap<>();
+        for (Map.Entry<Integer, AtomicLong> e : WATCH.generations.entrySet()) {
+            out.put(e.getKey(), e.getValue().get());
+        }
+        return out;
+    }
+
+    /**
+     * Whether a read's rotation is proven: it ended on the rotation it began with and, when display
+     * changes are counted, no change was counted meanwhile (`rotationIfUnchanged`).
+     */
+    static boolean rotationHolds(boolean counted, long countAtStart, long countAtEnd, long rotationAtStart, Long rotationAtEnd) {
+        return rotationAtEnd != null && rotationAtEnd == rotationAtStart && (!counted || countAtStart == countAtEnd);
+    }
+
+    /**
+     * Nulls the `rotation` of a display whose rotation the read can't vouch for, and marks its
+     * cutout `unknown` (the bounds are only meaningful in the orientation of the size), as
+     * AutoMobile does when a display change landed during its capture.
+     */
+    static void settleRotation(TreeMap<Integer, Object> described, Map<Integer, Long> before) {
+        boolean counted = WATCH.tracked();
+        // Every event delivered up to now has been counted before the counts are read again.
+        boolean drained = !counted || WATCH.drained();
+        for (Map.Entry<Integer, Object> e : described.entrySet()) {
+            Map<String, Object> j = cast(e.getValue());
+            Object start = j.get("rotation");
+            Long end = rotationNow.apply(e.getKey());
+            boolean holds = start != null && drained
+                    && rotationHolds(counted, before.getOrDefault(e.getKey(), 0L), WATCH.generation(e.getKey()), (Long) start, end);
+            if (!holds) {
+                j.remove("rotation");
+                if (j.get("insets") != null) {
+                    cast(j.get("insets")).put("display_cutout_info", cutoutUnknown());
+                }
+            }
+        }
     }
 
     // ---- Frames ------------------------------------------------------------------------------
@@ -1219,7 +2717,11 @@ public final class SimeeUi {
     /** An observe frame. */
     static String full(Obs s) {
         StringBuilder out = new StringBuilder("{").append(head("observe", s)).append(",\"displays\":").append(s.displays)
-                .append(",\"focus\":").append(s.focus).append(",\"windows\":[");
+                .append(",\"focus\":").append(s.focus);
+        if (s.windowState != null) {
+            out.append(",\"window_state\":").append(s.windowState);
+        }
+        out.append(",\"windows\":[");
         for (int i = 0; i < s.windows.size(); i++) {
             if (i > 0) {
                 out.append(',');
@@ -1342,7 +2844,9 @@ public final class SimeeUi {
         }
         boolean displaysChanged = !a.displays.equals(b.displays);
         boolean focusChanged = !a.focus.equals(b.focus);
-        if (added.length() == 0 && changed.length() == 0 && removed.length() == 0 && !orderChanged && !displaysChanged && !focusChanged) {
+        boolean stateChanged = !eq(a.windowState, b.windowState);
+        if (added.length() == 0 && changed.length() == 0 && removed.length() == 0 && !orderChanged && !displaysChanged && !focusChanged
+                && !stateChanged) {
             return null;
         }
         StringBuilder out = new StringBuilder("{").append(head("diff", b)).append(",\"base_seq\":").append(a.seq)
@@ -1357,6 +2861,9 @@ public final class SimeeUi {
         }
         if (focusChanged) {
             out.append(",\"focus\":").append(b.focus);
+        }
+        if (stateChanged) {
+            out.append(",\"window_state\":").append(b.windowState == null ? "null" : b.windowState);
         }
         return out.append('}').toString();
     }
@@ -1383,6 +2890,8 @@ public final class SimeeUi {
         static boolean animating;
         static long animationEnd;
         static long lastStart = -1;
+        /** A `recheck` is posted and hasn't run. */
+        static boolean rechecking;
 
         static void onEvent() {
             EVENT_POSTED.set(false);
@@ -1401,42 +2910,93 @@ public final class SimeeUi {
             if (scheduled || !pending || watchers.isEmpty()) {
                 return;
             }
-            long now = SystemClock.uptimeMillis();
+            long now = uptime.getAsLong();
             long elapsed = lastStart < 0 ? INTERVAL_MS : now - lastStart;
             long wait = Math.max(QUICK_MS, INTERVAL_MS - elapsed);
             if (animating) {
                 wait = Math.max(wait, animationEnd - now);
             }
             scheduled = true;
-            work.postDelayed(Watch::fire, wait);
+            poster.accept(Watch::fire, wait);
+        }
+
+        /** The read and the clock the watch uses (replaced by a test: neither runs on a JVM). */
+        static java.util.function.Supplier<Obs> reader = SimeeUi::extract;
+        static java.util.function.LongSupplier uptime = SystemClock::uptimeMillis;
+        /** Runs `fire` on the watch thread after a delay (replaced by a test: there is no handler on a JVM). */
+        static java.util.function.BiConsumer<Runnable, Long> poster = (r, delay) -> work.postDelayed(r, delay);
+
+        /**
+         * Compose raises accessibility events only while an accessibility service is enabled, and a
+         * UiAutomation connection isn't one (#4844): text typed in a Compose field, or a counter that
+         * moves, tells this reader nothing. So while someone watches and the last read had a Compose
+         * view, the screen is read again RECHECK_MS after it, event or not.
+         */
+        static void recheckLater(Obs s) {
+            if (s.compose && !rechecking && !watchers.isEmpty()) {
+                rechecking = true;
+                poster.accept(Watch::recheck, RECHECK_MS);
+            }
+        }
+
+        static void recheck() {
+            rechecking = false;
+            if (watchers.isEmpty()) {
+                return;
+            }
+            if (scheduled) {
+                // An event's read is due, and posts the next of these.
+                return;
+            }
+            read(false);
         }
 
         static void fire() {
             scheduled = false;
             pending = false;
+            read(true);
+        }
+
+        /** Reads the screen for the watchers: `asked` by an event, or a `recheck` with none. */
+        static void read(boolean asked) {
             if (watchers.isEmpty()) {
                 return;
             }
-            lastStart = SystemClock.uptimeMillis();
+            // A recheck leaves an event's timing alone: neither its interval nor its animation window starts here.
+            if (asked) {
+                lastStart = uptime.getAsLong();
+            }
             Obs s;
             try {
-                s = extract();
+                s = reader.get();
             } catch (RuntimeException e) {
-                broadcast(error("extract", describe(e)));
+                broadcast(readError(e));
+                if (base != null) {
+                    recheckLater(base);
+                }
                 schedule();
                 return;
             }
-            if (s.structural == lastStructural) {
+            recheckLater(s);
+            if (!asked && s.structural == lastStructural) {
+                // The same shape with no event says nothing of an animation.
+            } else if (s.structural == lastStructural) {
                 animating = true;
-                animationEnd = SystemClock.uptimeMillis() + ANIMATION_MS;
+                animationEnd = uptime.getAsLong() + ANIMATION_MS;
             } else {
                 animating = false;
                 lastStructural = s.structural;
             }
             String d = base == null ? null : diff(base, s);
             if (d != null) {
+                // Stale even when no event said so (a recheck's find).
+                raise(STALE_UPTO, base.seq);
+                revalidated = null;
                 base = s;
                 broadcast(d);
+            } else if (base != null) {
+                // Nothing differs, but an event may have marked the frame the watchers hold stale.
+                unchanged(base, s);
             }
             schedule();
         }
@@ -1461,9 +3021,9 @@ public final class SimeeUi {
             }
             Obs s;
             try {
-                s = extract();
+                s = reader.get();
             } catch (RuntimeException e) {
-                c.send(error("extract", describe(e)));
+                c.send(readError(e));
                 return;
             }
             Obs whole = s;
@@ -1475,12 +3035,21 @@ public final class SimeeUi {
                     base = s;
                     broadcast(d);
                 } else {
+                    // The joiner gets the base's seq, so the base must be current if the screen is.
+                    unchanged(base, s);
                     whole = asOf(base, s);
                 }
             }
             lastStructural = s.structural;
             if (c.send(full(whole))) {
                 watchers.addIfAbsent(c);
+                recheckLater(s);
+                // An event that came while this read ran, with no one watching to schedule a read for it
+                // (the listener skips them then), would leave the frame just sent stale for good.
+                if (CHANGES.get() != s.changesAtStart) {
+                    pending = true;
+                    schedule();
+                }
             }
         }
 
@@ -1495,6 +3064,7 @@ public final class SimeeUi {
             o.ms = read.ms;
             o.displays = base.displays;
             o.focus = base.focus;
+            o.windowState = base.windowState;
             o.structural = base.structural;
             o.windows.addAll(base.windows);
             return o;
@@ -1676,7 +3246,7 @@ public final class SimeeUi {
             while (!queue.isEmpty() && seen < MAX_REGION_NODES) {
                 AccessibilityNodeInfo node = queue.poll();
                 seen++;
-                String t = nz(node.getText());
+                String t = textOf(node.getText(), node.isPassword());
                 if (t == null) {
                     t = nz(node.getContentDescription());
                 }
@@ -1781,8 +3351,45 @@ public final class SimeeUi {
             return id == null ? -1 : id;
         }
 
+        /** Sleeps between looks at the event count (replaced by a test, with `Watch.uptime`). */
+        static java.util.function.LongConsumer sleeper = SystemClock::sleep;
+
+        /**
+         * Holds an accepted action's answer until the screen has gone quiet, as AutoMobile's CtrlProxy
+         * does (`HierarchyDebouncer.extractAfterQuiescence`): up to `first_ms` for the first event that
+         * changes the screen, then until none has come for `quiet_ms`, `cap_ms` in all. `before` is
+         * the event count before the action, so an event that came while it ran counts. Answers the `held` member.
+         */
+        static String hold(JSONObject quiet, long before) {
+            return hold(quiet.optLong("first_ms", 200), quiet.optLong("quiet_ms", 50), quiet.optLong("cap_ms", 500), before);
+        }
+
+        static String hold(long firstMs, long quietMs, long capMs, long before) {
+            long start = Watch.uptime.getAsLong();
+            long elapsed = 0;
+            boolean quiet = false;
+            while (true) {
+                boolean changed = CHANGES.get() != before;
+                if (changed ? Watch.uptime.getAsLong() - changedAt >= quietMs : elapsed >= firstMs) {
+                    quiet = true;
+                }
+                if (quiet || elapsed >= capMs) {
+                    return ",\"held\":{\"ms\":" + elapsed + ",\"changed\":" + changed + ",\"quiet\":" + quiet + "}";
+                }
+                sleeper.accept(HOLD_POLL_MS);
+                elapsed = Watch.uptime.getAsLong() - start;
+            }
+        }
+
+        /** How often `hold` looks at the event count (AutoMobile's 10 ms). */
+        static final long HOLD_POLL_MS = 10;
+
         static String acted(boolean accepted, Boolean offered) {
-            return "{\"t\":\"acted\",\"accepted\":" + accepted + (offered == null ? "" : ",\"offered\":" + offered) + "}";
+            return acted(accepted, offered, "");
+        }
+
+        static String acted(boolean accepted, Boolean offered, String held) {
+            return "{\"t\":\"acted\",\"accepted\":" + accepted + (offered == null ? "" : ",\"offered\":" + offered) + held + "}";
         }
 
         static String global(JSONObject request) {
@@ -1874,7 +3481,10 @@ public final class SimeeUi {
                 }
             }
             try {
-                return acted(target.performAction(id, bundle), offered);
+                JSONObject quiet = request.optJSONObject("quiet");
+                long before = CHANGES.get();
+                boolean accepted = target.performAction(id, bundle);
+                return acted(accepted, offered, accepted && quiet != null ? hold(quiet, before) : "");
             } catch (RuntimeException e) {
                 return error("extract", "performAction(" + action + ") threw " + describe(e));
             }
@@ -1950,7 +3560,7 @@ public final class SimeeUi {
             if (depth >= MAX_DEPTH) {
                 return null;
             }
-            int count = n.getChildCount();
+            int count = Math.min(n.getChildCount(), MAX_CHILDREN);
             for (int i = 0; i < count; i++) {
                 AccessibilityNodeInfo child;
                 try {
@@ -2196,7 +3806,7 @@ public final class SimeeUi {
                     try {
                         send(full(extract()));
                     } catch (RuntimeException e) {
-                        send(error("extract", describe(e)));
+                        send(readError(e));
                     }
                     break;
                 case "watch": {
@@ -2236,13 +3846,25 @@ public final class SimeeUi {
                 case "ping":
                     send("{\"t\":\"pong\",\"up\":" + SystemClock.uptimeMillis() + "}");
                     break;
+                case "frame": {
+                    String epoch = request.optString("epoch", "");
+                    long seq = request.optLong("seq", -1);
+                    if (epoch.isEmpty() || seq < 0) {
+                        send(error("bad_request", "`frame` needs the `epoch` and `seq` of an observe frame"));
+                        break;
+                    }
+                    StringBuilder sb = new StringBuilder("{\"t\":\"frame\",\"current\":").append(current(epoch, seq)).append(",\"epoch\":");
+                    J.quote(sb, EPOCH);
+                    send(sb.append(",\"seq\":").append(SEQ.get()).append('}').toString());
+                    break;
+                }
                 case "release":
                     send("{\"t\":\"released\"}");
                     drain(DRAIN_MS);
                     release();
                     break;
                 default:
-                    send(error("bad_request", "unknown op `" + op + "`: observe, watch, unwatch, ping, release, act, global"));
+                    send(error("bad_request", "unknown op `" + op + "`: observe, watch, unwatch, ping, frame, release, act, global"));
             }
         }
     }

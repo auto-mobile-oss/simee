@@ -232,7 +232,7 @@ pub(crate) fn annex_b_units(stream: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-fn bx(kind: &[u8; 4], body: Vec<u8>) -> Vec<u8> {
+pub(crate) fn bx(kind: &[u8; 4], body: Vec<u8>) -> Vec<u8> {
     let mut v = Vec::with_capacity(body.len() + 8);
     v.extend_from_slice(&((body.len() + 8) as u32).to_be_bytes());
     v.extend_from_slice(kind);
@@ -241,19 +241,19 @@ fn bx(kind: &[u8; 4], body: Vec<u8>) -> Vec<u8> {
 }
 
 /// A full box: version byte and 24 flag bits first.
-fn full(kind: &[u8; 4], version: u8, flags: u32, body: Vec<u8>) -> Vec<u8> {
+pub(crate) fn full(kind: &[u8; 4], version: u8, flags: u32, body: Vec<u8>) -> Vec<u8> {
     let mut b = vec![version];
     b.extend_from_slice(&flags.to_be_bytes()[1..]);
     b.extend(body);
     bx(kind, b)
 }
 
-fn cat(parts: Vec<Vec<u8>>) -> Vec<u8> {
+pub(crate) fn cat(parts: Vec<Vec<u8>>) -> Vec<u8> {
     parts.concat()
 }
 
 /// The identity matrix of `mvhd` and `tkhd`.
-fn matrix() -> Vec<u8> {
+pub(crate) fn matrix() -> Vec<u8> {
     [0x0001_0000u32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000].iter().flat_map(|v| v.to_be_bytes()).collect()
 }
 
@@ -273,10 +273,9 @@ pub fn avcc_record(sps: &[u8], pps: &[u8]) -> Option<Vec<u8>> {
     Some(avcc)
 }
 
-fn build_init(width: u16, height: u16, timescale: u32, sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, Error> {
-    let ftyp = bx(b"ftyp", [b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso6", b"avc1", b"msix"].concat());
-
-    let avcc = avcc_record(sps, pps).ok_or(Error::BadParameterSet)?;
+/// The `avc1` sample entry of a picture `width` by `height`; `None` where [`avcc_record`] has none.
+pub(crate) fn avc1_entry(width: u16, height: u16, sps: &[u8], pps: &[u8]) -> Option<Vec<u8>> {
+    let avcc = avcc_record(sps, pps)?;
     let mut avc1 = vec![0; 6];
     avc1.extend_from_slice(&1u16.to_be_bytes()); // data reference index
     avc1.extend_from_slice(&[0; 16]);
@@ -290,32 +289,54 @@ fn build_init(width: u16, height: u16, timescale: u32, sps: &[u8], pps: &[u8]) -
     avc1.extend_from_slice(&0x0018u16.to_be_bytes()); // depth
     avc1.extend_from_slice(&0xffffu16.to_be_bytes());
     avc1.extend(bx(b"avcC", avcc));
-    let stsd = full(b"stsd", 0, 0, [1u32.to_be_bytes().to_vec(), bx(b"avc1", avc1)].concat());
-    let empty = |k: &[u8; 4]| full(k, 0, 0, 0u32.to_be_bytes().to_vec());
-    let stsz = full(b"stsz", 0, 0, [0u8; 8].to_vec());
-    let stbl = bx(b"stbl", cat(vec![stsd, empty(b"stts"), empty(b"stsc"), stsz, empty(b"stco")]));
+    Some(bx(b"avc1", avc1))
+}
+
+/// The video track's `minf` around its sample table: the media is in this file.
+pub(crate) fn video_minf(stbl: Vec<u8>) -> Vec<u8> {
     let dinf = bx(b"dinf", full(b"dref", 0, 0, [1u32.to_be_bytes().to_vec(), full(b"url ", 0, 1, vec![])].concat()));
     let vmhd = full(b"vmhd", 0, 1, vec![0; 8]);
-    let minf = bx(b"minf", cat(vec![vmhd, dinf, stbl]));
+    bx(b"minf", cat(vec![vmhd, dinf, stbl]))
+}
 
-    let mut mdhd = [0u32, 0, timescale].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
-    mdhd.extend_from_slice(&0u32.to_be_bytes()); // duration unknown
-    mdhd.extend_from_slice(&0x55c4u16.to_be_bytes()); // "und"
-    mdhd.extend_from_slice(&[0, 0]);
+/// The video track's `hdlr`.
+pub(crate) fn video_hdlr() -> Vec<u8> {
     let mut hdlr = vec![0; 4];
     hdlr.extend_from_slice(b"vide");
     hdlr.extend_from_slice(&[0; 12]);
     hdlr.extend_from_slice(b"simee\0");
-    let mdia = bx(b"mdia", cat(vec![full(b"mdhd", 0, 0, mdhd), full(b"hdlr", 0, 0, hdlr), minf]));
+    full(b"hdlr", 0, 0, hdlr)
+}
 
-    let mut tkhd = [0u32, 0, 1, 0, 0].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>(); // times, id, reserved, duration
+/// The video track's `tkhd`: track 1, enabled, `duration` in the movie's timescale (0: unknown).
+pub(crate) fn video_tkhd(width: u16, height: u16, duration: u32) -> Vec<u8> {
+    let mut tkhd = [0u32, 0, 1, 0, duration].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>(); // times, id, reserved, duration
     tkhd.extend_from_slice(&[0; 8]);
     tkhd.extend_from_slice(&[0; 4]); // layer, alternate group
     tkhd.extend_from_slice(&[0; 4]); // volume, reserved
     tkhd.extend(matrix());
     tkhd.extend_from_slice(&(u32::from(width) << 16).to_be_bytes());
     tkhd.extend_from_slice(&(u32::from(height) << 16).to_be_bytes());
-    let trak = bx(b"trak", cat(vec![full(b"tkhd", 0, 3, tkhd), mdia]));
+    full(b"tkhd", 0, 3, tkhd)
+}
+
+fn build_init(width: u16, height: u16, timescale: u32, sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, Error> {
+    let ftyp = bx(b"ftyp", [b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso6", b"avc1", b"msix"].concat());
+
+    let entry = avc1_entry(width, height, sps, pps).ok_or(Error::BadParameterSet)?;
+    let stsd = full(b"stsd", 0, 0, [1u32.to_be_bytes().to_vec(), entry].concat());
+    let empty = |k: &[u8; 4]| full(k, 0, 0, 0u32.to_be_bytes().to_vec());
+    let stsz = full(b"stsz", 0, 0, [0u8; 8].to_vec());
+    let stbl = bx(b"stbl", cat(vec![stsd, empty(b"stts"), empty(b"stsc"), stsz, empty(b"stco")]));
+    let minf = video_minf(stbl);
+
+    let mut mdhd = [0u32, 0, timescale].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+    mdhd.extend_from_slice(&0u32.to_be_bytes()); // duration unknown
+    mdhd.extend_from_slice(&0x55c4u16.to_be_bytes()); // "und"
+    mdhd.extend_from_slice(&[0, 0]);
+    let mdia = bx(b"mdia", cat(vec![full(b"mdhd", 0, 0, mdhd), video_hdlr(), minf]));
+
+    let trak = bx(b"trak", cat(vec![video_tkhd(width, height, 0), mdia]));
 
     let mut mvhd = [0u32, 0, timescale, 0, 0x0001_0000].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
     mvhd.extend_from_slice(&0x0100u16.to_be_bytes()); // volume

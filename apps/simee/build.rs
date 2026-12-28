@@ -9,4 +9,10 @@ fn main() {
     if os == "macos" && arch == "x86_64" {
         println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     }
+    // Chained fixups: dyld looks each imported symbol up once and patches a page's pointers when it is
+    // first touched, not all of them before `main`. The linker's own default for our deployment
+    // target (macOS 11) is the older format, though Apple silicon's dyld has read this one since then.
+    if os == "macos" && arch == "aarch64" {
+        println!("cargo:rustc-link-arg-bins=-Wl,-fixup_chains");
+    }
 }

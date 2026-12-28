@@ -94,7 +94,7 @@ expect "an anchored one doesn't match part of a line" no "$(method_step_expect '
 # every method is one simee has (a row
 # of docs/api/methods/, one generated page per method).
 method_dir=$here/../docs/api/methods
-for row in "${method_steps[@]}"; do
+for row in "${method_steps[@]}" "${foldable_method_steps[@]}"; do
   ms=${row%%|*}
   calls=${row#*|}
   expect "row '$ms' has calls" yes "$([ -n "$calls" ] && [ "$calls" != "$row" ] && echo yes || echo no)"

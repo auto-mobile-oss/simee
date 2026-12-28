@@ -75,16 +75,11 @@ fn native(d: &Device, phrase: &str) -> Result<Value, String> {
 /// The Siri tool for the device's simulator SDK, built on first use with its entitlement linked
 /// into `__TEXT,__entitlements`.
 fn tool(d: &Device) -> Result<String, String> {
-    let sdk = sim_netshape::Sdk::for_runtime(&d.info().runtime_id)?;
-    let dir = sim_netshape::cache_dir();
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let plist = dir.join("siritool.entitlements");
-    std::fs::write(&plist, ENTITLEMENTS).map_err(|e| format!("{}: {e}", plist.display()))?;
-    let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
-    // The entitlements are part of the build: other ones make another tool.
-    let source = format!("{SOURCE}\n/* entitlements:\n{ENTITLEMENTS}*/\n");
-    let path = sim_netshape::objc_tool(sdk, "siritool", &source, &["-framework", "Foundation", "-framework", "Network", &section])?;
-    Ok(path.display().to_string())
+    Ok(built(sim_netshape::Sdk::for_runtime(&d.info().runtime_id)?)?.display().to_string())
+}
+
+pub(super) fn built(sdk: sim_netshape::Sdk) -> Result<std::path::PathBuf, String> {
+    sim_netshape::entitled_tool(sdk, "siritool", SOURCE, ENTITLEMENTS, &["-framework", "Foundation", "-framework", "Network"])
 }
 
 /// Why `siri` has no stock path on iOS.

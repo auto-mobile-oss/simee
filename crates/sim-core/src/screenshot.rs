@@ -5,8 +5,13 @@
 //! Scaling only shrinks the picture. Coordinates a caller sends back (`tap`, `swipe`) stay in the
 //! full-size screen's units, whatever size the image was sent at.
 
+use std::borrow::Cow;
+
 use crate::colorvision::Simulation;
 use crate::frame::{Frame, encode_rgba};
+use sim_png::strips;
+
+mod jpeg;
 
 /// The image encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,18 +23,22 @@ pub enum Format {
     /// No encoding: 8-bit RGBA rows, top row first, `width * 4` bytes each (#121). Costs a capture
     /// and no encode; for a local client that wants pixels.
     Raw,
+    /// No image: [`crate::shot::hash_rows`] of the pixels as 16 hex digits, for a caller that only
+    /// asks whether the picture changed.
+    Hash,
 }
 
 impl Format {
     /// The names [`Format::parse`] takes.
-    pub const NAMES: &'static str = "png, jpeg, raw";
+    pub const NAMES: &'static str = "png, jpeg, raw, hash";
 
-    /// `png`, `jpeg` (`jpg`) or `raw`.
+    /// `png`, `jpeg` (`jpg`), `raw` or `hash`.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name.to_ascii_lowercase().as_str() {
             "png" => Ok(Self::Png),
             "jpeg" | "jpg" => Ok(Self::Jpeg),
             "raw" => Ok(Self::Raw),
+            "hash" => Ok(Self::Hash),
             "webp" => Err("format `webp` isn't available yet: there is no pure-Rust lossy WebP encoder; use `jpeg`".into()),
             _ => Err(format!("unknown format `{name}` ({})", Self::NAMES)),
         }
@@ -41,6 +50,7 @@ impl Format {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
             Self::Raw => "raw",
+            Self::Hash => "hash",
         }
     }
 
@@ -50,6 +60,7 @@ impl Format {
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
             Self::Raw => "application/octet-stream",
+            Self::Hash => "text/plain",
         }
     }
 }
@@ -107,8 +118,8 @@ impl Shape {
         let format = format.map(Format::parse).transpose()?.unwrap_or(Format::Png);
         let quality = match (quality, format) {
             (None, _) => DEFAULT_JPEG_QUALITY,
-            (Some(_), Format::Png | Format::Raw) => {
-                return Err("`quality` is for `format: jpeg`; a PNG is lossless and raw is not encoded".into());
+            (Some(_), Format::Png | Format::Raw | Format::Hash) => {
+                return Err("`quality` is for `format: jpeg`; a PNG is lossless, and raw and hash are not encoded".into());
             }
             (Some(q), Format::Jpeg) => u8::try_from(q).ok().filter(|q| (1..=100).contains(q)).ok_or("`quality` must be 1-100")?,
         };
@@ -145,31 +156,100 @@ impl Shape {
         }
     }
 
+    /// The whole number of screen pixels a side of an image pixel covers, when it is the same over 1
+    /// on both sides of a `width` x `height` screen: [`crate::pixels::downscale`] by it is then all the
+    /// resizing there is, so whoever holds the pixels may do it, and [`Shape::at_full_size`] the rest.
+    pub fn whole_factor(&self, width: u32, height: u32) -> Option<u32> {
+        let (w, h) = self.target(width, height);
+        let factor = width.checked_div(w)?;
+        (factor > 1 && (w * factor, h * factor) == (width, height)).then_some(factor)
+    }
+
+    /// This shape for a frame that has its size already.
+    pub fn at_full_size(self) -> Self {
+        Self { size: Size::Full, ..self }
+    }
+
+    /// `frame`'s pixels at this shape, before any encoding: resized and simulated as it says.
+    pub fn pixels<'a>(&self, frame: &'a Frame) -> Cow<'a, Frame> {
+        let (w, h) = self.target(frame.width, frame.height);
+        let src = if (w, h) == (frame.width, frame.height) { Cow::Borrowed(frame) } else { Cow::Owned(resize(frame, w, h)) };
+        match self.simulate {
+            Some(sim) => Cow::Owned(sim.frame(&src)),
+            None => src,
+        }
+    }
+
     /// `frame` at this shape: the image's width, height and encoded bytes.
     pub fn render(&self, frame: &Frame) -> Result<(u32, u32, Vec<u8>), String> {
-        let (w, h) = self.target(frame.width, frame.height);
-        let resized;
-        let src = if (w, h) == (frame.width, frame.height) {
-            frame
-        } else {
-            resized = resize(frame, w, h);
-            &resized
-        };
-        let simulated;
-        let src = match self.simulate {
-            Some(sim) => {
-                simulated = sim.frame(src);
-                &simulated
-            }
-            None => src,
-        };
-        let bytes = match self.format {
-            Format::Png => encode_rgba(src.width, src.height, &src.rgba)?,
-            Format::Jpeg => encode_jpeg(src, self.quality)?,
-            Format::Raw => src.rgba.clone(),
-        };
-        Ok((w, h, bytes))
+        let src = self.pixels(frame);
+        if self.format == Format::Raw {
+            return Ok((src.width, src.height, src.into_owned().rgba));
+        }
+        Ok((src.width, src.height, self.encode(src.width, src.height, &src.rgba)?))
     }
+
+    /// [`Shape::render`] of rows somebody else holds, which are not copied unless the shape is raw or
+    /// simulates a vision.
+    pub fn render_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+        if self.format == Format::Raw || self.simulate.is_some() {
+            return self.render(&Frame { width, height, rgba: rgba.to_vec() });
+        }
+        let (w, h) = self.target(width, height);
+        if (w, h) == (width, height) {
+            return Ok((w, h, self.encode(w, h, rgba)?));
+        }
+        let small = resize_rgba(width, height, rgba, w, h);
+        Ok((small.width, small.height, self.encode(small.width, small.height, &small.rgba)?))
+    }
+
+    fn encode(&self, width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+        match self.format {
+            Format::Png => encode_rgba(width, height, rgba),
+            Format::Jpeg => encode_jpeg_rgba(width, height, rgba, self.quality),
+            Format::Raw => Ok(rgba.to_vec()),
+            Format::Hash => {
+                let row = width as usize * 4;
+                let hash = crate::shot::hash_rows(rgba, row, height as usize, row).ok_or("the frame is shorter than its size says")?;
+                Ok(hash_text(hash).into_bytes())
+            }
+        }
+    }
+
+    /// This shape as words of a console line, which [`Shape::from_words`] reads: `jpeg scale=0.5 80`.
+    /// `None` for one that emu doesn't make: raw rows, or a simulated vision.
+    pub fn to_words(&self) -> Option<String> {
+        if self.format == Format::Raw || self.simulate.is_some() {
+            return None;
+        }
+        let size = match self.size {
+            Size::Full => "full".to_owned(),
+            Size::Factor(f) => format!("scale={f}"),
+            Size::MaxSide(n) => format!("max={n}"),
+        };
+        Some(format!("{} {size} {}", self.format.name(), self.quality))
+    }
+
+    /// The shape that [`Shape::to_words`] wrote, checked as [`Shape::new`] checks a call's.
+    pub fn from_words(words: [&str; 3]) -> Result<Self, String> {
+        let [format, size, quality] = words;
+        let bad = || format!("no such picture: {format} {size} {quality}");
+        let (scale, max) = match size.split_once('=') {
+            None if size == "full" => (None, None),
+            Some(("scale", f)) => (Some(f.parse().map_err(|_| bad())?), None),
+            Some(("max", n)) => (None, Some(n.parse().map_err(|_| bad())?)),
+            _ => return Err(bad()),
+        };
+        let quality = quality.parse().map_err(|_| bad())?;
+        // A PNG has no quality to check.
+        let shape = Shape::new(scale, max, Some(format), (Format::parse(format)? == Format::Jpeg).then_some(quality))?;
+        if shape.format == Format::Raw { Err(bad()) } else { Ok(shape) }
+    }
+}
+
+/// A `hash` screenshot's answer: 16 hex digits.
+pub fn hash_text(hash: u64) -> String {
+    format!("{hash:016x}")
 }
 
 /// What a `raw` screenshot's bytes are, for the reply: the pixel format name, and a row's bytes.
@@ -219,42 +299,57 @@ pub fn write_error(path: &std::path::Path, e: &std::io::Error) -> String {
 
 /// `frame` shrunk to `width` x `height` (each at most the frame's) by area averaging: each output
 /// pixel is the mean of the source area it covers, fractional edges weighted. Reads the frame
-/// once, keeping one source-width row of sums, never a full-size copy. A whole factor that
+/// once, keeping one source-width row of sums a thread, never a full-size copy. A whole factor that
 /// divides both sides takes [`crate::pixels::downscale`]'s faster block average.
 pub fn resize(frame: &Frame, width: u32, height: u32) -> Frame {
-    let (sw, sh) = (frame.width as usize, frame.height as usize);
-    let (width, height) = (width.clamp(1, frame.width.max(1)), height.clamp(1, frame.height.max(1)));
+    resize_rgba(frame.width, frame.height, &frame.rgba, width, height)
+}
+
+/// [`resize`] of `from_width` x `from_height` tightly packed RGBA.
+fn resize_rgba(from_width: u32, from_height: u32, rgba: &[u8], width: u32, height: u32) -> Frame {
+    let (sw, sh) = (from_width as usize, from_height as usize);
+    let (width, height) = (width.clamp(1, from_width.max(1)), height.clamp(1, from_height.max(1)));
     let (dw, dh) = (width as usize, height as usize);
     if (dw, dh) == (sw, sh) || sw == 0 || sh == 0 {
-        return frame.clone();
+        return Frame { width: from_width, height: from_height, rgba: rgba.to_vec() };
     }
     if sw.is_multiple_of(dw) && sh.is_multiple_of(dh) && sw / dw == sh / dh {
-        let (w, h, rgba) = crate::pixels::downscale(frame.width, frame.height, &frame.rgba, (sw / dw) as u32);
+        let (w, h, rgba) = crate::pixels::downscale(from_width, from_height, rgba, (sw / dw) as u32);
         return Frame { width: w, height: h, rgba };
     }
+    // Each output row reads its own source rows, so a large frame's are shared between threads.
+    let bands = sh.div_ceil(strips::rows_per_strip(sw, sh));
+    Frame { width, height, rgba: average((sw, sh), rgba, dw, dh, bands, strips::threads()) }
+}
+
+/// [`resize`]'s area average, the output cut into `bands` for `threads` threads.
+fn average((sw, sh): (usize, usize), source: &[u8], dw: usize, dh: usize, bands: usize, threads: usize) -> Vec<u8> {
     let (cols, rows) = (taps(sw, dw), taps(sh, dh));
-    let mut sums = vec![0f32; sw * 4];
-    let mut rgba = Vec::with_capacity(dw * dh * 4);
-    for (start, weights) in &rows {
-        sums.fill(0.0);
-        for (k, wy) in weights.iter().enumerate() {
-            let row = &frame.rgba[(start + k) * sw * 4..][..sw * 4];
-            for (s, &v) in sums.iter_mut().zip(row) {
-                *s += wy * f32::from(v);
-            }
-        }
-        for (start, weights) in &cols {
-            let mut px = [0f32; 4];
-            for (k, wx) in weights.iter().enumerate() {
-                let s = &sums[(start + k) * 4..][..4];
-                for c in 0..4 {
-                    px[c] += wx * s[c];
+    let mut rgba = vec![0u8; dw * dh * 4];
+    let band = dh.div_ceil(bands.max(1));
+    let work = rgba.chunks_mut(band * dw * 4).zip(rows.chunks(band)).collect();
+    strips::each(work, threads, |(out, rows)| {
+        let mut sums = vec![0f32; sw * 4];
+        for (out, (start, weights)) in out.chunks_exact_mut(dw * 4).zip(rows) {
+            sums.fill(0.0);
+            for (k, wy) in weights.iter().enumerate() {
+                let row = &source[(start + k) * sw * 4..][..sw * 4];
+                for (s, &v) in sums.iter_mut().zip(row) {
+                    *s += wy * f32::from(v);
                 }
             }
-            rgba.extend(px.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8));
+            for (out, (start, weights)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&cols) {
+                let mut px = [0f32; 4];
+                for (s, wx) in sums[start * 4..].as_chunks::<4>().0.iter().zip(weights) {
+                    for c in 0..4 {
+                        px[c] += wx * s[c];
+                    }
+                }
+                *out = px.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
+            }
         }
-    }
-    Frame { width, height, rgba }
+    });
+    rgba
 }
 
 /// For each of `dst` output positions, the first of the `src` positions it covers and each one's
@@ -272,23 +367,64 @@ fn taps(src: usize, dst: usize) -> Vec<(usize, Vec<f32>)> {
 }
 
 /// `frame` as a baseline JPEG at `quality` (1-100); alpha is dropped. Chroma is subsampled 2x2
-/// below quality 90, kept whole at 90 and over.
+/// below quality 90, kept whole at 90 and over. A large frame is encoded on up to four threads.
 pub fn encode_jpeg(frame: &Frame, quality: u8) -> Result<Vec<u8>, String> {
+    encode_jpeg_rgba(frame.width, frame.height, &frame.rgba, quality)
+}
+
+fn encode_jpeg_rgba(width: u32, height: u32, rgba: &[u8], quality: u8) -> Result<Vec<u8>, String> {
     let side = |n: u32| u16::try_from(n).ok().filter(|n| *n > 0);
-    let (Some(w), Some(h)) = (side(frame.width), side(frame.height)) else {
-        return Err(format!("a JPEG is 1-65535 pixels a side, not {}x{}", frame.width, frame.height));
+    let (Some(w), Some(h)) = (side(width), side(height)) else {
+        return Err(format!("a JPEG is 1-65535 pixels a side, not {width}x{height}"));
     };
-    let mut out = Vec::with_capacity(frame.rgba.len() / 16 + 1024);
-    jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100))
-        .encode(&frame.rgba, w, h, jpeg_encoder::ColorType::Rgba)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
+    jpeg::encode(rgba, w, h, quality.clamp(1, 100), sim_png::strips::threads())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::frame::{decode_png, png_size};
+
+    /// #5152: emu makes the picture from its own capture, asked for in words: the same file as here.
+    #[test]
+    fn a_shape_sent_as_words_makes_the_same_file_from_borrowed_rows() {
+        let (w, h) = (90u32, 60u32);
+        let rgba: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 7 % 251) as u8 }).collect();
+        let frame = Frame { width: w, height: h, rgba };
+        for (scale, max, format, quality) in [
+            (None, None, "png", None),
+            (Some(0.5), None, "png", None),
+            (Some(0.5), None, "jpeg", None),
+            (Some(1.0 / 3.0), None, "jpeg", Some(95)),
+            (Some(0.37), None, "jpeg", Some(1)),
+            (None, Some(45), "jpeg", None),
+            (None, Some(4000), "png", None),
+        ] {
+            let shape = Shape::new(scale, max, Some(format), quality).expect("shape");
+            let words = shape.to_words().expect("words");
+            let [a, b, c] = words.split(' ').collect::<Vec<_>>()[..] else { panic!("three words: {words}") };
+            assert_eq!(Shape::from_words([a, b, c]), Ok(shape), "{words}");
+            assert_eq!(shape.render_rgba(w, h, &frame.rgba), shape.render(&frame), "{words}");
+        }
+        let raw = Shape::new(None, None, Some("raw"), None).expect("raw");
+        let blurred = Shape::default().simulating(Some("blur"), None).expect("blur");
+        assert_eq!((raw.to_words(), blurred.to_words()), (None, None));
+        for shape in [raw, blurred] {
+            assert_eq!(shape.render_rgba(w, h, &frame.rgba), shape.render(&frame));
+        }
+        for bad in [
+            ["raw", "full", "80"],
+            ["gif", "full", "80"],
+            ["jpeg", "half", "80"],
+            ["jpeg", "scale=2", "80"],
+            ["jpeg", "scale=x", "80"],
+            ["jpeg", "max=-1", "80"],
+            ["jpeg", "full", "0"],
+            ["jpeg", "full", "x"],
+        ] {
+            assert!(Shape::from_words(bad).is_err(), "{bad:?}");
+        }
+    }
 
     fn solid(width: u32, height: u32, px: [u8; 4]) -> Frame {
         Frame { width, height, rgba: px.repeat(width as usize * height as usize) }
@@ -338,7 +474,7 @@ mod tests {
         }
         assert!(err(None, Some(u64::MAX), None, None).contains("too large"));
         assert!(Shape::new(None, Some(0), None, None).expect("0 is full size").is_default(), "as stream_start's max_size");
-        assert!(err(None, None, Some("gif"), None).contains("png, jpeg, raw"));
+        assert!(err(None, None, Some("gif"), None).contains("png, jpeg, raw, hash"));
         assert!(err(None, None, Some("webp"), None).contains("WebP"));
         assert_eq!(Shape::new(None, None, Some("JPEG"), None).expect("upper").format, Format::Jpeg);
         assert_eq!(Shape::new(None, None, Some("Png"), None).expect("mixed").format, Format::Png);
@@ -353,6 +489,24 @@ mod tests {
     }
 
     #[test]
+    fn a_hash_changes_with_one_pixel() {
+        let hash = Shape::new(None, None, Some("hash"), None).expect("hash");
+        let text = |f: &Frame| String::from_utf8(hash.render(f).expect("renders").2).expect("text");
+        let frame = busy(80, 60);
+        let first = text(&frame);
+        assert_eq!((first.len(), text(&frame.clone())), (16, first.clone()), "the same picture, the same hash");
+        let mut other = frame.clone();
+        other.rgba[4 * 80 * 59 + 1] ^= 1;
+        assert_ne!(text(&other), first);
+        assert_eq!(hash.render_rgba(80, 60, &frame.rgba).expect("rows").2, first.as_bytes());
+        // emu makes one too; a quality says nothing about it.
+        assert_eq!(hash.to_words().as_deref(), Some("hash full 80"));
+        assert_eq!(Shape::from_words(["hash", "full", "80"]), Ok(hash));
+        assert!(Shape::new(None, None, Some("hash"), Some(80)).is_err());
+        assert!(!hash.is_default());
+    }
+
+    #[test]
     fn the_target_is_the_factor_or_the_cap_on_the_longest_side() {
         let shape = |size| Shape { size, ..Shape::default() };
         assert_eq!(shape(Size::Full).target(1206, 2622), (1206, 2622));
@@ -361,6 +515,21 @@ mod tests {
         assert_eq!(shape(Size::MaxSide(1024)).target(1206, 2622), (471, 1024));
         assert_eq!(shape(Size::MaxSide(1024)).target(2622, 1206), (1024, 471), "landscape");
         assert_eq!(shape(Size::MaxSide(4000)).target(1206, 2622), (1206, 2622), "already fits");
+    }
+
+    #[test]
+    fn a_whole_factor_shrinks_before_the_shape_does_with_the_same_result() {
+        let shape = |size| Shape { size, format: Format::Raw, ..Shape::default() };
+        assert_eq!(shape(Size::Factor(0.5)).whole_factor(1080, 2400), Some(2));
+        assert_eq!(shape(Size::MaxSide(800)).whole_factor(1080, 2400), Some(3));
+        assert_eq!(shape(Size::Full).whole_factor(1080, 2400), None);
+        assert_eq!(shape(Size::Factor(0.5)).whole_factor(1080, 2401), None, "an odd side");
+        assert_eq!(shape(Size::MaxSide(1024)).whole_factor(1080, 2400), None);
+        assert_eq!(shape(Size::Factor(0.01)).whole_factor(4, 2), None, "4 and 2 to a side");
+        assert_eq!(shape(Size::MaxSide(800)).whole_factor(0, 0), None);
+        let (frame, half) = (busy(80, 60), shape(Size::Factor(0.5)).simulating(Some("protanopia"), None).expect("shape"));
+        let (width, height, rgba) = crate::pixels::downscale(80, 60, &frame.rgba, 2);
+        assert_eq!(half.at_full_size().render(&Frame { width, height, rgba }), half.render(&frame));
     }
 
     #[test]
@@ -382,6 +551,17 @@ mod tests {
         // The same size, or bigger, is the frame as it is.
         assert_eq!(resize(&frame, 8, 6), frame);
         assert_eq!(resize(&frame, 80, 60), frame);
+    }
+
+    #[test]
+    fn a_resize_is_the_same_on_any_number_of_threads() {
+        let frame = busy(301, 217);
+        let whole = average((301, 217), &frame.rgba, 100, 71, 1, 1);
+        assert_eq!(whole.len(), 100 * 71 * 4);
+        for (bands, threads) in [(2, 1), (3, 4), (8, 4), (71, 2), (500, 4)] {
+            assert!(average((301, 217), &frame.rgba, 100, 71, bands, threads) == whole, "{bands} bands, {threads} threads");
+        }
+        assert!(resize(&frame, 100, 71).rgba == whole);
     }
 
     #[test]

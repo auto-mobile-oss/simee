@@ -84,6 +84,8 @@ data class PrototypeRenderNode(
   val isError: Boolean = false,
   /** A `chart`'s points and summary read against the current `/data`; null for other roles. */
   val chart: PrototypeChartModel? = null,
+  /** A `map`'s camera, markers and routes read against the current `/data`; null otherwise. */
+  val map: PrototypeMapModel? = null,
   val list: PrototypeLazyListModel? = null,
   /**
    * How long this node waits before its `visibleWhen` enter starts (#15247): its parent's stagger
@@ -309,7 +311,8 @@ internal class PrototypeNodeMapping(
     val role = prototypeNodeRole(node)
     val chart = (node as? PrototypeChartNode)?.let { PrototypeChart.model(it, data) }
     // A chart's label is its summary, so `observe` reports what it draws (#14209).
-    val text = chart?.summary ?: prototypeNodeText(node, state, localState, inPager)
+    val map = (node as? PrototypeMapNode)?.let { PrototypeMap.model(it, data) }
+    val text = chart?.summary ?: map?.summary ?: prototypeNodeText(node, state, localState, inPager)
     val visibleEntries =
       if (
         node is PrototypeSearchBarNode &&
@@ -428,6 +431,7 @@ internal class PrototypeNodeMapping(
         spans =
           (node as? PrototypeTextNode)?.let { mapPrototypeTextSpans(it, localState, inPager) },
         chart = chart,
+        map = map,
         keyframeTrigger =
           node.keyframes?.let { frames ->
             val trigger = frames["trigger"] as? JsonObject
@@ -547,6 +551,8 @@ internal fun prototypeNodeRole(node: PrototypeNode): String =
     is PrototypeRadioGroupNode -> "radioGroup"
     is PrototypeSelectNode -> "select"
     is PrototypeMenuNode -> "menu"
+    is PrototypeContextMenuNode -> "contextMenu"
+    is PrototypePopoverNode -> "popover"
     is PrototypeListItemNode -> "listItem"
     is PrototypeSliderNode -> "slider"
     is PrototypeChipNode -> "chip"
@@ -632,6 +638,7 @@ internal fun prototypeOpenWhen(node: PrototypeNode?): PrototypeSheetCondition? =
     is PrototypeSearchBarNode -> node.activeKey?.let { PrototypeSheetCondition(it, true) }
     is PrototypeDialogNode -> node.openWhen
     is PrototypeMenuNode -> node.openWhen
+    is PrototypePopoverNode -> node.openWhen
     is PrototypeSnackbarNode -> node.openWhen
     else -> null
   }
@@ -762,9 +769,8 @@ internal fun prototypeModeValue(value: PrototypeModeValue, dark: Boolean): Strin
   when (value) {
     is PrototypeModeValue.Single -> value.value
     is PrototypeModeValue.Modes -> if (dark) value.dark else value.light
-    // A media item binding (#14192) names no uploaded asset; the media runtime resolves the
-    // pointer,
-    // and until then the slot is empty, which draws the broken-image placeholder.
+    // A media item binding (#14192) whose pointer names no item: the data resolver replaced every
+    // other one, and an empty slot draws the broken-image placeholder.
     is PrototypeModeValue.Data -> ""
   }
 
@@ -1040,7 +1046,7 @@ private fun hasPrototypeListTextField(node: PrototypeNode): Boolean =
 
 /** Roles drawn above the whole author tree while their `openWhen` holds, never inline. */
 internal val PROTOTYPE_MODAL_ROLES =
-  setOf("bottomSheet", "dialog", "snackbar", "menu", "tooltip", "drawer")
+  setOf("bottomSheet", "dialog", "snackbar", "menu", "popover", "tooltip", "drawer")
 
 private fun hasPrototypeListModal(node: PrototypeNode): Boolean =
   prototypeNodeRole(node) in PROTOTYPE_MODAL_ROLES ||

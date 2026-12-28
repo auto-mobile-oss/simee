@@ -79,7 +79,7 @@ fn read_ini(dir: &Path, instance: u32) -> Option<netsim::Ini> {
     }
 }
 
-fn addr(port: u16) -> SocketAddr {
+pub fn addr(port: u16) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, port))
 }
 

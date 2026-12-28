@@ -26,6 +26,10 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "crates/emu-ioapic/**"
+      - "crates/emu-pciaddr/**"
+      - "crates/emu-rammap/**"
+      - "crates/emu-ticks/**"
       - "crates/emu-vmm/src/x86/**"
       - "crates/emu-vmm/src/hv/**"
       - "crates/emu-vmm/src/vcpu.rs"
@@ -41,6 +45,10 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/emu-ioapic/**"
+      - "crates/emu-pciaddr/**"
+      - "crates/emu-rammap/**"
+      - "crates/emu-ticks/**"
       - "crates/emu-vmm/src/x86/**"
       - "crates/emu-vmm/src/hv/**"
       - "crates/emu-vmm/src/vcpu.rs"

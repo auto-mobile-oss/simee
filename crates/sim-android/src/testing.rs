@@ -13,6 +13,9 @@ use crate::Android;
 #[path = "testing_adbd.rs"]
 mod adbd;
 pub use adbd::{Answer, FakeAdbd};
+#[path = "testing_perfetto.rs"]
+mod perfetto;
+pub use perfetto::PerfettoGuest;
 
 /// What a fake emulator received.
 pub struct FakeEmulator {
@@ -127,7 +130,7 @@ pub fn fake_exiting_emulator(android: &Android, avd: &str) -> FakeEmulator {
 /// host until it shows the command line isn't enough: macOS's `/bin/sh` is a shim that execs the
 /// shell `/private/var/select/sh` names, so the line shows once before that second exec too
 /// (#1578). Once the script runs, every exec is behind it and the command line stays as it is.
-fn stock_stand_in(avd: &str) -> u32 {
+pub(crate) fn stock_stand_in(avd: &str) -> u32 {
     stand_in_under(std::path::Path::new("/bin/sh"), avd)
 }
 
@@ -198,6 +201,10 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     let (served_status, served_fails_after) = (clipboard_status.clone(), clipboard_fails_after.clone());
     // The sound card's tap (`audio capture`): the file a running capture writes, shared by every session.
     let capture: Arc<Mutex<Option<String>>> = Arc::default();
+    // What `audio mic` last set, shared by every session.
+    let mic: Arc<Mutex<sim_core::mic::Status>> = Arc::default();
+    // The simulated BLE peripheral (`ble`), shared by every session.
+    let ble: Arc<Mutex<sim_core::ble_console::Status>> = Arc::default();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -231,7 +238,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
-            let (capture, exiting, trail) = (capture.clone(), served_exiting.clone(), served_trail.clone());
+            let (capture, mic, exiting, trail) = (capture.clone(), mic.clone(), served_exiting.clone(), served_trail.clone());
+            let ble = ble.clone();
             let (at, clock) = (served_at.clone(), served_clock.clone());
             let redirs = redirs.clone();
             std::thread::spawn(move || {
@@ -307,6 +315,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             Some(lines) => format!("{lines}\r\nOK"),
                             None => "OK".to_owned(),
                         },
+                        // A Pixel Fold's hinge, as emu (and stock) refuse the postures it lacks.
+                        ["posture", id @ ("4" | "5")] => format!("KO: Posture {id} not supported"),
                         ["car", "get", ..] => "property=GEAR_SELECTION id=0x11400400 area=0 status=available value=8\r\nOK".to_owned(),
                         ["car", "list"] => "property=GEAR_SELECTION id=0x11400400 area=0 status=available value=8\r\n\
                                         property=INFO_MAKE id=0x11100101 area=0 status=available value=Toy Car\r\nOK"
@@ -345,8 +355,23 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             true => "OK".to_owned(),
                             false => "KO: invalid <delay> argument, see 'help network delay' for valid values".to_owned(),
                         },
+                        // Stock's: simee's emu answers save and load with a KO.
+                        ["avd", "snapshot", "save" | "load", _] if !stock => {
+                            "KO: Unable to save snapshot: This feature is not currently supported".to_owned()
+                        }
+                        ["avd", "snapshot", ..] => "OK".to_owned(),
                         // simee's own: stock's console has no such sub-command.
-                        ["network", "loss" | "flows" | "dns", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "loss" | "fail" | "flows" | "dns", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "fail"] => match &flows.lock().expect("flows").fail {
+                            None => "OK".to_owned(),
+                            Some(f) => format!("{}\r\nOK", f.report(std::time::Instant::now()).line()),
+                        },
+                        ["network", "fail", words @ ..] => {
+                            let fail = sim_core::net_fail::Fail::from_words(words).ok();
+                            flows.lock().expect("flows").fail =
+                                fail.map(|f| sim_core::net_fail::Failing::new(f, std::time::Instant::now()));
+                            "OK".to_owned()
+                        }
                         ["network", "flows"] => match flows.lock().expect("flows").report() {
                             r if r.is_empty() => "OK".to_owned(),
                             r => format!("{}\r\nOK", r.replace('\n', "\r\n")),
@@ -362,7 +387,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             Ok(()) => "OK".to_owned(),
                             Err(why) => format!("KO: invalid <loss> argument: {why}; use <percent> or <up>:<down>"),
                         },
-                        ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
+                        ["power" | "gsm" | "sensor" | "rotate", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
                         ["memory", "resident"] => emu_proto::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
                         ["memory", ..] => {
@@ -394,6 +419,60 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                                     .to_owned()
                             }
                         },
+                        // The guest's microphone: an app has recorded 1.5 s of whatever is set.
+                        ["audio", "mic", words @ ..] => {
+                            let mut mic = mic.lock().expect("mic");
+                            let set = if *words == ["status"] { Ok(None) } else { sim_core::mic::parse_console(words).map(Some) };
+                            match set {
+                                Err(e) => format!("KO: {e}"),
+                                Ok(set) => {
+                                    if let Some((source, play)) = set {
+                                        let on = source != sim_core::mic::Source::Off;
+                                        let (state, heard_ms) = if on { (sim_core::mic::State::Playing, 1500) } else { Default::default() };
+                                        *mic = sim_core::mic::Status { source, play, state, heard_ms };
+                                    }
+                                    format!("{}\r\nOK", mic.lines().expect("lines").join("\r\n"))
+                                }
+                            }
+                        }
+                        // A device in a netsim group, whose peripheral advertises at once.
+                        ["ble", words @ ..] => {
+                            use sim_core::ble_console::{Command, State, Status};
+                            let mut ble = ble.lock().expect("ble");
+                            let ran = Command::parse(words).and_then(|c| match c {
+                                Command::Start(_) if ble.state != State::Off => Err("a BLE peripheral runs on this device already".into()),
+                                Command::Start(p) => {
+                                    *ble = Status {
+                                        state: State::Advertising,
+                                        name: Some(p.name),
+                                        address: Some(p.address.unwrap_or_else(|| "BB:BB:BB:00:00:02".into())),
+                                        group: Some("fake".into()),
+                                        services: p.services,
+                                        ..Default::default()
+                                    };
+                                    Ok(())
+                                }
+                                Command::Set { characteristic, value } => {
+                                    let is = |uuid: &str| sim_core::ble_peripheral::Uuid::parse(uuid) == Ok(characteristic);
+                                    let c = ble.services.iter_mut().flat_map(|s| &mut s.characteristics).find(|c| is(&c.uuid));
+                                    c.map(|c| c.value = sim_core::ble_peripheral::to_hex(&value))
+                                        .ok_or_else(|| "no such characteristic".into())
+                                }
+                                Command::Status => Ok(()),
+                                Command::Stop => {
+                                    *ble = Status::default();
+                                    Ok(())
+                                }
+                            });
+                            ran.map_or_else(|e| format!("KO: {e}"), |()| format!("{}\r\nOK", ble.line()))
+                        }
+                        ["screenshot", path, format, size, quality] => {
+                            let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
+                            let shape = sim_core::screenshot::Shape::from_words([format, size, quality]).expect("shape");
+                            let (w, h, bytes) = shape.render(&frame).expect("encoded");
+                            std::fs::write(path, bytes).expect("write picture");
+                            format!("{path} (2x1, frame 3, image {w}x{h})\r\nOK")
+                        }
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");
@@ -438,14 +517,19 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                 let mut out = conn.try_clone().expect("display writer");
                 for l in BufReader::new(conn).lines().map_while(Result::ok) {
                     // Recorded before any reply: a client that has its frame sees its line counted.
-                    let hello = l.starts_with("hello ");
+                    let hello = l.strip_prefix("hello ").map(str::to_owned);
                     lines.lock().expect("lines").push(l);
                     // Like emu, the newest frame at once after `hello`: here a 4x2 one, two gray
-                    // levels side by side (the size `hello` asks for is not honored).
-                    if hello {
-                        let header = sim_core::stream::FrameHeader::new(4, 2, 4, 2, 1).expect("header");
-                        let rows: Vec<u8> =
-                            [[40u8, 40, 40, 255], [40, 40, 40, 255], [200, 200, 200, 255], [200, 200, 200, 255]].repeat(2).concat();
+                    // levels side by side. Of the sizes `hello` may ask for only a half and a quarter of a
+                    // 720-wide screen (`create`'s default) are honored.
+                    if let Some(width) = hello {
+                        let (dark, light) = ([40u8, 40, 40, 255], [200, 200, 200, 255]);
+                        let (w, h, rows) = match width.as_str() {
+                            "360" => (2, 1, [dark, light].concat()),
+                            "180" => (1, 1, dark.to_vec()),
+                            _ => (4, 2, [dark, dark, light, light].repeat(2).concat()),
+                        };
+                        let header = sim_core::stream::FrameHeader::new(w, h, 4, 2, 1).expect("header");
                         let _ = out.write_all(&header.encode()).and_then(|()| out.write_all(&rows));
                     }
                 }
@@ -624,6 +708,13 @@ impl Hardware {
             },
             ["sensor", "status"] => "acceleration: enabled.\r\nlight: enabled.\r\nOK".to_owned(),
             ["sensor", "get", "acceleration"] => format!("acceleration = {}\r\nOK", self.acceleration),
+            // A quarter turn clockwise, as the emulator's virtual accelerometer takes it.
+            ["rotate"] => {
+                let mut v = self.acceleration.split(':').map(|n| n.parse::<f64>().unwrap_or_default());
+                let (x, y) = (v.next().unwrap_or_default(), v.next().unwrap_or_default());
+                self.acceleration = format!("{}:{x}:0", -y);
+                ok
+            }
             ["sensor", "get", "light"] => "light = 400\r\nOK".to_owned(),
             ["sensor", "set", "acceleration", v] => {
                 self.acceleration = (*v).to_owned();
@@ -670,7 +761,8 @@ fn wait_for_within(lines: &Mutex<Vec<String>>, n: usize, limit: Duration) -> Vec
 /// third-party), `com.missing.app` isn't, `broken.apk` fails to install, `com.example.crash`
 /// has an activity that doesn't start, `com.example.svc` launches but never has a process (its
 /// `pidof` exits 1, as toybox's does), `com.example.late`'s process shows up on the third
-/// `pidof`, `com.example.leaky` has two launcher activities (LeakCanary's alias second), and
+/// `pidof`, `com.example.remote`'s activity runs in its `:ui` process, `com.example.leaky` has two
+/// launcher activities (LeakCanary's alias second), and
 /// `am force-stop com.example.hang` never returns (it writes its PID to `hang.pid` beside the
 /// script first). `ps` lists a guest's processes (init, zygote, system_server, the native daemons,
 /// apps); `kill` succeeds (logged only: no host process is signaled) except on pids 520
@@ -711,30 +803,67 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     std::fs::create_dir_all(&shims).expect("shims");
     write_script(&shims.join("date"), FAKE_DATE);
     write_script(&shims.join("cmd"), FAKE_CMD);
+    // `svc power stayon true|false` writes the row `settings get` reads back.
+    write_script(&shims.join("svc"), "case \"$*\" in 'power stayon true') v=15;; *) v=0;; esac\necho $v > \"${0%/*}/../stay_on\"\n");
+    write_script(&shims.join("settings"), FAKE_SETTINGS);
     FakeAdb { log: dir.join("adb.log") }
 }
 
-/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it,
-/// in whole seconds (`+%s.%N` prints no fraction: the host's `date` has no `%N`). Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
-const FAKE_DATE: &str = r#"off=$(cat "$(dirname "$0")/clock.offset" 2>/dev/null || echo 0)
+/// The host's time in milliseconds as `$now`, for [`FAKE_DATE`] and [`FAKE_CMD`]. A macOS whose `date` has
+/// no `%N` prints the letter; perl is there.
+macro_rules! fake_now {
+    () => {
+        r#"now=$(/bin/date +%s%N)
+case $now in
+  *N) now=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000');;
+  *) now=${now%??????};;
+esac
+"#
+    };
+}
+
+/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it, in
+/// milliseconds as a guest does: with whole seconds an unpark's step lands up to a second off, and a few
+/// cycles of park and unpark add up (#4406). Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
+const FAKE_DATE: &str = concat!(
+    fake_now!(),
+    r#"off=$(cat "$(dirname "$0")/clock.offset" 2>/dev/null || echo 0)
+t=$(( now + off ))
 case "$*" in
-  "+%s") echo $(( $(/bin/date +%s) + off ));;
-  "+%s.%N") echo "$(( $(/bin/date +%s) + off )).000000000";;
+  "+%s") echo $(( t / 1000 ));;
+  "+%s.%N") printf '%d.%03d000000\n' $(( t / 1000 )) $(( t % 1000 ));;
   "+%z") /bin/date +%z;;
   *) echo "fake date: unhandled: $*" >&2; exit 2;;
+esac
+"#
+);
+
+/// The guest's `settings` as an exec line runs it: `font_scale`, kept beside it (`null` until one
+/// is put, as a guest whose size was never changed answers); anything else fails loudly.
+const FAKE_SETTINGS: &str = r#"f="${0%/*}/font_scale"
+case "$*" in
+  "get system font_scale") cat "$f" 2>/dev/null || echo null;;
+  "put system font_scale "*) echo "$4" > "$f";;
+  "delete system font_scale") rm -f "$f"; echo "Deleted 1 rows";;
+  *) echo "fake settings: unhandled: $*" >&2; exit 127;;
 esac
 "#;
 
 /// The guest's `cmd`: `alarm set-time <ms>` moves the fake clock ([`FAKE_DATE`]); `uimode night
 /// [yes|no|auto]` sets and reads the night mode (`no` at first), kept in `night` beside it, as an
 /// API 36 guest answers; anything else fails loudly.
-const FAKE_CMD: &str = r#"case "$*" in
-  "alarm set-time "*) echo $(( $3 / 1000 - $(/bin/date +%s) )) > "$(dirname "$0")/clock.offset"; echo true;;
+const FAKE_CMD: &str = concat!(
+    r#"case "$*" in
+  "alarm set-time "*)
+"#,
+    fake_now!(),
+    r#"echo $(( $3 - now )) > "$(dirname "$0")/clock.offset"; echo true;;
   "uimode night") echo "Night mode: $(cat "$(dirname "$0")/night" 2>/dev/null || echo no)";;
   "uimode night yes"|"uimode night no"|"uimode night auto") echo "$3" > "$(dirname "$0")/night"; echo "Night mode: $3";;
   *) echo "fake cmd: unhandled: $*" >&2; exit 2;;
 esac
-"#;
+"#
+);
 
 /// A fake adb in a fresh SDK under `/tmp` (one per call), for tests of calls that go through adb
 /// alone. Dropping it removes the SDK.
@@ -804,7 +933,7 @@ impl FakeAdb {
 
     /// Puts the fake guest's `date` `secs` ahead of the host's, as a guest whose clock drifted.
     pub fn guest_clock_offset(&self, secs: i64) {
-        std::fs::write(self.log.with_file_name("shims").join("clock.offset"), format!("{secs}\n")).expect("clock.offset");
+        std::fs::write(self.log.with_file_name("shims").join("clock.offset"), format!("{}\n", secs * 1000)).expect("clock.offset");
     }
 
     /// Android Auto on the phone at `version` (`None`: not installed), as `dumpsys package` says.
@@ -939,6 +1068,24 @@ impl FakeAdb {
         for line in lines {
             writeln!(f, "{line}").expect("logcat line");
         }
+    }
+
+    /// Whether SystemUI's dump says it is in demo mode, entered by something else than simee.
+    pub fn demo_mode(&self, on: bool) {
+        std::fs::write(self.log.with_file_name("demo.mode"), on.to_string()).expect("demo mode");
+    }
+
+    /// What the guest's own `logcat -d` prints, whatever it is asked for; its arguments are in
+    /// [`FakeAdb::guest_logcat_args`].
+    pub fn guest_logcat(&self, lines: &[&str]) {
+        let shims = self.log.with_file_name("shims");
+        std::fs::write(shims.join("logcat.lines"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).expect("logcat lines");
+        write_script(&shims.join("logcat"), "#!/bin/sh\necho \"$*\" >\"${0%/*}/logcat.args\"\ncat \"${0%/*}/logcat.lines\"\n");
+    }
+
+    /// The arguments of the guest's last `logcat`.
+    pub fn guest_logcat_args(&self) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name("shims").join("logcat.args")).ok()
     }
 
     /// The pid of the last `adb logcat -v threadtime` started for `serial`, `None` before one.
@@ -1151,6 +1298,8 @@ shell)
     "m=/data/local/tmp/simee-messages-off;") exec "$d/adb-shell-messages-off" "$@";;
     "pm") exec "$d/adb-shell-pm" "$@";;
     "ps") exec "$d/adb-shell-ps" "$@";;
+    # A guest that never finishes writing while `sync.hangs` is there.
+    "sync") [ ! -e "$d/sync.hangs" ] || exec sleep 30; exit 0;;
     "settings") exec "$d/adb-shell-settings" "$@";;
     "sh") exec "$d/adb-shell-sh" "$@";;
     "su") exec "$d/adb-shell-su" "$@";;
@@ -1272,6 +1421,7 @@ net_traffic() {
   net_owners
 }
 case "$2" in
+    "am broadcast -a androidx.work.diagnostics.REQUEST_DIAGNOSTICS -p "*) printf 'Broadcasting: Intent { act=x }\nBroadcast completed: result=0\n';;
     # sim_android::wear: Play services' pairing broadcasts, the watch's companion choice, the
     # package versions and the companion's activity, answered per serial from `wear.<what>.<serial>`
     # files beside the script (FakeAdb::wear). Text here is spelled out, not shared with the code.
@@ -1336,12 +1486,15 @@ case "$2" in
     "am start"*"android.intent.action.VIEW"*"nowhere://"*)
       printf 'Starting: Intent { act=android.intent.action.VIEW dat=nowhere://x }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nowhere://x flg=0x10000000 }\n';;
     "am start"*"android.intent.action.VIEW"*) printf 'Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/ }\n';;
+    # `startup_time`'s setup (#166): `noroot` has no `su`; `fully.drawn` is the log its start wrote.
     # The nth `am start` takes its `LaunchState` and `TotalTime` from line n of `start.states` and
-    # `start.times` (beside the script), COLD and 812 where there are none.
+    # `start.times` (beside the script), COLD and 812 where there are none; `none` prints no `TotalTime`.
     "am start"*)
       n=$(( $(cat "$d/start.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/start.n"
       st=$(sed -n "${n}p" "$d/start.states" 2>/dev/null); tt=$(sed -n "${n}p" "$d/start.times" 2>/dev/null)
-      printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.app/.MainActivity }\nStatus: ok\nLaunchState: %s\nActivity: com.example.app/.MainActivity\nTotalTime: %s\nWaitTime: %s\nComplete\n' "${st:-COLD}" "${tt:-812}" "$(( ${tt:-812} + 8 ))";;
+      printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.app/.MainActivity }\nStatus: ok\nLaunchState: %s\nActivity: com.example.app/.MainActivity\n' "${st:-COLD}"
+      if [ "$tt" = none ]; then printf 'WaitTime: 8\nComplete\n'
+      else printf 'TotalTime: %s\nWaitTime: %s\nComplete\n' "${tt:-812}" "$(( ${tt:-812} + 8 ))"; fi;;
     "am force-stop com.example.hang") echo $$ > "${0%/*}/hang.pid"; exec sleep 10;;
     "am force-stop "*) ;;
     # `debuggerd -b <pid>` as root (#2972): `stacks.txt` beside the script is what it prints
@@ -1626,7 +1779,8 @@ net_traffic() {
   net_owners
 }
 case "$2" in
-    "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
+    "cmd package compile -m speed -f com.example.app") echo Success; touch "$d/compiled";;
+    "cmd jobscheduler run -f com.example.app "*|"cmd jobscheduler run -f -n "*" com.example.app "*) echo "Running job [FORCED]";;
     "cmd jobscheduler run com.example.app 7") echo "Running job";;
     "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;
     "cmd jobscheduler run "*) echo "Package not found";;
@@ -1653,10 +1807,20 @@ case "$2" in
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.crash") echo 'com.example.crash/.Gone';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.svc") echo 'com.example.svc/.Main';;
+    "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.remote") echo 'com.example.remote/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.late") echo 'com.example.late/.Main';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.leaky")
       printf 'com.example.leaky/.MainActivity\ncom.example.leaky/leakcanary.internal.activity.LeakLauncherActivity\n';;
+    "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER com.example.tv") echo 'com.example.tv/.TvActivity';;
+    "cmd package query-activities --brief --components --user 10 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.work") echo 'com.example.work/.MainActivity';;
+    "cmd package query-activities --brief --components -a 'android.intent.action.VIEW' -d 'https://two.example/'"*) printf 'com.example.app/.Links\ncom.example.browser/.Main\n';;
+    "cmd package resolve-activity --brief --components -a 'android.intent.action.VIEW' -d 'https://two.example/'"*) echo 'android/com.android.internal.app.ResolverActivity';;
     "cmd package query-activities"*) echo "No activities found";;
+    "cmd package query-receivers --brief --components -n 'com.example.app/.Ping'") echo 'com.example.app/.Ping';;
+    "cmd package query-receivers --brief --components "*"-n "*) echo "No receivers found";;
+    "cmd package resolve-activity -n 'com.example.remote/.MainActivity'")
+      printf 'ActivityInfo:\n  packageName=com.example.remote\n  processName=com.example.remote:ui\n  ApplicationInfo:\n    processName=com.example.remote\n';;
+    "cmd package resolve-activity"*) echo "No activity found";;
     # sim_android::malloc_debug: `setprop wrap.<pkg>` as root (`noroot` beside the script: no `su`),
     # the Android 12 fix's property (`zygote-loop`), `pidof` of every process, and the malloc_debug lines
     # of the log (`malloc.logcat`); `getprop wrap.` reads `wrap.stale` and fails with `wrap.unreadable`.
@@ -1697,6 +1861,7 @@ case "$2" in
     "cmd package query-receivers --brief --components -a com.google.android.c2dm.intent.RECEIVE com.example.app")
       echo 'com.example.app/com.google.firebase.iid.FirebaseInstanceIdReceiver';;
     "cmd package query-receivers"*) echo "No receivers found";;
+    "cmd uimode night "*) echo "Night mode: ${2##* }";;
     "cmd connectivity airplane-mode enable") echo 1 > "${0%/*}/airplane";;
     "cmd connectivity airplane-mode disable") echo 0 > "${0%/*}/airplane";;
     # sim_android::net's socket listing, as root (google_apis has su), and its traffic counters.
@@ -1845,12 +2010,17 @@ case "$2" in
       printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
     # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
     "dumpsys package com.example.app")
+      if [ -e "$d/compiled" ]; then printf 'Dexopt state:\n  [com.example.app]\n    path: /data/app/base.apk\n      arm64: [status=verify] [reason=cmdline] [primary-abi]\n'; exit 0; fi
       if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
     # Scheduled work (#2513): the dumps are `dumpsys.jobscheduler` and `dumpsys.alarm` beside the
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    # The displays an app made (#4101): `dumpsys.display` and `dumpsys.sf-displays` beside the script.
+    "dumpsys display") if [ -e "$d/dumpsys.display" ]; then cat "$d/dumpsys.display"; fi;;
+    "dumpsys SurfaceFlinger --displays") if [ -e "$d/dumpsys.sf-displays" ]; then cat "$d/dumpsys.sf-displays"; fi;;
+    # WorkManager's work (#2513): the broadcast it answers, and `logcat.work`, what it logged.
     # Home-screen widgets (#3050): no provider installed, nothing bound.
     "dumpsys appwidget") printf 'Providers:\n \nWidgets:\n \nHosts:\n \nGrants:\n';;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
@@ -1866,10 +2036,11 @@ case "$2" in
         '      extras={' '        android.title=String (Sync)' '        android.text=String (Done)' '      }' \
         '      actions={' '        [0] "Open" -> PendingIntent{1}' '      }'
       if [ -s "$d/notif.posted" ]; then
-        while IFS='~' read -r tag title text; do
-          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=3 key=0|com.android.shell|2000|$tag|2000: Notification(channel=shell_cmd flags=0x0))" '      extras={'
+        while IFS='~' read -r tag title text ch level labels; do
+          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=${level:-3} key=0|com.android.shell|2000|$tag|2000: Notification(channel=${ch:-shell_cmd} flags=0x0))" '      extras={'
           [ -n "$title" ] && echo "        android.title=String ($title)"
           printf '%s\n' "        android.text=String ($text)" '      }'
+          [ -n "$labels" ] && { echo '      actions={'; echo "$labels" | tr , '\n' | sed 's/.*/        [0] "&" -> PendingIntent{1}/'; echo '      }'; }
         done < "$d/notif.posted"
       fi
       printf '%s\n' \
@@ -1909,6 +2080,10 @@ case "$2" in
       echo "$2" >> "$d/wm.log"
       if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
     "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    "dumpsys activity service com.android.systemui/.SystemUIService DemoModeController")
+      printf 'DemoModeController state -\n  isInDemoMode=%s\n' "$(cat "$d/demo.mode" 2>/dev/null || echo false)";;
+    # `wear.faces` is what `dumpsys wear_service` prints.
+    "dumpsys wear_service") [ -e "$d/wear.faces" ] && cat "$d/wear.faces"; true;;
     "dumpsys power") printf 'POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness=%s\n  mWakefulnessChanging=false\n' "$(cat "$d/wear.wake" 2>/dev/null || echo Awake)";;
     # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
     # from the nth question on, and nothing else changes with time.
@@ -1919,6 +2094,9 @@ case "$2" in
       echo "  topResumedActivity=ActivityRecord{6d5b2c1 u0 $pkg/.MainActivity t12}";;
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+    "dumpsys gfxinfo com.example.app reset") ;;
+    "dumpsys gfxinfo com.example.app framestats")
+      printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n---PROFILEDATA---\nFlags,FrameCompleted,\n0,1000000000,\n0,1008000000,\n0,1016000000,\n0,2000000000,\n0,2008000000,\n---PROFILEDATA---\n';;
     # wait_idle's stock count (#2448): a still app, two processes.
     "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
     "dumpsys gfxinfo com.example.other | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 9\n';;
@@ -2021,6 +2199,8 @@ net_traffic() {
 # One /proc/<pid>/stat line: pid, comm, ppid, utime and stime ticks.
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 case "$2" in
+    # `apk_check` (#5474): the device's ABIs, API level and page size are `apk-check.facts` beside the script.
+    *"getconf PAGE_SIZE"*) cat "$d/apk-check.facts" 2>/dev/null;;
     "echo ok") echo ok;;
     "echo @self \$\$; cat /proc/uptime; getprop sys.boot_completed; cat /proc/[0-9]*/stat 2>/dev/null; true")
       n=$(cat "$d/settle.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$d/settle.n"
@@ -2482,7 +2662,11 @@ case "$2" in
     "pm clear "*) echo Success;;
     "pm install-existing com.missing.app") echo "Error: java.lang.IllegalArgumentException: Unknown package: com.missing.app";;
     "pm install-existing "*) echo "Package ${2##* } installed for user: 0";;
-    "pm uninstall com.missing.app") echo "Failure [DELETE_FAILED_INTERNAL_ERROR]";;
+    "pm uninstall com.missing.app"|"pm uninstall com.work.app"|"pm uninstall com.brace.app") echo "Failure [DELETE_FAILED_INTERNAL_ERROR]";;
+    # AOSP's text for a package the given user doesn't have.
+    "pm uninstall --user 10 com.missing.app") echo "Failure [not installed for 10]";;
+    # Another user's answer: it must not pass for the one that was asked about.
+    "pm uninstall --user 1 com.missing.app") echo "Failure [not installed for 10]";;
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
     "pm list packages; echo @disabled; pm list packages -d") installed; echo @disabled; cat "$d/disabled" 2>/dev/null || true;;
@@ -2514,8 +2698,16 @@ case "$2" in
       fi;;
     "pm list packages -3 -f") printf 'package:/data/app/~~Ab==/com.example.app-Cd==/base.apk=com.example.app\n';;
     "pm list packages") printf 'package:com.android.settings\npackage:com.example.zeta\npackage:android\npackage:com.example.app\n';;
-    "pm path com.missing.app") exit 1;;
-    "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    # `pm list packages <text>` lists every name that holds the text.
+    "pm list packages com.example.ap"|"pm list packages com.example.app") echo 'package:com.example.app';;
+    "pm list packages com.example.zeta") echo 'package:com.example.zeta';;
+    "pm list packages com."*) ;;
+    "pm path com.missing.app"|"pm path --user "[0-9]*" com.missing.app"|"pm path --user 0 com.work.app"|"pm path --user 0 com.brace.app") exit 1;;
+    # `com.work.app` is installed for the work profile (user 10) alone.
+    "pm path --user 10 com.work.app") echo "package:/data/app/~~Ab==/com.work.app-Cd==/base.apk";;
+    # `com.brace.app` too, for the user whose name is `a}b` (`users.list` names it).
+    "pm path --user 10 com.brace.app") echo "package:/data/app/~~Ab==/com.brace.app-Cd==/base.apk";;
+    "pm path com.example.app"|"pm path --user 0 com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
     "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
       echo "$2" >> "$d/notif.log"; echo true > "$d/perm.post"; rm -f "$d/uidops.POST_NOTIFICATION";;
     "pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
@@ -2736,6 +2928,12 @@ case "$2" in
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
+    # sim_api's `screen_awake` (#2463): the stay-on (the `svc` shim sets it too) and the timeout, a
+    # file each beside the script.
+    "settings get global "*stay_on_while_plugged_in*) cat "$d/stay_on" 2>/dev/null || echo null;;
+    "settings put global "*stay_on_while_plugged_in*) echo "${2##* }" | tr -d "'" > "$d/stay_on";;
+    "settings get system "*screen_off_timeout*) cat "$d/screen_timeout" 2>/dev/null || echo null;;
+    "settings put system "*screen_off_timeout*) echo "${2##* }" | tr -d "'" > "$d/screen_timeout";;
     "settings get global airplane_mode_on") cat "${0%/*}/airplane" 2>/dev/null || echo 0;;
     "settings put global airplane_mode_on "*) echo "${2##* }" > "${0%/*}/airplane";;
     # After the airplane-mode arm above: case takes the first match.
@@ -2894,6 +3092,8 @@ net_traffic() {
   net_owners
 }
 case "$2" in
+    "su 0 sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'") ;;
+    "su 0 id") if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi; echo "uid=0(root) gid=0(root)";;
     "su 0 id -u")
       if [ -e "$d/wear.noroot.$serial" ] || [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       echo 0;;
@@ -3047,6 +3247,15 @@ proc_memory() {
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    # The fake package dump's lastUpdateTime (`app_info`) in Unix seconds, the device six hours behind UTC.
+    "date -d '2026-12-02 11:30:00' +%s 2>/dev/null || echo -") echo 1796232600;;
+    # The crash log since a start: `crash.log` beside the script.
+    "logcat -b crash -d -v raw -T "*) cat "$d/crash.log" 2>/dev/null; true;;
+    "logcat -d -v epoch -T 1798142250.250 -s "*) cat "$d/fully.drawn" 2>/dev/null; true;;
+    "date +%s.%N") echo 1798142250.250000000;;
+    "id") echo "uid=2000(shell) gid=2000(shell)";;
+    "logcat -d -v brief -v uid"*) if [ -e "$d/logcat.work" ]; then cat "$d/logcat.work"; fi;;
+    "date +%s.%N") echo 1798143723.945709927;;
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     "id -u") if [ -e "$d/wear.root.$serial" ]; then echo 0; else echo 2000; fi;;
     "chmod 755 /data/local/tmp/simee-sqlite3"|"rm -f /data/local/tmp/simee-sqlite3; sync") ;;
@@ -3074,6 +3283,7 @@ case "$2" in
       cat "$d/malloc.maps" 2>/dev/null || echo "7a1c000000-7a1c200000 r-xp 00000000 fd:05 1234  /apex/com.android.runtime/lib64/bionic/libc.so";;
     "logcat -d -v threadtime -s malloc_debug:I") cat "$d/malloc.logcat" 2>/dev/null; true;;
     "pidof -s com.example.app") echo "4321";;
+    "pidof -s com.example.remote:ui") echo "5151";;
     "pidof -s com.example.late")
       probes="${0%/*}/late.probes"
       echo x >> "$probes"
@@ -3352,7 +3562,8 @@ esac
 /// `pm uninstall` of its package, `pm list packages -3`, `pm clear`, `settings get|put|delete|list` on the two accessibility rows, and
 /// the package and accessibility dumps, in the layout the Android 16 images print. State is files beside
 /// the script: `installed` (the version name), `services`, `a11y`, and the flags `unbound` (the system
-/// never binds the service) and `broken` (`install` refuses). `forward` is accepted and logged.
+/// never binds the service), `drops` (the next write of the services is lost), `broken` (`install` refuses) and
+/// `other-key` (the installed one has another signer, so `install` refuses until it is uninstalled). `forward` is accepted and logged.
 pub const FAKE_CTRLPROXY_ADB: &str = r#"d="$(dirname "$0")"
 echo "$*" >> "$d/adb.log"
 [ "$1" = "-s" ] && shift 2
@@ -3361,6 +3572,9 @@ S=$P/$P.CtrlProxy
 case "$1" in
   install)
     if [ -e "$d/broken" ]; then echo "Failure [INSTALL_FAILED_OLDER_SDK]"; exit 1; fi
+    if [ -e "$d/other-key" ] && [ -e "$d/installed" ]; then
+      echo "adb: failed to install $3: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package $P signatures do not match newer version; ignoring!]"; exit 1
+    fi
     echo 0.0.1 > "$d/installed"; echo "Performing Streamed Install"; echo "Success"; exit 0;;
   forward) exit 0;;
   shell) ;;
@@ -3378,7 +3592,7 @@ case "$1 $2 $3 $4" in
   "settings list global ") echo "airplane_mode_on=0";;
   "pm list packages -3") if [ -e "$d/installed" ]; then echo "package:$P"; fi;;
   "pm clear $P ") echo Success;;
-  "settings put secure enabled_accessibility_services") echo "$5" > "$d/services";;
+  "settings put secure enabled_accessibility_services") if [ -e "$d/drops" ]; then rm "$d/drops"; else echo "$5" > "$d/services"; fi;;
   "settings put secure accessibility_enabled") echo "$5" > "$d/a11y";;
   "settings delete secure enabled_accessibility_services") rm -f "$d/services"; echo "Deleted 1 rows";;
   "dumpsys package $P ")
@@ -3393,6 +3607,52 @@ case "$1 $2 $3 $4" in
   *) echo "fake adb: unhandled shell: $*" >&2; exit 2;;
 esac
 "#;
+
+/// The script behind [`write_keystore_guest`]: `adb shell` with the guest's `run-as`, `su`, `id`,
+/// `stat`, `getprop` and `keystore_cli_v2` as links to itself, first on the line's path.
+#[cfg(unix)]
+const KEYSTORE_GUEST: &str = r#"d="$(dirname "$0")"
+case "$(basename "$0")" in
+  adb)
+    [ "$1" = "-s" ] && shift 2
+    [ "$1" = shell ] || { echo "$*" >> "$d/log"; exit 0; }
+    printf '%s\n' "$2" >> "$d/log"
+    PATH="$d:$PATH" exec sh -c "$2";;
+  run-as)
+    case "$1" in
+      com.example.app) shift; export FAKE_UID=10123; exec "$@";;
+      com.example.release) echo "run-as: package not debuggable: $1" >&2; exit 1;;
+      *) echo "run-as: unknown package: $1" >&2; exit 1;;
+    esac;;
+  su)
+    [ -e "$d/rooted" ] || { echo "su: inaccessible or not found" >&2; exit 127; }
+    export FAKE_UID="$1"; echo "$1" > "$d/uid"; shift; exec "$@";;
+  id) echo "${FAKE_UID:-2000}";;
+  stat) echo 10456;;
+  getprop) cat "$d/api";;
+  keystore_cli_v2)
+    case "$FAKE_UID" in 10???) ;; *) echo "ListKeys failed: not an app's uid"; exit 1;; esac
+    if [ "$1" = list ]; then echo "Keys:"; sed 's/^/  /' "$d/keys"; exit 0; fi
+    name="${2#--name=}"
+    if [ "$name" = "$(cat "$d/sticky" 2>/dev/null)" ]; then echo "Failed to delete key: 6" >&2; exit 1; fi
+    grep -vxF -- "$name" "$d/keys" > "$d/keys.new"; mv "$d/keys.new" "$d/keys"; echo "Successfully deleted key.";;
+esac
+"#;
+
+/// Writes `dir/adb`, a guest at API level `api` whose apps' keystore holds the entries of `keys`
+/// (one a line; the file `keys`). `com.example.app` is debuggable; `com.example.release` isn't and
+/// needs the file `rooted`. `log` has each shell line and every other call's arguments (which do nothing), `uid` the last uid `su` took, and the entry
+/// the file `sticky` names is never deleted. Returns an adb bound to it.
+#[cfg(unix)]
+pub fn write_keystore_guest(dir: &std::path::Path, api: u32, keys: &str) -> crate::apps::Adb {
+    write_script(&dir.join("adb"), KEYSTORE_GUEST);
+    for tool in ["run-as", "su", "id", "stat", "getprop", "keystore_cli_v2"] {
+        std::os::unix::fs::symlink("adb", dir.join(tool)).expect("link");
+    }
+    std::fs::write(dir.join("api"), format!("{api}\n")).expect("api");
+    std::fs::write(dir.join("keys"), keys).expect("keys");
+    crate::apps::Adb::bound(dir.join("adb"), "emulator-5554".into())
+}
 
 const COMPOSE_START: &str =
     "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
@@ -3499,6 +3759,8 @@ impl FakeSettingsAgent {
                     Self::set_dnd(&req, &mut table.lock().expect("rows"))
                 } else if current && req["op"] == "svc" {
                     Self::svc(&req, guest.as_deref())
+                } else if current && req["op"] == "notify" {
+                    Self::notify(&req, guest.as_deref())
                 } else if current && req["op"] == "clock" {
                     Self::clock(guest.as_deref())
                 } else if let (true, "get", Some(adb)) = (current, req["op"].as_str().unwrap_or_default(), guest.as_deref()) {
@@ -3537,6 +3799,33 @@ impl FakeSettingsAgent {
         };
         rows.insert((0, "global".into(), "zen_mode".into()), zen.into());
         serde_json::json!({"ok": true, "output": "", "code": 0})
+    }
+
+    /// The `notify` op (#2471): a `tag~title~text~channel~importance~label,label` line of the fake
+    /// guest's `notif.posted`, which its dump lists. The channel `quiet` is there with importance
+    /// 2, so asking it for more posts nothing.
+    fn notify(req: &serde_json::Value, adb: Option<&std::path::Path>) -> serde_json::Value {
+        use serde_json::json;
+        let Some(adb) = adb else {
+            return json!({"ok": false, "code": "failed", "error": "notify: no guest (shell_through)"});
+        };
+        let text = |key: &str| req[key].as_str().unwrap_or_default().to_owned();
+        let asked = req["importance"].as_i64();
+        if text("channel") == "quiet" && asked.is_some_and(|i| i > 2) {
+            return json!({"ok": true, "posted": false, "importance": 2});
+        }
+        let labels: Vec<&str> = req["actions"].as_array().into_iter().flatten().filter_map(|a| a["label"].as_str()).collect();
+        let posted = adb.with_file_name("notif.posted");
+        let tag = text("tag");
+        let mut lines: Vec<String> = std::fs::read_to_string(&posted)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.split('~').next() != Some(tag.as_str()))
+            .map(str::to_owned)
+            .collect();
+        lines.push(format!("{tag}~{}~{}~{}~{}~{}", text("title"), text("text"), text("channel"), asked.unwrap_or(3), labels.join(",")));
+        std::fs::write(&posted, lines.join("\n") + "\n").expect("notif.posted");
+        json!({"ok": true, "output": "", "code": 0})
     }
 
     /// The `clock` op (#2661): the guest's clock as the fake guest's `date` reads it (the host's
@@ -3587,11 +3876,15 @@ impl FakeSettingsAgent {
         let line = match (call, service, args.as_slice()) {
             ("shell", "appops", [verb, rest @ ..]) => format!("appops {verb} {}", quoted(rest)),
             ("shell", "notification", [verb, rest @ ..]) => format!("cmd notification {verb} {}", quoted(rest)),
+            ("shell", "package", [verb, ..]) if verb.starts_with("query-") || *verb == "resolve-activity" => {
+                sim_core::intent_query::line(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+            }
             ("shell", "package", [verb, rest @ ..]) => format!("pm {verb} {}", quoted(rest)),
             ("shell", "alarm", ["set-time", ms]) => format!("cmd alarm set-time {ms}"),
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
             ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
             ("dump", "activity", ["activities"]) => "dumpsys activity activities".to_owned(),
+            ("dump", "gfxinfo", [package] | [package, "reset"]) if !package.is_empty() => format!("dumpsys gfxinfo {}", args.join(" ")),
             _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
         };
         // The alarm service's `set-time` (#2661) moves the fake guest's clock, as its `cmd` shim does.
@@ -3638,6 +3931,14 @@ impl FakeSettingsAgent {
             "links" => Self::links(req),
             "content" => Self::content(req, rows, user),
             "ime" => Self::ime(req, rows, user),
+            "motion" => json!({"ok": true, "sent": req["events"].as_array().map_or(0, Vec::len)}),
+            // A display's picture (#4101): the 2x1 one the fake adb's `screencap` prints too.
+            "capture" => {
+                use base64::Engine;
+                let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
+                let png = base64::engine::general_purpose::STANDARD.encode(sim_core::frame::encode_png(&frame).expect("png"));
+                json!({"ok": true, "width": 2, "height": 1, "png": png})
+            }
             // `users`' native path (#2474): the same two users the fake adb's `pm list users` lists.
             "users" => json!({"ok": true, "current": 0, "users": [
                 {"id": 0, "name": "Owner", "flags": 0xc13, "running": true},

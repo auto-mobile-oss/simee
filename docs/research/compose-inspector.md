@@ -108,6 +108,40 @@ Every count is what the source predicts, with `MainActivity.kt` and the function
 each. The same run through ART method tracing (#723) gave the same starts and skips for every
 composable.
 
+### One change that recomposes many
+
+The interaction above mostly recomposes one composable per change. `FanOutActivity` in the same sample
+does the opposite: one number is read by 24 siblings directly, by 6 through a `CompositionLocal`, by 4
+parents with 2 children and 16 grandchildren under them, and by readers of two values derived from it
+(its parity, its tens), beside 10 composables that never change. Every body also counts
+itself in a plain array, so the app states the truth. `fanout.py` changes the number 20 times inside one
+`ui_updates` window and compares the two.
+
+Checked on 2026-12-26, Compose 1.13.0, API 36 `google_apis` arm64 (BE2A.250530.026.F3, userdebug) under
+simee's `emu`, 3 runs per build, all identical:
+
+| Composable | the app's own count | updates, debug | updates, release with `mapping` | skips |
+| --- | --- | --- | --- | --- |
+| `FanOut` (writes and reads the number) | 20 | 20 | 20 | 0 |
+| `SharedReader` × 24 | 480 | 480 | 480 | 0 |
+| `LocalReader` × 6 (`CompositionLocal`) | 120 | 120 | 120 | 0 |
+| `Parent` × 4 | 80 | 80 | 80 | 0 |
+| `Child` × 8 | 160 | 160 | 160 | 0 |
+| `Leaf` × 16 | 320 | 320 | 320 | 0 |
+| `ParityReader` × 4 (`derivedStateOf`) | 80 | 80 | 80 | 0 |
+| `TensReader` × 4 (`derivedStateOf`) | 80 | 80 | 80 | 0 |
+| `Cell` (the text under all of them) | 1,008 | 1,008 | 1,008 | 72 |
+| `Bystander` × 10 (same arguments) | 0 | 0 | 0 | 200 |
+
+`TensReader` ran on all 20 changes although its value changed on 2 of them: the other
+18 show one level down, as the 72 skips of `Cell`. The app's count and simee's agree on it; why Compose
+ran it wasn't looked into.
+
+The release build is minified and obfuscated by R8 and not debuggable, so the image was opened to agents
+first (below) and `ui_updates` got the build's mapping file. Names and files came back for every
+composable; line numbers didn't (`line` is null), and lambdas are one node,
+`ComposableLambdaImpl.invoke`. Without the mapping the call is refused and says it needs one.
+
 ### Which apps
 
 | App | Result |
@@ -119,6 +153,23 @@ composable.
 | `com.google.android.photopicker` (on the image, not debuggable, R8 without obfuscation) | Counted after the image was opened to agents (below). Names kept, no source files (`go/retraceme_…`) |
 | `com.android.settings` (its app list is Compose) | Refused: a system-user app can load no code from its data directory (`avc: denied { execute } ... scontext=u:r:system_app`) |
 | Google's Play apps on the image (Contacts, Maps, Gmail, Drive, Photos, Dialer, Messages) | Obfuscated: `startRestartGroup` is in none of their dex files, as in the release build |
+
+### What each build gives
+
+`ui_updates` has two sources on Android: `inspector` (this agent) and `trace` (the runtime's own trace
+sections, [compose-trace.md](compose-trace.md)). What each says about an app depends on how it was built:
+
+| Build | `inspector` | `trace` |
+| --- | --- | --- |
+| Debug, or any build with `debuggable` | updates and skips of every restartable composable, with file and line | passes, compositions, frames, update time |
+| The same with `androidx.compose.runtime:runtime-tracing` | the same | also updates per composable by name; from Compose 1.13 what caused them, with the line of the state write |
+| Release | refused, except on a userdebug image opened to agents (below); then updates and skips, by source name with the build's `mapping` and by minified name for lambdas | passes, compositions, frames, update time |
+| Release with `<profileable android:shell="true"/>` | as release | as release (the tag matters only on user images before Android 12) |
+| Release with `runtime-tracing` | as release | also updates per composable by name (R8 leaves the names alone); causes give the state's type, not the line |
+
+Skips come only from the inspector. Android Studio's Layout Inspector counts at the same two runtime
+methods, so it has the same blind spots (`inline` composables) and also needs a debuggable app; its
+counts weren't compared with these, since it has no command line.
 
 **Images.** The debuggable build was also counted on API 30 and API 34 `google_apis` arm64
 guests, with the same counts and the same gate (the debuggable app has the `ADB-JDWP Connec`
@@ -166,8 +217,8 @@ frame there, its file from `sourceFile` or derived from the class name (`MainAct
 signature. A node the mapping doesn't know keeps the app's names, and `limits` counts them.
 The parser is a few hundred lines with no new dependency; Sentry's `proguard` crate retraces
 too, but its mapper looks up minified names (finding the composer is the reverse lookup, a walk
-over its records anyway) and it would add `thiserror` and `watto`. Measured so far only against unit fixtures shaped like the sample's mapping: no device
-run of a release build through `mapping` yet. Composable lambdas stay one node,
+over its records anyway) and it would add `thiserror` and `watto`. Checked on a device with the sample's release
+build ("One change that recomposes many" above). Composable lambdas stay one node,
 `ComposableLambdaImpl.invoke`: the agent finds that class and its `_block` field by their
 source names.
 
@@ -269,6 +320,23 @@ The JVMTI and JNI function-table slot numbers are from their specifications and 
 against a JDK's `jvmti.h` and the NDK's `jni.h`; the agent is compiled against neither.
 
 ## Reproduce
+
+"One change that recomposes many", with `simee serve` running:
+
+```sh
+bazel build --config=android //tests/compose-sample:debug //tests/compose-sample:release
+adb -s emulator-5554 install -r bazel-bin/tests/compose-sample/debug.apk
+python3 -I tests/compose-sample/fanout.py emulator-5554 dev.simee.composesample.debug --runs 3
+
+# The release build, on a userdebug image only; set the property back to "" afterwards.
+adb -s emulator-5554 root
+adb -s emulator-5554 shell 'setprop persist.debug.dalvik.vm.jdwp.enabled 1; stop; start'
+adb -s emulator-5554 install -r bazel-bin/tests/compose-sample/release.apk
+python3 -I tests/compose-sample/fanout.py emulator-5554 dev.simee.composesample.release \
+  --mapping bazel-bin/tests/compose-sample/release_proguard.map --runs 3
+```
+
+The other results:
 
 ```sh
 # The sample app (Gradle 9.9, JDK 21, compileSdk 37.1); -PcomposeVersion=1.8.1

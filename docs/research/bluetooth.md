@@ -155,8 +155,12 @@ discovery from Settings (unit-tested: Command Status, then Inquiry Complete with
   Secure Simple Pairing, EIR; no SCO, LE encryption, privacy, data length extension or extended
   advertising, so neither host sends commands for them. The Supported Commands bitmap is built
   from the table of commands the controller answers (`controller::COMMANDS`), so the two can't
-  disagree; anything else gets Unknown HCI Command (Command Status for vendor commands, which the
-  stack treats as "not supported"), and emu prints each such opcode once on stderr.
+  disagree; anything else gets a Command Complete with Unknown HCI Command, and emu prints each
+  such opcode once on stderr. Vendor commands are no exception, as in stock's rootcanal
+  ([#5287](https://github.com/auto-mobile-oss/simee/issues/5287)): Android 13 and later turn a
+  Command Status for one into a Command Complete with no bytes, and API 34's stack read the
+  capabilities' status (0xFD53) from whatever memory followed. When that byte was 0 it took the rest
+  as capabilities, asked for the audio buffers (0xFD5F) and aborted on the answer's length.
 - The public address is `BB:BB:BB` plus three bytes hashed from the AVD's disk paths: stable per
   AVD, different between AVDs.
 - Inquiry Complete comes right after the inquiry's Command Status rather than after the inquiry
@@ -182,8 +186,8 @@ peripheral the guest can scan and connect to.
   The link layer is `emu-vmm`'s `bt/peripheral.rs` (#3580): the device is the HCI host of its own
   virtual controller on netsimd's stream: it sends the advertising commands, takes LE Connection
   Complete, reassembles ACL into L2CAP, serves ATT and notifications, and advertises again after a
-  disconnect. What remains: the `ble_peripheral` API
-  method, wiring it to this link, and its `backend` selection (`stock` answers `unsupported`: no stock tool can do this),
-  and an AVD check with a fixture app that scans, connects and reads a characteristic.
+  disconnect. `bt/ble.rs` keeps the device's one peripheral and answers emu's console command `ble`
+  (`sim_core::ble_console`), which the `ble_peripheral` API method sends; `backend: stock` answers `unsupported`
+  (no stock tool can do this). What remains: an AVD check with a fixture app that scans, connects and reads a characteristic.
 - **Not yet verified on a device.** The ATT subset follows the Bluetooth Core spec's PDU formats
   and is covered by unit tests only.

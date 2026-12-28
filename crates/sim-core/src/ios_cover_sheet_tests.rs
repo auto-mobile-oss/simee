@@ -10,8 +10,10 @@ fn adapt(n: &Value) -> Value {
         Value::Null => vec![],
         one => vec![adapt(one)],
     };
+    let at = |i: usize| p["bounds"][i].as_i64().unwrap_or(0);
+    let bounds = json!({"x": at(0), "y": at(1), "width": at(2) - at(0), "height": at(3) - at(1)});
     json!({
-        "key": p["view-id"], "id": p["view-id"], "role": "group", "label": p["text"],
+        "key": p["view-id"], "id": p["view-id"], "role": "group", "label": p["text"], "bounds": bounds,
         "identifier": p["resource-id"], "native": {"class": p["class"]}, "children": kids,
     })
 }
@@ -28,7 +30,7 @@ fn frame(root: Value, platform: &str) -> ObserveFrame {
     .expect("frame")
 }
 
-fn capture(json: &str) -> ObserveFrame {
+pub(crate) fn capture(json: &str) -> ObserveFrame {
     let v: Value = serde_json::from_str(json).expect("json");
     frame(adapt(&v["hierarchy"]["node"]), "ios")
 }
@@ -89,6 +91,13 @@ fn ios_cover_sheet_lock_indicator_beside_the_window_wins() {
     let sheet = n("SBCoverSheetWindow", "UIWindow", vec![n("combined-list-view", "UIView", vec![])]);
     let root = n("app", "XCUIApplication", vec![n("proud-lock", "UIView", vec![]), sheet]);
     assert_eq!(detect(&frame(root, "ios")), Some(CoverSheet::LockScreen));
+}
+
+/// simee's reader names the window by its class.
+#[test]
+fn ios_cover_sheet_window_by_its_class() {
+    let root = n("", "SBCoverSheetWindow", vec![n("lockscreen-date-view", "UIView", vec![])]);
+    assert_eq!(detect(&frame(root, "ios")), nc(false));
 }
 
 #[test]

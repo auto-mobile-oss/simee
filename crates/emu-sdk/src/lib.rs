@@ -15,6 +15,7 @@ mod archive;
 pub mod cache;
 pub mod dhu;
 pub mod fork;
+pub mod hostart;
 pub mod license;
 pub mod local;
 pub(crate) mod manifest;
@@ -29,6 +30,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
+
+use sha1::Digest;
+use sim_core::curl_retry;
 
 pub use manifest::{
     Archive, CHANNELS, Download, Host, License, Manifest, RemotePackage, Revision, SysImagePath, channels_up_to, install_dir,
@@ -64,14 +68,14 @@ pub fn sites_url() -> String {
 }
 
 /// The system-image manifest that carries `tag`. `default` lives under `sys-img/android/`, 16 KB
-/// page-size variants (`google_apis_ps16k`) share their base tag's manifest, and every Android XR
+/// page-size variants (`google_apis_ps16k`, `android-automotive-ps16k`) share their base tag's manifest, and every Android XR
 /// image (`google-xr`, `android-xr-*`, `ai-glasses`, or the `android-xr` tag they carry) is
 /// under `sys-img/google_xr/`.
 pub fn sys_img_url(tag: &str) -> String {
     let dir = match tag {
         "default" => "android",
         t if sim_core::form_factor::is_xr_tag(t) => "google_xr",
-        t => t.strip_suffix("_ps16k").unwrap_or(t),
+        t => t.strip_suffix("_ps16k").or_else(|| t.strip_suffix("-ps16k")).unwrap_or(t),
     };
     format!("{}sys-img/{dir}/sys-img2-3.xml", repository_base())
 }
@@ -125,18 +129,22 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 
 /// Lowercase hex sha1 of `data`.
 pub fn sha1_hex(data: &[u8]) -> String {
-    sha1_smol::Sha1::from(data).digest().to_string()
+    hex(&sha1::Sha1::digest(data))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Lowercase hex sha1 of a file, streamed.
 pub fn sha1_file(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
-    let mut h = sha1_smol::Sha1::new();
+    let mut h = sha1::Sha1::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = f.read(&mut buf)?;
         if n == 0 {
-            return Ok(h.digest().to_string());
+            return Ok(hex(&h.finalize()));
         }
         h.update(&buf[..n]);
     }
@@ -169,7 +177,10 @@ fn replace_dir(src: &Path, dest: &Path, aside_dir: &Path) -> Result<()> {
         return Err(io(dest)(e));
     }
     if let Err(e) = std::fs::remove_dir_all(&aside) {
-        eprintln!("warning: could not remove the replaced {} ({e}); delete it by hand", aside.display());
+        sim_core::serve_log::warn(
+            "emu_sdk",
+            &format!("warning: could not remove the replaced {} ({e}); delete it by hand", aside.display()),
+        );
     }
     Ok(())
 }
@@ -304,7 +315,7 @@ impl Sdk {
             progress(msg);
         }
         if !self.quiet {
-            eprintln!("{msg}");
+            sim_core::serve_log::info("emu_sdk", msg);
         }
     }
 
@@ -323,23 +334,28 @@ impl Sdk {
     }
 
     fn run(&self, cmd: &mut Command) -> Result<std::process::ExitStatus> {
-        Ok(self.run_capture(cmd, false)?.0)
+        Ok(self.run_capture(cmd, Stderr::Inherit)?.0)
     }
 
-    /// [`Sdk::run`] that, with `capture`, also tees the child's stderr to ours line by line and
-    /// returns its last non-empty line: a server's stderr goes nowhere, so the error carries it.
-    fn run_capture(&self, cmd: &mut Command, capture: bool) -> Result<(std::process::ExitStatus, String)> {
+    /// [`Sdk::run`] that can also return the last non-empty line of the child's stderr: a server's
+    /// stderr goes nowhere, so the error carries it.
+    fn run_capture(&self, cmd: &mut Command, stderr: Stderr) -> Result<(std::process::ExitStatus, String)> {
         let program = PathBuf::from(cmd.get_program());
-        if self.hooks.canceled.is_none() && !capture {
+        if self.hooks.canceled.is_none() && stderr == Stderr::Inherit {
             return cmd.status().map(|s| (s, String::new())).map_err(|e| self.tool_error(&program, e));
         }
         // A watched call polls the child so a cancel stops it.
         self.check_canceled()?;
-        if capture {
+        if stderr != Stderr::Inherit {
             cmd.stderr(std::process::Stdio::piped());
         }
         let mut child = cmd.spawn().map_err(|e| self.tool_error(&program, e))?;
-        let reader = child.stderr.take().map(|err| std::thread::spawn(move || tee_progress(err, &mut std::io::stderr())));
+        let reader = child.stderr.take().map(|err| {
+            std::thread::spawn(move || match stderr {
+                Stderr::Keep => tee_progress(err, &mut std::io::sink()),
+                Stderr::Inherit | Stderr::Tee => tee_progress(err, &mut std::io::stderr()),
+            })
+        });
         let last = |reader: Option<std::thread::JoinHandle<String>>| reader.and_then(|r| r.join().ok()).unwrap_or_default();
         loop {
             match child.try_wait() {
@@ -374,12 +390,12 @@ impl Sdk {
     /// A manifest's text, refreshed when the cached copy is older than `manifest_max_age`. A
     /// failed refresh falls back to a stale cached copy.
     fn fetch_cached(&self, url: &str) -> Result<String> {
-        self.fetch_cached_as(url, "-sSfL")
+        self.fetch_cached_as(url, Stderr::Tee)
     }
 
-    /// [`Sdk::fetch_cached`] for a URL that may well not exist: curl stays silent about it.
+    /// [`Sdk::fetch_cached`] for a URL that may well not exist: what curl says about it is only in the error.
     fn probe_cached(&self, url: &str) -> Result<String> {
-        self.fetch_cached_as(url, "-sfL")
+        self.fetch_cached_as(url, Stderr::Keep)
     }
 
     /// Where the manifest at `url` is cached.
@@ -394,28 +410,74 @@ impl Sdk {
         Some(SystemTime::now().duration_since(modified).unwrap_or_default())
     }
 
-    fn fetch_cached_as(&self, url: &str, curl_flags: &str) -> Result<String> {
+    fn fetch_cached_as(&self, url: &str, stderr: Stderr) -> Result<String> {
         let dl = self.downloads();
         let cache = self.cache_path(url);
         if self.offline {
             return std::fs::read_to_string(&cache)
                 .map_err(|_| Error::Command(format!("{url} isn't cached, and this is an offline check")));
         }
-        let age = self.cache_age(url);
-        if self.refresh || age.is_none_or(|a| a > self.manifest_max_age) {
-            std::fs::create_dir_all(&dl).map_err(io(&dl))?;
-            let part = cache.with_extension("part");
-            let (status, stderr) =
-                self.run_capture(Command::new(&self.curl).args([curl_flags, "--retry", "3", "-o"]).arg(&part).arg(url), true)?;
-            if status.success() {
-                std::fs::rename(&part, &cache).map_err(io(&cache))?;
-            } else if cache.is_file() {
-                self.say(&format!("warning: could not refresh {url} ({status}); using the cached copy"));
-            } else {
-                return Err(Error::Command(curl_failure("fetching", url, status.code(), &stderr, self.root(), None)));
-            }
+        // A copy that doesn't read is none: a curl that called a cut-short body a success left such files here (#5645).
+        let cached = std::fs::read_to_string(&cache).ok().filter(|text| manifest::whole(text).is_ok());
+        let fresh = !self.refresh && self.cache_age(url).is_some_and(|a| a <= self.manifest_max_age);
+        if fresh && let Some(text) = cached {
+            return Ok(text);
         }
-        std::fs::read_to_string(&cache).map_err(io(&cache))
+        std::fs::create_dir_all(&dl).map_err(io(&dl))?;
+        let part = cache.with_extension("part");
+        let why = match self.fetch_whole(url, &part, stderr) {
+            Ok(text) => {
+                std::fs::rename(&part, &cache).map_err(io(&cache))?;
+                return Ok(text);
+            }
+            Err(Error::Command(why)) => why,
+            Err(e) => return Err(e),
+        };
+        let _ = std::fs::remove_file(&part);
+        let Some(text) = cached else { return Err(Error::Command(why)) };
+        self.say(&format!("warning: could not refresh {url} ({why}); using the cached copy"));
+        Ok(text)
+    }
+
+    /// Downloads the manifest at `url` into `part` and returns its text once it is known to be all
+    /// there: a manifest comes with no checksum, but one that was cut short doesn't parse.
+    fn fetch_whole(&self, url: &str, part: &Path, stderr: Stderr) -> Result<String> {
+        let (mut retried, mut http1) = (0, false);
+        loop {
+            // What an earlier run left is not this one's.
+            let _ = std::fs::remove_file(part);
+            let mut cmd = Command::new(&self.curl);
+            cmd.arg("-sSfL");
+            if http1 {
+                cmd.arg("--http1.1");
+            }
+            let (status, said) = self.run_capture(cmd.arg("-o").arg(part).arg(url), stderr)?;
+            if status.success() {
+                let bad = |why: String| Error::Command(format!("fetching {url} failed: curl reported success, but {why}"));
+                let text = std::fs::read_to_string(part).map_err(|e| bad(format!("what it saved can't be read ({e})")))?;
+                manifest::whole(&text).map_err(|e| bad(format!("what it saved isn't a whole manifest ({e})")))?;
+                return Ok(text);
+            }
+            let Some(again) = curl_retry::retry(status.code(), curl_retry::http_status(&said), retried) else {
+                return Err(Error::Command(curl_failure("fetching", url, status.code(), &said, self.root(), None)));
+            };
+            retried += 1;
+            http1 |= again.http1;
+            self.pause(again.delay)?;
+        }
+    }
+
+    /// Waits for `delay`, or until the caller cancels.
+    fn pause(&self, delay: Duration) -> Result<()> {
+        let end = std::time::Instant::now() + delay;
+        loop {
+            self.check_canceled()?;
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
     }
 
     /// A manifest at a URL that may not exist (a tag's guessed site).
@@ -452,15 +514,25 @@ impl Sdk {
 
     /// [`Sdk::find_system_image`] over the channels in `channels`.
     pub fn find_system_image_in(&self, api: &str, tag: &str, abi: &str, host: Host, channels: &[&str]) -> Result<Download> {
-        let guess = self.probe_manifest(&sys_img_url(tag)).and_then(|m| m.resolve_system_image_in(api, tag, abi, host, channels));
-        match guess {
-            Ok(d) => Ok(d),
-            Err(first) => self
-                .all_system_image_manifests()?
-                .iter()
-                .find_map(|m| m.resolve_system_image_in(api, tag, abi, host, channels).ok())
-                .ok_or(first),
+        let first = match self.probe_manifest(&sys_img_url(tag)) {
+            Ok(m) => match m.resolve_system_image_in(api, tag, abi, host, channels) {
+                // A tag with images on its own site has none on another: what isn't there doesn't
+                // exist, and reading every other site to say so takes seconds (#4335).
+                Err(e) if !m.lists_tag(tag) => e,
+                answer => return answer,
+            },
+            Err(e) => e,
+        };
+        let mut why = first;
+        for m in self.all_system_image_manifests()? {
+            match m.resolve_system_image_in(api, tag, abi, host, channels) {
+                Err(Error::UnknownPackage(..)) => {}
+                // The site that lists the image says why it can't be had, such as its channel; the guessed one was only a 404.
+                Err(e) => why = e,
+                found => return found,
+            }
         }
+        Err(why)
     }
 
     /// Downloads `d` (resuming a partial download), verifies its size and sha1, and unpacks it
@@ -588,7 +660,10 @@ impl Sdk {
             // window (prune may take it early), not the install.
             let meta = renderer::PreviousMeta { revision: old.to_string(), replaced_at: stage::unix_secs(now) };
             if let Err(e) = renderer::write_previous(&self.root, &meta) {
-                eprintln!("warning: renderer r{} is installed, but r{old} was not recorded as its rollback copy ({e})", d.revision);
+                sim_core::serve_log::warn(
+                    "emu_sdk",
+                    &format!("warning: renderer r{} is installed, but r{old} was not recorded as its rollback copy ({e})", d.revision),
+                );
             }
         }
         self.record(&stage::HistoryEntry {
@@ -634,7 +709,10 @@ impl Sdk {
         if let Some(old) = from {
             let meta = renderer::PreviousMeta { revision: old.to_string(), replaced_at: stage::unix_secs(now) };
             if let Err(e) = renderer::write_previous(&self.root, &meta) {
-                eprintln!("warning: renderer r{to} is current, but r{old} was not recorded as its rollback copy ({e})");
+                sim_core::serve_log::warn(
+                    "emu_sdk",
+                    &format!("warning: renderer r{to} is current, but r{old} was not recorded as its rollback copy ({e})"),
+                );
             }
         }
         self.record(&stage::HistoryEntry {
@@ -714,6 +792,8 @@ impl Sdk {
         Ok(tmp)
     }
 
+    /// Downloads `d` into `part`, resuming what is there. The caller checks its size and digest:
+    /// curl's word that it is done is no proof (#5645).
     fn fetch_archive(&self, d: &Download, part: &Path) -> Result<()> {
         let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
         if have > d.size {
@@ -727,14 +807,14 @@ impl Sdk {
         let mut http1 = false;
         loop {
             let mut cmd = Command::new(&self.curl);
-            cmd.args(["-fL", "--retry", "3", "-C", "-", "-o"]).arg(part).arg(&d.url);
+            cmd.args(["-fL", "-C", "-", "-o"]).arg(part).arg(&d.url);
             if http1 {
                 cmd.arg("--http1.1");
             }
             if self.quiet {
                 cmd.arg("-sS");
             }
-            let (status, stderr) = self.run_capture(&mut cmd, true)?;
+            let (status, stderr) = self.run_capture(&mut cmd, Stderr::Tee)?;
             if status.success() {
                 return Ok(());
             }
@@ -744,15 +824,16 @@ impl Sdk {
                 let _ = std::fs::remove_file(part);
                 continue;
             }
-            if let Some(retry) = retry_decision(status.code(), &stderr, transient) {
+            if let Some(retry) = curl_retry::retry(status.code(), curl_retry::http_status(&stderr), transient) {
                 transient += 1;
                 http1 |= retry.http1;
                 self.say(&format!(
-                    "download interrupted ({}); retrying {transient}/{MAX_DOWNLOAD_RETRIES} in {}s, resuming the partial file",
+                    "download interrupted ({}); retrying {transient}/{} in {}s, resuming the partial file",
                     status.code().map_or("signal".to_owned(), |c| format!("curl exit {c}")),
+                    curl_retry::MAX_RETRIES,
                     retry.delay.as_secs()
                 ));
-                std::thread::sleep(retry.delay);
+                self.pause(retry.delay)?;
                 continue;
             }
             return Err(Error::Command(curl_failure("downloading", &d.url, status.code(), &stderr, self.root(), Some(d.size))));
@@ -760,32 +841,15 @@ impl Sdk {
     }
 }
 
-/// How many times a transient download failure is retried before it is reported.
-const MAX_DOWNLOAD_RETRIES: u32 = 3;
-
-/// What to do after a transient download failure.
-#[derive(Debug, PartialEq, Eq)]
-struct Retry {
-    /// Wait this long first (exponential: 2 s, 4 s, 8 s).
-    delay: std::time::Duration,
-    /// Pass `--http1.1` from now on: curl 92 is an HTTP/2 stream error.
-    http1: bool,
-}
-
-/// Whether a failed curl is worth retrying: `retried` retries have been made already. Transient
-/// are connection drops and timeouts (18, 28, 35, 52, 56, 92) and a 5xx answer (exit 22 with the
-/// status in stderr); a 404, a disk error or anything else fails at once, as does running out of
-/// retries.
-fn retry_decision(code: Option<i32>, stderr: &str, retried: u32) -> Option<Retry> {
-    if retried >= MAX_DOWNLOAD_RETRIES {
-        return None;
-    }
-    let transient = match code? {
-        18 | 28 | 35 | 52 | 56 | 92 => true,
-        22 => stderr.split("returned error:").nth(1).is_some_and(|r| r.trim_start().starts_with('5')),
-        _ => false,
-    };
-    transient.then(|| Retry { delay: std::time::Duration::from_secs(2 << retried), http1: code == Some(92) })
+/// Where a child's stderr goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stderr {
+    /// Ours.
+    Inherit,
+    /// Ours, line by line, and its last line to the caller.
+    Tee,
+    /// Its last line to the caller only.
+    Keep,
 }
 
 /// Bytes available to a user on the volume holding `path`; `None` where that isn't known
@@ -902,76 +966,136 @@ fn flush_fragment(frag: &mut Vec<u8>, out: &mut impl std::io::Write, last: &mut 
     frag.clear();
 }
 
+/// The block [`write_sparse`] finds zeros in: APFS's and ext4's.
+const BLOCK: usize = 4096;
+/// The buffer [`write_sparse`] hands over at a time.
+const CHUNK: usize = 1 << 20;
+/// Buffers [`write_sparse`] reads ahead of the disk with: 4 MiB of memory in all.
+const CHUNKS: usize = 4;
+
 /// Copies `src` into the empty file `dst`, writing only blocks that aren't all zeros (4 KiB, the
 /// APFS and ext4 block size), and deallocates the zero runs: they read back as zeros without
 /// taking space. Returns the length and how many bytes were written.
+///
+/// `src` is read here and `dst` written on a second thread, so inflating a disk image and writing
+/// it overlap. An error on either side ends both, and the one on `dst` is the one returned.
 ///
 /// ext4 leaves skipped ranges as holes by itself; APFS allocates them (zero-filled) whether the
 /// file grows by a write past its end or by truncating, so on macOS each zero run is punched out
 /// explicitly, and NTFS keeps a file dense until it is marked sparse, which a punch does on
 /// Windows. A filesystem without holes keeps the file dense.
 pub fn write_sparse(mut src: impl std::io::Read, dst: &std::fs::File) -> std::io::Result<(u64, u64)> {
-    use sim_core::hostfs::FileExt;
-    const BLOCK: usize = 4096;
-    let mut buf = vec![0u8; 1 << 20];
-    let (mut offset, mut written) = (0u64, 0u64);
-    // Where the current zero run started (file offset), across chunks.
-    let mut zeros: Option<u64> = None;
-    // Best effort: the range already reads as zeros either way. Linux filesystems leave skipped
-    // ranges as holes by themselves, and each punch is a journal transaction there, so only APFS
-    // and NTFS.
-    let punch = |start: u64, end: u64| {
-        if cfg!(any(target_os = "macos", windows)) {
-            let _ = emu_sparse::punch_hole(dst, start, end - start);
+    use std::sync::mpsc::channel;
+    std::thread::scope(|s| {
+        let (full, filled) = channel::<(Vec<u8>, usize)>();
+        let (empty, spare) = channel::<Vec<u8>>();
+        for _ in 0..CHUNKS {
+            let _ = empty.send(vec![0u8; CHUNK]);
         }
-    };
-    loop {
-        let mut n = 0;
-        while n < buf.len() {
-            match src.read(&mut buf[n..]) {
-                Ok(0) => break,
-                Ok(k) => n += k,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+        let writer = s.spawn(move || {
+            let mut out = SparseWriter { dst, offset: 0, written: 0, zeros: None };
+            for (buf, n) in filled {
+                out.write(&buf[..n])?;
+                let _ = empty.send(buf);
+            }
+            out.finish()
+        });
+        let mut read = Ok(());
+        // No spare buffer comes once the writer has failed.
+        while let Ok(mut buf) = spare.recv() {
+            match read_full(&mut src, &mut buf) {
+                Ok(n) => {
+                    if full.send((buf, n)).is_err() || n < CHUNK {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    read = Err(e);
+                    break;
+                }
             }
         }
-        dst.set_len(offset + n as u64)?;
+        drop(full);
+        let wrote = writer.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        read.map(|()| wrote)
+    })
+}
+
+/// Fills `buf` from `src`; less than all of it only at the end.
+fn read_full(src: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match src.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// The file side of [`write_sparse`].
+struct SparseWriter<'a> {
+    dst: &'a std::fs::File,
+    offset: u64,
+    written: u64,
+    /// Where the current zero run started (file offset), across chunks.
+    zeros: Option<u64>,
+}
+
+impl SparseWriter<'_> {
+    /// Best effort: the range already reads as zeros either way. Linux filesystems leave skipped
+    /// ranges as holes by themselves, and each punch is a journal transaction there, so only APFS
+    /// and NTFS.
+    fn punch(&self, start: u64, end: u64) {
+        if cfg!(any(target_os = "macos", windows)) {
+            let _ = emu_sparse::punch_hole(self.dst, start, end - start);
+        }
+    }
+
+    /// Appends `buf`, a whole number of blocks unless it is the last.
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        use sim_core::hostfs::FileExt;
+        let (dst, offset) = (self.dst, self.offset);
+        dst.set_len(offset + buf.len() as u64)?;
         // Each run of non-zero blocks goes out in one write.
         let mut run: Option<usize> = None;
-        for (i, block) in buf[..n].chunks(BLOCK).enumerate() {
+        for (i, block) in buf.chunks(BLOCK).enumerate() {
             let at = offset + (i * BLOCK) as u64;
             // A short final block is written: holes cover whole blocks.
-            let zero = block.len() == BLOCK && block.iter().all(|&b| b == 0);
+            let zero = block.len() == BLOCK && emu_sparse::is_zero(block);
             match (zero, run) {
                 (false, None) => {
                     run = Some(i * BLOCK);
-                    if let Some(z) = zeros.take() {
-                        punch(z, at);
+                    if let Some(z) = self.zeros.take() {
+                        self.punch(z, at);
                     }
                 }
                 (true, Some(start)) => {
                     dst.write_all_at(&buf[start..i * BLOCK], offset + start as u64)?;
-                    written += (i * BLOCK - start) as u64;
+                    self.written += (i * BLOCK - start) as u64;
                     run = None;
-                    zeros = Some(at);
+                    self.zeros = Some(at);
                 }
                 (true, None) => {
-                    zeros.get_or_insert(at);
+                    self.zeros.get_or_insert(at);
                 }
                 (false, Some(_)) => {}
             }
         }
         if let Some(start) = run {
-            dst.write_all_at(&buf[start..n], offset + start as u64)?;
-            written += (n - start) as u64;
+            dst.write_all_at(&buf[start..], offset + start as u64)?;
+            self.written += (buf.len() - start) as u64;
         }
-        offset += n as u64;
-        if n < buf.len() {
-            break;
+        self.offset += buf.len() as u64;
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<(u64, u64)> {
+        if let Some(z) = self.zeros.take() {
+            self.punch(z, self.offset);
         }
+        Ok((self.offset, self.written))
     }
-    if let Some(z) = zeros {
-        punch(z, offset);
-    }
-    Ok((offset, written))
 }

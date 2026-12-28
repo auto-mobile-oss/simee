@@ -1,0 +1,202 @@
+//! `simee host-app` (#4487, experimental): the `host_app` method (docs/host-app.md). An APK's activity started on
+//! host ART with no emulator, steps done in it, and a line for each with what the screen says. What only a stand-in
+//! answered is listed after the step that first used it, but for the reviewed harmless ones; the command exits
+//! non-zero unless every step was done. `--json` prints the method's answer instead.
+
+use std::io::Write;
+
+use anyhow::{Context as _, Result};
+use serde_json::{Value, json};
+
+/// `simee host-app`'s arguments.
+#[derive(clap::Args)]
+pub struct HostAppArgs {
+    /// The app's APK file.
+    pub apk: String,
+    /// The activity's class (default: the launcher's).
+    #[arg(long)]
+    pub activity: Option<String>,
+    /// A step (repeat): `observe`, `screenshot [PATH]`, `tap TEXT` or `tap X,Y`, `hold ...`, `swipe X,Y X,Y [MS]`, `text TEXT`, `back`.
+    #[arg(long = "step")]
+    pub steps: Vec<String>,
+    /// A file of steps, one a line, done before the `--step`s; empty lines and those that start with # are passed over.
+    #[arg(long)]
+    pub steps_file: Option<String>,
+    /// End the run at the first stand-in that isn't on the reviewed list.
+    #[arg(long)]
+    pub strict: bool,
+    /// Run the app's code as you, with your files and network: only for an app of your own. Needed on Linux, which has no sandbox yet.
+    #[arg(long)]
+    pub no_sandbox: bool,
+    /// How long the run may take (default 120).
+    #[arg(long)]
+    pub timeout_s: Option<u64>,
+    /// Fetch the pinned host ART runtime and layoutlib's natives if they aren't installed.
+    #[arg(long)]
+    pub install: bool,
+    /// The system image the framework comes from, else the SDK's: API 35 x86_64 on Linux, API 36 arm64-v8a on a Mac.
+    #[arg(long)]
+    pub system_image: Option<String>,
+    /// auto or native (host ART); there is no stock path yet.
+    #[arg(long)]
+    pub backend: Option<String>,
+    /// Print the method's JSON answer.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// The method's parameters from the flags: paths are named from this shell's directory, since the server may run
+/// elsewhere.
+pub fn params(a: &HostAppArgs) -> Result<Value> {
+    let cwd = std::env::current_dir()?;
+    let abs = |p: &str| cwd.join(p).to_string_lossy().into_owned();
+    let mut steps = Vec::new();
+    if let Some(file) = &a.steps_file {
+        let text = std::fs::read_to_string(file).with_context(|| file.clone())?;
+        steps.extend(text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).map(str::to_owned));
+    }
+    steps.extend(a.steps.iter().cloned());
+    for step in &mut steps {
+        if let Some(path) = step.trim_start().strip_prefix("screenshot ").map(str::trim).filter(|p| !p.is_empty()) {
+            *step = format!("screenshot {}", abs(path));
+        }
+    }
+    let mut p = json!({"apk": abs(&a.apk)});
+    if !steps.is_empty() {
+        p["steps"] = json!(steps);
+    }
+    for (k, v) in [("activity", a.activity.clone()), ("backend", a.backend.clone()), ("system_image", a.system_image.as_deref().map(abs))] {
+        if let Some(v) = v {
+            p[k] = json!(v);
+        }
+    }
+    if let Some(s) = a.timeout_s {
+        p["timeout_s"] = json!(s);
+    }
+    for (k, v) in [("strict", a.strict), ("install", a.install)] {
+        if v {
+            p[k] = json!(true);
+        }
+    }
+    if a.no_sandbox {
+        p["sandbox"] = json!(false);
+    }
+    Ok(p)
+}
+
+pub fn run(a: HostAppArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
+    let r = call("host_app", params(&a)?)?;
+    if a.json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else {
+        write_report(&r, out)?;
+    }
+    if r["ok"] == json!(true) { Ok(()) } else { anyhow::bail!("{}", r["error"].as_str().unwrap_or("the run didn't finish")) }
+}
+
+/// The stand-ins of a step that may have changed what the app did.
+fn write_stood_in(v: &Value, out: &mut dyn Write) -> std::io::Result<()> {
+    for s in v["stood_in"].as_array().into_iter().flatten().filter(|s| s["harmless"].is_null()) {
+        let from = s["from"].as_str().map(|f| format!(" from {f}")).unwrap_or_default();
+        writeln!(out, "      stood in: {} {}{from}", s["kind"].as_str().unwrap_or("?"), s["name"].as_str().unwrap_or("?"))?;
+    }
+    Ok(())
+}
+
+/// The app, a line per step with what the screen says, and whether anything unreviewed stood in.
+pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
+    if let (Some(package), Some(activity)) = (r["package"].as_str(), r["activity"].as_str()) {
+        writeln!(out, "{package} {activity} started in {} ms", r["start_ms"])?;
+    }
+    write_stood_in(r, out)?;
+    for s in r["steps"].as_array().into_iter().flatten() {
+        let texts: Vec<&str> = s["texts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let texts = texts.join(" | ").replace('\n', " ");
+        let shown: String = texts.chars().take(100).collect();
+        let more = if texts.chars().count() > 100 { "..." } else { "" };
+        let how = if s["ok"] == json!(true) { "ok  " } else { "FAIL" };
+        let home = if s["home"] == json!(true) { " (home)" } else { "" };
+        writeln!(out, "{how}  {} [{} ms]{home}  {shown}{more}", s["step"].as_str().unwrap_or("?"), s["ms"])?;
+        if let Some(path) = s["screenshot"]["path"].as_str() {
+            writeln!(out, "      {path}")?;
+        }
+        write_stood_in(s, out)?;
+    }
+    let exact = if r["exact"] == json!(true) { "exact" } else { "not exact: see what stood in" };
+    writeln!(out, "{} in {} ms, {exact}", r["status"].as_str().unwrap_or("?"), r["duration_ms"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args() -> HostAppArgs {
+        HostAppArgs {
+            apk: "app.apk".into(),
+            activity: None,
+            steps: vec![],
+            steps_file: None,
+            strict: false,
+            no_sandbox: false,
+            timeout_s: None,
+            install: false,
+            system_image: None,
+            backend: None,
+            json: false,
+        }
+    }
+
+    #[test]
+    fn flags_become_the_methods_parameters_with_paths_from_this_directory() {
+        let cwd = std::env::current_dir().expect("cwd");
+        assert_eq!(params(&args()).expect("params"), json!({"apk": cwd.join("app.apk")}), "what isn't asked for isn't sent");
+        let dir = sim_core::scratch::Scratch::new("simee-host-app-cli");
+        let file = dir.join("steps");
+        std::fs::write(&file, "# first\ntap Skip\n\nback\n").expect("file");
+        let p = params(&HostAppArgs {
+            steps_file: Some(file.to_string_lossy().into_owned()),
+            steps: vec!["screenshot a.png".into(), "screenshot".into(), "text  x ".into()],
+            strict: true,
+            no_sandbox: true,
+            timeout_s: Some(9),
+            ..args()
+        })
+        .expect("params");
+        let shot = format!("screenshot {}", cwd.join("a.png").display());
+        assert_eq!(p["steps"], json!(["tap Skip", "back", shot, "screenshot", "text  x "]));
+        assert_eq!((p["strict"].as_bool(), p["sandbox"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(false), Some(9)));
+        assert!(params(&HostAppArgs { steps_file: Some("/no/such/steps".into()), ..args() }).is_err());
+    }
+
+    #[test]
+    fn the_report_shows_each_step_and_what_stood_in_and_a_failed_step_fails_the_command() {
+        let r = json!({
+            "status": "step_failed", "ok": false, "package": "a.b", "activity": "a.b.Main", "start_ms": 800, "duration_ms": 2000, "exact": false,
+            "error": "step 2 (`tap Bye`): nothing on the screen says \"Bye\"",
+            "stood_in": [{"kind": "native", "name": "N.x", "harmless": "statistics"}, {"kind": "library", "name": "libz.so"}],
+            "steps": [
+                {"step": "tap Hi", "ok": true, "ms": 60, "texts": ["Hi", "there"], "stood_in": [{"kind": "service", "name": "IFoo.bar", "from": "a.b.Main.go(Main.kt:3)"}]},
+                {"step": "tap Bye", "ok": false, "ms": 1, "home": true, "texts": []}
+            ],
+        });
+        let mut out = Vec::new();
+        let e = run(
+            args(),
+            &mut |m, _| {
+                assert_eq!(m, "host_app");
+                Ok(r.clone())
+            },
+            &mut out,
+        )
+        .expect_err("a step failed");
+        assert!(e.to_string().contains("nothing on the screen says"), "{e}");
+        let text = String::from_utf8(out).expect("utf8");
+        assert_eq!(
+            text,
+            "a.b a.b.Main started in 800 ms\n      stood in: library libz.so\nok    tap Hi [60 ms]  Hi | there\n      stood in: service IFoo.bar from a.b.Main.go(Main.kt:3)\nFAIL  tap Bye [1 ms] (home)  \nstep_failed in 2000 ms, not exact: see what stood in\n"
+        );
+        let mut out = Vec::new();
+        run(HostAppArgs { json: true, ..args() }, &mut |_, _| Ok(json!({"ok": true, "status": "done"})), &mut out).expect("done");
+        assert_eq!(serde_json::from_slice::<Value>(&out).expect("json")["status"], "done");
+    }
+}

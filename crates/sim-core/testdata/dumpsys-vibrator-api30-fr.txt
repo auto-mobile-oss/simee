@@ -1,0 +1,22 @@
+Vibrator Service:
+  mCurrentVibration=null
+  mCurrentExternalVibration=null  mVibratorUnderExternalControl=false
+  mIsVibrating=false
+  mVibratorStateListeners Count=0
+  mLowPowerMode=false
+  mHapticFeedbackIntensity=2
+  mNotificationIntensity=2
+  mRingIntensity=2
+  mSupportedEffects=[0, 2]
+
+  Previous ring vibrations:
+  Previous notification vibrations:
+  Previous alarm vibrations:
+  Previous vibrations:
+    startTime: 25 déc. 2026 09 h 27 min 17 s, effect: Waveform{mTimings=[0, 30], mAmplitudes=[0, 255], mRepeat=-1}, originalEffect: Waveform{mTimings=[0, 30], mAmplitudes=[0, -1], mRepeat=-1}, attrs: VibrationAttributes: Usage=TOUCH Flags=0, uid: 10123, opPkg: com.google.android.googlequicksearchbox, reason: null
+    startTime: 25 déc. 2026 09 h 27 min 23 s, effect: Waveform{mTimings=[0, 120, 120, 60], mAmplitudes=[0, 255, 0, 255], mRepeat=-1}, originalEffect: Waveform{mTimings=[0, 120, 120, 60], mAmplitudes=[0, -1, 0, -1], mRepeat=-1}, attrs: VibrationAttributes: Usage=TOUCH Flags=0, uid: 10123, opPkg: com.google.android.googlequicksearchbox, reason: null
+    startTime: 25 déc. 2026 09 h 27 min 55 s, effect: OneShot{mDuration=40, mAmplitude=-1}, originalEffect: null, attrs: VibrationAttributes: Usage=TOUCH Flags=0, uid: 2000, opPkg: simee-x, reason: Shell Command
+  Previous external vibrations:
+--proto
+MAI4AkACYgcI4IvB7qo0YgcIq7fB7qo0YgcI57bD7qo0
+2026-12-25T09:29:22.678-0600

@@ -422,12 +422,15 @@ impl Partition {
     /// Maps `ram` at its guest address ([`GuestRam::base`]), readable, writable and executable, and
     /// keeps it until the partition is deleted: the safe way to give a guest its RAM.
     pub fn map_ram(&self, ram: &Arc<GuestRam>) -> Result<()> {
-        let host = ram.host_range(ram.base(), ram.len() as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
         let mut kept = self.ram.lock().unwrap_or_else(PoisonError::into_inner);
-        // SAFETY: `GuestRam` allocations are page-aligned multiples of 16 KiB, and the Arc pushed
-        // below keeps this one allocated and unmoved until after the partition is deleted.
-        unsafe { self.map(host.as_ptr(), ram.base(), ram.len(), Access::RWX)? };
+        // Kept first: a failure below may leave the regions before it mapped.
         kept.push(Arc::clone(ram));
+        for (gpa, len) in ram.regions() {
+            let host = ram.host_range(gpa, len as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
+            // SAFETY: `GuestRam` regions are page-aligned multiples of 16 KiB, and the Arc pushed above
+            // keeps this one allocated and unmoved until after the partition is deleted.
+            unsafe { self.map(host.as_ptr(), gpa, len, Access::RWX)? };
+        }
         Ok(())
     }
 

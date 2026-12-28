@@ -1106,6 +1106,8 @@ pub fn screen(s: &State) -> El {
     let device = crate::vision_nav::layer(device, s);
     // The dev overlays (#190): inert layers over the screen, nothing when they're off.
     let device = crate::overlays::layer(device, s);
+    // The `highlight` method's shapes (#2525).
+    let device = crate::highlights::layer(device, s);
     // The Accessibility pane's outline of the hovered or selected element (#671).
     let device = crate::a11y_pane::layer(device, s);
     // Option held over a phone or a tablet: the two touch points (#1176).
@@ -1348,7 +1350,8 @@ pub(crate) mod sheet_pixels {
             }
         }
         let mut px = vec![0u8; size.0 as usize * size.1 as usize * 4];
-        let scene = Scene::new(&instances, &rt.text.atlas, &rt.images, size, rt.clear_color());
+        // A scrolled list's rows carry their offset and clip in the frame's spatial nodes.
+        let scene = Scene::new(&instances, &rt.text.atlas, &rt.images, size, rt.clear_color()).spatial_nodes(rt.spatial_nodes());
         paint(&scene, &mut Target::new(&mut px, size.0, size.1), 1).unwrap_or_else(|why| panic!("the CPU painter can't: {why:?}"));
         px
     }
@@ -2148,8 +2151,14 @@ mod tests {
             let info = crate::android_info("lane", sim_core::form_factor::FormFactor::Phone, "android-26;default", DeviceState::Booted);
             s.devices.push(info.clone());
             s.selected = Some("lane".into());
-            let avd =
-                sim_android::Avd { name: "lane".into(), dir: dir.clone(), config: Default::default(), sysdir: dir.clone(), sdk_root: None };
+            let avd = sim_android::Avd {
+                name: "lane".into(),
+                dir: dir.clone(),
+                config: Default::default(),
+                sysdir: dir.clone(),
+                sdk_root: None,
+                features: Default::default(),
+            };
             s.scan.android = Some(sim_android::Device { info, avd: Some(avd), load_error: None, running: Some(advertised(false)) });
         });
         settle(&mut rt);

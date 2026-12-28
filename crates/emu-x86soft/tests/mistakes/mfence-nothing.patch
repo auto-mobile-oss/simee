@@ -1,0 +1,14 @@
+Found by: litmus store_buffering_with_fences
+
+--- a/crates/emu-x86gen/src/alu.rs
++++ b/crates/emu-x86gen/src/alu.rs
+@@ -440,7 +440,8 @@ impl Shape {
+             Op::Nop | Op::Reservednop | Op::Prefetchnta | Op::Prefetcht0 | Op::Prefetcht1 | Op::Prefetcht2 | Op::Prefetchw => {
+                 self.kind = Kind::Nop
+             }
+-            Op::Lfence | Op::Mfence | Op::Sfence => {}
++            Op::Mfence => self.kind = Kind::Nop,
++            Op::Lfence | Op::Sfence => {}
+             Op::Swapgs => self.kind = Kind::SwapGs,
+             Op::Rdtsc | Op::Rdtscp => {
+                 let aux = insn.op() == Op::Rdtscp;

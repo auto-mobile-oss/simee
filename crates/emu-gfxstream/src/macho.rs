@@ -24,6 +24,9 @@ const LC_UUID: u32 = 0x1b;
 const N_STAB: u8 = 0xe0;
 const N_TYPE: u8 = 0x0e;
 const N_SECT: u8 = 0x0e;
+/// Defined in another image, and visible outside this one.
+const N_UNDF: u8 = 0x00;
+const N_EXT: u8 = 0x01;
 const NLIST_64: usize = 16;
 
 fn u32_at(b: &[u8], off: usize, big_endian: bool) -> Option<u32> {
@@ -101,19 +104,32 @@ pub fn dylib_deps(path: &Path) -> std::io::Result<Vec<String>> {
 /// symbol table, private symbols included: `dlsym` finds only exported ones. `None` for a name
 /// that isn't defined there; empty if `path` isn't an arm64 Mach-O with a symbol table.
 pub fn symbols(path: &Path, names: &[&str]) -> std::io::Result<Vec<Option<u64>>> {
+    Ok(symbol_table(path)?.map(|(syms, strs)| find_symbols(&syms, &strs, names)).unwrap_or_default())
+}
+
+/// Whether `path` calls the function `name` (a C name) of another library. `None` if it isn't an arm64
+/// Mach-O with a symbol table.
+pub fn imports(path: &Path, name: &str) -> std::io::Result<Option<bool>> {
+    Ok(symbol_table(path)?.map(|(syms, strs)| {
+        entries(&syms, &strs).any(|(e, n)| e[4] & (N_STAB | N_TYPE) == N_UNDF && e[4] & N_EXT != 0 && n == name.as_bytes())
+    }))
+}
+
+/// The symbol table (`nlist_64` entries) and string table of `path`'s arm64 slice.
+fn symbol_table(path: &Path) -> std::io::Result<Option<(Vec<u8>, Vec<u8>)>> {
     let mut f = std::fs::File::open(path)?;
     let mut head = vec![0u8; 4096];
     let n = read_up_to(&mut f, &mut head)?;
     head.truncate(n);
-    let Some(slice) = arm64_slice(&head) else { return Ok(Vec::new()) };
+    let Some(slice) = arm64_slice(&head) else { return Ok(None) };
     f.seek(SeekFrom::Start(slice))?;
     let mut header = [0u8; MACH_HEADER_64];
     f.read_exact(&mut header)?;
-    let Some(cmds_len) = u32_at(&header, 20, false) else { return Ok(Vec::new()) };
+    let Some(cmds_len) = u32_at(&header, 20, false) else { return Ok(None) };
     let mut image = header.to_vec();
     image.resize(MACH_HEADER_64 + cmds_len as usize, 0);
     f.read_exact(&mut image[MACH_HEADER_64..])?;
-    let Some((symoff, nsyms, stroff, strsize)) = symtab_command(&image) else { return Ok(Vec::new()) };
+    let Some((symoff, nsyms, stroff, strsize)) = symtab_command(&image) else { return Ok(None) };
     let mut read_at = |off: u32, len: usize| -> std::io::Result<Vec<u8>> {
         f.seek(SeekFrom::Start(slice + u64::from(off)))?;
         let mut buf = vec![0u8; len];
@@ -122,7 +138,7 @@ pub fn symbols(path: &Path, names: &[&str]) -> std::io::Result<Vec<Option<u64>>>
     };
     let syms = read_at(symoff, nsyms as usize * NLIST_64)?;
     let strs = read_at(stroff, strsize as usize)?;
-    Ok(find_symbols(&syms, &strs, names))
+    Ok(Some((syms, strs)))
 }
 
 /// The image's `LC_UUID`, from a Mach-O header plus its load commands (a file's, or a loaded
@@ -186,19 +202,23 @@ fn symtab_command(image: &[u8]) -> Option<(u32, u32, u32, u32)> {
     None
 }
 
+/// A symbol table's entries with their C names.
+fn entries<'a>(syms: &'a [u8], strs: &'a [u8]) -> impl Iterator<Item = (&'a [u8; NLIST_64], &'a [u8])> {
+    syms.as_chunks::<NLIST_64>().0.iter().filter_map(|e| {
+        let raw = strs.get(u32_at(e, 0, false)? as usize..)?;
+        let name = &raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())];
+        Some((e, name.strip_prefix(b"_")?))
+    })
+}
+
 /// Looks `names` up in a symbol table (`nlist_64` entries) and its string table: section-defined
 /// symbols only, debugger (stab) entries skipped.
 fn find_symbols(syms: &[u8], strs: &[u8], names: &[&str]) -> Vec<Option<u64>> {
     let mut found = vec![None; names.len()];
-    for e in syms.as_chunks::<NLIST_64>().0 {
-        let ty = e[4];
-        if ty & N_STAB != 0 || ty & N_TYPE != N_SECT {
+    for (e, name) in entries(syms, strs) {
+        if e[4] & N_STAB != 0 || e[4] & N_TYPE != N_SECT {
             continue;
         }
-        let Some(strx) = u32_at(e, 0, false) else { continue };
-        let Some(raw) = strs.get(strx as usize..) else { continue };
-        let name = &raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())];
-        let Some(name) = name.strip_prefix(b"_") else { continue };
         if let Some(i) = names.iter().position(|n| n.as_bytes() == name) {
             found[i] = e[8..16].try_into().ok().map(u64::from_le_bytes);
         }
@@ -342,10 +362,13 @@ pub(crate) mod tests {
         std::fs::write(&path, &image).expect("write");
         let found = symbols(&path, &["private", "exported", "undefined", "missing"]).expect("symbols");
         assert_eq!(found, [Some(0x2000), Some(0x1000), None, None]);
+        let calls = |name| imports(&path, name).expect("imports");
+        assert_eq!(["undefined", "exported", "private", "missing"].map(calls), [Some(true), Some(false), Some(false), Some(false)]);
         // Load-time dependencies still parse with a symbol table present.
         assert!(dylib_deps(&path).expect("deps").is_empty());
         std::fs::write(&path, b"#!/bin/sh\n").expect("write");
         assert!(symbols(&path, &["private"]).expect("not mach-o").is_empty());
+        assert_eq!(imports(&path, "undefined").expect("not mach-o"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

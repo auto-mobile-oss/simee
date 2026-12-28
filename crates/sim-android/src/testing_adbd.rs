@@ -215,7 +215,7 @@ impl Svc<'_> {
         Ok(self.inbox.drain(..len as usize).collect())
     }
 
-    /// `STAT` and `SEND`: what a push does.
+    /// `STAT` and `SEND`, what a push does, and `RECV`, a pull's.
     fn sync(&mut self) -> Io<()> {
         while let Some((id, len)) = self.word()? {
             match &id {
@@ -247,6 +247,14 @@ impl Svc<'_> {
                     }
                     self.dev.adbd.files.lock().unwrap_or_else(|p| p.into_inner()).insert(path, bytes);
                     self.write(b"OKAY\0\0\0\0")?;
+                }
+                b"RECV" => {
+                    let path = String::from_utf8_lossy(&self.data(len)?).into_owned();
+                    let bytes = self.dev.adbd.files.lock().unwrap_or_else(|p| p.into_inner()).get(&path).cloned().unwrap_or_default();
+                    for chunk in bytes.chunks(64 << 10) {
+                        self.write(&[b"DATA", &(chunk.len() as u32).to_le_bytes()[..], chunk].concat())?;
+                    }
+                    self.write(b"DONE\0\0\0\0")?;
                 }
                 other => return Err(format!("sync {other:?}")),
             }

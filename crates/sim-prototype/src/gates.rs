@@ -547,6 +547,25 @@ pub(crate) const DERIVE: Gate = Gate {
     },
 };
 
+pub(crate) const DERIVE_FIRST: Gate = Gate {
+    capability: "prototype_derive_first_v1",
+    fields: |spec, _| {
+        record(spec.get("derive"))
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| entry.as_object().is_some_and(crate::derive::reads_first))
+            .map(|(name, _)| format!("derive.{name}.reduce"))
+            .collect()
+    },
+    message: |fields, r| {
+        format!(
+            "The connected {} does not advertise prototype_derive_first_v1 required by {}. Nothing was shown. Update the connected renderer or repeat over a collection with limit 1.",
+            agent_or_proxy(r),
+            first(fields)
+        )
+    },
+};
+
 pub(crate) const FORMAT: Gate = Gate {
     capability: "prototype_format_v1",
     fields: |spec, _| {
@@ -1255,6 +1274,27 @@ pub(crate) const MENUS: Gate = Gate {
     },
     message: |fields, r| {
         feature_message(fields, r, "prototype_menus_v1", "render the menu or select", "or replace menu/select with buttons and radioGroup")
+    },
+};
+
+/// simee's own (#4073): a long-press menu, and a popover that is a sheet where the window is narrow.
+pub(crate) const CONTEXT_MENU: Gate = Gate {
+    capability: "prototype_context_menu_v1",
+    fields: |spec, _| {
+        node_fields(spec, |node, path, out| {
+            if is_type(node, "contextMenu") || is_type(node, "popover") {
+                out.push(path.to_owned());
+            }
+        })
+    },
+    message: |fields, r| {
+        feature_message(
+            fields,
+            r,
+            "prototype_context_menu_v1",
+            "render the contextMenu or popover",
+            "or use onLongPress with a menu, and a dialog or bottomSheet",
+        )
     },
 };
 

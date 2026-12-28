@@ -3,7 +3,7 @@
 # to `simee serve`, and in its own process) and `adb exec-out screencap -p`, stock's way, against
 # emu and against the SDK emulator. ios-command.sh's method on Android.
 #
-#   scripts/bench/android-command.sh [--image DIR] [--arms "emu stock"] [--calls N] [--settle S]
+#   scripts/bench/android-command.sh [--image DIR] [--arms "emu stock stock-gpu"] [--calls N] [--settle S]
 #                                    [--port N] [--simee BIN] [--rounds N] [--quick] [--out DIR]
 #
 # One AVD (1080x2400@420, 4 vCPUs, 2 GB), deleted at the end. Every arm boots it once uncounted
@@ -13,9 +13,15 @@
 # written to a file:
 #   emu    `simee screenshot <avd> f.png` with SIMEE_SOCKET (forwarded to this run's
 #          `simee serve`, SIMEE_REQUIRE_SERVER=1), the same with SIMEE_IN_PROCESS=1, and
-#          `adb -s emulator-<port> exec-out screencap -p > f.png`
+#          `adb -s emulator-<port> exec-out screencap -p > f.png`; simee's two again as
+#          `simee screenshot <avd> f.jpg --scale 0.5` (screencap can't scale)
 #   stock  `adb -s emulator-<port> exec-out screencap -p > f.png` (simee reads emu's display
-#          socket, which the SDK emulator doesn't have), started with -no-snapshot-load
+#          socket, which the SDK emulator doesn't have), started with -no-snapshot-load and no -gpu
+#          (on a Mac it then draws on the CPU)
+#   stock-gpu  the same with -gpu host, on an AVD of its own
+# Default: "emu stock stock-gpu" on a Mac, "emu stock" elsewhere. The result names the renderer each arm ran.
+#
+# Each picture's size in KB is recorded too.
 #
 # Defaults: --image system-images/android-36/google_apis/arm64-v8a, --port 5724, --simee and emu
 # this checkout's release builds. --quick: one round, 1 call, --settle 15.
@@ -23,7 +29,7 @@
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 image=system-images/android-36/google_apis/arm64-v8a
-arms="emu stock"
+arms=$(android_arms)
 calls=3
 settle=""
 port=5724
@@ -68,23 +74,23 @@ lcd=1080x2400@420
 android_env
 export ANDROID_HOME
 image_dir "$image"
-case " $arms " in *" stock "*) stock_ready ;; *) ;; esac
+arms_ready "$arms"
 bench_refuse_protected_port "$port"
 android_port "$port"
 read -r -a arm_list <<<"$arms"
 for arm in "${arm_list[@]}"; do
-  case $arm in emu | stock) ;; *) bench_die "--arms takes emu and stock, not $arm" ;; esac
+  case $arm in emu | stock | stock-gpu) ;; *) bench_die "--arms takes emu, stock and stock-gpu, not $arm" ;; esac
 done
 bench_start android-command
 emu_ready
 case " $arms " in *" emu "*) simee_ready ;; *) ;; esac
-extra() { [ "$1" = stock ] && echo -no-snapshot-load; }
+extra() { [ "$1" != emu ] && echo -no-snapshot-load; }
 avd="bench-command-$$"
-avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"
+for a in $(arm_avds "$avd" "$arms"); do avd_create "$a" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"; done
 BENCH_ROUND=0
 for arm in "${arm_list[@]}"; do
   # shellcheck disable=SC2046
-  android_boot "$arm" "$avd" "$port" "$BENCH_WORK/first-$arm.log" $(extra "$arm") && bench_log "$arm first boot ${BOOT_S}s (not counted)"
+  android_boot "$arm" "$(arm_avd "$avd" "$arms" "$arm")" "$port" "$BENCH_WORK/first-$arm.log" $(extra "$arm") && bench_log "$arm first boot ${BOOT_S}s (not counted)"
   android_stop "$BOOT_PID" "$port"
 done
 sock_dir
@@ -98,11 +104,12 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   fi
   for arm in "${order[@]}"; do
     # shellcheck disable=SC2046
-    if ! android_boot "$arm" "$avd" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-$arm.log" $(extra "$arm"); then
-      bench_sample "$([ "$arm" = stock ] && echo "SDK emulator: adb screencap" || echo "simee via simee serve")" "screenshot, ms" "no-boot"
+    if ! android_boot "$arm" "$(arm_avd "$avd" "$arms" "$arm")" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-$arm.log" $(extra "$arm"); then
+      bench_sample "$([ "$arm" = emu ] && echo "simee via simee serve" || echo "$(arm_label "$arm"): adb screencap")" "screenshot, ms" "no-boot"
       android_stop "$BOOT_PID" "$port"
       continue
     fi
+    bench_renderer "$(arm_label "$arm")" "$BENCH_WORK/boot-$BENCH_ROUND-$arm.log"
     sleep "$settle"
     sock=""
     if [ "$arm" = emu ]; then
@@ -110,49 +117,59 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       rm -f "$sock"
       serve_start "$BENCH_SIMEE" "$sock"
     fi
-    python3 -I - "$BENCH_ROUND" "$calls" "$arm" "$BENCH_SIMEE" "$sock" "$avd" "$BENCH_ADB" "emulator-$port" "$png" >>"$BENCH_SAMPLES" <<'EOF'
+    python3 -I - "$BENCH_ROUND" "$calls" "$arm" "$BENCH_SIMEE" "$sock" "$avd" "$BENCH_ADB" "emulator-$port" "$png" "$(arm_label "$arm")" >>"$BENCH_SAMPLES" <<'EOF'
 import os, subprocess, sys, time
-rnd, calls, arm, simee, sock, avd, adb, serial, png = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
-base = {k: v for k, v in os.environ.items() if not k.startswith('SIMEE_')}
+rnd, calls, arm, simee, sock, avd, adb, serial, png, label = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
+jpg = png[:-3] + 'jpg'
+half = [simee, 'screenshot', avd, jpg, '--scale', '0.5']
+# The rest of the environment stays as serve_start's server has it: a server answers only a client with the same one.
+base = {k: v for k, v in os.environ.items() if k not in ('SIMEE_SOCKET', 'SIMEE_REQUIRE_SERVER', 'SIMEE_IN_PROCESS')}
 screencap = [adb, '-s', serial, 'exec-out', 'screencap', '-p']
 if arm == 'emu':
     served = dict(base, SIMEE_SOCKET=sock, SIMEE_REQUIRE_SERVER='1')
     alone = dict(base, SIMEE_IN_PROCESS='1')
     arms = [
-        ('simee via simee serve', served, [simee, 'screenshot', avd, png], False),
-        ('simee in its own process', alone, [simee, 'screenshot', avd, png], False),
-        ('emu: adb screencap', base, screencap, True),
+        ('simee via simee serve', 'screenshot', served, [simee, 'screenshot', avd, png], png),
+        ('simee in its own process', 'screenshot', alone, [simee, 'screenshot', avd, png], png),
+        ('emu: adb screencap', 'screenshot', base, screencap, None),
+        ('simee via simee serve', 'half-scale JPEG', served, half, jpg),
+        ('simee in its own process', 'half-scale JPEG', alone, half, jpg),
     ]
 else:
-    arms = [('SDK emulator: adb screencap', base, screencap, True)]
+    arms = [(f'{label}: adb screencap', 'screenshot', base, screencap, None)]
 
-def run(env, argv, to_file):
-    if os.path.exists(png):
-        os.unlink(png)
+# `written`: the file the command writes itself; None for one that prints the PNG.
+def run(env, argv, written):
+    out = written or png
+    if os.path.exists(out):
+        os.unlink(out)
     t = time.perf_counter()
-    if to_file:
-        with open(png, 'wb') as f:
+    if written is None:
+        with open(out, 'wb') as f:
             r = subprocess.run(argv, env=env, stdout=f, stderr=subprocess.PIPE)
     else:
         r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     ms = (time.perf_counter() - t) * 1000
-    ok = r.returncode == 0 and os.path.getsize(png) > 1000 if os.path.exists(png) else False
+    size = os.path.getsize(out) if os.path.exists(out) else 0
+    ok = r.returncode == 0 and size > 1000
     if not ok:
         print(f'{argv[0]} {argv[1:]}: exit {r.returncode}: {r.stderr.decode().strip()}', file=sys.stderr)
-    return ms, ok
+    return ms, size, ok
 
 # One uncounted call of each warms the server's per-device worker and adb's connection.
-for _, env, argv, to_file in arms:
-    run(env, argv, to_file)
+for _, _, env, argv, written in arms:
+    run(env, argv, written)
 for _ in range(calls):
-    for name, env, argv, to_file in arms:
-        ms, ok = run(env, argv, to_file)
-        print(f'{rnd}\t{name}\tscreenshot, ms\t{f"{ms:.1f}" if ok else "failed"}\t{os.getloadavg()[0]:.2f}')
+    for name, metric, env, argv, written in arms:
+        ms, size, ok = run(env, argv, written)
+        print(f'{rnd}\t{name}\t{metric}, ms\t{f"{ms:.1f}" if ok else "failed"}\t{os.getloadavg()[0]:.2f}')
+        if ok:
+            print(f'{rnd}\t{name}\t{metric}, KB\t{size / 1000:.0f}\t{os.getloadavg()[0]:.2f}')
 EOF
     [ -n "$sock" ] && bench_stop_pid "$SERVE_PID"
     android_stop "$BOOT_PID" "$port"
     bench_log "round $BENCH_ROUND $arm done"
   done
 done
-bench_finish "simee via simee serve,simee in its own process,emu: adb screencap,SDK emulator: adb screencap" \
-  "One AVD ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle; each call a new process, timed spawn to exit, the PNG written to a file."
+bench_finish "simee via simee serve,simee in its own process,emu: adb screencap,SDK emulator: adb screencap,SDK emulator (-gpu host): adb screencap" \
+  "One AVD ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle; each call a new process, timed spawn to exit, the picture written to a file."

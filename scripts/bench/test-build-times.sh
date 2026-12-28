@@ -43,7 +43,7 @@ repo=$(cd "$here/../.." && pwd)
 copy=$work/copy
 mkdir -p "$copy/scripts"
 cp -R "$repo/scripts/bench" "$copy/scripts/bench"
-for f in apps/simee/src/main.rs crates/sim-core/src/lib.rs crates/sim-a11y/src/wire.rs crates/sim-body/src/lib.rs crates/sim-recording/src/lib.rs crates/sim-core/src/form_factor.rs; do
+for f in apps/simee/src/main.rs crates/sim-core/src/lib.rs crates/sim-a11y/src/wire.rs crates/sim-body/src/lib.rs crates/sim-recording/src/lib.rs crates/sim-prototype/src/lib.rs crates/sim-core/src/form_factor.rs; do
   mkdir -p "$copy/$(dirname "$f")"
   [ -f "$repo/$f" ] && cp "$repo/$f" "$copy/$f"
 done

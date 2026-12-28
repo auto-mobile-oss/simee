@@ -138,10 +138,11 @@ fn an_empty_input_track_is_an_error_not_an_empty_plan() {
 
 #[test]
 fn letters_and_named_keys_have_sendkeys_names() {
-    assert_eq!(key_name(0x04).as_deref(), Some("a"));
-    assert_eq!(key_name(0x1d).as_deref(), Some("z"));
-    assert_eq!(key_name(0x52).as_deref(), Some("arrow_up"));
-    assert_eq!(key_name(0x1e), None);
+    assert_eq!(sim_core::keys::plan_key(0x04).as_deref(), Some("a"));
+    assert_eq!(sim_core::keys::plan_key(0x1d).as_deref(), Some("z"));
+    assert_eq!(sim_core::keys::plan_key(0x52).as_deref(), Some("arrow_up"));
+    assert_eq!(sim_core::keys::plan_key(0x1e).as_deref(), Some("1"));
+    assert_eq!(sim_core::keys::plan_key(0x65), None);
 }
 
 #[test]

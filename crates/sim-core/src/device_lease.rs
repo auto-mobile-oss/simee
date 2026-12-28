@@ -134,6 +134,16 @@ impl Leases {
         self.devices.is_empty()
     }
 
+    /// How many devices have a holder whose lease hasn't expired.
+    pub fn active(&self, now: u64) -> usize {
+        self.devices.values().filter(|e| e.holder.as_ref().is_some_and(|h| h.expires_ms > now)).count()
+    }
+
+    /// Every device whose lease hasn't expired, with its holder.
+    pub fn holders(&self, now: u64) -> BTreeMap<String, Holder> {
+        self.devices.iter().filter_map(|(d, e)| Some((d.clone(), e.holder.clone().filter(|h| h.expires_ms > now)?))).collect()
+    }
+
     /// Drops every expired holder, and the entries left with no holder and no observer, so a
     /// stale lease stops costing every call a device lookup.
     pub fn sweep(&mut self, now: u64) {
@@ -311,6 +321,17 @@ mod tests {
         let mut l = Leases::default();
         assert_eq!(l.check(D, caller(1, None), true, 0), Ok(()));
         assert_eq!(l.status(D, 0), Status { holder: None, observers: 0 });
+    }
+
+    #[test]
+    fn holders_are_the_leases_that_have_not_expired() {
+        let mut l = Leases::default();
+        l.acquire("a", "alice", None, 1_000, 0).expect("a");
+        l.acquire("b", "bob", Some(7), 5_000, 0).expect("b");
+        l.observe("c", 9).expect("an observer is no holder");
+        let at = |l: &Leases, now| l.holders(now).into_iter().map(|(d, h)| format!("{d}={}", h.owner)).collect::<Vec<_>>();
+        assert_eq!(at(&l, 10), ["a=alice", "b=bob"]);
+        assert_eq!(at(&l, 1_000), ["b=bob"]);
     }
 
     #[test]

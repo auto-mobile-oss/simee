@@ -13,6 +13,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use emu_pciaddr::{CONFIG_LEN, HEADER_LEN, config_byte, config_target, device_byte, merge};
+
 use crate::bus::{MmioDevice, le_value, set_le};
 
 #[derive(Clone, Copy, Debug)]
@@ -96,15 +98,8 @@ impl FnState {
 
     /// A config write of `data` (1, 2 or 4 bytes) at `reg`, merged into its 32-bit word.
     fn write_bytes(&mut self, reg: usize, data: &[u8]) {
-        let v = le_value(data) as u32;
-        if data.len() >= 4 {
-            self.write(reg & !3, v);
-        } else {
-            let shift = (reg & 3) * 8;
-            let mask = ((1u32 << (data.len() * 8)) - 1) << shift;
-            let old = self.read(reg & !3);
-            self.write(reg & !3, (old & !mask) | ((v << shift) & mask));
-        }
+        let old = self.read(reg & !3);
+        self.write(reg & !3, merge(old, reg, data.len(), le_value(data) as u32));
     }
 
     /// The guest-physical address BAR `i` decodes now (both halves of a 64-bit BAR).
@@ -229,8 +224,8 @@ const REG_CAP_PTR: usize = 0x34;
 /// Interrupt line and pin.
 const REG_INTERRUPT: usize = 0x3c;
 /// Where the header ends and capabilities and device registers start.
-const EXT_START: usize = 0x40;
-const EXT_LEN: usize = 0x100 - EXT_START;
+const EXT_START: usize = HEADER_LEN;
+const EXT_LEN: usize = CONFIG_LEN - EXT_START;
 
 impl ConfigSpace {
     pub fn new(f: PciFunction) -> ConfigSpace {
@@ -314,7 +309,6 @@ impl ConfigSpace {
             0x2c => u32::from(self.subsystem.0) | (u32::from(self.subsystem.1) << 16),
             REG_CAP_PTR => u32::from(self.cap_ptr),
             REG_INTERRUPT => u32::from(self.irq_line) | (u32::from(self.irq_pin) << 8),
-            0x100.. => 0,
             EXT_START.. => {
                 let i = reg - EXT_START;
                 u32::from_le_bytes([self.ext[i], self.ext[i + 1], self.ext[i + 2], self.ext[i + 3]])
@@ -326,8 +320,7 @@ impl ConfigSpace {
     /// Reads `data.len()` bytes at `offset`.
     pub fn read(&self, offset: usize, data: &mut [u8]) {
         for (i, b) in data.iter_mut().enumerate() {
-            let at = offset + i;
-            *b = (self.word(at & !3) >> ((at & 3) * 8)) as u8;
+            *b = config_byte(offset, i).map_or(0, |at| (self.word(at.word) >> at.shift) as u8);
         }
     }
 
@@ -335,7 +328,7 @@ impl ConfigSpace {
     pub fn write(&mut self, offset: usize, data: &[u8]) {
         if offset >= EXT_START {
             for (i, &b) in data.iter().enumerate() {
-                let Some(at) = (offset + i).checked_sub(EXT_START).filter(|&at| at < EXT_LEN) else { continue };
+                let Some(at) = device_byte(offset, i) else { continue };
                 let m = self.ext_wmask[at];
                 self.ext[at] = (self.ext[at] & !m) | (b & m);
             }
@@ -417,9 +410,6 @@ pub fn piix3_isa_bridge() -> ConfigSpace {
 /// A function on bus 0: (device, function, config space).
 type Slot = (u8, u8, Arc<dyn PciConfig>);
 
-/// Type 1 config address register: enable bit, then bus, device, function, register.
-const CONFIG_ENABLE: u32 = 1 << 31;
-
 /// Bus 0 behind x86's type 1 config mechanism: the guest writes a function's address to
 /// `0xcf8` and reads or writes its config space through `0xcfc`-`0xcff`.
 ///
@@ -466,12 +456,8 @@ impl PciBus {
     /// The function a config address selects, and the dword-aligned register; `None` with the
     /// enable bit clear, on another bus or at an empty slot.
     fn select(&self, address: u32) -> Option<(Arc<dyn PciConfig>, usize)> {
-        if address & CONFIG_ENABLE == 0 || (address >> 16) & 0xff != 0 {
-            return None;
-        }
-        let dev = ((address >> 11) & 0x1f) as u8;
-        let func = ((address >> 8) & 0x7) as u8;
-        Some((self.find(dev, func)?, (address & 0xfc) as usize))
+        let t = config_target(address)?;
+        Some((self.find(t.dev, t.func)?, usize::from(t.reg)))
     }
 
     /// A 32-bit write to `0xcf8`.
@@ -503,6 +489,8 @@ impl PciBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CONFIG_ENABLE: u32 = 1 << 31;
 
     fn rd(h: &PciHost, off: u64) -> u32 {
         let mut b = [0u8; 4];

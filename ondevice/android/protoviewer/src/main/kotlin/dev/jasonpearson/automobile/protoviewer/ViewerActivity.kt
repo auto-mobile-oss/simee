@@ -38,12 +38,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.lifecycleScope
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeCaptureSupport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCaptureModules
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpClient
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpRequest
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMapModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRemoteImageProvider
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime
@@ -64,6 +67,7 @@ import dev.jasonpearson.automobile.prototype.PrototypeNetwork
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
 import dev.jasonpearson.automobile.prototype.PrototypeStorage
 import dev.jasonpearson.automobile.prototype.ProvideEmbeddedPrototypeHost
+import dev.jasonpearson.automobile.prototype.map.maplibre.MapLibrePrototypeEngine
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -246,7 +250,6 @@ class ViewerActivity : ComponentActivity() {
     ViewerLaunch.open(this, id, relaunch = true)
   }
 
-  // A property, not a function: detekt's TooManyFunctions caps this activity at 11.
   internal val diagnostics: ViewerDiagnostics
     get() =
       ViewerDiagnostics(
@@ -358,12 +361,19 @@ private class ViewerContent(
         PrototypePlatform(
           PrototypeCaptureModules.retain(
             listOfNotNull(
+              // Without a prompt of its own: import refuses location.request, which is sensitive.
               PrototypeLocationModule(AndroidLocationSource(context)),
               PrototypeBiometricModule(AndroidBiometricSource(activity)),
-              // Camera and microphone prompt only when the spec calls permissions.request.
+              PrototypeNotificationsModule(AndroidNotificationSource(activity)),
+              // Camera, microphone and location prompt only when the spec calls
+              // permissions.request.
+              // Nothing here takes a picture or records sound, and docs/protoviewer/privacy.md says
+              // so. A module that does (#4055) must change that page in the same change.
               PrototypePermissionsModule(androidPrototypePermissionSources(activity)),
               secure?.let(::PrototypeSecureStorageModule),
-              PrototypeWebViewModule(webFetcher),
+              PrototypeWebViewModule(webFetcher, outside = webViewOutsideLinks(context)),
+              // Draws `map` nodes with MapLibre over a plain offline style (#4098).
+              PrototypeMapModule(MapLibrePrototypeEngine()),
             ),
             AndroidPrototypeCaptureSupport(context),
           ),

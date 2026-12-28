@@ -9,7 +9,7 @@ class PrototypeWebViewWiringTest {
   private val android =
     generateSequence(File(".").canonicalFile) { it.parentFile }
       .map { it.resolve("android") }
-      .first { it.resolve("settings.gradle.kts").isFile }
+      .first { it.resolve("prototype-compose").isDirectory }
 
   @Test
   fun rendererIsWiredWithoutScriptBridges() {

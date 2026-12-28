@@ -25,6 +25,7 @@ internal class FakeSavedPrototypeStore(private val clock: () -> Long = { 0L }) :
         validated.spec,
         request.specJson,
         request.assets.associate { it.id to it.bytes.copyOf() },
+        media = request.media,
       )
     return SavedPrototypeSaveResult.Saved(request.id, stored.getValue(request.id).slug, replaced)
   }

@@ -37,6 +37,8 @@ struct FakePort {
     missing: Vec<Value>,
     /// What every wait answers instead, when set.
     wait_error: Option<PortError>,
+    /// What the port was asked to resolve, in order.
+    resolved: Vec<Resolve>,
 }
 
 impl FakePort {
@@ -50,13 +52,15 @@ impl FakePort {
             cancel_at: None,
             missing: Vec::new(),
             wait_error: None,
+            resolved: Vec::new(),
         }
     }
 }
 
 impl StepPort for FakePort {
     fn resolve(&mut self, resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
-        let Resolve::Wait { selector, timeout_ms } = resolve else { return Ok(()) };
+        self.resolved.push(resolve.clone());
+        let Resolve::Wait { selector, timeout_ms, .. } = resolve else { return Ok(()) };
         if let Some(e) = &self.wait_error {
             return Err(e.clone());
         }
@@ -65,6 +69,11 @@ impl StepPort for FakePort {
             return Err(failed("no match"));
         }
         Ok(())
+    }
+
+    /// A search is one swipe of the method that finds the element at once.
+    fn search(&mut self, method: &str, _resolve: &Resolve) -> Searched {
+        Searched { outcome: self.call(method, json!({"lookFor": true})), swipes: 1 }
     }
 
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
@@ -112,12 +121,15 @@ fn the_whole_corpus_passes_when_every_call_succeeds() {
         if path.extension().is_none_or(|e| e != "yaml") {
             continue;
         }
-        let plan = Plan::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let plan = Plan::parse(&text).unwrap();
         // The plans with a tool simee has no method for stop at mapping, as their own test pins.
         let Ok(mapped) = plan.map(Some(crate::plan::PlanPlatform::Ios)) else { continue };
         let (clock, log) = fixtures();
         let mut port = FakePort::new(&clock, &log);
-        let opts = RunOptions { secret_parameters: plan.secret_parameters.clone(), ..RunOptions::default() };
+        // Every placeholder the plan names has a value.
+        let params = text.split("${").skip(1).filter_map(|t| t.split_once('}')).map(|(n, _)| (n.to_owned(), "Ada".to_owned())).collect();
+        let opts = RunOptions { secret_parameters: plan.secret_parameters.clone(), params, ..RunOptions::default() };
         // A step that expects to fail needs its call to fail: the fake refuses that one call.
         for (i, step) in mapped.iter().enumerate().filter(|(_, s)| s.expect_fail) {
             let method = step.calls[0].method;
@@ -199,6 +211,45 @@ fn expect_passes_on_a_match_and_not_contains_fails_on_one() {
     assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Passed);
     port.results.insert("observe", json!({"text": "Login Error"}));
     assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Failed);
+}
+
+/// #5110: `expect` and `when` looked for the text `${user}` itself, so a `notContains` always held.
+#[test]
+fn placeholders_are_filled_in_expect_and_when() {
+    let with = |user: &str| RunOptions { params: [("user".to_string(), user.to_string())].into(), ..RunOptions::default() };
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.results.insert("observe", json!({"text": "Hello Ada"}));
+
+    let has = steps("  - tool: observe\n    expect: { contains: 'Hello ${user}' }\n");
+    assert_eq!(exec(&has, &with("Ada"), &mut port, &clock).outcome, Outcome::Passed);
+    assert_eq!(exec(&has, &with("Bob"), &mut port, &clock).outcome, Outcome::Failed);
+    let lacks = steps("  - tool: observe\n    expect: { notContains: '${user}' }\n");
+    assert_eq!(exec(&lacks, &with("Ada"), &mut port, &clock).outcome, Outcome::Failed);
+    assert_eq!(exec(&lacks, &with("Bob"), &mut port, &clock).outcome, Outcome::Passed);
+
+    let mut second = |when: &str, user: &str| {
+        let s = steps(&format!("  - tool: observe\n  - tool: homeScreen\n    when: {{ {when}: 'Hello ${{user}}' }}\n"));
+        exec(&s, &with(user), &mut port, &clock).steps[1].status
+    };
+    assert_eq!((second("contains", "Ada"), second("contains", "Bob")), (StepStatus::Passed, StepStatus::Skipped));
+    assert_eq!((second("notContains", "Ada"), second("notContains", "Bob")), (StepStatus::Skipped, StepStatus::Passed));
+}
+
+#[test]
+fn a_placeholder_without_a_value_in_expect_or_when_fails_its_step() {
+    for yaml in [
+        "  - tool: homeScreen\n    expect: { contains: '${user}' }\n",
+        "  - tool: homeScreen\n    expect: { notContains: '${user}' }\n",
+        "  - tool: homeScreen\n    when: { contains: '${user}' }\n",
+        "  - tool: homeScreen\n    when: { notContains: '${user}' }\n",
+    ] {
+        let (clock, log) = fixtures();
+        let mut port = FakePort::new(&clock, &log);
+        let rec = exec(&steps(yaml), &RunOptions::default(), &mut port, &clock);
+        assert_eq!((rec.outcome, log.borrow().len()), (Outcome::Failed, 0), "{yaml}");
+        assert!(format!("{rec:?}").contains("`${user}` has no value"), "{rec:?}");
+    }
 }
 
 #[test]
@@ -293,6 +344,50 @@ fn typed_text_and_secret_values_are_redacted_in_the_record() {
 }
 
 #[test]
+fn a_secret_that_is_a_number_by_the_time_it_is_sent_is_redacted() {
+    // #5124: `x: ${N}` is a number in the call.
+    let mut plan = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    x: ${N}\n    y: 7\n").expect("a plan");
+    let params = BTreeMap::from([("N".to_string(), "4711".to_string())]);
+    plan.fill_typed(&params);
+    let s = plan.map(Some(crate::plan::PlanPlatform::Android)).expect("maps");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let opts = RunOptions { params, secret_parameters: vec!["N".into()], ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(log.borrow()[0].1["x"], 4711);
+    assert_eq!((&rec.steps[0].calls[0].args["x"], &rec.steps[0].calls[0].args["y"]), (&Value::from(REDACTED), &Value::from(7)));
+}
+
+#[test]
+fn every_content_argument_is_redacted_from_the_record_by_the_shared_list() {
+    // `inputText` with an IME action is a `type` call and a `key` call: the key's usage is a
+    // character of typed text when a PIN is pressed key by key (#4625).
+    let s = steps("  - tool: inputText\n    text: plain words\n    imeAction: go\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    let calls = &rec.steps[0].calls;
+    let key = calls.iter().find(|c| c.method == "key").expect("the IME action's key call");
+    assert_eq!(key.args["usage"], REDACTED);
+    let sent = log.borrow().iter().find(|(m, _)| m == "key").map(|(_, a)| a["usage"].clone()).expect("sent");
+    assert!(sent.is_number(), "the port got the real usage: {sent}");
+    // The record's arguments are the shared list's, so a method it names loses the same fields.
+    let redactor = Redactor::new(&RunOptions::default());
+    for (method, field) in [
+        ("notification_post", "title"),
+        ("notification_post", "text"),
+        ("settings", "value"),
+        ("intent", "extras"),
+        ("audio_synthesize", "text"),
+    ] {
+        let args = json!({"device": "d", field: {"k": "hunter2-made-up"}});
+        let out = redactor.call_args(method, &args);
+        assert_eq!(out[field], REDACTED, "{method}.{field}");
+        assert_eq!(out["device"], "d", "{method}: the rest stays");
+    }
+}
+
+#[test]
 fn typed_text_is_redacted_without_any_secret_parameter() {
     let s = steps("  - tool: inputText\n    text: plain words\n");
     let (clock, log) = fixtures();
@@ -339,8 +434,16 @@ fn unknown_placeholders_stay_and_resolve_fills_the_arguments() {
     let mut port = Filling(log.clone());
     let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
     let rec = run(&s, &RunOptions::default(), &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
+    // A name with no value fails the step before anything is sent (#4855).
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert!(log.borrow().is_empty());
+    assert!(format!("{rec:?}").contains("`${nope}` has no value"), "{rec:?}");
+    let with = RunOptions { params: [("nope".to_string(), "Login".to_string())].into(), ..RunOptions::default() };
+    let rec = run(&s, &with, &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
     assert_eq!(rec.outcome, Outcome::Passed);
     assert_eq!(log.borrow()[0].1["x"], 5);
+    // What isn't a parameter's name is text.
+    assert_eq!(first_unfilled("a ${b c} ${} ${", &BTreeMap::new()), None);
     assert_eq!(fill("a ${nope} ${", &BTreeMap::new()), "a ${nope} ${");
 }
 
@@ -379,6 +482,26 @@ fn retries_parse_and_are_bounded() {
     assert!(Plan::parse("name: t\nsteps:\n  - tool: observe\n    retries: x\n").is_err());
     // `retries` is a step key, not a tool parameter the mapping would call ignored.
     assert!(s[0].ignored.is_empty());
+}
+
+#[test]
+fn a_parameter_in_an_elements_selector_is_filled_before_the_port_looks_for_it() {
+    let s = steps(
+        "  - tool: tapOn\n    text: ${who}\n  - tool: observe\n    waitFor:\n      text: Hi ${who}\n      timeout: 700\n  - tool: highlight\n    text: ${who}\n",
+    );
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let opts = RunOptions { params: [("who".to_string(), "Ada".to_string())].into(), ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed, "{rec:?}");
+    let ada = || json!({"text": "Ada"}).as_object().unwrap().clone();
+    assert!(matches!(&port.resolved[0], Resolve::Element { selector, .. } if *selector == ada()), "{:?}", port.resolved);
+    assert!(
+        matches!(&port.resolved[1], Resolve::Wait { selector, timeout_ms: 700, .. } if selector["text"] == "Hi Ada"),
+        "{:?}",
+        port.resolved
+    );
+    assert!(matches!(&port.resolved[2], Resolve::ShapeBounds { selector } if *selector == ada()), "{:?}", port.resolved);
 }
 
 #[test]
@@ -443,17 +566,62 @@ fn an_expectation_takes_its_own_timeout() {
     assert_eq!((rec.outcome, rec.steps[0].end_ms), (Outcome::Failed, 310));
 }
 
+/// AutoMobile warns about a type it doesn't evaluate and goes on.
 #[test]
-fn an_unknown_or_unsupported_expectation_type_fails_by_name() {
-    for (kind, want) in
-        [("bogus", "unknown expectation type `bogus`"), ("hasAccessibilityIssues", "`hasAccessibilityIssues` is unsupported")]
-    {
-        let s = steps(&format!("  - tool: homeScreen\n    expectations:\n      - type: {kind}\n"));
+fn an_unsupported_expectation_type_is_recorded_and_the_step_goes_on() {
+    let s = steps("  - tool: homeScreen\n    expectations:\n      - type: hasAccessibilityIssues\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed);
+    let e = &rec.steps[0].expectations[0];
+    assert!(!e.passed && e.error.as_deref().is_some_and(|m| m.contains("was not evaluated")), "{e:?}");
+}
+
+/// AutoMobile's reader is YAML 1.2, where these words aren't booleans.
+#[test]
+fn a_word_yaml_1_1_took_for_a_boolean_is_text() {
+    for word in ["No", "Yes", "On", "Off", "n", "y"] {
+        let s = steps(&format!("  - tool: tapOn\n    text: {word}\n"));
+        let Some(Resolve::Element { selector, .. }) = &s[0].calls[0].resolve else { panic!("{word}: {:?}", s[0]) };
+        assert_eq!(selector["text"], *word);
+    }
+}
+
+#[test]
+fn expectations_wait_for_absence_and_for_text() {
+    let s = steps(
+        "  - tool: homeScreen\n    expectations:\n      - type: elementAbsent\n        selector: {text: Loading}\n      - type: textEquals\n        selector: {testTag: n}\n        text: '3'\n      - type: textContains\n        text: item\n",
+    );
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Passed);
+    let shown = |text: &str, exact: bool| Some(Shown { text: text.into(), exact });
+    let waits: Vec<(Value, bool, Option<Shown>)> = port
+        .resolved
+        .iter()
+        .filter_map(|r| match r {
+            Resolve::Wait { selector, gone, shown, .. } => Some((Value::Object(selector.clone()), *gone, shown.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        waits,
+        [
+            (json!({"text": "Loading"}), true, None),
+            (json!({"testTag": "n"}), false, shown("3", true)),
+            (json!({}), false, shown("item", false))
+        ]
+    );
+    for bad in [
+        "      - type: textEquals\n",
+        "      - type: elementAbsent\n",
+        "      - type: textEquals\n        selector: {text: a}\n        text: b\n",
+    ] {
+        let s = steps(&format!("  - tool: homeScreen\n    expectations:\n{bad}"));
         let (clock, log) = fixtures();
         let mut port = FakePort::new(&clock, &log);
-        let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
-        assert_eq!(rec.outcome, Outcome::Failed);
-        assert!(rec.error.unwrap().contains(want), "{kind}");
+        assert_eq!(exec(&s, &RunOptions::default(), &mut port, &clock).outcome, Outcome::Failed, "{bad}");
     }
 }
 
@@ -794,4 +962,92 @@ fn an_optional_section_that_times_out_is_skipped_and_its_track_goes_on() {
     assert_eq!(rec.steps[0].status, StepStatus::Skipped);
     assert_eq!(sec(&rec.steps[0]).wait_ms, 500);
     assert_eq!(rig.urls(), ["a-after"]);
+}
+
+#[test]
+fn a_look_for_step_runs_through_the_ports_search_and_records_one_call() {
+    struct Searching(Rc<RefCell<Vec<(String, Resolve)>>>);
+    impl StepPort for Searching {
+        fn call(&mut self, method: &str, _: Value) -> Result<Value, PortError> {
+            panic!("the executor sent `{method}` itself");
+        }
+        fn search(&mut self, method: &str, resolve: &Resolve) -> Searched {
+            self.0.borrow_mut().push((method.to_string(), resolve.clone()));
+            Searched { outcome: Ok(json!({"found": true, "swipes": 3})), swipes: 3 }
+        }
+    }
+    let s = steps(
+        "  - tool: swipeOn\n    direction: ${way}\n    expect:\n      contains: '\"found\":true'\n    lookFor:\n      text: ${row}\n      maxTime: 5000\n",
+    );
+    let seen = Rc::default();
+    let mut port = Searching(Rc::clone(&seen));
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let opts = RunOptions {
+        params: [("way", "up"), ("row", "Row 9")].map(|(k, v)| (k.to_string(), v.to_string())).into(),
+        ..RunOptions::default()
+    };
+    let rec = run(&s, &opts, &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Passed, "{:?}", rec.error);
+    // The port got the search with its placeholders filled; the record has the one call.
+    let seen = seen.borrow();
+    let (method, Resolve::Gesture { direction, look_for, max_time_ms, .. }) = &seen[0] else { panic!("a gesture") };
+    assert_eq!((method.as_str(), direction.as_str(), *max_time_ms), ("swipe", "up", Some(5000)));
+    assert_eq!(look_for.as_ref().unwrap()["text"], "Row 9");
+    let calls = &rec.steps[0].calls;
+    assert_eq!((calls.len(), calls[0].method.as_str(), calls[0].args["swipes"].clone()), (1, "swipe", json!(3)));
+    assert_eq!(calls[0].args["lookFor"], json!({"text": "Row 9"}));
+}
+
+#[test]
+fn a_port_that_cannot_search_fails_a_look_for_step_and_a_plain_swipe_still_goes() {
+    let (clock, log) = fixtures();
+    struct Plain(Log);
+    impl StepPort for Plain {
+        fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
+            self.0.borrow_mut().push((method.to_string(), args));
+            Ok(Value::Null)
+        }
+    }
+    let s = steps("  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: x\n");
+    let mut port = Plain(log.clone());
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let rec = run(&s, &RunOptions::default(), &mut ports, &mut clock.clone(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert!(rec.steps[0].error.as_deref().is_some_and(|e| e.contains("can't run `lookFor`")), "{:?}", rec.steps[0].error);
+    assert!(log.borrow().is_empty());
+    // Without `lookFor`, a swipe is one call, as before.
+    let s = steps("  - tool: swipeOn\n    direction: up\n");
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let rec = run(&s, &RunOptions::default(), &mut ports, &mut clock.clone(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Passed);
+    assert_eq!(log.borrow().len(), 1);
+}
+
+#[test]
+fn a_look_for_search_that_fails_still_records_its_call_and_redacts_a_secret_in_it() {
+    struct Missing;
+    impl StepPort for Missing {
+        fn call(&mut self, method: &str, _: Value) -> Result<Value, PortError> {
+            panic!("the executor sent `{method}` itself");
+        }
+        fn search(&mut self, _: &str, _: &Resolve) -> Searched {
+            Searched { outcome: Err(PortError::Failed("text hunter2 not found after 4 swipes".into())), swipes: 4 }
+        }
+    }
+    let s = steps("  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: ${PASSWORD}\n");
+    let mut ports = Ports { default: &mut Missing, devices: BTreeMap::new() };
+    let opts = RunOptions {
+        params: [("PASSWORD".to_string(), "hunter2".to_string())].into(),
+        secret_parameters: vec!["PASSWORD".into()],
+        ..RunOptions::default()
+    };
+    let rec = run(&s, &opts, &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Failed);
+    // What was tried is on the record, with the secret out of the call and out of the error.
+    let calls = &rec.steps[0].calls;
+    assert_eq!((calls.len(), calls[0].args["swipes"].clone()), (1, json!(4)));
+    assert_eq!(calls[0].args["lookFor"], json!({"text": REDACTED}));
+    let error = rec.steps[0].error.clone().unwrap();
+    assert!(error.contains("not found after 4 swipes") && !error.contains("hunter2"), "{error}");
+    assert!(!format!("{rec:?}").contains("hunter2"), "the record never holds the secret");
 }

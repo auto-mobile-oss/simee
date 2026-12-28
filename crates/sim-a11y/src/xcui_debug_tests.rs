@@ -167,3 +167,53 @@ fn a_dump_without_a_subtree_or_a_window_frame_is_refused() {
     assert!(parse("Attributes: Application").expect_err("refused").contains("window frame"));
     assert!(parse("Element subtree:\n →Application, 0x1\n    Window, 0x2\n").is_err());
 }
+
+// ---- Secure fields (#4622) -----------------------------------------------------------------------
+
+/// A made-up password, long enough to find anywhere in a serialized tree.
+const SECRET: &str = "zebra-Quartz-42";
+
+fn dump_of(fields: &str) -> String {
+    format!(
+        "Element subtree:\n →Application, 0x1, pid: 7, label: 'Login'\n    Window, 0x2, {{{{0.0, 0.0}}, {{100.0, 200.0}}}}\n      {fields}\nPath to element:\n →Application, 0x9\n"
+    )
+}
+
+fn secure_field(fields: &str) -> A11yNode {
+    let tree = parse(&dump_of(&format!("SecureTextField, 0x3, {{{{1.0, 2.0}}, {{50.0, 20.0}}}}{fields}"))).expect("parses");
+    let json = serde_json::to_string(&tree).expect("serializes");
+    assert!(!json.contains(SECRET), "the secret is in the serialized tree: {json}");
+    all(&tree).into_iter().find(|n| n.native.get("type") == Some(&json!("SecureTextField"))).expect("the field").clone()
+}
+
+#[test]
+fn a_secure_fields_quoted_value_is_one_bullet_per_character_and_never_the_label() {
+    let n = secure_field(&format!(", identifier: 'pw', value: '{SECRET}'"));
+    assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(SECRET.len()).as_str()));
+    assert_eq!((n.label, n.identifier.as_deref()), (None, Some("pw")), "the value is not the label's fallback");
+    assert_eq!((&n.native["flags"], &n.native["automation_type"]), (&json!(["password"]), &json!(50)), "the marks every iOS reader gives");
+}
+
+#[test]
+fn a_secure_fields_bare_value_is_masked_and_its_label_kept() {
+    let n = secure_field(&format!(", label: 'Password', value: {SECRET}, Focused"));
+    assert_eq!((n.label.as_deref(), n.value.as_deref()), (Some("Password"), Some("\u{2022}".repeat(SECRET.len()).as_str())));
+}
+
+#[test]
+fn a_secure_field_counts_graphemes_and_reads_empty_when_empty_or_showing_its_placeholder() {
+    assert_eq!(secure_field(", value: '👨‍👩‍👧x'").value.as_deref(), Some("\u{2022}\u{2022}"));
+    assert_eq!(secure_field(", value: ''").value, None);
+    assert_eq!(secure_field(", placeholderValue: 'Password'").value, None);
+    assert_eq!(secure_field(", value: 'Password', placeholderValue: 'Password'").value, None, "the placeholder showing is empty");
+    let typed = secure_field(&format!(", value: '{SECRET}', placeholderValue: 'Password'"));
+    assert_eq!(typed.value.as_deref().map(|v| v.chars().count()), Some(SECRET.len()));
+}
+
+#[test]
+fn a_fields_that_is_not_secure_keeps_its_text() {
+    let tree = parse(&dump_of(&format!("TextField, 0x3, {{{{1.0, 2.0}}, {{50.0, 20.0}}}}, value: '{SECRET}'"))).expect("parses");
+    let field = all(&tree).into_iter().find(|n| n.role == Role::TextField).expect("field").clone();
+    assert_eq!((field.value.as_deref(), field.label.as_deref()), (Some(SECRET), Some(SECRET)));
+    assert!(!field.native.contains_key("flags") && !field.native.contains_key("automation_type"));
+}

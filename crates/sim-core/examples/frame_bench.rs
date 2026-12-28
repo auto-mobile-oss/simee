@@ -4,8 +4,9 @@
 //!     cargo run --release -p simee-core --example frame_bench [image.png ...]
 use std::time::Instant;
 
-use simee_core::frame::{Frame, RgbFrame, encode_png};
+use simee_core::frame::{Frame, encode_png};
 use simee_core::pixels::{PixelFormat, downscale, to_rgba};
+use simee_core::shot::{hash_rows, rgba_and_hash};
 
 fn main() {
     let paths: Vec<String> = std::env::args().skip(1).collect();
@@ -109,23 +110,15 @@ fn bench(name: &str, w: u32, h: u32, rgba: Vec<u8>, conversions: bool) {
         }
     }
     if conversions {
-        // The screenshot's stages from a BGRA surface: the old two conversions, then the one pass.
+        // An iPhone screenshot's stages from a BGRA surface: the read under its lock, then the PNG.
         let bgra: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
         let (wu, hu) = (w as usize, h as usize);
-        time("old: BGRA->RGBA + encode_png", 10, &mut || {
-            let rgba = to_rgba(&bgra, wu, hu, wu * 4, PixelFormat::Bgrx).expect("rgba");
+        time("hash (is it the kept screen?)", 20, &mut || hash_rows(&bgra, wu * 4, hu, wu * 4).map_or(0, |_| bgra.len()));
+        time("BGRA->RGBA + hash", 20, &mut || rgba_and_hash(&bgra, wu, hu, wu * 4).expect("rgba").0.len());
+        time("BGRA->RGBA + hash + encode_png", 10, &mut || {
+            let (rgba, _) = rgba_and_hash(&bgra, wu, hu, wu * 4).expect("rgba");
             encode_png(&Frame { width: w, height: h, rgba }).expect("png").len()
         });
-        time("new: BGRA->RGB + encode", 10, &mut || {
-            RgbFrame::from_bgra(&bgra, wu, hu, wu * 4).expect("rgb").encode_png().expect("png").0.len()
-        });
-        let (mut convert, mut deflate) = (0.0, 0.0);
-        for _ in 0..10 {
-            let (_, stages) = RgbFrame::from_bgra(&bgra, wu, hu, wu * 4).expect("rgb").encode_png().expect("png");
-            convert += stages.convert.as_secs_f64() * 100.0;
-            deflate += stages.deflate.as_secs_f64() * 100.0;
-        }
-        println!("{:<34} convert {convert:.2} ms, deflate+write {deflate:.2} ms (mean of 10)", "new stages");
     }
     let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let frame = Frame { width: w, height: h, rgba };

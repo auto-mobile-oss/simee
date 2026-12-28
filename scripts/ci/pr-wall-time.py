@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Pull-request wall time to ci-ok, and each job's queue wait and run time (#3428).
+"""Wall time to ci-ok of pull requests or of pushes to main, and each job's queue wait and run time (#3428).
 
-    python3 -I scripts/ci/pr-wall-time.py [--runs N | --since YYYY-MM-DD] [--json]
+    python3 -I scripts/ci/pr-wall-time.py [--event push] [--runs N | --since TIME [--until TIME]] [--json]
     python3 -I scripts/ci/pr-wall-time.py --from DIR [--json]
 
 Live, it reads `gh api` for the last N successful pull-request runs of ci.yml (or those created
-since a date) and each run's `jobs?filter=latest`. Offline (`--from DIR`) it reads `runs.json`
+since a date or time; with `--event push`, of main's pushes) and each run's `jobs?filter=latest`. Offline (`--from DIR`) it reads `runs.json`
 (the `workflow_runs` array, or the whole answer) and `jobs-<run id>.json` (the `jobs` array, or the
 whole answer) saved from the same calls.
 
@@ -14,6 +14,9 @@ Definitions follow docs/build.md "Comparing a CI change": wall time runs from th
 `completed_at` minus `started_at`. A skipped job (conclusion `skipped`, or started == completed) is
 left out. The longest and last jobs are named among the jobs that are not tiny ones (a run that ran
 only tiny jobs names one of them).
+
+The runs are also split by what the change reached, read from the jobs that did work: `windows` (the Windows jobs
+ran), `mac` (else `lint-test` did), `rust` (else `linux` did more than decide its scope) or `docs/scripts`.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +31,7 @@ REPO = "auto-mobile-oss/simee"
 WORKFLOW = "ci.yml"
 FINAL_JOB = "ci-ok"
 # Jobs that are a few seconds of bookkeeping, never "the job that took longest".
-TINY = ("plan", "runner-scope", "mac-route", "checks", "ci-ok")
+TINY = ("plan", "runner-scope", "mac-route", "checks", "ci-ok", "cache-usage")
 TINY_PREFIXES = ("mac-runner-",)
 
 
@@ -67,10 +70,21 @@ def analyze(run_id, jobs):
     return {
         "run": run_id,
         "wall": ts(final["completed_at"]) - first,
+        "kind": kind(rows),
         "jobs": [{k: r[k] for k in ("name", "queue", "run")} for r in rows],
         "last_job": last["name"] if last else None,
         "longest_job": longest["name"] if longest else None,
     }
+
+
+def kind(jobs):
+    """What the change reached, from the jobs that did work (a scoped-out Linux job takes under 45 s)."""
+    ran = {j["name"].split(" ")[0]: j["run"] for j in sorted(jobs, key=lambda j: j["run"])}
+    if "windows" in ran:
+        return "windows"
+    if "lint-test" in ran:
+        return "mac"
+    return "rust" if ran.get("linux", 0) >= 45 else "docs/scripts"
 
 
 def pct(values, q):
@@ -103,7 +117,15 @@ def summarize(reports):
         }
         for name, v in per_job.items()
     }
-    return {"runs": len(reports), "wall": stats([r["wall"] for r in reports]), "jobs": jobs}
+    kinds = {}
+    for r in reports:
+        kinds.setdefault(r["kind"], []).append(r["wall"])
+    return {
+        "runs": len(reports),
+        "wall": stats([r["wall"] for r in reports]),
+        "kinds": {k: {"runs": len(v), "wall": stats(v)} for k, v in kinds.items()},
+        "jobs": jobs,
+    }
 
 
 def fmt(seconds):
@@ -118,6 +140,8 @@ def table(reports, summary):
     w = summary["wall"]
     if w:
         out.append(f"{'median':<13}{fmt(w['median']):>8}   p90 {fmt(w['p90'])}  over {summary['runs']} runs")
+    for k, v in sorted(summary["kinds"].items(), key=lambda kv: -kv[1]["wall"]["median"]):
+        out.append(f"  {k:<11}{fmt(v['wall']['median']):>8}   p90 {fmt(v['wall']['p90'])}  over {v['runs']} runs")
     out.append("")
     out.append(f"{'job':<24}{'runs':>5}{'queue med':>11}{'queue p90':>11}{'run med':>9}{'run p90':>9}{'last':>6}{'longest':>8}")
     for name, j in sorted(summary["jobs"].items(), key=lambda kv: -kv[1]["run"]["median"]):
@@ -137,9 +161,11 @@ def gh(path, jq, extra=()):
 
 
 def live(args):
-    query = f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=pull_request&status=success&per_page={min(args.runs, 100)}"
+    query = f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event={args.event}&status=success&per_page={min(args.runs, 100)}"
+    if args.event == "push":
+        query += "&branch=main"
     if args.since:
-        query += f"&created=%3E%3D{args.since}"
+        query += f"&created={args.since}..{args.until or '*'}"
     runs = gh(query, ".workflow_runs[]", ["--paginate"] if args.since or args.runs > 100 else [])
     if not args.since:
         runs = runs[: args.runs]
@@ -164,13 +190,17 @@ def offline(directory):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--runs", type=int, default=20, help="last N successful pull-request runs (default 20)")
-    ap.add_argument("--since", help="runs created on or after this date (YYYY-MM-DD); replaces --runs")
+    ap.add_argument("--event", choices=("pull_request", "push"), default="pull_request", help="push: main's runs")
+    ap.add_argument("--runs", type=int, default=20, help="last N successful runs (default 20)")
+    ap.add_argument("--since", help="runs created on or after this date or UTC time (2026-12-24T04:00:00Z); replaces --runs")
+    ap.add_argument("--until", help="with --since, runs created up to this date or time")
     ap.add_argument("--from", dest="source", metavar="DIR", help="read runs.json and jobs-<id>.json from DIR, not gh")
     ap.add_argument("--json", action="store_true", help="print JSON, not a table")
     args = ap.parse_args(argv)
     if args.runs < 1:
         ap.error("--runs must be at least 1")
+    if args.until and not args.since:
+        ap.error("--until needs --since")
     pairs = offline(args.source) if args.source else live(args)
     reports = [r for r in (analyze(i, jobs) for i, jobs in pairs) if r]
     if not reports:

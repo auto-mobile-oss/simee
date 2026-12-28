@@ -1,6 +1,7 @@
 # The on-device iOS build with Bazel (docs/bazel.md "On-device iOS"): the placeholder app and its
 # empty UI-test bundle (project.yml; the e2e harness's iOS fixture), and the SDK port contract
-# sdk-wire's tests read beside this directory. CtrlProxy's runner is in control-proxy/.
+# sdk-wire's tests read beside this directory. CtrlProxy's runner is in control-proxy/, and
+# AutoMobile's fixture apps (FIXTURES.md) in a directory each.
 
 load("@rules_apple//apple:ios.bzl", "ios_application", "ios_ui_test")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
@@ -10,6 +11,18 @@ filegroup(
     name = "test_data",
     srcs = ["sdk-port-contract.json"],
     visibility = ["//ondevice/ios:__subpackages__"],
+)
+
+# The fixture apps scripts/ondevice-build.sh copies to its output and automobile-harness.sh installs.
+filegroup(
+    name = "fixtures",
+    srcs = [
+        "//ondevice/ios/CameraPosterInjection:CameraFixture",
+        "//ondevice/ios/CarPlayFixture",
+        "//ondevice/ios/FilesFixture",
+        "//ondevice/ios/Playground",
+        "//ondevice/ios/UserDefaultsProbe",
+    ],
 )
 
 IOS_MINIMUM_OS = "17.0"

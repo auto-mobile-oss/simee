@@ -221,6 +221,8 @@ pub struct Inspector {
     strikes: Mutex<HashMap<String, Vec<Instant>>>,
     /// Bytes kept of each request and response body.
     pub body_limit: usize,
+    /// How a `fail: tls` rule fails a handshake ([`Inspector::failing_untrusted`]).
+    pub(crate) untrusted: bool,
 }
 
 impl std::fmt::Debug for Inspector {
@@ -247,6 +249,7 @@ impl Inspector {
             pinned: Mutex::new(HashSet::new()),
             strikes: Mutex::new(HashMap::new()),
             body_limit: body_limit.max(1),
+            untrusted: false,
         }
     }
 
@@ -268,6 +271,25 @@ impl Inspector {
             m.insert(host, k.clone());
         }
         Ok(k)
+    }
+
+    /// Fails a `fail: tls` handshake with a certificate nobody trusts, not an alert. Android's
+    /// `HttpURLConnection` takes any other failure as the proxy's and goes to the origin
+    /// directly. iOS keeps the alert, which `URLSession` reports as `secureConnectionFailed`.
+    #[must_use]
+    pub fn failing_untrusted(mut self, on: bool) -> Self {
+        self.untrusted = on;
+        self
+    }
+
+    /// A certificate for `host` that signs itself.
+    pub(crate) fn stranger(&self, host: &str) -> Result<Arc<CertifiedKey>, String> {
+        let other = |e: rcgen::Error| format!("making a certificate for {host}: {e}");
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(other)?;
+        let cert = CertificateParams::new(vec![host.to_owned()]).and_then(|p| p.self_signed(&key)).map_err(other)?;
+        let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        let signing = self.provider.key_provider.load_private_key(der).map_err(|e| format!("loading the key for {host}: {e}"))?;
+        Ok(Arc::new(CertifiedKey::new(vec![cert.der().clone()], signing)))
     }
 
     /// Leaf certificates cached.

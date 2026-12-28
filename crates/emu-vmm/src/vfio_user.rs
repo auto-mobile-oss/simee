@@ -510,6 +510,13 @@ impl Function for GoldfishAs {
     fn guest_ram(&mut self, ram: Arc<GuestRam>) {
         let _ = self.ram.set(ram);
     }
+
+    /// A guest that reboots under QEMU keeps this device, and may not have closed what it had open.
+    fn reset(&mut self) {
+        if let Some(d) = &self.dev {
+            d.reset();
+        }
+    }
 }
 
 /// The goldfish pipe (`google,android-pipe`, x86's `GFSH0003`) carried by a PCI function: its
@@ -791,6 +798,19 @@ mod tests {
         assert_eq!(c.region(None, 0, 8, 4), 4096u32.to_le_bytes());
         let area = f.lock().unwrap_or_else(PoisonError::into_inner).region(1);
         assert_eq!(area.size, 64 << 20);
+        // The whole area as one block (size at 12, ALLOCATE_BLOCK is 1, the status at 4): there is no
+        // second one until a reset.
+        let mut allocate = || {
+            c.region(Some(&(64u32 << 20).to_le_bytes()), 0, 12, 4);
+            c.region(Some(&1u32.to_le_bytes()), 0, 0, 4);
+            c.region(None, 0, 4, 4)
+        };
+        assert_eq!(allocate(), 0u32.to_le_bytes());
+        assert_eq!(allocate(), 12u32.to_le_bytes(), "ENOMEM");
+        assert_eq!(c.call(cmd::DEVICE_RESET, &[], None).0 & FLAG_ERROR, 0);
+        c.region(Some(&(64u32 << 20).to_le_bytes()), 0, 12, 4);
+        c.region(Some(&1u32.to_le_bytes()), 0, 0, 4);
+        assert_eq!(c.region(None, 0, 4, 4), 0u32.to_le_bytes(), "the next boot has all of it");
         let (flags, _, _) = c.call(99, &[], None);
         assert_ne!(flags & FLAG_ERROR, 0, "unknown commands get an error reply");
         let mut irq = 16u32.to_le_bytes().to_vec();

@@ -29,11 +29,11 @@ for entry in "${scenes[@]}"; do
     label=${angle%%:*}
     camera=${angle#*:}
     png=$work/$name-$label.png
-    SIMEE_MEDIA=1 SIMEE_VIEW=3d SIMEE_SCENE_CAMERA=$camera "$desktop_bin" --snap "$png" --scene "$scene" \
-      --scale "$scale" --crop scene-3d >/dev/null 2>"$work/err" || {
+    if ! SIMEE_MEDIA=1 SIMEE_VIEW=3d SIMEE_SCENE_CAMERA=$camera "$desktop_bin" --snap "$png" --scene "$scene" \
+      --scale "$scale" --crop scene-3d >/dev/null 2>"$work/err"; then
       cat "$work/err" >&2
       exit 1
-    }
+    fi
     if command -v oxipng >/dev/null 2>&1; then oxipng -q -o 4 --strip safe "$png"; fi
     if command -v cwebp >/dev/null 2>&1; then
       cwebp -quiet -q 90 -m 6 "$png" -o "$out/$name-$label.webp"

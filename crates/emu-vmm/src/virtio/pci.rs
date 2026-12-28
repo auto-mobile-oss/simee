@@ -15,17 +15,19 @@
 //! Interrupts: with MSI-X enabled, a used-ring interrupt sends each vector the driver gave a queue
 //! and a config change the config vector, through an [`MsiSink`]; masked vectors set their pending
 //! bit and send on unmask. With MSI-X off, the ISR and INTA (an [`IrqLine`], level, held until the
-//! driver reads the ISR, and dropped while the command register's interrupt-disable bit is set).
+//! driver reads the ISR, and dropped while the command register's interrupt-disable bit is set or
+//! MSI-X is on).
 //!
-//! The device's interrupt carries no queue number, so the table has [`MSIX_VECTORS`] entries: one
-//! for config changes and one every queue shares. Linux asks first for a vector per queue, which
-//! a one-queue device (blk, rng) gets; a device with more queues falls back to the shared vector.
+//! The table has a vector for config changes and one per queue (`msix_vectors`), and a used-ring
+//! interrupt sends only the vectors of the queues it is for: Linux then wakes the one handler with
+//! work, on a CPU of its choice. A driver that shares a vector between queues gets it once.
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use emu_hvf::GuestRam;
+use emu_pciaddr::{MsixByte, PENDING, doorbell, msix_byte};
 
-use super::transport::Core;
-use super::{ID_BLOCK, ID_NET, INT_CONFIG, INT_USED_RING, Interrupt, InterruptMessage, VirtioDevice};
+use super::transport::{Core, STATUS_FAILED};
+use super::{ID_BLOCK, ID_NET, INT_CONFIG, INT_USED_RING, Interrupt, InterruptMessage, VirtioDevice, queue_bit};
 use crate::bus::{MmioDevice, le_value, set_le};
 use crate::devices::pci::{Bar, BarKind, ConfigSpace, PciConfig, PciFunction};
 use crate::irq::{IrqLine, MsiSink};
@@ -53,10 +55,10 @@ const COMMON_LEN: usize = 0x38;
 /// Queue `n`'s doorbell is at `NOTIFY + n * NOTIFY_MULTIPLIER` (its notify offset is `n`).
 const NOTIFY_MULTIPLIER: u32 = 4;
 /// The pending bits, after the table in the MSI-X BAR.
-const PBA: u64 = 0x800;
+const PBA: u64 = PENDING;
 
-/// MSI-X table entries: the config vector and one vector the queues share.
-pub const MSIX_VECTORS: u16 = 2;
+/// The most MSI-X table entries: one word of pending bits.
+const MSIX_MAX: usize = 64;
 /// VIRTIO_MSI_NO_VECTOR: no interrupt for this source.
 pub const NO_VECTOR: u16 = 0xffff;
 
@@ -112,6 +114,12 @@ fn class_of(id: u32) -> u32 {
     }
 }
 
+/// The MSI-X table's size for a device with `queues` queues: a vector for config changes and one per
+/// queue, or one the queues share where that is more than [`MSIX_MAX`].
+fn msix_vectors(queues: usize) -> usize {
+    if queues < MSIX_MAX { queues + 1 } else { 2 }
+}
+
 struct State {
     core: Core,
     device_features_sel: u32,
@@ -126,42 +134,80 @@ struct Entry {
     masked: bool,
 }
 
+impl Entry {
+    /// The entry as the table shows it: address low and high, data, vector control.
+    fn bytes(&self) -> [u8; 16] {
+        let mut raw = [0; 16];
+        raw[..8].copy_from_slice(&self.addr.to_le_bytes());
+        raw[8..12].copy_from_slice(&self.data.to_le_bytes());
+        raw[12] = u8::from(self.masked);
+        raw
+    }
+
+    fn from_bytes(raw: [u8; 16]) -> Entry {
+        let all = u128::from_le_bytes(raw);
+        Entry { addr: all as u64, data: (all >> 64) as u32, masked: raw[12] & 1 != 0 }
+    }
+}
+
 /// MSI-X and the vectors the driver assigned, under their own lock: a device raises from its
 /// worker, or from a vCPU holding the transport's lock (a device served inline), so raising
 /// never takes the transport's lock.
 struct Msix {
     enabled: bool,
     function_masked: bool,
-    table: [Entry; MSIX_VECTORS as usize],
+    table: Vec<Entry>,
     pending: u64,
     config_vector: u16,
     queue_vectors: Vec<u16>,
 }
 
 impl Msix {
-    /// Vector `v`'s message if it can go now; otherwise marks it pending.
-    fn fire(&mut self, v: u16) -> Option<(u64, u32)> {
-        let e = self.table.get(usize::from(v))?;
-        if self.function_masked || e.masked {
-            self.pending |= 1 << v;
-            return None;
-        }
-        Some((e.addr, e.data))
+    /// A vector the driver may give: one in the table, else none.
+    fn valid(&self, v: u32) -> u16 {
+        if (v as usize) < self.table.len() { v as u16 } else { NO_VECTOR }
     }
 
-    /// The pending vectors that can go now, cleared.
-    fn release(&mut self) -> Vec<(u64, u32)> {
-        if !self.enabled || self.function_masked {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for (v, e) in self.table.iter().enumerate() {
-            if self.pending & (1 << v) != 0 && !e.masked {
-                self.pending &= !(1 << v);
-                out.push((e.addr, e.data));
+    fn forget_vectors(&mut self) {
+        self.config_vector = NO_VECTOR;
+        self.queue_vectors.fill(NO_VECTOR);
+    }
+
+    /// The vectors of a raise, as a set: each queue's in `queues`, and the config vector.
+    fn vectors(&self, bits: u32, queues: u64) -> u64 {
+        // NO_VECTOR is past the set.
+        let bit = |v: u16| 1u64.checked_shl(u32::from(v)).unwrap_or(0);
+        let mut set = 0;
+        if bits & INT_USED_RING != 0 {
+            for (q, &v) in self.queue_vectors.iter().enumerate() {
+                if queues & queue_bit(q) != 0 {
+                    set |= bit(v);
+                }
             }
         }
-        out
+        if bits & INT_CONFIG != 0 {
+            set |= bit(self.config_vector);
+        }
+        set
+    }
+
+    /// Sends every pending vector that can go now; a masked one stays pending. It sends under the
+    /// caller's lock, so none is on its way once the guest's store that masks it is done.
+    fn release(&mut self, sink: &dyn MsiSink) {
+        if !self.enabled || self.function_masked {
+            return;
+        }
+        let mut left = self.pending;
+        while left != 0 {
+            let v = left.trailing_zeros();
+            left &= left - 1;
+            if let Some(e) = self.table.get(v as usize)
+                && !e.masked
+            {
+                self.pending &= !(1 << v);
+                sink.msi(e.addr, e.data);
+            }
+        }
     }
 }
 
@@ -209,34 +255,18 @@ impl Router {
     fn lock(&self) -> MutexGuard<'_, Msix> {
         self.msix.lock().unwrap_or_else(|p| p.into_inner())
     }
-
-    fn send(&self, msgs: Vec<(u64, u32)>) {
-        for (addr, data) in msgs {
-            self.sink.msi(addr, data);
-        }
-    }
 }
 
 impl InterruptMessage for Router {
-    fn signal(&self, bits: u32) {
+    fn signal(&self, bits: u32, queues: u64) {
         let mut m = self.lock();
         if !m.enabled {
             drop(m);
             self.isr.raise(bits);
             return;
         }
-        let mut vectors: Vec<u16> = Vec::new();
-        if bits & INT_USED_RING != 0 {
-            vectors.extend(m.queue_vectors.iter().copied().filter(|&v| v != NO_VECTOR));
-        }
-        if bits & INT_CONFIG != 0 && m.config_vector != NO_VECTOR {
-            vectors.push(m.config_vector);
-        }
-        vectors.sort_unstable();
-        vectors.dedup();
-        let msgs: Vec<_> = vectors.into_iter().filter_map(|v| m.fire(v)).collect();
-        drop(m);
-        self.send(msgs);
+        m.pending |= m.vectors(bits, queues);
+        m.release(&*self.sink);
     }
 }
 
@@ -286,7 +316,7 @@ impl VirtioPci {
 
         // MSI-X: message control (table size - 1; enable and mask writable), table and PBA.
         let mut body = Vec::new();
-        body.extend_from_slice(&(MSIX_VECTORS - 1).to_le_bytes());
+        body.extend_from_slice(&(msix_vectors(nq) as u16 - 1).to_le_bytes());
         body.extend_from_slice(&(MSIX_BAR as u32).to_le_bytes());
         body.extend_from_slice(&(PBA as u32 | MSIX_BAR as u32).to_le_bytes());
         let mut wmask = vec![0u8; body.len()];
@@ -317,7 +347,7 @@ impl VirtioPci {
             msix: Mutex::new(Msix {
                 enabled: false,
                 function_masked: false,
-                table: [Entry { addr: 0, data: 0, masked: true }; MSIX_VECTORS as usize],
+                table: vec![Entry { addr: 0, data: 0, masked: true }; msix_vectors(nq)],
                 pending: 0,
                 config_vector: NO_VECTOR,
                 queue_vectors: vec![NO_VECTOR; nq],
@@ -364,10 +394,22 @@ impl VirtioPci {
         self.bars.cfg + NOTIFY + u64::from(queue) * u64::from(NOTIFY_MULTIPLIER)
     }
 
+    /// The doorbell `queue`'s worker sleeps on, if a hypervisor may ring it itself.
+    pub fn doorbell(&self, queue: u16) -> Option<Arc<super::Doorbell>> {
+        self.lock().core.dev.as_ref()?.doorbell(queue)
+    }
+
     /// The driver's notification of `queue`, arriving some other way than a store to its
     /// doorbell (an ioeventfd): the same as the store.
     pub fn queue_notify(&self, queue: u32) {
         self.lock().core.notify(queue);
+    }
+
+    /// Clears the pending bits, as a transport that loses what it holds while masked would: the
+    /// planted bug of `tear`'s `virtio-pci` model.
+    #[cfg(feature = "tear")]
+    pub fn forget_pending(&self) {
+        self.router.lock().pending = 0;
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -409,9 +451,9 @@ impl VirtioPci {
                 }
             }
             (CFG_BAR, NOTIFY..CFG_BAR_SIZE) => {
-                let off = offset - NOTIFY;
-                if off.is_multiple_of(u64::from(NOTIFY_MULTIPLIER)) {
-                    self.lock().core.notify((off / u64::from(NOTIFY_MULTIPLIER)) as u32);
+                let mut s = self.lock();
+                if let Some(q) = doorbell(offset - NOTIFY, NOTIFY_MULTIPLIER, s.core.queues.len() as u16) {
+                    s.core.notify(u32::from(q));
                 }
             }
             _ => {}
@@ -455,6 +497,14 @@ impl VirtioPci {
         }
     }
 
+    /// The driver sets the device up or takes it down: a reset that was put off
+    /// ([`Core::reset`]) happens now, and the vectors go with it.
+    fn forget(&self, s: &mut State) {
+        if s.core.forget() {
+            self.router.lock().forget_vectors();
+        }
+    }
+
     fn common_write(&self, offset: u64, data: &[u8]) {
         if data.len() == 8 {
             // A 64-bit store to a queue address: its two halves.
@@ -472,23 +522,39 @@ impl VirtioPci {
                 let sel = s.driver_features_sel;
                 s.core.write_driver_features(sel, v);
             }
-            (0x10, 2) => self.router.lock().config_vector = valid_vector(v),
+            (0x10, 2) => {
+                self.forget(&mut s);
+                let mut m = self.router.lock();
+                m.config_vector = m.valid(v);
+            }
             (0x14, 1) => {
                 if v == 0 {
                     s.core.reset();
+                    // A driver that ends without vectors writes nothing more before it frees its rings, so its reset can't
+                    // wait for that. One that resumes has MSI-X back on by now.
+                    if !self.router.lock().enabled {
+                        s.core.forget();
+                    }
                     let mut m = self.router.lock();
-                    m.config_vector = NO_VECTOR;
-                    m.queue_vectors.fill(NO_VECTOR);
+                    if !s.core.keeps() {
+                        m.forget_vectors();
+                    }
+                    // What the last driver missed isn't the next one's.
+                    m.pending = 0;
                     drop(m);
                     self.router.isr.ack(u32::MAX);
                 } else {
+                    if s.core.keeps() && v & STATUS_FAILED != 0 {
+                        self.forget(&mut s);
+                    }
                     s.core.write_status(v, &self.mem, &self.irq);
                 }
             }
             (0x16, 2) => s.queue_sel = v as u16,
             (0x18, 2) => {
                 let max = u32::from(s.core.queue_max_size());
-                if let Some(q) = s.core.queues.get_mut(sel)
+                self.forget(&mut s);
+                if let Some(q) = s.core.queue_mut(sel)
                     && !q.ready
                     && v.is_power_of_two()
                     && v <= max
@@ -497,13 +563,22 @@ impl VirtioPci {
                 }
             }
             (0x1a, 2) => {
-                if let Some(qv) = self.router.lock().queue_vectors.get_mut(sel) {
-                    *qv = valid_vector(v);
+                self.forget(&mut s);
+                // Over PCI a driver can't clear `queue_enable`. What Linux does as it takes a running queue away (it frees the
+                // rings right after, as when the guest suspends) is this.
+                if v == u32::from(NO_VECTOR) {
+                    s.core.set_ready(sel, false);
+                }
+                let mut m = self.router.lock();
+                let v = m.valid(v);
+                if let Some(qv) = m.queue_vectors.get_mut(sel) {
+                    *qv = v;
                 }
             }
             (0x1c, 2) => {
                 let max = u32::from(s.core.queue_max_size());
-                if let Some(q) = s.core.queues.get_mut(sel)
+                self.forget(&mut s);
+                if let Some(q) = s.core.queue_mut(sel)
                     && v == 1
                 {
                     if q.num == 0 {
@@ -513,7 +588,8 @@ impl VirtioPci {
                 }
             }
             (0x20..=0x37, 4) => {
-                if let Some(q) = s.core.queues.get_mut(sel) {
+                self.forget(&mut s);
+                if let Some(q) = s.core.queue_mut(sel) {
                     let field = match offset {
                         0x20 | 0x24 => &mut q.desc,
                         0x28 | 0x2c => &mut q.driver,
@@ -534,45 +610,30 @@ impl VirtioPci {
     /// pending bits.
     fn msix_read(&self, offset: u64, data: &mut [u8]) {
         let m = self.router.lock();
-        if offset >= PBA {
-            let v = if offset == PBA { m.pending } else { 0 };
-            set_le(data, v);
-            return;
-        }
-        let mut t = [0u8; 16 * MSIX_VECTORS as usize];
-        for (i, e) in m.table.iter().enumerate() {
-            t[16 * i..16 * i + 8].copy_from_slice(&e.addr.to_le_bytes());
-            t[16 * i + 8..16 * i + 12].copy_from_slice(&e.data.to_le_bytes());
-            t[16 * i + 12] = u8::from(e.masked);
-        }
         for (i, b) in data.iter_mut().enumerate() {
-            *b = t.get(offset as usize + i).copied().unwrap_or(0);
+            *b = match msix_byte(offset, i, m.table.len()) {
+                MsixByte::Entry { entry, byte } => m.table[entry].bytes()[byte],
+                MsixByte::Pending { shift } => (m.pending >> shift) as u8,
+                MsixByte::Reserved => 0,
+            };
         }
     }
 
     fn msix_write(&self, offset: u64, data: &[u8]) {
         let mut m = self.router.lock();
-        let i = (offset / 16) as usize;
-        if offset >= PBA || i >= m.table.len() {
-            return;
-        }
-        let e = &mut m.table[i];
-        let mut raw = [0u8; 16];
-        raw[..8].copy_from_slice(&e.addr.to_le_bytes());
-        raw[8..12].copy_from_slice(&e.data.to_le_bytes());
-        raw[12] = u8::from(e.masked);
-        let at = (offset % 16) as usize;
-        for (j, &b) in data.iter().enumerate() {
-            if let Some(r) = raw.get_mut(at + j) {
-                *r = b;
+        let vectors = m.table.len();
+        // An access is to one entry; bytes past its end are dropped.
+        let MsixByte::Entry { entry, .. } = msix_byte(offset, 0, vectors) else { return };
+        let mut raw = m.table[entry].bytes();
+        for (i, &b) in data.iter().enumerate() {
+            if let MsixByte::Entry { entry: e, byte } = msix_byte(offset, i, vectors)
+                && e == entry
+            {
+                raw[byte] = b;
             }
         }
-        e.addr = u64::from_le_bytes(raw[..8].try_into().unwrap_or_default());
-        e.data = u32::from_le_bytes(raw[8..12].try_into().unwrap_or_default());
-        e.masked = raw[12] & 1 != 0;
-        let msgs = m.release();
-        drop(m);
-        self.router.send(msgs);
+        m.table[entry] = Entry::from_bytes(raw);
+        m.release(&*self.router.sink);
     }
 
     /// Does a config access of `len` bytes at `offset` touch the PCI config access window's data?
@@ -590,11 +651,6 @@ impl VirtioPci {
         let len = u32::from_le_bytes([b[8], b[9], b[10], b[11]]) as usize;
         matches!(len, 1 | 2 | 4).then_some((bar, offset, len))
     }
-}
-
-/// A vector the driver may give: one in the table, else none.
-fn valid_vector(v: u32) -> u16 {
-    if v < u32::from(MSIX_VECTORS) { v as u16 } else { NO_VECTOR }
 }
 
 /// A virtio vendor capability's body (after its ID and next pointer): length, type, BAR,
@@ -652,13 +708,14 @@ impl PciConfig for VirtioPci {
             None
         };
         drop(c);
-        self.router.gate.set_disabled(command & COMMAND_INTX_DISABLE != 0);
+        // A function with MSI-X on may not use INTA, whatever the ISR still holds.
+        let msix_on = ctl[0] & MSIX_ENABLE != 0;
+        self.router.gate.set_disabled(msix_on || command & COMMAND_INTX_DISABLE != 0);
         let mut m = self.router.lock();
-        m.enabled = ctl[0] & MSIX_ENABLE != 0;
+        m.enabled = msix_on;
         m.function_masked = ctl[0] & MSIX_MASKALL != 0;
-        let msgs = m.release();
+        m.release(&*self.router.sink);
         drop(m);
-        self.router.send(msgs);
         if let Some((bar, off, buf, len)) = window {
             self.bar_write(bar, off, &buf[..len]);
         }
@@ -844,7 +901,7 @@ mod tests {
         let kinds: Vec<_> = list.iter().map(|&(_, id, ty)| (id, ty)).collect();
         assert_eq!(kinds, [(CAP_MSIX, 0), (9, 1), (9, 3), (9, 4), (9, 2), (9, 5)]);
         let (msix, ..) = list[0];
-        assert_eq!((b.cfg32(3, msix) >> 16) & 0x7ff, u32::from(MSIX_VECTORS - 1), "table size");
+        assert_eq!((b.cfg32(3, msix) >> 16) & 0x7ff, 1, "table size: the config vector and the one queue's");
         assert_eq!([b.cfg32(3, msix + 4), b.cfg32(3, msix + 8)], [1, 0x801], "table at BAR1+0, PBA at BAR1+0x800");
         let at = |ty: u8| list.iter().find(|c| c.2 == ty).expect("cap").0;
         for (ty, off) in [(1, COMMON), (3, ISR), (4, DEVICE), (2, NOTIFY)] {
@@ -916,7 +973,7 @@ mod tests {
         let msix = caps(&b, slot)[0].0;
         // `pci_alloc_irq_vectors`: enable MSI-X with the function masked, program, unmask; INTx
         // off.
-        b.set16(slot, msix + 2, u16::from(MSIX_ENABLE | MSIX_MASKALL) << 8 | (MSIX_VECTORS - 1));
+        b.set16(slot, msix + 2, u16::from(MSIX_ENABLE | MSIX_MASKALL) << 8 | 1);
         msix_entry(&f, 0, 0x41);
         msix_entry(&f, 1, 0x42);
         b.set16(slot, msix + 2, u16::from(MSIX_ENABLE) << 8);
@@ -1061,6 +1118,114 @@ mod tests {
         assert!(!b.intx.level());
     }
 
+    /// Each queue has a vector of its own, and a raise sends only those of the queues it is for;
+    /// queues the driver gave one vector get it once.
+    #[test]
+    fn a_raise_reaches_the_vectors_of_its_queues() {
+        let b = shm_board(Vec::new());
+        let f = b.f(9).clone();
+        let queues = f.queue_count();
+        assert_eq!(queues, 3);
+        let msix = caps(&b, 9)[0].0;
+        assert_eq!((b.cfg32(9, msix) >> 16) & 0x7ff, 3, "table size: config and three queues");
+        b.set16(9, msix + 2, u16::from(MSIX_ENABLE) << 8);
+        let c = Common(&f);
+        c.w(0x10, 2, 0);
+        for v in 0..4 {
+            msix_entry(&f, v, 0x60 + v as u32);
+        }
+        let assign = |vectors: [u64; 3]| {
+            for (q, v) in vectors.into_iter().enumerate() {
+                c.w(0x16, 2, q as u64);
+                c.w(0x1a, 2, v);
+                assert_eq!(c.r(0x1a, 2), v);
+            }
+        };
+        assign([1, 2, 3]);
+        f.irq.raise_queues(queue_bit(1));
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x62)], "queue 1's alone");
+        f.irq.raise_queues(queue_bit(0) | queue_bit(2));
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x61), (APIC_MSG, 0x63)]);
+        f.irq.raise_queues(0);
+        assert!(b.msi.take().is_empty(), "nothing to say");
+        f.irq.raise(INT_CONFIG);
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x60)], "config changes have their own");
+
+        // Masked: raised twice, sent once on unmask, and the other queues' go meanwhile.
+        f.bar_write(MSIX_BAR, 16 * 2 + 12, &1u32.to_le_bytes());
+        f.irq.raise_queues(queue_bit(1));
+        f.irq.raise_queues(queue_bit(1) | queue_bit(2));
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x63)]);
+        f.bar_write(MSIX_BAR, 16 * 2 + 12, &0u32.to_le_bytes());
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x62)]);
+
+        assign([1, 1, u64::from(NO_VECTOR)]);
+        f.irq.raise_queues(u64::MAX);
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x61)], "shared: once; none given: none");
+    }
+
+    /// A reset forgets what was held while masked, and MSI-X keeps INTA down whatever the ISR says.
+    #[test]
+    fn a_reset_drops_pending_vectors_and_msix_silences_intx() {
+        let b = shm_board(Vec::new());
+        let f = b.f(9).clone();
+        let msix = caps(&b, 9)[0].0;
+        f.irq.raise(INT_CONFIG);
+        assert!(b.intx.level(), "INTA until MSI-X is on");
+        b.set16(9, msix + 2, u16::from(MSIX_ENABLE) << 8);
+        assert!(!b.intx.level());
+        let c = Common(&f);
+        c.w(0x10, 2, 0);
+        f.irq.raise(INT_CONFIG);
+        c.set_status(0);
+        msix_entry(&f, 0, 0x41);
+        assert!(b.msi.take().is_empty(), "the reset dropped it");
+        b.set16(9, msix + 2, 0);
+        assert!(!b.intx.level(), "and the ISR's bit");
+    }
+
+    /// The pending word reads the same in any width: its high half, a byte of it, and nothing past it.
+    #[test]
+    fn pending_bits_read_in_any_width() {
+        let b = board(None);
+        let f = b.f(RNG_SLOT);
+        f.router.lock().pending = 0x8000_0001_0000_0200;
+        let read = |offset, len: usize| {
+            let mut b = [0u8; 8];
+            f.bar_read(MSIX_BAR, offset, &mut b[..len]);
+            u64::from_le_bytes(b)
+        };
+        assert_eq!(read(PBA, 8), 0x8000_0001_0000_0200);
+        assert_eq!([read(PBA, 4), read(PBA + 4, 4)], [0x200, 0x8000_0001], "each half");
+        assert_eq!([read(PBA + 1, 1), read(PBA + 7, 1), read(PBA + 8, 4)], [2, 0x80, 0]);
+    }
+
+    #[test]
+    fn the_vector_table_never_outgrows_its_pending_bits() {
+        assert_eq!([msix_vectors(1), msix_vectors(63), msix_vectors(64), msix_vectors(200)], [2, 64, 2, 2]);
+    }
+
+    /// An ioeventfd delivers a doorbell off the MMIO path, maybe late: it must mean exactly what
+    /// the store does, and nothing before DRIVER_OK or after a reset.
+    #[test]
+    fn a_doorbell_from_the_kernel_is_the_store_and_nothing_outside_driver_ok() {
+        let b = board(None);
+        let f = b.f(RNG_SLOT).clone();
+        f.queue_notify(0);
+        let mut drv = rng_up(&b, NO_VECTOR);
+        drv.push(&b.mem, &[(RAM_BASE + 0x8000, 16, true)]);
+        assert_eq!(drv.used_idx(&b.mem), 0, "nothing served before a doorbell");
+        f.queue_notify(0);
+        assert_eq!(drv.used_idx(&b.mem), 1, "served by the kernel's doorbell");
+        f.queue_notify(9);
+        rng_request(&b, &mut drv);
+        assert_eq!(drv.used_idx(&b.mem), 2, "and by the store after it");
+        drv.push(&b.mem, &[(RAM_BASE + 0x8000, 16, true)]);
+        Common(&f).set_status(0);
+        f.queue_notify(0);
+        assert_eq!(drv.used_idx(&b.mem), 2, "a doorbell still on its way at a reset does nothing");
+    }
+
     /// Without MSI-X: the ISR and INTA, held until the ISR read (which clears it), and dropped
     /// while the command register disables INTx.
     #[test]
@@ -1099,6 +1264,135 @@ mod tests {
         assert_eq!(Common(b.f(RNG_SLOT)).status(), STATUS_ACKNOWLEDGE, "a status write through the window");
     }
 
+    /// A guest that resumes resets a function whose driver can't suspend and sets it running again: its queues'
+    /// vectors are still the driver's, and one interrupt comes for what the reset may have hidden.
+    #[test]
+    fn a_resuming_guest_keeps_the_vectors_and_an_ending_driver_does_not() {
+        #[derive(Default)]
+        struct Gpu(Arc<std::sync::atomic::AtomicU32>);
+        impl VirtioDevice for Gpu {
+            fn device_id(&self) -> u32 {
+                16
+            }
+            fn features(&self) -> u64 {
+                0
+            }
+            fn num_queues(&self) -> usize {
+                1
+            }
+            fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
+            fn activate(&mut self, _act: crate::virtio::Activation) -> Result<(), String> {
+                Ok(())
+            }
+            fn notify(&mut self, _queue: u16) {}
+            fn reset(&mut self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            fn keep(&mut self) -> bool {
+                true
+            }
+        }
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let msi = Arc::new(TestMsi::default());
+        let bars = VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 };
+        let gpu = Gpu::default();
+        let told = gpu.0.clone();
+        let resets = || told.load(std::sync::atomic::Ordering::SeqCst);
+        let f = VirtioPci::new(Box::new(gpu), mem, Arc::new(TestLine::default()), msi.clone(), bars);
+        f.config_write(f.msix_cap + 2, &(u16::from(MSIX_ENABLE) << 8).to_le_bytes());
+        msix_entry(&f, 1, 0x42);
+        let c = Common(&f);
+        let up = |queues: bool| {
+            c.set_status(0);
+            c.w(0x08, 4, 1);
+            c.w(0x0c, 4, F_VERSION_1 >> 32);
+            c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+            if queues {
+                c.w(0x10, 2, 0);
+                c.w(0x16, 2, 0);
+                c.w(0x1a, 2, 1);
+                c.w(0x20, 8, RAM_BASE + 0x1000);
+                c.w(0x1c, 2, 1);
+            }
+            c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
+        };
+        up(true);
+        let _ = msi.take();
+        up(false);
+        assert_eq!([c.r(0x10, 2), c.r(0x1a, 2), c.r(0x1c, 2), c.r(0x20, 8)], [0, 1, 1, RAM_BASE + 0x1000]);
+        assert_eq!(msi.take().iter().map(|m| m.1).collect::<Vec<_>>(), [0x42]);
+        // The driver ends: it resets and takes its vectors away.
+        c.set_status(0);
+        c.w(0x1a, 2, u64::from(NO_VECTOR));
+        up(false);
+        assert_eq!([c.r(0x10, 2), c.r(0x1a, 2)], [u64::from(NO_VECTOR); 2]);
+        assert_eq!(c.r(0x1c, 2), 0, "no queue");
+        assert!(msi.take().is_empty());
+        // Without MSI-X (`pci=nomsi`) a driver that ends only resets.
+        up(true);
+        let before = resets();
+        c.set_status(0);
+        assert_eq!(resets(), before, "it may resume");
+        up(true);
+        f.config_write(f.msix_cap + 2, &0u16.to_le_bytes());
+        let before = resets();
+        c.set_status(0);
+        assert_eq!(resets(), before + 1, "at once");
+    }
+
+    /// Linux's virtio-input driver suspends without a reset: it takes its queues' vectors away and frees the rings.
+    #[test]
+    fn a_running_queue_that_loses_its_vector_is_taken_down() {
+        struct Input(Arc<Mutex<Vec<usize>>>);
+        impl VirtioDevice for Input {
+            fn device_id(&self) -> u32 {
+                18
+            }
+            fn features(&self) -> u64 {
+                0
+            }
+            fn num_queues(&self) -> usize {
+                2
+            }
+            fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
+            fn activate(&mut self, _act: crate::virtio::Activation) -> Result<(), String> {
+                Ok(())
+            }
+            fn notify(&mut self, _queue: u16) {}
+            fn reset(&mut self) {}
+            fn taken_down(&mut self, queue: usize) {
+                self.0.lock().expect("lock").push(queue);
+            }
+        }
+        let down = Arc::new(Mutex::new(Vec::new()));
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let bars = VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 };
+        let msi = Arc::new(TestMsi::default());
+        let f = VirtioPci::new(Box::new(Input(down.clone())), mem, Arc::new(TestLine::default()), msi, bars);
+        let c = Common(&f);
+        let vector = |queue, v: u16| {
+            c.w(0x16, 2, queue);
+            c.w(0x1a, 2, u64::from(v));
+        };
+        c.w(0x08, 4, 1);
+        c.w(0x0c, 4, F_VERSION_1 >> 32);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+        // Queue 1 stays unused.
+        vector(0, NO_VECTOR);
+        c.w(0x20, 8, RAM_BASE + 0x1000);
+        c.w(0x1c, 2, 1);
+        vector(0, 1);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
+        vector(0, 2);
+        assert!(down.lock().expect("lock").is_empty(), "another vector is no end");
+        vector(1, NO_VECTOR);
+        vector(0, NO_VECTOR);
+        vector(0, NO_VECTOR);
+        assert_eq!(*down.lock().expect("lock"), [0], "once, and only the one in use");
+        c.w(0x16, 2, 0);
+        assert_eq!(c.r(0x1c, 2), 0);
+    }
+
     /// A device with nothing but shared memory regions.
     struct ShmDev(Vec<(u8, u64, u64)>);
 
@@ -1110,7 +1404,7 @@ mod tests {
             0
         }
         fn num_queues(&self) -> usize {
-            1
+            3
         }
         fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
         fn activate(&mut self, _act: crate::virtio::Activation) -> Result<(), String> {
@@ -1121,6 +1415,23 @@ mod tests {
         fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
             self.0.iter().find(|r| r.0 == id).map(|r| (r.1, r.2))
         }
+    }
+
+    /// Graphics' boot: the function is built, BAR and all, before a renderer still initializing hands
+    /// over the GPU, which it does only once the guest runs.
+    #[test]
+    fn a_device_that_comes_later_does_not_hold_up_its_function() {
+        use crate::virtio::deferred::{Deferred, Hooks};
+        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        let gpu = Deferred::new(16, 0, 1, 256, rx, Hooks::default()).with_shm(1, (0x8_0000_0000, 1 << 28));
+        let (done, built) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+            let bars = VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 };
+            let f = VirtioPci::new(Box::new(gpu), mem, Arc::new(TestLine::default()), Arc::new(TestMsi::default()), bars);
+            let _ = done.send(f.shm_bar());
+        });
+        assert_eq!(built.recv_timeout(std::time::Duration::from_secs(10)), Ok(Some((0x8_0000_0000, 1 << 28))));
     }
 
     fn shm_board(regions: Vec<(u8, u64, u64)>) -> Board {

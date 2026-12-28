@@ -6,6 +6,6 @@
 - **Physical devices:** no: a physical device isn't an AVD: simee creates, boots and manages only its own emulator images
 - **MCP toolsets:** `lifecycle`
 - **MCP task:** yes (a Tasks client gets a task, not a blocked call)
-- **Parameters:** `device; iOS: set?`
+- **Parameters:** `device; iOS: backend?(auto|native|stock), set?`
 
 Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in `<avd>/simee/`) is removed and cloned again from the image's golden when one has the AVD's shape, so the next boot is warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files are left alone (its `-wipe-data` clears them)

@@ -1,5 +1,5 @@
 //! The record methods on fake media (everywhere) and, in a Linux build with `openh264`, on
-//! the real encoder and the synthetic device display of `simee-whep-tests`.
+//! the real encoder and `simee-android`'s synthetic device display.
 
 #![allow(clippy::unwrap_used)]
 
@@ -520,6 +520,7 @@ fn a_take_that_cannot_write_its_manifest_finishes_as_partial_and_can_be_deleted(
     wait_until("the producer to wait on the take", || {
         pushed.load(Ordering::SeqCst).saturating_sub(consumed.load(Ordering::SeqCst)) >= LEAD
     });
+    assert_eq!(rig.rec.running(), 1);
     // The next tick's write fails, as on a full disk.
     take.fail_tick.store(true, Ordering::SeqCst);
     // The take reads no more once its write fails, and the last one out joins the encode loop, so
@@ -532,6 +533,7 @@ fn a_take_that_cannot_write_its_manifest_finishes_as_partial_and_can_be_deleted(
     consumed.store(u64::MAX, Ordering::SeqCst);
     let status = rig.call("record_status", json!({"id": id})).unwrap();
     assert_eq!(status["state"], "finalizing", "the worker is over but nobody has stopped it: {status}");
+    assert_eq!(rig.rec.running(), 0, "a failed take keeps no host awake (#5563)");
     assert!(status["error"].as_str().is_some_and(|e| e.contains("injected write failure")), "{status}");
     let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
     assert_eq!(m.state, State::Partial);
@@ -757,6 +759,36 @@ fn only_the_token_renews_the_lease_and_a_lapse_ends_the_take() {
 }
 
 #[test]
+fn max_duration_ends_the_take_by_itself_with_no_lease() {
+    let rig = Rig::new();
+    let started = rig.start(json!({"max_duration_s": 200}));
+    let id = id_of(&started);
+    assert_eq!((&started["max_duration_s"], &started["lease_s"]), (&json!(200), &Value::Null));
+    // Past the default lease, which it doesn't have.
+    rig.clock.advance(Duration::from_secs(199));
+    assert_eq!(rig.call("record_status", json!({"id": id})).unwrap()["state"], "recording");
+    rig.clock.advance(Duration::from_secs(1));
+    assert_eq!(rig.call("record_status", json!({"id": id})).unwrap()["state"], "complete");
+    let m = rig.manifest(&id);
+    assert!(m.warnings.iter().any(|w| w.starts_with("max_duration: ended after 200 s")), "{:?}", m.warnings);
+    check_files(&rig.dir("pixel", &id), &m);
+    // Stopping it afterwards answers what it left.
+    assert_eq!(rig.call("record_stop", json!({"id": id})).unwrap()["state"], "complete");
+}
+
+#[test]
+fn quality_sets_what_the_caller_leaves_out() {
+    let of = |video: Value| super::options(&json!({"video": video})).map(|o| (o.fps, o.max_size, o.bitrate));
+    assert_eq!(of(json!({"quality": "low"})), Ok((15, Some(720), 1_000_000)));
+    assert_eq!(of(json!({"quality": "medium"})), of(json!({})));
+    assert_eq!(of(json!({"quality": "high", "fps": 30})), Ok((30, None, 8_000_000)));
+    assert!(of(json!({"quality": "best"})).unwrap_err().contains("low, medium or high"));
+    assert!(super::options(&json!({"max_duration_s": 0})).unwrap_err().contains("max_duration_s"));
+    let both = super::options(&json!({"max_duration_s": 5, "lease_s": 9})).unwrap();
+    assert_eq!((both.max_duration, both.lease), (Some(Duration::from_secs(5)), Some(Duration::from_secs(9))));
+}
+
+#[test]
 fn lease_s_zero_is_no_lease() {
     let rig = Rig::new();
     let started = rig.start(json!({"lease_s": 0}));
@@ -887,7 +919,7 @@ fn what_cannot_be_recorded_says_why_and_leaves_nothing_behind() {
     }
     for (bad, says) in [
         (json!({"video": "hd"}), "`video` is an object"),
-        (json!({"video": {"codec": "vp9"}}), "`video` takes fps, max_size, bitrate and transcode, not `codec`"),
+        (json!({"video": {"codec": "vp9"}}), "`video` takes quality, fps, max_size, bitrate and transcode, not `codec`"),
         (json!({"video": {"transcode": "best"}}), "size, fast or off"),
         (json!({"video": {"fps": "fast"}}), "whole number"),
         (json!({"video": {"fps": 0}}), "fps"),
@@ -1092,8 +1124,8 @@ mod segmenter {
 
 #[cfg(all(target_os = "linux", feature = "openh264"))]
 mod real_encoder {
+    use sim_android::synthetic_display::{BLUE, FakeDisplay};
     use sim_recording::recording::track::TrackReader;
-    use sim_whep_tests::display::{BLUE, FakeDisplay};
 
     use super::*;
     use crate::stream::{HostMedia, SystemClock};
@@ -2237,7 +2269,7 @@ mod events_hook {
         if crash {
             let dir = a.rec.store.device_dir("pixel").expect("pixel's directory");
             std::fs::write(dir.join("owner.json"), serde_json::to_vec(&info).unwrap()).unwrap();
-            drop(std::os::unix::net::UnixListener::bind(&info.socket).expect("a socket left behind"));
+            crate::stale_socket::leave(&info.socket);
             let refused = std::os::unix::net::UnixStream::connect(&info.socket).expect_err("nobody listens");
             assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
         }
@@ -2633,7 +2665,7 @@ mod audio_tap {
 
     use std::sync::mpsc::{Sender, channel};
 
-    use sim_audio::stream::{Buffer, Item};
+    use sim_audio::stream::{Buffer, Item, Status};
     use sim_recording::recording::audio::{self, IndexLine};
 
     use super::*;
@@ -2746,6 +2778,18 @@ mod audio_tap {
     }
 
     #[test]
+    fn a_take_that_asked_for_audio_on_a_silent_device_says_so() {
+        let rig = Rig::new();
+        fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(stopped.audio.is_none());
+        let said: Vec<&String> = stopped.warnings.iter().filter(|w| w.contains("audio")).collect();
+        assert_eq!(said, ["audio: no app played a sound while it recorded, so there is no audio track"]);
+        assert_eq!(stopped.state, State::Complete);
+    }
+
+    #[test]
     fn no_audio_asked_starts_no_source_and_a_source_that_cannot_start_refuses_the_take() {
         let rig = Rig::new();
         let (started, _) = fake_audio(&rig.rec);
@@ -2806,6 +2850,54 @@ mod audio_tap {
         );
         let first = std::fs::read(dir.join("audio").join(audio::segment_file(0))).unwrap();
         assert_eq!(i16::from_le_bytes([first[0], first[1]]), 1000);
+    }
+
+    /// #4103: what the tap says went wrong is the take's warnings (drops as one, with their sum),
+    /// and the audio on either side is kept.
+    #[test]
+    fn a_taps_statuses_are_warnings_and_the_take_goes_on() {
+        let rig = Rig::new();
+        let (_, feed) = fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        let step = audio::frames_to_ns(BUF as u64, RATE);
+        {
+            let feed = feed.lock().unwrap();
+            let tx = feed.as_ref().unwrap();
+            let status = |status| Item::Status { t_mono_ns: origin, status };
+            tx.send(buffer(origin, 7).into()).unwrap();
+            tx.send(status(Status::Dropped { frames: 100 })).unwrap();
+            tx.send(status(Status::Dropped { frames: 50 })).unwrap();
+            tx.send(status(Status::Degraded { failures: 6 })).unwrap();
+            tx.send(buffer(origin + 10 * step, 7).into()).unwrap();
+            // Only zeros from here on: a sound after it would withdraw it.
+            tx.send(status(Status::SilentWhilePlaying { ms: 1000 })).unwrap();
+        }
+        wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        let audio: Vec<&String> = stopped.warnings.iter().filter(|w| w.starts_with("audio: ")).collect();
+        assert_eq!(audio.len(), 3, "{audio:?}");
+        for want in ["150 frames", "couldn't be rebuilt", "System Audio Recording"] {
+            assert!(audio.iter().any(|w| w.contains(want)), "{want}: {audio:?}");
+        }
+        assert_eq!(audio::read_index(&rig.dir("pixel", &id)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_sound_withdraws_a_takes_permission_warning() {
+        let rig = Rig::new();
+        let (_, feed) = fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        {
+            let feed = feed.lock().unwrap();
+            let tx = feed.as_ref().unwrap();
+            tx.send(Item::Status { t_mono_ns: origin, status: Status::SilentWhilePlaying { ms: 1000 } }).unwrap();
+            tx.send(buffer(origin, 7).into()).unwrap();
+        }
+        wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(!stopped.warnings.iter().any(|w| w.starts_with("audio: ")), "{:?}", stopped.warnings);
     }
 
     #[test]

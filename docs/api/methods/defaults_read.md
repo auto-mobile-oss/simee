@@ -5,7 +5,6 @@
 - **Platforms:** iOS
 - **Physical devices:** no
 - **MCP toolsets:** `files`
-- **Deprecated:** `defaults_read` is deprecated and will be removed in the next release: use `prefs_read`
 - **Parameters:** `device, domain, set?`
 
-Deprecated, removed next release: use `prefs_read`. Read a preferences domain
+Read any preferences domain on the device (`NSGlobalDomain`, `com.apple.*`, an app's); `prefs_read` is for one app's own preferences

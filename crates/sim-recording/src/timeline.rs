@@ -21,6 +21,7 @@ pub enum Track {
     App,
     Network,
     Logs,
+    Signposts,
     Perf,
     Attachments,
     Markers,
@@ -28,13 +29,14 @@ pub enum Track {
 
 impl Track {
     /// Every track in lane order.
-    pub const ALL: [Track; 9] = [
+    pub const ALL: [Track; 10] = [
         Track::Video,
         Track::Input,
         Track::Device,
         Track::App,
         Track::Network,
         Track::Logs,
+        Track::Signposts,
         Track::Perf,
         Track::Attachments,
         Track::Markers,
@@ -48,6 +50,7 @@ impl Track {
             Track::App => "app",
             Track::Network => "network",
             Track::Logs => "logs",
+            Track::Signposts => "signposts",
             Track::Perf => "perf",
             Track::Attachments => "attachments",
             Track::Markers => "marker",

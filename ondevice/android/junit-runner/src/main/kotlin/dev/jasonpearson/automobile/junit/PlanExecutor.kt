@@ -1,14 +1,13 @@
 package dev.jasonpearson.automobile.junit
 
 import dev.jasonpearson.automobile.junit.AutoMobilePlanExecutor.loadAndProcessPlan
-import dev.jasonpearson.automobile.junit.AutoMobilePlanExecutor.resolvePlanPath
-import dev.jasonpearson.automobile.junit.AutoMobilePlanExecutor.resolveSecretConcreteValues
-import dev.jasonpearson.automobile.junit.AutoMobilePlanExecutor.substituteParameters
+import dev.jasonpearson.automobile.junit.AutoMobilePlanExecutor.secretKeys
+import dev.jasonpearson.automobile.junit.AutoMobilePlanExecutor.secretValues
 import dev.jasonpearson.automobile.junit.DeviceWaitPolicy.RECOVERY_CODES
 import dev.jasonpearson.automobile.junit.FailedStepContextBuilder.buildFailedStepContext
 import dev.jasonpearson.automobile.junit.PlanTestMetadata.resolveCiMode
 import dev.jasonpearson.automobile.validation.ToolResultEntry
-import java.io.File
+import java.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -29,9 +28,33 @@ internal class PlanExecutor(
   private val agent by lazy { collaborators.agent() }
   private val failureDiagnostics = PlanFailureDiagnostics(collaborators)
 
-  /** Execute an AutoMobile plan with parameter substitution. */
+  /** Execute the plan at [planPath], a test resource or a file. */
   fun execute(
     planPath: String,
+    parameters: Map<String, Any>,
+    options: AutoMobilePlanExecutionOptions,
+  ): AutoMobilePlanExecutionResult {
+    val startTime = System.currentTimeMillis()
+    val plan =
+      try {
+        PlanSource.find(planPath)
+      } catch (e: IOException) {
+        println("AutoMobile: could not read plan $planPath: ${e.message}")
+        null
+      }
+    return if (plan != null) execute(plan, parameters, options)
+    else
+      failureDiagnostics.failed(
+        "Plan execution failed: YAML plan not found: $planPath",
+        startTime,
+        parameters,
+        options,
+      )
+  }
+
+  /** Execute an AutoMobile plan with parameter substitution. */
+  fun execute(
+    plan: PlanSource,
     parameters: Map<String, Any>,
     options: AutoMobilePlanExecutionOptions,
   ): AutoMobilePlanExecutionResult {
@@ -39,32 +62,21 @@ internal class PlanExecutor(
     val startTime = System.currentTimeMillis()
 
     try {
-      // Resolve and validate the plan file path first, before any other checks
-      val resolvedPlanPath = resolvePlanPath(planPath)
-
-      // Check device availability after plan file validation
       if (!collaborators.deviceChecker.areDevicesAvailable()) {
         return failureDiagnostics.noDevices(startTime, parameters, options)
       }
 
-      // Read the RAW plan once. Derive the effective secret keys and the concrete strings to scrub
-      // from THIS executor's own substitution — the single source of truth for what actually landed
-      // in
-      // the plan (#6029). Key names come from the RAW plan (placeholder-tolerant, immune to
-      // substitution truncation) plus the caller config, with any `${...}` in the names resolved.
-      val rawPlanContent = File(resolvedPlanPath).readText()
-      val secretKeys =
-        (options.secretParameterKeys + SecretRedactor.parsePlanSecretKeys(rawPlanContent))
-          .map { substituteParameters(it, parameters) }
-          .toSet()
-      val secretValues =
-        SecretRedactor.secretValues(resolveSecretConcreteValues(secretKeys, parameters))
+      // The keys and values to scrub come from THIS executor's own substitution, the single source
+      // of truth for what actually landed in the plan (#6029).
+      val rawPlanContent = plan.text
+      val secretKeys = secretKeys(rawPlanContent, parameters, options)
+      val secretValues = secretValues(rawPlanContent, parameters, options)
 
       // Load and process the plan with parameter substitution
       val processedPlanContent = loadAndProcessPlan(rawPlanContent, parameters)
 
       if (options.debugMode) {
-        println("Executing AutoMobile plan: $planPath")
+        println("Executing AutoMobile plan: ${plan.file ?: "a jar's resource"}")
         println("Parameters: ${SecretRedactor.redactParameters(parameters, secretKeys)}")
         // Redact substituted secret values out of the plan-content debug print too (#6029) —
         // otherwise

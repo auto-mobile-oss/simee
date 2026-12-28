@@ -247,6 +247,100 @@ gone still works). Marks live in `<state dir>/storage/marks.json`. An AVD can al
 `config.ini` as `simee.created_by=test`. A marks file that doesn't parse stops every reclaim
 until it is fixed, rather than forgetting what was kept.
 
+## File systems
+
+simee's directories can be on any mounted drive (options: [api.md](api.md)). `simee doctor` tries each one with small files, which it
+removes again, and names what is missing. Its `volumes` rows (in `--json`) have every answer.
+
+| Missing there | What happens |
+|---|---|
+| Clones | A device made from another copies its disks: slower, and it takes the space |
+| Holes (exFAT, HFS+) | Every disk takes its full size at once |
+| Giving space back | Works; what a device frees stays taken |
+| File locks | `emu` starts no device there, because two emulators could corrupt its disks |
+| Unix sockets (exFAT) | A device's screen is served from the run directory instead. A camera there can't show another device's screen |
+| Private files (exFAT, and drives macOS ignores ownership on) | Works; other users of the machine can read the files |
+| Running programs (`noexec`) | The SDK and simee's helpers can't run from there |
+
+Which file systems have what, tested by `scripts/check-volumes.sh`:
+
+| | Clones | Holes | Locks | Sockets | Private files |
+|---|---|---|---|---|---|
+| APFS | yes | yes | yes | yes | yes |
+| Btrfs, XFS with reflinks | yes | yes | yes | yes | yes |
+| ext4, XFS without reflinks, tmpfs, NFS 4.2 | no | yes | yes | yes | yes |
+| exFAT | no | no | yes | no | no |
+
+Run the devices of a network drive from one machine only.
+
+## A volume that moves to another host
+
+Put what must outlive a machine on the volume, and what can be made again on the machine's own disk:
+
+| On the volume | On the local disk |
+|---|---|
+| State: `SIMEE_STATE_DIR` | Cache: `SIMEE_CACHE_DIR` |
+| The SDK with its system images: `ANDROID_HOME` | Locks and sockets: `SIMEE_RUN_DIR` |
+| Devices: `SIMEE_AVD_DIR` | |
+| Kept downloads, if you want them: `SIMEE_DOWNLOAD_DIR` | |
+
+Mount it at the same path on every host, and use it from one host at a time: a file system such as ext4 or XFS is damaged when two
+hosts mount it at once. simee can't see that a device runs on another host.
+
+The next host then boots the devices without downloading anything, also when the last one went away while they ran. PID files left by
+the old host don't count there, on Linux. On macOS, one that names a PID now used by another program can still make a device look
+running if your home folder moved along; remove `~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini` then. What a device loses
+when its host goes away depends on `emu -disk-cache`: with the default, up to everything since its last orderly stop.
+`scripts/ci/moved-volume.sh` tests this on Linux with namespaces standing in for the hosts.
+
+## A full disk
+
+When the host has no space left for something an Android guest writes, the write waits. `emu` tries it again twice a second until there is
+space, so nothing is lost. Everything else the guest does goes on: reads, writes to blocks that already have space, flushes. Apps that
+wait for the write look hung, and may crash if it takes minutes; Android itself ran on through a wait of 9 minutes.
+
+- `emu` says so once when it starts and once when it ends; `simee info` has `disk_full` meanwhile (the disk, its image file, how many
+  writes wait and for how long), and so does the console's `disk status`.
+- Shutting the device down still works. The waiting writes fail then, and `emu` says how many.
+- Only "no space" and "over quota" wait. Any other write error goes to the guest at once.
+
+What simee itself writes fails with an error instead of waiting:
+
+- A clone leaves no half-made image behind.
+- A download names the disk and what is free. What arrived is kept, and the next try goes on from there.
+- A recording's event tracks end at the last whole line that fit, and can be read on the full disk.
+
+## A drive that isn't there
+
+A directory option can name a place on an external drive or an attached volume. While that isn't mounted:
+
+- simee and `emu` refuse with the code `volume_missing` and name the drive. Nothing is written at its mount point, where it would fill
+  the system disk. An option for devices, images or tools stops only the calls that make or start devices or install something.
+- simee knows that a drive belongs there from `/Volumes/NAME` on a Mac, `/media` and `/run/media` on Linux, `/etc/fstab`, or from the
+  last time it used the directory (`mounts.json` in the state directory). Give a volume that holds the state directory itself an
+  `/etc/fstab` line: simee can't remember that one.
+- An Android device whose drive goes away while it runs stops within a few seconds, and `emu` says why. Other devices go on. With the
+  drive back, boot it again.
+
+An x86-64 device on QEMU (`-accel off` with that board) isn't stopped: QEMU handles its disks itself.
+
+## Slow disks
+
+simee works on spinning disks and throttled network volumes; boots and stops take longer there. `simee shutdown` waits while a device
+writes its disks out, for up to 10 minutes. A boot may take 300 s (`--timeout` sets another limit).
+
+Boot several devices at once (`simee boot-many`), on most slow disks too: with three devices that finished well before one after
+another. The exception is a disk that serves only about 120 requests a second (a single spinning disk or a small network volume).
+There, one of three devices often came up with Android's "System UI isn't responding" dialog, which fails that boot, and the gain in
+time was small or none. Boot one at a time on such a disk (`--concurrency 1`), and give a boot more time if it needs it
+(`--timeout`). simee doesn't measure the disk or lower the number itself. More than three devices at once weren't measured, and
+neither were iOS simulators on a slow disk.
+
+By default a guest's `fsync` doesn't wait for the drive, so a slow disk costs it nothing. With `emu -disk-cache fsync` it does:
+boots take about as long, but an app that syncs many small files waits for the disk each time.
+
+To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
+
 ## Not yet
 
 - `private_bytes` counts every file whose blocks are shared as shared, even when the clone it was shared with is gone (APFS keeps the flag), and doesn't group a clone family to count each shared block once.

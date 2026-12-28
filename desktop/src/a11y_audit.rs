@@ -2,7 +2,7 @@
 //! automated checks and a screen reader trip over on Windows (UI Automation) and elsewhere:
 //! an interactive element with no name, an icon-only button with no label, a toggle exposed as a
 //! plain button, and a list item with no position. Rune builds the same tree `--tree` prints and
-//! `accesskit_windows` serves, so a regression shows here without Narrator.
+//! its UI Automation bridge serves, so a regression shows here without Narrator.
 //!
 //! A scene also fails when its tree is nearly empty or has nothing interactive (the audit would
 //! pass vacuously), and an [`ALLOWED`] entry that never fires fails as stale.
@@ -11,9 +11,9 @@
 //! built as a plain button is found only by its key (`toggle`, `-switch`, `-checkbox`). One built
 //! as `role("switch")`/`checked` is exposed properly and passes.
 //!
-//! Names are read as UI Automation reads them (`accesskit_windows`' `name`, over
-//! `accesskit_consumer`'s `write_label`): a node's own label, a `Label`'s value, and only for
-//! the roles AccessKit names from their content (buttons, check boxes, links, menu items, radio
+//! Names are read as UI Automation reads them (`rune_a11y`'s `NodeRef::labelled_by`, which keeps
+//! AccessKit's rules): a node's own label, a `Label`'s value, and only for
+//! the roles it names from their content (buttons, check boxes, links, menu items, radio
 //! buttons) the labels of the `Label` and `Image` children under them. Rune sets the label of
 //! the other content-named roles (tabs, options, list items, switches, status) itself. A field's
 //! value or a container's text is not its UIA name.
@@ -22,12 +22,12 @@
 //! - a switch, check box or radio button carries its state (`Toggled`), or UIA has no Toggle
 //!   pattern and Narrator reads no "on"/"off";
 //! - an image (the device's screen, a chart) has a name, or Accessibility Insights flags it;
-//! - a status or alert is a live region with a name: `accesskit_windows` raises
+//! - a status or alert is a live region with a name: the UI Automation bridge raises
 //!   `UIA_LiveRegionChangedEventId` only for a named node whose `Live` isn't `Off`.
 //!
 //! What the walk can't tell stays in [`ALLOWED`], each with its reason and the file to fix.
 
-use rune::accesskit::{Live, Node, NodeId, Role, TreeUpdate};
+use rune::rune_a11y::{Live, Node, NodeId, Role, TreeUpdate};
 use rune::{Env, Runtime};
 use std::collections::HashMap;
 
@@ -137,7 +137,7 @@ fn has_alnum(s: &str) -> bool {
     s.chars().any(char::is_alphanumeric)
 }
 
-/// The roles `accesskit_consumer` names from the `Label` and `Image` nodes under them when they
+/// The roles `rune_a11y` names from the `Label` and `Image` nodes under them when they
 /// have no label of their own (`NodeRef::labelled_by`).
 fn named_from_descendants(role: Role) -> bool {
     matches!(
@@ -172,7 +172,7 @@ fn descendant_words(nodes: &HashMap<NodeId, &Node>, id: NodeId, out: &mut Vec<St
     }
 }
 
-/// The name UI Automation reads for `id` (`accesskit_windows`' `name`): its label, a `Label`'s
+/// The name UI Automation reads for `id`: its label, a `Label`'s
 /// value, the labels that label it, or for [`named_from_descendants`] roles the words under
 /// it. A field's value is what the user typed, not its name, and a container's text isn't either.
 fn name_of(nodes: &HashMap<NodeId, &Node>, id: NodeId) -> String {
@@ -398,7 +398,7 @@ fn no_allowed_entry_is_stale() {
 
 #[test]
 fn the_audit_catches_what_it_names() {
-    use rune::accesskit::{Toggled, TreeId, TreeInfo};
+    use rune::rune_a11y::{Toggled, TreeId, TreeInfo, UpdateKind};
     let mut root = Node::new(Role::Window);
     let mut bare = Node::new(Role::Button);
     bare.set_author_id("save");
@@ -498,6 +498,7 @@ fn the_audit_catches_what_it_names() {
         tree: Some(TreeInfo::new(NodeId(1))),
         tree_id: TreeId::ROOT,
         focus: NodeId(1),
+        kind: UpdateKind::Full,
     };
     let checks: Vec<(Check, String)> = audit(&tree).into_iter().map(|f| (f.check, f.key)).collect();
     assert_eq!(

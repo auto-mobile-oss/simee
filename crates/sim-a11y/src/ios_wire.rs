@@ -13,10 +13,11 @@
 //! - A window's `id` is derived from its own key (`<bundle>/<class>[n]`), so it is the same on
 //!   every read while the window lives, in every process: FNV-1a of the key, in 31 bits, the next
 //!   free id on a clash within the frame.
-//! - Windows are topmost first by kind: alerts, the keyboard, apps' windows, then SpringBoard's,
-//!   each kind in the helper's order; `layer` is that position (higher on top), not the window
+//! - Windows are topmost first by kind: alerts, Control Center, the keyboard, apps' windows, then SpringBoard's,
+//!   each kind front to back (`ios_ax::AppOrder`); `layer` is that position (higher on top), not the window
 //!   level, which the helper doesn't read.
 //! - `keyboard` is the keyboard's state (`keyboard::of_frame`): shown, its layout and its return key.
+//! - `screen_identity` is AutoMobile's iOS identity (`ios_identity`), read off the windows just built; `null` with no signal.
 //! - One display, id 0: the screen's pixels as the interface is turned (a landscape interface swaps
 //!   the portrait screen's width and height, [`display_size`]), its scale, and `rotation`, the
 //!   interface's clockwise quarter turns from portrait ([`Read::rotation`]). The helper's bounds are
@@ -40,7 +41,7 @@ pub const SOURCE: &str = "axserver";
 
 /// What an observe frame says beyond the observation: the device, the reader instance and its read
 /// counter, and the two clocks.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Read<'a> {
     pub device: &'a str,
     pub epoch: &'a str,
@@ -54,6 +55,11 @@ pub struct Read<'a> {
     /// Why the interface orientation couldn't be read for this frame, when it couldn't: `rotation`
     /// is then the last one read ([`kept_rotation`]), and the frame's `errors` say so.
     pub rotation_error: Option<&'a str>,
+    /// Whether the interface was still turning when the last read allowed ended (#4455): the frame
+    /// then gives no `rotation`, and its `errors` say why.
+    pub turning: bool,
+    /// What the display keeps clear, for a device type whose insets are measured (#4454).
+    pub safe_area: Option<wire::DisplaySafeArea>,
 }
 
 /// The rotation a frame sends from this frame's orientation read and the last one that worked
@@ -82,6 +88,11 @@ pub fn rotation_error(error: &str) -> Value {
     json!({"pid": null, "app": null, "error": format!("the interface orientation couldn't be read: {error}")})
 }
 
+/// The entry of the frame's `errors` for boxes read while the interface turned: no process's.
+fn turning_error() -> Value {
+    json!({"pid": null, "app": null, "error": "the interface turned while it was read, so the boxes may be in either orientation's space: observe again"})
+}
+
 /// `kind` on the wire.
 pub fn kind(kind: WindowKind) -> &'static str {
     match kind {
@@ -93,12 +104,13 @@ pub fn kind(kind: WindowKind) -> &'static str {
 }
 
 /// Lower is nearer the top.
-fn stacking(kind: WindowKind) -> u8 {
-    match kind {
+fn stacking(w: &super::ios_ax::Window) -> u8 {
+    match w.kind {
         WindowKind::Alert => 0,
-        WindowKind::Keyboard => 1,
-        WindowKind::Application => 2,
-        WindowKind::System => 3,
+        WindowKind::System if super::ios_ax::covers_apps(w) => 1,
+        WindowKind::Keyboard => 2,
+        WindowKind::Application => 3,
+        WindowKind::System => 4,
     }
 }
 
@@ -110,7 +122,7 @@ pub fn window_id(key: &str) -> i64 {
 /// `o`'s windows topmost first, each as its index in `o.windows` and the `id` the frame gives it.
 pub(crate) fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
     let mut order: Vec<usize> = (0..o.windows.len()).collect();
-    order.sort_by_key(|&i| stacking(o.windows[i].kind));
+    order.sort_by_key(|&i| stacking(&o.windows[i]));
     let mut ids: HashSet<i64> = HashSet::new();
     order
         .into_iter()
@@ -130,10 +142,42 @@ pub(crate) fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
 /// window: what `act` acts on (#2429). Keys are given as [`observe_frame`] gives them, so a key
 /// suffixed `#n` there names the same node here. `None` when the window or the key is gone.
 pub fn locate<'a>(o: &'a Observation, window: i64, key: &str) -> Option<(&'a super::ios_ax::Window, &'a A11yNode)> {
-    let (i, _) = window_ids(o).into_iter().find(|&(_, id)| id == window)?;
+    locate_in(o, &window_ids(o), window, key)
+}
+
+/// [`locate`] with `o`'s windows and their ids given ([`window_ids`]).
+pub(super) fn locate_in<'a>(
+    o: &'a Observation,
+    order: &[(usize, i64)],
+    window: i64,
+    key: &str,
+) -> Option<(&'a super::ios_ax::Window, &'a A11yNode)> {
+    let (i, _) = order.iter().copied().find(|&(_, id)| id == window)?;
     let w = &o.windows[i];
     let mut keys = HashSet::new();
     find_keyed(&w.root, key, &mut keys).map(|n| (w, n))
+}
+
+/// The key an observe frame sends for `target`, a node of the tree at `root` (found by identity):
+/// what `act` takes to name it, with the `#n` a clash gets. `None` when `target` isn't in the tree.
+pub fn key_of(root: &A11yNode, target: &A11yNode) -> Option<String> {
+    fn walk(n: &A11yNode, target: &A11yNode, keys: &mut HashSet<String>) -> Option<String> {
+        let base = match n.native.get("key") {
+            Some(Value::String(k)) => k.clone(),
+            _ => format!("p{}", n.id),
+        };
+        let mut key = base.clone();
+        let mut again = 0;
+        while !keys.insert(key.clone()) {
+            again += 1;
+            key = format!("{base}#{again}");
+        }
+        if std::ptr::eq(n, target) {
+            return Some(key);
+        }
+        n.children.iter().find_map(|c| walk(c, target, keys))
+    }
+    walk(root, target, &mut HashSet::new())
 }
 
 /// The node of `n`'s subtree whose key, given in [`node`]'s order (`keys` holding those taken), is
@@ -204,13 +248,20 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
         "read_ms": read_ms(o.helper_ms),
         "displays": [{"id": 0, "width": display_w, "height": display_h, "scale": screen.scale, "rotation": rotation}],
         "focus": focus,
-        "errors": errors(o).into_iter().chain(read.rotation_error.map(rotation_error)).collect::<Vec<_>>(),
+        "errors": errors(o).into_iter().chain(read.rotation_error.map(rotation_error)).chain(read.turning.then(turning_error)).collect::<Vec<_>>(),
         "windows": windows,
     });
+    if read.turning {
+        frame["displays"][0]["rotation"] = Value::Null;
+    }
+    if let Some(area) = &read.safe_area {
+        frame["displays"][0]["safe_area"] = json!(area);
+    }
     if let Some(on) = o.automation {
         frame["automation"] = json!(on);
     }
     frame["keyboard"] = json!(keyboard::of_frame(&frame));
+    wire::stamp_screen_identity(&mut frame);
     frame
 }
 
@@ -253,6 +304,9 @@ fn node(n: &A11yNode, keys: &mut HashSet<String>) -> Value {
     out.insert("heading".into(), json!(n.heading));
     out.insert("actions".into(), json!(n.actions));
     out.insert("order".into(), json!(n.order));
+    if !n.visible {
+        out.insert("visible".into(), json!(false));
+    }
     out.insert(
         "native".into(),
         Value::Object(

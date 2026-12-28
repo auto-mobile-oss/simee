@@ -141,8 +141,10 @@ fn generated_values_error(actions: &[Located<'_>]) -> Failure {
                     return Some(fail(&action.path, "lastGenerated_unset: no preceding generate in this action list"));
                 }
             }
+            // Only a request's follow-ups keep its list's context; a platform call's start a new one.
+            let follows = generated && action.value.get("type").and_then(Value::as_str) == Some("request");
             for branch in ["onSuccess", "onError"] {
-                if let Some(error) = check(&format!("{}.{branch}", action.path), generated, lists) {
+                if let Some(error) = check(&format!("{}.{branch}", action.path), follows, lists) {
                     return Some(error);
                 }
             }

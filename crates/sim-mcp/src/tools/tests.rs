@@ -117,7 +117,7 @@ fn there_is_a_tool_for_every_method_in_the_table() {
         assert!(t["outputSchema"].is_object(), "{method} has an output schema");
         assert!(t["annotations"]["readOnlyHint"].is_boolean(), "{method} has annotations");
     }
-    assert_eq!(tools.len(), METHODS.len() + 1, "the table plus the view");
+    assert_eq!(tools.len(), METHODS.len() + 2, "the table, `set_tool_enabled` and the view");
     assert_eq!(tools.last().map(|t| t["name"].clone()), Some(json!(VIEW_TOOL)));
     // Tool names are what the spec allows, and unique.
     let mut names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -182,9 +182,24 @@ fn annotations_follow_what_a_method_does() {
     assert_eq!(ann("screenshot")["readOnlyHint"], true);
     assert_eq!(ann(VIEW_TOOL)["readOnlyHint"], true);
     // A method nobody classified gets the specification's defaults, not a claim of safety.
-    let unknown = annotations("a_new_method");
+    let unknown = annotations("a_new_method", false);
     assert_eq!(unknown["readOnlyHint"], false);
     assert_eq!((unknown.get("destructiveHint"), unknown.get("idempotentHint")), (None, None));
+}
+
+/// The title is said once: on the tool for revisions that have it there, in the annotations for
+/// 2025-03-26, which has none on the tool. It is in every tool of the core list, so twice is bytes.
+#[test]
+fn a_tools_title_is_said_once_by_the_revision() {
+    let modern = all();
+    for t in &modern {
+        assert!(t["title"].is_string(), "{}", t["name"]);
+        assert!(t["annotations"].get("title").is_none(), "{}: {}", t["name"], t["annotations"]);
+    }
+    assert_eq!(tool(&modern, "tap")["title"], "tap");
+    let old = list(&Toolsets::all(), &ctx(Era::Legacy, "2025-03-26"));
+    assert_eq!(tool(&old, "tap")["annotations"]["title"], "tap");
+    assert_eq!(tool(&old, VIEW_TOOL)["annotations"]["title"], "Device view");
 }
 
 #[test]
@@ -213,6 +228,8 @@ fn every_destructive_method_is_annotated_destructive() {
         "kill",
         "clear_container",
         "reset_keychain",
+        "keychain_items",
+        "keystore",
         "shutdown",
         "uninstall",
         "terminate",
@@ -321,7 +338,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         }
     }
     // The schemas say something: a wrong shape doesn't fit.
-    assert!(misfit(&output_schema("drag_path", Era::Modern), &json!({"x": 1}), "drag_path").is_some());
+    assert!(misfit(&output_schema("touch", Era::Modern), &json!({"x": 1}), "touch").is_some());
     assert!(misfit(&output_schema("logs", Era::Modern), &json!({"x": 1}), "logs").is_some());
     assert!(misfit(&output_schema("logs", Era::Legacy), &json!({"result": "x"}), "logs").is_some());
 }
@@ -409,7 +426,9 @@ fn wait_idle_returns_its_still_screen_as_an_image_and_takes_no_host_path() {
     let wait = tool(&tools, "wait_idle");
     assert_eq!(wait["inputSchema"]["properties"].get("path"), None);
     assert!(!wait["description"].as_str().expect("description").contains("path"));
-    assert_eq!(wait["inputSchema"]["properties"]["quiet_ms"]["default"], 300);
+    // The default is each platform's own, so the schema can't name one: the description does.
+    assert_eq!(wait["inputSchema"]["properties"]["quiet_ms"].get("default"), None);
+    assert!(wait["description"].as_str().expect("description").contains("200 on Android, 300 through its stock backend"));
     assert_eq!(wait["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
     let fake = Fake::default();
     let err = run_plain(&fake, "wait_idle", &json!({"device": "d", "screenshot": true, "path": "/home/me/.zshrc"})).expect_err("refused");
@@ -579,11 +598,13 @@ fn toolsets_pick_the_tools_and_a_hidden_one_says_where_it_is() {
     assert!(with_debug.iter().any(|t| t["name"] == "exec"));
     assert_eq!(picked.label(), "core,debug");
     let prefs = list(&Toolsets::parse("prefs").expect("prefs"), &modern());
-    assert!(prefs.iter().all(|t| t["name"].as_str().is_some_and(|n| n.starts_with("prefs_"))) && prefs.len() == 6);
+    // Its own tools, and the way to turn on others.
+    assert!(prefs.iter().filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("prefs_"))).count() == 6 && prefs.len() == 7);
+    assert!(prefs.iter().any(|t| t["name"] == SET_TOOL));
     assert_eq!(Toolsets::parse("all").expect("all"), Toolsets::all());
     assert_eq!(Toolsets::parse("").expect("empty"), Toolsets::default());
     assert_eq!(Toolsets::all().label(), "all");
-    assert_eq!(list(&Toolsets::all(), &modern()).len(), METHODS.len() + 1);
+    assert_eq!(list(&Toolsets::all(), &modern()).len(), METHODS.len() + 2);
     for bad in ["all,bogus", "bogus,all"] {
         assert!(Toolsets::parse(bad).expect_err(bad).contains("unknown toolset `bogus`"), "{bad}");
     }
@@ -667,7 +688,8 @@ fn a_platform_note_the_parameters_line_repeats_is_dropped() {
     let create = input("create");
     assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")), "{create}");
     // `launch`'s backend is listed under Android: its shared note stays, the platform goes (#2439).
-    assert_eq!(input("launch")["properties"]["backend"]["description"], "auto prefers native");
+    // What its choices mean is in the server's instructions, once.
+    assert_eq!(input("launch")["properties"]["backend"], json!({"type": "string", "enum": ["auto", "native", "stock"]}));
 }
 
 /// The default toolset's `tools/list`, pinned: a change to a description, schema or annotation of

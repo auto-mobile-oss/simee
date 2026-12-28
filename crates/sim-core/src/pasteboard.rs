@@ -56,6 +56,52 @@ pub fn lost_types_in(pbinfo: &str) -> Result<Vec<String>, String> {
     Ok(lost_types(&items))
 }
 
+/// The link in a `public.url` item's data. iOS writes a property list of the link, the URL it is
+/// relative to (empty for a whole one) and its details (`{title}`); a Mac app writes the text. None
+/// for a relative link, which on its own names nothing.
+pub fn link(data: &[u8]) -> Option<String> {
+    use crate::plist::binary;
+    let link = match binary::read(data) {
+        Ok(held) => held.as_array()?.first()?.as_str()?.to_owned(),
+        Err(_) => String::from_utf8(data.to_vec()).ok()?,
+    };
+    let scheme = link.split_once(':')?.0;
+    (scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)))
+        .then_some(link)
+}
+
+/// What `clipboard_get` answers of an iOS pasteboard.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Held {
+    /// Its plain text: empty when it holds none.
+    pub text: String,
+    /// Its link, where the backend can read one (`simctl` can't).
+    pub url: Option<String>,
+    /// The types it holds besides plain text, each once: a copied link or image leaves no text, and
+    /// this is what tells it from an empty pasteboard (#5321).
+    pub types: Vec<String>,
+}
+
+impl Held {
+    /// `{text}`, with `url` and `types` when there are any.
+    pub fn json(&self) -> serde_json::Value {
+        let mut out = serde_json::json!({ "text": self.text });
+        if let Some(url) = &self.url {
+            out["url"] = url.as_str().into();
+        }
+        let mut types: Vec<&str> = Vec::new();
+        for t in &self.types {
+            if !types.contains(&t.as_str()) {
+                types.push(t);
+            }
+        }
+        if !types.is_empty() {
+            out["types"] = types.into();
+        }
+        out
+    }
+}
+
 /// What `type`'s `restore_clipboard` did to the pasteboard.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Restore {
@@ -108,6 +154,38 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].types, ["public.utf8-plain-text", "public.plain-text", "public.text"]);
         assert!(lost_types(&items).is_empty());
+    }
+
+    #[test]
+    fn a_links_data_is_a_property_list_or_its_text() {
+        use crate::plist::binary::{Plist, write};
+        let list = |link: &str, base: &str| {
+            let title = Plist::Dict(vec![("title".into(), Plist::String("Example Domain".into()))]);
+            write(&Plist::Array(vec![Plist::String(link.into()), Plist::String(base.into()), title])).unwrap()
+        };
+        // What Safari's Copy left on iOS 27.2, read back from the host pasteboard (#5321).
+        let safari = b"bplist00\xa3\x01\x02\x03_\x10\x14https://example.com/P\xd1\x04\x05Utitle^Example Domain\
+            \x08\x0c#$'-\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0<";
+        assert_eq!(safari.len(), 98);
+        assert_eq!(link(safari).as_deref(), Some("https://example.com/"));
+        assert_eq!(link(&list("mailto:a@example.com", "")).as_deref(), Some("mailto:a@example.com"));
+        assert_eq!(link(b"https://example.com/a").as_deref(), Some("https://example.com/a"));
+        assert_eq!(link(&list("a/b", "https://example.com/")), None, "relative");
+        assert_eq!(link(b""), None);
+        assert_eq!(link(b"\xff\xfe"), None);
+        assert_eq!(link(b"bplist00"), None);
+    }
+
+    #[test]
+    fn a_copied_link_is_told_from_an_empty_pasteboard() {
+        // Safari's share sheet > Copy on iOS 27.2: one item, one type, no text (#5321).
+        let types = lost_types_in("Item 1: public.url: Promised\n").unwrap();
+        let link = Held { text: String::new(), url: Some("https://example.com/".into()), types };
+        assert_eq!(link.json(), serde_json::json!({"text": "", "url": "https://example.com/", "types": ["public.url"]}));
+        let empty = Held { types: lost_types_in(EMPTY).unwrap(), ..Held::default() };
+        assert_eq!(empty.json(), serde_json::json!({"text": ""}));
+        let two = Held { text: "a".into(), url: None, types: vec!["public.png".into(), "public.png".into()] };
+        assert_eq!(two.json(), serde_json::json!({"text": "a", "types": ["public.png"]}), "each type once");
     }
 
     #[test]

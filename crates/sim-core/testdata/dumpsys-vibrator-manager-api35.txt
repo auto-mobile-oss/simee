@@ -1,0 +1,17 @@
+VibratorManagerService:
+  Recent vibrations:
+    TOUCH:
+    
+    COMMUNICATION_REQUEST:
+      12-25 07:27:16.612 |   effect |             finished | duration:    11ms | start: 07:27:16.612 | end: 07:27:16.623 | scale:     NONE (adaptive=1.00) | flags: 10011 | usage: COMMUNICATION_REQUEST | com.android.shell (uid=2000, deviceId=0) | reason: f | played: Step=10ms(amplitude=1.00) | original: Step=10ms(amplitude=-1.00)
+      12-25 07:27:16.627 |   effect |             finished | duration:    11ms | start: 07:27:16.627 | end: 07:27:16.637 | scale:     NONE (adaptive=1.00) | flags: 10011 | usage: COMMUNICATION_REQUEST | com.android.shell (uid=2000, deviceId=0) | reason: f | played: Step=10ms(amplitude=1.00) | original: Step=10ms(amplitude=-1.00)
+    
+  
+  
+  Aggregated vibration history:
+    COMMUNICATION_REQUEST:
+      12-25 07:27:15.545 |   effect |             finished | duration:    26ms | start: 07:27:15.545 | end: 07:27:15.571 | scale:     NONE (adaptive=1.00) | flags: 10011 | usage: COMMUNICATION_REQUEST | com.android.shell (uid=2000, deviceId=0) | reason: e | played: Step=25ms(amplitude=1.00) | original: Step=25ms(amplitude=-1.00)
+      -> Skipping 23 aggregated entries, latest:
+      12-25 07:27:16.277 |   effect |             finished | duration:    26ms | start: 07:27:16.277 | end: 07:27:16.303 | scale:     NONE (adaptive=1.00) | flags: 10011 | usage: COMMUNICATION_REQUEST | com.android.shell (uid=2000, deviceId=0) | reason: e | played: Step=25ms(amplitude=1.00) | original: Step=25ms(amplitude=-1.00)
+      12-25 07:27:16.310 |   effect |             finished | duration:    11ms | start: 07:27:16.310 | end: 07:27:16.321 | scale:     NONE (adaptive=1.00) | flags: 10011 | usage: COMMUNICATION_REQUEST | com.android.shell (uid=2000, deviceId=0) | reason: f | played: Step=10ms(amplitude=1.00) | original: Step=10ms(amplitude=-1.00)
+      12-25 07:27:16.325 |   effect |             finished | duration:    11ms | start: 07:27:16.325 | end: 07:27:16.336 | scale:     NONE (adaptive=1.00) | flags: 10011 | usage: COMMUNICATION_REQUEST | com.android.shell (uid=2000, deviceId=0) | reason: f | played: Step=10ms(amplitude=1.00) | original: Step=10ms(amplitude=-1.00)

@@ -8,7 +8,7 @@ use sim_core::device::DeviceState;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_host::admission::{Admission, Item, Profile, verdict_name};
-use sim_host::farm::{Caps, Farm, MAX_CEILING, Queued, Ticket};
+use sim_host::farm::{Booting, Caps, Farm, MAX_CEILING, Queued, Running, Ticket};
 use std::io;
 
 use crate::methods::Session;
@@ -63,8 +63,8 @@ fn caps(s: &Session) -> Caps {
     })
 }
 
-/// The platform and form factor of each of `rows` (`running`'s), as the caps count them.
-fn kinds(rows: &[Value]) -> Vec<sim_host::farm::Running> {
+/// The platform, form factor and vCPUs of each of `rows` (`running`'s), as the caps count them.
+fn kinds(rows: &[Value]) -> Vec<Running> {
     rows.iter()
         .filter_map(|r| {
             let platform = match r["platform"].as_str()? {
@@ -72,7 +72,9 @@ fn kinds(rows: &[Value]) -> Vec<sim_host::farm::Running> {
                 "ios" => Platform::Ios,
                 _ => return None,
             };
-            Some((platform, r["form_factor"].as_str().and_then(|f| FormFactor::ALL.into_iter().find(|ff| ff.as_str() == f))))
+            let form_factor = r["form_factor"].as_str().and_then(|f| FormFactor::ALL.into_iter().find(|ff| ff.as_str() == f));
+            let vcpus = r["vcpus"].as_u64().map(|n| n as u32);
+            Some(Running { platform, form_factor, vcpus })
         })
         .collect()
 }
@@ -100,27 +102,33 @@ fn running_from(s: &mut Session, report: impl FnOnce() -> sim_host::usage::Repor
     let report = report();
     if report.available {
         let rows = crate::usage::labeled(s, &report).unwrap_or_default();
+        let android = s.android.backend();
         return rows["devices"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|r| {
-                json!({"id": r["id"], "name": r["name"], "platform": r["platform"], "form_factor": r["form_factor"],
-                    "kind": r["kind"], "cpu_pct": r["cpu_pct"], "footprint_bytes": r["footprint_bytes"]})
+                let mut row = json!({"id": r["id"], "name": r["name"], "platform": r["platform"], "form_factor": r["form_factor"],
+                    "kind": r["kind"], "cpu_pct": r["cpu_pct"], "footprint_bytes": r["footprint_bytes"]});
+                if r["platform"] == "android" {
+                    row["vcpus"] = json!(r["id"].as_str().and_then(|avd| android.vcpus(avd)));
+                }
+                row
             })
             .collect();
     }
-    s.android
+    let android = s.android.backend();
+    android
         .devices()
         .into_iter()
         .filter(|d| matches!(d.state, DeviceState::Booted | DeviceState::Booting))
-        .map(|d| json!({"id": d.udid, "name": d.name, "platform": d.platform, "form_factor": d.form_factor}))
+        .map(|d| json!({"id": d.udid, "name": d.name, "platform": d.platform, "form_factor": d.form_factor, "vcpus": android.vcpus(&d.udid)}))
         .collect()
 }
 
-/// `a` with the ceiling applied, when one is set.
-pub(crate) fn cap(s: &mut Session, a: &mut Admission) {
-    if a.predicted.devices == 0 {
+/// `a`, the verdict on `items`, with the ceiling and the caps applied, when any is set.
+pub(crate) fn cap(s: &mut Session, items: &[Item], a: &mut Admission) {
+    if items.is_empty() {
         return;
     }
     let (ceiling, caps) = (ceiling(s), caps(s));
@@ -128,10 +136,68 @@ pub(crate) fn cap(s: &mut Session, a: &mut Admission) {
         return;
     }
     let rows = running(s);
-    if let Some(c) = ceiling {
-        sim_host::farm::apply_ceiling(a, rows.len(), c);
+    apply(a, items, &kinds(&rows), rows.len(), ceiling, &caps);
+}
+
+/// The boots in progress the boots caps count. Ones that can't be read are none, said on stderr.
+fn booting(s: &Session) -> Booting {
+    let Some(farm) = farm(s) else { return Booting::default() };
+    farm.booting().unwrap_or_else(|e| {
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!("simee: the boots in progress in {} can't be read ({e}); judging without them", farm.dir().display()),
+        );
+        Booting::default()
+    })
+}
+
+/// `a`, the verdict on booting `items`, with the caps on boots in progress applied, when any is set.
+pub(crate) fn cap_boots(s: &Session, items: &[Item], a: &mut Admission) {
+    let caps = caps(s);
+    if items.iter().any(|i| caps.boots(i.platform).is_some()) {
+        sim_host::farm::apply_boot_caps(a, items, booting(s), &caps);
     }
-    sim_host::farm::apply_caps(a, &kinds(&rows), &caps);
+}
+
+/// Counts the boot of `items` (one platform's, `want` of them at once) as in progress until the
+/// ticket drops, under that platform's boots cap: how many may boot at once, and the ticket. With
+/// no cap set (or none that can be written, said on stderr) that is `want` and no ticket. With no
+/// place free it is 0 and `a` is held, unless `over` (`admission: "ignore"`), which boots one anyway.
+pub(crate) fn start(
+    s: &Session,
+    method: &str,
+    items: &[Item],
+    devices: Vec<String>,
+    want: usize,
+    over: bool,
+    a: &mut Admission,
+) -> (usize, Option<Ticket>) {
+    let caps = caps(s);
+    let Some((platform, cap)) = items.first().and_then(|i| Some((i.platform, caps.boots(i.platform)?))) else { return (want, None) };
+    let Some(farm) = farm(s) else { return (want, None) };
+    match farm.start(sim_host::farm::entry(method, items, devices), platform, want, cap, over) {
+        Ok(Some(t)) => (t.boots(), Some(t)),
+        Ok(None) => {
+            // Taken since `a` was judged.
+            sim_host::farm::apply_boot_caps(a, items, Booting { android: cap, ios: cap }, &caps);
+            (0, None)
+        }
+        Err(e) => {
+            sim_core::serve_log::warn(
+                "sim_api",
+                &format!("simee: can't count a boot in {} ({e}); booting without the cap on boots", farm.dir().display()),
+            );
+            (want, None)
+        }
+    }
+}
+
+/// Applies the ceiling, over the `count` devices running, and the caps, over the `running` of them.
+fn apply(a: &mut Admission, items: &[Item], running: &[Running], count: usize, ceiling: Option<usize>, caps: &Caps) {
+    if let Some(c) = ceiling {
+        sim_host::farm::apply_ceiling(a, count, c);
+    }
+    sim_host::farm::apply_caps(a, items, running, caps);
 }
 
 /// A place at the end of the queue for a boot that waits for admission. `None` without a state
@@ -148,9 +214,15 @@ pub(crate) fn join(s: &Session, method: &str, items: &[Item], devices: Vec<Strin
         .ok()
 }
 
-/// `a`, held while boots are queued before `ticket`'s.
-pub(crate) fn queued(a: Admission, ticket: Option<&Ticket>) -> Admission {
-    queued_by(a, ticket.map(|t| (t.farm_dir().to_owned(), t.ahead())))
+/// `a`, the verdict on booting `items`, held while boots are queued before `ticket`'s. Where every
+/// platform in `items` has a boots cap, that cap counts the ones already booting, and only the
+/// ones still waiting hold it: as many boot at once as the cap allows.
+pub(crate) fn queued(s: &Session, items: &[Item], a: Admission, ticket: Option<&Ticket>) -> Admission {
+    let Some(t) = ticket else { return a };
+    let caps = caps(s);
+    let beside = items.iter().all(|i| caps.boots(i.platform).is_some());
+    let ahead = t.ahead().map(|q| q.into_iter().filter(|q| !beside || q.booting_s.is_none()).collect());
+    queued_by(a, Some((t.farm_dir().to_owned(), ahead)))
 }
 
 /// [`queued`] given what the ticket's `ahead` read: a queue that can't be read holds `a` too,
@@ -166,7 +238,7 @@ fn queued_by(mut a: Admission, ahead: Option<(std::path::PathBuf, io::Result<Vec
 
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
-        "farm_status" => status(s),
+        "farm_status" => status(s, p),
         "farm_ceiling" => set_ceiling(s, p),
         other => Err(format!("unknown farm method `{other}`")),
     }
@@ -193,11 +265,17 @@ fn cap_value(name: &str, v: &Value) -> Result<Option<usize>, String> {
     }
 }
 
-/// `caps` with `farm_ceiling`'s `android`, `ios` and `by_form_factor` applied: a key given sets
+/// `caps` with `farm_ceiling`'s caps applied: a key given sets
 /// that cap (0 clears it), one left out stays. `None` when none was given.
 fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
     let mut given = false;
-    for (name, slot) in [("android", &mut caps.android), ("ios", &mut caps.ios)] {
+    for (name, slot) in [
+        ("android", &mut caps.android),
+        ("ios", &mut caps.ios),
+        ("android_vcpus", &mut caps.android_vcpus),
+        ("android_boots", &mut caps.android_boots),
+        ("ios_boots", &mut caps.ios_boots),
+    ] {
         if let Some(v) = p.get(name).filter(|v| !v.is_null()) {
             *slot = cap_value(name, v)?;
             given = true;
@@ -222,39 +300,81 @@ fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
     Ok(given.then_some(caps))
 }
 
+/// Whether `farm_ceiling` with these parameters sets a limit; with none given it only reads them.
+pub fn sets_limits(p: &Value) -> bool {
+    ["ceiling", "android", "ios", "android_vcpus", "android_boots", "ios_boots", "by_form_factor", "sleep_hold"]
+        .iter()
+        .any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+}
+
 fn caps_json(c: &Caps) -> Value {
-    json!({"android": c.android, "ios": c.ios,
+    json!({"android": c.android, "ios": c.ios, "android_vcpus": c.android_vcpus,
+        "android_boots": c.android_boots, "ios_boots": c.ios_boots,
         "by_form_factor": c.by_form_factor.iter().map(|(f, n)| (f.as_str().to_owned(), json!(n))).collect::<serde_json::Map<_, _>>()})
+}
+
+fn sleep_hold_param(p: &Value) -> Result<Option<sim_host::sleep_hold::Setting>, String> {
+    match p.get("sleep_hold") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .and_then(sim_host::sleep_hold::Setting::parse)
+            .map(Some)
+            .ok_or_else(|| sim_core::error_detail::coded("bad_request", "sleep_hold must be auto or never")),
+    }
 }
 
 fn set_ceiling(s: &Session, p: &Value) -> Result<Value, String> {
     let want = ceiling_param(p)?;
     let farm = farm(s).ok_or(NO_STATE)?;
     let wanted_caps = caps_param(p, farm.caps().map_err(|e| e.to_string())?)?;
+    let sleep_hold = sleep_hold_param(p)?;
     if let Some(c) = want {
         farm.set_ceiling(c).map_err(|e| format!("can't write the farm's ceiling in {}: {e}", farm.dir().display()))?;
     }
     if let Some(c) = wanted_caps {
         farm.set_caps(&c).map_err(|e| format!("can't write the farm's caps in {}: {e}", farm.dir().display()))?;
     }
+    if let Some(setting) = sleep_hold {
+        sim_host::sleep_hold::set_setting(&farm, setting)
+            .map_err(|e| format!("can't write the farm's sleep_hold in {}: {e}", farm.dir().display()))?;
+    }
     let now = farm.ceiling().map_err(|e| e.to_string())?;
     let c = farm.caps().map_err(|e| e.to_string())?;
-    let mut out = json!({"ceiling": now});
-    out["android"] = json!(c.android);
-    out["ios"] = json!(c.ios);
-    out["by_form_factor"] = caps_json(&c)["by_form_factor"].clone();
+    let mut out = caps_json(&c);
+    out["ceiling"] = json!(now);
+    out["sleep_hold"] = json!(sim_host::sleep_hold::setting(&farm).as_str());
     Ok(out)
 }
 
 /// Every limit set with what counts against it: the host ceiling (`scope: "host"`), then each cap.
-fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[sim_host::farm::Running]) -> Vec<Value> {
+fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[Running], booting: Booting) -> Vec<Value> {
     let host = ceiling.map(|limit| json!({"scope": "host", "used": running, "limit": limit, "remaining": limit.saturating_sub(running)}));
-    host.into_iter().chain(caps.usage(kinds).iter().map(|u| json!(u))).collect()
+    host.into_iter().chain(caps.usage(kinds, booting).iter().map(|u| json!(u))).collect()
 }
 
-/// `farm_status`: the ceiling, the devices running, the boots queued (in order, with how long
-/// each has waited or booted) and how many more phones of each platform the host admits now.
-fn status(s: &mut Session) -> Result<Value, String> {
+/// A platform's booted devices as `devices` lists them, and its goldens, in the device set the call
+/// names (`set`, else the environment's); `None` when they can't be listed.
+fn booted_devices(s: &mut Session, platform: Platform, set: Option<&Value>) -> Option<(Vec<Value>, Vec<Value>)> {
+    #[cfg(test)]
+    if let Some(rows) = &s.fake_running {
+        let booted = |r: &Value| json!({"udid": r["id"], "state": "Booted", "platform": r["platform"], "form_factor": r["form_factor"], "available": true});
+        return Some((rows.iter().filter(|r| r["platform"] == json!(platform)).map(booted).collect(), Vec::new()));
+    }
+    let mut p = json!({"platform": platform, "booted": true, "brief": true});
+    if let Some(set) = set {
+        p["set"] = set.clone();
+    }
+    let rows = crate::methods::call(s, "devices", &p).ok()?;
+    let rows = rows.as_array().cloned().unwrap_or_default();
+    let goldens = if rows.is_empty() { Vec::new() } else { crate::session_broker::goldens(s, platform, set).unwrap_or_default() };
+    Some((rows, goldens))
+}
+
+/// `farm_status`: the ceiling, the devices running and who holds each, the boots queued (in order,
+/// with how long each has waited or booted), how many more phones of each platform the host admits
+/// now and how many booted ones a session could have without a boot.
+fn status(s: &mut Session, p: &Value) -> Result<Value, String> {
     let farm = farm(s);
     let ceiling = ceiling(s);
     let caps = caps(s);
@@ -262,35 +382,62 @@ fn status(s: &mut Session) -> Result<Value, String> {
         Some(f) => f.queue().map_err(|e| format!("can't read the boot queue in {}: {e}", f.dir().display()))?,
         None => Vec::new(),
     };
-    let devices = running_rated(s);
+    let mut devices = running_rated(s);
+    let leases = crate::lease::all_held();
+    for row in &mut devices {
+        leases.put(row, "id");
+    }
+    #[cfg(test)]
+    let state = s.fake_state_dir.clone();
+    #[cfg(not(test))]
+    let state = crate::state_dir();
     let kinds = kinds(&devices);
+    let booting = booting(s);
     crate::methods::observe(s);
     let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
-    let headroom: Vec<Value> = platforms
-        .iter()
-        .map(|&platform| {
-            let item = Item { platform, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
+    let mut listed: Vec<_> = platforms.iter().map(|&platform| (platform, booted_devices(s, platform, p.get("set")))).collect();
+    if let Some(within) = p.get(crate::WITHIN) {
+        for (rows, _) in listed.iter_mut().filter_map(|(_, l)| l.as_mut()) {
+            rows.retain(|r| within["devices"].as_array().is_some_and(|ids| ids.contains(&r["udid"])));
+        }
+    }
+    // A phone of each platform, then every other kind that has one booted.
+    let mut form_factors = FormFactor::ALL.to_vec();
+    form_factors.sort_by_key(|f| *f != FormFactor::Phone);
+    let headroom: Vec<Value> = form_factors
+        .into_iter()
+        .flat_map(|f| listed.iter().map(move |l| (f, l)))
+        .filter_map(|(form_factor, (platform, listed))| {
+            let platform = *platform;
+            let n = listed.as_ref().map(|(rows, goldens)| {
+                let leased = |id: &str| leases.holds(&json!(platform), id);
+                crate::session_broker::booted(state.as_deref(), rows, goldens, (platform, form_factor), leased)
+            });
+            if form_factor != FormFactor::Phone && n.is_none_or(|n| n.booted == 0) {
+                return None;
+            }
+            let item = Item { platform, form_factor: Some(form_factor), profile: Profile::Default, vcpus: None };
             let mut one = crate::methods::host_admission(s, &[item], 1);
             let mut many = crate::methods::host_admission(s, &[item; HEADROOM_PROBE], 1);
-            if let Some(c) = ceiling {
-                sim_host::farm::apply_ceiling(&mut one, devices.len(), c);
-                sim_host::farm::apply_ceiling(&mut many, devices.len(), c);
-            }
-            sim_host::farm::apply_caps(&mut one, &kinds, &caps);
-            sim_host::farm::apply_caps(&mut many, &kinds, &caps);
-            json!({"platform": platform, "form_factor": "phone", "admissible": many.predicted.admissible,
-                "verdict": verdict_name(one.verdict), "reasons": one.reasons})
+            apply(&mut one, &[item], &kinds, devices.len(), ceiling, &caps);
+            sim_host::farm::apply_boot_caps(&mut one, &[item], booting, &caps);
+            apply(&mut many, &[item; HEADROOM_PROBE], &kinds, devices.len(), ceiling, &caps);
+            sim_host::farm::apply_boot_caps(&mut many, &[item; HEADROOM_PROBE], booting, &caps);
+            Some(json!({"platform": platform, "form_factor": form_factor, "admissible": many.predicted.admissible,
+                "booted": n.map(|n| n.booted), "held": n.map(|n| n.held), "reusable": n.map(|n| n.reusable),
+                "verdict": verdict_name(one.verdict), "reasons": one.reasons}))
         })
         .collect();
     Ok(json!({
         "ceiling": ceiling,
-        "limits": limits(ceiling, devices.len(), &caps, &kinds),
+        "limits": limits(ceiling, devices.len(), &caps, &kinds, booting),
         "running": devices.len(),
         "devices": devices,
         "queue": queue,
         "headroom": headroom,
         "dir": farm.as_ref().map(|f| f.dir().display().to_string()),
         "recordings": crate::record::host_usage(),
+        "sleep_hold": crate::sleep_hold::report(farm.as_ref()),
     }))
 }
 
@@ -344,14 +491,15 @@ mod tests {
         use sim_host::verdict::{Decision, Verdict};
         let host = HostState {
             cpus: 16,
-            load1: Some(1.0),
+            load1: Some(sim_host::Steady::new(1.0)),
+            idle_pct: None,
             memory_total_bytes: Some(64 << 30),
             memory_available_bytes: None,
             memory_free_pct: Some(80.0),
             now: Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 24.0 },
             basis: None,
         };
-        let items = [Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default }];
+        let items = [Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default, vcpus: None }];
         admit(&host, &items, 1, seed, &Limits::default())
     }
 
@@ -369,5 +517,19 @@ mod tests {
         assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
         assert!(a.reasons[0].starts_with("queue: can't read the boot queue (denied) in /q;"), "{:?}", a.reasons);
         assert!(a.reasons[0].contains("permissions"), "{:?}", a.reasons);
+    }
+
+    #[test]
+    fn sleep_hold_is_auto_or_never_and_setting_it_is_a_write() {
+        use sim_host::sleep_hold::Setting;
+        assert_eq!(sleep_hold_param(&json!({})), Ok(None));
+        assert_eq!(sleep_hold_param(&json!({"sleep_hold": "never"})), Ok(Some(Setting::Never)));
+        for bad in [json!("on"), json!(true)] {
+            assert_eq!(
+                sleep_hold_param(&json!({"sleep_hold": bad})).expect_err("refused"),
+                "bad_request: sleep_hold must be auto or never"
+            );
+        }
+        assert!(sets_limits(&json!({"sleep_hold": "auto"})) && !sets_limits(&json!({"sleep_hold": null})));
     }
 }

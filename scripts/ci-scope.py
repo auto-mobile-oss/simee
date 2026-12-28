@@ -6,6 +6,7 @@
                                          # software-mode.yml's push paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
+    scripts/ci-scope.py mac-only-dirs    # the macOS-only crates' directories (a pull request's Mac path rule)
     scripts/ci-scope.py mac-filter [--explain] [crate...]
                                          # the nextest filterset a pull request's macOS run adds
                                          # (-E): the tests that can behave differently there
@@ -100,7 +101,9 @@ BUILD_CFGS = {
     "hv": (True, False),
     "hv_hvf": (True, False),
     "hv_kvm": (False, False),
+    "hv_x86": (False, True),
     "hv_whpx": (False, False),
+    "hv_kvm_x86": (False, True),
     "soft": (False, True),
     "boots": (True, True),
 }
@@ -461,7 +464,18 @@ class Crate:
                      for h, lines in self.sections if h == "bin" for ln in lines if ln.startswith("path")]
 
     def deps(self, dev=False):
-        """[(dependency name, target cfg or None)] from the build, normal (and dev) sections."""
+        """((dependency name, target cfg or None), ...) from the build, normal (and dev) sections.
+        Kept per `dev` while the `[workspace.dependencies]` renames it resolves against are the
+        same (the other input, `sections`, is fixed when the crate is read); a tuple, so no caller
+        can edit it."""
+        renames = workspace_packages()
+        cache = self.__dict__.setdefault("_deps", {})
+        got = cache.get(dev)
+        if got is None or got[0] != renames:
+            got = cache[dev] = (dict(renames), tuple(self._read_deps(dev)))
+        return got[1]
+
+    def _read_deps(self, dev):
         kinds = ("dependencies", "build-dependencies") + (("dev-dependencies",) if dev else ())
         out = []
         for h, lines in self.sections:
@@ -719,6 +733,18 @@ def macos_crates(crates):
 # The crates that are the macOS service or hypervisor boundary: Linux builds a stub or less of them
 # and their tests run against the real thing only on the Mac, so every test of them runs there.
 MAC_ONLY_CRATES = ("simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream")
+
+
+def cmd_mac_only_dirs():
+    """The directories of MAC_ONLY_CRATES, one per line: what only a Mac can tell apart from Linux
+    (scripts/ci/mac-pr-scope.sh starts `lint-test` on a pull request for a change in one)."""
+    crates = workspace()
+    for n in MAC_ONLY_CRATES:
+        if n not in crates:
+            print("ci-scope: mac-only-dirs: no crate %s in the workspace" % n, file=sys.stderr)
+            return 1
+        print(crates[n].dir)
+    return 0
 
 
 def module_paths(root, env):
@@ -1022,8 +1048,20 @@ def linux_closure(packages):
     return seen
 
 
+_gated = {}
+
+
 def gated_spans(text, env, overrides=None):
-    """[(start, end)] of the items whose #[cfg] is surely off on env."""
+    """((start, end), ...) of the items whose #[cfg] is surely off on env. Kept per text, env and
+    overrides by value (nothing else it reads varies), so a changed file or target is a new key;
+    a tuple, so no caller can edit it."""
+    key = (text, frozenset(env.items()), frozenset((overrides or {}).items()))
+    if key not in _gated:
+        _gated[key] = tuple(_gated_spans(text, env, overrides))
+    return _gated[key]
+
+
+def _gated_spans(text, env, overrides):
     spans = []
     for start, end, inner, is_inner, item in attributes(text):
         if is_inner or not re.match(r"cfg\s*\(", inner):
@@ -1036,10 +1074,22 @@ def gated_spans(text, env, overrides=None):
     return spans
 
 
+_included = {}
+
+
 def includes(f, env, overrides=None):
-    """[(path or None, line)] for what f's include_str!/include_bytes! read on env outside the
-    items gated off there; None is a path ci-scope can't read (not a string literal)."""
+    """((path or None, line), ...) for what f's include_str!/include_bytes! read on env outside the
+    items gated off there; None is a path ci-scope can't read (not a string literal). Kept per
+    path, text, env and overrides by value (the path names the files read, the text is what it
+    holds now); a tuple, so no caller can edit it."""
     text = scan(f)[2]
+    key = (f, text, frozenset(env.items()), frozenset((overrides or {}).items()))
+    if key not in _included:
+        _included[key] = tuple(_includes(f, text, env, overrides))
+    return _included[key]
+
+
+def _includes(f, text, env, overrides):
     if "include_" not in text:
         return []  # a plain substring search is far quicker than INCLUDE's leading \b
     spans = None
@@ -1163,8 +1213,11 @@ LINT_ONLY = {"scripts/lint.sh"}
 # The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
 # Bazel builds both halves (docs/bazel.md "On-device iOS", "On-device Android"): their rules, the
 # module file, the Android Maven pin script, the flags they share with the Rust pilot and the root
-# package (which serves ondevice's shared test data) are inputs too.
+# package (which serves ondevice's shared test data) are inputs too, and so are the prototype contract
+# and corpus, which ondevice/ links to (#4056).
 ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|scripts/ondevice-bazel-pin\.py$|bazel/"
+                      r"|crates/sim-prototype/(?:contract|testdata/prototype-spec)/"
+                      r"|scripts/ondevice-test-failures\.py$"
                       r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
 CI_YML = ".github/workflows/ci.yml"
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"
@@ -1175,7 +1228,7 @@ EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo
 # preamble before `jobs:`: triggers, env, permissions; `runner-scope`, `mac-route`, `lint-test`,
 # `ci-ok`; the desktop, ondevice and mac-* jobs whose scopes also start `lint-test`; a job
 # this table doesn't know) scopes everything, as does a YAML anchor or alias in a changed block.
-LINUX_BLOCKS = {"linux-lint": {"linux"}, "linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"},
+LINUX_BLOCKS = {"linux-lint": {"linux"}, "linux": {"linux"}, "linux-host": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"},
                 "kvm-arm64-smoke": {"arm64"}, "checks": set(),
                 # They run on pushes, the nightly run and manual runs only, which scope everything.
                 "cache-usage": set(), "lint-intel": set(), "emu-release": set()}
@@ -1356,6 +1409,9 @@ STREAMING_CRATE = "simee-whep-tests"
 # tests' closure it reads the modules the tests name (`sim_api::video`, `sim_mcp::http`) and the
 # code only macOS compiles; the Linux `mediamtx` job runs the rest (`streaming`).
 STREAMING_MAC_CRATES = {STREAMING_CRATE, "simee-encode", "simee-rtc"}
+# The synthetic device the tests publish: a module of simee-android, read like the test crate's
+# own sources.
+STREAMING_DISPLAY = "crates/sim-android/src/synthetic_display.rs"
 STREAM_USE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)::([a-z_][a-z0-9_]*)\b")
 # The crate whose ignored test the `kvm-x86` job runs, and the one scripts/kvm-smoke.sh boots a
 # guest with (`kvm-arm64-smoke`).
@@ -1365,13 +1421,19 @@ ARM64_SMOKE_CRATE = "simee-emu-vmm"
 
 def stream_modules(crates):
     """The files of the crates in the streaming tests' closure that the tests name: a path such as
-    `sim_api::video::Next` in a source of the test crate is src/video.rs or src/video/ of sim-api."""
+    `sim_api::video::Next` in a source of the test crate is src/video.rs or src/video/ of sim-api.
+    Their display (STREAMING_DISPLAY) is one of them, and what it names counts too."""
     by_ident = {k.replace("-", "_"): crates[n] for k, n in workspace_packages().items() if n in crates}
     out = set()
     test_crate = crates.get(STREAMING_CRATE)
     if test_crate is None:
         return out
-    for f in walk_files(test_crate.dir):
+    sources = list(walk_files(test_crate.dir))
+    # A tree from before the display moved there has no such file.
+    if os.path.isfile(os.path.join(ROOT, STREAMING_DISPLAY)):
+        sources.append(STREAMING_DISPLAY)
+        out.add(STREAMING_DISPLAY)
+    for f in sources:
         if f.endswith(".rs"):
             for m in STREAM_USE.finditer(read(f)):
                 c = by_ident.get(m.group(1))
@@ -1728,6 +1790,8 @@ def main(argv):
         return cmd_check()
     if cmd == "mac-filter":
         return cmd_mac_filter(args)
+    if cmd == "mac-only-dirs":
+        return cmd_mac_only_dirs()
     if cmd == "changes":
         return cmd_changes(args)
     if cmd == "range":

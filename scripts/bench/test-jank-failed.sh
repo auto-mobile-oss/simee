@@ -20,7 +20,7 @@ check() { # description, condition result
 yes_if() { if "$@"; then echo ok; fi; }
 no_if() { if ! "$@"; then echo ok; fi; }
 
-# stub MODE: an SDK whose adb behaves as MODE (offline | zero | frames | nosize | timeout).
+# stub MODE: an SDK whose adb behaves as MODE (offline | zero | frames | nosize | timeout | noapp).
 stub() {
   local sdk=$work/sdk-$1
   mkdir -p "$sdk/platform-tools"
@@ -31,6 +31,7 @@ shift 2 # -s SERIAL
 [ "\$mode" != offline ] || { echo "error: device offline" >&2; exit 1; }
 args="\$*"
 case \$args in
+  *"am start"*) [ "\$mode" != noapp ] || echo "Error: Activity class {com.example.app/.List} does not exist." ;;
   *resolve-activity*) echo "com.example.launcher/.Main" ;;
   "shell wm size") [ "\$mode" = nosize ] && echo "" || echo "Physical size: 720x1280" ;;
   *"gfxinfo"*reset) ;;
@@ -64,6 +65,11 @@ check "  and says which" "$(yes_if grep -q 'Total frames rendered' "$work/err")"
 check "0 frames is an answer: exit 0" "$(yes_if jank zero)"
 check "  and prints frames=0" "$(yes_if grep -q ' frames=0 ' "$work/out")"
 check "a normal run prints its frames" "$(jank frames && yes_if grep -q ' frames=100 .*p99=12' "$work/out")"
+
+app() { ANDROID_JANK_ACTIVITY=com.example.app/.List jank "$1"; }
+check "another app's frames are read" "$(app frames && yes_if grep -q ' frames=100 ' "$work/out")"
+check "an app that isn't there exits non-zero, though am start answers 0" "$(no_if app noapp)"
+check "  and says which" "$(yes_if grep -q 'com.example.app/.List' "$work/err")"
 
 # The bench side.
 # shellcheck disable=SC1091 # the script under test

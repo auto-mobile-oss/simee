@@ -19,8 +19,10 @@
 //!   tap after a refused `click` or `focus`, taken from a read after the refusal and only when the
 //!   node is still there as it was: an action that ran despite answering a failure is not run
 //!   again.
-//! - [`runtime_refusal`]: the action numbers are checked on iOS 26.5 through 27.2 only; another
-//!   runtime is refused before anything is sent.
+//! - [`runtime_refusal`]: the action numbers are checked on iOS 26.5 through 27.2 and watchOS 27.2
+//!   only; another runtime is refused before anything is sent. [`platform_refusal`]: nothing, a
+//!   press included, runs on an Apple TV or a Vision Pro.
+//! - [`global`]: how simee's input runs each `global_action` iOS has.
 //!
 //! The action numbers are UIKit's (UIAccessibility's `_iosAccessibilityPerformAction:withValue:`,
 //! read from iOS 26.5's and checked on 26.5 and 27.2): only the ones listed here are ever sent;
@@ -31,7 +33,7 @@ use serde_json::{Map, Value, json};
 
 use super::ios_ax::{Observation, Screen, WindowKind};
 use super::ios_wire::{self, window_ids};
-use super::{A11yNode, Bounds, Role, clips};
+use super::{A11yNode, Bounds, Role, clips, ios_windows};
 
 /// UIKit's accessibility action numbers this module sends.
 pub mod ax {
@@ -92,6 +94,17 @@ pub const ACTIONS: &[(&str, Option<i32>)] = &[
     ("activate_link", None),
 ];
 
+/// The control a press went to in place of the node named, and why (#4452).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Promoted {
+    /// The control's key in the read the press ran on.
+    pub key: String,
+    pub role: &'static str,
+    pub label: Option<String>,
+    /// `ancestor` (the nearest control around the node) or `label` (the switch or slider it labels).
+    pub why: &'static str,
+}
+
 /// The names [`ACTIONS`] lists, for errors and help.
 pub fn names() -> String {
     ACTIONS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
@@ -107,6 +120,9 @@ pub struct IosAct {
     pub plan: Plan,
     /// What the node must still show ([`super::act::EXPECT_FIELDS`]), as Android's `act` takes it.
     pub expect: Option<Map<String, Value>>,
+    /// `args.exact` on a press: act on the named node itself, not the control that owns it
+    /// ([`IosAct::promotes`]).
+    pub exact: bool,
 }
 
 impl IosAct {
@@ -140,11 +156,11 @@ impl IosAct {
         } else {
             match action {
                 "long_click" => {
-                    takes(&[])?;
+                    takes(&["exact"])?;
                     Plan::Hold(HOLD_MS)
                 }
                 "press_and_hold" => {
-                    takes(&["duration_ms"])?;
+                    takes(&["duration_ms", "exact"])?;
                     let ms = match args.get("duration_ms") {
                         None | Some(Value::Null) => HOLD_MS,
                         Some(v) => v
@@ -175,7 +191,7 @@ impl IosAct {
                 }
                 _ => match ACTIONS.iter().find(|(n, _)| *n == action) {
                     Some((_, Some(n))) => {
-                        takes(&[])?;
+                        takes(if *n == ax::ACTIVATE { &["exact"] } else { &[] })?;
                         Plan::Ax(*n)
                     }
                     _ => {
@@ -187,7 +203,44 @@ impl IosAct {
                 },
             }
         };
-        Ok(IosAct { window, key: key.to_owned(), action: action.to_owned(), plan, expect })
+        let exact = match args.get("exact") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(format!("`{action}`'s `args.exact` must be true or false")),
+        };
+        Ok(IosAct { window, key: key.to_owned(), action: action.to_owned(), plan, expect, exact })
+    }
+
+    /// The node the action is performed on, given the named `node` of window tree `root`: the
+    /// control that owns it ([`IosAct::promotes`], [`super::ios_owner::owner_of`]), with where it
+    /// went, else the node itself.
+    pub fn target<'a>(&self, root: &'a A11yNode, node: &'a A11yNode) -> (&'a A11yNode, Option<Promoted>) {
+        let owner = self.promotes().then(|| super::ios_owner::owner_of(root, node)).flatten();
+        match owner {
+            Some((control, why)) => {
+                let promoted = Promoted {
+                    key: ios_wire::key_of(root, control).unwrap_or_else(|| self.key.clone()),
+                    role: control.role.as_str(),
+                    label: control.label.clone(),
+                    why: why.as_str(),
+                };
+                (control, Some(promoted))
+            }
+            None => (node, None),
+        }
+    }
+
+    /// The key of the node the action went to: the owner's when it was promoted, else the one named.
+    /// The tap after a refused `click` finds the node in the read after the refusal by it.
+    pub fn press_key<'a>(&'a self, promoted: Option<&'a Promoted>) -> &'a str {
+        promoted.map_or(self.key.as_str(), |p| p.key.as_str())
+    }
+
+    /// Whether the action goes to the control that owns the named node when it isn't one itself
+    /// ([`super::ios_owner`], #4452): a `click` and a press held, as a tap or a long press on a
+    /// label reaches its control, unless `args.exact` asks for the node itself.
+    pub fn promotes(&self) -> bool {
+        !self.exact && matches!(self.plan, Plan::Hold(_) | Plan::Ax(ax::ACTIVATE))
     }
 
     /// Whether `node` still shows what `expect` names; the first field that differs when not.
@@ -240,6 +293,19 @@ pub fn request(ax_id: &str, plan: &Plan) -> Result<Value, String> {
     }
 }
 
+/// The helper's `point` request: where the app wants an element pressed.
+pub fn point_request(ax_id: &str) -> Value {
+    json!({"op": "point", "ax": ax_id})
+}
+
+/// The helper's answer to `point`: the element's accessibility activation point as parts of its
+/// box from its top left, `None` when it has none inside its box.
+pub fn parse_point(body: &[u8]) -> Option<(f64, f64)> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let at = |i: usize| v.get("at")?.get(i)?.as_f64().filter(|f| (0.0..=1.0).contains(f));
+    Some((at(0)?, at(1)?))
+}
+
 /// The helper's answer to `act`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Acted {
@@ -251,6 +317,24 @@ pub struct Acted {
     pub offered: Option<bool>,
     /// A custom action's: the names the element lists.
     pub custom_actions: Option<Vec<String>>,
+}
+
+/// A custom action's name as the app gave it. Some elements list the action's description in its
+/// place, `Name:Edit mode\nTarget:0x0\nSelector:(null)`.
+pub fn custom_name(raw: &str) -> &str {
+    match raw.strip_prefix("Name:") {
+        Some(rest) => rest.lines().next().unwrap_or_default().trim(),
+        None => raw,
+    }
+}
+
+/// How the element lists the custom action `name` when the helper found none by exactly that name
+/// (and so performed nothing): the listed name to send instead.
+pub fn listed_as<'a>(name: &str, acted: &'a Acted) -> Option<&'a str> {
+    if acted.accepted || acted.offered != Some(false) {
+        return None;
+    }
+    acted.custom_actions.iter().flatten().map(String::as_str).find(|raw| *raw != name && custom_name(raw) == name)
 }
 
 /// The helper's answer to `act`: `{t: "acted", ...}`, or an error whose code leads the message
@@ -305,32 +389,88 @@ fn collect_links<'a>(n: &'a A11yNode, out: &mut Vec<&'a A11yNode>) {
     }
 }
 
-/// The runtimes the action numbers were checked on: iOS 26.5 through 27.2.
-pub const VERIFIED_RUNTIMES: ((u32, u32), (u32, u32)) = ((26, 5), (27, 2));
+/// How simee's input runs a `global_action` on an iPhone or iPad ([`global`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Global {
+    /// The Home button.
+    Home,
+    /// The Home button twice, which opens the App Switcher on every simulator (AutoMobile's
+    /// `openRecentApps` does the same there).
+    HomeTwice,
+    /// A swipe from the screen's `edge`, in parts of the upright screen's width and height.
+    Swipe { edge: &'static str, from: (f64, f64), to: (f64, f64) },
+}
+
+/// The global actions iOS has.
+pub const GLOBALS: [&str; 4] = ["home", "recents", "notifications", "quick_settings"];
+
+/// How `global_action`'s `action` runs, `None` when iOS has no such action. Notification Center
+/// comes down from the top left, clear of Control Center's corner. Control Center comes down from
+/// the top right, or up from the bottom on an iPhone with a Home button.
+pub fn global(action: &str, home_button_phone: bool) -> Option<Global> {
+    Some(match action {
+        "home" => Global::Home,
+        "recents" => Global::HomeTwice,
+        "notifications" => Global::Swipe { edge: "top", from: (0.2, 0.0), to: (0.2, 0.7) },
+        "quick_settings" if home_button_phone => Global::Swipe { edge: "bottom", from: (0.5, 1.0), to: (0.5, 0.4) },
+        "quick_settings" => Global::Swipe { edge: "top", from: (0.93, 0.0), to: (0.93, 0.6) },
+        _ => return None,
+    })
+}
+
+/// A runtime's version, major and minor.
+type Version = (u32, u32);
+
+/// The runtimes the action numbers were checked on, first and last: iOS 26.5 through 27.2, and
+/// watchOS 27.2 (#2522).
+pub const VERIFIED_RUNTIMES: [(&str, Version, Version); 2] = [("iOS", (26, 5), (27, 2)), ("watchOS", (27, 2), (27, 2))];
+
+/// Why neither an accessibility action nor a press reaches a node of an Apple TV or a Vision Pro:
+/// their input isn't a touch, and their apps refuse the actions (tvOS 26.5: activate and escape
+/// answer -25200; visionOS 27.2: activate does).
+pub fn platform_refusal(runtime_id: &str) -> Option<&'static str> {
+    let tail = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
+    match tail.split('-').next() {
+        Some("tvOS") => Some(
+            "an Apple TV has no touches and its apps refuse accessibility actions: move focus to the element with focus_navigate, `select: true` to press it",
+        ),
+        Some("xrOS") => Some(
+            "visionOS's apps refuse accessibility actions, and a node's box there isn't in the screen's space to press: use vision's gaze and pinch",
+        ),
+        _ => None,
+    }
+}
 
 /// Why the accessibility actions aren't sent on a device of `runtime_id`
-/// (`com.apple.CoreSimulator.SimRuntime.iOS-27-2`), or `None` when its runtime is in
+/// (`com.apple.CoreSimulator.SimRuntime.iOS-27-2`), or `None` when its runtime is one of
 /// [`VERIFIED_RUNTIMES`]: UIKit's action numbers are private, and a wrong one can abort the app
 /// that receives it.
 pub fn runtime_refusal(runtime_id: &str) -> Option<String> {
     let tail = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
-    let version = tail.strip_prefix("iOS-").and_then(|rest| {
+    let version = tail.split_once('-').and_then(|(name, rest)| {
         let mut parts = rest.split('-').map_while(|p| p.parse::<u32>().ok());
-        Some((parts.next()?, parts.next().unwrap_or(0)))
+        Some((name, (parts.next()?, parts.next().unwrap_or(0))))
     });
-    let (low, high) = VERIFIED_RUNTIMES;
-    if version.is_some_and(|v| (low..=high).contains(&v)) {
+    let verified = |(name, v): (&str, Version)| VERIFIED_RUNTIMES.iter().any(|&(n, low, high)| n == name && (low..=high).contains(&v));
+    if version.is_some_and(verified) {
         return None;
     }
     let runtime = match version {
-        Some((a, b)) => format!("iOS {a}.{b}"),
+        Some((name, (a, b))) => format!("{name} {a}.{b}"),
         None if runtime_id.is_empty() => "unknown".to_owned(),
         None => tail.to_owned(),
     };
+    let checked: Vec<String> = VERIFIED_RUNTIMES
+        .iter()
+        .map(|&(name, low, high)| match low == high {
+            true => format!("{name} {}.{}", low.0, low.1),
+            false => format!("{name} {}.{} through {}.{}", low.0, low.1, high.0, high.1),
+        })
+        .collect();
     Some(format!(
-        "iOS node actions are verified on iOS {}.{} through {}.{} (UIKit's action numbers are private and a wrong one can abort the \
+        "node actions are verified on {} (UIKit's action numbers are private and a wrong one can abort the \
          app); this device's runtime is {runtime}. long_click and press_and_hold, simee's input, still run",
-        low.0, low.1, high.0, high.1
+        checked.join(" and ")
     ))
 }
 
@@ -403,14 +543,40 @@ impl Blocked {
 ///
 /// On top means, in this read: no window above the node's (`ios_wire`'s order: alerts, the
 /// keyboard, then apps' windows; over an app's node, SpringBoard's windows too) draws there, and in
-/// the node's window no later overlapping element holds the point. An alert window draws everywhere
-/// it spans, and the keyboard's and SpringBoard's windows wherever an element smaller than the
-/// window is (SpringBoard's status bar, Dynamic Island, banners and Control Center). In an app's window, an element whose box spans
+/// the node's window no later overlapping element holds the point. An alert window and Control Center draw everywhere
+/// they span, and the keyboard's and SpringBoard's windows wherever an element smaller than the
+/// window is (SpringBoard's status bar, Dynamic Island, and banners). In an app's window, an element whose box spans
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
 /// the content), draw nothing of their own and cover nothing.
 pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen, rotation: u8) -> Result<(i32, i32), Blocked> {
-    let order = window_ids(o);
+    press_point_at(o, window, target, None, screen, rotation)
+}
+
+/// [`press_point`], trying first the point the app gives as the node's activation point
+/// ([`parse_point`]; a control in the corner of a larger element), when it has one. That point is
+/// the app's word, so another element near it doesn't rule it out, only one over it.
+pub fn press_point_at(
+    o: &Observation,
+    window: i64,
+    target: &A11yNode,
+    activation: Option<(f64, f64)>,
+    screen: Screen,
+    rotation: u8,
+) -> Result<(i32, i32), Blocked> {
+    press_point_in(o, &window_ids(o), (window, target), activation, screen, rotation)
+}
+
+/// [`press_point_at`] with `o`'s windows and their ids given, topmost first ([`window_ids`]'s, or
+/// those of the frame `o` was made from, [`super::ios_press`]).
+pub(super) fn press_point_in(
+    o: &Observation,
+    order: &[(usize, i64)],
+    (window, target): (i64, &A11yNode),
+    activation: Option<(f64, f64)>,
+    screen: Screen,
+    rotation: u8,
+) -> Result<(i32, i32), Blocked> {
     let Some(place) = order.iter().position(|&(_, id)| id == window) else {
         return Err(Blocked::OffScreen);
     };
@@ -438,32 +604,40 @@ pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Scre
     let mut first_cover = None;
     let whole = target.bounds.unwrap_or(visible);
     // SpringBoard's windows are stacked under apps' in a frame, but some draw over an app: the
-    // status bar, the Dynamic Island, banners, Control Center. Over an app's node they count as
+    // status bar, the Dynamic Island, banners. Over an app's node they count as
     // above it wherever they draw (an element smaller than the window).
     let springboard: Vec<(usize, i64)> = if own.kind == WindowKind::Application {
         order[place + 1..].iter().copied().filter(|&(i, _)| o.windows[i].kind == WindowKind::System).collect()
     } else {
         Vec::new()
     };
-    let on_top = |(x, y): (i32, i32)| {
+    let on_top = |(x, y): (i32, i32), edge: i32| {
         order[..place]
             .iter()
             .chain(&springboard)
-            .find_map(|&(i, id)| above(&o.windows[i], id, screen_box, whole, x, y))
+            .find_map(|&(i, id)| above(o, (i, id), own, (screen_box, whole), edge, (x, y)))
             .or_else(|| within(own, window, screen_box, whole, &lineage, x, y))
     };
+    let edge = (WINDOW_EDGE * screen.scale).round() as i32;
+    if let Some((fx, fy)) = activation {
+        let part = |from: i32, len: i32, f: f64| from + (f64::from((len - 1).max(0)) * f).round() as i32;
+        let at = (part(whole.x, whole.width, fx), part(whole.y, whole.height, fy));
+        if at != whole.center() && visible.contains(at.0, at.1) && on_top(at, edge).is_none() {
+            return Ok(at);
+        }
+    }
     // A touch isn't a pixel, and an accessibility box isn't exactly where a view takes touches: the
     // points a margin away on each side must be the node's too (16 points, at most a quarter of the
     // node's box), so a sliver of a node showing past a bar isn't pressed.
     let margin = ((16.0 * screen.scale).round() as i32).min(whole.width / 4).min(whole.height / 4).max(0);
     for (x, y) in candidates(whole, visible) {
-        let cover = on_top((x, y)).or_else(|| {
+        let cover = on_top((x, y), edge).or_else(|| {
             [(x - margin, y), (x + margin, y), (x, y - margin), (x, y + margin)].into_iter().find_map(|p| {
                 // Beside the node is fine (a margin past a small node's edge); another element there isn't.
                 if !visible.contains(p.0, p.1) && !whole.contains(p.0, p.1) {
                     return None;
                 }
-                on_top(p)
+                on_top(p, 0)
             })
         });
         match cover {
@@ -477,7 +651,7 @@ pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Scre
 }
 
 /// The point the tap after a refused `click` or `focus` lands on, from `after`, a read taken after
-/// the refusal: [`press_point`] there, only when the node (window `window`, key `key`) is in it and
+/// the refusal: [`press_point_at`] there (`activation` the node's in that read), only when the node (window `window`, key `key`) is in it and
 /// unchanged from `before` (the read the action was sent on): its text, state and its window's
 /// element count the same. Otherwise why there is no tap: the action may have run despite the
 /// failure it answered (a web field takes focus and answers one), and a second attempt would run it
@@ -487,6 +661,7 @@ pub fn fallback_point(
     after: &Observation,
     window: i64,
     key: &str,
+    activation: Option<(f64, f64)>,
     screen: Screen,
     rotation: u8,
 ) -> Result<(i32, i32), String> {
@@ -503,7 +678,7 @@ pub fn fallback_point(
     if !same {
         return Err(gone.to_owned());
     }
-    press_point(after, window, n1, screen, rotation).map_err(|b| b.reason())
+    press_point_at(after, window, n1, activation, screen, rotation).map_err(|b| b.reason())
 }
 
 fn to_i32(n: u32) -> i32 {
@@ -582,6 +757,12 @@ fn dims(n: &A11yNode) -> bool {
         || n.identifier.as_deref() == Some("PopoverDismissRegion")
 }
 
+/// Whether `n` is a view UIKit gives no touches (`user_interaction_enabled` is false). A dimming view
+/// always counts as touched: the presentation around it takes the touch.
+fn untouched(n: &A11yNode) -> bool {
+    !dims(n) && n.native.get("user_interaction_enabled").and_then(Value::as_bool) == Some(false)
+}
+
 /// Whether `n`, in an app's window `window`, draws nothing of its own over a node whose box is
 /// `node`: it spans the window (and isn't a dimming view, [`dims`]), or it is an unlabeled group
 /// with no actions holding the node's box.
@@ -595,14 +776,31 @@ fn host(n: &A11yNode, window: Bounds, node: Bounds) -> bool {
     spans(n, window) || (n.role == Role::Group && n.label.as_deref().is_none_or(|l| l.trim().is_empty()) && n.actions.is_empty() && holds)
 }
 
+/// The empty view a process keeps where the keyboard goes. The keyboard is another process's, a window of
+/// its own while it is up, and SpringBoard keeps these after it has gone (iOS 27.2, #5107).
+fn stand_in(n: &A11yNode) -> bool {
+    n.native.get("class").and_then(Value::as_str) == Some("_UIRemoteKeyboardPlaceholderView")
+}
+
 /// The topmost element of `n`'s subtree that draws at (`x`, `y`), with its ancestors: the later of
 /// overlapping siblings on top, and an element `passes` names claiming the point only through a
 /// child that draws there. Children are searched even where their parent's box doesn't hold the
 /// point: an accessibility box isn't clipped to its parent's (a floating bar's search field sits
 /// under a group of no size). An element scrolled out of sight (`visible: false`) claims nothing.
-fn top<'a>(n: &'a A11yNode, x: i32, y: i32, passes: &dyn Fn(&A11yNode) -> bool, path: &mut Vec<&'a A11yNode>) -> bool {
+/// Neither does one `dead` names, with all that is inside it.
+fn top<'a>(
+    n: &'a A11yNode,
+    x: i32,
+    y: i32,
+    dead: &dyn Fn(&A11yNode) -> bool,
+    passes: &dyn Fn(&A11yNode) -> bool,
+    path: &mut Vec<&'a A11yNode>,
+) -> bool {
+    if dead(n) {
+        return false;
+    }
     path.push(n);
-    if n.children.iter().rev().any(|c| top(c, x, y, passes, path)) {
+    if n.children.iter().rev().any(|c| top(c, x, y, dead, passes, path)) {
         return true;
     }
     // A row scrolled out of its list (`visible: false`) draws nothing where its box says (#4190).
@@ -618,21 +816,46 @@ fn cover(w: &super::ios_ax::Window, id: i64, n: &A11yNode, at: (i32, i32)) -> Co
     Cover { window: id, kind: w.kind, role: n.role, label: n.label.clone(), key, at }
 }
 
-/// What the window `w` (`id`), above the node's (whose box is `node`), draws at (`x`, `y`). An
-/// alert window draws everywhere it spans once it shows anything (what's under it takes no
+/// How far outside the front app's window, in points, iPadOS still gives it a touch (#4746): about 5
+/// on iPadOS 27.2, tiled or floating, as AutoMobile measured; 8 leaves it room, as its runner does.
+const WINDOW_EDGE: f64 = 8.0;
+
+/// What the window `i` of `o` (`id`), above the node's (whose box is `node`), draws at (`x`, `y`). An
+/// alert window, or Control Center, draws everywhere it spans once it shows anything (what's under it takes no
 /// touches), named by its first labeled element; the keyboard is opaque wherever an element
-/// smaller than its window is.
-fn above(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, x: i32, y: i32) -> Option<Cover> {
+/// smaller than its window is. Another app's window that isn't the whole screen (iPadOS, #4451) is
+/// opaque, but under the window menu SpringBoard's switcher draws; the frame that window has around
+/// an app's window covers nothing itself. `own` is the node's window. Another app's window reaches
+/// `edge` pixels past its box ([`WINDOW_EDGE`]).
+fn above(
+    o: &Observation,
+    (i, id): (usize, i64),
+    own: &super::ios_ax::Window,
+    (screen, node): (Bounds, Bounds),
+    edge: i32,
+    (x, y): (i32, i32),
+) -> Option<Cover> {
+    let w = &o.windows[i];
     let whole = w.bounds.unwrap_or(screen);
-    if !whole.contains(x, y) {
+    let windowed = w.kind == WindowKind::Application && whole != screen;
+    let edge = if windowed && w.pid != own.pid { edge } else { 0 };
+    let touched = Bounds { x: whole.x - edge, y: whole.y - edge, width: whole.width + 2 * edge, height: whole.height + 2 * edge };
+    if !touched.contains(x, y) {
         return None;
     }
     let mut path = Vec::new();
-    let passes = |n: &A11yNode| if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) };
-    if top(&w.root, x, y, &passes, &mut path) {
+    let is_switcher = |w: &super::ios_ax::Window| w.class.as_deref() == Some(ios_windows::SWITCHER_CLASS);
+    if windowed && is_switcher(own) {
+        return None;
+    }
+    let switcher = is_switcher(w);
+    let framed = |n: &A11yNode| switcher && ios_windows::frames(n, o);
+    let passes =
+        |n: &A11yNode| stand_in(n) || if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
+    if top(&w.root, x, y, &|_| false, &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
-    if w.kind == WindowKind::Alert && draws(&w.root, whole) {
+    if windowed && w.pid != own.pid || (w.kind == WindowKind::Alert || super::ios_ax::covers_apps(w)) && draws(&w.root, whole) {
         return Some(cover(w, id, first_labeled(&w.root).unwrap_or(&w.root), (x, y)));
     }
     None
@@ -662,8 +885,11 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
     let view = lineage.iter().rev().find(|n| n.native.contains_key("remote_offset")).and_then(|n| n.bounds);
     let in_view =
         |n: &A11yNode| !dims(n) && view.is_some_and(|v| n.native.get("remote_view").and_then(Value::as_bool) == Some(true) && spans(n, v));
+    // UIKit gives a view with user interaction off no touch, nor anything inside it (an iPad menu's
+    // glass, drawn after its list on iOS 27.2, #5498). What holds the node is still looked into.
+    let dead = |n: &A11yNode| untouched(n) && !lineage.iter().any(|l| std::ptr::eq(*l, n));
     let mut path = Vec::new();
-    if !top(&w.root, x, y, &|n| host(n, whole, node) || in_view(n), &mut path) {
+    if !top(&w.root, x, y, &dead, &|n| host(n, whole, node) || in_view(n), &mut path) {
         return None;
     }
     let target = lineage.last()?;

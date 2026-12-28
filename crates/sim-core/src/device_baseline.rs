@@ -1,5 +1,5 @@
 //! A device's baseline for `reset` (#2464): what a farm device held when it was handed out (its
-//! apps and, on Android, its settings provider's tables), and the plan that returns it there
+//! apps and its settings: on Android the settings provider's tables, on iOS simee's own rows, `ios/rows.rs`), and the plan that returns it there
 //! between sessions in place, without a clone or a boot. Pure data: `sim-api` reads the device,
 //! keeps the record in `<simee state>/baselines/<platform>/<device>.json` and carries out the plan.
 //!
@@ -38,6 +38,35 @@ pub fn system_managed(namespace: &str, key: &str) -> bool {
     ANDROID_SYSTEM_MANAGED.iter().any(|(n, k)| *n == namespace && *k == key)
 }
 
+/// The command that applies an Android settings row whose service keeps its own copy, so that
+/// writing the row alone changes nothing (or is written over), for `value` (`None`: the row is being
+/// deleted, so its default). `None` for a row its service watches, or a value with no command.
+/// On API 36 (#2464) dark mode, Do Not Disturb and Bluetooth stayed as they were when only their
+/// rows were written, and followed these commands.
+pub fn android_apply(namespace: &str, key: &str, value: Option<&str>) -> Option<String> {
+    let on = |yes: &str, no: &str| match value {
+        Some("0") => Some(no.to_owned()),
+        Some("1") => Some(yes.to_owned()),
+        _ => None,
+    };
+    match (namespace, key) {
+        ("secure", "ui_night_mode") => match value {
+            Some("0") => Some("cmd uimode night auto".into()),
+            Some("2") => Some("cmd uimode night yes".into()),
+            None | Some("1") => Some("cmd uimode night no".into()),
+            _ => None,
+        },
+        ("global", "zen_mode") => {
+            crate::device_system::Dnd::from_zen(value.unwrap_or("0")).map(|dnd| format!("cmd notification set_dnd {}", dnd.name()))
+        }
+        ("global", "airplane_mode_on") => on("cmd connectivity airplane-mode enable", "cmd connectivity airplane-mode disable"),
+        ("global", "wifi_on") => on("svc wifi enable", "svc wifi disable"),
+        ("global", "bluetooth_on") => on("svc bluetooth enable", "svc bluetooth disable"),
+        ("global", "mobile_data") => on("svc data enable", "svc data disable"),
+        _ => None,
+    }
+}
+
 /// One namespace's rows: key to value (`None`: a row whose value is null).
 pub type Rows = BTreeMap<String, Option<String>>;
 
@@ -51,7 +80,7 @@ pub struct Baseline {
     pub captured_unix: u64,
     /// Android: the third-party packages; iOS: every installed app.
     pub apps: BTreeSet<String>,
-    /// Android: each settings namespace's rows; empty on iOS.
+    /// Each settings namespace's rows; empty in an iOS record from before simee captured any there.
     #[serde(default)]
     pub settings: BTreeMap<String, Rows>,
 }
@@ -321,6 +350,21 @@ mod tests {
         assert!(p.uninstall.is_empty(), "{p:?}");
         assert_eq!(p.clear, ["com.base.a", "com.base.b", "com.driver"]);
         assert!(p.settings_and_apps_match());
+    }
+
+    #[test]
+    fn rows_a_service_keeps_a_copy_of_are_applied_by_command() {
+        let cmd = |ns: &str, key: &str, value| android_apply(ns, key, value);
+        for (value, says) in [(None, "no"), (Some("1"), "no"), (Some("2"), "yes"), (Some("0"), "auto")] {
+            assert_eq!(cmd("secure", "ui_night_mode", value), Some(format!("cmd uimode night {says}")), "{value:?}");
+        }
+        assert_eq!(cmd("secure", "ui_night_mode", Some("3")), None, "a custom schedule has no command");
+        assert_eq!(cmd("global", "zen_mode", None).as_deref(), Some("cmd notification set_dnd off"));
+        assert_eq!(cmd("global", "zen_mode", Some("2")).as_deref(), Some("cmd notification set_dnd none"));
+        assert_eq!(cmd("global", "airplane_mode_on", Some("0")).as_deref(), Some("cmd connectivity airplane-mode disable"));
+        assert_eq!(cmd("global", "wifi_on", Some("1")).as_deref(), Some("svc wifi enable"));
+        assert_eq!(cmd("global", "wifi_on", Some("2")), None, "on in airplane mode");
+        assert_eq!((cmd("system", "font_scale", Some("1.3")), cmd("system", "zen_mode", Some("1"))), (None, None));
     }
 
     #[test]

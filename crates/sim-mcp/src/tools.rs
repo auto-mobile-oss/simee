@@ -18,6 +18,10 @@ use crate::rpc::{Ctx, Era, RpcError};
 /// The tool that opens the device view (not an API method: the view's data comes from `screen`).
 pub const VIEW_TOOL: &str = "device_view";
 
+/// The tool that turns others on and off for the client that calls it (`selection.rs`): no
+/// API method, and served whatever the toolsets, unless [`DISABLED_TOOLS_ENV`] removes it.
+pub const SET_TOOL: &str = "set_tool_enabled";
+
 /// Methods that can run for many seconds: a client that declares the Tasks extension gets a task
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
@@ -27,18 +31,32 @@ pub const LONG_RUNNING: &[&str] = &[
     "perf_record_compare",
     // Draws every frame of a clip in software and encodes them (#3605).
     "demo_render",
+    // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
+    "host_app",
+    "host_test",
+    // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
+    "build_app",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
+    // Creates and boots a pool's devices, erases or deletes others (#2466).
+    "pool_run",
+    "pool_drain",
     // Boots a device when none matching is running (#3434).
     "session_open",
+    // Resets the device, and on iOS waits up to 25 s for a crash report when the session captures them (#4283).
+    "session_close",
     // Installs Android Auto's splits (a large app): copying and optimizing take seconds (#3354).
     "car_prepare",
     // `await_event` waits up to 300 s for a prototype's tap or input (#3330).
     "prototype",
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
+    // Waits up to 60 s for a sample after its cursor (#2469).
+    "perf_watch",
     // Waits up to 60 s for a log line after its cursor (#3574).
     "logs_watch",
+    // Waits up to 60 s for something to happen to a session (#5461).
+    "session_watch",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).
     "prototype_launch",
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
@@ -57,10 +75,13 @@ pub const LONG_RUNNING: &[&str] = &[
     "plan_suite",
     // Waits for the app's answer, up to its `timeout_ms` (30 s at most) (#3338).
     "sdk_request",
+    // Reads or writes every user app's binary and data (#2511).
+    "device_snapshot",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
     "fault",
+    "manufacturer_profile",
     // The first call fetches the model (151 MB for tiny.en); then about a second of CPU per few seconds of audio, up
     // to 600 s of it (#2952).
     "audio_transcribe",
@@ -82,10 +103,13 @@ pub const LONG_RUNNING: &[&str] = &[
     // iOS: a cold first call starts observe's helper, as `foreground`'s does; a hide waits up to 2 s more (#2436).
     "keyboard",
     "ime_action",
+    // Up to 100 presses, each followed by a read and `settle_ms` (#2522).
+    "focus_navigate",
     // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s;
     // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
     "app_state",
     "wait_for_app_state",
+    "media_session",
     "background_app",
     "crash_app",
     // Starting CtrlProxy's runner waits for xcodebuild and the runner's /health: about 20 to 60 s, up to timeout_ms (#2458).
@@ -109,6 +133,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "add_media",
     // Android: an `adb push` per file, then up to 15 s for the media store to list them, as add_media.
     "add_files",
+    // A provider call per row, up to 400 records; stock starts a process in the guest for each.
+    "seed",
     "settle",
     "wait_idle",
     // A long poll of up to 60 s (wait_ms); a feed's first call may start the device's UI reader (#2121).
@@ -128,6 +154,16 @@ pub const LONG_RUNNING: &[&str] = &[
     "act",
     "global_action",
     "hit_test",
+    // Waits up to 60 s, and its first read may start the reader as observe does (#4768).
+    "wait_for",
+    // A path through an app, and up to an hour of pressing (#4035).
+    "navigate_to",
+    "explore",
+    // Up to two minutes of typing and scrolling (#4776).
+    "set_ui_state",
+    "notification",
+    // Looks through a long share sheet a swipe at a time (#4100).
+    "share_sheet",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",
@@ -138,6 +174,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "carplay",
     "export",
     "import",
+    // Copies and compares a device's disks, across volumes (#5613).
+    "relocate",
     // Up to 512 MiB of one app's files cross adb or are hashed and compressed (#174).
     "app_export",
     "app_import",
@@ -151,6 +189,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "ui_updates",
     // A window of up to 8 s, then the trace's transfer over adb (about 25 to 30 MB a second of it).
     "method_trace",
+    // A trace lasts up to 300 s, starting `xctrace` takes tens of seconds, and saving up to 180 s (#668).
+    "trace",
+    "trace_start",
+    "trace_stop",
     "stream_start",
     // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
     "scene_play",
@@ -214,6 +256,8 @@ pub struct Toolsets {
     include: Vec<&'static str>,
     /// Tools never served, whichever toolset or `include` names them, sorted.
     exclude: Vec<&'static str>,
+    /// Tools a client turned off for itself, sorted.
+    hidden: Vec<&'static str>,
     /// A narrower set this one is limited to: a client's own toolsets within the server's.
     limit: Option<Box<Toolsets>>,
 }
@@ -221,7 +265,7 @@ pub struct Toolsets {
 impl Default for Toolsets {
     /// `core`: what a general agent needs to drive a device.
     fn default() -> Toolsets {
-        Toolsets { core: true, groups: Vec::new(), include: Vec::new(), exclude: Vec::new(), limit: None }
+        Toolsets { core: true, groups: Vec::new(), include: Vec::new(), exclude: Vec::new(), hidden: Vec::new(), limit: None }
     }
 }
 
@@ -287,8 +331,40 @@ impl Toolsets {
 
     /// Whether `tool` is served.
     pub fn contains(&self, tool: &str) -> bool {
-        let own = (self.core && in_core(tool)) || group(tool).is_some_and(|g| self.groups.contains(&g)) || self.include.contains(&tool);
-        own && !self.disabled(tool) && self.limit.as_ref().is_none_or(|l| l.contains(tool))
+        self.names_tool(tool)
+            && !self.hidden.contains(&tool)
+            && !self.disabled(tool)
+            && self.limit.as_ref().is_none_or(|l| l.contains(tool))
+    }
+
+    /// Whether a toolset or [`TOOLS_ENV`] names `tool`.
+    fn names_tool(&self, tool: &str) -> bool {
+        tool == SET_TOOL
+            || (self.core && in_core(tool))
+            || group(tool).is_some_and(|g| self.groups.contains(&g))
+            || self.include.contains(&tool)
+    }
+
+    /// Turns `tools` and the toolsets `sets` on or off, as a client asked for itself. A tool two
+    /// toolsets have stays while one of them is on, unless it is named.
+    pub fn turn(&mut self, tools: &[&'static str], sets: Option<&Toolsets>, on: bool) {
+        let named = |t: &str| tools.contains(&t) || sets.is_some_and(|s| s.contains(t));
+        let (core, groups) = sets.map_or((false, &[][..]), |s| (s.core, &s.groups[..]));
+        if on {
+            self.core |= core;
+            self.groups.extend(groups.iter().filter(|g| !self.groups.contains(g)).copied().collect::<Vec<_>>());
+            self.hidden.retain(|t| !named(t));
+            let more: Vec<_> = tools.iter().copied().filter(|t| !self.names_tool(t)).collect();
+            self.include.extend(more);
+            self.include.sort_unstable();
+        } else {
+            self.core &= !core;
+            self.groups.retain(|g| !groups.contains(g));
+            self.include.retain(|t| !named(t));
+            let still: Vec<_> = tools.iter().copied().filter(|t| self.names_tool(t) && !self.hidden.contains(t)).collect();
+            self.hidden.extend(still);
+            self.hidden.sort_unstable();
+        }
     }
 
     /// Whether [`DISABLED_TOOLS_ENV`] removes `tool` (a client's limit can't bring it back).
@@ -323,7 +399,7 @@ impl Toolsets {
 
 /// The tools `text` names (commas or spaces between them), sorted and each once, as the table
 /// spells them. A name that isn't a tool is refused, naming `setting` and the tools close to it.
-fn tool_names(text: &str, setting: &str) -> Result<Vec<&'static str>, String> {
+pub(crate) fn tool_names(text: &str, setting: &str) -> Result<Vec<&'static str>, String> {
     let mut names = Vec::new();
     for name in text.split([',', ' ']).map(str::trim).filter(|n| !n.is_empty()) {
         let Some(tool) = all_tools().find(|t| *t == name) else {
@@ -338,9 +414,9 @@ fn tool_names(text: &str, setting: &str) -> Result<Vec<&'static str>, String> {
     Ok(names)
 }
 
-/// Every tool's name: the method table's, then the view.
+/// Every tool's name: the method table's, then the two that are no method.
 pub fn all_tools() -> impl Iterator<Item = &'static str> {
-    METHODS.iter().map(|(method, ..)| *method).chain([VIEW_TOOL])
+    METHODS.iter().map(|(method, ..)| *method).chain([SET_TOOL, VIEW_TOOL])
 }
 
 /// The tools whose names are close to `name`: one contains the other, or a few edits apart. The
@@ -376,7 +452,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// Whether `tool` is in the `core` toolset.
 fn in_core(tool: &str) -> bool {
-    tool == VIEW_TOOL || catalog::CORE.contains(&tool)
+    matches!(tool, VIEW_TOOL | SET_TOOL) || catalog::CORE.contains(&tool)
 }
 
 /// The group a tool belongs to (the view is an observation).
@@ -386,7 +462,8 @@ fn group(tool: &str) -> Option<Group> {
 
 /// What a tool does (the view only reads).
 fn effect(tool: &str) -> Option<Effect> {
-    if tool == VIEW_TOOL { Some(Effect::Read) } else { catalog::effect(tool) }
+    // `set_tool_enabled` changes what the client is listed, and no device.
+    if matches!(tool, VIEW_TOOL | SET_TOOL) { Some(Effect::Read) } else { catalog::effect(tool) }
 }
 
 /// Parameters the API takes but a tool doesn't: `screenshot`'s `path` writes a file anywhere on the
@@ -396,9 +473,9 @@ const WITHHELD: &[(&str, &str, &str)] = &[
     (
         "screenshot",
         "path",
-        "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far \
-         fewer bytes. width and height are the full size; a \
-         resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
+        "The screen as a PNG. To read it: max_size 1024 and format jpeg. \
+         width and height are the full size; \
+         resizing adds image_width, image_height (image coordinates times width / image_width). tap and swipe \
          take `screen`'s units (a folded foldable: the guest's layout)",
     ),
     (
@@ -422,7 +499,7 @@ const WITHHELD: &[(&str, &str, &str)] = &[
     (
         "wait_idle",
         "path",
-        "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
+        "Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). \
          Follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
          ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Within 500 ms of an input simee sent \
          the device it first waits for that input's first frame (after_input=false skips it). Returns waited_ms and frames \
@@ -497,7 +574,7 @@ pub fn read_only(tool: &str) -> bool {
 /// and its arguments don't raise it (`network_flows {reveal: true}` returns decrypted bodies and
 /// credential headers: [`catalog::call_effect`]).
 pub fn read_only_call(tool: &str, args: &Value) -> bool {
-    if tool == VIEW_TOOL {
+    if matches!(tool, VIEW_TOOL | SET_TOOL) {
         return read_only(tool);
     }
     catalog::call_effect(tool, args).is_some_and(Effect::read_only)
@@ -505,15 +582,19 @@ pub fn read_only_call(tool: &str, args: &Value) -> bool {
 
 /// Whether `name` is a tool (served or not).
 pub fn exists(name: &str) -> bool {
-    name == VIEW_TOOL || METHODS.iter().any(|(m, ..)| *m == name)
+    matches!(name, VIEW_TOOL | SET_TOOL) || METHODS.iter().any(|(m, ..)| *m == name)
 }
 
 /// The annotations the MCP spec defines, from what `sim-api`'s catalog says the method does. An
 /// unclassified method gets only `readOnlyHint: false`, so a client applies the specification's
-/// defaults (it may destroy, and isn't idempotent).
-fn annotations(tool: &str) -> Value {
-    let title = if tool == VIEW_TOOL { "Device view" } else { tool };
-    let mut a = json!({"title": title, "openWorldHint": catalog::open_world(tool)});
+/// defaults (it may destroy, and isn't idempotent). `titled`: the revision has no `title` on the tool
+/// itself (2025-03-26), so its annotations carry it; later ones read the tool's own and the list
+/// doesn't say it twice.
+fn annotations(tool: &str, titled: bool) -> Value {
+    let mut a = json!({"openWorldHint": catalog::open_world(tool)});
+    if titled {
+        a["title"] = if tool == VIEW_TOOL { "Device view" } else { tool }.into();
+    }
     match effect(tool) {
         Some(e) if e.read_only() => a["readOnlyHint"] = true.into(),
         Some(e) => {
@@ -541,10 +622,10 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
         .flatten()
         .any(|(_, p)| p["description"].as_str().is_some_and(|d| d.contains("device pixels")));
     if pixels {
-        text.push_str(" Coordinates: upright device pixels (not points), as `screen` reports.");
+        text.push_str(" Coordinates: device pixels, as `screen` reports.");
     }
     if LONG_RUNNING.contains(&method) {
-        text.push_str(" Long-running: tasks-capable clients get a task.");
+        text.push_str(" Long-running: runs as a task.");
     }
     if crate::safety::may_confirm(method) {
         text.push_str(&format!(" {}", crate::safety::confirm_sentence(method)));
@@ -572,7 +653,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
 /// The `confirm` field of a tool that asks for the user's confirmation.
 fn confirm_property() -> Value {
     json!({"type": "boolean",
-        "description": "true only after the user agreed, for a client that can't be asked; ignored otherwise"})
+        "description": "true only once the user agreed (clients that can't ask)"})
 }
 
 /// Says in a listed tool that this client's policy makes it confirm, as the tools that always do
@@ -680,10 +761,17 @@ fn output(tool: &str) -> Value {
             // of the schema, which every agent reads on every turn.
             json!({"type": "object", "properties": {"device": {"type": "string"}, "screen": size}, "required": ["device", "screen"]})
         }
-        // The image is a block; the structure is the screen's size, and a shaped image's format
-        // and size.
+        SET_TOOL => {
+            let names = json!({"type": "array", "items": {"type": "string"}});
+            json!({"type": "object", "properties": {"added": names, "removed": names, "toolsets": {"type": "string"}, "blocked": names},
+                "required": ["added", "removed", "toolsets"]})
+        }
+        // The image is a block; the structure is the screen's size, a shaped image's format and size,
+        // and where to read the image again. `mime_type`, `bytes` and `captured_ns` come too and aren't
+        // listed: this one is in every agent's context (docs/mcp.md "Size budget").
         "screenshot" => json!({"type": "object", "properties": {"width": number, "height": number, "format": {"type": "string"},
-            "image_width": number, "image_height": number}, "required": ["width", "height"]}),
+            "image_width": number, "image_height": number, "path": {"type": "string"}, "uri": {"type": "string"}},
+            "required": ["width", "height"]}),
         _ => api_output(tool).unwrap_or_else(|| json!({})),
     };
     if tool == "recording_frame"
@@ -709,6 +797,18 @@ fn output(tool: &str) -> Value {
         // The still screen (the thumbnail, the scene's picture) is an image block, and `path` isn't offered.
         properties.remove("png");
         properties.remove("path");
+    }
+    // Where the picture can be read again (`crate::outputs`).
+    let kept = match tool {
+        "recording_frame" | "thumbnail" | "wait_idle" | "scene_render" => schema["properties"].as_object_mut(),
+        "observe" | "watch" => schema["properties"]["screenshot"]["properties"].as_object_mut(),
+        _ => None,
+    };
+    if let Some(properties) = kept {
+        properties.remove("png");
+        properties.insert("uri".into(), json!({"type": "string"}));
+        properties.insert("mime_type".into(), json!({"type": "string"}));
+        properties.insert("bytes".into(), number.clone());
     }
     match paged(tool) {
         Some(None) => {
@@ -795,7 +895,7 @@ fn definition(method: &str, params: &str, doc: &str, ctx: &Ctx) -> Value {
         "title": method,
         "description": describe(method, &params, &doc, &schema),
         "inputSchema": schema,
-        "annotations": annotations(method),
+        "annotations": annotations(method, !ctx.output_schemas()),
     });
     if ctx.output_schemas() {
         tool["outputSchema"] = output_schema(method, ctx.era);
@@ -805,13 +905,13 @@ fn definition(method: &str, params: &str, doc: &str, ctx: &Ctx) -> Value {
 
 /// Built tool lists, by what decides them: the toolsets, the era and whether the revision has
 /// output schemas. Every input is static (`sim-api`'s table), so an entry never goes stale; the
-/// keys come from the server's toolsets and its clients' policies, a handful, and past
+/// keys come from the server's toolsets, its clients' policies and what they turned on, and past
 /// [`LISTS_KEPT`] a list is built and not kept.
 type Lists = Vec<((Toolsets, Era, bool), Arc<Vec<Value>>)>;
 static LISTS: OnceLock<Mutex<Lists>> = OnceLock::new();
 const LISTS_KEPT: usize = 64;
 
-/// The tools `toolsets` serves, for this client: the method table in its order, then the view.
+/// The tools `toolsets` serves, for this client: the method table in its order, then the two that are no method.
 /// Built once per toolsets, era and output-schema flag (#3016); `build` is the same uncached.
 pub fn list(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
     let key = (toolsets.clone(), ctx.era, ctx.output_schemas());
@@ -835,6 +935,24 @@ fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
         .filter(|(method, ..)| toolsets.contains(method))
         .map(|(method, params, doc)| definition(method, params, doc, ctx))
         .collect();
+    if toolsets.contains(SET_TOOL) {
+        let names = json!({"type": "array", "items": {"type": "string"}});
+        let mut set = json!({
+            "name": SET_TOOL,
+            "title": SET_TOOL,
+            "description": format!("Turn tools on or off in your tools/list, by name or by toolset ({}). \
+                `blocked`: what the operator doesn't allow.", Toolsets::names()),
+            "inputSchema": {"type": "object", "properties": {"tools": names, "toolsets": names, "enabled": {"type": "boolean", "default": true}}},
+            // Not a read to the client: it changes what the agent may call next.
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+        });
+        if ctx.output_schemas() {
+            set["outputSchema"] = output_schema(SET_TOOL, ctx.era);
+        } else {
+            set["annotations"]["title"] = SET_TOOL.into();
+        }
+        tools.push(set);
+    }
     if toolsets.contains(VIEW_TOOL) {
         let schema = json!({"type": "object", "properties": {"device": {"type": "string",
             "description": "A device's UDID, name or `booted` (the default)"}}});
@@ -845,7 +963,7 @@ fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
             "title": "Device view",
             "description": describe(VIEW_TOOL, "", doc, &schema),
             "inputSchema": schema,
-            "annotations": annotations(VIEW_TOOL),
+            "annotations": annotations(VIEW_TOOL, !ctx.output_schemas()),
             "_meta": {"ui": {"resourceUri": app::URI}},
         });
         if ctx.output_schemas() {
@@ -859,7 +977,7 @@ fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
 /// Whether `name` is a tool this server has: a method in `sim-api`'s table, or the device view.
 pub fn is_tool(name: &str) -> bool {
     static NAMES: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    name == VIEW_TOOL || NAMES.get_or_init(|| METHODS.iter().map(|(method, ..)| *method).collect()).contains(name)
+    matches!(name, VIEW_TOOL | SET_TOOL) || NAMES.get_or_init(|| METHODS.iter().map(|(method, ..)| *method).collect()).contains(name)
 }
 
 /// The tool's arguments as the method's params: a missing or null `arguments` is none, anything
@@ -1070,7 +1188,7 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
     {
         // The structure is everything but the bytes: the screen's size, and a shaped image's
         // format and size (#200).
-        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height"]
+        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height", "path", "captured_ns"]
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
             .collect();
@@ -1092,6 +1210,17 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
     }
     if name == "contrast_check" {
         return contrast_result(value);
+    }
+    // The picture of a frame (#5507) follows it as an image block.
+    let mut value = value;
+    if matches!(name, "observe" | "watch")
+        && let Some(Value::String(png)) = value.get_mut("screenshot").and_then(Value::as_object_mut).and_then(|shot| shot.remove("png"))
+    {
+        let mut result = result_with(name, Ok(value), era, short_text);
+        if let Some(content) = result["content"].as_array_mut() {
+            content.push(json!({"type": "image", "data": png, "mimeType": "image/png"}));
+        }
+        return result;
     }
     // `wait_idle`'s still screen, when asked for, a thumbnail and `scene_render`'s picture are image
     // blocks too; the rest stays structure.
@@ -1162,7 +1291,7 @@ fn summary_text(value: &Value) -> Option<String> {
 }
 
 /// Whether `value`'s JSON is longer than `limit` bytes, stopping as soon as it is.
-fn exceeds(value: &Value, limit: usize) -> bool {
+pub(crate) fn exceeds(value: &Value, limit: usize) -> bool {
     struct Cap(usize);
     impl std::io::Write for Cap {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -1236,6 +1365,16 @@ pub fn toolset_of(tool: &str) -> &'static str {
     group(tool).map_or("all", Group::name)
 }
 
+/// Whether a client served `toolsets` may turn `tool` on for itself.
+pub fn may_turn_on(tool: &str, toolsets: &Toolsets) -> bool {
+    toolsets.contains(SET_TOOL) && !toolsets.disabled(tool) && toolsets.limit().is_none_or(|l| l.contains(tool))
+}
+
+/// How a client turns `tool` on for itself, where it may.
+pub fn turn_on_hint(tool: &str, toolsets: &Toolsets) -> String {
+    if may_turn_on(tool, toolsets) { format!("Turn it on here with `{SET_TOOL}` {{\"tools\": [\"{tool}\"]}}. ") } else { String::new() }
+}
+
 /// The refusal of `tool`, which `toolsets` doesn't serve, naming the toolset that has it. A
 /// resource that reads through a tool is refused the same way.
 pub fn not_enabled(tool: &str, toolsets: &Toolsets) -> RpcError {
@@ -1256,10 +1395,17 @@ pub fn not_enabled(tool: &str, toolsets: &Toolsets) -> RpcError {
         ))
         .with_data(json!({"tool": tool, "toolset": set, "allowed": limit.label()}));
     }
+    if tool == SET_TOOL {
+        return RpcError::invalid_params(format!(
+            "Tool `{tool}` isn't available to a session-scoped token: `session_open` chose its toolsets (docs/mcp-safety.md)"
+        ))
+        .with_data(json!({"tool": tool, "scoped": true}));
+    }
     RpcError::invalid_params(format!(
-        "Tool `{tool}` isn't enabled on this server: it is in the `{set}` toolset, and this server serves `{}`. \
+        "Tool `{tool}` isn't enabled on this server: it is in the `{set}` toolset, and this server serves `{}`. {}\
          Start it with {TOOLSETS_ENV}={},{set} (or all), or add just this tool with {TOOLS_ENV}={tool}",
         toolsets.label(),
+        turn_on_hint(tool, toolsets),
         toolsets.label()
     ))
     .with_data(json!({"tool": tool, "toolset": set, "enabled": toolsets.label()}))

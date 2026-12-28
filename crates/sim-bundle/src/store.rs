@@ -17,6 +17,7 @@ use std::time::Instant;
 use sim_core::hostfs::{FileExt, allocated_bytes};
 
 use crate::manifest::{Base, Disk, Extent};
+use crate::threads::{self, Kept};
 use crate::{
     CHUNK_SIZE, COMPRESSION, Contents, Error, Extracted, FORMAT, MANIFEST, Manifest, Options, Origin, Reader, Result, Sink, Source,
     Summary, TarReader, TarWriter, Targets, beneath, is_archive, is_zero, origins, plan_file, read_at, safe_path,
@@ -27,12 +28,12 @@ pub fn hash(data: &[u8]) -> String {
     blake3::hash(data).to_hex().to_string()
 }
 
-/// The BLAKE3 of the file at `path`, read in 1 MiB pieces (a 4.4 GB system image: ~3 s).
+/// The BLAKE3 of the file at `path`, read in 1 MiB pieces on up to 8 threads.
 pub fn hash_file(path: &Path) -> Result<String> {
-    let f = fs::File::open(path).map_err(|e| Error::Io(path.to_path_buf(), e))?;
-    let mut h = blake3::Hasher::new();
-    h.update_reader(std::io::BufReader::with_capacity(1 << 20, f)).map_err(|e| Error::Io(path.to_path_buf(), e))?;
-    Ok(h.finalize().to_hex().to_string())
+    let io = |e| Error::Io(path.to_path_buf(), e);
+    let size = fs::File::open(path).and_then(|f| f.metadata()).map_err(io)?.len();
+    let hashes = threads::hash_files(&[size], threads::count(0), |_| Ok((path.to_path_buf(), fs::File::open(path).map_err(io)?)))?;
+    Ok(hashes.concat())
 }
 
 /// The most a chunk of `len` bytes takes compressed (LZ4's bound for data that doesn't compress).
@@ -172,99 +173,134 @@ pub(crate) fn data_ranges(_: &fs::File, _: u64) -> Option<Vec<(u64, u64)>> {
     None
 }
 
-/// A file's holes, asked about range by range at offsets that never go back.
-pub(crate) struct Holes {
-    pub(crate) data: Option<Vec<(u64, u64)>>,
-    pub(crate) at: usize,
-}
+/// Where a file's data is, for telling its holes.
+pub(crate) struct Holes(pub(crate) Option<Vec<(u64, u64)>>);
 
 impl Holes {
     pub(crate) fn of(f: &fs::File, len: u64) -> Holes {
-        Holes { data: data_ranges(f, len), at: 0 }
+        Holes(data_ranges(f, len))
     }
 
-    /// Whether `[offset, offset + len)` lies wholly in a hole. Offsets must not decrease from
-    /// one call to the next.
-    pub(crate) fn is_hole(&mut self, offset: u64, len: u64) -> bool {
-        let Some(data) = &self.data else { return false };
-        while data.get(self.at).is_some_and(|&(_, end)| end <= offset) {
-            self.at += 1;
-        }
-        data.get(self.at).is_none_or(|&(start, _)| start >= offset + len)
+    /// Whether `[offset, offset + len)` lies wholly in a hole.
+    pub(crate) fn is_hole(&self, offset: u64, len: u64) -> bool {
+        let Some(data) = &self.0 else { return false };
+        let next = data.partition_point(|&(_, end)| end <= offset);
+        data.get(next).is_none_or(|&(start, _)| start >= offset + len)
     }
 }
 
-/// One side of [`plan_disk_against`]: a file read chunk by chunk, its holes unread, hashed whole.
+/// One side of a disk's plan, the disk or its base: how long the file is and where its holes are.
 struct Side {
-    file: fs::File,
-    path: PathBuf,
     size: u64,
     holes: Holes,
-    whole: blake3::Hasher,
-    buf: Vec<u8>,
 }
 
 impl Side {
-    fn open(path: &Path, chunk_size: u64) -> Result<Side> {
+    fn of(path: &Path) -> Result<Side> {
         let file = fs::File::open(path).map_err(|e| Error::Io(path.to_path_buf(), e))?;
         let size = file.metadata().map_err(|e| Error::Io(path.to_path_buf(), e))?.len();
-        let holes = Holes::of(&file, size);
-        Ok(Side { file, path: path.to_path_buf(), size, holes, whole: blake3::Hasher::new(), buf: vec![0; chunk_size as usize] })
+        Ok(Side { size, holes: Holes::of(&file, size) })
     }
+}
 
-    /// The chunk at `offset` (shorter at the end, empty past it), hashed into the whole, and
+/// One thread's view of the disks, or of their bases: the file it last read and a chunk of it.
+#[derive(Default)]
+struct Window {
+    file: Kept<fs::File>,
+    buf: Vec<u8>,
+}
+
+impl Window {
+    /// The chunk at `offset` of file `i` at `path` (shorter at the end, empty past it), and
     /// whether it lies in a hole (then it is zeros, unread).
-    fn chunk<'a>(&'a mut self, offset: u64, zeros: &'a [u8]) -> Result<(&'a [u8], bool)> {
-        let want = self.size.saturating_sub(offset).min(self.buf.len() as u64) as usize;
-        if want > 0 && self.holes.is_hole(offset, want as u64) {
-            self.whole.update(&zeros[..want]);
+    fn chunk<'a>(&'a mut self, i: usize, path: &Path, side: &Side, offset: u64, zeros: &'a [u8]) -> Result<(&'a [u8], bool)> {
+        let want = side.size.saturating_sub(offset).min(zeros.len() as u64) as usize;
+        if want > 0 && side.holes.is_hole(offset, want as u64) {
             return Ok((&zeros[..want], true));
         }
-        if read_at(&self.file, &self.path, &mut self.buf[..want], offset)? != want {
-            return Err(Error::Changed(self.path.display().to_string()));
+        if self.buf.len() < want {
+            self.buf.resize(want, 0);
         }
-        self.whole.update(&self.buf[..want]);
+        let file = self.file.get(i, || fs::File::open(path).map_err(|e| Error::Io(path.to_path_buf(), e)))?;
+        if read_at(file, path, &mut self.buf[..want], offset)? != want {
+            return Err(Error::Changed(path.display().to_string()));
+        }
         Ok((&self.buf[..want], false))
     }
 }
 
-/// Cuts disk `path` (the host file `file`) into extents, hashing each chunk and the whole disk:
-/// holes and all-zero chunks become zero extents (holes unread), and, with a `base` (what the
-/// manifest says of it and its host file), every other chunk that equals the base's same range
-/// becomes `from_base`. Runs of zeros and of base ranges coalesce. The base is read whole for
-/// its hash; the disk records it (`blake3`, `size` filled in) only if some extent is from it.
-pub(crate) fn plan_disk_against(path: &str, file: &Path, base: Option<(&Base, &Path)>, chunk_size: u64) -> Result<Disk> {
-    let mut disk = Side::open(file, chunk_size)?;
-    let mut base = base.map(|(b, p)| Side::open(p, chunk_size).map(|s| (b, s))).transpose()?;
+/// A disk to plan: its path in the bundle, its host file, and what it is a delta against (what
+/// the manifest says of the base, and the base's host file).
+pub(crate) struct ToPlan<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) file: &'a Path,
+    pub(crate) base: Option<(&'a Base, &'a Path)>,
+}
+
+/// What a chunk of a disk turned out to be.
+enum Cut {
+    Zero,
+    FromBase,
+    Data(String),
+}
+
+/// Cuts each disk into extents on up to `threads` threads, hashing each chunk and the whole disk:
+/// holes and all-zero chunks become zero extents (holes unread), and, with a base, every other
+/// chunk that equals the base's same range becomes `from_base`. Runs of zeros and of base ranges
+/// coalesce. The base is read whole for its hash; the disk records it (`blake3`, `size` filled in)
+/// only if some extent is from it. `chunk_size` is a power of two, 1 KiB or more.
+pub(crate) fn plan_disks(disks: &[ToPlan], chunk_size: u64, threads: usize) -> Result<Vec<Disk>> {
+    let sides = threads::map(
+        disks.len(),
+        threads,
+        || (),
+        |(), i| Ok((Side::of(disks[i].file)?, disks[i].base.map(|(_, file)| Side::of(file)).transpose()?)),
+    )?;
+    let ends: Vec<u64> = sides.iter().map(|(disk, base)| disk.size.max(base.as_ref().map_or(0, |b| b.size))).collect();
     let zeros = vec![0u8; chunk_size as usize];
-    let end = disk.size.max(base.as_ref().map_or(0, |(_, s)| s.size));
-    let mut extents: Vec<Extent> = Vec::new();
-    let mut offset = 0;
-    while offset < end {
-        let (data, hole) = disk.chunk(offset, &zeros)?;
-        let same = match &mut base {
-            Some((_, b)) => {
-                let (old, _) = b.chunk(offset, &zeros)?;
-                !data.is_empty() && old == data
-            }
-            None => false,
+    // Each chunk's length, what it is, and its part of the disk's hash (None past the disk's
+    // end), then its part of the base's hash.
+    let cut = threads::pieces(&ends, chunk_size, threads, <(Window, Window)>::default, |(window, base_window), i, offset| {
+        let (plan, (disk, base)) = (&disks[i], &sides[i]);
+        let (data, hole) = window.chunk(i, plan.file, disk, offset, &zeros)?;
+        let old = match (plan.base, base) {
+            (Some((_, file)), Some(side)) => Some((base_window.chunk(i, file, side, offset, &zeros)?.0, side.size)),
+            _ => None,
         };
-        let len = data.len() as u64;
-        if len > 0 {
-            let zero = hole || is_zero(data);
-            match extents.last_mut() {
-                Some(last) if zero && last.zero => last.len += len,
-                _ if zero => extents.push(Extent::zero(offset, len)),
-                Some(last) if same && last.from_base => last.len += len,
-                _ if same => extents.push(Extent { offset, len, hash: None, zero: false, from_base: true }),
-                _ => extents.push(Extent::chunk(offset, len, crate::hash(data))),
+        let piece = (!data.is_empty()).then(|| {
+            let cut = if hole || is_zero(data) {
+                Cut::Zero
+            } else if old.is_some_and(|(old, _)| old == data) {
+                Cut::FromBase
+            } else {
+                Cut::Data(hash(data))
+            };
+            (data.len() as u64, cut, threads::part(data, offset, disk.size))
+        });
+        Ok((piece, old.filter(|(old, _)| !old.is_empty()).map(|(old, size)| threads::part(old, offset, size))))
+    })?;
+    let plans = disks.iter().zip(sides).zip(cut).map(|((plan, (disk, base)), pieces)| {
+        let (mut extents, mut offset): (Vec<Extent>, _) = (Vec::new(), 0);
+        let (mut parts, mut base_parts) = (Vec::new(), Vec::new());
+        for (piece, base_part) in pieces {
+            base_parts.extend(base_part);
+            let Some((len, cut, part)) = piece else { continue };
+            parts.push(part);
+            match (cut, extents.last_mut()) {
+                (Cut::Zero, Some(last)) if last.zero => last.len += len,
+                (Cut::Zero, _) => extents.push(Extent::zero(offset, len)),
+                (Cut::FromBase, Some(last)) if last.from_base => last.len += len,
+                (Cut::FromBase, _) => extents.push(Extent { offset, len, hash: None, zero: false, from_base: true }),
+                (Cut::Data(h), _) => extents.push(Extent::chunk(offset, len, h)),
             }
+            offset += len;
         }
-        offset += chunk_size;
-    }
-    let used = extents.iter().any(|e| e.from_base);
-    let base = base.filter(|_| used).map(|(b, s)| Base { blake3: s.whole.finalize().to_hex().to_string(), size: s.size, ..b.clone() });
-    Ok(Disk { path: path.to_owned(), size: disk.size, blake3: disk.whole.finalize().to_hex().to_string(), base, extents })
+        let used = extents.iter().any(|e| e.from_base);
+        let base = plan.base.zip(base).filter(|_| used);
+        let base = base.map(|((b, _), side)| Base { blake3: threads::whole(&base_parts), size: side.size, ..b.clone() });
+        Disk { path: plan.path.to_owned(), size: disk.size, blake3: threads::whole(&parts), base, extents }
+    });
+    Ok(plans.collect())
 }
 
 impl Manifest {
@@ -292,14 +328,17 @@ impl Manifest {
         manifest.links = opts.links.clone();
         manifest.chunk_size = CHUNK_SIZE;
         manifest.compression = COMPRESSION.to_owned();
-        manifest.disks = contents
+        let threads = threads::count(opts.threads);
+        let disks: Vec<ToPlan> = contents
             .disks
             .iter()
-            .map(|(p, f)| {
-                let base = bases.iter().find(|(d, ..)| d == p).map(|(_, b, file)| (b, file.as_path()));
-                plan_disk_against(p, f, base, CHUNK_SIZE)
+            .map(|(path, file)| ToPlan {
+                path,
+                file,
+                base: bases.iter().find(|(d, ..)| d == path).map(|(_, base, file)| (base, file.as_path())),
             })
-            .collect::<Result<_>>()?;
+            .collect();
+        manifest.disks = plan_disks(&disks, CHUNK_SIZE, threads)?;
         manifest.files = contents.files.iter().map(|(p, d)| plan_file(p, d, CHUNK_SIZE)).collect();
         manifest.validate()?;
         let mut summary = Summary { form: if is_archive(to) { "tar" } else { "dir" }.into(), ..Summary::default() };
@@ -320,7 +359,7 @@ impl Manifest {
             summary.chunks += f.chunks.len() as u64;
         }
         let partial = to.with_file_name(format!(".{}.partial", to.file_name().and_then(|n| n.to_str()).unwrap_or("bundle")));
-        match write_chunks(&manifest, contents, to, &partial, opts, &mut summary) {
+        match write_chunks(&manifest, contents, to, &partial, threads, &mut summary) {
             Ok(bytes) => {
                 fs::rename(&partial, to).map_err(|e| Error::Io(to.to_path_buf(), e))?;
                 summary.bundle_bytes = bytes;
@@ -336,9 +375,9 @@ impl Manifest {
 }
 
 /// Writes `manifest`'s distinct stored chunks (and the manifest) into `partial`, the bundle `to`
-/// will be, compressing on `opts.threads`; each chunk read back from its disk is checked against
-/// the plan. Returns the bundle's size.
-fn write_chunks(manifest: &Manifest, contents: &Contents, to: &Path, partial: &Path, opts: &Options, summary: &mut Summary) -> Result<u64> {
+/// will be, reading and compressing on `threads` threads while another writes; each chunk read
+/// back from its disk is checked against the plan. Returns the bundle's size.
+fn write_chunks(manifest: &Manifest, contents: &Contents, to: &Path, partial: &Path, threads: usize, summary: &mut Summary) -> Result<u64> {
     let mut sink = if is_archive(to) {
         let f = fs::File::create_new(partial).map_err(|e| Error::Io(partial.to_path_buf(), e))?;
         let mut w = TarWriter::new(BufWriter::with_capacity(1 << 20, f));
@@ -348,54 +387,56 @@ fn write_chunks(manifest: &Manifest, contents: &Contents, to: &Path, partial: &P
         fs::create_dir(partial).map_err(|e| Error::Io(partial.to_path_buf(), e))?;
         Sink::Dir(ChunkStore::new(partial))
     };
-    // One disk open at a time, as `export` does: the origins come disk by disk, in order.
-    let mut open: Option<(usize, fs::File)> = None;
-    let threads = match opts.threads {
-        0 => std::thread::available_parallelism().map_or(4, |n| n.get()).min(8),
-        n => n,
+    // The bundle's chunk at `origin`, checked against the plan's hash of it, and compressed.
+    let pack = |(kept, buf): &mut (Kept<fs::File>, Vec<u8>), want: &str, origin: &Origin| match *origin {
+        Origin::Disk { disk, offset, len } => {
+            let path = &contents.disks[disk].1;
+            let file = kept.get(disk, || fs::File::open(path).map_err(|e| Error::Io(path.clone(), e)))?;
+            buf.resize(len as usize, 0);
+            if read_at(file, path, buf, offset)? != buf.len() || hash(buf) != want {
+                return Err(Error::Changed(path.display().to_string()));
+            }
+            Ok(compress(buf))
+        }
+        Origin::File { file, offset, len } => Ok(compress(&contents.files[file].1[offset as usize..(offset + len) as usize])),
     };
-    for batch in origins(manifest).chunks(threads * 2) {
-        let mut raw = Vec::with_capacity(batch.len());
-        for (h, origin) in batch {
-            let data = match *origin {
-                Origin::Disk { disk, offset, len } => {
-                    let mut buf = vec![0u8; len as usize];
-                    let path = &contents.disks[disk].1;
-                    let f = match &mut open {
-                        Some((at, f)) if *at == disk => &*f,
-                        slot => {
-                            *slot = None;
-                            &slot.insert((disk, fs::File::open(path).map_err(|e| Error::Io(path.clone(), e))?)).1
-                        }
-                    };
-                    if read_at(f, path, &mut buf, offset)? != buf.len() || hash(&buf) != *h {
-                        return Err(Error::Changed(path.display().to_string()));
-                    }
-                    buf
+    let all = origins(manifest);
+    let sink = std::thread::scope(|s| {
+        // One batch waits while another is written and a third is made.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(&[(String, Origin)], Vec<Vec<u8>>)>(1);
+        let writer = s.spawn(move || -> Result<Sink> {
+            for (batch, packed) in rx {
+                for ((h, _), z) in batch.iter().zip(&packed) {
+                    sink.put(h, z)?;
                 }
-                Origin::File { file, offset, len } => contents.files[file].1[offset as usize..(offset + len) as usize].to_vec(),
-            };
-            raw.push(data);
+            }
+            Ok(sink)
+        });
+        let mut made = Ok(());
+        for batch in all.chunks(threads * 2) {
+            match threads::map(batch.len(), threads, Default::default, |state, i| pack(state, &batch[i].0, &batch[i].1)) {
+                Ok(packed) => {
+                    for ((_, origin), z) in batch.iter().zip(&packed) {
+                        let (Origin::Disk { len, .. } | Origin::File { len, .. }) = *origin;
+                        summary.unique_bytes += len;
+                        summary.unique_chunks += 1;
+                        summary.compressed_bytes += z.len() as u64;
+                    }
+                    // The writer is gone only when it failed, and its error is the one returned.
+                    if tx.send((batch, packed)).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    made = Err(e);
+                    break;
+                }
+            }
         }
-        let packed: Vec<Vec<u8>> = std::thread::scope(|s| {
-            let per = raw.len().div_ceil(threads).max(1);
-            let handles: Vec<_> =
-                raw.chunks(per).map(|group| s.spawn(move || group.iter().map(|d| compress(d)).collect::<Vec<_>>())).collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().map_err(|_| Error::Unsupported("a compression thread panicked".into())))
-                .collect::<Result<Vec<_>>>()
-        })?
-        .into_iter()
-        .flatten()
-        .collect();
-        for (((h, _), data), z) in batch.iter().zip(&raw).zip(packed) {
-            summary.unique_bytes += data.len() as u64;
-            summary.unique_chunks += 1;
-            summary.compressed_bytes += z.len() as u64;
-            sink.put(h, &z)?;
-        }
-    }
+        drop(tx);
+        let sink = writer.join().unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+        made.map(|()| sink)
+    })?;
     Ok(match sink {
         Sink::Tar(w) => {
             let written = w.written() + 1024;
@@ -416,7 +457,7 @@ fn write_chunks(manifest: &Manifest, contents: &Contents, to: &Path, partial: &P
 fn copy_base_range(
     base: &fs::File,
     base_path: &Path,
-    holes: &mut Holes,
+    holes: &Holes,
     to: &fs::File,
     to_path: &Path,
     extent: &Extent,
@@ -508,10 +549,10 @@ impl Reader {
             let t = targets.create(&d.path, d.size)?;
             if let Some(file) = base_files.get(d.path.as_str()) {
                 let base = fs::File::open(file).map_err(|e| Error::Io(file.to_path_buf(), e))?;
-                let mut holes = Holes::of(&base, d.base.as_ref().map_or(0, |b| b.size));
+                let holes = Holes::of(&base, d.base.as_ref().map_or(0, |b| b.size));
                 let (path, to) = targets.get(t)?;
                 for e in d.extents.iter().filter(|e| e.from_base) {
-                    copy_base_range(&base, file, &mut holes, to, &path, e, &mut buf)?;
+                    copy_base_range(&base, file, &holes, to, &path, e, &mut buf)?;
                 }
             }
             for e in &d.extents {
@@ -544,36 +585,52 @@ impl Reader {
             out.chunks += 1;
             Ok(())
         };
+        // Chunks are decompressed and checked a batch at a time, then written in order.
+        let threads = threads::count(0);
+        let most = threads * 2;
         match self.source {
             Source::Dir(root) => {
                 let store = ChunkStore::new(&root);
-                for h in m.chunk_hashes() {
-                    let data = store.get(h, m.chunk_size)?;
-                    place(h, &data, &mut places)?;
+                for batch in m.chunk_hashes().chunks(most) {
+                    let data = threads::map(batch.len(), threads, || (), |(), i| store.get(batch[i], m.chunk_size))?;
+                    for (h, data) in batch.iter().zip(&data) {
+                        place(h, data, &mut places)?;
+                    }
                 }
             }
             Source::Tar(mut tar) => {
+                // A chunk that doesn't compress is a little larger than itself.
                 let max = max_compressed(m.chunk_size);
-                while let Some((name, z)) = tar.next_entry(max)? {
-                    let h = parse_chunk_name(&name).ok_or_else(|| Error::Tar(format!("unexpected entry `{name}`")))?;
-                    let data = decompress_verified(h, &z, m.chunk_size)?;
-                    place(h, &data, &mut places)?;
+                let mut batch = Vec::with_capacity(most);
+                loop {
+                    batch.clear();
+                    while batch.len() < most
+                        && let Some((name, z)) = tar.next_entry(max)?
+                    {
+                        let h = parse_chunk_name(&name).ok_or_else(|| Error::Tar(format!("unexpected entry `{name}`")))?;
+                        batch.push((h.to_owned(), z));
+                    }
+                    let data =
+                        threads::map(batch.len(), threads, || (), |(), i| decompress_verified(&batch[i].0, &batch[i].1, m.chunk_size))?;
+                    for ((h, _), data) in batch.iter().zip(&data) {
+                        place(h, data, &mut places)?;
+                    }
+                    if batch.len() < most {
+                        break;
+                    }
                 }
             }
         }
         if let Some(first) = places.keys().next() {
             return Err(Error::Missing { first: first.clone(), count: places.len() });
         }
-        let wholes = m.disks.iter().map(|d| (&d.path, &d.blake3)).chain(m.files.iter().map(|f| (&f.path, &f.blake3)));
-        for (t, (name, want)) in wholes.enumerate() {
-            let (path, f) = targets.take(t)?;
-            let mut h = blake3::Hasher::new();
-            let mut r = BufReader::with_capacity(1 << 20, f);
-            std::io::Seek::rewind(&mut r).map_err(|e| Error::Io(path.clone(), e))?;
-            h.update_reader(&mut r).map_err(|e| Error::Io(path.clone(), e))?;
-            if h.finalize().to_hex().as_str() != want.as_str() {
-                return Err(Error::Hash(name.clone()));
-            }
+        drop(targets);
+        let disks = m.disks.iter().map(|d| (d.path.as_str(), d.size, &d.blake3));
+        let wholes: Vec<_> = disks.chain(m.files.iter().map(|f| (f.path.as_str(), f.size, &f.blake3))).collect();
+        let sizes: Vec<u64> = wholes.iter().map(|w| w.1).collect();
+        let hashes = threads::hash_files(&sizes, threads, |i| Ok((root.path().join(wholes[i].0), root.open(wholes[i].0)?)))?;
+        if let Some(((path, ..), _)) = wholes.iter().zip(&hashes).find(|((_, _, want), got)| want != got) {
+            return Err(Error::Hash((*path).to_owned()));
         }
         out.seconds = (start.elapsed().as_secs_f64() * 100.0).round() / 100.0;
         Ok(out)

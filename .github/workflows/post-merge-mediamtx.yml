@@ -32,7 +32,7 @@ concurrency:
 permissions:
   contents: read
 
-# ci.yml's: the rust-cache entry restored below hashes these, so they match the `linux` job's.
+# ci.yml's `linux` job's: the entry restored below was built with them.
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -61,19 +61,26 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # The `linux` job's linker, so the key below is its entry's. nasm: OpenH264, as below.
+      # `ref` may be a branch, and ci-setup takes only a full commit id.
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # The toolchain, and ci.yml's `linux` entry (the same prefix and paths), restore-only: the
+      # repository's Actions cache is near its limit, and a second Linux entry saved from main would
+      # evict older ones. What `linux` didn't build (aws-lc, for `rust-crypto`) compiles each run.
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.sha.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+      # The `linux` job's linker, which its entry was built with. nasm: OpenH264, as below.
       - run: scripts/ci/apt-install.sh nasm mold
         timeout-minutes: 10
       - uses: ./.github/actions/mold
-      # Restore-only, from ci.yml's `linux` entry: the repository's Actions cache is over its
-      # limit, and a second Linux entry saved from main would evict older ones (macOS included).
-      # What `linux` didn't build (aws-lc, for `rust-crypto`) compiles each run.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: linux
-          save-if: false
-          cache-directories: ${{ runner.temp }}/simee-cache-stamp
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
       # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").

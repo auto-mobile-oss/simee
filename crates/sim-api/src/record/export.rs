@@ -4,7 +4,7 @@
 //! [`FORMATS`] is the registry: a format is a name and the function that writes it. `har` is the
 //! recording's network flows as HAR 1.2 ([`sim_recording::recording::har`]); `perfetto` (#1068) is the
 //! whole timeline as a Perfetto trace ([`sim_recording::recording::perfetto_export`]); `automobile_plan` (#1070) is the input events as an AutoMobile plan ([`sim_recording::recording::plan_export`]); `webm` (#1067, `export_webm.rs`) is the
-//! transcoded video trimmed to the range; `bundle` (#1051, `export_bundle.rs`) is a redacted copy of
+//! transcoded video trimmed to the range; `mp4` (#4771, `export_mp4.rs`) is one progressive H.264 file; `bundle` (#1051, `export_bundle.rs`) is a redacted copy of
 //! the whole recording as one tar archive.
 //!
 //! Rows leave redacted unless `reveal`, by the rules `recording_events` applies to a flow
@@ -19,15 +19,18 @@ use sim_core::redact;
 use sim_recording::recording::Manifest;
 use sim_recording::recording::events::{Event, Flow, LogLine, Sample};
 use sim_recording::recording::har;
-use sim_recording::recording::perfetto_export::{self, Input, Range, Segment};
+use sim_recording::recording::manifest::Attachment;
+use sim_recording::recording::perfetto_export::{self, Input, Range, Segment, Signpost};
 use sim_recording::recording::plan_export;
 use sim_recording::recording::track::TrackReader;
 
+use super::attach::{MAX_BYTES, SIGNPOSTS, SOURCE};
 use super::export_bundle::write_bundle;
+use super::export_mp4::write_mp4;
 use super::export_webm::write_webm;
 use super::read::{inside, redact_flow_row};
 use super::{Recorders, need_id};
-use crate::params::{need_str, opt_bool};
+use crate::params::{need_str, opt_bool, str_param};
 use crate::stream::opt_int;
 
 /// What a format's writer is given.
@@ -76,6 +79,7 @@ const FORMATS: &[(&str, Writer)] = &[
     ("perfetto", write_perfetto),
     ("automobile_plan", write_automobile_plan),
     ("webm", write_webm),
+    ("mp4", write_mp4),
     ("bundle", write_bundle),
 ];
 
@@ -102,7 +106,8 @@ impl Recorders {
     /// `recording_export`.
     pub(super) fn export(&self, p: &Value) -> Result<Value, String> {
         let format = need_str(p, "format")?;
-        let path = need_str(p, "path")?;
+        let id = need_id(p)?;
+        let path = str_param(p, "path").ok_or("`path` must be given: only a session opened with `artifacts` has a folder for the file")?;
         let write = FORMATS
             .iter()
             .find(|(n, _)| *n == format)
@@ -115,7 +120,6 @@ impl Recorders {
         let replace = opt_bool(p, "replace")?.unwrap_or(true);
         crate::inspect::refuse_existing(Path::new(path), replace)?;
         let range = range(p)?;
-        let id = need_id(p)?;
         let (device, manifest) = self.read(id)?;
         if manifest.state.is_live() {
             return Err(format!("recording {id} is still being recorded ({:?}): stop it before exporting it", manifest.state));
@@ -299,8 +303,10 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     if cut {
         warnings.push(format!("truncated:perf: only the first {} rows of the range are in the file", max_rows()));
     }
-    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len()});
     let m = job.manifest;
+    let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
+    let signposts = signposts(dir, m, range, &mut warnings);
+    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len(), "signposts": signposts.len()});
     let input = Input {
         device: if m.device.name.is_empty() { m.device.id.clone() } else { m.device.name.clone() },
         recording_id: m.id.clone(),
@@ -309,12 +315,55 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         logs,
         flows,
         samples,
+        signposts,
         attachments: m.attachments.clone(),
         segments: segments(dir),
     };
-    let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
     let bytes = crate::inspect::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range), job.replace)?;
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
+}
+
+/// The signpost collections attached to a recording.
+fn collections(m: &Manifest) -> impl Iterator<Item = &Attachment> {
+    m.attachments.iter().filter(|a| a.extra.get(SOURCE).is_some_and(|s| s == SIGNPOSTS))
+}
+
+/// Whether the recording has a signpost collection.
+pub(super) fn has_signposts(m: &Manifest) -> bool {
+    collections(m).next().is_some()
+}
+
+/// The signposts of every collection attached to the recording (#3305). A collection that can't be
+/// read is a warning, not a failed read.
+pub(super) fn all_signposts(dir: &Path, m: &Manifest, warnings: &mut Vec<String>) -> Vec<Signpost> {
+    let mut out = Vec::new();
+    for a in collections(m) {
+        let read = || -> Result<Vec<Signpost>, String> {
+            let path = inside(dir, &a.path)?;
+            if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > MAX_BYTES {
+                return Err(format!("it is over {} MB", MAX_BYTES >> 20));
+            }
+            let trace = sim_core::perfetto::read(&std::fs::read(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            Ok(perfetto_export::signposts(&trace, m.clock.origin_mono_ns))
+        };
+        match read() {
+            Ok(rows) => out.extend(rows),
+            Err(e) => warnings.push(format!("unreadable:signposts: {}: {e}", a.path)),
+        }
+    }
+    out
+}
+
+/// The signposts an export of `range` holds: those that overlap it, at most [`max_rows`].
+fn signposts(dir: &Path, m: &Manifest, range: Range, warnings: &mut Vec<String>) -> Vec<Signpost> {
+    let mut out = all_signposts(dir, m, warnings);
+    out.retain(|s| range.overlaps(s.t, s.end.unwrap_or(s.t)));
+    if out.len() > max_rows() {
+        out.sort_by_key(|s| s.t);
+        out.truncate(max_rows());
+        warnings.push(format!("truncated:signposts: only the first {} rows of the range are in the file", max_rows()));
+    }
+    out
 }
 
 /// `automobile_plan` (#1070): the input events (and app launches) as an AutoMobile plan ([`sim_recording::recording::plan_export`]).

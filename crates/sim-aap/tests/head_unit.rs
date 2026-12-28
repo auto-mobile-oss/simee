@@ -3,7 +3,7 @@
 //! own anchor, like the real app), over an in-memory stream. No device, no network, no Google key
 //! material: the test's authority is generated per run.
 
-#![cfg(all(feature = "tls", not(simee_no_apple_sdk)))]
+#![cfg(all(feature = "tls", not(any(simee_no_apple_sdk, simee_no_cross_c))))]
 #![allow(clippy::unwrap_used)]
 use std::io::{Read, Write};
 use std::sync::Arc;

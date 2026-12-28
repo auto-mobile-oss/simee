@@ -8,8 +8,9 @@ enum AccessibilityGrouping: Equatable, Sendable {
 func prototypeAccessibilityGrouping(type: String, tappable: Bool) -> AccessibilityGrouping {
     if type == "list" { return .contain }
     if [
-        "radioGroup", "segmentedButton", "select", "menu", "topAppBar", "searchBar", "dialog", "snackbar",
-        "bottomSheet", "drawer", "map", "webView",
+        "radioGroup", "segmentedButton", "select", "menu", "contextMenu", "popover", "topAppBar", "searchBar",
+        "dialog", "snackbar",
+        "bottomSheet", "drawer", "map", "webView", "videoPlayer",
     ].contains(type) {
         return .contain
     }

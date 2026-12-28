@@ -20,6 +20,7 @@ use crate::hostfs::FileExt;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Directories under the data root that are left alone: unified-log archives only describe
 /// history, and rewriting them would buy nothing.
@@ -27,6 +28,8 @@ pub const SKIP_DIRS: &[&str] = &["var/db/diagnostics"];
 
 const WAL_SUFFIX: &str = "-wal";
 const CHUNK: usize = 1 << 20;
+/// The most threads [`scan`] reads files on.
+const SCAN_THREADS: usize = 8;
 
 /// Whether `s` is a UDID: `8-4-4-4-12` hex digits, either case.
 pub fn is_udid(s: &str) -> bool {
@@ -244,42 +247,86 @@ fn scan(root: &Path, r: &Relocation) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Str
                 if !skipped.contains(&path) {
                     dirs.push(path);
                 }
-            } else if kind.is_file() && !offsets(&path, r).map_err(failed("reading", &path))?.is_empty() {
+            } else if kind.is_file() {
                 files.push(path);
             }
         }
     }
     files.sort();
     links.sort();
-    Ok((files, links))
+    Ok((holding(files, r)?, links))
 }
 
-/// Each occurrence in the file at `path` and its replacement, read a chunk at a time with chunks
-/// overlapping by the longest spelling, so a file of any size takes bounded memory.
+/// The `files` that contain the template's UDID, in their order, read on a few threads (a used
+/// device holds some 25,000 files and 4 GB, #4970). The error is the first file's that has one.
+fn holding(files: Vec<PathBuf>, r: &Relocation) -> Result<Vec<PathBuf>, String> {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, SCAN_THREADS);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut buf = Vec::new();
+        let mut found = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(path) = files.get(at) else { return Ok(found) };
+            match offsets_with(path, r, &mut buf) {
+                Ok(o) if o.is_empty() => {}
+                Ok(_) => found.push(at),
+                Err(e) => return Err((at, failed("reading", path)(e))),
+            }
+        }
+    };
+    let done: Vec<Result<Vec<usize>, (usize, String)>> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..workers).map(|_| s.spawn(work)).collect();
+        threads.into_iter().map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+    });
+    let mut keep = vec![false; files.len()];
+    let mut error: Option<(usize, String)> = None;
+    for part in done {
+        match part {
+            Ok(found) => found.into_iter().for_each(|at| keep[at] = true),
+            Err(e) if error.as_ref().is_none_or(|first| e.0 < first.0) => error = Some(e),
+            Err(_) => {}
+        }
+    }
+    match error {
+        Some((_, e)) => Err(e),
+        None => Ok(files.into_iter().zip(keep).filter_map(|(f, k)| k.then_some(f)).collect()),
+    }
+}
+
+/// Each occurrence in the file at `path` and its replacement.
 fn offsets(path: &Path, r: &Relocation) -> std::io::Result<Vec<(u64, Vec<u8>)>> {
+    offsets_with(path, r, &mut Vec::new())
+}
+
+/// [`offsets`], read a chunk at a time into `buf` with chunks overlapping by the longest spelling,
+/// so a file of any size takes bounded memory. `buf` is the caller's to use again for the next
+/// file: a new one each time cost more than the reading, most files being small (#4970).
+fn offsets_with(path: &Path, r: &Relocation, buf: &mut Vec<u8>) -> std::io::Result<Vec<(u64, Vec<u8>)>> {
     let mut file = File::open(path)?;
     let keep = r.longest().saturating_sub(1);
-    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK + keep);
+    buf.resize(CHUNK + keep, 0);
+    // The bytes at the start of `buf` carried over from the chunk before, and the file offset of the first.
+    let mut carried = 0;
     let mut base = 0u64;
     let mut found = Vec::new();
     loop {
-        let carried = buf.len();
-        buf.resize(carried + CHUNK, 0);
         let mut read = 0;
         while read < CHUNK {
-            match file.read(&mut buf[carried + read..])? {
+            match file.read(&mut buf[carried + read..carried + CHUNK])? {
                 0 => break,
                 n => read += n,
             }
         }
-        buf.truncate(carried + read);
+        let filled = carried + read;
         // A match that ends inside the carried bytes was found in the previous chunk.
-        found.extend(r.find(&buf).filter(|(at, to)| at + to.len() > carried).map(|(at, to)| (base + at as u64, to.to_vec())));
+        found.extend(r.find(&buf[..filled]).filter(|(at, to)| at + to.len() > carried).map(|(at, to)| (base + at as u64, to.to_vec())));
         if read < CHUNK {
             return Ok(found);
         }
-        let drop = buf.len() - keep.min(buf.len());
-        buf.drain(..drop);
+        let drop = filled - keep.min(filled);
+        buf.copy_within(drop..filled, 0);
+        carried = filled - drop;
         base += drop as u64;
     }
 }
@@ -431,6 +478,23 @@ mod tests {
         assert_eq!(after.len(), bytes.len());
         assert_eq!(&after[CHUNK - 10..CHUNK + 26], C.as_bytes());
         assert!(offsets(&path, &reloc()).expect("rescan").is_empty());
+    }
+
+    /// More files than threads, the buffer used again after a longer file: each file's own bytes
+    /// are what is searched, and the order is the paths' (#4970).
+    #[test]
+    fn many_files_are_scanned_in_path_order_with_no_bytes_left_from_another() {
+        let dir = Scratch::new("relocate-many");
+        let mut expected = Vec::new();
+        for i in 0..200 {
+            let name = format!("{i:03}");
+            if i % 3 == 0 {
+                expected.push(write(dir.path(), &name, format!("{}{T}", "x".repeat(i * 40)).as_bytes()));
+            } else {
+                write(dir.path(), &name, b"short");
+            }
+        }
+        assert_eq!(scan(dir.path(), &reloc()).expect("scan"), (expected, Vec::new()));
     }
 
     #[test]

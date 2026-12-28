@@ -63,9 +63,14 @@ impl Feed {
     }
 }
 
+/// The one sensor here that reports a gesture, not a state.
+const WRIST_TILT: &str = "wrist-tilt";
+
 /// Shared, live sensor values.
 pub struct Sensors {
     values: Mutex<HashMap<String, Vec<f32>>>,
+    /// How many wrist tilts there were, and the last one's value ([`Sensors::sent`]).
+    tilt: Mutex<(u32, f32)>,
     /// Bitmask of sensor handles the device has (`sim_core::goldfish::sensor_mask`).
     pub mask: u32,
     /// How open streams send events.
@@ -83,26 +88,9 @@ impl Sensors {
 
     /// The sensors in `mask`, at rest. Every sensor has a value, so the console can set any.
     pub fn new(mask: u32) -> Sensors {
-        let mut v: HashMap<String, Vec<f32>> = HashMap::new();
-        v.insert("acceleration".into(), vec![0.0, 9.80665, 0.0]);
-        v.insert("acceleration-uncalibrated".into(), vec![0.0, 9.80665, 0.0]);
-        v.insert("gyroscope".into(), vec![0.0, 0.0, 0.0]);
-        v.insert("gyroscope-uncalibrated".into(), vec![0.0, 0.0, 0.0]);
-        v.insert("magnetic".into(), vec![0.0, 5.9, -48.4]);
-        v.insert("magnetic-uncalibrated".into(), vec![0.0, 5.9, -48.4]);
-        v.insert("orientation".into(), vec![0.0, 0.0, 0.0]);
-        v.insert("temperature".into(), vec![25.0]);
-        v.insert("proximity".into(), vec![1.0]);
-        v.insert("light".into(), vec![400.0]);
-        v.insert("pressure".into(), vec![1013.25]);
-        v.insert("humidity".into(), vec![40.0]);
-        v.insert("hinge-angle0".into(), vec![180.0]);
-        v.insert("hinge-angle1".into(), vec![180.0]);
-        v.insert("hinge-angle2".into(), vec![180.0]);
-        v.insert("heart-rate".into(), vec![70.0]);
-        v.insert("rgbc-light".into(), vec![0.0, 0.0, 0.0, 0.0]);
-        v.insert("wrist-tilt".into(), vec![0.0]);
-        Sensors { values: Mutex::new(v), mask, feed: Feed::Stock, watchers: Mutex::default() }
+        let rest = |name: &str| sim_core::goldfish::sensor_default(name).unwrap_or_default().iter().map(|v| *v as f32).collect();
+        let v: HashMap<String, Vec<f32>> = sim_core::goldfish::SENSORS.iter().map(|n| ((*n).to_owned(), rest(n))).collect();
+        Sensors { values: Mutex::new(v), tilt: Mutex::default(), mask, feed: Feed::Stock, watchers: Mutex::default() }
     }
 
     /// The same sensors, fed to the guest as `feed` says.
@@ -133,6 +121,7 @@ impl Sensors {
 
     pub fn set(&self, name: &str, values: Vec<f32>) -> bool {
         let name = Self::protocol_name(name);
+        let first = values.first().copied();
         let changed = {
             let mut v = self.values.lock().unwrap_or_else(|e| e.into_inner());
             match v.get_mut(name) {
@@ -140,8 +129,14 @@ impl Sensors {
                 _ => return false,
             }
         };
+        // A gesture has no state: the same value again is another tilt, and 0 is none.
+        let tilt = first.filter(|v| name == WRIST_TILT && *v != 0.0);
+        if let Some(value) = tilt {
+            let mut last = self.tilt.lock().unwrap_or_else(|e| e.into_inner());
+            *last = (last.0 + 1, value);
+        }
         // Outside the values lock: a stream takes its own lock, then reads values.
-        if changed {
+        if changed || tilt.is_some() {
             let watchers: Vec<Arc<Stream>> =
                 self.watchers.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
             for s in watchers {
@@ -153,6 +148,17 @@ impl Sensors {
 
     pub fn get(&self, name: &str) -> Option<Vec<f32>> {
         self.values.lock().unwrap_or_else(|e| e.into_inner()).get(Self::protocol_name(name)).cloned()
+    }
+
+    /// The numbers of `name`'s event line: its values, and for a wrist tilt the last tilt's value and number, as stock sends
+    /// them. The HAL passes a tilt on when its number is a new one and drops a line without any. It starts from -1, which is
+    /// what goes out until the first tilt.
+    fn sent(&self, name: &str) -> Option<Vec<f32>> {
+        if Self::protocol_name(name) != WRIST_TILT {
+            return self.get(name);
+        }
+        let (number, value) = *self.tilt.lock().unwrap_or_else(|e| e.into_inner());
+        Some(vec![value, if number == 0 { -1.0 } else { number as f32 }])
     }
 }
 
@@ -192,7 +198,7 @@ impl PipeService for SensorService {
                             return;
                         }
                         for (name, vals) in &mut batch {
-                            if let Some(now) = sensors.get(name) {
+                            if let Some(now) = sensors.sent(name) {
                                 last.insert(name.clone(), now.clone());
                                 *vals = now;
                             }
@@ -224,7 +230,7 @@ impl PipeService for SensorService {
                 }
                 let mut out = Vec::new();
                 for name in enabled {
-                    if let Some(vals) = sensors.get(&name) {
+                    if let Some(vals) = sensors.sent(&name) {
                         frame(&mut out, event_line(&name, &vals).as_bytes());
                     }
                 }
@@ -342,7 +348,7 @@ impl Stream {
             last.retain(|n, _| names.contains(n));
             let mut batch = Vec::new();
             for name in names {
-                let Some(vals) = sensors.get(&name) else { continue };
+                let Some(vals) = sensors.sent(&name) else { continue };
                 if fresh.contains(&name) || last.get(&name) != Some(&vals) {
                     last.insert(name.clone(), vals.clone());
                     batch.push((name, vals));
@@ -665,7 +671,7 @@ mod tests {
         let lines = lines_after_enabling(sensors.clone(), &enable);
         assert_eq!(lines.len(), NAMES.len());
         for name in NAMES {
-            let want = format!("{name}:{}", sensors.get(name).expect("value").iter().map(|v| v.to_string()).collect::<Vec<_>>().join(":"));
+            let want = format!("{name}:{}", sensors.sent(name).expect("value").iter().map(|v| v.to_string()).collect::<Vec<_>>().join(":"));
             assert!(lines.contains(&want), "{want} in {lines:?}");
         }
         assert!(lines.iter().all(|l| !l.contains("field")), "no `-field` spelling on the wire: {lines:?}");
@@ -746,6 +752,37 @@ mod tests {
         pipe.closed();
         assert_eq!(batch(&rx, Duration::from_millis(100)), None);
         assert!(closed.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn each_wrist_tilt_goes_out_with_a_number_of_its_own() {
+        // The HAL (`multihal_sensors_qemu.cpp`) reads `%f:%ld`, starts from -1 and passes a line on when its number is
+        // another than the last one's.
+        let watch = || Sensors::new(1 << sim_core::goldfish::sensor_handle(WRIST_TILT).expect("a handle"));
+        let sensors = Arc::new(watch());
+        let (mut pipe, rx) = open_enabled(&sensors, &[WRIST_TILT]);
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("a tick"), ["wrist-tilt:0:-1"], "no tilt yet");
+        assert!(sensors.set(WRIST_TILT, vec![1.0]));
+        let numbered = (0..100).find_map(|_| batch(&rx, Duration::from_secs(2)).filter(|b| b[0] != "wrist-tilt:0:-1"));
+        assert_eq!(numbered.expect("the tilt"), ["wrist-tilt:1:1"]);
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("a tick"), ["wrist-tilt:1:1"], "one tilt keeps its number");
+        pipe.closed();
+        assert_eq!(sensors.get(WRIST_TILT), Some(vec![1.0]), "the console shows the value alone");
+
+        let sensors = Arc::new(watch().with_feed(Feed::OnChange));
+        let (mut pipe, rx) = open_enabled(&sensors, &[WRIST_TILT]);
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("enable"), ["wrist-tilt:0:-1"]);
+        for want in ["wrist-tilt:1:1", "wrist-tilt:1:2"] {
+            assert!(sensors.set(WRIST_TILT, vec![1.0]), "the same value again is another tilt");
+            assert_eq!(batch(&rx, Duration::from_secs(2)).expect("a tilt"), [want]);
+        }
+        // Back to 0, as a replayed trace leaves it, isn't a tilt, and doesn't take the place of one not sent yet.
+        assert!(sensors.set(WRIST_TILT, vec![0.0]));
+        assert_eq!(sensors.sent(WRIST_TILT), Some(vec![1.0, 2.0]));
+        assert!(sensors.set(WRIST_TILT, vec![1.0]) && sensors.set(WRIST_TILT, vec![0.0]));
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("a tilt"), ["wrist-tilt:1:3"]);
+        assert_eq!(sensors.get(WRIST_TILT), Some(vec![0.0]));
+        pipe.closed();
     }
 
     #[test]

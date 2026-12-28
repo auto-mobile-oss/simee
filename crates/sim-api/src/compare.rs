@@ -11,7 +11,7 @@
 use base64::Engine as _;
 use serde_json::{Value, json};
 use sim_a11y::Bounds;
-use sim_a11y::wire::ObserveFrame;
+use sim_a11y::wire::{ObserveFrame, Window};
 use sim_core::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
 use sim_core::diff::screen;
 use sim_core::frame::{Frame, decode_png, png_size};
@@ -39,6 +39,8 @@ pub(crate) trait Capture {
     fn shot(&mut self, device: Option<&str>) -> Result<Frame, String>;
     /// The screen's observe frame now.
     fn observe(&mut self, device: Option<&str>) -> Result<ObserveFrame, String>;
+    /// The text size and the theme in force, each `None` where the device doesn't say (#4772).
+    fn look(&mut self, device: Option<&str>) -> (Option<f64>, Option<String>);
 }
 
 struct Live<'s> {
@@ -69,15 +71,36 @@ fn capture_params(device: Option<&str>, set: Option<&str>) -> Value {
 impl Capture for Live<'_> {
     fn shot(&mut self, device: Option<&str>) -> Result<Frame, String> {
         let p = self.params(device);
-        let out = crate::params::inline_bytes(|| crate::methods::call(self.session, "screenshot", &p))?;
-        let png = out["png"].as_str().ok_or("the screenshot has no PNG")?;
-        let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("the screenshot's PNG: {e}"))?;
-        decode_capped(&png)
+        let (_, frame) = crate::params::shot_frame(|| crate::methods::call(self.session, "screenshot", &p))?;
+        small_enough(frame.width, frame.height)?;
+        Ok(frame)
     }
 
     fn observe(&mut self, device: Option<&str>) -> Result<ObserveFrame, String> {
         let p = self.params(device);
         ObserveFrame::from_value(&crate::methods::call(self.session, "observe", &p)?)
+    }
+
+    fn look(&mut self, device: Option<&str>) -> (Option<f64>, Option<String>) {
+        let p = self.params(device);
+        let theme = crate::methods::call(self.session, "appearance", &p).ok().and_then(|v| Some(v["mode"].as_str()?.to_owned()));
+        let font = match crate::methods::resolve(self.session, &p) {
+            Ok((sim_core::platform::Platform::Android, _)) => {
+                let mut p = p;
+                for (k, v) in [("action", "get"), ("namespace", "system"), ("key", "font_scale")] {
+                    p[k] = v.into();
+                }
+                // No row is the default size.
+                crate::methods::call(self.session, "settings", &p).ok().and_then(|v| match &v["value"] {
+                    Value::Null => Some(1.0),
+                    Value::String(s) => s.trim().parse().ok(),
+                    other => other.as_f64(),
+                })
+            }
+            Ok(_) => crate::ios::text_size(&mut self.session.ios, &p).map(|size| size as f64),
+            Err(_) => None,
+        };
+        (font, theme)
     }
 }
 
@@ -140,10 +163,15 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 /// the whole image, and a few bytes of header can claim gigabytes.
 fn decode_capped(png: &[u8]) -> Result<Frame, String> {
     let (width, height) = png_size(png).ok_or("not a PNG")?;
+    small_enough(width, height)?;
+    decode_png(png)
+}
+
+fn small_enough(width: u32, height: u32) -> Result<(), String> {
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err(format!("the PNG is {width}x{height}: at most {MAX_PIXELS} pixels are compared"));
     }
-    decode_png(png)
+    Ok(())
 }
 
 fn image(name: &str, source: &Source, capture: &mut dyn Capture) -> Result<Frame, String> {
@@ -165,7 +193,8 @@ fn observed(name: &str, source: &Source, capture: &mut dyn Capture) -> Result<Ob
         Source::Inline(_) => Err("an observe frame is a path or `device`, not inline data".to_owned()),
         Source::Path(path) => {
             let bytes = read_file(path)?;
-            let value: Value = serde_json::from_slice(&bytes).map_err(|e| {
+            // A frame saved from `observe` can be 100 levels deep: past serde_json's own nesting limit.
+            let value: Value = sim_a11y::wire::parse_json(&bytes).map_err(|e| {
                 if bytes.starts_with(b"\x89PNG") {
                     format!("`{name}`: {path} is an image: screen_compare reads observe frames (a JSON file from `observe`) or `device`; use screenshot_compare for images")
                 } else {
@@ -215,6 +244,21 @@ pub(crate) struct ShotOptions {
     masks: Vec<Bounds>,
     mask_nodes: Vec<String>,
     system_masks: bool,
+    /// The most of the compared pixels that may differ, in place of the regions' verdict (#4772).
+    pixel_ratio: Option<f64>,
+}
+
+impl ShotOptions {
+    fn pixels(&self, masks: Vec<Bounds>) -> pixels::Options {
+        pixels::Options {
+            metric: self.metric,
+            delta_e: self.delta_e,
+            threshold: self.threshold,
+            gap: self.gap,
+            masks,
+            ..pixels::Options::default()
+        }
+    }
 }
 
 pub(crate) fn shot_options(p: &Value) -> Result<ShotOptions, String> {
@@ -237,6 +281,7 @@ pub(crate) fn shot_options(p: &Value) -> Result<ShotOptions, String> {
         masks,
         mask_nodes: strings(p, "mask_nodes"),
         system_masks: opt_bool(p, "system_masks")?.unwrap_or(true),
+        pixel_ratio: p.get("pixel_ratio").filter(|v| !v.is_null()).map(|_| number(p, "pixel_ratio", 0.0, 0.0, 1.0)).transpose()?,
     })
 }
 
@@ -252,10 +297,27 @@ fn sources<'a>(p: &'a Value) -> Result<(Source<'a>, Source<'a>), String> {
     Ok((Source::parse(need_str(p, "a")?), Source::parse(need_str(p, "b")?)))
 }
 
-/// The windows whose pixels never say anything about the app: the status bar, system windows and
-/// the keyboard, as `diff::screen` also sets them aside.
+/// The pixels that never say anything about the app: the status bar, system windows and the
+/// keyboard, as `diff::screen` also sets them aside.
+///
+/// iOS's windows of that kind are each the size of the whole screen, whatever they draw: there it is
+/// the band the status bar and the Dynamic Island are in (the safe area's top), and the keyboard's keys.
 fn system_masks(frame: &ObserveFrame) -> Vec<Bounds> {
-    frame.windows.iter().filter(|w| matches!(w.kind.as_str(), "system" | "status_bar" | "keyboard")).map(|w| w.bounds).collect()
+    let system = |w: &&Window| matches!(w.kind.as_str(), "system" | "status_bar" | "keyboard");
+    let screen =
+        |w: &&Window| frame.displays.iter().find(|d| d.id == w.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
+    let mut masks: Vec<Bounds> =
+        frame.windows.iter().filter(system).filter(|w| frame.platform != "ios" || Some(w.bounds) != screen(w)).map(|w| w.bounds).collect();
+    if frame.platform == "ios"
+        && let Some(d) = frame.displays.first()
+    {
+        // A device type whose safe area isn't measured: its status bar is within a tenth of the screen.
+        let top = d.safe_area.as_ref().map_or(d.height / 10, |a| a.insets.top);
+        let keys = serde_json::to_value(frame).ok().and_then(|f| sim_a11y::keyboard::top(&f)).and_then(|y| i32::try_from(y).ok());
+        masks.extend((top > 0).then_some(Bounds { x: 0, y: 0, width: d.width, height: top }));
+        masks.extend(keys.filter(|y| *y < d.height).map(|y| Bounds { x: 0, y, width: d.width, height: d.height - y }));
+    }
+    masks
 }
 
 fn rect(b: &Bounds) -> Value {
@@ -264,6 +326,15 @@ fn rect(b: &Bounds) -> Value {
 
 fn screenshot_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, String> {
     let o = shot_options(p)?;
+    if p.get("baseline").is_some_and(|v| !v.is_null()) {
+        return baseline::compare(capture, p, &o);
+    }
+    if str_param(p, "a").is_some() && str_param(p, "b").is_none() {
+        return Err("give `b`, the image to compare `a` with, or `baseline` in place of both".into());
+    }
+    if let Some(key) = ["mode", "target"].into_iter().find(|k| p.get(k).is_some_and(|v| !v.is_null())) {
+        return Err(format!("`{key}` goes with `baseline`, a named screenshot"));
+    }
     let (a, b) = sources(p)?;
     let frame_source = str_param(p, "frame").map(Source::parse);
     if frame_source.is_none() && !o.mask_nodes.is_empty() {
@@ -284,19 +355,19 @@ fn screenshot_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, Str
         nodes_only.windows.retain(|w| !matches!(w.kind.as_str(), "system" | "status_bar"));
         masks.extend(pixels::masks_from_frame(&nodes_only, &o.mask_nodes));
     }
-    let opts = pixels::Options {
-        metric: o.metric,
-        delta_e: o.delta_e,
-        threshold: o.threshold,
-        gap: o.gap,
-        masks: masks.clone(),
-        ..pixels::Options::default()
-    };
-    let mut diff = pixels::diff(&fa, &fb, &opts)
+    let mut diff = pixels::diff(&fa, &fb, &o.pixels(masks.clone()))
         .map_err(|e| format!("{e}: scale one to the other first (`screenshot` takes `scale` and `max_size`)"))?;
     if let Some(frame) = &frame {
         pixels::name_regions(&mut diff, frame);
     }
+    let mut out = answer(&diff, &o, &masks);
+    out["a"] = a.label().into();
+    out["b"] = b.label().into();
+    Ok(out)
+}
+
+/// What a comparison answers, whatever its sources.
+fn answer(diff: &pixels::PixelDiff, o: &ShotOptions, masks: &[Bounds]) -> Value {
     let regions: Vec<Value> = diff
         .regions
         .iter()
@@ -314,8 +385,12 @@ fn screenshot_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, Str
             v
         })
         .collect();
-    Ok(json!({
-        "same": diff.content().next().is_none(),
+    let same = match o.pixel_ratio {
+        Some(most) => diff.mismatch() <= most,
+        None => diff.content().next().is_none(),
+    };
+    json!({
+        "same": same,
         "score": diff.score(),
         "changed_pct": (diff.mismatch() * 100.0 * 1e4).round() / 1e4,
         "regions": regions,
@@ -326,9 +401,7 @@ fn screenshot_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, Str
         "differing": diff.differing,
         "antialiased": diff.antialiased,
         "masks": masks.iter().map(rect).collect::<Vec<_>>(),
-        "a": a.label(),
-        "b": b.label(),
-    }))
+    })
 }
 
 fn screen_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, String> {
@@ -346,6 +419,9 @@ fn screen_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, String>
         "b": b.label(),
     }))
 }
+
+#[path = "compare_baseline.rs"]
+pub(crate) mod baseline;
 
 #[cfg(test)]
 #[path = "compare_tests.rs"]

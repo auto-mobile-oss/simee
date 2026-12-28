@@ -2,7 +2,7 @@
 //!
 //! The pieces, each testable alone:
 //!
-//! - [`display`]: a synthetic device, an emulator's display socket serving a screen the test
+//! - `simee-android`'s `synthetic_display`: a synthetic device, an emulator's display socket serving a screen the test
 //!   controls (a color that can change, a bar that can animate, or stillness).
 //! - [`publish`]: the stream under test: that display through `AndroidSource`, the host's H.264
 //!   encoder and `simee-rtc`'s WHIP publisher into MediaMTX, the loop `stream_start` runs, with
@@ -16,8 +16,9 @@
 //!   fake MCP Apps host. No MediaMTX.
 //!
 //! `docs/streaming.md` "Chromium playback tests" says how to run them and what they check. They
-//! print `SKIP` where a piece is missing, unless `SIMEE_REQUIRE_CHROME` or
-//! `SIMEE_REQUIRE_MEDIAMTX` is set (CI sets both), which turns the skip into a failure.
+//! print `SKIP` where a piece is missing, unless the variable that asks for it is set, which turns
+//! the skip into a failure: `SIMEE_REQUIRE_CHROME` for [`mcp_view`]'s (Chromium and the encoder),
+//! `SIMEE_REQUIRE_MEDIAMTX` for the WHIP tests (those, MediaMTX and the DTLS backend).
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -26,7 +27,6 @@ use std::time::Duration;
 
 pub mod cdp;
 pub mod chrome;
-pub mod display;
 pub mod mcp_view;
 pub mod publish;
 pub mod timeline;
@@ -38,14 +38,20 @@ pub mod viewer;
 pub mod mediamtx;
 
 use chrome::Chrome;
-use display::FakeDisplay;
 use mediamtx::MediaMtx;
 use publish::{Options, Publishing};
+use sim_android::synthetic_display::{self as display, FakeDisplay};
 
-/// Prints why a test is skipped, or fails it when CI said everything must be there.
-pub fn skip(reason: &str) {
-    for var in ["SIMEE_REQUIRE_CHROME", "SIMEE_REQUIRE_MEDIAMTX"] {
-        assert!(std::env::var_os(var).is_none(), "{var} is set, but: {reason}");
+/// CI's word that Chromium and the encoder are there: [`mcp_view`]'s tests must run.
+pub const REQUIRE_CHROME: &str = "SIMEE_REQUIRE_CHROME";
+/// CI's word that MediaMTX and the DTLS backend are there too: the WHIP tests must run.
+pub const REQUIRE_MEDIAMTX: &str = "SIMEE_REQUIRE_MEDIAMTX";
+
+/// Prints why a test is skipped, or fails it when one of `required_by` is set (and not empty: a
+/// workflow's expression can only leave a variable empty, not unset).
+pub fn skip(required_by: &[&str], reason: &str) {
+    for var in required_by {
+        assert!(std::env::var_os(var).is_none_or(|v| v.is_empty()), "{var} is set, but: {reason}");
     }
     eprintln!("SKIP: {reason}");
 }
@@ -69,12 +75,15 @@ impl Rig {
     /// under (`SIMEE_WHEP_ARTIFACTS` replaces it); `test` names the subdirectory.
     pub fn start(artifacts: &str, test: &str) -> Option<Rig> {
         if let Some(why) = publish::unavailable() {
-            skip(&why);
+            skip(&[REQUIRE_MEDIAMTX], &why);
             return None;
         }
         let mediamtx_bin = MediaMtx::find_or_skip()?;
         let Some(chrome_bin) = chrome::find() else {
-            skip("no Chromium (set CHROME_BIN, or put chrome or chromium on PATH; scripts/chrome-fetch.sh fetches the pinned build)");
+            skip(
+                &[REQUIRE_CHROME, REQUIRE_MEDIAMTX],
+                "no Chromium (set CHROME_BIN, or put chrome or chromium on PATH; scripts/chrome-fetch.sh fetches the pinned build)",
+            );
             return None;
         };
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

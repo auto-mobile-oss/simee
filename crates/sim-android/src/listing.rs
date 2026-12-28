@@ -49,6 +49,15 @@ pub trait Host: Send + Sync {
     fn pids(&self) -> Vec<i32>;
 }
 
+/// Whether a command line stays this process's for good: an emulator's qemu, by the program's own
+/// name. A launcher that only names one (its script, an argument) may still exec into it, which
+/// changes neither the PID nor the start time (#4949).
+fn is_final(args: &str) -> bool {
+    // The program's path may hold spaces, so it ends where the options (or `@NAME`) begin.
+    let program = [" -", " @"].iter().filter_map(|o| args.find(o)).min().map_or(args, |end| &args[..end]);
+    program.rsplit(['/', '\\']).next().is_some_and(|name| name.starts_with("qemu-system"))
+}
+
 /// A qemu process as last seen.
 struct Seen {
     start: u64,
@@ -127,7 +136,7 @@ impl StockCache {
                     // the same start before and after the line is read again.
                     if let Some(start) = self.host.start(pid)
                         && let Some(again) = self.host.args(pid)
-                        && again.contains("qemu")
+                        && is_final(&again)
                         && self.host.start(pid) == Some(start)
                     {
                         known.by_pid.insert(pid, Seen { start, args: again, listening: None });
@@ -187,7 +196,7 @@ impl StockCache {
             }
             // Only a qemu's command line is final (a launcher about to exec one is asked again),
             // and only when the PID kept its process while it was read.
-            if a.contains("qemu")
+            if is_final(&a)
                 && let Some(start) = start
                 && self.host.start(pid) == Some(start)
             {
@@ -603,6 +612,36 @@ mod tests {
         host.qemu(other.id(), 101, "a", Some(5770));
         assert_eq!(names(&all(&stock, &env, &[])), ["a"]);
         stop(other);
+    }
+
+    /// #4949: exec keeps the PID and the start time, so a launcher's line mustn't be kept.
+    #[test]
+    fn a_launcher_that_names_qemu_is_asked_again_after_its_exec() {
+        let (_home, env) = home("launcher", &["a"]);
+        let q = process();
+        lock(&env, "a", q.id());
+        let host = Arc::new(FakeHost::default());
+        host.other(q.id(), 100, "/bin/sh /opt/run-qemu.sh --log /tmp/qemu-system.log");
+        let stock = cache(&host);
+        assert!(all(&stock, &env, &[]).is_empty() && stock.qemu_avds().is_empty());
+        host.qemu(q.id(), 100, "a", Some(5770));
+        assert_eq!(names(&all(&stock, &env, &[])), ["a"], "the same start time, another line");
+        assert_eq!(stock.qemu_avds(), ["a"]);
+        stop(q);
+    }
+
+    #[test]
+    fn a_qemus_own_program_name_makes_its_line_final() {
+        for line in [
+            "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd a",
+            "/Users/me/My SDK/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless @a",
+            r"C:\sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd a",
+        ] {
+            assert!(is_final(line), "{line}");
+        }
+        for line in ["/bin/sh /opt/run-qemu.sh -avd a", "/sdk/emulator/emulator -avd qemu-system", "/opt/qemu-system/launch -avd a", ""] {
+            assert!(!is_final(line), "{line}");
+        }
     }
 
     #[test]

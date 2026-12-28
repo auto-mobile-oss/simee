@@ -6,6 +6,7 @@
 
 use crate::cert::{self, Cert};
 use base64::Engine as _;
+use serde_json::{Value, json};
 
 /// The extension's OID, DER contents.
 const OID: [u8; 10] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0xd6, 0x79, 0x02, 0x01, 0x11];
@@ -122,6 +123,31 @@ pub struct Attestation {
     pub root_of_trust: Option<RootOfTrust>,
     /// Leaf first.
     pub chain: Vec<Link>,
+}
+
+impl Attestation {
+    /// The attestation as `keystore {action: attestation}` answers it. A level or state the schema
+    /// doesn't name is `other`; `app` and `root_of_trust` are null when the leaf has none.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "attestation_version": self.attestation_version,
+            "attestation_security_level": self.attestation_security_level.as_str(),
+            "keymaster_version": self.keymaster_version,
+            "keymaster_security_level": self.keymaster_security_level.as_str(),
+            "challenge": self.challenge,
+            "app": self.app_id.as_ref().map(|a| json!({
+                "packages": a.packages.iter().map(|p| json!({"name": p.name, "version": p.version})).collect::<Vec<_>>(),
+                "signature_digests": a.signature_digests,
+            })),
+            "root_of_trust": self.root_of_trust.as_ref().map(|r| json!({
+                "verified_boot_key": r.verified_boot_key,
+                "device_locked": r.device_locked,
+                "verified_boot_state": r.verified_boot_state.as_str(),
+                "verified_boot_hash": r.verified_boot_hash,
+            })),
+            "chain": self.chain.iter().map(|l| json!({"subject": l.subject, "issuer": l.issuer})).collect::<Vec<_>>(),
+        })
+    }
 }
 
 /// Reads a chain of base64 DER certificates (leaf first), as CtrlProxy exports it.
@@ -336,6 +362,18 @@ mod tests {
         let tee = "CN=e434ec9389878934dfe5810c02773c2f, O=TEE";
         let ca = "O=Google Test LLC, CN=Droid Unregistered Device CA";
         assert_eq!(got, [("CN=Android Keystore Key", tee), (tee, ca), (ca, ca)]);
+    }
+
+    #[test]
+    fn the_captured_chain_as_json() {
+        let v = parse(&chain()).unwrap().to_json();
+        assert_eq!((&v["attestation_version"], &v["attestation_security_level"]), (&json!(300), &json!("software")));
+        assert_eq!((&v["keymaster_version"], &v["keymaster_security_level"]), (&json!(300), &json!("software")));
+        assert_eq!(v["app"]["packages"], json!([{"name": "dev.jasonpearson.automobile.ctrlproxy", "version": 1}]));
+        assert_eq!(v["root_of_trust"]["verified_boot_state"], "unverified");
+        assert_eq!(v["root_of_trust"]["device_locked"], false);
+        assert_eq!(v["chain"][0]["subject"], "CN=Android Keystore Key");
+        assert_eq!(v["chain"].as_array().map(Vec::len), Some(3));
     }
 
     #[test]

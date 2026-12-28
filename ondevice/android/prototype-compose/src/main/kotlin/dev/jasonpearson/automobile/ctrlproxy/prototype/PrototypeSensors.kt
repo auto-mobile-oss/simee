@@ -83,7 +83,10 @@ internal fun roundPrototypeSensorValue(key: String, value: Double): Double {
   }
 }
 
-/** Streaming port of prototypeSensorReference.ts; each key remembers its last emitted write. */
+/**
+ * Streaming port of prototypeSensorReference.ts; each key remembers its last emitted write. A
+ * boolean is an edge, not a stream: every change of one is written, however soon after the last.
+ */
 internal class PrototypeSensorFilter(private val rateHz: Int) {
   private val writes = mutableMapOf<String, Pair<Long, JsonPrimitive>>()
 
@@ -93,8 +96,10 @@ internal class PrototypeSensorFilter(private val rateHz: Int) {
 
   fun write(key: String, timestampMs: Long, value: JsonPrimitive): Boolean {
     val last = writes[key]
-    if (last != null && (last.second == value || timestampMs - last.first < 1000.0 / rateHz))
-      return false
+    if (last != null) {
+      val tooSoon = value.booleanOrNull == null && timestampMs - last.first < 1000.0 / rateHz
+      if (last.second == value || tooSoon) return false
+    }
     writes[key] = timestampMs to value
     return true
   }
@@ -132,6 +137,13 @@ class PrototypeSensorsModule(
   private var closed = false
 
   override fun availability() = PlatformAvailability.Ready
+
+  /** A shake carries nothing, so there is nothing to set but the event itself. */
+  override suspend fun simulate(event: PlatformEvent): Boolean {
+    if (event.name != "sensors.shake" || closed) return false
+    require(event.data.isEmpty()) { "invalid_args: sensors.shake carries no data" }
+    return true
+  }
 
   override suspend fun call(call: PlatformCall) =
     PlatformCallResult.Failure(PlatformError(PlatformErrorCode.UNSUPPORTED, "Sensors has no calls"))

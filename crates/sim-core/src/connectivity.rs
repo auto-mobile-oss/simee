@@ -67,7 +67,8 @@ impl Radio {
     /// The commands that read it, tried in order until one gives a [`Radio::parse`]able answer.
     pub fn reads(self) -> Vec<Argv> {
         match self {
-            Radio::Wifi => vec![words(&["settings", "get", "global", "wifi_on"])],
+            // The service's own state first (Android 11 and later): the setting says on where there is no radio (#4867).
+            Radio::Wifi => vec![words(&["cmd", "wifi", "status"]), words(&["settings", "get", "global", "wifi_on"])],
             Radio::Data => vec![words(&["settings", "get", "global", "mobile_data"])],
             // The live state first (right on API 33+, where airplane mode can leave Bluetooth on),
             // then the setting.
@@ -101,6 +102,11 @@ impl Radio {
             },
             // A location mode of 0 is off; any other is on.
             (Radio::Location, _) => text.parse::<u32>().ok().map(|m| m != 0),
+            (Radio::Wifi, 0) => out.lines().find_map(|l| match l.trim().to_ascii_lowercase().as_str() {
+                "wifi is enabled" => Some(true),
+                "wifi is disabled" => Some(false),
+                _ => None,
+            }),
             // Airplane mode moves Wi-Fi's setting to 3 (off because of it), or 2 (on over it).
             (Radio::Wifi, _) => match text {
                 "1" | "2" => Some(true),
@@ -161,11 +167,14 @@ mod tests {
 
     #[test]
     fn readings_come_from_the_settings_and_services_the_toggles_change() {
-        assert_eq!(Radio::Wifi.parse(0, "1\n"), Some(true));
-        assert_eq!(Radio::Wifi.parse(0, "2\n"), Some(true));
-        assert_eq!(Radio::Wifi.parse(0, "0\n"), Some(false));
+        assert_eq!(Radio::Wifi.parse(1, "1\n"), Some(true));
+        assert_eq!(Radio::Wifi.parse(0, "Wifi is disabled\nWifi scanning is only available when wifi is enabled\n"), Some(false));
+        assert_eq!(Radio::Wifi.parse(0, "Wifi is enabled\n==== Primary ClientModeManager instance ====\n"), Some(true));
+        assert_eq!(Radio::Wifi.parse(0, "cmd: Can't find service: wifi\n"), None);
+        assert_eq!(Radio::Wifi.parse(1, "2\n"), Some(true));
+        assert_eq!(Radio::Wifi.parse(1, "0\n"), Some(false));
         // Under airplane mode: Wi-Fi 3 is off because of it, 2 on over it; Bluetooth 2 is on over it.
-        assert_eq!(Radio::Wifi.parse(0, "3\n"), Some(false));
+        assert_eq!(Radio::Wifi.parse(1, "3\n"), Some(false));
         assert_eq!(Radio::Bluetooth.parse(1, "2\n"), Some(false), "airplane mode turned it off, to restore later");
         assert_eq!(Radio::Bluetooth.parse(1, "0\n"), Some(false));
         assert_eq!(Radio::Bluetooth.parse(1, "1\n"), Some(true));

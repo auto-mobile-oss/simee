@@ -193,7 +193,10 @@ impl Incoming {
     /// object with a string `type` is an error.
     pub fn parse(text: &str) -> Result<Incoming, ProtocolError> {
         let (kind, mut body) = split(text)?;
-        let request_id = body.get("requestId").and_then(Value::as_str).map(str::to_owned);
+        // `prototype_request` and its cancel are the device's own requests to the host: their id is
+        // the device's, and matches no call made here.
+        let own = kind.starts_with("prototype_request");
+        let request_id = body.get("requestId").and_then(Value::as_str).filter(|_| !own).map(str::to_owned);
         Ok(match kind.as_str() {
             "connected" => Incoming::Connected {
                 id: body.get("id").and_then(Value::as_i64).unwrap_or_default(),

@@ -23,8 +23,9 @@ struct PrototypeNotificationRequest: Sendable {
     let actions: [PrototypeNotificationAction]
     let data: JSONValue
 
+    /// Every notification has a category, one without actions too: iOS reports a dismissal only for a
+    /// category that asks for it.
     var categoryIdentifier: String? {
-        guard !actions.isEmpty else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let bytes = try? encoder.encode(actions) else { return nil }
@@ -70,12 +71,18 @@ struct PrototypeNotificationSnapshot: Sendable {
     var pending: [PrototypeNotificationEntry] = []
 }
 
+/// What a notification reported: the user opened, answered or dismissed it, or a scheduled one fired.
+enum PrototypeNotificationOccurrence: Sendable {
+    case response, dismissed, scheduledFired
+}
+
 struct PrototypeNotificationResponse: Sendable {
     let prototypeId: String
     let notificationId: String
     let actionId: String?
     let reply: String?
     let data: JSONValue
+    var occurrence = PrototypeNotificationOccurrence.response
 }
 
 @MainActor
@@ -430,7 +437,11 @@ final class PrototypeNotificationsModule: PrototypePlatformModule {
             }
             fields["reply"] = .string(String(text))
         }
-        let event = response.reply != nil ? "reply" : response.actionId == nil ? "opened" : "action"
+        let event = switch response.occurrence {
+        case .dismissed: "dismissed"
+        case .scheduledFired: "scheduledFired"
+        case .response: response.reply != nil ? "reply" : response.actionId == nil ? "opened" : "action"
+        }
         return PlatformEvent(event: "notifications." + event, data: .object(fields))
     }
 

@@ -1,12 +1,15 @@
 //! `crash_reports` on Android: the crashes the device's DropBoxManager kept (an app's Java crash,
 //! ANR and native crash, a system app's, an old image's native tombstone), read with one guest
 //! shell loop of `dumpsys dropbox --print` ([`sim_core::dropbox`]) and answered in iOS's shape: a
-//! list of strings, newest first, each a report whose first line says when, what and where.
+//! list of strings, newest first, each a report whose first line says when, what and where. Under it
+//! come the `Stand-in:` headers of what the app had used by then that the device only stands in for
+//! ([`crate::android_stand_ins`], #5473).
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::Android;
+use sim_core::stand_ins::StandIn;
 
 use crate::params::str_param;
 
@@ -17,16 +20,37 @@ const DUMP: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { ti
 /// `crash_reports` for the running device `d`: every crash report, or `bundle_id`'s app's.
 pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     let app = str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()?;
-    reports(&d.adb(android)?, app, DUMP)
+    // Best effort: a log that can't be read leaves the reports as they are, and `stand_ins` says why.
+    let stand_ins = || crate::android_stand_ins::read(android, d, &json!({})).map(|(found, _)| found).unwrap_or_default();
+    reports(&d.adb(android)?, app, DUMP, stand_ins)
 }
 
 /// The device's crash reports over `adb`, newest first; `app`'s alone when given. Each DropBox
 /// tag is read by its own `dumpsys`, so one tag's large entries (an ANR's stacks) can't push the
 /// others past [`DUMP`]'s cap. A tag whose dump was cut there (DropBox prints oldest first, so
 /// its newest entries are the ones missing) puts a line starting `incomplete:` first in the list.
-fn reports(adb: &sim_android::apps::Adb, app: Option<&str>, limits: sim_android::procs::ExecLimits) -> Result<Value, String> {
-    let (entries, cut) = entries(adb, app, limits)?;
+/// `stand_ins` reads the apps' stand-ins, only when there is a crash to put them in.
+fn reports(
+    adb: &sim_android::apps::Adb,
+    app: Option<&str>,
+    limits: sim_android::procs::ExecLimits,
+    stand_ins: impl FnOnce() -> Vec<StandIn>,
+) -> Result<Value, String> {
+    let (mut entries, cut) = entries(adb, app, limits)?;
+    if !entries.is_empty() {
+        repeat(&mut entries, &stand_ins());
+    }
     Ok(listing(entries, &cut, limits))
+}
+
+/// Puts each of `stand_ins` that an entry's app had used by the time it crashed above the entry's
+/// text, as one more of its `Key: value` headers.
+fn repeat(entries: &mut [sim_core::dropbox::Entry], stand_ins: &[StandIn]) {
+    for e in entries {
+        let used = stand_ins.iter().filter(|s| e.is_of(&s.app) && s.is_before(&e.time));
+        let headers: String = used.map(|s| s.header() + "\n").collect();
+        e.text.insert_str(0, &headers);
+    }
 }
 
 /// The list `reports` answers: `entries` newest first across tags, as one dump of every tag would
@@ -74,19 +98,37 @@ const POLL: Duration = Duration::from_millis(2000);
 /// `failures_watch` for the running device `d` (#2469): the crashes, ANRs and native crashes
 /// DropBox filed after `cursor`, waiting up to `wait_ms` for one.
 pub(crate) fn failures_watch(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    let app = str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()?;
+    let app = watched_app(p)?;
     let adb = d.adb(android)?;
     watch(&adb, app, p, POLL)
 }
 
-fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Duration) -> Result<Value, String> {
-    use sim_core::failure_feed::{Cursor, page};
-    let cursor = str_param(p, "cursor").map(Cursor::parse).transpose()?;
+/// The app `failures_watch` is for, if one is named.
+fn watched_app(p: &Value) -> Result<Option<&str>, String> {
+    str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()
+}
+
+/// `failures_watch`'s cursor and how long it may wait, as [`watch`] reads them.
+fn feed_request(p: &Value) -> Result<(Option<sim_core::failure_feed::Cursor>, Duration), String> {
+    let cursor = str_param(p, "cursor").map(sim_core::failure_feed::Cursor::parse).transpose()?;
     let wait = match p.get("wait_ms") {
         None | Some(Value::Null) => Duration::ZERO,
         Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?),
     }
     .min(MAX_WAIT);
+    Ok((cursor, wait))
+}
+
+/// What `failures_watch` refuses by its parameters alone, in the order the handler reads them
+/// ([`crate::android::EARLY`]).
+pub(crate) fn failures_watch_request(p: &Value) -> Result<(), String> {
+    watched_app(p)?;
+    feed_request(p).map(drop)
+}
+
+fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Duration) -> Result<Value, String> {
+    use sim_core::failure_feed::page;
+    let (cursor, wait) = feed_request(p)?;
     let deadline = Instant::now() + wait;
     let mut from = cursor;
     loop {
@@ -181,7 +223,7 @@ mod tests {
     fn every_crash_comes_back_newest_first_as_a_report() {
         let rig = GuestRig::new("crash-all");
         dropbox(&rig);
-        let got = reports(&rig.adb(SERIAL), None, DUMP).expect("reports");
+        let got = reports(&rig.adb(SERIAL), None, DUMP, Vec::new).expect("reports");
         let firsts: Vec<&str> =
             got.as_array().expect("list").iter().map(|r| r.as_str().expect("string").lines().next().unwrap_or("")).collect();
         assert_eq!(
@@ -208,7 +250,7 @@ mod tests {
         let anr = "========================================\n2026-11-29 09:00:00 data_app_anr (text, 100 bytes)\nProcess: com.example.app\nPID: 4000\nSubject: Input dispatching timed out\n\n";
         let stack = "  at a.b.C.d(C.kt:1)\n".repeat(CUT.max_bytes / 20 + 10);
         rig.guest_file("dropbox.data_app_anr", &format!("{anr}{stack}"));
-        let got = reports(&rig.adb(SERIAL), None, CUT).expect("reports");
+        let got = reports(&rig.adb(SERIAL), None, CUT, Vec::new).expect("reports");
         let list = got.as_array().expect("list");
         assert_eq!(
             list[0].as_str(),
@@ -235,11 +277,42 @@ mod tests {
     fn an_app_gets_its_own_crashes_and_a_device_with_none_an_empty_list() {
         let rig = GuestRig::new("crash-app");
         dropbox(&rig);
-        let mine = reports(&rig.adb(SERIAL), Some("com.example.app"), DUMP).expect("reports");
+        let mine = reports(&rig.adb(SERIAL), Some("com.example.app"), DUMP, Vec::new).expect("reports");
         assert_eq!(mine.as_array().map(Vec::len), Some(2), "{mine}");
         assert!(mine.as_array().expect("list").iter().all(|r| r.as_str().is_some_and(|r| r.contains(" com.example.app pid "))), "{mine}");
         let empty = GuestRig::new("crash-none");
-        assert_eq!(reports(&empty.adb(SERIAL), None, DUMP), Ok(json!([])));
+        assert_eq!(reports(&empty.adb(SERIAL), None, DUMP, Vec::new), Ok(json!([])));
+    }
+
+    #[test]
+    fn a_crash_repeats_what_its_app_had_used_that_the_device_stands_in_for() {
+        let rig = GuestRig::new("crash-standins");
+        dropbox(&rig);
+        let log = "11-29 10:15:40.000  4321  4321 W GooglePlayServicesUtil: com.example.app requires Google Play services, but they are missing.\n\
+                   11-29 10:15:41.000  4321  4321 W GooglePlayServicesUtil: com.example.app requires Google Play services, but they are missing.\n\
+                   11-29 10:15:50.000  4400  4400 W SystemServiceRegistry: No service published for: face\n";
+        let stand_ins = || {
+            let mut found = sim_core::stand_ins::find(log.lines(), true, |_| Some("com.example.app".into()));
+            sim_core::stand_ins::date(&mut found, "2026-11-29");
+            assert_eq!(found.len(), 2);
+            found
+        };
+        let got = reports(&rig.adb(SERIAL), None, DUMP, stand_ins).expect("reports");
+        let list: Vec<&str> = got.as_array().expect("list").iter().filter_map(Value::as_str).collect();
+        let told = |r: &str| r.lines().filter(|l| l.starts_with("Stand-in: ")).map(str::to_owned).collect::<Vec<_>>();
+        // The system app's crash, and the app's ANR from before it asked for anything.
+        assert_eq!((told(list[0]), told(list[2])), (vec![], vec![]), "{list:?}");
+        let mut lines = list[1].lines();
+        assert_eq!(lines.next(), Some("2026-11-29 10:15:42 data_app_crash com.example.app pid 4321: java.lang.RuntimeException: boom"));
+        let header = lines.next().expect("header");
+        assert!(header.starts_with("Stand-in: Google Play services: ") && header.ends_with("(2026-11-29 10:15:40.000)"), "{header}");
+        assert_eq!(told(list[1]).len(), 1, "one line however often it asked, and none for what came after the crash");
+        // The report still reads back as its entry.
+        let back = sim_core::dropbox::Entry::from_report(list[1]).expect("entry");
+        assert_eq!((back.package.as_deref(), back.pid), (Some("com.example.app"), Some(4321)));
+        // No crash: the log isn't read.
+        let empty = GuestRig::new("crash-standins-none");
+        assert_eq!(reports(&empty.adb(SERIAL), None, DUMP, || panic!("read the log")), Ok(json!([])));
     }
 
     #[test]

@@ -129,7 +129,8 @@ pub fn resolve(manifest: &Manifest, host: Host, channel: Channel) -> Result<Plan
         }
         r => r?,
     };
-    Ok(Plan { download, channel, license: manifest.license_of(PACKAGE).cloned() })
+    let license = manifest.license_of(&download).cloned();
+    Ok(Plan { download, channel, license })
 }
 
 impl Sdk {

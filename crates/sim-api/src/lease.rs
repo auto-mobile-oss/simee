@@ -16,7 +16,7 @@
 //! costs one `stat`.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -77,6 +77,11 @@ fn vacant() -> bool {
         Some(s) => s.is_vacant(),
         None => LOCAL.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
     }
+}
+
+/// How many devices are leased now.
+pub(crate) fn active() -> Result<usize, String> {
+    if vacant() { Ok(0) } else { with_table(|t| t.active(sim_core::device_lease_store::now_ms())) }
 }
 
 /// A session's place in the lease table: a socket connection's identity, whose close ends the
@@ -160,6 +165,71 @@ pub(crate) fn holder(device: &str) -> Option<String> {
     with_table(|t| t.status(device, now_ms()).holder.map(|h| h.owner)).ok().flatten()
 }
 
+/// Every lease held now, from one read of the table: what a list of devices shows.
+pub(crate) struct Held {
+    /// `None`: the table can't be read.
+    by_device: Option<BTreeMap<String, Holder>>,
+    now: u64,
+}
+
+pub(crate) fn all_held() -> Held {
+    let now = now_ms();
+    Held { by_device: if vacant() { Some(BTreeMap::new()) } else { with_table(|t| t.holders(now)).ok() }, now }
+}
+
+impl Held {
+    /// The holder of the device a row of `platform` calls `id`.
+    fn holder(&self, platform: &Value, id: &str) -> Option<&Holder> {
+        let by_device = self.by_device.as_ref()?;
+        if platform == "ios" { by_device.get(&id.to_ascii_lowercase()) } else { by_device.get(id) }
+    }
+
+    /// Whether anyone holds it (with a table that can't be read, everything is held).
+    pub(crate) fn holds(&self, platform: &Value, id: &str) -> bool {
+        self.by_device.is_none() || self.holder(platform, id).is_some()
+    }
+
+    /// Puts `lease` on a device's row whose id is under `id`: its holder, or null. A table that can't
+    /// be read adds nothing.
+    pub(crate) fn put(&self, row: &mut Value, id: &str) {
+        let (true, Some(device)) = (self.by_device.is_some(), row[id].as_str()) else { return };
+        let lease = self.holder(&row["platform"], device).map(|h| {
+            let mut lease = holder_json(h, self.now);
+            if let Some(session) = h.owner.strip_prefix(crate::session_broker::OWNER) {
+                lease["session"] = json!(session);
+            }
+            lease
+        });
+        row["lease"] = json!(lease);
+    }
+}
+
+/// The owner whose lease on `device` goes on once this process has exited: [`holder`], but for a lease
+/// one of its own connections holds.
+#[cfg(unix)]
+pub(crate) fn holder_after_exit(device: &str) -> Option<String> {
+    if vacant() {
+        return None;
+    }
+    let mine = device_lease::conn_process(sim_core::device_lease_store::connection(0));
+    let holder = with_table(|t| t.status(device, now_ms()).holder).ok().flatten()?;
+    holder.conn.is_none_or(|c| device_lease::conn_process(c) != mine).then_some(holder.owner)
+}
+
+/// Extends the device lease under a broker session (#5119), or takes it again when it ended. An error
+/// when another owner has the device.
+pub(crate) fn keep_session(lease: &crate::session_broker::Lease) -> Result<(), String> {
+    with_table(|t| {
+        let now = now_ms();
+        match t.renew(&lease.device, &lease.owner, lease.ttl_ms, now) {
+            Err(device_lease::Refusal::NoLease) => t.acquire(&lease.device, &lease.owner, None, lease.ttl_ms, now),
+            renewed => renewed,
+        }
+        .map(|_| ())
+        .map_err(|r| r.message(&lease.device))
+    })?
+}
+
 /// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`. A lease that
 /// ends here (`release`, or `force` replacing another owner) gets back what its owner changed
 /// with `screen_awake` and `appearance` (#2463) before this answers: `restored` lists it. An
@@ -186,6 +256,12 @@ fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
     let bound = if p.get("persist").and_then(Value::as_bool).unwrap_or(false) { None } else { conn };
     let device = key_of(s, p)?;
     with_table(|table| table_action(table, action, &device, now_ms(), conn, bound, need_owner, ttl))?
+}
+
+/// `device_lease` for a minute on a device no backend knows.
+#[cfg(all(test, unix))]
+pub(crate) fn act_in_test(action: &str, device: &str, owner: &str) {
+    with_table(|t| table_action(t, action, device, now_ms(), None, None, || Ok(owner), || Ok(60_000))).expect("table").expect(action);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -244,7 +320,7 @@ pub(crate) fn table_action<'o>(
 }
 
 /// Whether `method` takes the device it works on as its `device` parameter. Computed once.
-fn takes_device(method: &str) -> bool {
+pub(crate) fn takes_device(method: &str) -> bool {
     static TAKING: OnceLock<HashSet<&'static str>> = OnceLock::new();
     let names_device =
         |params: &str| params.split(',').any(|w| w.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some("device"));
@@ -284,6 +360,11 @@ pub(crate) const ORDERED: &[&str] = &[
     "drag_path",
     "drag_and_drop",
     "act",
+    "set_ui_state",
+    "notification",
+    "navigate_to",
+    "explore",
+    "share_sheet",
     "global_action",
     "clipboard_set",
 ];
@@ -369,9 +450,9 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
 }
 
 /// `p` without the `owner` that named the lease holder: the gate has read it, and no method but
-/// `device_lease` takes one (`storage`'s strict parameter check rejects it).
+/// `device_lease`, `session_open` and `sessions` takes one (`storage`'s strict parameter check rejects it).
 pub(crate) fn without_owner<'a>(method: &str, p: &'a Value) -> std::borrow::Cow<'a, Value> {
-    if is_method(method) || p.get("owner").is_none() {
+    if is_method(method) || matches!(method, "session_open" | "sessions") || p.get("owner").is_none() {
         return std::borrow::Cow::Borrowed(p);
     }
     let mut rest = p.clone();
@@ -441,16 +522,19 @@ mod tests {
         assert!(!tap(&mut b, &d, None).contains("device_owned_by_other"));
     }
 
-    /// `reset` with no `action` (a status read) and `appearance` with no value read the device, so
+    /// `reset` with no `action` (a status read), and `appearance` and `content_size` with no value, read the device, so
     /// another owner's lease doesn't refuse them; `reset apply` and `appearance dark` it still does (#4207).
     #[test]
     fn a_lease_lets_the_status_reads_of_reset_and_appearance_through() {
         let d = udid(21);
         let (mut a, mut b) = (Session::default(), Session::default());
         lease(&mut a, &d, "acquire", "alice").expect("acquire");
-        for (method, params) in
-            [("reset", json!({"device": d})), ("reset", json!({"device": d, "action": "status"})), ("appearance", json!({"device": d}))]
-        {
+        for (method, params) in [
+            ("reset", json!({"device": d})),
+            ("reset", json!({"device": d, "action": "status"})),
+            ("appearance", json!({"device": d})),
+            ("content_size", json!({"device": d})),
+        ] {
             let e = call(&mut b, method, &params).expect_err("no simulator on this host");
             assert!(!e.contains("device_owned_by_other"), "{method}: {e}");
         }
@@ -458,6 +542,7 @@ mod tests {
             ("reset", json!({"device": d, "action": "apply"})),
             ("appearance", json!({"device": d, "mode": "dark"})),
             ("appearance", json!({"device": d, "follow_host": true})),
+            ("content_size", json!({"device": d, "size": "large"})),
         ] {
             let e = call(&mut b, method, &params).expect_err("held");
             assert!(e.starts_with("device_owned_by_other:"), "{method}: {e}");
@@ -540,7 +625,9 @@ mod tests {
     fn owner_is_stripped_after_the_gate_reads_it() {
         let p = json!({"device": "x", "owner": "ci"});
         assert_eq!(*without_owner("tap", &p), json!({"device": "x"}));
-        assert_eq!(*without_owner("device_lease", &p), p);
+        for takes_one in ["device_lease", "session_open", "sessions"] {
+            assert_eq!(*without_owner(takes_one, &p), p);
+        }
         let e = call(&mut Session::default(), "reclaim", &json!({"owner": "ci"})).err().unwrap_or_default();
         assert!(!e.contains("owner"), "{e}");
     }

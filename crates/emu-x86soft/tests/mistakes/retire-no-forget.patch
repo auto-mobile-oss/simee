@@ -1,0 +1,13 @@
+Found by: coherence smc_of_untold_blocks
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -470,7 +470,7 @@ impl Cache {
+         }
+         let blocks = books.clear_out(&self.table, most, false, host);
+         if books.untold >= tell || books.untold > 0 && books.is_cleared() {
+-            self.tell(&mut books, host);
++            books.told();
+         }
+         blocks
+     }

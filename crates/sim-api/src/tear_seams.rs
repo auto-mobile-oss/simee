@@ -46,7 +46,7 @@ pub fn unpark_device(records: &Records, android: &Android, d: &Device, wait: boo
 /// What a device method `method` does about `avd` being parked first, as text (`{:?}` of its
 /// `Prior`).
 pub fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, method: &str, passive: bool) -> Result<String, String> {
-    crate::android_park::ensure_unparked_in(&records.0, android, avd, method, passive).map(|p| format!("{p:?}"))
+    crate::android_park::ensure_unparked_in(&records.0, android, avd, method, passive, &|| Ok(())).map(|p| format!("{p:?}"))
 }
 
 /// The guest's wall clock minus the host's, in milliseconds, as `park` reads it before it freezes.

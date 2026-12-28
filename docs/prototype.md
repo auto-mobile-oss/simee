@@ -2,18 +2,442 @@
 
 `crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
 (`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
-process. It has no device code and no FFI; it is below `sim-api` and has no API method yet (#2526,
-part of #2427).
+process. It has no device code and no FFI; `sim-api`'s `prototype` method shows what it accepts on a
+device, `prototype_export` writes it as Compose or SwiftUI code, or as a web page, and `prototype_stamp`
+makes it an Android app of its own.
 
 | Piece | Module | What it does |
 | --- | --- | --- |
 | Validator | `validate`, `semantic`, `policy`, `platform`, `state_types`, `check_pattern`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
-| Limits | `contract`, `validate` | 1 MiB, 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
+| Limits | `contract`, `validate` | 1 MiB to show (4 MiB in a bundle or a saved prototype, below), 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
 | Capability gates | `capability` | A gate names a capability and finds the fields that need it. `ValidationOptions::supported_capabilities` refuses a spec the renderer cannot draw: `$`: `Unsupported capabilities: a, b`. |
 | Patches | `patch` | `add`, `replace`, `remove`, `test` on `/data` and `/state`, and `replaceNode`. Pure and atomic; at most 64 ops; the first error in op order wins. |
 | Revisions | `revisions` | The specs the host saw land, per id: the first show is 1, each show or landed patch adds one, 20 kept per id, 32 MiB overall, session filters. |
 | Conflicts | `conflict` | A host `/data` patch after a device data write needs a `baseRevision`, and conflicts when a newer write touched an overlapping path (`DataPatchGuard`); `parse_patch_reply` keeps the well-formed fields of a device's answer. |
 | Events | `events` | One bounded buffer (64) per session, device and prototype; the high-water sequence drops duplicates and late arrivals; delivery is destructive and filtered. |
+
+## Share bundles and saved prototypes
+
+A share bundle is a zip (`bundle`), a saved prototype a directory (`saved`). Rust, Kotlin
+(`ondevice/android/protocol`, `prototype-saved`) and Swift (`ondevice/ios/prototype-agent`) read
+them with the same limits and refuse them with the same codes; the cases in
+`ondevice/test/fixtures/prototype-bundle` run in all three.
+
+| What | Limit |
+| --- | --- |
+| `spec.json` | 4 MiB (4,194,304 bytes), the spec size of `prototype_large_budget_v1`, whose data and list limits apply too |
+| `bundle.json` | 64 KiB |
+| Images and fonts | 4 MiB an image, 2 MiB a font, 16 MiB together |
+| Media, one file | 64 MiB; captions 256 KiB (262,144 bytes) |
+| Media, one bundle | 16 files, 128 MiB together: the live upload's limits (`ondevice/schemas/prototype-asset-contract.json`) |
+| Entries | 52: 36 that are not media, plus 16 media files |
+| Expanded, and the zip itself | 148 MiB plus 64 KiB (155,254,784 bytes): images and fonts, the spec, the manifest and media |
+
+A media file is `media/<sha256>.<ext>`, with `mp4`, `webm`, `m4a`, `mp3`, `ogg` or `vtt` for its
+type. In a bundle it is stored, never deflated (`method_unsupported`), so a reader hashes it where it
+lies and never inflates it. Media doesn't count toward the 100 to 1 compression ratio.
+
+A bundle with media says `bundleFormatVersion` 2 and lists its files under `media`; a saved prototype
+says `formatVersion` 2. Without media both are version 1 with no `media` key, as before, so older
+readers still open them. Version 1 with `media`, and version 2 without any, are `manifest_invalid`.
+
+The spec decides which files a bundle carries: every asset a player, a queue or a caption track names,
+and as images its posters and queue artwork. A `media:` id (the device's own library) and an id with a
+`{placeholder}` name no file. One that is missing is `asset_missing`, one that nothing names is
+`unreferenced_asset`.
+
+What this doesn't do:
+
+- `show` and `prototype_export` still take a spec of at most 1 MiB, on both platforms. `save` takes
+  4 MiB and is Android only. The iOS viewer loads and shares a larger spec, but reports its size
+  instead of drawing it.
+- Only CtrlProxy plays a saved prototype's media: it keeps the files with the prototype and its
+  `videoPlayer` reads them there. Neither viewer app (ProtoViewer on Android, the prototype library on iOS)
+  has the `media` module, so both refuse to import a spec that uses it, as they did before.
+- ProtoViewer reads a bundle of at most 20 MiB plus 64 KiB, the limit without media, because it holds
+  what another app or a link sends it in memory.
+- Each viewer's library holds 100 MiB, so a bundle near the media limit wouldn't fit in one.
+- The node, image and depth limits are unchanged. Nobody has measured a renderer at ten times them
+  (#4054).
+
+## As a web page
+
+`simee prototype-export spec.json --format web -o page.html` writes one HTML file. It opens from disk in a
+current browser, draws the spec in a device frame, and asks the network for nothing: its policy allows the
+script it holds, by hash, and `data:` images. The controls turn the frame, zoom it, pick a screen of the
+outermost stack, and set a foldable's posture; a tap on the prototype does nothing.
+
+The script is AutoMobile's own page renderer, minified (`crates/sim-prototype/src/web_page/page.js`; NOTICE.md
+beside the crate says which commit). It is carried as a file, so building or running simee needs no JavaScript
+tools. The Rust around it (`web_page`) writes the document, the spec as JSON and the images.
+
+| What | Rule |
+| --- | --- |
+| The page | At most 2 MiB (2,097,152 bytes), of which the script is 221,309 |
+| Images | The ones given as `assets`, in that order, each while it fits. One that doesn't is drawn as an empty box and listed in `images_missing`. They aren't scaled down or compressed again |
+| An image with no size of its own | One point a pixel, on every frame |
+| Frames | `--frame`: `pixel-9` (default), `iphone-16` and 12 more; an unknown name lists them |
+
+What the page doesn't do yet:
+
+- Icons are a box with the first letter of the name (`icons_missing` lists them): the shapes aren't in simee.
+- `webView`, `loadingIndicator`, `contextMenu` and `popover` are a box with the type's name.
+- A node's `testTag` is its element's `data-testid`; a node's `id` isn't in the document.
+- The script draws everything, so a browser with scripts off shows a sentence, and a tool that doesn't run
+  them sees no screen.
+- A JPEG's rotation tag is applied on every frame, though Android ignores it.
+- A page holds one revision of one prototype.
+
+### A page that follows the prototype
+
+`simee prototype <device> serve --id home`, with `simee serve` running, prints the address of a page that draws
+the prototype as last shown and loads it again on each `show` and `patch`. `url` is the list of the device's
+prototypes, `page_url` the one asked for; add `&frame=iphone-16` to it for another device frame. Images are the
+ones sent with `show` or `save`. A page loaded again starts at the first screen.
+
+The server is a thread of the process that answered the call and ends with it, on `stop`, or after 30 minutes
+with no page open. It listens on a free port of 127.0.0.1 and nowhere else, and answers `GET` only. The address
+holds a random token (128 bits), new each time it starts. A request without it gets a 404, one whose `Host`
+isn't `127.0.0.1` or `localhost` with that port a 421, and one whose `Origin` is another site a 403.
+AutoMobile's server can also listen on the network (`remote`) and at a `port` or idle time of the caller's
+choice; this one doesn't.
+
+## As an Android app of its own
+
+`simee prototype-stamp spec.json -o news.apk` writes a signed APK, which `simee install` puts on a device
+beside other prototypes, with its own icon, name, data and link scheme (#4050). It runs on the host and needs no
+Android SDK, JDK or Gradle: simee changes the compiled manifest and resource table of a template app and signs
+the result itself.
+
+| What | Where it comes from |
+| --- | --- |
+| Package | `dev.jasonpearson.automobile.app.`, the spec's `id` as letters, digits and `_`, and 8 hex digits of its SHA-256. One id is always one app, so stamping again makes an update. The provider authorities start with it |
+| Name | `--label`, else the id in words |
+| Icon | `--icon` names a PNG or JPEG `--asset`, fitted whole into the part a launcher shows. Without it, the name's first Latin letter or digit; a name with neither keeps the template's |
+| Themed icon | The image's outline where it has transparency, else the letter |
+| Color behind the icon | `--icon-background`, else the theme's `primary`, else its `seed`, else the template's gray |
+| Splash screen color | `--icon-background`, else the theme's `background`, else its `surface`, else the template's gray. One color for light and dark: the `light` colors, or the `dark` ones when the theme's `mode` is `dark` |
+| Permissions | What `requires.permissions` are on Android (`contract/prototype-platform-permissions.json`), `USE_BIOMETRIC` for the `biometric` module, and `INTERNET`, which every AutoMobile prototype app declares |
+| Links | `amp-<id>://` opens the app at the spec's `links`. An id with anything but lowercase letters, digits and single dashes, or one that ends like a digest, gets the digest in its scheme too |
+| Signature | APK Signature Schemes v2 and v3, with an RSA key simee makes on first use in `prototype-apps/` in its state directory, readable by you alone. Deleting it means uninstalling the apps before a new stamp installs |
+
+`--asset id=path` gives an image or font the spec names; the result lists the ones not given in `assets_missing`.
+A stamped spec can be up to 4 MiB.
+
+simee picks the template from the capabilities the spec needs, out of a table in `sim_core::prototype_template`, and
+says which it was in `template.name`. There is one today, `base`: `prototype-app-shell-base-debug.apk`, which
+`scripts/ondevice-build.sh android` builds. A spec with a `map` needs the `map` template, which doesn't exist yet
+(#4684), and is refused by that name. An APK says in its `capabilities.json` which template it is. simee takes
+`--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process serving the call, then the newest
+of `prototype-template/` beside simee or one directory up and the checkout's `ondevice/out/android/`.
+
+It is refused, with nothing written, when:
+
+- the spec needs a capability the template doesn't list in its `capabilities.json` (its network, shaders and media);
+- `requires.background` names work that needs a foreground service;
+- an asset is video, audio, captions or a shader;
+- the template's manifest still names the template's package after stamping, so another app would clash with it.
+
+What this doesn't do yet:
+
+- No `map` template (#4684).
+- No release ships the template (#2459), so today it takes a checkout that has built it.
+- No `https` links, and nothing lists or expires stamped apps.
+- The window behind the first frame, after the splash screen, stays light.
+- Android only.
+
+## Showing one on a device
+
+`prototype` has the same actions and answers on both platforms; what draws the spec differs:
+
+| | Android | iOS simulator |
+| --- | --- | --- |
+| Drawn by | the CtrlProxy app, over any app | the prototype agent, in a window over the app it was inserted into |
+| Start with | `ctrlproxy {action: install}`, then `enable` | `prototype_launch {bundle_id}` on your own app, from the same server |
+| Reached over | CtrlProxy's WebSocket, forwarded by `adb` | a loopback socket with a token per launch |
+| At a time | several | one: a new one takes its place |
+| `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |
+| `assets` | images, fonts, shaders, video, audio, captions | images, video, audio, captions |
+
+Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
+`simee mcp`) for as long as the prototype should stay.
+
+### Video, audio and captions
+
+An `assets` file is known by its first bytes. Images, fonts and shaders go in one message. MP4, WebM, M4A,
+MP3, Ogg and WebVTT go in pieces, so that neither side holds a whole file in memory (#4053):
+
+1. `put_prototype_asset_begin {id, mimeType, size, sha256}` is where the device refuses what it has no room for.
+2. `put_prototype_asset_chunk {id, offset, dataBase64}`, 1 MiB at a time and in order, is appended to a partial file.
+3. `put_prototype_asset_commit {id}` checks the length, the type, the SHA-256 and, for captions, UTF-8, and
+   gives the file its name. `put_prototype_asset_abort {id}` drops it.
+
+To an app on a simulator simee writes the file into the app's container instead
+(`Library/Caches/automobile-prototype-media`) and names it in the commit's `file`; the agent takes it over and
+checks it by the same rules. The result's `media_sent` says which way was used, `file` or `chunks`.
+
+A file holds at most 64 MiB, captions 256 KiB; a device holds 16 files and 128 MiB, unfinished uploads
+included. A refused upload leaves no partial file, and the prototype isn't sent. The error ends with the
+reason both platforms share, so `(sha256_mismatch)` (the bytes aren't the ones declared) is told apart from
+`(count_limit)` and `(total_limit)` (the device is full; nothing is dropped to make room). The files go when
+the server's connection closes, as images do.
+
+### Requests and channels through the host
+
+A `request` action and a channel are made by the host unless the spec says `via: "device"`. simee makes
+them on both platforms, from the server that showed the prototype, while it is shown:
+
+- **HTTP** with the spec's method, headers and body, up to 5 redirects (another origin gets none of the
+  spec's headers, and `https` never leads to `http`), 256 KiB of response, 10 s unless `timeoutMs` says
+  otherwise (30 s at most), 4 at a time per device. A JSON response arrives as JSON, anything else as text.
+- **Channels**: WebSocket and server-sent events, 8 open per device, messages up to 64 KiB. A WebSocket is
+  pinged every 25 s. The device opens a lost channel again, resuming an event stream with `Last-Event-ID`.
+- **Destinations**: public addresses, and private ones except the ports of AutoMobile's daemon and
+  CtrlProxy. `localhost`, loopback and link-local addresses are refused (`blocked_destination`), so a
+  server on this Mac is reached by its address on the local network. A name is resolved once, and every
+  address it gives must be allowed.
+
+### Mock backends
+
+`define_backend` gives a prototype a server without one: simee answers what the spec sends to
+`https://<backend_id>.mock.automobile.invalid` (`wss://` for a WebSocket) in its own process, with no
+address looked up and nothing sent. The definitions are AutoMobile's, and plain data:
+
+```json
+{"action": "define_backend", "backend_id": "chat", "definition": {
+  "collections": {"messages": [{"id": 1, "room": "general", "text": "Hi"}]},
+  "rooms": [{"path": "/rooms/:id", "relay": true}],
+  "broadcasts": {"messages": {"room": "/rooms/{item:/room}", "frame": {"type": "message", "message": "{item}"}}},
+  "actors": [{"on": {"route": "POST /messages"}, "afterMs": 800,
+              "do": [{"append": "messages", "value": {"room": "general", "text": "On it!"}}]}]
+}}
+```
+
+- **Collections** answer like json-server: `GET` with filters, `q`, `_sort`, pages and cursors, and `POST`,
+  `PATCH`, `PUT` and `DELETE`, which change what later requests see. **Routes** give a fixed answer and win over
+  collections; **faults** fail every nth request or a share of them; `latencyMs` delays each. With a `seed` the
+  same requests get the same delays and faults.
+- **Rooms** hold the WebSockets and event streams open to their path: `onConnect` greets, `timeline` sends
+  scripted frames, `echo` and `relay` pass on what a client sends. A write to a collection with a **broadcast**
+  is sent to a room. `publish {backend_id, room, frame}` speaks to a room as the other side.
+- **Actors** write to collections some time after a request, or every so often. As in AutoMobile an actor's
+  write is not broadcast.
+- `backend_log {backend_id, since}` lists the requests answered and the frames seen, the latest 200.
+
+A device has up to 16 backends of up to 1 MiB each. They are kept until `clear_backend`, a new definition of
+the same id, or the end of the server; `mock_backends` on `show` defines them along with the prototype.
+`status` lists their ids. Only what goes through the host reaches them, so not `via: "device"`.
+
+## Simulating what the device reports
+
+`prototype {action: simulate}` gives a shown prototype what a device would, without changing the
+device. It works the same way on Android and on iOS simulators:
+
+| `simulate` | Effect |
+| --- | --- |
+| `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
+| `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
+| `event: ble.adapter` with `state` and `peripherals` | the `ble.*` calls answer from those peripherals ("Bluetooth Low Energy" below) |
+| any of these with `data: {}` | back to the device's own readings |
+| `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
+| `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
+| `event: realtime.frame` with `channel` and `data` | the frame arrives on that channel |
+| `call` with `outcome: {result}` or `{error}` | the next such call gets that answer |
+| `call: mediaLibrary.pick` or `camera.capture` with `outcome: {result: {files: [...]}}` | the next one gets those host files, as device media items (below) |
+
+A simulated value holds over later readings of the device, in that prototype alone, until `{}` or the
+next `show`. `status` reports the module's mode as `simulated`, and events and call results made
+this way carry `simulated: true`. A value the module doesn't have, or one out of range, is refused and
+changes nothing.
+
+### Pictures and videos from the host
+
+A pick or a capture gives a prototype *device media items* (#4055). An item is an object in `/data`:
+`{asset, kind, mimeType, width, height, bytes, durationMs, name, source, createdAt, thumbnail}`, without
+the fields it has no value for. `asset` is its id, `media:` and a UUID the device mints, and `thumbnail`
+that id with `/thumb`: a JPEG of at most 512 pixels. A spec shows one with `{"type": "image", "asset":
+{"data": "/photo/asset"}}`, a tab with `"image": {"data": "/photo/thumbnail"}`, a repeat row with
+`"asset": "{item.thumbnail}"`. simee refuses a spec or a patch that names a `media:` id itself.
+
+Answer the next call with host files:
+
+```json
+{"action": "simulate", "id": "draft", "call": "mediaLibrary.pick",
+ "outcome": {"result": {"files": ["/Users/me/one.jpg", "/Users/me/two.png"]}}}
+```
+
+A pick takes 1 to 64 absolute paths, a capture exactly one: `.png`, `.jpg`, `.jpeg`, `.webp`, `.mp4` or
+`.webm`, and the bytes must be what the name says. `mediaLibrary.pick` writes the item itself, or a list of
+them when its `maxItems` is over 1. A call that asked for images and is answered with a video, or for fewer files
+than it is given, fails with `platform_error`. `{"error": {"code": "cancelled"}}` is a cancel. A call
+nobody answered is `unavailable`: there is no system picker and no camera behind these yet (#4076, #4077), so
+a spec with a `cameraPreview` is refused.
+
+`prototype {action: media}` works on the items of the prototype `id` that is shown:
+
+| `op` | |
+| --- | --- |
+| `list` | `items`, oldest first |
+| `pull` with `item` and `path` | writes the item's bytes, or its thumbnail's, to an absolute host path; returns `bytes` and `sha256` |
+| `inject` with `files` | makes items without a call; `into: "/data/photo"` writes the item there, or the list of several |
+| `remove` with `item` | deletes one |
+
+The files travel as [video and audio](#video-audio-and-captions) do, with `item: true` in the `begin`, which
+also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, name}` then moves the upload into
+the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
+An image is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
+full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM: such an
+item has no size, duration or thumbnail there. No node plays a video item yet: a
+`videoPlayer` whose source names one stops with `source_not_found`.
+
+Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
+left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
+kept by `storage` can outlive its item, and then draws the placeholder.
+
+CtrlProxy and the prototype agent of `prototype_launch` take items and advertise
+`prototype_platform_mediaLibrary_v1`, `_camera_v1`, `_camera_capture_v1` and `_media_items_v1`. ProtoViewer, the iOS
+Viewer, saved prototypes and stamped apps don't: no host hands those files, and they have no other way to
+get a picture.
+
+## Bluetooth Low Energy
+
+A spec with `ble` in `requires.platform` and the `bluetooth` permission can scan, connect, read, write
+and subscribe. No runtime has a radio behind it yet (#4095): on Android and iOS every call answers
+`unavailable` with the message `hardware_unavailable`, and `/platform/ble/state` is `unsupported`, until
+the host describes peripherals:
+
+```json
+{"action": "simulate", "id": "hr", "event": "ble.adapter", "data": {"peripherals": [
+  {"id": "hr-1", "name": "Polar H10", "rssi": -52, "services": [
+    {"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["notify"]}]},
+    {"uuid": "180F", "characteristics": [{"uuid": "2A19", "properties": ["read"], "value": "5a"}]}]}]}}
+```
+
+| `simulate` event | Data | Effect |
+| --- | --- | --- |
+| `ble.adapter` | `state` (`on`, the default, `off` or `unauthorized`), `peripherals` | new peripherals take the old ones' place and end every link; without `peripherals` the old ones stay; `off` and `unauthorized` end every link; `{}` goes back to the device |
+| `ble.notification` | `device`, `characteristic`, `value` (hex) | sets the value; the handler runs when the prototype subscribed, with `{device, service, characteristic, value}`, or `error` in place of `value` when the codec can't read it |
+| `ble.connection` | `device`, `connection: disconnected` | the link is lost and its subscriptions end; the handler runs |
+
+| Call | Arguments | Result |
+| --- | --- | --- |
+| `ble.scan` | `services`, `namePrefix`, `durationMs` (100 to 8000, default 2000), all optional | after that time, `[{id, name, rssi, connectable, services}]`, strongest first; a device with any of `services` matches |
+| `ble.connect` | `device` | `{device, name, services: [{uuid, characteristics: [{uuid, properties}]}]}` |
+| `ble.disconnect` | `device` | `{device, connection}`, connected or not |
+| `ble.read` | `device`, `service`, `characteristic`, `decode` | the decoded value |
+| `ble.write` | the same three, `value`, `encode`, `withResponse` (default true) | `{bytes}`; without a response the characteristic needs `write_no_response`, else `write` |
+| `ble.subscribe`, `ble.unsubscribe` | the same three; `decode` to subscribe | `{device, service, characteristic}` |
+
+A UUID is given as 4 or 8 hex digits or in full, and comes back in lower case, short (`180d`) when it can be.
+`decode` is `utf8`, `hex`, `base64`, `uint8`, `uint16le`, `int16le`, `uint32le`, `float32le`,
+`gatt.battery_level` or `gatt.heart_rate_measurement`; `encode` is any but the `gatt.` ones. To keep
+notifications in `/data`, handle the event:
+`{"ble.notification": [{"type": "setData", "path": "/data/heart", "value": {"event": "/value"}}]}`, or
+`upsertData` keyed by `/characteristic` for several.
+
+`/platform/ble` has `state`, `scanning`, `connected` (how many links), and `connection` with the `device`
+it is about: the last one whose link changed. A failed call's message is one word to test for:
+
+| Code | Messages |
+| --- | --- |
+| `unavailable` | `hardware_unavailable`, `adapter_off`, `device_not_found`, `connection_failed` (not `connectable`), `not_connected`, `too_many_connections`, `too_many_subscriptions` |
+| `permission_denied` | `bluetooth_unauthorized` |
+| `invalid_args` | `service_not_found`, `characteristic_not_found`, `encode_length`, `encode_range`, `encode_format` |
+| `unsupported` | `not_readable`, `not_writable`, `not_notifiable` |
+| `platform_error` | `decode_length`, `decode_range`, `decode_format` |
+
+Limits: 8 peripherals, 8 services each, 16 characteristics a service, 512 bytes a value, 4 links and 16
+subscriptions at once; one `simulate` event is at most 4096 bytes, which is reached first. Links,
+subscriptions and peripherals belong to one prototype and end with it. A simulated link is made at once,
+so `connection` is never `connecting`, and a link the host turns off with the adapter has no
+`ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
+`prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
+
+## Asking for location
+
+- **What asks.** A call the prototype makes, never opening or importing one: `permissions.request` with the name
+  `location`, or `location.request`. A `location` block on its own doesn't ask, on Android as on iOS. Its updates
+  start with the grant, without opening the prototype again. A `map`'s `showUserLocation` doesn't ask either.
+- **Where on Android** (#5556). ProtoViewer asks through `permissions.request` only: its import refuses
+  `location.request`, which is a sensitive call. An imported prototype can draw the position with a `map`'s
+  `showUserLocation` but can't read it: `location.updated` is refused too, and the position can't be copied into
+  its data. A prototype saved on CtrlProxy's launcher can use both calls. CtrlProxy's overlay has no activity to
+  show a prompt over: there nothing asks, and a missing grant is `permission_denied` at once. An app made with
+  `prototype_stamp` declares location only when its spec's `requires.permissions` does.
+- **The prompt.** `permissions.request` asks for fine and coarse together. So does `location.request` with
+  `accuracy: "precise"`, the default; `"approximate"` asks for coarse alone. An approximate location is a grant:
+  `/platform/permissions/location` is `granted`, as on iOS, positions say `approximate: true`, and nothing asks again.
+  After a refusal the state is `denied` and the next call asks again; after a refusal for good it is `blocked` and
+  no prompt shows. Android doesn't tell a new process about a refusal for good, so there the state reads
+  `notDetermined`, though still no prompt shows.
+- **`location.request` alone.** A refusal is `permission_denied`. With location services off the call is
+  `unavailable` (`disabled`) without a prompt. On Android `timeoutMs` (10 seconds by default) starts after the
+  prompt is answered; on iOS it includes the time in the prompt.
+- **One prompt at a time**, for every permission of the activity: while another is open the call ends with
+  `too_many_in_flight` in its event, which a location's `__meta` shows as `platform_error`. Calls to
+  `location.request` made while its prompt is open share the answer. Closing the prototype cancels it.
+
+## ProtoViewer
+
+ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a
+developer tool wouldn't need (#4065). They are Android only so far: iOS waits for its app (#4052).
+
+- **Terms before the first share.** The first Share shows a dialog that links to the terms of use; Accept
+  and share records the accepted version (`TERMS_VERSION`) and shares, and later shares don't ask. Cancel
+  shares nothing and the next Share asks again. Importing never asks. The library's settings rows open the
+  same page, which is bundled (`res/raw/terms_of_use.txt`) and needs no network. Raise `TERMS_VERSION` with
+  a material change to the text, and every user is asked once more.
+- **A web view held to its page.** In a release build (one that isn't debuggable) a `webView` loads the URL
+  its spec authored, that URL's redirects, a new `url` from state or data, `webview.back` and `webview.reload`.
+  Links to a `#fragment` of the page work. Any other link and every form is blocked, inside `allowedOrigins`
+  too: the status key reads `blocked` and `onBlockedNavigation` runs. A link the user tapped also opens in
+  the browser when it is `http` or `https` to a public host without credentials; a form never does, since
+  its URL can carry what was typed. Frames stay empty: subresources are served only as images, styles, fonts and
+  media, because WebView doesn't say which request is a frame's. A debug build follows links inside
+  `allowedOrigins`, as the spec says.
+- **A delete that leaves nothing of the prototype.** Delete, Hide and Block also clear web storage, cookies and
+  the pictures downloaded from the network, for all prototypes: none of them is kept per prototype. The
+  [privacy policy](protoviewer/privacy.md) promises this, so change both together.
+
+Bazel builds ProtoViewer debuggable. For a build with the release rule, set `debuggable = False` in
+`ondevice/android/protoviewer/BUILD.bazel`.
+
+## Signing in with the built-in fake provider
+
+A spec with an `auth` block and `auth` in `requires.platform` can sign a user in without any identity
+provider (#4094). `auth.signIn` opens a chooser that the runtime draws in the prototype's own window,
+titled "Simulated sign-in", with the block's `accounts` and Cancel. It shows no provider's name or
+button, and `style: button` opens the same chooser. Rows carry the ids `__signInSheet/account/<id>` and
+`__signInSheet/cancel`, so a test can tap them.
+
+- **Signing in** writes `{userId, name, email}` to `into` (`/data/session` without one) and sets
+  `/platform/auth` to `{signedIn: true, userId}`. If `/data` can't hold the result or the device can't
+  store the session, the call fails with `platform_error` and whoever was signed in stays so.
+- **Relaunch.** The session (a token made on the device, the user's id and when it ends) is kept per
+  prototype id: encrypted with an Android Keystore key, or in the iOS Keychain. The next show of that id
+  starts signed in. `/data/session` is not restored; list it in `storage.keys` if the screen reads it.
+- **Expiry** comes after `sessionTtlSeconds` (3600 without one), counted while the prototype is
+  away too. The stored session goes and `auth.sessionExpired` runs its handler, at the next show if the
+  time ran out while nothing was shown. The handler decides what happens to `/data`. `advance_time_ms`
+  moves the prototype's timers, not this clock: send `auth.sessionExpired` instead.
+- **Signing out** deletes the session and removes what `into` holds. `clear_storage` deletes it as well
+  and signs out the prototype if it is shown.
+- **From the host**, `simulate` with `call: auth.signIn` and `outcome: {result: {userId: "u2"}}` signs that
+  account in without the chooser. `{error: {code}}` keeps `cancelled` and `unavailable`; any other code
+  arrives as `platform_error`, as does an account the spec doesn't list. A cancelled call runs
+  `onError`; `statusKey` and `<into>__meta` say so too.
+
+The token is written to that store and to nothing else: no state, `/data`, event, `inspect` answer, log or
+error carries it, and a failed write is reported by the error's type alone.
+
+`status` reports the module's mode as `fake`. It is there in CtrlProxy, in the Android app shell and in the
+iOS prototype agent. ProtoViewer and an embedded prototype view don't have it. On iOS the session belongs to the app the agent was inserted into (Keychain service
+`dev.automobile.prototype.auth#<id>`) and can outlive that app, so use `clear_storage` to remove it. An
+app signed without an application identifier can't use the Keychain: there the agent doesn't advertise
+`prototype_platform_auth_v1`, and refuses the spec with the reason.
+
+Not yet: a fake store. A spec with `commerce` validates, but no runtime runs `purchase` or `restore`, and none
+advertises `prototype_platform_commerce_v1`. Real identity providers are not planned here.
 
 ## Input and errors
 
@@ -29,20 +453,47 @@ A patch addresses `/data/<pointer>`, `/state/<key>` or a node by id (`replaceNod
 `validate_value` before showing it. A spec patched on `/state` needs a `baseRevision`
 (`patch_touches_state`); `patch_data_paths` lists the paths for `data_patch_guard`.
 
+## One data source for a list and its detail screen
+
+A `derive` entry over a `collection` can end in `reduce: {"op": "first", "field": "title"}`: that
+field of the first row left after `where`, `sort` and `limit`, as it is in the data.
+
+```json
+"derive": {
+  "title": {
+    "collection": {
+      "of": { "data": "/orders" },
+      "where": [{ "field": "id", "op": "eq", "value": { "state": "selected" } }]
+    },
+    "reduce": { "op": "first", "field": "title" }
+  }
+}
+```
+
+- `{derived:title}` reads it in text, `{"derived": "title"}` in conditions, event context and
+  request values, and `format` applies.
+- A field that is an array of rows can be a repeat's source: `"items": {"derived": "lines"}`.
+- No matching row, or a row without the field, gives no value: empty text, no rows, and
+  `{"derived": "title", "empty": true}` holds.
+- It needs `prototype_derive_first_v1` (and `prototype_derive_v1`).
+
+`testdata/prototype-spec/valid/derive-first-detail.json` is a whole example.
+
 ## The corpus
 
-`crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied unchanged
-at commit `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license): 496 valid
-specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
+`crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied at commit
+`c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license), plus simee's own `derive-first-*`; `ondevice/`
+links to it and to the contract, so both sides read one copy (#4056). It holds 498 valid
+specs, 2203 invalid ones with the path (and for some, the message) each must be rejected at, 118
 patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
 it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
 
 | Corpus | Result |
 | --- | --- |
-| `valid/` (496) | all accepted |
+| `valid/` (498) | all accepted |
 | `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
 | `invalid/` (2189) | 2000 rejected at the recorded path, with the recorded message where every host compares it |
-| capability sets of the valid specs | the gate table names exactly the recorded set for all 496 |
+| capability sets of the valid specs | the gate table names exactly the recorded set for all 498 |
 
 No invalid spec is rejected at a different path than the corpus names: the other 189 are specs
 this crate accepts because the check that rejects them is not ported yet.
@@ -50,11 +501,167 @@ this crate accepts because the check that rejects them is not ported yet.
 mismatch and on a fixture that now matches but is still listed
 (`PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it).
 
+## The platform look
+
+`theme: {"design": "platform"}` asks for the platform's own controls. `designCoverage` in
+`contract/prototype-spec-contract.json` has a row for every node: `native` (the system's control),
+`convention` (what the platform does where it has no such control, with the reason in `why`),
+`material` (still the Material drawing) or `neutral` (nothing to choose). On iOS (#4074):
+
+| Node | Drawn as |
+| --- | --- |
+| `switch` | `UISwitch`; a tap on the label toggles too |
+| `segmentedButton` | `UISegmentedControl` |
+| `select` | a pop-up button with the system menu |
+| `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
+| `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
+| `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
+
+Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
+option already chosen still runs `onTap`. A list item's trailing switch, the bars, dialogs, menus and
+sheets are still drawn as Material. Android's look is Material 3 either way.
+
+`scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
+it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where
+there is more to scroll to; `none` draws nothing, and `fadeEdges` wins when a scroll has both.
+
+## The `map` node on Android
+
+iOS draws a `map` node with MapKit. On Android ProtoViewer draws it with MapLibre Native (#4098),
+in a module of its own, `ondevice/android/prototype-map-maplibre`, on the owner's conditions of
+2026-12-20: an optional module for ProtoViewer and apps stamped from it, never in CtrlProxy; a plain
+offline style; no bundled tile source or key; the APK size recorded (below).
+
+- **Who links it.** `protoviewer` does. `control-proxy` never does: its `:dependency_boundary` test
+  (`//ondevice/android:dependency_boundaries`) fails when the app packages anything of
+  `org.maplibre.gl` or the module, and `PrototypeRuntimeIsolationTest` fails if MapLibre loads in it
+  or it registers `map` or advertises a `prototype_platform_map*` capability. The app shell template
+  does not link it yet (#4684).
+- **What it advertises.** A host that registers `PrototypeMapModule(MapLibrePrototypeEngine())`
+  advertises `prototype_platform_map_v1` and, from the module's `callCapabilities`,
+  `prototype_platform_map_maplibre_v1`. They come from the registered module, so they are not in
+  `prototype-capabilities.json`'s Android list. A host without the module refuses a spec with a `map`
+  node: `Unsupported capabilities: prototype_platform_map_v1`. A `backend: "google"` map is refused
+  everywhere (`prototype_platform_map_google_v1`).
+- **What draws what.** MapLibre draws the base map, the camera and the polylines. Compose draws each
+  marker over it at the point MapLibre projects its coordinate to, so a marker is a real
+  accessibility node: its title is its label, its role is button, and its test tag is
+  `<node id>/marker/<marker id>`, as on iOS. A marker with `icon.asset` draws that asset, a marker with
+  an icon name draws that Material icon, and one with neither draws a pin; `heading` rotates the
+  icon and `animateMs` glides a moved marker. A marker outside the map is not drawn.
+- **Camera and fit.** The camera is the authored `camera` or the object `/data` holds at
+  `camera.data`. `fit: markers` or `route` frames those points with 32 dp of padding, at least
+  0.002 degrees across, after the camera, so the fit wins as on iOS. Points on both sides of the
+  antimeridian fit the short way round. Both are applied again when the map changes size. The
+  contract's zoom counts 256-point tiles and MapLibre's 512-point ones, so MapLibre gets `zoom - 1`,
+  and a zoom below 1 draws as 1.
+- **`onCameraIdle`** (#4683). When a camera someone moved has rested for 50 ms, it is written to
+  `into` as `{lat, lng, zoom, bearing, tilt}`, rounded as on iOS (6, 6, 2, 1 and 1 decimals). A camera equal to
+  the last one applied from the spec or written is skipped, so the authored camera is never written
+  back; where a `fit` left the map is written, as on iOS.
+- **`showUserLocation`** (#4683). A dot at the location module's position, tagged `<node id>/user`,
+  while the app is in the foreground and holds the location permission, one granted while the prototype
+  is open included. The map never asks for it, and reading the position changes neither
+  `/platform/location` nor its events.
+- **In a `repeat`.** The row binds `camera.data`, `markers.path`, each `polylines[].path` and
+  `onMarkerTap`; the marker's own placeholders wait for the marker's row. A marker alias with the
+  repeat's name shadows it in `onMarkerTap`.
+- **A marker tap.** It runs the node's `onMarkerTap`, bound to the marker's data row, and every
+  `emit` it runs, nested ones in `onSuccess`, `onError` and timers included, carries
+  `markerId` in its context beside the authored entries (`PrototypeMapTap.stamp`). A simulated
+  `map.markerTap {markerId}` runs the spec's `platform.on["map.markerTap"]` handlers, not the node's
+  `onMarkerTap`, through the same stamp; `markerId` must be a non-blank string of at most 256
+  characters, else the simulation is refused. On Android `prototype {action: simulate}` talks to
+  CtrlProxy, which has no map, so simee can't send one to ProtoViewer: only the unit tests simulate a tap
+  so far (`PrototypeMapRuntimeTest`).
+- **No network.** The style (`PlainMapStyle`) is a flat background with no source, sprite or glyph
+  URL. `mapStyle: "streets"` draws the same plain style with the "Offline map" chip iOS shows without
+  network consent, because the contract names no tile source and none is bundled. Two locks sit
+  behind that: MapLibre is told it is offline (`MapLibre.setConnected(false)`), and its HTTP client is
+  replaced by one that fails every request before a connection opens (`BlockedMapNetwork`).
+- **Vulkan.** MapLibre's Android build draws with Vulkan only. On a device that doesn't report
+  Vulkan 1.0 the node reads "Map unavailable: this device has no Vulkan 1.0" and the rest of the prototype
+  works; ProtoViewer's manifest doesn't require the feature.
+- **Lifecycle.** One native map per `map` node, built when the node enters the composition and
+  released when it leaves it (a screen change, the module closing, the activity going away on
+  rotation, which composes a fresh one). `PrototypeMapLifecycle` forwards the host's lifecycle to the
+  `MapView` in order and ends it once: pause, stop, destroy, and nothing after.
+- **License.** MapLibre Native is BSD-2-Clause, and `libmaplibre.so` is built from other projects' code:
+  the ones its `LICENSES.core.md` lists, and ICU, glslang, PMTiles and others it leaves out. ProtoViewer's
+  licenses screen shows every text (`protoviewer/license-config/licenses/`), `ondevice/NOTICE` names them,
+  and a MapLibre bump fails the build until they are read again (`WITHIN` in `bazel/android/notices.py`).
+  ProtoViewer's manifest removes the Wi-Fi state permission MapLibre asks for; an app
+  that links the module and has no location module should remove the two location ones too.
+- **What it pins.** MapLibre 13.8.0 asks for `androidx.fragment` 1.8.9, Gson 2.10.1 and Timber
+  5.0.1. The build has one version of each artifact, so `fragment` went from 1.5.4 to 1.8.9 for every
+  app that packages it.
+
+| Measured with Gradle, `:protoviewer:assembleRelease` (R8 on, debug-signed), one ABI per build | Without | With | Grows by |
+| --- | --- | --- | --- |
+| arm64-v8a | 6,851,019 B (6.53 MiB) | 20,229,804 B (19.29 MiB) | +13,378,785 B (+12.76 MiB) |
+| armeabi-v7a | 6,848,293 B (6.53 MiB) | 16,804,184 B (16.03 MiB) | +9,955,891 B (+9.49 MiB) |
+| x86 | 6,849,373 B (6.53 MiB) | 20,593,936 B (19.64 MiB) | +13,744,563 B (+13.11 MiB) |
+| x86_64 | 6,851,168 B (6.53 MiB) | 20,816,014 B (19.85 MiB) | +13,964,846 B (+13.32 MiB) |
+
+Measured 2026-12-20 on a 4-core x86_64 Linux VM (JDK 21, Android SDK 37.1) with the Gradle build
+#4732 has since removed: "without" is main at 3ab85b8b, "with" the first version of this module, MapLibre
+13.8.0 as now. `libmaplibre.so` (9.6 to 13.7 MB, stored uncompressed in those APKs) is nearly all of the
+growth. The growth of the Bazel build's APKs was not measured: they hold all four ABIs, so all four
+libraries, and compress them. These are APK bytes, not Play's per-device download size, and
+not a row of `docs/benchmarks.md`: a size, measured once, for the owner's condition.
+
+Not there yet: the stamped app shell template (it links no HTTP stack by an explicit rule and
+MapLibre brings OkHttp, so a map-capable template needs the owner's call, #4684).
+
+## The `videoPlayer` node
+
+A `videoPlayer` node plays an uploaded MP4 inside the prototype (#4078): with Media3's ExoPlayer in CtrlProxy
+and the stamped app shell, and with `AVPlayer` in the iOS agent. ProtoViewer has no player: it doesn't
+advertise `prototype_platform_media_v1` and refuses a spec that needs it.
+
+- **What it does.** Play, pause, seek, rate, volume, mute and loop, by the `media.*` calls, by the node's own
+  controls (a play button, the time and a seek bar) or, with `autoplay: "whenVisible"`, by which player of a list
+  shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
+  `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
+  it, by a slider for one, seeks once it has rested for 250 ms.
+- **What it plays.** Uploads, and the media saved with a prototype that CtrlProxy opens from its shortcut: a source
+  is `{asset}`, or `{data}` that names one. A URL is refused with
+  `blocked_egress` before any player exists, because playing one through the network switch and the egress
+  policy isn't written yet. Media3 is linked without an HTTP client and gets files and packaged assets only.
+  iOS refuses WebM and Ogg with `unsupported_format` and says why: AVFoundation can't open them.
+- **Decoders.** At most three players hold a decoder at once; another one takes the place of the one unused
+  longest, which keeps its position and loads again when it is played. A player gives up its decoder and its
+  surface when its node leaves the screen (a declared one when the spec drops it), when the prototype is
+  dismissed or replaced, and when it fails. Players pause while the app is in the background.
+- **Where it lives.** `ondevice/android/prototype-video-media3` is the only module that links Media3;
+  `prototype-compose` knows an interface (`PrototypeVideoEngine`), which its tests drive with a fake. On iOS the
+  same split is `PrototypeMediaModule` in the core and `AVPlayerPrototypeVideoEngine` beside the UI.
+- **Simulating.** `prototype {action: simulate}` takes `media.ended` and `media.error` for a real player. It no longer
+  moves a player's clock (`media.statusChanged` with `advanceMs`), and queues, which only the fake players
+  had, are refused in both agents (`prototype_platform_media_queue_v1`).
+- **What it adds to the apps.** CtrlProxy's APK went from 30,524,521 to 33,080,425 B (+2,555,904 B, 2.44 MiB) and
+  the app shell's from 22,899,375 to 25,524,911 B (+2,625,536 B, 2.50 MiB): Media3's classes and what they bring,
+  nearly all of it dex. ProtoViewer's grew by 40,960 B, the shared renderer's part without Media3. Measured
+  2026-12-27 on the plain Bazel builds of this change and of f3773751d; those builds don't shrink code (R8), so a
+  shrunk one would add less.
+- **Not there.** Captions (`media.setCaptions` is refused), the samples `tone440` and others, queues, HLS, DASH
+  and a media session. The contract has no field or call for fullscreen, so there is none.
+
+## The on-device models
+
+After changing the contract, run `cargo xtask prototype-models`: it rewrites the Kotlin and Swift models
+`ondevice/` commits (`PrototypeSpecModels.generated.kt` and `.swift`), and a test in `xtask` fails when
+either is stale. `xtask/src/prototype_models/selection.rs` says which definitions become models.
+
+What each renderer advertises is written with them, from `crates/sim-prototype/contract/prototype-capabilities.json`:
+a new capability is one row there, with the renderers that have it.
+
 ## Not yet
 
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
 (file names are AutoMobile's, by the corpus groups they decide):
 
+- media: `videoPlayer` plays one uploaded file ("The `videoPlayer` node" above); queues, captions, the built-in samples and media from a URL don't play yet
 - strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`sensitive_sinks.rs`, the 42 `library-sensitive/` fixtures) and sensitive platform modules (`platform.rs`, the 7 `library-modules/` fixtures) are too, the request action rules (`request_checks.rs`: URLs, forbidden and line-broken headers, bodies, `into`, `append`, keyed writes, data actions, generated values, reserved names) and the `storage.keys` cross references are ported, and the rest of `strict-*` (style polish, motion) belongs to the groups below
 - the capability gate table is ported (`gates.rs`, `platform_gates.rs`: AutoMobile's 73 gates in its order, then the 40 it generates from `platformModules`; the refusal names the gate capabilities sorted, then the declared ones; 138 fixtures: 115 `strict-gate-*`, 12 `realtime-*`, 4 `routes-*`, 2 `request-upload-*`, 2 `glass-*`, `share-no-capability`, `adaptive-unsupported` and `custom-shader-without-capability`); the preflight-only capabilities (anchors, chromeless fullscreen, dead taps, the large budget) are not gates and are not computed
 - platform calls are ported (`platform.rs`: the call table, declared modules, permissions and background modes, arguments, the share, `links.open` and `permissions.request` argument rules, `into`, user gestures, and the strict policy's share and map marker asset inventory; 217 fixtures: 93 `platform-*`, 43 `share-*`, 27 `notify-*`, 18 `open-*`, 12 `gesture-*` and 24 others); the platform root blocks are ported too (`platform_blocks.rs`, in AutoMobile's `ROOT_BLOCK_CHECKS` order: realtime channels with their URL, header, protocol, callback, `statusKey`, reconnect and route rules, the auth, commerce, location, sensors and notifications blocks, media players and queues, `videoPlayer`, `map`, `webView`, captions, `castButton`, `cameraPreview` and `requires`; 126 fixtures: 54 `realtime-*`, 32 `media-*`, 13 `webview-*`, 7 `camera-*`, 5 `map-*` and 15 others); so are the other platform uses (`platform.rs`, AutoMobile's `useError` in scan order: `platform.on` handlers against the module's events and the sensors block, `{platform}` reads and `{platform:/...}` placeholders against each module's state keys (realtime channels, media players, notification channels), `equals`/`notEquals` against the union of a key's per-platform values, `{event}` scope, the commerce catalog, camera preview and webView call rules, and reserved emit names; 53 fixtures: 32 `platform-*`, 5 `notify-*`, 3 `media-*`, 3 `sensors-*`, 2 `commerce-*`, 2 `realtime-*`, 2 `webview-*` and 4 others); the realtime, notifications and media call rules are too (`realtime.rs`, `notify.rs`, `media.rs`, slotted into `module_call_error`; the timer and chat scroll rules are `timers.rs` and `chat_scroll.rs`); the auth call rules are not

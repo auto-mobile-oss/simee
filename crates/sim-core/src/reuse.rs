@@ -40,6 +40,11 @@ impl<K: PartialEq, T> Reuse<K, T> {
         result
     }
 
+    /// The kept value, if any: it may be of an earlier session.
+    pub fn value(&self) -> Option<&T> {
+        self.slot.as_ref().map(|(_, v)| v)
+    }
+
     /// Drops the kept value.
     pub fn clear(&mut self) {
         self.slot = None;

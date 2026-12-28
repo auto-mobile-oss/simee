@@ -10,20 +10,26 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.jasonpearson.automobile.protocol.PrototypeTooltipNode
 
-/** Keeps page semantics and focus blocked until the last blocking modal finishes its exit. */
+/**
+ * Keeps page semantics and focus blocked until the last blocking modal finishes its exit, or
+ * [covered] ends.
+ */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun PrototypeModalPage(
   modals: List<PrototypeRenderNode>,
+  covered: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val pageFocus = remember { FocusRequester() }
   val layers = LocalPrototypeMenuLayers.current
   val targets = LocalPrototypeTooltipTargets.current
   val pageBlocked =
-    LocalPrototypeDrawerLayers.current.retained.values.any {
-      it.role in setOf("drawer", "dialog", "menu")
-    } || modals.any { blocksPrototypePage(it, layers, targets) }
+    covered ||
+      LocalPrototypeDrawerLayers.current.retained.values.any {
+        it.role in setOf("drawer", "dialog", "menu", "popover")
+      } ||
+      modals.any { blocksPrototypePage(it, layers, targets) }
   LaunchedEffect(pageBlocked) {
     if (pageBlocked) pageFocus.saveFocusedChild() else pageFocus.restoreFocusedChild()
   }
@@ -44,7 +50,7 @@ private fun blocksPrototypePage(
   targets: Map<String, String>,
 ): Boolean {
   if (!node.sheetOpen) return false
-  if (node.role in setOf("dialog", "menu", "drawer")) return true
+  if (node.role in setOf("dialog", "menu", "popover", "drawer")) return true
   return (node.source as? PrototypeTooltipNode)?.spotlight != null &&
     prototypeTooltipHasTarget(node, layers, targets)
 }

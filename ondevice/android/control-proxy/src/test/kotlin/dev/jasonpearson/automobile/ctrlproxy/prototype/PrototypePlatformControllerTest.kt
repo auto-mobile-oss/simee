@@ -1,10 +1,14 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import dev.jasonpearson.automobile.protocol.*
+import dev.jasonpearson.automobile.prototype.PlatformCall
+import dev.jasonpearson.automobile.prototype.PlatformCallResult
 import dev.jasonpearson.automobile.prototype.PrototypePlatform as Platform
 import dev.jasonpearson.automobile.prototype.TestPlatformModule
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
@@ -54,7 +58,7 @@ class PrototypePlatformControllerTest {
     assertTrue(PrototypeBiometricModule.CAPABILITY in platform.registry.capabilities)
     assertTrue(PrototypePermissionsModule.CAPABILITY in platform.registry.capabilities)
     assertTrue(PrototypeSecureStorageModule.CAPABILITY in platform.registry.capabilities)
-    assertFalse("prototype_platform_notifications_v1" in platform.registry.capabilities)
+    assertTrue(PrototypeNotificationsModule.CAPABILITY in platform.registry.capabilities)
     assertFalse(
       PrototypeBiometricModule.CAPABILITY in
         prototypeRuntimePlatform(android.content.ContextWrapper(null)).registry.capabilities,
@@ -63,6 +67,45 @@ class PrototypePlatformControllerTest {
       PrototypePermissionsModule.CAPABILITY in
         prototypeRuntimePlatform(android.content.ContextWrapper(null)).registry.capabilities,
     )
+    closePrototypeModules(platform)
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun `a saved prototype's Activity asks for location and the overlay does not`() = runTest {
+    val controller =
+      org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java)
+        .setup()
+    val activity = controller.get()
+    val call =
+      PlatformCall(
+        "1",
+        "location.request",
+        JsonObject(emptyMap()),
+      )
+    val shadow = org.robolectric.Shadows.shadowOf(activity)
+    org.robolectric.Shadows.shadowOf(
+        activity.getSystemService(android.location.LocationManager::class.java),
+      )
+      .setProviderEnabled(android.location.LocationManager.GPS_PROVIDER, true)
+    val overlay = prototypeRuntimePlatform(activity.applicationContext)
+    val refused = overlay.registry.modules.filterIsInstance<PrototypeLocationModule>().single()
+    assertNull("no prompt to wait for", refused.authorize(call))
+    assertTrue(refused.call(call) is PlatformCallResult.Failure)
+    val platform = prototypeRuntimePlatform(activity)
+    assertNull(shadow.lastRequestedPermission)
+    val location = platform.registry.modules.filterIsInstance<PrototypeLocationModule>().single()
+    val asking = launch(start = CoroutineStart.UNDISPATCHED) { location.authorize(call) }
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    assertEquals(
+      listOf(
+        android.Manifest.permission.ACCESS_FINE_LOCATION,
+        android.Manifest.permission.ACCESS_COARSE_LOCATION,
+      ),
+      shadow.lastRequestedPermission.requestedPermissions.toList(),
+    )
+    asking.cancel()
+    closePrototypeModules(overlay)
     closePrototypeModules(platform)
     controller.pause().stop().destroy()
   }

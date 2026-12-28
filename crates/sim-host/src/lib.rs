@@ -16,16 +16,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 pub mod admission;
+pub mod cpu_load;
 pub mod farm;
 pub mod hogs;
 pub mod parse;
+#[cfg(target_os = "macos")]
+mod pass;
 pub mod ring;
+pub mod sleep_hold;
 pub mod sysfs;
 pub mod threads;
 pub mod usage;
 pub mod verdict;
 
+pub use cpu_load::Steady;
 pub use hogs::Hog;
+pub use parse::busy;
 pub use ring::{Average, Point, Ring, ThermalTime, Trend};
 pub use verdict::{Decision, Finding, MemReading, PowerReading, Reading, Thresholds, Verdict, decide};
 
@@ -214,6 +220,9 @@ pub struct Snapshot {
     pub at_unix_ms: u64,
     pub cpus: usize,
     pub load: Option<Load>,
+    /// The counters [`Ring::idle`] differences ([`cpu_ticks`]).
+    #[serde(skip)]
+    pub cpu_ticks: Option<[u32; 4]>,
     pub memory: Option<Memory>,
     pub disk: Option<Disk>,
     pub thermal: Thermal,
@@ -223,11 +232,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// What the verdict weighs. `recent_throttle` is whether the kernel counted throttle events in
-    /// the last minute (from the ring), which makes the thermal state at least `serious`.
-    pub fn reading(&self, recent_throttle: bool) -> Reading {
+    /// What the verdict weighs, with `ring`'s evidence: how the load and CPU idle time moved, and
+    /// `recent_throttle`, whether the kernel counted throttle events in the last minute, which
+    /// makes the thermal state at least `serious`.
+    pub fn reading(&self, ring: &Ring, recent_throttle: bool) -> Reading {
         Reading {
-            load1: self.load.map(|l| l.one),
+            load1: self.load.map(|l| ring.load().filter(|s| s.now == l.one).unwrap_or(Steady::new(l.one))),
+            idle_pct: ring.idle(),
             cpus: self.cpus,
             mem: self.memory.as_ref().map(|m| MemReading { available_bytes: m.available_bytes, level: m.level }),
             thermal: self.effective_thermal(recent_throttle).map(|t| t.0),
@@ -300,6 +311,8 @@ mod platform {
     fn int<const N: usize>(name: &str) -> Option<[u8; N]> {
         sysctl(name)?.get(..N)?.try_into().ok()
     }
+
+    pub use sim_coresim::host::cpu_ticks;
 
     pub fn load() -> Option<Load> {
         parse::loadavg_struct(&sysctl("vm.loadavg")?)
@@ -381,6 +394,10 @@ mod platform {
         parse::loadavg(&std::fs::read_to_string("/proc/loadavg").ok()?)
     }
 
+    pub fn cpu_ticks() -> Option<[u32; 4]> {
+        parse::stat_ticks(&std::fs::read_to_string("/proc/stat").ok()?)
+    }
+
     pub fn memory() -> Option<Memory> {
         let m = parse::meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
         let psi = read_psi(Path::new("/proc/pressure")).ok();
@@ -414,6 +431,19 @@ mod platform {
     }
 }
 
+/// The host's CPU ticks across every CPU since boot (user, system, idle, nice): 32-bit counters
+/// that wrap, for [`busy`]. `None` where the host has none.
+pub fn cpu_ticks() -> Option<[u32; 4]> {
+    platform::cpu_ticks()
+}
+
+/// Memory free for new work, in bytes: Linux's `MemAvailable`; on macOS the kernel's own free
+/// percentage (`kern.memorystatus_level`) of the total.
+pub fn mem_free_bytes() -> Option<u64> {
+    let m = platform::memory()?;
+    m.available_bytes.or_else(|| Some((m.free_percent? / 100.0 * m.total_bytes as f64) as u64))
+}
+
 /// Takes one snapshot: a handful of sysctls or procfs reads, no process spawned.
 pub fn sample() -> Snapshot {
     let memory = platform::memory();
@@ -422,6 +452,7 @@ pub fn sample() -> Snapshot {
         at_unix_ms: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
         cpus: std::thread::available_parallelism().map_or(1, |n| n.get()),
         load: platform::load(),
+        cpu_ticks: platform::cpu_ticks(),
         memory,
         disk: disk(DATA_VOLUME).or_else(|| disk("/")),
         thermal: platform::thermal(),
@@ -437,6 +468,11 @@ pub struct Report {
     /// 1, 5 and 15 minutes.
     pub averages: Vec<Average>,
     pub load_trend: Trend,
+    /// Percent of all CPU time spent idle over the last minute, and the value the verdict judges it
+    /// by ([`cpu_load`]); `None` before two samples have been taken.
+    pub cpu_idle_pct: Option<Steady>,
+    /// The 1-minute load, and the value the verdict judges it by.
+    pub load1: Option<Steady>,
     /// The thermal state with the ring's throttle evidence applied.
     pub thermal_state: Option<ThermalState>,
     pub thresholds: Thresholds,
@@ -450,15 +486,16 @@ pub struct Report {
     /// Why `hogs` is always empty here (set where the host's processes can't be read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hogs_unavailable: Option<&'static str>,
-    /// Set when some host processes' CPU time can't be read (macOS without root: other users'
-    /// processes, the system daemons among them): those are judged by respawns only.
+    /// Set when some host processes' CPU time can't be read (macOS without root: another user's
+    /// process in a coalition with others, such as a `sudo` command): those are judged by respawns
+    /// only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hogs_note: Option<String>,
     /// Set while the ring covers less than 15 minutes: the 15 minute average (and under 5 minutes
     /// the 5 minute one too) is partial, since the sampler runs only while read and a cold one has
     /// no history. The verdict is the newest sample's, with the kernel's own 1-minute load
-    /// average; where the host counts throttle events, a resume takes two samples
-    /// [`WAKE_GAP`] apart, so the throttle evidence covers that gap.
+    /// average; where the host counts throttle events or is loaded, a resume takes two
+    /// samples [`WAKE_GAP`] apart, so the throttle evidence and CPU idle time cover that gap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_note: Option<String>,
 }
@@ -472,7 +509,7 @@ pub fn report(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds) -> Report
 /// CPU time of.
 pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs: &[Hog], unreadable: usize) -> Report {
     let throttled = ring.throttle_events(60).is_some_and(|n| n > 0);
-    let reading = snapshot.reading(throttled);
+    let reading = snapshot.reading(ring, throttled);
     let mut verdict = decide(&reading, &thresholds);
     // The thermal reason in the verdict is generic; say what the kernel saw.
     if let Some((_, why)) = snapshot.effective_thermal(throttled)
@@ -492,6 +529,8 @@ pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs
         history_note,
         averages: ring.averages(),
         load_trend: ring.load_trend(snapshot.cpus),
+        cpu_idle_pct: reading.idle_pct,
+        load1: reading.load1,
         thermal_state: reading.thermal,
         thresholds,
         reasons: verdict.reasons.clone(),
@@ -499,7 +538,7 @@ pub fn report_with(snapshot: Snapshot, ring: &Ring, thresholds: Thresholds, hogs
         hogs_unavailable: (!hogs::AVAILABLE).then_some(hogs::UNAVAILABLE),
         hogs_note: (unreadable > 0).then(|| {
             format!(
-                "the CPU time of {unreadable} host processes (other users', the system daemons among them) needs root to read: \
+                "the CPU time of {unreadable} host processes (other users', in no coalition of their own) needs root to read: \
                  they are reported when they respawn, not when they spin"
             )
         }),
@@ -512,6 +551,7 @@ fn point(t: f64, s: &Snapshot) -> Point {
     Point {
         t,
         load1: s.load.map(|l| l.one),
+        cpu_ticks: s.cpu_ticks,
         free_percent: s.memory.as_ref().and_then(|m| m.free_percent),
         level: s.memory.as_ref().map_or(Level::Normal, |m| m.level),
         thermal: s.thermal.state,
@@ -620,8 +660,8 @@ impl Shared {
 
     /// Every read of the sampler starts here: a parked sampler takes one sample on the caller's
     /// thread (so the answer is current; two, [`WAKE_GAP`] apart, where the host counts throttle
-    /// events) and wakes its worker; a running one just notes the read, which keeps it running
-    /// for another linger window.
+    /// events or is loaded) and wakes its worker; a running one just notes the read, which keeps it
+    /// running for another linger window.
     fn read(&self) {
         let now = self.clock.now();
         {
@@ -636,10 +676,12 @@ impl Shared {
         if !self.state.lock().unwrap_or_else(|e| e.into_inner()).parked {
             return;
         }
-        let (s, o, h) = (src.sample(), src.observe(), src.procs());
+        let (s, (o, h)) = (src.sample(), src.processes());
         // Throttling shows only as a rise in the kernel's counter, and one sample has no rise:
-        // without a second one, a throttled host would be told to admit on its first check.
-        let second = s.thermal.throttle_count.is_some().then(|| {
+        // without a second one, a throttled host would be told to admit on its first check. CPU idle
+        // time is a difference too, and a loaded host's verdict needs it.
+        let loaded = s.cpu_ticks.is_some() && s.load.is_some_and(|l| l.one >= s.cpus as f64);
+        let second = (s.thermal.throttle_count.is_some() || loaded).then(|| {
             self.clock.sleep(WAKE_GAP);
             (self.clock.now(), src.sample())
         });
@@ -661,9 +703,9 @@ impl Shared {
         if !self.state.lock().unwrap_or_else(|e| e.into_inner()).due(now) {
             return;
         }
-        let (s, o, h) = {
+        let (s, (o, h)) = {
             let mut src = self.source.lock().unwrap_or_else(|e| e.into_inner());
-            (src.sample(), src.observe(), src.procs())
+            (src.sample(), src.processes())
         };
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.parked || st.stopped {
@@ -698,8 +740,9 @@ impl Clock for Monotonic {
 /// How long the sampler keeps running after the last read.
 pub const LINGER: Duration = Duration::from_secs(60);
 
-/// On a resume where the host counts throttle events (Linux, Intel), the gap between the two
-/// samples a cold verdict differences: one sample alone has no delta.
+/// On a resume where the host counts throttle events (Linux, Intel) or its load is at least one
+/// per CPU, the gap between the two samples a cold verdict differences: one sample alone has no
+/// delta.
 pub const WAKE_GAP: Duration = Duration::from_millis(250);
 
 /// A background sampler: one snapshot per interval into the ring, and one pass over the host's
@@ -716,27 +759,32 @@ pub struct Sampler {
 trait Source: Send {
     /// One host snapshot.
     fn sample(&mut self) -> Snapshot;
-    /// One pass over the host's processes (`None` where they can't be read).
-    fn observe(&mut self) -> Option<usage::Observation>;
-    /// One pass over the host's processes for [`hogs`] (`None` where they can't be read).
-    fn procs(&mut self) -> Option<hogs::Table> {
-        None
-    }
+    /// One pass over the host's processes, for the devices' usage and for [`hogs`] (`None` where
+    /// they can't be read).
+    fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>);
 }
 
 /// The live host: sysctls or procfs, and libproc.
 #[derive(Default)]
-struct Live(usage::Reader, hogs::Reader);
+struct Live {
+    #[cfg(target_os = "macos")]
+    pass: pass::Reader,
+    #[cfg(not(target_os = "macos"))]
+    hogs: hogs::Reader,
+}
 
 impl Source for Live {
     fn sample(&mut self) -> Snapshot {
         sample()
     }
-    fn observe(&mut self) -> Option<usage::Observation> {
-        self.0.observe()
+    #[cfg(target_os = "macos")]
+    fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
+        let pass = self.pass.everything();
+        (Some(pass.observation()), pass.into_table())
     }
-    fn procs(&mut self) -> Option<hogs::Table> {
-        self.1.read()
+    #[cfg(not(target_os = "macos"))]
+    fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
+        (None, self.hogs.read())
     }
 }
 
@@ -862,6 +910,7 @@ mod tests {
             at_unix_ms: 0,
             cpus: 4,
             load: Some(Load { one: 0.5, five: 0.5, fifteen: 0.5 }),
+            cpu_ticks: None,
             memory: Some(Memory {
                 total_bytes: 8 << 30,
                 available_bytes: Some(4 << 30),
@@ -912,13 +961,14 @@ mod tests {
         fn sample(&mut self) -> Snapshot {
             fixture()
         }
-        fn observe(&mut self) -> Option<usage::Observation> {
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
             self.n += 1;
-            Some(usage::Observation {
+            let o = usage::Observation {
                 at_ns: u64::from(self.n) * 10_000_000,
                 host_ticks: Some([self.n * 5, 0, self.n * 5, 0]),
                 ..usage::Observation::default()
-            })
+            };
+            (Some(o), None)
         }
     }
 
@@ -1017,9 +1067,9 @@ mod tests {
             }
             s
         }
-        fn observe(&mut self) -> Option<usage::Observation> {
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
             self.observes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            None
+            (None, None)
         }
     }
 
@@ -1104,17 +1154,14 @@ mod tests {
             s.load = Some(Load { one: 0.1, five: 0.1, fifteen: 0.1 });
             s
         }
-        fn observe(&mut self) -> Option<usage::Observation> {
-            None
-        }
-        fn procs(&mut self) -> Option<hogs::Table> {
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
             let t = self.0.now().as_secs();
             let row = |pid, name: &str, cpu: u64| hogs::Row {
                 proc: usage::Proc { pid, ppid: 1, name: name.into(), ..usage::Proc::default() },
                 start: 1,
                 cpu_ns: Some(cpu),
             };
-            Some(hogs::Table::new(t * 1_000_000_000, t, vec![row(10, "bluetoothd", t * 800_000_000), row(11, "idle", 0)]))
+            (None, Some(hogs::Table::new(t * 1_000_000_000, t, vec![row(10, "bluetoothd", t * 800_000_000), row(11, "idle", 0)])))
         }
     }
 
@@ -1142,7 +1189,8 @@ mod tests {
     #[test]
     fn an_admission_check_on_a_cold_sampler_judges_a_fresh_sample_and_says_so() {
         use admission::{Item, Limits, admit, seed};
-        let item = Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default };
+        let item =
+            Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default, vcpus: None };
         for (serious, want) in [(false, Verdict::Admit), (true, Verdict::Hold)] {
             let (clock, src) = (FakeClock::default(), Counting { serious, ..Counting::default() });
             let s = Sampler { shared: Shared::new(LINGER, src.clone(), clock), interval: SECOND, handle: None };
@@ -1167,7 +1215,8 @@ mod tests {
 
     fn admit_one(s: &Sampler) -> admission::Admission {
         use admission::{Item, Limits, admit, seed};
-        let item = Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default };
+        let item =
+            Item { platform: sim_core::platform::Platform::Ios, form_factor: None, profile: admission::Profile::Default, vcpus: None };
         admit(&admission::HostState::from_report(&s.report(Thresholds::default())), &[item], 1, seed, &Limits::default())
     }
 
@@ -1217,6 +1266,84 @@ mod tests {
         assert_eq!(s.ring().len(), 1);
     }
 
+    /// A host whose load and idle percent the test sets, one second of 100 ticks per second.
+    #[derive(Clone)]
+    struct Loaded {
+        clock: FakeClock,
+        now: Arc<Mutex<(f64, u32)>>,
+        ticks: [u32; 4],
+        at: Duration,
+    }
+
+    impl Source for Loaded {
+        fn sample(&mut self) -> Snapshot {
+            let ((load, idle), now) = (*self.now.lock().expect("now"), self.clock.now());
+            let ticks = ((now - self.at).as_millis() / 10) as u32;
+            self.at = now;
+            self.ticks[0] += ticks * (100 - idle) / 100;
+            self.ticks[2] += ticks * idle / 100;
+            let mut s = snap(Some(ThermalState::Nominal));
+            if let Some(m) = s.memory.as_mut() {
+                (m.total_bytes, m.available_bytes, m.free_percent) = (128 << 30, None, Some(50.0));
+            }
+            (s.cpus, s.cpu_ticks) = (16, Some(self.ticks));
+            s.load = Some(Load { one: load, five: load, fifteen: load });
+            s
+        }
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
+            (None, None)
+        }
+    }
+
+    /// The host verdict and the admission of one iOS device after each of `loads`, one a second.
+    fn verdicts(loads: &[f64], idle: u32) -> Vec<(Verdict, Verdict)> {
+        let (clock, now) = (FakeClock::default(), Arc::new(Mutex::new((loads[0], idle))));
+        let src = Loaded { clock: clock.clone(), now: now.clone(), ticks: [0; 4], at: Duration::ZERO };
+        let s = Sampler { shared: Shared::new(LINGER, src, clock.clone()), interval: SECOND, handle: None };
+        let mut out = Vec::new();
+        for l in loads {
+            *now.lock().expect("now") = (*l, idle);
+            s.shared.read();
+            clock.advance(SECOND);
+            s.shared.step();
+            let r = s.report(Thresholds::default());
+            assert_eq!(r.cpu_idle_pct.map(|i| i.now.round()), Some(f64::from(idle)));
+            out.push((r.verdict.verdict, admit_one(&s).verdict));
+        }
+        out
+    }
+
+    #[test]
+    fn a_loaded_host_with_idle_cpus_admits_and_a_busy_one_holds() {
+        use Verdict::{Admit, Hold};
+        // The limit is 48 on 16 CPUs.
+        assert_eq!(verdicts(&[84.0; 3], 45), [(Admit, Admit); 3]);
+        assert_eq!(verdicts(&[84.0; 3], 5), [(Hold, Hold); 3]);
+    }
+
+    #[test]
+    fn a_load_that_moves_around_the_limit_gives_one_verdict() {
+        use Verdict::{Admit, Hold};
+        // One iOS boot adds 2.8, so its own limit is a load of 45.2, left under 36.16.
+        let got = verdicts(&[44.0, 48.5, 47.0, 49.0, 44.0, 48.1, 38.0, 42.0, 35.0, 44.0], 5);
+        let host: Vec<Verdict> = got.iter().map(|v| v.0).collect();
+        let one: Vec<Verdict> = got.iter().map(|v| v.1).collect();
+        assert_eq!(host, [Admit, Hold, Hold, Hold, Hold, Hold, Admit, Admit, Admit, Admit]);
+        assert_eq!(one, [Admit, Hold, Hold, Hold, Hold, Hold, Hold, Hold, Admit, Admit]);
+    }
+
+    #[test]
+    fn a_cold_check_of_a_loaded_host_reads_its_idle_time_at_once() {
+        for (idle, want) in [(45, Verdict::Admit), (5, Verdict::Hold)] {
+            let clock = FakeClock::default();
+            let src = Loaded { clock: clock.clone(), now: Arc::new(Mutex::new((84.0, idle))), ticks: [0; 4], at: Duration::ZERO };
+            let s = Sampler { shared: Shared::new(LINGER, src, clock), interval: SECOND, handle: None };
+            let a = admit_one(&s);
+            assert_eq!(a.verdict, want, "{:?}", a.reasons);
+            assert_eq!(s.ring().len(), 2, "two samples a gap apart");
+        }
+    }
+
     /// Wraps [`Counting`]: the first pass over the processes (the last read a resume makes)
     /// says it has sampled, then waits for the test's go.
     struct Gated {
@@ -1229,8 +1356,8 @@ mod tests {
         fn sample(&mut self) -> Snapshot {
             self.inner.sample()
         }
-        fn observe(&mut self) -> Option<usage::Observation> {
-            let o = self.inner.observe();
+        fn processes(&mut self) -> (Option<usage::Observation>, Option<hogs::Table>) {
+            let o = self.inner.processes();
             if let Some(go) = self.go.take() {
                 let _ = self.sampled.send(());
                 let _ = go.recv();

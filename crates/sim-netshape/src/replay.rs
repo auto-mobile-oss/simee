@@ -198,13 +198,20 @@ pub struct Options {
     pub tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 }
 
-trait Stream: Read + Write {}
-impl<T: Read + Write> Stream for T {}
+/// A connection to read and write, plain or TLS.
+pub trait Stream: Read + Write + Send {}
+impl<T: Read + Write + Send> Stream for T {}
 
 /// Sends `req` through the proxy on `127.0.0.1:proxy_port` and reads the answer: a [`Flow`] with
 /// its status, headers, body (cut at the limit), `ttfb_ms` and `millis`, or an `outcome` saying
 /// why there was none. It never panics on what the network does.
 pub fn send(proxy_port: u16, req: &Request, opts: &Options) -> Flow {
+    send_from(proxy_port, req, opts, &mut |_| ())
+}
+
+/// [`send`], telling `connected` the replay's own port once it reached the proxy, before it sends
+/// anything.
+pub fn send_from(proxy_port: u16, req: &Request, opts: &Options, connected: &mut dyn FnMut(u16)) -> Flow {
     let started = Instant::now();
     let deadline = started + opts.timeout;
     let bytes = req.to_bytes(req.scheme == "http");
@@ -219,7 +226,7 @@ pub fn send(proxy_port: u16, req: &Request, opts: &Options) -> Flow {
         f.millis = started.elapsed().as_millis() as u64;
         f
     };
-    let mut stream = match open(proxy_port, req, deadline, opts) {
+    let mut stream = match open(proxy_port, req, deadline, opts, connected) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
@@ -264,7 +271,13 @@ pub fn send(proxy_port: u16, req: &Request, opts: &Options) -> Flow {
 
 /// A connection that reaches the origin through the proxy: the proxy itself for plain HTTP, a
 /// `CONNECT` tunnel with TLS inside for HTTPS.
-fn open(proxy_port: u16, req: &Request, deadline: Instant, opts: &Options) -> Result<Box<dyn Stream>, String> {
+fn open(
+    proxy_port: u16,
+    req: &Request,
+    deadline: Instant,
+    opts: &Options,
+    connected: &mut dyn FnMut(u16),
+) -> Result<Box<dyn Stream>, String> {
     let left = || deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
     let mut tcp = TcpStream::connect_timeout(&([127, 0, 0, 1], proxy_port).into(), left())
         .map_err(|e| format!("the device's proxy on port {proxy_port}: {e}"))?;
@@ -272,6 +285,9 @@ fn open(proxy_port: u16, req: &Request, deadline: Instant, opts: &Options) -> Re
     let _ = tcp.set_read_timeout(Some(left().min(Duration::from_millis(250))));
     let _ = tcp.set_write_timeout(Some(left()));
     let _ = tcp.set_nodelay(true);
+    if let Ok(ours) = tcp.local_addr() {
+        connected(ours.port());
+    }
     if req.scheme == "http" {
         return Ok(Box::new(tcp));
     }
@@ -282,7 +298,7 @@ fn open(proxy_port: u16, req: &Request, deadline: Instant, opts: &Options) -> Re
     if line.split_whitespace().nth(1) != Some("200") {
         return Err(format!("the device's proxy answered `{line}` (it couldn't reach {authority})"));
     }
-    tls(tcp, req, deadline, opts)
+    tls(tcp, &req.host, deadline, opts)
 }
 
 /// The status line of the proxy's answer to `CONNECT`, its head read to its end (and no further).
@@ -306,9 +322,19 @@ fn read_connect_reply(tcp: &mut TcpStream, deadline: Instant) -> Result<String, 
 }
 
 #[cfg(feature = "inspect")]
-fn tls(mut tcp: TcpStream, req: &Request, deadline: Instant, opts: &Options) -> Result<Box<dyn Stream>, String> {
-    let config = opts.tls.clone().ok_or("no TLS client for an HTTPS replay")?;
-    let name = rustls::pki_types::ServerName::try_from(req.host.clone()).map_err(|e| format!("`{}` isn't a server name: {e}", req.host))?;
+fn tls(tcp: TcpStream, host: &str, deadline: Instant, opts: &Options) -> Result<Box<dyn Stream>, String> {
+    handshake(tcp, host, deadline, opts.tls.clone().ok_or("no TLS client for an HTTPS replay")?)
+}
+
+/// TLS over `tcp`, whose read timeout says how often the deadline is looked at.
+#[cfg(feature = "inspect")]
+fn handshake(
+    mut tcp: TcpStream,
+    host: &str,
+    deadline: Instant,
+    config: std::sync::Arc<rustls::ClientConfig>,
+) -> Result<Box<dyn Stream>, String> {
+    let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| format!("`{host}` isn't a server name: {e}"))?;
     let mut conn = rustls::ClientConnection::new(config, name).map_err(|e| e.to_string())?;
     while conn.is_handshaking() {
         if Instant::now() >= deadline {
@@ -317,15 +343,29 @@ fn tls(mut tcp: TcpStream, req: &Request, deadline: Instant, opts: &Options) -> 
         match conn.complete_io(&mut tcp) {
             Ok(_) => {}
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
-            Err(e) => return Err(format!("TLS with {}: {e}", req.host)),
+            Err(e) => return Err(format!("TLS with {host}: {e}")),
         }
     }
     Ok(Box::new(rustls::StreamOwned::new(conn, tcp)))
 }
 
 #[cfg(not(feature = "inspect"))]
-fn tls(_: TcpStream, _: &Request, _: Instant, _: &Options) -> Result<Box<dyn Stream>, String> {
+fn tls(_: TcpStream, _: &str, _: Instant, _: &Options) -> Result<Box<dyn Stream>, String> {
     Err("replaying HTTPS needs a simee built with `--features inspect`".into())
+}
+
+/// TLS to `host` over `tcp`, a connection the caller made itself, trusting the public roots only.
+/// `tcp` needs a read timeout: it is how often the deadline is looked at.
+#[cfg(feature = "inspect")]
+pub fn public_tls(tcp: TcpStream, host: &str, deadline: Instant) -> Result<Box<dyn Stream>, String> {
+    static CONFIG: std::sync::OnceLock<Result<std::sync::Arc<rustls::ClientConfig>, String>> = std::sync::OnceLock::new();
+    handshake(tcp, host, deadline, CONFIG.get_or_init(|| tls_client(&[])).clone()?)
+}
+
+/// This build has no TLS client.
+#[cfg(not(feature = "inspect"))]
+pub fn public_tls(_: TcpStream, _: &str, _: Instant) -> Result<Box<dyn Stream>, String> {
+    Err("a TLS connection needs a simee built with `--features inspect`".into())
 }
 
 /// A TLS client for replays: the public (Mozilla) roots and `extra` (the simee CA's DER, which an

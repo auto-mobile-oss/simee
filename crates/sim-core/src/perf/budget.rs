@@ -25,10 +25,12 @@
 //!
 //! **Verdicts.** Each rule passes, warns (a `warning` rule breached), fails (an `error` rule
 //! breached) or is `not_evaluated` with the reason: no samples in the window, a metric this
-//! platform doesn't record, no (or an expired) baseline. A rule is never passed silently. The
+//! platform doesn't record, no (or an expired) baseline, a frame rate on a still screen ([`judged`]
+//! leaves out the seconds nothing moved in). A rule is never passed silently. The
 //! check fails when a breach reaches `fail_on` (`error` by default, `warning`, or `never`), and is
 //! `not_evaluated` when no rule could be evaluated at all.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -591,6 +593,35 @@ pub fn peak_load(points: &[super::tier::Agg]) -> Option<f64> {
     points.iter().map(|p| p.max).filter(|l| l.is_finite()).reduce(f64::max)
 }
 
+/// The frame rate, and the series a sampler records beside it that is 1 while the screen is still.
+const FPS_METRIC: &str = "frames.fps";
+pub const STILL_METRIC: &str = "frames.still";
+
+/// How a reason about a still screen starts, for a front end that words it its own way.
+pub const STILL_REASON: &str = "the screen was still";
+
+/// `metrics` and what judging them reads too: the still series beside the frame rate.
+pub fn with_companions(mut metrics: Vec<String>) -> Vec<String> {
+    if metrics.iter().any(|m| m == FPS_METRIC) && !metrics.iter().any(|m| m == STILL_METRIC) {
+        metrics.push(STILL_METRIC.to_owned());
+    }
+    metrics
+}
+
+/// `metric`'s points that can be judged, and how many samples were left out: a frame rate read while
+/// nothing moved isn't one, so those are dropped where the series says the screen was still for the
+/// whole of the point.
+pub fn judged<'a>(series: &'a Series, metric: &str) -> (Cow<'a, [Agg]>, u64) {
+    let points = series.get(metric).map_or(&[][..], |(p, _)| p.as_slice());
+    let still = series.get(STILL_METRIC).map_or(&[][..], |(p, _)| p.as_slice());
+    if metric != FPS_METRIC || still.is_empty() {
+        return (Cow::Borrowed(points), 0);
+    }
+    let at_rest = |t: i64| still.binary_search_by_key(&t, |s| s.t).is_ok_and(|i| still[i].min >= 1.0);
+    let (rest, moving): (Vec<Agg>, Vec<Agg>) = points.iter().partition(|p| at_rest(p.t));
+    (Cow::Owned(moving), rest.iter().map(|p| u64::from(p.count)).sum())
+}
+
 /// What a check compares with, and how strict it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Against<'a> {
@@ -634,8 +665,9 @@ pub fn loaded(host_load: Option<f64>, max: f64) -> bool {
 
 /// Evaluates `rule` over its metric's window in `series`.
 pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
-    let (points, raw) = series.get(&rule.metric).map_or((&[][..], true), |(p, r)| (p.as_slice(), *r));
-    let w = Window::new(points, raw);
+    let raw = series.get(&rule.metric).is_none_or(|(_, r)| *r);
+    let (points, still) = judged(series, &rule.metric);
+    let w = Window::new(&points, raw);
     let value = w.stat(rule.stat);
     let mut o = Outcome {
         rule: rule.text.clone(),
@@ -687,6 +719,14 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
         o.baseline = Some(*b);
         o.delta = Some(v - b);
         o.delta_pct = (*b != 0.0).then(|| (v - b) / b.abs() * 100.0);
+    }
+    if still > 0 && w.samples() < at.min_samples.max(1) {
+        o.reason = Some(format!(
+            "{STILL_REASON} in {still} of {} `{}` samples: too little moved to judge a frame rate",
+            still + w.samples(),
+            rule.metric
+        ));
+        return o;
     }
     let Some(v) = value else {
         o.reason = Some(match gap(at.platform, &rule.metric) {

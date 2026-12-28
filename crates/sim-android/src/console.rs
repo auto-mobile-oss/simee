@@ -12,6 +12,8 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use sim_core::error_detail::coded;
+
 /// The token as last read from disk. Only a token that exists is kept: a missing or empty file
 /// is looked for again, because a console creates it on first start.
 static TOKEN: Mutex<Option<String>> = Mutex::new(None);
@@ -46,9 +48,16 @@ fn is_auth_failure(reason: &str) -> bool {
 /// How long a console may stay silent before the call fails.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The code of a console connection that closed or broke under a running emulator.
+const DISCONNECTED: &str = "control_connection_lost";
+
 fn connect(port: u16) -> Result<TcpStream, String> {
     let addr = (Ipv4Addr::LOCALHOST, port).into();
-    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| format!("console {port}: {e}"))?;
+    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| {
+        // The emulator itself listens there: nothing listening is an emulator that is gone.
+        let gone = e.kind() == std::io::ErrorKind::ConnectionRefused;
+        coded(if gone { "device_lost" } else { DISCONNECTED }, format!("console {port}: {e}"))
+    })?;
     s.set_read_timeout(Some(READ_TIMEOUT)).map_err(|e| e.to_string())?;
     // Commands are small lines the guest acts on: don't let Nagle hold one back.
     let _ = s.set_nodelay(true);
@@ -58,16 +67,22 @@ fn connect(port: u16) -> Result<TcpStream, String> {
 /// Sends `commands` in one session and returns the reply lines, without the banner, the auth
 /// acknowledgement and the `OK`s. A `KO:` reply fails the call with its reason.
 pub fn send(port: u16, commands: &[String]) -> Result<Vec<String>, String> {
+    send_within(port, commands, READ_TIMEOUT)
+}
+
+/// [`send`], waiting up to `timeout` for each reply: a snapshot takes the console seconds.
+pub fn send_within(port: u16, commands: &[String], timeout: Duration) -> Result<Vec<String>, String> {
     let token = auth_token();
-    match send_with(port, commands, token.as_deref()) {
+    match send_with_timeout(port, commands, token.as_deref(), timeout) {
         Err(reason) if is_auth_failure(&reason) => match token.as_deref().and_then(refresh_token) {
-            Some(fresh) => send_with(port, commands, Some(&fresh)),
+            Some(fresh) => send_with_timeout(port, commands, Some(&fresh), timeout),
             None => Err(reason),
         },
         other => other,
     }
 }
 
+#[cfg(test)]
 fn send_with(port: u16, commands: &[String], token: Option<&str>) -> Result<Vec<String>, String> {
     send_with_timeout(port, commands, token, READ_TIMEOUT)
 }
@@ -83,7 +98,9 @@ fn send_with_timeout(port: u16, commands: &[String], token: Option<&str>, timeou
             // The console went quiet or hung up: the guest may have acted on the command already,
             // so say so and let the caller decide whether a retry is safe.
             Err(Failure::Transport(why)) => {
-                return Err(format!("console {port} stopped answering `{c}` ({why}); the command may have run"));
+                // Its start: a command can carry a clipboard or a description a megabyte long.
+                let c: String = c.chars().take(64).collect();
+                return Err(coded(DISCONNECTED, format!("console {port} stopped answering `{c}` ({why}); the command may have run")));
             }
         }
     }
@@ -135,7 +152,8 @@ impl Session {
     /// Reads up to and including the next `OK`, or fails at a `KO:` line.
     fn read_reply(&mut self) -> Result<Vec<String>, String> {
         self.read_reply_raw().map_err(|f| match f {
-            Failure::Refused(r) | Failure::Transport(r) => r,
+            Failure::Refused(r) => r,
+            Failure::Transport(r) => coded(DISCONNECTED, r),
         })
     }
 
@@ -169,7 +187,8 @@ impl Session {
     /// Sends one command and returns its reply lines (without the `OK`).
     pub fn command(&mut self, command: &str) -> Result<Vec<String>, String> {
         self.command_raw(command).map_err(|f| match f {
-            Failure::Refused(r) | Failure::Transport(r) => r,
+            Failure::Refused(r) => r,
+            Failure::Transport(r) => coded(DISCONNECTED, r),
         })
     }
 }

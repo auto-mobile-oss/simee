@@ -134,6 +134,26 @@ pub fn sensor_values(name: &str) -> Option<usize> {
     })
 }
 
+/// What sensor `name` (a protocol name) reads on a device that has just booted: stock's values for
+/// a phone lying still, upright, in a lit room.
+pub fn sensor_default(name: &str) -> Option<&'static [f64]> {
+    sensor_handle(name)?;
+    Some(match name {
+        "acceleration" | "acceleration-uncalibrated" => &[0.0, 9.80665, 0.0],
+        "magnetic" | "magnetic-uncalibrated" => &[0.0, 5.9, -48.4],
+        "gyroscope" | "gyroscope-uncalibrated" | "orientation" => &[0.0; 3],
+        "temperature" => &[25.0],
+        "proximity" => &[1.0],
+        "light" => &[400.0],
+        "pressure" => &[1013.25],
+        "humidity" => &[40.0],
+        "hinge-angle0" | "hinge-angle1" | "hinge-angle2" => &[180.0],
+        "heart-rate" => &[70.0],
+        "rgbc-light" => &[0.0; 4],
+        _ => &[0.0],
+    })
+}
+
 /// The sensors a device advertises (the `list-sensors` bitmask), decided like stock's
 /// android/hw-sensors.cpp: each `config.ini` flag with its hardware-properties.ini default, hinge
 /// angles 1 and 2 by `hw.sensor.hinge.count`, and heart rate and wrist tilt forced on for Wear OS

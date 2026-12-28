@@ -5,8 +5,8 @@
 //! Ambient is the power key pair Android's always-on guide uses (`KEYCODE_SLEEP` enters it with
 //! the always-on display on, `KEYCODE_WAKEUP` leaves it), read back from `dumpsys power`'s
 //! wakefulness (Wear shows no ambient state of its own, so `Dozing` is the reading). Surfaces are
-//! the Wear OS system's `DEBUG_SURFACE` broadcast (`operation=add-tile|show-tile|set-watchface|
-//! set-complication`); its `result=` code is 1 for success, 0 when no receiver answered (an image
+//! the Wear OS system's `DEBUG_SURFACE` broadcast (`operation=add-tile|remove-tile|show-tile|
+//! set-watchface|unset-watchface|set-complication|unset-complication`); its `result=` code is 1 for success, 0 when no receiver answered (an image
 //! too old, or without the debug receiver) and above 1 for an error it names in `data=`.
 
 use serde_json::{Value, json};
@@ -65,6 +65,44 @@ pub enum Surface {
     WatchFace { face: Face },
     /// Puts the provider `component` in `slot` of the face (the current one when `face` is `None`).
     Complication { component: String, face: Option<Face>, slot: u32, kind: u32 },
+    /// Takes the tile out of the carousel.
+    RemoveTile { component: String },
+    /// Goes back to the face there was before a `WatchFace`.
+    RemoveWatchFace,
+    /// Empties `slot` of `face`. The watch wants the provider that is in it.
+    RemoveComplication { component: String, face: Face, slot: u32 },
+}
+
+/// Which kind of surface a call names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Tile,
+    Complication,
+    WatchFace,
+}
+
+/// What a call does with surfaces, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    Change(Surface),
+    /// Shows the tile at this place in the carousel.
+    ShowTile(u32),
+    /// A complication to take off whose provider or face the watch must be asked for.
+    Empty {
+        component: Option<String>,
+        face: Option<Face>,
+        slot: u32,
+    },
+    /// Lists the providers, or the faces.
+    List(Kind),
+}
+
+/// `pkg/.Name` with the class written out, as the watch's own state has it.
+pub fn component_name(s: &str) -> String {
+    match s.split_once("/.") {
+        Some((pkg, cls)) => format!("{pkg}/{pkg}.{cls}"),
+        None => s.to_owned(),
+    }
 }
 
 /// A watch face as the broadcast names it.
@@ -99,56 +137,83 @@ const TYPES: &[(&str, u32)] =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub ambient: Option<Ambient>,
-    pub surface: Option<Surface>,
+    pub surface: Option<Act>,
 }
 
 impl Request {
-    /// Reads `ambient`, `surface`, `id`, `watch_face`, `slot` and `type` (a name from `TYPES` or its number, as text or a number).
+    /// Reads `ambient`, `surface`, `action`, `id`, `index`, `watch_face`, `slot` and `type` (a name from `TYPES` or its number, as text or a number).
     pub fn parse(p: &Value) -> Result<Self, String> {
         let text = |k: &str| p.get(k).filter(|v| !v.is_null());
         let ambient =
             text("ambient").map(|v| v.as_str().ok_or("`ambient` is `on` or `off`".to_owned()).and_then(Ambient::parse)).transpose()?;
         let id = text("id").map(|v| v.as_str().ok_or("`id` is a string".to_owned())).transpose()?;
-        let surface = match text("surface").map(|v| v.as_str().unwrap_or_default()) {
-            None => {
-                if id.is_some() {
-                    return Err("`id` names a surface: say which with `surface` (tile|complication|watch_face)".to_owned());
-                }
-                None
+        let number = |k: &str| {
+            let read = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("`{k}` is a number, not {v}"));
+            text(k).map(read).transpose()
+        };
+        let (index, slot) = (number("index")?, number("slot")?);
+        let face_given = text("watch_face").map(|v| face(v.as_str().unwrap_or_default())).transpose()?;
+        let action = match text("action").map(|v| v.as_str().unwrap_or_default()) {
+            None => "set",
+            Some(a @ ("set" | "remove" | "list")) => a,
+            Some(other) => return Err(format!("`action` is set, remove or list, not `{other}`")),
+        };
+        let Some(kind) = text("surface") else {
+            if id.is_some() || index.is_some() || text("action").is_some() {
+                return Err("say which `surface` (tile|complication|watch_face) `id`, `index` or `action` is about".to_owned());
             }
-            Some("tile") => {
-                Some(Surface::Tile { component: component(id.ok_or("a tile needs `id`, its component (pkg/cls)")?)?.to_owned() })
+            return Ok(Self { ambient, surface: None });
+        };
+        let kind = match kind.as_str().unwrap_or_default() {
+            "tile" => Kind::Tile,
+            "complication" => Kind::Complication,
+            "watch_face" => Kind::WatchFace,
+            other => return Err(format!("`surface` is tile, complication or watch_face, not `{other}`")),
+        };
+        if index.is_some() && (kind, action) != (Kind::Tile, "set") {
+            return Err("`index` shows the tile at that place: it goes with `surface` tile alone".to_owned());
+        }
+        let provider = || id.map(|i| component(i).map(str::to_owned)).transpose();
+        let act = match (action, kind) {
+            ("list", _) if id.is_some() => return Err("`action` list takes no `id`: it lists them all".to_owned()),
+            ("list", kind) => Act::List(kind),
+            ("remove", Kind::Tile) => {
+                Act::Change(Surface::RemoveTile { component: provider()?.ok_or("a tile needs `id`, its component (pkg/cls)")? })
             }
-            Some("watch_face") => {
-                Some(Surface::WatchFace { face: face(id.ok_or("a watch face needs `id`, its component (pkg/cls) or package")?)? })
+            ("remove", Kind::WatchFace) if id.is_some() => {
+                return Err("`action` remove on watch_face takes no `id`: it goes back to the face before the one that was set".to_owned());
             }
-            Some("complication") => {
-                let component = component(id.ok_or("a complication needs `id`, its provider component (pkg/cls)")?)?.to_owned();
-                let slot = text("slot")
-                    .and_then(Value::as_u64)
-                    .and_then(|s| u32::try_from(s).ok())
-                    .ok_or("a complication needs `slot` (a number)")?;
+            ("remove", Kind::WatchFace) => Act::Change(Surface::RemoveWatchFace),
+            ("remove", Kind::Complication) => {
+                Act::Empty { component: provider()?, face: face_given, slot: slot.ok_or("a complication needs `slot` (a number)")? }
+            }
+            (_, Kind::Tile) => match (provider()?, index) {
+                (Some(component), None) => Act::Change(Surface::Tile { component }),
+                (None, Some(index)) => Act::ShowTile(index),
+                (Some(_), Some(_)) => return Err("give a tile's `id` or its `index`, not both".to_owned()),
+                (None, None) => return Err("a tile needs `id`, its component (pkg/cls), or its `index`".to_owned()),
+            },
+            (_, Kind::WatchFace) => {
+                Act::Change(Surface::WatchFace { face: face(id.ok_or("a watch face needs `id`, its component (pkg/cls) or package")?)? })
+            }
+            (_, Kind::Complication) => {
+                let component = provider()?.ok_or("a complication needs `id`, its provider component (pkg/cls)")?;
+                let slot = slot.ok_or("a complication needs `slot` (a number)")?;
+                let names = || TYPES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
                 let kind = match text("type") {
                     Some(Value::Number(n)) => n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("`type` is a name or a number")?,
-                    Some(Value::String(s)) => {
-                        TYPES.iter().find(|(n, _)| *n == s).map(|(_, k)| *k).or_else(|| s.parse().ok()).ok_or_else(|| {
-                            format!(
-                                "`type` is one of {} or a number, not `{s}`",
-                                TYPES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
-                            )
-                        })?
-                    }
-                    _ => {
-                        return Err(
-                            "a complication needs `type` (short_text, long_text, ranged_value, icon, small_image, large_image)".to_owned()
-                        );
-                    }
+                    Some(Value::String(s)) => TYPES
+                        .iter()
+                        .find(|(n, _)| *n == s)
+                        .map(|(_, k)| *k)
+                        .or_else(|| s.parse().ok())
+                        .ok_or_else(|| format!("`type` is one of {} or a number, not `{s}`", names()))?,
+                    _ => return Err(format!("a complication needs `type` ({})", names())),
                 };
-                let face = text("watch_face").map(|v| face(v.as_str().unwrap_or_default())).transpose()?;
-                Some(Surface::Complication { component, face, slot, kind })
+                Act::Change(Surface::Complication { component, face: face_given, slot, kind })
             }
-            Some(other) => return Err(format!("`surface` is tile, complication or watch_face, not `{other}`")),
         };
+        let surface = Some(act);
         Ok(Self { ambient, surface })
     }
 }
@@ -170,6 +235,12 @@ impl Surface {
             Self::Complication { component, face, slot, kind } => format!(
                 "{SURFACE} --es operation set-complication --ecn component '{component}'{} --ei slot {slot} --ei type {kind}",
                 face.as_ref().map(|f| face_args(f, "watchface")).unwrap_or_default()
+            ),
+            Self::RemoveTile { component } => format!("{SURFACE} --es operation remove-tile --ecn component '{component}'"),
+            Self::RemoveWatchFace => format!("{SURFACE} --es operation unset-watchface"),
+            Self::RemoveComplication { component, face, slot } => format!(
+                "{SURFACE} --es operation unset-complication --ecn component '{component}'{} --ei slot {slot}",
+                face_args(face, "watchface")
             ),
         }
     }
@@ -228,6 +299,7 @@ pub fn result(ambient: Option<Ambient>, wakefulness: Option<&str>, surface: Opti
     out
 }
 
+pub mod faces;
 pub mod providers;
 
 #[cfg(test)]

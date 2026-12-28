@@ -26,11 +26,16 @@ pub enum Error {
     /// The service reported an error for an operation.
     #[error("{op} failed: {message}")]
     Service { op: &'static str, message: String },
+    /// The connection an operation runs over dropped: the device may be up, so a new one can serve
+    /// the next call.
+    #[error("control_connection_lost: {op} failed: {message}")]
+    Disconnected { op: &'static str, message: String },
     /// No device matched.
     #[error("no device matches `{0}`")]
     NotFound(String),
     /// Several devices matched.
-    #[error("`{0}` matches several devices; use a UDID")]
+    /// (`sim_core::device::ambiguous`'s text, which lists them).
+    #[error("{0}")]
     Ambiguous(String),
     /// The device has no usable display (usually: not booted).
     #[error("device has no display: {0}")]

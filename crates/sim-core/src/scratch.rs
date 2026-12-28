@@ -7,7 +7,8 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// A fresh, empty directory named `<tag>-<pid>-<n>`, removed with everything in it on drop.
+/// A fresh, empty directory named `<tag>-<pid>-<n>` (the next `n` when another process already
+/// holds the name), removed with everything in it on drop.
 #[derive(Debug)]
 pub struct Scratch(PathBuf);
 
@@ -19,10 +20,18 @@ impl Scratch {
 
     fn under(base: &Path, tag: &str) -> Scratch {
         static N: AtomicU32 = AtomicU32::new(0);
-        let dir = base.join(format!("{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        Scratch(dir)
+        std::fs::create_dir_all(base).unwrap_or_else(|e| panic!("{}: {e}", base.display()));
+        // `create_dir` fails on a directory that exists, so a name another process holds is never
+        // taken or emptied: a sandbox that gives each test process its own pid namespace
+        // (Bazel's) can run two processes with the same pid against one temp directory.
+        loop {
+            let dir = base.join(format!("{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Scratch(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        }
     }
 
     /// Like [`Scratch::new`], but under `/tmp` when the host's temp directory is long: a test
@@ -74,6 +83,50 @@ impl AsRef<Path> for Scratch {
     }
 }
 
+/// A file that takes what is free on a small file system of its own, for tests of a full disk
+/// (`scripts/check-volumes.sh` mounts one). Removed on drop.
+#[derive(Debug)]
+pub struct Ballast(PathBuf);
+
+impl Ballast {
+    /// Fills the file system `dir` is on until it has only about `leave` bytes. Panics when it takes
+    /// more than 1 GiB: that is no small file system, but somebody's disk.
+    pub fn fill(dir: &Path, leave: u64) -> Ballast {
+        use std::io::Write;
+        // Given back at the end by its removal: a full APFS can't shorten a file.
+        let room = dir.join("room");
+        std::fs::write(&room, vec![0xa5u8; leave as usize]).expect("room");
+        let ballast = Ballast(dir.join("ballast"));
+        let mut file = std::fs::File::create_new(&ballast.0).unwrap_or_else(|e| panic!("{}: {e}", ballast.0.display()));
+        let mut len = 0u64;
+        for piece in [1 << 20, 4096, 512] {
+            let block = vec![0xa5u8; piece];
+            while file.write_all(&block).is_ok() {
+                len += piece as u64;
+                assert!(len < 1 << 30, "not a small file system: {}", dir.display());
+            }
+        }
+        let _ = file.sync_all();
+        std::fs::remove_file(&room).expect("some space again");
+        // A file system may take a moment to give it back.
+        for _ in 0..100 {
+            let back = std::fs::write(&room, vec![0u8; leave as usize / 2]);
+            let _ = std::fs::remove_file(&room);
+            if back.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        ballast
+    }
+}
+
+impl Drop for Ballast {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +141,19 @@ mod tests {
         drop(a);
         assert!(!p.exists());
         assert!(b.is_dir());
+    }
+
+    #[test]
+    fn a_directory_another_process_holds_is_never_taken_or_emptied() {
+        // What a second test process with the same pid would find: the first name already there.
+        let base = Scratch::new("simee-scratch-held");
+        let held = base.join(format!("t-{}-0", std::process::id()));
+        std::fs::create_dir(&held).expect("held");
+        std::fs::write(held.join("theirs"), "x").expect("write");
+        let ours = Scratch::under(&base, "t");
+        assert_ne!(ours.path(), held);
+        assert!(held.join("theirs").is_file(), "the other process's directory is untouched");
+        assert_eq!(std::fs::read_dir(&ours).expect("dir").count(), 0);
     }
 
     #[test]

@@ -28,7 +28,7 @@ impl Session {
 
 /// No simulator here to hand camera surfaces into: a feed's readers get bytes.
 #[cfg(unix)]
-pub(crate) fn camera_surfaces(_udid: &str) -> Option<std::sync::Arc<dyn sim_camera::feed::SurfaceLink>> {
+pub(crate) fn camera_surfaces(_udid: &str, _data_dir: &std::path::Path) -> Option<std::sync::Arc<dyn sim_camera::feed::SurfaceLink>> {
     None
 }
 
@@ -40,6 +40,16 @@ pub fn flush_input(_timeout: std::time::Duration) -> bool {
     true
 }
 
+/// No simulator to trace here.
+pub(crate) fn trace_device(_: &mut Session, _: &Value) -> Result<(String, bool), String> {
+    Err(REASON.to_owned())
+}
+
+/// No simulator to trace here.
+pub(crate) fn trace_subject(_: &mut Session, _: &Value, _: bool) -> Result<crate::trace::Subject, String> {
+    Err(REASON.to_owned())
+}
+
 /// No simulators to watch frames on.
 pub(crate) fn record_frames(_: &mut Session, _: u64, _: f64, _: Option<&[String]>, _: &dyn sim_trace::frames::SeriesSink) -> usize {
     0
@@ -48,6 +58,11 @@ pub(crate) fn record_frames(_: &mut Session, _: u64, _: f64, _: Option<&[String]
 /// No simulators to select from.
 pub fn selection_infos(_: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
     Ok(Vec::new())
+}
+
+/// No simulator to read a text size of.
+pub(crate) fn text_size(_: &mut Session, _: &Value) -> Option<i64> {
+    None
 }
 
 /// No iOS devices to boot.
@@ -96,7 +111,13 @@ pub(crate) fn golden_registry() -> sim_apple_tooling::ios_golden::Registry {
 }
 
 /// No simulator is ever parked here: nothing to continue before a method.
-pub(crate) fn ensure_unparked(_: &mut Session, _: &str, _: &str, _: bool) -> Result<crate::park::Prior, String> {
+pub(crate) fn ensure_unparked(
+    _: &mut Session,
+    _: &str,
+    _: &str,
+    _: bool,
+    _: &dyn Fn() -> Result<(), String>,
+) -> Result<crate::park::Prior, String> {
     Ok(crate::park::Prior::Untouched)
 }
 
@@ -157,7 +178,27 @@ pub(crate) fn global_action(_: &mut Session, _: &str, _: &Value) -> Result<Value
     Err(crate::observe::coded(crate::observe::code::UNSUPPORTED, REASON))
 }
 
+/// `focus_navigate` asks whether the simulator is an Apple TV (#2522).
+pub(crate) fn form_factor(_: &mut Session, p: &Value) -> Result<Option<sim_core::form_factor::FormFactor>, String> {
+    Err(format!("no device matches `{}` ({REASON})", str_param(p, "device").unwrap_or("booted")))
+}
+
+/// `rotate`'s prior is read in the simulator (#2462).
+pub(crate) fn turn_now(_: &mut Session, _: &Value) -> Result<&'static str, String> {
+    Err(REASON.into())
+}
+
 /// `appearance`'s prior is read in the simulator (#2463).
 pub(crate) fn appearance_now(_: &mut Session, p: &Value) -> Result<&'static str, String> {
     Err(format!("no device matches `{}` ({REASON})", str_param(p, "device").unwrap_or("booted")))
+}
+
+/// A simulator's settings rows are read in the simulator (#2462).
+pub(crate) fn row_now(_: &mut Session, _: &Value, _: &str, _: &str) -> Result<Option<String>, String> {
+    Err(REASON.into())
+}
+
+/// A simulator's settings rows are written in the simulator (#2462).
+pub(crate) fn put_row(_: &mut Session, _: &Value, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
+    Err(REASON.into())
 }

@@ -46,6 +46,9 @@ enum PrototypeStrictCapabilities {
         if PrototypeMediaQueue.queued(spec) { need("platform_media_queue") }
         let derived = spec["derive"]?.objectFields ?? [:]
         if derived.values.contains(where: { $0.objectFields?["collection"] != nil }) { need("derive") }
+        if derived.values.contains(where: {
+            PrototypeCollection.readsFirst($0.objectFields?["reduce"]?.objectFields)
+        }) { need("derive_first") }
         if derived.values
             .contains(where: { $0.objectFields?["collection"] == nil || $0.objectFields?["format"] != nil })
         {
@@ -101,6 +104,8 @@ enum PrototypeStrictCapabilities {
             if PrototypeM3Expressive.required(fields) { result.insert(PrototypeM3Expressive.capability) }
             let type = fields["type"]?.stringValue ?? ""
             if type.isEmpty, let pointer = fields["platform"]?.stringValue { platformRead(pointer) }
+            if type == "setState",
+               let pointer = fields["value"]?.objectFields?["platform"]?.stringValue { platformRead(pointer) }
             if PrototypeDerivedValidator.requiresCapability(fields) { need("derive") }
             if PrototypeStringConditions.uses(fields) { need("string_conditions") }
             let types = [
@@ -114,6 +119,8 @@ enum PrototypeStrictCapabilities {
                 "chart": "chart",
                 "list": "lazy_list",
                 "menu": "menus",
+                "contextMenu": "context_menu",
+                "popover": "context_menu",
                 "tooltip": "tooltip",
                 "drawer": "drawer",
                 "adaptive": "adaptive",

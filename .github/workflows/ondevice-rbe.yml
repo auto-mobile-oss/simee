@@ -1,0 +1,77 @@
+# EXPERIMENT (#4431), not for merging: the on-device Android build and tests with every action on grotz, then
+# the same with grotz only caching, one after the other. Three cases each: cold (no cached result is taken),
+# warm (the same commit again) and one changed module.
+name: On-device Android on grotz
+on:
+  push:
+    branches: [claude/ondevice-rbe-experiment]
+concurrency:
+  group: ondevice-rbe
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        where: [grotz, runner]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: grotz
+        env:
+          GROTZ_APP: ${{ secrets.GROTZ_APP }}
+          GROTZ_KEY: ${{ secrets.GROTZ_KEY }}
+        run: |
+          [ -n "$GROTZ_APP" ] && [ -n "$GROTZ_KEY" ] || { echo "::error::no grotz secrets"; exit 1; }
+          umask 077
+          {
+            printf 'build:cache --remote_cache=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+            printf 'build:cache --remote_header=x-grotz-key=%s\n' "$GROTZ_KEY"
+            printf 'build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/ci\n'
+            printf 'build:rbe --remote_executor=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+          } > user.bazelrc
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Fetch what both need
+        env:
+          CONFIG: ${{ matrix.where == 'grotz' && '--config=rbe-android --jobs=32' || '--config=cache --jobs=64' }}
+        run: |
+          mods=$(sed -n 's/^ANDROID_TEST_MODULES="\(.*\)"$/\1/p' scripts/ondevice-build.sh)
+          targets=(//ondevice/android:apks); for m in $mods; do targets+=("//ondevice/android/$m:tests"); done
+          # shellcheck disable=SC2086 # CONFIG is a list of flags
+          bazel build --nobuild --config=android $CONFIG --config=ci --repository_cache="$HOME/.cache/bazel-repo" "${targets[@]}"
+      - name: Cold, warm, one changed module
+        env:
+          CONFIG: ${{ matrix.where == 'grotz' && '--config=rbe-android --jobs=32' || '--config=cache --jobs=64' }}
+          WHERE: ${{ matrix.where }}
+        run: |
+          run() {
+            local name=$1 start=$SECONDS rc=0; shift
+            export BAZEL_FLAGS="$CONFIG $* --config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --profile=$RUNNER_TEMP/$name.json.gz --test_output=errors --keep_going"
+            scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/$name" android > "$RUNNER_TEMP/$name.log" 2>&1 || rc=$?
+            grep -nE "ERROR|FAILED|error:|command not found|No such file" "$RUNNER_TEMP/$name.log" | head -60 || true
+            tail -n 40 "$RUNNER_TEMP/$name.log"
+            echo "RESULT $WHERE $name: $((SECONDS - start)) s, exit $rc, $(grep -E 'INFO: [0-9]+ processes' "$RUNNER_TEMP/$name.log" | tail -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -E 'Elapsed time|Critical Path' "$RUNNER_TEMP/$name.log" | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+            bazel clean >/dev/null 2>&1; bazel shutdown
+            return "$rc"
+          }
+          failed=0
+          run cold --noremote_accept_cached || failed=1
+          run warm || failed=1
+          echo "internal const val MEASURED_RUN = \"$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$WHERE\"" >> ondevice/android/control-proxy/src/main/kotlin/dev/jasonpearson/automobile/ctrlproxy/AsyncActionRunner.kt
+          run changed || failed=1
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rbe-${{ matrix.where }}
+          # Not the logs: a job's log masks grotz's address, an artifact doesn't.
+          path: ${{ runner.temp }}/*.json.gz
+          if-no-files-found: ignore
+          retention-days: 7

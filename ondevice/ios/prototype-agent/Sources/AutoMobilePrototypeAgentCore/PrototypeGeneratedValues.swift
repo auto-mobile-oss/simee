@@ -159,7 +159,9 @@ enum PrototypeGeneratedValues {
                         )
                     }
                 }
-                for branch in ["onSuccess", "onError"] { try check("\(action.path).\(branch)", inherited: generated) }
+                // Only a request's follow-ups keep its list's context; a platform call's start a new one.
+                let follows = generated && action.value["type"] == .string("request")
+                for branch in ["onSuccess", "onError"] { try check("\(action.path).\(branch)", inherited: follows) }
             }
         }
         for path in lists.keys.sorted() where !path.hasSuffix(".onSuccess") && !path.hasSuffix(".onError") {

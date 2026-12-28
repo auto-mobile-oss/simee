@@ -40,6 +40,8 @@ pub struct DemoStatusBar {
     pub datatype: Option<&'static str>,
     /// Level (0-100) and whether it is plugged in.
     pub battery: Option<(u8, bool)>,
+    /// Whether the notification icons are hidden.
+    pub hide_notifications: Option<bool>,
 }
 
 impl DemoStatusBar {
@@ -62,6 +64,9 @@ impl DemoStatusBar {
         }
         if let Some((level, plugged)) = self.battery {
             out.push(format!("{DEMO} battery -e level {} -e plugged {plugged}", level.min(100)));
+        }
+        if let Some(hide) = self.hide_notifications {
+            out.push(format!("{DEMO} notifications -e visible {}", !hide));
         }
         out
     }
@@ -94,11 +99,25 @@ fn said_failed(what: &str, out: &str) -> Result<(), String> {
 /// The package of the first resumed activity in `dumpsys activity activities`' lines
 /// (`topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}`; before
 /// API 29, `mResumedActivity: ...`).
-fn foreground_package(out: &str) -> Option<String> {
+pub fn foreground_package(out: &str) -> Option<String> {
     out.lines()
         .filter(|l| l.contains("topResumedActivity=") || l.contains("mResumedActivity:"))
         .find_map(|l| l.split_whitespace().find_map(|w| w.split_once('/').map(|(p, _)| p)).and_then(|p| package_name(p).ok()))
         .map(str::to_owned)
+}
+
+/// `isInDemoMode=true` in SystemUI's `DemoModeController` dump.
+fn parse_demo_mode(out: &str) -> Option<bool> {
+    let value = out.lines().find_map(|l| l.trim().strip_prefix("isInDemoMode="))?;
+    value.trim().parse().ok()
+}
+
+/// The same from Android 11's `BroadcastDispatcher` dump, whose SystemUI has no `DemoModeController`:
+/// its network controller stops listening while demo mode is on. `None` when the dump lists no receiver.
+fn parse_demo_receivers(out: &str) -> Option<bool> {
+    let mut receivers = out.lines().map(str::trim).skip_while(|l| *l != "Broadcast dispatcher:").filter(|l| l.contains('@')).peekable();
+    receivers.peek()?;
+    Some(!receivers.any(|l| l.contains(".policy.NetworkControllerImpl@")))
 }
 
 impl Adb {
@@ -112,6 +131,16 @@ impl Adb {
     pub fn clear_demo_status_bar(&self) -> Result<(), String> {
         let out = self.shell(&format!("{DEMO} exit"), self.deadlines.query)?;
         said_failed("clear status bar", &out)
+    }
+
+    /// Whether SystemUI is in demo mode (a [`Adb::demo_status_bar`] is showing), as its own dump says.
+    pub fn demo_mode(&self) -> Result<bool, String> {
+        let dump =
+            |part| self.shell(&format!("dumpsys activity service com.android.systemui/.SystemUIService {part}"), self.deadlines.query);
+        if let Some(on) = parse_demo_mode(&dump("DemoModeController")?) {
+            return Ok(on);
+        }
+        parse_demo_receivers(&dump("BroadcastDispatcher")?).ok_or_else(|| "SystemUI's dump doesn't say whether it is in demo mode".into())
     }
 
     /// High-contrast text on or off, and on a guest of API `api` 34 or later the system color
@@ -159,21 +188,40 @@ impl Adb {
         Ok(package)
     }
 
-    /// `package`'s own frame report (`dumpsys gfxinfo`, #665's Tier B), by default the foreground
-    /// app's: one shell, run only when asked. With `reset`, a second shell then zeroes the app's
+    /// `package`'s own frame report (`dumpsys gfxinfo`, #665's Tier B) with its last frames' times (`framestats`), by default the
+    /// foreground app's: one shell, run only when asked. With `reset`, a second shell then zeroes the app's
     /// stats (`dumpsys gfxinfo <package> reset`); the report returned is the one read before it.
-    pub fn app_frame_stats(&self, package: Option<&str>, reset: bool) -> Result<sim_trace::frames::AppFrameStats, String> {
+    pub fn app_frame_stats(&self, package: Option<&str>, reset: bool) -> Result<sim_trace::frames::AppFrames, String> {
         let package = match package {
             Some(p) => package_name(p)?.to_owned(),
             None => self.foreground_package()?,
         };
-        let out = self.shell(&format!("dumpsys gfxinfo {package}"), self.deadlines.query)?;
-        let stats = sim_trace::frames::AppFrameStats::parse_gfxinfo(&package, &out)
+        let out = self.shell(&format!("dumpsys gfxinfo {package} framestats"), self.deadlines.query)?;
+        let stats = sim_trace::frames::AppFrames::parse(&package, &out)
             .ok_or_else(|| format!("{package} has no frame report: it isn't running or hasn't drawn yet"))?;
         if reset {
             self.shell(&format!("dumpsys gfxinfo {package} reset"), self.deadlines.query)?;
         }
         Ok(stats)
+    }
+
+    /// `package`'s frame report as `wait_idle`'s jank criterion reads it (#4477): `None` while it
+    /// has none (not running, not drawn yet). One `dumpsys gfxinfo` shell, given at most `limit`.
+    pub fn frame_stats_if_any(
+        &self,
+        package: &str,
+        limit: std::time::Duration,
+    ) -> Result<Option<sim_trace::frames::AppFrameStats>, String> {
+        let package = package_name(package)?;
+        let out = self.shell(&format!("dumpsys gfxinfo {package}"), limit.min(self.deadlines.query))?;
+        Ok(sim_trace::frames::AppFrameStats::parse_gfxinfo(package, &out))
+    }
+
+    /// Zeroes `package`'s frame stats (`dumpsys gfxinfo <package> reset`), so the next report
+    /// holds only what the app draws from now.
+    pub fn reset_frame_stats(&self, package: &str, limit: std::time::Duration) -> Result<(), String> {
+        let package = package_name(package)?;
+        self.shell(&format!("dumpsys gfxinfo {package} reset"), limit.min(self.deadlines.query)).map(|_| ())
     }
 
     /// The package of the resumed activity in front: one `dumpsys activity activities` shell.
@@ -184,8 +232,13 @@ impl Adb {
     /// [`Self::foreground_package`], `None` (not an error) while nothing is resumed, as between
     /// two activities.
     pub fn foreground_package_if_any(&self) -> Result<Option<String>, String> {
+        self.foreground_package_within(self.deadlines.query)
+    }
+
+    /// [`Self::foreground_package_if_any`] with at most `limit` (and never more than the query deadline).
+    pub fn foreground_package_within(&self, limit: std::time::Duration) -> Result<Option<String>, String> {
         let lines = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true";
-        Ok(foreground_package(&self.shell(lines, self.deadlines.query)?))
+        Ok(foreground_package(&self.shell(lines, limit.min(self.deadlines.query))?))
     }
 
     /// The frames `package` has rendered since its stats were last reset, every process of it
@@ -281,6 +334,8 @@ case "$2" in
     [ -e "$(dirname "$0")/nofg" ] || echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
   "dumpsys gfxinfo com.example.app")
     printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+  "dumpsys gfxinfo com.example.app framestats")
+    printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n---PROFILEDATA---\nFlags,FrameCompleted,\n0,1000000000,\n0,1008000000,\n0,1016000000,\n0,2000000000,\n0,2008000000,\n---PROFILEDATA---\n';;
   "dumpsys gfxinfo com.example.app reset") ;;
   "dumpsys gfxinfo "*) echo "No process found for: ${2#dumpsys gfxinfo }";;
   "am send-trim-memory com.example.app RUNNING_CRITICAL"|"am send-trim-memory com.android.systemui RUNNING_CRITICAL") ;;
@@ -366,6 +421,7 @@ esac
             mobile: Some(Radio::Up(3)),
             datatype: Some("lte"),
             battery: Some((80, true)),
+            hide_notifications: None,
         };
         assert_eq!(
             all.commands(),
@@ -404,6 +460,27 @@ esac
         assert_eq!(f.adb().demo_status_bar(&bar), Ok(()));
         assert_eq!(f.adb().clear_demo_status_bar(), Ok(()));
         assert_eq!(f.shells(), [bar.commands().join(" && "), "am broadcast -a com.android.systemui.demo -e command exit".to_owned(),]);
+    }
+
+    /// As an API 30 emulator's SystemUI dumps it, cut to two actions.
+    #[test]
+    fn android_11s_demo_mode_is_read_from_who_listens_for_broadcasts() {
+        let dump = |receivers: &str| {
+            format!(
+                "SERVICE com.android.systemui/.SystemUIService f59f3a3 pid=666\n  Client:\n\n    \
+                 com.android.systemui.broadcast.BroadcastDispatcher:\n    ----\n    Broadcast dispatcher:\n      Current user: 0\n      \
+                 User -1\n        android.net.conn.CONNECTIVITY_CHANGE:\n          Registered: true\n          Receivers:\n{receivers}          \
+                 Categories: \n"
+            )
+        };
+        let bar = "            com.android.systemui.statusbar.phone.StatusBar$9@4046707\n";
+        let network = "            com.android.systemui.statusbar.policy.NetworkControllerImpl@7cd3f13\n";
+        assert_eq!(parse_demo_receivers(&dump(&format!("{bar}{network}"))), Some(false));
+        assert_eq!(parse_demo_receivers(&dump(bar)), Some(true));
+        // No receivers, or a SystemUI with no such dump: it can't be told.
+        assert_eq!(parse_demo_receivers(&dump("")), None);
+        assert_eq!(parse_demo_receivers("SERVICE com.android.systemui/.SystemUIService f59f3a3 pid=666\n  Client:\n\n"), None);
+        assert_eq!(parse_demo_mode(&dump(network)), None);
     }
 
     #[test]
@@ -463,7 +540,11 @@ esac
         let f = fixture("gfxinfo", 36, true);
         let adb = f.adb();
         let s = adb.app_frame_stats(None, false).expect("the foreground app's");
-        assert_eq!((s.package.as_str(), s.total_frames, s.janky_frames, s.p95_ms), ("com.example.app", 120, 6, Some(19.0)));
+        assert_eq!(
+            (s.stats.package.as_str(), s.stats.total_frames, s.stats.janky_frames, s.stats.p95_ms),
+            ("com.example.app", 120, 6, Some(19.0))
+        );
+        assert_eq!((s.moving.fps_moving, s.moving.idle_gaps), (Some(125.0), 1), "8 ms a frame, and a pause between two swipes");
         let gone = adb.app_frame_stats(Some("com.example.gone"), false).expect_err("not running");
         assert!(gone.contains("has no frame report"), "{gone}");
         assert!(adb.app_frame_stats(Some("a;reboot"), true).is_err());
@@ -471,8 +552,8 @@ esac
             f.shells(),
             [
                 "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true",
-                "dumpsys gfxinfo com.example.app",
-                "dumpsys gfxinfo com.example.gone",
+                "dumpsys gfxinfo com.example.app framestats",
+                "dumpsys gfxinfo com.example.gone framestats",
             ]
         );
     }
@@ -482,11 +563,31 @@ esac
         let f = fixture("gfxreset", 36, true);
         let adb = f.adb();
         let s = adb.app_frame_stats(Some("com.example.app"), true).expect("read, then reset");
-        assert_eq!(s.total_frames, 120, "the report is the one before the reset");
+        assert_eq!(s.stats.total_frames, 120, "the report is the one before the reset");
         adb.app_frame_stats(Some("com.example.gone"), true).expect_err("nothing to reset");
         assert_eq!(
             f.shells(),
-            ["dumpsys gfxinfo com.example.app", "dumpsys gfxinfo com.example.app reset", "dumpsys gfxinfo com.example.gone"]
+            [
+                "dumpsys gfxinfo com.example.app framestats",
+                "dumpsys gfxinfo com.example.app reset",
+                "dumpsys gfxinfo com.example.gone framestats"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_jank_criterion_reads_a_report_if_there_is_one_and_resets_on_ask() {
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+        let f = fixture("gfxjank", 36, true);
+        let adb = f.adb();
+        let s = adb.frame_stats_if_any("com.example.app", LIMIT).expect("reads").expect("a report");
+        assert_eq!(s.total_frames, 120);
+        assert_eq!(adb.frame_stats_if_any("com.example.gone", LIMIT), Ok(None), "no report is not an error");
+        adb.reset_frame_stats("com.example.app", LIMIT).expect("reset");
+        assert!(adb.reset_frame_stats("a;reboot", LIMIT).is_err() && adb.frame_stats_if_any("a;reboot", LIMIT).is_err());
+        assert_eq!(
+            f.shells(),
+            ["dumpsys gfxinfo com.example.app", "dumpsys gfxinfo com.example.gone", "dumpsys gfxinfo com.example.app reset"]
         );
     }
 
@@ -605,8 +706,8 @@ esac
         let held = File::create(dir.join("multiinstance.lock")).expect("lock");
         held.lock().expect("hold it");
         refused(&f, &dir, "multiinstance.lock");
-        // A PID lock whose process is alive.
-        std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
+        // A PID lock whose process is alive, and a qemu.
+        std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", crate::testing::stock_stand_in("phone"))).expect("pid lock");
         refused(&f, &dir, "hardware-qemu.ini.lock");
     }
 

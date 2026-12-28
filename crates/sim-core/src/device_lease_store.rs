@@ -183,7 +183,14 @@ impl Store {
             Err(e) => {
                 let aside = self.dir.join(format!("{TABLE}.corrupt-{}", now_ms()));
                 fs::rename(&path, &aside).map_err(UpdateError::Unavailable)?;
-                eprintln!("simee: the lease table {} doesn't parse ({e}); moved to {} and started empty", path.display(), aside.display());
+                crate::serve_log::warn(
+                    "sim_core",
+                    &format!(
+                        "simee: the lease table {} doesn't parse ({e}); moved to {} and started empty",
+                        path.display(),
+                        aside.display()
+                    ),
+                );
                 Leases::new()
             }
         };
@@ -336,7 +343,11 @@ mod tests {
             Ok(()) => "ok".to_owned(),
             Err(e) => format!("err {e}"),
         };
-        fs::write(dir.join(format!("reg-{n}")), result).expect("result");
+        // Written under another name and renamed: the parent waits for `reg-N` to exist, and a
+        // plain write creates it empty before it fills it.
+        let partial = dir.join(format!("reg-{n}.partial"));
+        fs::write(&partial, result).expect("result");
+        fs::rename(&partial, dir.join(format!("reg-{n}"))).expect("publish the result");
         while !dir.join("done").exists() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

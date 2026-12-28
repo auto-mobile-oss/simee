@@ -1,6 +1,58 @@
 //! Host thread and process operations that std and rustix don't wrap. Hole punching lives in
 //! `emu-sparse`.
 
+/// Whether the peer of a Unix stream socket has received every byte sent on it so far.
+#[cfg(target_os = "linux")]
+pub fn socket_drained(sock: std::os::fd::BorrowedFd<'_>) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let mut unread: libc::c_int = 0;
+    // SAFETY: `SIOCOUTQ` (the same number as `TIOCOUTQ`) writes one int, to `unread`.
+    if unsafe { libc::ioctl(sock.as_raw_fd(), libc::TIOCOUTQ, &raw mut unread) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // For a Unix socket this counts the memory of what is unread, not its bytes: only 0 has a meaning.
+    Ok(unread == 0)
+}
+
+/// Gives the host the memory this process freed but its allocator still holds, and returns how much
+/// went back in bytes. glibc keeps a heap per thread, so what many threads freed at once (a guest's
+/// renderer contexts at a reboot) otherwise stays resident; 0 with any other allocator, which this
+/// leaves alone.
+pub fn trim_heap() -> u64 {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let resident = || -> Option<u64> { std::fs::read_to_string("/proc/self/statm").ok()?.split(' ').nth(1)?.parse().ok() };
+        let before = resident();
+        // SAFETY: takes no pointer; it locks each heap in turn, as an allocation does.
+        unsafe { libc::malloc_trim(0) };
+        let pages = before.zip(resident()).map_or(0, |(b, a)| b.saturating_sub(a));
+        pages * rustix::param::page_size() as u64
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    0
+}
+
+/// Heaps glibc may spread this process's threads over. Its default is 8 for each CPU.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const HEAPS: libc::c_int = 8;
+
+/// Has glibc share 8 heaps between this process's threads, before it starts any. emu and its
+/// renderer run over a hundred threads, new ones each boot, and what one frees stays resident in
+/// its heap between what others still use: with the default 32 heaps of a 4 CPU host, emu grew 2 to
+/// 4 MiB at each reboot with nothing leaked, and not at all with 8. `MALLOC_ARENA_MAX` and a
+/// `GLIBC_TUNABLES` that names it still decide. Does nothing with any other allocator.
+pub fn share_heaps() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let chosen = std::env::var_os("MALLOC_ARENA_MAX").is_some()
+            || std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc.arena_max"));
+        if !chosen {
+            // SAFETY: takes no pointer; it sets a limit the allocator reads when a thread needs a heap.
+            unsafe { libc::mallopt(libc::M_ARENA_MAX, HEAPS) };
+        }
+    }
+}
+
 /// A macOS quality-of-service class for a thread. The scheduler places and clocks threads by it:
 /// a process launched from a background-clamped parent (a CI agent, a daemon) otherwise runs
 /// every thread at that parent's QoS, which keeps it on efficiency cores.
@@ -499,6 +551,8 @@ pub fn qos() -> Option<Qos> {
 /// Flush what must reach a file before calling it. Windows: `std::process::exit` (emu boots no
 /// guest there).
 pub fn exit_now(code: i32) -> ! {
+    #[cfg(all(unix, simee_profile_training))]
+    write_profile();
     #[cfg(unix)]
     // SAFETY: `_exit` takes a plain integer and never returns; it touches no Rust-owned memory,
     // and skipping destructors and exit handlers is its documented purpose.
@@ -507,6 +561,19 @@ pub fn exit_now(code: i32) -> ! {
     }
     #[cfg(not(unix))]
     std::process::exit(code)
+}
+
+/// Writes the counters of a build with `-Cprofile-generate` to `LLVM_PROFILE_FILE`. The profiler does that in an exit handler,
+/// which [`exit_now`] skips. Only the build that trains a release has this (`scripts/release/pgo.sh`); without
+/// `-Cprofile-generate` it doesn't link.
+#[cfg(all(unix, simee_profile_training))]
+fn write_profile() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> std::ffi::c_int;
+    }
+    // SAFETY: the profiler's runtime, linked in by `-Cprofile-generate`: it takes nothing, and reads only its own counters.
+    let failed = unsafe { __llvm_profile_write_file() };
+    eprintln!("emu: profile {}", if failed == 0 { "written" } else { "not written" });
 }
 
 /// Whether process `pid` exists and hasn't exited.
@@ -781,6 +848,22 @@ mod watch_imp {
 mod tests {
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_is_drained_once_the_peer_has_read_it_all() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsFd;
+        let (mut a, mut b) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let drained = |s: &std::os::unix::net::UnixStream| socket_drained(s.as_fd()).expect("ioctl");
+        assert!(drained(&a));
+        a.write_all(b"xy").expect("write");
+        assert!(!drained(&a));
+        b.read_exact(&mut [0u8; 1]).expect("read");
+        assert!(!drained(&a), "a byte is left");
+        b.read_exact(&mut [0u8; 1]).expect("read");
+        assert!(drained(&a));
+    }
 
     #[test]
     fn foreground_role_applies_and_reads_back() {

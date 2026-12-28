@@ -1,0 +1,13 @@
+Found by: coherence smc_of_untold_blocks
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -365,7 +365,7 @@ impl Cache {
+         books.change(frame);
+         let gone = books.remove_lines(&self.table, frame, lines, host);
+         // Also when `retire` took this page's blocks out before, and there is nothing left for this store to find.
+-        let told = books.owes(frame);
++        let told = !gone.is_empty();
+         if told {
+             self.tell(&mut books, host);
+         }

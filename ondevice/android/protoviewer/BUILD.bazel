@@ -1,6 +1,25 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
+load("//bazel/android:notices.bzl", "third_party_notices")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+_DEPS = [
+    "//ondevice/android/protocol",
+    "//ondevice/android/prototype-compose",
+    "//ondevice/android/prototype-map-maplibre",
+    "//ondevice/android/prototype-saved",
+    "@maven//:androidx_activity_activity_compose",
+    "@maven//:androidx_compose_foundation_foundation",
+    "@maven//:androidx_compose_material3_material3",
+    "@maven//:androidx_compose_ui_ui_test_manifest",
+    "@maven//:androidx_compose_ui_ui_tooling",
+    "@maven//:androidx_core_core_ktx",
+    "@maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+    "@maven//:com_squareup_okhttp3_okhttp",
+    "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+]
+
+# docs/bazel.md "On-device Android".
 android_app_module(
     package = "dev.jasonpearson.automobile.protoviewer",
     application_id = "dev.jasonpearson.automobile.protoviewer",
@@ -8,8 +27,7 @@ android_app_module(
     application_id_suffix = ".dev",
     test_data = ["//ondevice/android:LICENSE"],
     compose = True,
-    # AboutLibraries' notices, copied from Gradle's build by scripts/ondevice-bazel-pin.py.
-    res = ["bazel/res/raw/aboutlibraries.json"],
+    res = [":notices"],
     pseudo_locales = True,
     serialization = True,
     opt_ins = ["dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi"],
@@ -22,19 +40,37 @@ android_app_module(
         "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
         "@maven//:org_robolectric_robolectric",
     ],
-    deps = [
+    deps = _DEPS,
+)
+
+# The licenses screen's list (LicensesActivity): every Maven artifact the app packages.
+third_party_notices(
+    name = "notices",
+    licenses = [
+        "license-config/licenses/Apache-2.0.json",
+        "license-config/licenses/BSD-2-Clause.json",
+        "license-config/licenses/LicenseRef-MapLibre-Native-core.json",
+        "license-config/licenses/LicenseRef-MapLibre-Native-vendored.json",
+        "license-config/licenses/LicenseRef-MapLibre-gestures.json",
+        "license-config/licenses/LicenseRef-MapLibre-java.json",
+    ],
+    notices = "notices.json",
+    deps = _DEPS,
+)
+
+# A standalone app with no privileged code, host transport (Ktor) or media player (its privacy page
+# names what a prototype there may hold).
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":lib",
+    forbidden_groups = [
+        "androidx.media3",
+        "io.ktor",
+    ],
+    modules = [
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-map-maplibre",
         "//ondevice/android/prototype-saved",
-        "@maven//:androidx_activity_activity_compose",
-        "@maven//:androidx_compose_foundation_foundation",
-        "@maven//:androidx_compose_material3_material3",
-        "@maven//:androidx_compose_ui_ui_test_manifest",
-        "@maven//:androidx_compose_ui_ui_tooling",
-        "@maven//:androidx_core_core_ktx",
-        "@maven//:androidx_lifecycle_lifecycle_runtime_ktx",
-        "@maven//:com_squareup_okhttp3_okhttp",
-        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-        "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )

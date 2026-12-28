@@ -76,6 +76,9 @@ impl Offscreen {
     /// A device and a scene pass for it, or why there is none ("no GPU adapter: ..." on a host
     /// without one).
     pub fn new() -> Result<Offscreen, String> {
+        // The scene's shaders are WGSL. `App::compositor` registers Rune's compiler for them; a device
+        // of our own does it here.
+        wgpu::register_wgsl_compiler();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,

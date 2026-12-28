@@ -428,6 +428,48 @@ pub fn name(code: u16) -> Option<String> {
     })
 }
 
+/// The keys a test plan's `sendKeys` names, with their HID keyboard usages (page 7); a letter or a
+/// digit names itself ([`plan_usage`], [`plan_key`]).
+const PLAN_KEYS: [(&str, u32); 10] = [
+    ("enter", 0x28),
+    ("escape", 0x29),
+    ("backspace", 0x2a),
+    ("tab", 0x2b),
+    ("space", 0x2c),
+    ("delete", 0x4c),
+    ("arrow_right", 0x4f),
+    ("arrow_left", 0x50),
+    ("arrow_down", 0x51),
+    ("arrow_up", 0x52),
+];
+
+/// The HID usage of the key a plan's `sendKeys` calls `name`.
+pub fn plan_usage(name: &str) -> Option<u32> {
+    if let Some((_, usage)) = PLAN_KEYS.iter().find(|(n, _)| *n == name) {
+        return Some(*usage);
+    }
+    match name.as_bytes() {
+        [c @ b'a'..=b'z'] => Some(0x04 + u32::from(c - b'a')),
+        [c @ b'1'..=b'9'] => Some(0x1e + u32::from(c - b'1')),
+        [b'0'] => Some(0x27),
+        _ => None,
+    }
+}
+
+/// What a plan's `sendKeys` calls the key with HID usage `usage`; the inverse of [`plan_usage`].
+pub fn plan_key(usage: u32) -> Option<String> {
+    if let Some((n, _)) = PLAN_KEYS.iter().find(|(_, u)| *u == usage) {
+        return Some((*n).to_owned());
+    }
+    let c = match usage {
+        0x04..=0x1d => b'a' + (usage - 0x04) as u8,
+        0x1e..=0x26 => b'1' + (usage - 0x1e) as u8,
+        0x27 => b'0',
+        _ => return None,
+    };
+    Some(char::from(c).to_string())
+}
+
 /// The modifier key named `name` (`CTRL`, `ALT`, `SHIFT`, `META`, `FN`, `SYM`: the left key of
 /// each), or any keycode as [`keycode`] reads it (`CTRL_RIGHT`).
 pub fn modifier(name: &str) -> Result<u16, String> {

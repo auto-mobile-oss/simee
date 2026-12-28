@@ -26,18 +26,32 @@ pub const fn pci_intx_gsi(slot: u8, pin: u8) -> u32 {
 
 /// Each PCI slot's BARs sit in its own window of the PCI hole, from its start: a virtio-pci
 /// function's MSI-X BAR at the window's base, its virtio structures `0x4000` in. The guest keeps
-/// them (the VMM assigns them before boot, as on arm64).
-pub const PCI_SLOT_WINDOW: u64 = 0x1_0000;
-pub const PCI_SLOT_CFG_OFFSET: u64 = 0x4000;
-
+/// them (the VMM assigns them before boot, as on arm64). [`emu_pciaddr::slot_bars`] places them.
+///
 /// Where slot `slot`'s virtio-pci BARs go: (MSI-X BAR, virtio structures BAR).
 pub const fn pci_slot_bars(slot: u8) -> (u64, u64) {
-    let base = PCI_MEM_START + slot as u64 * PCI_SLOT_WINDOW;
-    (base, base + PCI_SLOT_CFG_OFFSET)
+    match emu_pciaddr::slot_bars(PCI_MEM_START, slot) {
+        Some(b) => (b.msix, b.cfg),
+        None => panic!("no such PCI slot"),
+    }
 }
+
+/// The goldfish pipe's registers, between the HPET and the local APIC, and its interrupt, past the
+/// PCI lines: a platform device the guest finds through an ACPI table, not a PCI function. Emu's
+/// choice (QEMU's board carries the pipe in a PCI function's BAR).
+pub const GOLDFISH_PIPE_BASE: u64 = 0xfed8_0000;
+pub const GOLDFISH_PIPE_GSI: u32 = PCI_GSI_BASE + PCI_INTX_LINES;
+/// The goldfish battery's registers and interrupt, after the pipe's and found the same way.
+pub const GOLDFISH_BATTERY_BASE: u64 = GOLDFISH_PIPE_BASE + crate::layout::GOLDFISH_PIPE_SIZE;
+pub const GOLDFISH_BATTERY_GSI: u32 = GOLDFISH_PIPE_GSI + 1;
+/// The PCI slot of the goldfish address space, which virtio leaves free, as in software mode.
+pub const GOLDFISH_AS_SLOT: u8 = 9;
 
 /// The HPET's register window.
 pub const HPET_BASE: u64 = 0xfed0_0000;
+/// Four pages below the BIOS area that KVM keeps for itself on Intel hosts (QEMU's address for
+/// them). Nothing the guest is told about sits there.
+pub const KVM_RESERVED_BASE: u64 = 0xfffb_c000;
 /// The IOAPIC's ID, and how many global system interrupts it routes.
 pub const IOAPIC_ID: u8 = 0;
 pub const IOAPIC_GSIS: u32 = 24;
@@ -57,12 +71,14 @@ pub const RESET_VALUE: u8 = 0x06;
 /// `SLP_TYP` the DSDT's `\_S5` object names: a write of `SLP_EN | SLP_TYP << 10` to PM1a control
 /// with it powers the machine off.
 pub const SLP_TYP_S5: u8 = 5;
+/// `SLP_TYP` of `\_S3`, which the DSDT names only for a guest that may sleep: suspend to RAM.
+pub const SLP_TYP_S3: u8 = 1;
 
 /// The PM timer's frequency, in hertz.
 pub const PM_TMR_HZ: u32 = 3_579_545;
 
 /// Guest page size, and the 2 MiB large page the identity map uses.
-pub const PAGE: u64 = 0x1000;
+pub const PAGE: u64 = emu_rammap::PAGE;
 pub const LARGE_PAGE: u64 = 0x20_0000;
 
 /// The GDT the kernel is entered with (a handful of descriptors).
@@ -77,21 +93,75 @@ pub const PAGE_TABLES_ADDR: u64 = 0x9000;
 pub const CMDLINE_ADDR: u64 = 0x2_0000;
 /// The legacy video and BIOS window, [`LEGACY_HOLE`] to 1 MiB: not RAM to the kernel, but backed
 /// by memory here so the VMM can put the ACPI tables in it.
-pub const LEGACY_HOLE: u64 = 0xa_0000;
+pub const LEGACY_HOLE: u64 = emu_rammap::LEGACY_HOLE;
 /// The RSDP, 16-aligned in the BIOS area a kernel without `acpi_rsdp_addr` scans (0xe0000–0xfffff),
 /// and the ACPI tables after it.
-pub const ACPI_ADDR: u64 = 0xe_0000;
+pub const ACPI_ADDR: u64 = emu_rammap::ACPI_ADDR;
 /// The first byte of the kernel's default load address (a non-relocatable kernel's
 /// `code32_start`, and the floor for any).
-pub const KERNEL_MIN_ADDR: u64 = 0x10_0000;
+pub const KERNEL_MIN_ADDR: u64 = emu_rammap::KERNEL_MIN_ADDR;
 /// The end of RAM below the PCI and APIC windows. Everything from here to 4 GiB is a hole: the
 /// IOAPIC, HPET and local APIC windows sit in it, and PCI BARs go there. Emu's choice (a guest
 /// reads the e820 map, not this constant), not stock's.
-pub const LOW_RAM_END: u64 = 0x8000_0000;
+pub const LOW_RAM_END: u64 = emu_rammap::LOW_RAM_END;
 /// The least RAM a machine takes: the kernel, its initrd and the boot structures need it.
-pub const MIN_RAM: u64 = 0x100_0000;
+pub const MIN_RAM: u64 = emu_rammap::MIN_RAM;
 /// 4 GiB: where RAM above the hole starts.
-pub const HIGH_RAM_START: u64 = 0x1_0000_0000;
+pub const HIGH_RAM_START: u64 = emu_rammap::HIGH_RAM_START;
+
+/// The GPU's host-visible memory (its shared memory BAR) and the goldfish address space's area:
+/// what they take on arm64.
+pub const GPU_SHM_LEN: u64 = crate::layout::GPU_SHM_SIZE;
+pub const AS_AREA_LEN: u64 = crate::layout::GOLDFISH_AS_AREA_SIZE;
+
+/// The PCI window above RAM, for the two regions too large for the hole below 4 GiB: the GPU's
+/// memory, then the goldfish address space's area. A PCI BAR sits at a multiple of its size, so
+/// each does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighWindow {
+    pub gpu: u64,
+    pub area: u64,
+}
+
+/// No room for the [`HighWindow`] in the guest-physical addresses the host's CPU has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "a guest with {ram_mib} MiB of RAM needs guest addresses up to {end:#x} for its graphics memory, past the {phys_bits} address bits this CPU has: give it less memory"
+)]
+pub struct NoHighWindow {
+    ram_mib: u64,
+    end: u64,
+    phys_bits: u8,
+}
+
+impl HighWindow {
+    /// The window for `ram` bytes of RAM on a CPU with `phys_bits` guest-physical address bits.
+    pub const fn above(ram: u64, phys_bits: u8) -> Result<HighWindow, NoHighWindow> {
+        let ram_end = HIGH_RAM_START.saturating_add(ram.saturating_sub(LOW_RAM_END));
+        let gpu = align_up(ram_end, GPU_SHM_LEN);
+        let w = HighWindow { gpu, area: align_up(gpu.saturating_add(GPU_SHM_LEN), AS_AREA_LEN) };
+        let end = w.area.saturating_add(AS_AREA_LEN);
+        let bits = if phys_bits > 52 { 52 } else { phys_bits };
+        if end > 1 << bits { Err(NoHighWindow { ram_mib: ram >> 20, end, phys_bits }) } else { Ok(w) }
+    }
+
+    pub const fn start(&self) -> u64 {
+        self.gpu
+    }
+
+    /// The address after the window's last byte.
+    pub const fn end(&self) -> u64 {
+        self.area + AS_AREA_LEN
+    }
+}
+
+/// `v` up to a multiple of `to` (a power of two), or the largest multiple there is.
+const fn align_up(v: u64, to: u64) -> u64 {
+    match v.checked_next_multiple_of(to) {
+        Some(v) => v,
+        None => !(to - 1),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -132,11 +202,43 @@ mod tests {
     }
 
     #[test]
+    fn the_high_window_is_above_ram_aligned_and_within_the_cpus_addresses() {
+        const GIB: u64 = 1 << 30;
+        for gib in 1..=16 {
+            let ram = gib * GIB;
+            let ram_end = if ram > LOW_RAM_END { HIGH_RAM_START + ram - LOW_RAM_END } else { HIGH_RAM_START };
+            for bits in [36, 39, 46] {
+                let w = HighWindow::above(ram, bits).unwrap_or_else(|e| panic!("{gib} GiB at {bits} bits: {e}"));
+                assert!(w.start() >= ram_end, "{gib} GiB: {w:x?} overlaps RAM up to {ram_end:#x}");
+                assert!(w.gpu.is_multiple_of(GPU_SHM_LEN) && w.area.is_multiple_of(AS_AREA_LEN), "{w:x?}");
+                assert!(w.gpu + GPU_SHM_LEN <= w.area && w.end() <= 1 << bits, "{w:x?}");
+            }
+        }
+        assert_eq!(HighWindow::above(2 * GIB, 36), Ok(HighWindow { gpu: 8 * GIB, area: 16 * GIB }));
+        // 36 bits are 64 GiB: the last RAM size that fits ends where the GPU's memory can start.
+        assert_eq!(HighWindow::above(38 * GIB, 36), Ok(HighWindow { gpu: 40 * GIB, area: 48 * GIB }));
+        let why = HighWindow::above(39 * GIB, 36).expect_err("no room").to_string();
+        assert!(why.contains("39936 MiB") && why.contains("36 address bits"), "{why}");
+        assert!(HighWindow::above(39 * GIB, 39).is_ok());
+        for (ram, bits) in [(u64::MAX, 52), (u64::MAX, 255), (GIB, 0)] {
+            assert!(HighWindow::above(ram, bits).is_err(), "{ram:#x} at {bits}");
+        }
+    }
+
+    #[test]
     fn the_device_windows_sit_in_the_hole() {
-        for base in [LAPIC_BASE, IOAPIC_BASE, HPET_BASE] {
+        for base in [LAPIC_BASE, IOAPIC_BASE, HPET_BASE, KVM_RESERVED_BASE] {
             assert!((LOW_RAM_END..HIGH_RAM_START).contains(&base), "{base:#x}");
         }
         const { assert!(PCI_MEM_START < PCI_MEM_END && PCI_MEM_END < HPET_BASE) };
+        // What the proof that slots' BARs stay in the window leaves to the layout.
+        const { assert!(PCI_MEM_START + 32 * emu_pciaddr::SLOT_WINDOW <= PCI_MEM_END) };
+        const { assert!(HPET_BASE + 0x1000 <= GOLDFISH_PIPE_BASE) };
+        const { assert!(GOLDFISH_BATTERY_BASE + crate::layout::PERIPH_SIZE <= LAPIC_BASE) };
+        const { assert!(GOLDFISH_BATTERY_GSI < IOAPIC_GSIS) };
+        for pin in 0..4 {
+            assert!((0..32).all(|slot| pci_intx_gsi(slot, pin) < GOLDFISH_PIPE_GSI), "the goldfish devices' interrupts are their own");
+        }
         const { assert!(ACPI_ADDR >= LEGACY_HOLE && ACPI_ADDR.is_multiple_of(16)) };
     }
 }

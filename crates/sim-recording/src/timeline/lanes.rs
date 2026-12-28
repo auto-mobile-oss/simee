@@ -3,9 +3,9 @@
 //!
 //! - [`View`] is the span on screen and its width: time to x and back, zoom about a point, pan.
 //! - [`Data`] is what the lanes draw, read once from a recording's tracks (`recording_events`
-//!   pages): events by lane, log times (all and errors), flows packed into rows, perf series and
-//!   attachments. It keeps no log text: a million lines are two `Vec<u64>`s.
-//! - The lane functions ([`marks`], [`flows`], [`logs`], [`spark`], [`attachments`]) turn a view
+//!   pages): events by lane, log times (all and errors), flows and signposts packed into rows, perf
+//!   series and attachments. It keeps no log text: a million lines are two `Vec<u64>`s.
+//! - The lane functions ([`marks`], [`flows`], [`signposts`], [`logs`], [`spark`], [`attachments`]) turn a view
 //!   and the data into a bounded number of primitives per column, so drawing costs the width, not
 //!   the row count. Logs are counted with two binary searches per column edge; events, flows and
 //!   samples visit only the rows that overlap the view.
@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use super::Track;
 use crate::recording::events::{Event, Flow, Sample};
 use crate::recording::manifest::Attachment;
+use crate::recording::perfetto_export::Signpost;
 use sim_core::logview::Level;
 
 /// The narrowest span the view zooms to (or the whole recording, when it is shorter).
@@ -27,7 +28,7 @@ pub const WHEEL_POINTS: f64 = 120.0;
 /// How far, in points, a press may move and still be a click, and how near the pointer an item
 /// is under it.
 pub const SLOP: f32 = 4.0;
-/// Rows the network lane packs overlapping flows into; more at once share the last.
+/// Rows the network and signposts lanes pack overlapping spans into; more at once share the last.
 pub const FLOW_ROWS: usize = 3;
 /// The perf lane's sparklines, top to bottom.
 pub const PERF_METRICS: [&str; 4] = ["frames.fps", "frames.long", "cpu.pct", "mem.footprint"];
@@ -40,7 +41,7 @@ pub const RULER_STEP_MIN: f32 = 72.0;
 pub fn height(track: Track) -> f32 {
     match track {
         Track::Video => 28.0,
-        Track::Network => 6.0 * FLOW_ROWS as f32,
+        Track::Network | Track::Signposts => 6.0 * FLOW_ROWS as f32,
         Track::Perf => 14.0 * PERF_METRICS.len() as f32,
         _ => 16.0,
     }
@@ -55,6 +56,7 @@ pub fn label(track: Track) -> &'static str {
         Track::App => "App",
         Track::Network => "Network",
         Track::Logs => "Logs",
+        Track::Signposts => "Signposts",
         Track::Perf => "Perf",
         Track::Attachments => "Attachments",
         Track::Markers => "Markers",
@@ -331,6 +333,10 @@ pub struct Data {
     pub flows: Items,
     /// Each flow's row in the network lane, by the flow's index.
     pub flow_rows: Vec<u8>,
+    /// The intervals and events of the signpost collections attached to the recording (#3305).
+    pub signposts: Items,
+    /// Each signpost's row in its lane, by its index.
+    pub signpost_rows: Vec<u8>,
     pub logs: Vec<u64>,
     /// The error and fatal lines' times, also in `logs`.
     pub log_errors: Vec<u64>,
@@ -372,6 +378,13 @@ impl Data {
         self.flows.push(Item { t, end: ns(f.end).max(t), tone: Tone::of_status(f.status), text });
     }
 
+    pub fn push_signpost(&mut self, s: &Signpost) {
+        let t = ns(s.t);
+        let still = if s.open { " (still open)" } else { "" };
+        let text = format!("{} · {}{still}", s.name, s.category);
+        self.signposts.push(Item { t, end: s.end.map_or(t, ns).max(t), tone: Tone::Plain, text });
+    }
+
     pub fn push_sample(&mut self, s: &Sample) {
         if s.v.is_finite() {
             self.perf.entry(s.m.clone()).or_default().push((ns(s.t), s.v));
@@ -388,9 +401,9 @@ impl Data {
         });
     }
 
-    /// Sorts every lane and packs the flows into rows.
+    /// Sorts every lane and packs the flows and the signposts into rows.
     pub fn finish(&mut self) {
-        for lane in [&mut self.input, &mut self.device, &mut self.app, &mut self.markers, &mut self.flows] {
+        for lane in [&mut self.input, &mut self.device, &mut self.app, &mut self.markers, &mut self.flows, &mut self.signposts] {
             lane.finish();
         }
         self.logs.sort_unstable();
@@ -399,22 +412,17 @@ impl Data {
             s.sort_by_key(|&(t, _)| t);
         }
         self.attachments.sort_by_key(|a| a.t);
-        // Greedy packing: a flow takes the first row free at its start, else the one freeing soonest.
-        let mut ends = [0u64; FLOW_ROWS];
-        let mut used = [false; FLOW_ROWS];
-        self.flow_rows = self
-            .flows
-            .items
-            .iter()
-            .map(|f| {
-                let row = (0..FLOW_ROWS)
-                    .find(|&r| !used[r] || ends[r] <= f.t)
-                    .unwrap_or_else(|| (0..FLOW_ROWS).min_by_key(|&r| ends[r]).unwrap_or(0));
-                used[row] = true;
-                ends[row] = ends[row].max(f.end.max(f.t + 1));
-                row as u8
-            })
-            .collect();
+        self.flow_rows = packed(&self.flows);
+        self.signpost_rows = packed(&self.signposts);
+    }
+
+    /// The rows a lane's items are packed into, for the lanes that pack them.
+    fn rows(&self, track: Track) -> Option<&[u8]> {
+        match track {
+            Track::Network => Some(&self.flow_rows),
+            Track::Signposts => Some(&self.signpost_rows),
+            _ => None,
+        }
     }
 
     /// An event lane's rows.
@@ -425,9 +433,29 @@ impl Data {
             Track::App => Some(&self.app),
             Track::Markers => Some(&self.markers),
             Track::Network => Some(&self.flows),
+            Track::Signposts => Some(&self.signposts),
             _ => None,
         }
     }
+}
+
+/// Greedy packing of spans by start: each takes the first row free at its start, else the one
+/// freeing soonest.
+fn packed(items: &Items) -> Vec<u8> {
+    let mut ends = [0u64; FLOW_ROWS];
+    let mut used = [false; FLOW_ROWS];
+    items
+        .items
+        .iter()
+        .map(|f| {
+            let row = (0..FLOW_ROWS)
+                .find(|&r| !used[r] || ends[r] <= f.t)
+                .unwrap_or_else(|| (0..FLOW_ROWS).min_by_key(|&r| ends[r]).unwrap_or(0));
+            used[row] = true;
+            ends[row] = ends[row].max(f.end.max(f.t + 1));
+            row as u8
+        })
+        .collect()
 }
 
 /// A dot (an instant) or a bar (a span) over columns `c0..=c1`, in sub-row `row`.
@@ -490,14 +518,24 @@ pub fn marks(view: &View, items: &Items) -> Vec<Glyph> {
 /// The network lane: per row, the columns flows cover colored by the worst status among them,
 /// run together. At most [`FLOW_ROWS`] glyphs a column.
 pub fn flows(view: &View, data: &Data) -> Vec<Glyph> {
+    spans(view, &data.flows, &data.flow_rows)
+}
+
+/// The signposts lane: per row, the columns intervals and events cover, run together.
+pub fn signposts(view: &View, data: &Data) -> Vec<Glyph> {
+    spans(view, &data.signposts, &data.signpost_rows)
+}
+
+/// A lane of spans packed into `rows`.
+fn spans(view: &View, items: &Items, rows: &[u8]) -> Vec<Glyph> {
     let cols = view.columns();
     let mut cells = vec![vec![None; cols]; FLOW_ROWS];
-    let range = data.flows.around(view.t0, view.t1);
-    for (i, f) in data.flows.items[range.clone()].iter().enumerate() {
+    let range = items.around(view.t0, view.t1);
+    for (i, f) in items.items[range.clone()].iter().enumerate() {
         if f.end < view.t0 || (f.end == view.t0 && f.end > f.t) {
             continue;
         }
-        let row = usize::from(data.flow_rows.get(range.start + i).copied().unwrap_or(0)).min(FLOW_ROWS - 1);
+        let row = usize::from(rows.get(range.start + i).copied().unwrap_or(0)).min(FLOW_ROWS - 1);
         let last = if f.end > f.t { f.end - 1 } else { f.t };
         for cell in &mut cells[row][view.clamp_column(f.t)..=view.clamp_column(last)] {
             worst(cell, f.tone);
@@ -610,7 +648,7 @@ pub fn attachments(view: &View, data: &Data) -> Vec<Bar> {
 pub enum Target {
     /// A time with nothing on it.
     Time,
-    /// Row `.1` of an event lane or the network lane.
+    /// Row `.1` of an event lane, the network lane or the signposts lane.
     Row(Track, usize),
     /// Log lines in a column.
     Logs { lines: u32, errors: u32 },
@@ -647,7 +685,7 @@ pub fn clock(t: u64, step: u64) -> String {
     out
 }
 
-/// The item of `track` under `x` (and `fy`, 0 to 1 down the lane, for the network lane's row and
+/// The item of `track` under `x` (and `fy`, 0 to 1 down the lane, for a packed lane's row and
 /// the perf lane's metric): the nearest within [`SLOP`] points, else just the time.
 pub fn hit(view: &View, data: &Data, track: Track, x: f32, fy: f32) -> Hit {
     let t = view.t_at(x);
@@ -657,15 +695,16 @@ pub fn hit(view: &View, data: &Data, track: Track, x: f32, fy: f32) -> Hit {
     let time = || Hit { track, t, text: clock(t, step), target: Target::Time };
     match track {
         Track::Video => at(format!("Frame at {}", clock(t, step)), Target::Time),
-        Track::Input | Track::Device | Track::App | Track::Markers | Track::Network => {
+        Track::Input | Track::Device | Track::App | Track::Markers | Track::Network | Track::Signposts => {
             let Some(items) = data.items(track) else { return time() };
-            let want_row = (track == Track::Network).then(|| ((fy.clamp(0.0, 0.999) * FLOW_ROWS as f32) as u8).min(FLOW_ROWS as u8 - 1));
+            let rows = data.rows(track);
+            let want_row = rows.map(|_| ((fy.clamp(0.0, 0.999) * FLOW_ROWS as f32) as u8).min(FLOW_ROWS as u8 - 1));
             let range = items.around(lo, hi);
             let near = items.items[range.clone()]
                 .iter()
                 .enumerate()
                 .map(|(i, it)| (range.start + i, it))
-                .filter(|(i, it)| it.end.max(it.t) >= lo && want_row.is_none_or(|r| data.flow_rows.get(*i) == Some(&r)))
+                .filter(|(i, it)| it.end.max(it.t) >= lo && want_row.is_none_or(|r| rows.and_then(|rows| rows.get(*i)) == Some(&r)))
                 .min_by_key(|(_, it)| if t < it.t { it.t - t } else { t.saturating_sub(it.end) });
             let Some((i, it)) = near else { return time() };
             let others = items.items[range].iter().filter(|o| o.end.max(o.t) >= lo).count().saturating_sub(1);
@@ -673,7 +712,7 @@ pub fn hit(view: &View, data: &Data, track: Track, x: f32, fy: f32) -> Hit {
             if it.end > it.t {
                 text.push_str(&format!(" for {}", span_label(it.end - it.t)));
             }
-            if others > 0 && track != Track::Network {
+            if others > 0 && rows.is_none() {
                 text.push_str(&format!(" (+{others} near)"));
             }
             let seek = if it.t <= t && t <= it.end { t } else { it.t };

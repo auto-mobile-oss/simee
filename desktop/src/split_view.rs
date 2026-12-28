@@ -546,8 +546,10 @@ fn park(s: &mut State) {
     if s.live.is_none() && s.screen.is_none() && !s.offline_screen {
         return;
     }
-    if let Some((button, _)) = s.held.take() {
-        s.live.iter().for_each(|l| l.button(button, Direction::Up));
+    if let Some((button, _)) = s.held.take()
+        && let Some(l) = &s.live
+    {
+        crate::controls::press(l, &mut s.status, button, Direction::Up);
     }
     crate::stylus_off(s);
     s.live.iter().for_each(|l| {
@@ -583,8 +585,10 @@ fn unpark(s: &mut State, mut p: Popped) {
         p.let_go();
     }
     if !s.offline {
-        if let Some((button, _)) = s.held.take() {
-            s.live.iter().for_each(|l| l.button(button, Direction::Up));
+        if let Some((button, _)) = s.held.take()
+            && let Some(l) = &s.live
+        {
+            crate::controls::press(l, &mut s.status, button, Direction::Up);
         }
         crate::stylus_off(s);
         // What the window showed and no pane does: paused (Android) or closed (iOS), as a

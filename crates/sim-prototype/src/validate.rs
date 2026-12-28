@@ -232,7 +232,8 @@ pub(crate) fn effect_uses(node: &Map<String, Value>, contract: &Contract) -> (us
     (total, animated)
 }
 
-pub(crate) fn icon_names() -> &'static BTreeSet<String> {
+/// Every name an `iconName` slot accepts, sorted.
+pub fn icon_names() -> &'static BTreeSet<String> {
     static NAMES: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         contract()

@@ -723,8 +723,7 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
                         AudioFate::Absent => Vec::new(),
                         AudioFate::Kept(why) => vec![why.clone()],
                         AudioFate::Muxed(warnings) => {
-                            m.audio =
-                                Some(Audio { state: VideoState::Webm, codec: "opus".into(), bitrate_bps: 48_000, ..Audio::default() });
+                            m.audio = Some(Audio::in_webm(m.audio.as_ref()));
                             warnings.clone()
                         }
                         AudioFate::Dropped(why) => {
@@ -802,11 +801,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
                     if let Some(v) = m.video.as_mut().filter(|_| bytes > 0) {
                         v.bytes = bytes;
                     }
-                    m.audio = if matches!(fate, AudioFate::Muxed(_)) {
-                        Some(Audio { state: VideoState::Webm, codec: "opus".into(), bitrate_bps: 48_000, ..Audio::default() })
-                    } else {
-                        None
-                    };
+                    m.audio = if matches!(fate, AudioFate::Muxed(_)) { Some(Audio::in_webm(m.audio.as_ref())) } else { None };
                     m.warnings.retain(|w| !w.starts_with(AUDIO_KEPT));
                     for w in warnings {
                         if !m.warnings.contains(&w) {
@@ -956,14 +951,13 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
     let _ = fs::remove_dir_all(dir.join(WORK));
     let work = dir.join(WORK);
     fs::create_dir_all(&work).map_err(|e| format!("{WORK}: {e}"))?;
-    let runs = concat_runs(&dir.join("video"), &work)?;
-    let list = work.join("list.ffconcat");
+    let video = dir.join("video");
+    let runs = concat_runs(&video, &work)?;
+    let list;
     let input = match runs.as_slice() {
         [one] => Input::File(one),
         many => {
-            let files: Vec<String> = many.iter().map(|p| p.display().to_string()).collect();
-            let text = sim_recording::playback::ffconcat_list(&files, &run_starts(&dir.join("video")));
-            fs::write(&list, text).map_err(|e| format!("list.ffconcat: {e}"))?;
+            list = write_list(&video, many, &work)?;
             Input::Concat(&list)
         }
     };
@@ -1003,6 +997,20 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
     Ok((bytes, fate))
 }
 
+/// The `.ffconcat` list of `files`, the runs [`concat_runs`] wrote of `video/`.
+fn write_list(video: &Path, files: &[PathBuf], work: &Path) -> Result<PathBuf, String> {
+    let files: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+    let list = work.join("list.ffconcat");
+    fs::write(&list, sim_recording::playback::ffconcat_list(&files, &run_starts(video))).map_err(|e| format!("list.ffconcat: {e}"))?;
+    Ok(list)
+}
+
+/// `video/`'s segments as one `.ffconcat` input with its files in `work`, for a reader of a
+/// recording whose picture changed size.
+pub(crate) fn concat_list(video: &Path, work: &Path) -> Result<PathBuf, String> {
+    write_list(video, &concat_runs(video, work)?, work)
+}
+
 /// Whether `file` is the recording's WebM ([`webm::check`]).
 pub(crate) fn verify(file: &Path, span_ns: u64, offset_ns: u64, frame_interval_ns: u64) -> Result<(), String> {
     let f = File::open(file).map_err(|e| format!("webm_missing: {e}"))?;
@@ -1028,7 +1036,7 @@ fn concat_runs(video: &Path, work: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// The index's runs in order: each init segment with the media segments that need it.
-fn index_runs(video: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+pub(crate) fn index_runs(video: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
     let index = fs::read_to_string(video.join("index.jsonl")).map_err(|e| format!("index.jsonl: {e}"))?;
     let mut runs: Vec<(String, Vec<String>)> = Vec::new();
     let mut current = String::new();

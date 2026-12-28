@@ -72,12 +72,14 @@
     }
 
     extension PrototypePlatformRegistry {
-        /// Production modules for the injected agent and ProtoViewer. Location checks the host's
+        /// Production modules for the injected agent and a saved prototype's own app. Location checks the host's
         /// usage description before accessing its source and prompts only for an explicit request.
-        /// Device status modules need no permission, entitlement or Info.plist key.
+        /// Device status modules need no permission, entitlement or Info.plist key. Media players
+        /// play what this process was sent.
         static func feedbackModules(
             secureStorage: (any PrototypeSecureValueStore)? = nil,
-            includePermissions: Bool = true
+            includePermissions: Bool = true,
+            deviceMedia: PrototypeDeviceMedia? = nil
         )
             -> PrototypePlatformRegistry
         {
@@ -98,7 +100,11 @@
                 permissionAuthorities: includePermissions ? FrameworkPrototypePermissionAuthority
                     .hostAuthorities() : [:],
                 biometric: LAContextPrototypeBiometricSource(),
-                secureStorage: secureStorage
+                secureStorage: secureStorage,
+                auth: KeychainPrototypeSecureValueStore.authSessions(),
+                share: UIKitShareSheet(),
+                media: PrototypeMediaModule(engine: AVPlayerPrototypeVideoEngine(), library: .shared),
+                deviceMedia: deviceMedia
             )
         }
     }

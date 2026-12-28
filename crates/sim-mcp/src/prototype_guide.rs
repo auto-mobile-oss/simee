@@ -1,7 +1,8 @@
 //! The prototype authoring guide: what a spec can say (its fields, node kinds, actions, events and
 //! platform modules, which runtime supports each) printed from `sim-prototype`'s contract, so it
 //! cannot go stale, and starter specs for common screens. Both are resources
-//! (`simee://prototype/guide`, `simee://prototype/starters/{name}`), outside `tools/list` and its
+//! (`simee://prototype/guide`, `simee://prototype/starters/{name}`), as is the lookup of the icon
+//! names a spec can use (`simee://prototype/icons?query=…`), outside `tools/list` and its
 //! size budget. A test generates the guide from a changed contract and checks that it changes with it.
 
 use std::fmt::Write as _;
@@ -12,6 +13,23 @@ use serde_json::Value;
 pub const GUIDE: &str = "simee://prototype/guide";
 /// What a starter's URI starts with.
 pub const STARTER_PREFIX: &str = "simee://prototype/starters/";
+
+/// The icon names a spec can use, looked up with `?query=<substring>`.
+pub const ICONS: &str = "simee://prototype/icons";
+/// The same under AutoMobile's name, which the validator's unknown icon error gives: its messages
+/// are AutoMobile's word for word (#4964).
+pub const ICONS_ALIAS: &str = "automobile:prototype/icons";
+/// The most icon names one lookup answers, as AutoMobile's.
+pub const ICON_LOOKUP_LIMIT: usize = 100;
+
+/// The icon names that contain `query` in any case, as AutoMobile answers them; an empty query
+/// matches nothing.
+pub fn icons(query: &str) -> Value {
+    let needle = query.trim().to_lowercase();
+    let found: Vec<&String> = sim_prototype::validate::icon_names().iter().filter(|n| !needle.is_empty() && n.contains(&needle)).collect();
+    let names = &found[..found.len().min(ICON_LOOKUP_LIMIT)];
+    serde_json::json!({"query": query, "total": found.len(), "truncated": found.len() > names.len(), "names": names})
+}
 
 /// A starter spec: a complete, valid prototype to show, patch or take apart.
 pub struct Starter {

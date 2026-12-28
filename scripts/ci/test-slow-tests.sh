@@ -79,7 +79,8 @@ check "the written baseline accepts the report" 0 "" --report "$data/junit-slow.
 check "--flaky on a report with none says so" 0 "\(0 of 7 run\)" --flaky --report "$data/junit-real.xml"
 check "--flaky lists the test that passed on its retry" 0 'flk tests::passes_on_retry`' --flaky --report "$data/junit-flaky.xml"
 out=$(slow --flaky --report "$data/junit-flaky.xml")
-if grep -q "1 of 3 run" <<<"$out" && ! grep -q "always_fails" <<<"$out" && ! grep -q "steady" <<<"$out"; then
+flaky_part=$(sed -n '/passed only on a retry (/,$p' <<<"$out")
+if grep -q "1 of 3 run" <<<"$flaky_part" && ! grep -q "always_fails" <<<"$flaky_part" && ! grep -q "steady" <<<"$out"; then
   echo "ok   a test that failed every try is not flaky"
 else
   echo "FAIL --flaky output: $out"
@@ -91,6 +92,23 @@ if grep -q '^::warning title=Flaky test::flk tests::passes_on_retry' <<<"$out" &
   echo "ok   the flaky ::warning:: only under GITHUB_ACTIONS"
 else
   echo "FAIL flaky ::warning::"
+  fails=$((fails + 1))
+fi
+# A test that failed every try gets the annotation stale_base.py compares (#4324): its name alone.
+if [ "$(grep '^::error' <<<"$out")" = "::error title=failed test::flk tests::always_fails" ] && ! grep -q '^::error' <<<"$out2" &&
+  grep -q 'Failed tests (1 of 3 run)' <<<"$out2"; then
+  echo "ok   a failed test is listed, with an ::error:: only under GITHUB_ACTIONS"
+else
+  echo "FAIL failed test ::error::: $out"
+  fails=$((fails + 1))
+fi
+sed 's/<failure /<error /; s/<\/failure>/<\/error>/' "$data/junit-flaky.xml" >"$work/error.xml"
+check "a test that could not start counts as failed" 0 "Failed tests \(1 of 3 run\)" --flaky --report "$work/error.xml"
+out=$(GITHUB_ACTIONS=true slow --flaky --report "$data/junit-real.xml")
+if ! grep -qE '^::|Failed tests' <<<"$out"; then
+  echo "ok   a green report names no failed test"
+else
+  echo "FAIL a green report: $out"
   fails=$((fails + 1))
 fi
 check "--flaky on a missing report exits 2" 2 "cannot read the JUnit report" --flaky --report "$work/missing.xml"
@@ -115,7 +133,8 @@ cp "$data/junit-flaky.xml" "$work/run1.xml"
 out=$(GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$summary" bash "$wrap" "$work/run1.xml")
 rc=$?
 if [ "$rc" = 0 ] && grep -q '^::warning title=Flaky test::flk tests::passes_on_retry' <<<"$out" &&
-  grep -q 'flk tests::passes_on_retry' "$summary" && ! grep -q '^::warning' "$summary" && [ ! -e "$work/run1.xml" ]; then
+  grep -q '^::error title=failed test::flk tests::always_fails$' <<<"$out" && grep -q 'flk tests::always_fails' "$summary" &&
+  grep -q 'flk tests::passes_on_retry' "$summary" && ! grep -q '^::' "$summary" && [ ! -e "$work/run1.xml" ]; then
   echo "ok   the wrapper annotates, writes the summary, exits 0 and consumes the report"
 else
   echo "FAIL the wrapper on a flaky report: exit $rc: $out"

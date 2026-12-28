@@ -15,6 +15,7 @@ allow = [
   { files = "crates/emu-hvf/**", why = "Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`" },
   { files = "crates/emu-kvm/**", why = "Linux KVM" },
   { files = "crates/emu-whpx/**", why = "the Windows Hypervisor Platform" },
+  { files = "crates/emu-x86run/**", why = "simee's own x86-64 CPU: the code cache's two mappings, vCPU areas, entering translated code, its fault handler, raw guest memory" },
   { files = "crates/emu-gfxstream/**", why = "the renderer's FFI" },
   { files = "crates/sim-winpipe/**", why = "Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects" },
   { files = "crates/sim-hostclock/**", why = "on macOS, one call each: clock_gettime(CLOCK_UPTIME_RAW) for the uptime clock, clock_gettime(CLOCK_MONOTONIC_RAW) for the continuous clock, and mach_timebase_info" },
@@ -22,7 +23,19 @@ allow = [
   { files = "crates/sim-encode/src/openh264.rs", why = "one OpenH264 `SetOption` call: a runtime bitrate change" },
   { files = "crates/emu-sparse/src/{macos,windows}.rs", why = "macOS: fcntl(F_PUNCHHOLE) and getattrlist for a file's private size; Windows: DeviceIoControl and GetFileInformationByHandleEx (FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA, FILE_STANDARD_INFO's allocation size)" },
   { files = "desktop/src/{surface,app_id}.rs", why = "the zero-copy bridge; one Windows shell call, the AppUserModelID" },
+  { files = "docs/research/x86-translator/*.rs", why = "an experiment nothing links: the machine code a CPU translator would emit, timed on a hosted runner" },
   { files = "crates/sim-camera/src/{avf,mf,v4l2}.rs", why = "AVFoundation capture; Windows Media Foundation capture, device notifications and the camera privacy keys (COM and registry calls); V4L2 ioctls" },
+]
+
+# simee's cache and locks have one resolver, so SIMEE_CACHE_DIR and SIMEE_RUN_DIR move all of them (#5611).
+[[forbid]]
+id = "cache-paths"
+why = "ask `sim_core::dirs` for the cache or the locks' directory: a path spelled out here is one SIMEE_CACHE_DIR and SIMEE_RUN_DIR don't move"
+files = ["**/*.rs"]
+pattern = '^\s*[^/\s][^/]*"[^"]*Library/Caches/simee'
+allow = [
+  { files = "crates/sim-core/src/dirs.rs", why = "the resolver" },
+  { files = "apps/simee/tests/dirs.rs", why = "its test" },
 ]
 
 # Dropping `[lints] workspace = true` for a crate's own table drops the workspace's
@@ -33,7 +46,7 @@ why = "use `[lints] workspace = true`; a crate with its own lint table must be l
 files = ["**/Cargo.toml"]
 pattern = '^\[lints\.'
 allow = [
-  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-whpx,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
+  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-whpx,emu-x86run,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
   { files = "apps/emu/Cargo.toml", why = "an unsafe boundary: `shutdown_signals` and the console control handler" },
   { files = "{desktop,website}/Cargo.toml", why = "a separate workspace with its own lints (desktop/ has the zero-copy bridge)" },
 ]
@@ -61,7 +74,7 @@ at = [
 
 [[agree]]
 id = "rune-rev"
-why = "bump every Rune rev together, in desktop/ and website/ (and every [patch.crates-io] entry)"
+why = "bump every Rune rev together, in desktop/ and website/"
 at = [
   { file = "desktop/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
   { file = "website/Cargo.toml", pattern = 'rune.*rev = "([0-9a-f]+)"' },
@@ -73,7 +86,7 @@ at = [
 id = "typos"
 why = "CI and the cloud setup lint with one version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = 'typos@([\d.]+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = 'typos@([\d.]+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^TYPOS_V=(.+)' },
 ]
 
@@ -81,7 +94,7 @@ at = [
 id = "shfmt"
 why = "CI and the cloud setup format with one version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = 'shfmt@([\d.]+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = 'shfmt@([\d.]+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^SHFMT_V=(.+)' },
 ]
 
@@ -89,7 +102,7 @@ at = [
 id = "shellcheck"
 why = "CI and the cloud setup lint with one version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = '^\s*SHELLCHECK_VERSION: (\S+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = '^\s*SHELLCHECK_VERSION: (\S+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^SHELLCHECK_V=(.+)' },
 ]
 
@@ -97,7 +110,7 @@ at = [
 id = "actionlint"
 why = "CI and the cloud setup lint with one version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = '^\s*ACTIONLINT_VERSION: (\S+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = '^\s*ACTIONLINT_VERSION: (\S+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^ACTIONLINT_V=(.+)' },
 ]
 
@@ -105,7 +118,7 @@ at = [
 id = "actionlint-sha256"
 why = "the tarball's checksum goes with its version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = '^\s*ACTIONLINT_SHA256: (\S+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = '^\s*ACTIONLINT_SHA256: (\S+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^ACTIONLINT_SHA_AMD64=(.+)' },
 ]
 

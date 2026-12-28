@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_SERVICES: usize = 16;
 pub const MAX_CHARACTERISTICS: usize = 32;
 pub const MAX_VALUE: usize = 512;
+/// The longest description, as JSON, a console command carries: more than the limits above need.
+pub const MAX_DESCRIPTION: usize = 1 << 20;
 /// The ATT MTU this server offers.
 pub const SERVER_MTU: u16 = 247;
 /// The default ATT MTU before an exchange.
@@ -33,7 +35,7 @@ impl Uuid {
     pub fn parse(s: &str) -> Result<Uuid, String> {
         let t = s.trim();
         let t = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
-        let bad = || format!("{s:?} is not a UUID (4 or 8 hex digits, or 8-4-4-4-12)");
+        let bad = || format!("{:?} is not a UUID (4 or 8 hex digits, or 8-4-4-4-12)", head(s));
         if t.len() == 36 {
             let dashes = [8, 13, 18, 23];
             if !dashes.iter().all(|&i| t.as_bytes()[i] == b'-') {
@@ -96,6 +98,7 @@ impl fmt::Display for Uuid {
 
 /// One characteristic as a caller describes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Characteristic {
     pub uuid: String,
     /// Any of `read`, `write`, `write_no_response`, `notify`, `indicate`.
@@ -107,6 +110,7 @@ pub struct Characteristic {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Service {
     pub uuid: String,
     #[serde(default)]
@@ -114,6 +118,7 @@ pub struct Service {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Advertise {
     /// Whether a central may connect (default true).
     #[serde(default = "yes")]
@@ -138,9 +143,13 @@ impl Default for Advertise {
 
 /// A peripheral's whole description.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Peripheral {
     /// The complete local name in the advertisement.
     pub name: String,
+    /// Its public address (`F0:F1:F2:F3:F4:F5`); `None`: one made from the device's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     #[serde(default)]
     pub services: Vec<Service>,
     #[serde(default)]
@@ -156,24 +165,34 @@ pub fn properties_byte(names: &[String]) -> Result<u8, String> {
         let (_, bit) = PROPS
             .iter()
             .find(|(p, _)| p == n)
-            .ok_or_else(|| format!("unknown property {n:?}: use read, write, write_no_response, notify or indicate"))?;
+            .ok_or_else(|| format!("unknown property {:?}: use read, write, write_no_response, notify or indicate", head(n)))?;
         b |= bit;
     }
     Ok(b)
+}
+
+/// The start of a caller's text, for an error to quote: a value can be a megabyte.
+fn head(s: &str) -> String {
+    s.chars().take(64).collect()
+}
+
+/// `b` as [`parse_hex`] reads it.
+pub fn to_hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Hex (`0a1b`, optional spaces) to bytes.
 pub fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
     let h: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     if !h.len().is_multiple_of(2) || !h.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("{s:?} is not hex bytes (an even number of hex digits)"));
+        return Err(format!("{:?} is not hex bytes (an even number of hex digits)", head(s)));
     }
-    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).map_err(|_| format!("{s:?} is not hex bytes"))).collect()
+    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).map_err(|_| format!("{:?} is not hex bytes", head(s)))).collect()
 }
 
 impl Peripheral {
-    /// Checks the description: limits, UUIDs, properties, values, interval, and that the
-    /// advertisement fits its 31 bytes.
+    /// Checks the description: limits, address, UUIDs (a characteristic's names it, so each is
+    /// given once), properties, values, interval, and that the advertisement fits its 31 bytes.
     pub fn validate(&self) -> Result<(), String> {
         if self.name.is_empty() {
             return Err("name is required".into());
@@ -187,13 +206,23 @@ impl Peripheral {
         if !(20..=10240).contains(&self.advertise.interval_ms) {
             return Err("advertise.interval_ms is 20 to 10240".into());
         }
+        if let Some(a) = &self.address
+            && crate::netsim::parse_address(a)? == [0; 6]
+        {
+            return Err("address can't be all zeros".into());
+        }
+        let mut seen = Vec::new();
         for s in &self.services {
             Uuid::parse(&s.uuid)?;
             if s.characteristics.len() > MAX_CHARACTERISTICS {
                 return Err(format!("service {}: at most {MAX_CHARACTERISTICS} characteristics", s.uuid));
             }
             for c in &s.characteristics {
-                Uuid::parse(&c.uuid)?;
+                let uuid = Uuid::parse(&c.uuid)?;
+                if seen.contains(&uuid) {
+                    return Err(format!("characteristic {uuid} is there twice: each UUID names one"));
+                }
+                seen.push(uuid);
                 let p = properties_byte(&c.properties)?;
                 if p == 0 {
                     return Err(format!("characteristic {}: properties is empty", c.uuid));
@@ -331,6 +360,31 @@ impl Gatt {
 
     pub fn mtu(&self) -> u16 {
         self.mtu
+    }
+
+    /// Starts over for a new connection: the default MTU and no subscriptions, which never outlive
+    /// one. Values stay, a central's writes included.
+    pub fn new_connection(&mut self) {
+        self.mtu = DEFAULT_MTU;
+        for a in self.attrs.iter_mut().filter(|a| matches!(a.kind, Kind::Cccd)) {
+            a.value = vec![0, 0];
+        }
+    }
+
+    /// `p`'s services (the description this table was made from) with their values as they are now.
+    pub fn services(&self, p: &Peripheral) -> Vec<Service> {
+        let mut values = self.attrs.iter().filter(|a| matches!(a.kind, Kind::CharValue { .. })).map(|a| to_hex(&a.value));
+        let mut out = p.services.clone();
+        for c in out.iter_mut().flat_map(|s| &mut s.characteristics) {
+            c.value = values.next().unwrap_or_default();
+        }
+        out
+    }
+
+    /// The characteristics the central subscribed to.
+    pub fn subscribed(&self) -> Vec<String> {
+        let on = |w: &&[Attr]| matches!(w[1].kind, Kind::Cccd) && w[1].value[0] & 3 != 0;
+        self.attrs.windows(2).filter(on).map(|w| w[0].ty.to_string()).collect()
     }
 
     /// Sets a characteristic's value; false for a handle that isn't one.
@@ -577,7 +631,7 @@ mod tests {
                     characteristics: vec![Characteristic { uuid: "2A00".into(), properties: vec!["write".into()], value: String::new() }],
                 },
             ],
-            advertise: Advertise::default(),
+            ..Default::default()
         }
     }
 
@@ -623,6 +677,17 @@ mod tests {
         p.advertise.interval_ms = 5;
         assert!(p.validate().unwrap_err().contains("interval_ms"));
         assert!(Peripheral::default().validate().is_err());
+        let mut p = battery();
+        p.services[1].characteristics[0].uuid = "00002A19-0000-1000-8000-00805f9b34fb".into();
+        assert!(p.validate().unwrap_err().contains("2a19 is there twice"));
+        for (address, ok) in [("F0:F1:F2:F3:F4:F5", true), ("00:00:00:00:00:00", false), ("F0F1", false)] {
+            assert_eq!(Peripheral { address: Some(address.into()), ..battery() }.validate().is_ok(), ok, "{address}");
+        }
+        // A caller's megabyte isn't quoted back.
+        assert!(parse_hex(&"z".repeat(1 << 20)).unwrap_err().len() < 200);
+        // A misspelled field is an error, not a value left out.
+        let e = serde_json::from_str::<Characteristic>(r#"{"uuid": "2A19", "initialValue": "5a"}"#).unwrap_err();
+        assert!(e.to_string().contains("initialValue"));
         battery().validate().unwrap();
     }
 
@@ -662,6 +727,23 @@ mod tests {
         assert!(g.set_value(3, &[0x50]));
         assert_eq!(g.notification(3), Some(vec![0x1B, 3, 0, 0x50]));
         assert!(!g.set_value(1, &[0]));
+    }
+
+    #[test]
+    fn a_new_connection_keeps_values_and_drops_subscriptions() {
+        let mut g = Gatt::new(&battery()).unwrap();
+        assert!(g.subscribed().is_empty());
+        g.handle(&[0x02, 0x00, 0x02]);
+        g.handle(&[0x12, 4, 0, 1, 0]);
+        let w = g.value_handle("2a00").unwrap();
+        g.handle(&[0x12, w as u8, 0, 7, 8]);
+        assert_eq!((g.subscribed(), g.mtu()), (vec!["2a19".to_owned()], 247));
+        g.new_connection();
+        assert_eq!((g.subscribed(), g.mtu()), (Vec::<String>::new(), 23));
+        assert_eq!(g.notification(3), None);
+        let now = g.services(&battery());
+        assert_eq!((now[0].characteristics[0].value.as_str(), now[1].characteristics[0].value.as_str()), ("5a", "0708"));
+        assert_eq!(now[1].characteristics[0].properties, ["write"]);
     }
 
     #[test]

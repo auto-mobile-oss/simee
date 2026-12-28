@@ -24,7 +24,7 @@ use emu_hvf::GuestRam;
 pub use emu_whpx::Error;
 use emu_whpx::{ApicMode, Canceler, Exit, LongMode, Partition, Register, Table, Vcpu};
 
-use super::ApicInfo;
+use super::{ApicInfo, Eoi};
 use crate::vcpu::{Cpus, ForceExit, StopReason};
 use crate::x86::boot::{LongModeState, Segment};
 use crate::x86::inject::{self, Inject};
@@ -35,9 +35,6 @@ const CANCEL_RETRY: Duration = Duration::from_millis(5);
 /// IA32_APIC_BASE: the BSP flag and the global enable, at the architectural base.
 const APIC_BASE_BSP: u64 = 1 << 8;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
-
-/// What the IOAPIC calls with the vector of a level-triggered interrupt the guest has EOI'd.
-pub type Eoi = Arc<dyn Fn(u8) + Send + Sync>;
 
 pub struct Hypervisor {
     partition: Arc<Partition>,
@@ -59,6 +56,12 @@ impl Hypervisor {
     /// Maps `ram` at its base; the partition keeps it alive.
     pub fn map_ram(&self, ram: &Arc<GuestRam>) -> Result<(), Error> {
         self.partition.map_ram(ram)
+    }
+
+    /// How many bits a guest-physical address has here: the least an x86_64 CPU has, until the
+    /// platform is asked.
+    pub fn guest_phys_bits(&self) -> u8 {
+        36
     }
 
     pub fn interrupt_controller(&self) -> ApicInfo {
@@ -157,7 +160,8 @@ struct WhpxInject {
 }
 
 impl Inject for WhpxInject {
-    fn inject(&self, irq: inject::Interrupt) {
+    /// Always yes: WHPX doesn't say whether a CPU took it.
+    fn inject(&self, irq: inject::Interrupt) -> bool {
         let delivery = match irq.delivery {
             inject::Delivery::Fixed => emu_whpx::Delivery::Fixed,
             inject::Delivery::LowestPriority => emu_whpx::Delivery::LowestPriority,
@@ -167,7 +171,7 @@ impl Inject for WhpxInject {
                 if self.dropped.fetch_add(1, Ordering::Relaxed) == 0 {
                     eprintln!("emu: an interrupt with delivery mode {other:?} has no WHPX delivery; dropped");
                 }
-                return;
+                return true;
             }
         };
         let i =
@@ -177,6 +181,7 @@ impl Inject for WhpxInject {
         {
             eprintln!("emu: vector {:#x}: {e}", irq.vector);
         }
+        true
     }
 }
 

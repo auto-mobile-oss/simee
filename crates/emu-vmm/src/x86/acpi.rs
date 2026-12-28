@@ -14,9 +14,10 @@
 //! the HPET table is IA-PC HPET Specification 1.0a.
 use crate::acpi::{DEVICE, EXT, NAME, ROOT, SCOPE, ZERO, buffer, byte, dword, name, name_seg, pkg, table};
 use crate::x86::layout::{
-    ACPI_ADDR, HPET_BASE, HPET_TIMERS, IOAPIC_BASE, IOAPIC_ID, LAPIC_BASE, PCI_MEM_END, PCI_MEM_START, PM_TMR, PM1A_CNT, PM1A_EVT,
-    RESET_PORT, RESET_VALUE, SCI_IRQ, SLP_TYP_S5, pci_intx_gsi,
+    ACPI_ADDR, HPET_BASE, HPET_TIMERS, HighWindow, IOAPIC_BASE, IOAPIC_ID, LAPIC_BASE, PCI_MEM_END, PCI_MEM_START, PM_TMR, PM1A_CNT,
+    PM1A_EVT, RESET_PORT, RESET_VALUE, SCI_IRQ, SLP_TYP_S3, SLP_TYP_S5, pci_intx_gsi,
 };
+use crate::x86::rtc::{MDAY_ALARM, MONTH_ALARM};
 use crate::x86::uart::{COM1, COM1_IRQ};
 
 /// The most CPUs: APIC IDs are one byte in the MADT's local APIC entries and 0xff is broadcast.
@@ -27,6 +28,10 @@ pub const MAX_CPUS: u32 = 254;
 pub struct AcpiConfig {
     /// Enabled CPUs, with APIC IDs `0..cpus`.
     pub cpus: u32,
+    /// The PCI window above RAM, when a function has a BAR there.
+    pub high: Option<HighWindow>,
+    /// The guest may suspend to RAM: the DSDT names `\_S3`, and the FADT the CMOS bytes that let an alarm be more than a day ahead.
+    pub sleep: bool,
     /// Further tables (an SSDT for a device the board doesn't have built in), each a complete
     /// table with its header, listed in the XSDT after the built-in ones.
     pub extra: Vec<Vec<u8>>,
@@ -81,9 +86,9 @@ fn facs() -> Vec<u8> {
     t
 }
 
-/// The COM1 device, modeled on QEMU's `pc` DSDT (`hw/i386/acpi-build.c`, `build_isa_devices_aml`);
-/// the bytes are not yet diffed against a running stock emulator's DSDT (stock encodes `_UID` as
-/// OneOp and may add `_STA`), which the board rule asks for:
+/// The COM1 device, modeled on QEMU's `pc` DSDT (`hw/i386/acpi-build.c`, `build_isa_devices_aml`).
+/// Diffed against a running stock emulator's (#2301; docs/reference/stock-board.md, "The x86_64
+/// board"): the same `_HID`, `_UID` value and `_CRS`; stock adds a `_STA` that says what having none does:
 ///
 /// ```text
 /// Device (COM1) {
@@ -144,6 +149,7 @@ fn prt_entry(slot: u8, pin: u8) -> Vec<u8> {
 ///         WordIO (..., 0x0000, 0x0000, 0x0cf7, 0, 0x0cf8)
 ///         WordIO (..., 0x0000, 0x0d00, 0xffff, 0, 0xf300)
 ///         DWordMemory (..., 0, PCI_MEM_START, PCI_MEM_END, 0, len)
+///         QWordMemory (..., 0, high.start, high.end - 1, 0, len) // with a high window
 ///     })
 ///     Name (_PRT, Package () { 32 slots x 4 pins of { slot << 16 | 0xffff, pin, 0, gsi } })
 /// }
@@ -153,7 +159,7 @@ fn prt_entry(slot: u8, pin: u8) -> Vec<u8> {
 /// no virtio-pci function; without `_PRT` it cannot route a function's INTx pin (the interrupt pin
 /// register says INTA, the line register stays 0xff) and a driver that cannot use MSI-X gets no
 /// interrupt. The GSIs are [`pci_intx_gsi`]'s. The bytes are this encoder's, not a stock capture.
-fn pci0() -> Vec<u8> {
+fn pci0(high: Option<HighWindow>) -> Vec<u8> {
     let word_space = |kind: u8, flags: u8, min: u16, max: u16, len: u16| {
         let mut d = vec![0x88, 13, 0, kind, 0x0c, flags];
         for v in [0, min, max, 0, len] {
@@ -169,6 +175,14 @@ fn pci0() -> Vec<u8> {
     rbuf.extend([0x87, 23, 0, 0, 0x0c, 0x01]);
     for v in [0u32, PCI_MEM_START as u32, PCI_MEM_END as u32, 0, (PCI_MEM_END - PCI_MEM_START + 1) as u32] {
         rbuf.extend(v.to_le_bytes());
+    }
+    if let Some(w) = high {
+        // QWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, Cacheable, ReadWrite), as
+        // QEMU describes its 64-bit window.
+        rbuf.extend([0x8a, 43, 0, 0, 0x0c, 0x03]);
+        for v in [0, w.start(), w.end() - 1, 0, w.end() - w.start()] {
+            rbuf.extend(v.to_le_bytes());
+        }
     }
     rbuf.extend([0x79, 0x00]);
 
@@ -194,22 +208,28 @@ fn pci0() -> Vec<u8> {
     out
 }
 
-/// A DSDT holding `Name (\_S5, Package () { SLP_TYP_S5, 0, 0, 0 })` and `Scope (\_SB) { COM1 PCI0 }`.
-fn dsdt() -> Vec<u8> {
-    let elem = |v: u8| if v == 0 { vec![ZERO] } else { byte(v) };
+/// `Name (\<state>, Package () { typ, 0, 0, 0 })`: the `SLP_TYP` of a sleep state.
+fn sleep_state(state: &str, typ: u8) -> Vec<u8> {
     let mut items = vec![4u8]; // NumElements
-    for v in [SLP_TYP_S5, 0, 0, 0] {
-        items.extend(elem(v));
+    items.extend(byte(typ));
+    items.extend([ZERO; 3]);
+    let mut out = vec![NAME, ROOT];
+    out.extend(name_seg(state));
+    out.push(0x12);
+    out.extend(pkg(items));
+    out
+}
+
+/// A DSDT holding `\_S5`, `\_S3` for a guest that may `sleep`, and `Scope (\_SB) { COM1 PCI0 }`.
+fn dsdt(high: Option<HighWindow>, sleep: bool) -> Vec<u8> {
+    let mut body = sleep_state("_S5_", SLP_TYP_S5);
+    if sleep {
+        body.extend(sleep_state("_S3_", SLP_TYP_S3));
     }
-    let mut package = vec![0x12];
-    package.extend(pkg(items));
-    let mut body = vec![NAME, ROOT];
-    body.extend(name_seg("_S5_"));
-    body.extend(package);
     let mut scope = vec![ROOT];
     scope.extend(name_seg("_SB_"));
     scope.extend(com1());
-    scope.extend(pci0());
+    scope.extend(pci0(high));
     body.push(SCOPE);
     body.extend(pkg(scope));
     table(*b"DSDT", 2, *b"SIMEEX86", &body)
@@ -217,7 +237,7 @@ fn dsdt() -> Vec<u8> {
 
 /// The FADT, 276 bytes (ACPI 6.5 table 5.9 up to the sleep registers), pointing at the FACS and
 /// DSDT at `facs` and `dsdt`.
-fn fadt(facs: u64, dsdt: u64) -> Vec<u8> {
+fn fadt(facs: u64, dsdt: u64, sleep: bool) -> Vec<u8> {
     let mut b = vec![0u8; 240]; // the body: offsets below are the table's, less the 36-byte header
     let put16 = |b: &mut Vec<u8>, at: usize, v: u16| b[at - 36..at - 34].copy_from_slice(&v.to_le_bytes());
     let put32 = |b: &mut Vec<u8>, at: usize, v: u32| b[at - 36..at - 32].copy_from_slice(&v.to_le_bytes());
@@ -237,6 +257,10 @@ fn fadt(facs: u64, dsdt: u64) -> Vec<u8> {
     b[91 - 36] = 4; // PM_TMR_LEN
     put16(&mut b, 96, 0x0fff); // P_LVL2_LAT, P_LVL3_LAT above 100: no C2, no C3
     put16(&mut b, 98, 0x0fff);
+    if sleep {
+        b[106 - 36] = MDAY_ALARM;
+        b[107 - 36] = MONTH_ALARM;
+    }
     // IAPC_BOOT_ARCH: bit 0 legacy devices (PIC, PIT, CMOS RTC), bit 2 no VGA.
     put16(&mut b, 109, 0b101);
     // Flags: WBINVD, PROC_C1, PWR_BUTTON and SLP_BUTTON (no fixed-feature buttons), FIX_RTC,
@@ -338,10 +362,10 @@ pub fn build(config: &AcpiConfig, base: u64) -> Result<AcpiImage, AcpiError> {
     let rsdp_at = 0usize;
     let xsdt_at = align_up(rsdp_at + 36, 16);
     let facs_at = align_up(xsdt_at + xsdt_len, 64);
-    let dsdt_t = dsdt();
+    let dsdt_t = dsdt(config.high, config.sleep);
     let dsdt_at = align_up(facs_at + 64, 16);
     let fadt_at = align_up(dsdt_at + dsdt_t.len(), 16);
-    let fadt_t = fadt(base + facs_at as u64, base + dsdt_at as u64);
+    let fadt_t = fadt(base + facs_at as u64, base + dsdt_at as u64, config.sleep);
     let madt_at = align_up(fadt_at + fadt_t.len(), 16);
     let madt_t = madt(config.cpus);
     let hpet_at = align_up(madt_at + madt_t.len(), 16);
@@ -401,7 +425,7 @@ mod tests {
     }
 
     fn image(cpus: u32, extra: Vec<Vec<u8>>) -> AcpiImage {
-        build_for_board(&AcpiConfig { cpus, extra }).expect("build")
+        build_for_board(&AcpiConfig { cpus, high: None, sleep: false, extra }).expect("build")
     }
 
     /// Every table listed by the XSDT, by signature.
@@ -478,6 +502,16 @@ mod tests {
     }
 
     #[test]
+    fn only_a_guest_that_may_sleep_is_told_of_s3() {
+        let s3 = [&[NAME, ROOT][..], b"_S3_", &[0x12, 7, 4, BYTE_PREFIX, 1, 0, 0, 0]].concat();
+        for sleep in [false, true] {
+            let offered = dsdt(None, sleep).windows(s3.len()).any(|w| w == s3);
+            let alarm = fadt(0, 0, sleep)[106..109].to_vec();
+            assert_eq!((offered, alarm), (sleep, if sleep { vec![MDAY_ALARM, MONTH_ALARM, 0] } else { vec![0; 3] }));
+        }
+    }
+
+    #[test]
     fn the_dsdt_defines_s5() {
         let img = image(1, vec![]);
         let (_, a) = listed(&img)[0];
@@ -516,7 +550,7 @@ mod tests {
         let body = &d[dev + 2 + dw..dev + 2 + dlen];
         // Name(_HID, EisaId("PNP0501")), Name(_UID, 1), Name(_CRS, Buffer(13) {...}); the
         // buffer is IO(Decode16, 0x3f8, 0x3f8, 0, 8), IRQNoFlags {4} and the end tag, the
-        // resources QEMU's COM1 declares. The bytes are this encoder's, not a stock capture.
+        // resources QEMU's COM1 declares, and stock's `_CRS` byte for byte.
         let want = [
             &b"COM1"[..],
             &[0x08],
@@ -591,6 +625,27 @@ mod tests {
     }
 
     #[test]
+    fn a_high_window_is_one_more_memory_range_of_the_root_bridge() {
+        let dsdt_of = |high| {
+            let img = build_for_board(&AcpiConfig { cpus: 1, high, sleep: false, extra: vec![] }).expect("tables");
+            let (_, a) = listed(&img)[0];
+            at(&img, le64(at(&img, a), 140)).to_vec()
+        };
+        let mut range = vec![0x8a, 43, 0, 0, 0x0c, 0x03];
+        for v in [0u64, 0x2_0000_0000, 0x7_ffff_ffff, 0, 0x6_0000_0000] {
+            range.extend(v.to_le_bytes());
+        }
+        let has = |d: &[u8]| d.windows(range.len()).any(|x| x == range);
+        let with = dsdt_of(Some(HighWindow { gpu: 0x2_0000_0000, area: 0x4_0000_0000 }));
+        assert!(has(&with));
+        assert_eq!(sum(&with), 0);
+        // The end tag follows the range, and the lengths around it grew with it.
+        let at_range = with.windows(range.len()).position(|x| x == range).expect("range");
+        assert_eq!(with[at_range + range.len()..][..2], [0x79, 0x00]);
+        assert!(!dsdt_of(None).windows(2).any(|x| x == [0x8a, 43]));
+    }
+
+    #[test]
     fn the_madt_has_one_local_apic_per_cpu() {
         for cpus in [1u32, 4, MAX_CPUS] {
             let img = image(cpus, vec![]);
@@ -643,20 +698,23 @@ mod tests {
     #[test]
     fn bad_inputs_are_errors() {
         for cpus in [0, MAX_CPUS + 1] {
-            assert_eq!(build_for_board(&AcpiConfig { cpus, extra: vec![] }), Err(AcpiError::Cpus(cpus)));
+            assert_eq!(build_for_board(&AcpiConfig { cpus, high: None, sleep: false, extra: vec![] }), Err(AcpiError::Cpus(cpus)));
         }
         let ssdt = crate::acpi::goldfish_pipe_ssdt(0x1e, 0x2000);
-        assert!(build_for_board(&AcpiConfig { cpus: 1, extra: vec![ssdt.clone()] }).is_ok(), "a length that isn't a multiple of 4");
+        assert!(
+            build_for_board(&AcpiConfig { cpus: 1, high: None, sleep: false, extra: vec![ssdt.clone()] }).is_ok(),
+            "a length that isn't a multiple of 4"
+        );
         for t in [vec![], vec![0; 35], ssdt[..ssdt.len() - 1].to_vec()] {
             let len = t.len();
-            assert_eq!(build_for_board(&AcpiConfig { cpus: 1, extra: vec![t] }), Err(AcpiError::Extra(len)));
+            assert_eq!(build_for_board(&AcpiConfig { cpus: 1, high: None, sleep: false, extra: vec![t] }), Err(AcpiError::Extra(len)));
         }
     }
 
     #[test]
     fn the_image_does_not_depend_on_its_base_but_for_pointers() {
-        let a = build(&AcpiConfig { cpus: 2, extra: vec![] }, 0xe_0000).expect("a");
-        let b = build(&AcpiConfig { cpus: 2, extra: vec![] }, 0xf_0000).expect("b");
+        let a = build(&AcpiConfig { cpus: 2, high: None, sleep: false, extra: vec![] }, 0xe_0000).expect("a");
+        let b = build(&AcpiConfig { cpus: 2, high: None, sleep: false, extra: vec![] }, 0xf_0000).expect("b");
         assert_eq!(a.bytes.len(), b.bytes.len());
         assert_ne!(a.bytes, b.bytes);
         assert_eq!(&at(&b, le64(&b.bytes, 24))[0..4], b"XSDT");
@@ -667,7 +725,7 @@ mod tests {
         let mut big = crate::acpi::goldfish_pipe_ssdt(0x1e, 0x2000);
         big.resize(0x2_0000, 0);
         big[4..8].copy_from_slice(&0x2_0000u32.to_le_bytes());
-        let cfg = AcpiConfig { cpus: 1, extra: vec![big] };
+        let cfg = AcpiConfig { cpus: 1, high: None, sleep: false, extra: vec![big] };
         assert!(matches!(build_for_board(&cfg), Err(AcpiError::TooBig(_))));
     }
 }

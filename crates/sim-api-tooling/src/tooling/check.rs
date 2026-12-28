@@ -130,14 +130,14 @@ pub struct Package {
     pub channel: Option<String>,
 }
 
-/// System images, platform-tools and the renderer loaded now (once, by its package).
+/// System images, platform-tools and the renderer in force (once, by its package).
 fn packages(inventory: &Value) -> Vec<Package> {
     let mut out = Vec::new();
     for i in inventory["items"].as_array().into_iter().flatten() {
         let (Some(kind), Some(id)) = (i["kind"].as_str(), i["id"].as_str()) else { continue };
         let (id, path) = match kind {
             "system_image" | "platform_tools" => (id.to_owned(), id.to_owned()),
-            "renderer" if i["loaded"] == true => (RENDERER_ID.to_owned(), emu_sdk::renderer::PACKAGE.to_owned()),
+            "renderer" if super::policy::renderer_in_force(i) => (RENDERER_ID.to_owned(), emu_sdk::renderer::PACKAGE.to_owned()),
             _ => continue,
         };
         out.push(Package {

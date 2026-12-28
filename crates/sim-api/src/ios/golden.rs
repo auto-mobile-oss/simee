@@ -303,7 +303,7 @@ pub(crate) struct ClonePlan {
     runtime_id: String,
     form_factor: Option<sim_core::form_factor::FormFactor>,
     slots: std::sync::Mutex<Slots>,
-    locks: std::sync::Mutex<Option<(std::fs::File, std::fs::File)>>,
+    locks: std::sync::Mutex<Option<(sim_core::hostfs::Unlocking, sim_core::hostfs::Unlocking)>>,
 }
 
 impl ClonePlan {
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(boot_params(&slim), json!({"settle": true, "profile": "slim"}));
         assert_eq!(recipe(&slim), Ok(Some("slim")));
         assert_eq!(recipe(&json!({"profile": null})), Ok(None));
-        assert_eq!(recipe(&json!({"profile": "tiny"})), Err("unknown profile `tiny` (slim, automobile)".into()));
+        assert_eq!(recipe(&json!({"profile": "tiny"})), Err("unknown profile `tiny` (slim, slim-wallpaper, automobile)".into()));
         let text = options_text(&slim).expect("options");
         assert!(text.contains("name: \"slim\""), "{text}");
     }

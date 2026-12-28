@@ -22,6 +22,11 @@ use crate::settle::round;
 /// names the file, the step and the OS error.
 pub(crate) fn clone(ctx: &Context, template: &Device, name: &str) -> Result<(Device, Value), String> {
     let made = ctx.clone_device(template, name).map_err(err)?;
+    isolate(ctx, template, made, name)
+}
+
+/// `made`, a copy of `template` named `name`, once the template's UDID in its data is its own.
+pub(crate) fn isolate(ctx: &Context, template: &Device, made: Device, name: &str) -> Result<(Device, Value), String> {
     let from = template.info().udid;
     clone_relocate::relocate_or_discard(made, |d| relocate(&from, d), |d| ctx.delete(&d).map_err(|e| format!("{e}")))
         .map_err(|e| format!("relocating {name} from {}: {e}", template.info().name))

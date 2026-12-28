@@ -47,8 +47,8 @@ fn frames_round_trip_and_oversized_ones_are_refused() {
 
 #[test]
 fn the_observe_request_names_springboard_and_the_wait() {
-    let req: Value = serde_json::from_slice(&observe_request(Some(54830), 5000)).expect("json");
-    assert_eq!(req, json!({"op": "observe", "springboard": 54830, "wait_ms": 5000}));
+    let req: Value = serde_json::from_slice(&observe_request(Some((54830, "com.apple.springboard")), 5000)).expect("json");
+    assert_eq!(req, json!({"op": "observe", "springboard": 54830, "springboard_bundle": "com.apple.springboard", "wait_ms": 5000}));
     let req: Value = serde_json::from_slice(&observe_request(None, DEFAULT_WAIT_MS)).expect("json");
     assert!(req.get("springboard").is_none());
     let ping: Value = serde_json::from_slice(&ping_request()).expect("json");
@@ -334,24 +334,43 @@ fn pids(o: &Observation) -> Vec<i32> {
 fn the_app_that_came_on_screen_last_is_in_front_and_has_the_focus() {
     let mut order = AppOrder::default();
     let mut one = apps_on_screen(&[(10, "a.settings")]);
-    order.apply(&mut one);
+    order.apply(&mut one, 0);
     assert_eq!(pids(&one), [1, 10]);
     // Safari comes on screen while Settings is still there (an app switch), listed after it.
     let mut both = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
-    order.apply(&mut both);
+    order.apply(&mut both, 0);
     assert_eq!(pids(&both), [1, 11, 10], "SpringBoard keeps its place; Safari is in front");
     let focus = both.focus.as_ref().expect("focus");
     assert_eq!(both.windows[focus.window].pid, 11, "the frontmost app's window has the focus");
     assert!(both.windows[focus.window].focused && !both.windows[2].focused);
     // Listed the other way around next time, the order holds.
     let mut again = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
-    order.apply(&mut again);
+    order.apply(&mut again, 0);
     assert_eq!(pids(&again), [1, 11, 10]);
     // Settings leaves the screen, then comes back: it is the newest again.
     let mut alone = apps_on_screen(&[(11, "a.safari")]);
-    order.apply(&mut alone);
+    order.apply(&mut alone, 0);
     let mut back = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
-    order.apply(&mut back);
+    order.apply(&mut back, 0);
+    assert_eq!(pids(&back), [1, 10, 11]);
+}
+
+#[test]
+fn an_app_just_launched_is_in_front_until_a_read_shows_it() {
+    // Neither app was read before (#4849): the order they are listed in doesn't say which is new.
+    let both = || apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
+    let mut order = AppOrder::default();
+    order.launched(11);
+    let mut first = both();
+    order.apply(&mut first, 0);
+    assert_eq!(pids(&first), [1, 11, 10]);
+    let mut again = both();
+    order.apply(&mut again, 0);
+    assert_eq!(pids(&again), [1, 11, 10], "and stays there");
+    // An app that was already running and on screen is brought in front too.
+    order.launched(10);
+    let mut back = both();
+    order.apply(&mut back, 0);
     assert_eq!(pids(&back), [1, 10, 11]);
 }
 
@@ -359,7 +378,7 @@ fn the_app_that_came_on_screen_last_is_in_front_and_has_the_focus() {
 fn without_history_the_helpers_order_stands() {
     let mut o = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
     let before = o.clone();
-    AppOrder::default().apply(&mut o);
+    AppOrder::default().apply(&mut o, 0);
     assert_eq!(o, before);
 }
 
@@ -399,7 +418,7 @@ fn the_widget_renderer_is_springboards_and_springboard_has_the_focus_on_the_home
     let sb = process(1, "com.apple.springboard", "springboard", &["SBHomeScreenWindow", "SBStatusBarWindow"]);
     let widgets = process(5, WIDGETS, "app", &["WidgetRenderer.WidgetWindow", "WidgetRenderer.WidgetWindow"]);
     let mut o = read(&[sb.clone(), widgets.clone()]);
-    AppOrder::default().apply(&mut o);
+    AppOrder::default().apply(&mut o, 0);
     assert!(o.windows.iter().all(|w| w.kind == WindowKind::System), "{:?}", o.windows.iter().map(|w| w.kind).collect::<Vec<_>>());
     let focus = o.focus.clone().expect("focus");
     assert_eq!((o.windows[focus.window].pid, o.windows[focus.window].class.as_deref()), (1, Some("SBHomeScreenWindow")));
@@ -407,7 +426,7 @@ fn the_widget_renderer_is_springboards_and_springboard_has_the_focus_on_the_home
     // An app in front of the home screen still takes the focus (`sim-core`'s `foreground` tests
     // check the front app over the same windows).
     let mut o = read(&[sb, widgets, process(10, "a.settings", "app", &["UIWindow"])]);
-    AppOrder::default().apply(&mut o);
+    AppOrder::default().apply(&mut o, 0);
     let focus = o.focus.clone().expect("focus");
     assert_eq!(o.windows[focus.window].pid, 10);
 }
@@ -419,11 +438,11 @@ fn an_apps_alert_and_keyboard_windows_move_with_it() {
     let maps = || process(11, "a.maps", "app", &["UIWindow", "_UIAlertControllerShimPresenterWindow"]);
     let mut order = AppOrder::default();
     let mut one = read(&[sb(), settings()]);
-    order.apply(&mut one);
+    order.apply(&mut one, 0);
     // Maps comes on screen last, listed first: it and its alert go in front of Settings and its
     // keyboard, each process's windows in their own order.
     let mut both = read(&[sb(), maps(), settings()]);
-    order.apply(&mut both);
+    order.apply(&mut both, 0);
     let both_kinds: Vec<(i32, WindowKind)> = both.windows.iter().map(|w| (w.pid, w.kind)).collect();
     assert_eq!(
         both_kinds,
@@ -436,7 +455,7 @@ fn an_apps_alert_and_keyboard_windows_move_with_it() {
         ]
     );
     let mut swapped = read(&[sb(), settings(), maps()]);
-    order.apply(&mut swapped);
+    order.apply(&mut swapped, 0);
     assert_eq!(pids(&swapped), [1, 11, 11, 10, 10], "listed the other way around, the order holds");
     let focus = swapped.focus.as_ref().expect("focus");
     assert_eq!((swapped.windows[focus.window].pid, swapped.windows[focus.window].kind), (11, WindowKind::Alert));
@@ -450,24 +469,24 @@ fn an_app_whose_read_failed_keeps_its_rank() {
     let failed = r#"{"pid":10,"bundle":"a.notes","role":"app","error":"AX -25204"}"#.to_string();
     // Split view: Safari came on screen last, so it is in front.
     let mut order = AppOrder::default();
-    order.apply(&mut read(&[sb(), left()]));
+    order.apply(&mut read(&[sb(), left()]), 0);
     let mut both = read(&[sb(), left(), right()]);
-    order.apply(&mut both);
+    order.apply(&mut both, 0);
     assert_eq!(pids(&both), [1, 11, 10]);
     // Notes' read fails once (a one-shot observe leaves its windows out); Safari stays in front.
     let mut once = read(&[sb(), failed, right()]);
-    order.apply(&mut once);
+    order.apply(&mut once, 0);
     assert_eq!(pids(&once), [1, 11]);
     assert_eq!(once.errors.iter().map(|e| e.pid).collect::<Vec<_>>(), [10]);
     // Back at the next read, Notes isn't new: it keeps its rank behind Safari and the focus stays.
     let mut back = read(&[sb(), left(), right()]);
-    order.apply(&mut back);
+    order.apply(&mut back, 0);
     assert_eq!(pids(&back), [1, 11, 10]);
     assert_eq!(back.windows[back.focus.as_ref().expect("focus").window].pid, 11);
     // An app that left the screen (neither read nor failed) is forgotten, and new when it returns.
-    order.apply(&mut read(&[sb(), right()]));
+    order.apply(&mut read(&[sb(), right()]), 0);
     let mut returned = read(&[sb(), right(), left()]);
-    order.apply(&mut returned);
+    order.apply(&mut returned, 0);
     assert_eq!(pids(&returned), [1, 10, 11]);
 }
 
@@ -989,7 +1008,7 @@ fn a_web_password_input_is_secure_by_its_trait() {
         .expect("username");
     assert!(!field.native.contains_key("flags"));
     assert_eq!(field.value.as_deref(), Some(""), "its recorded value is the placeholder");
-    assert!(super::is_secure(Some(50), 0) && super::is_secure(Some(0), 1 << 24) && !super::is_secure(Some(49), 0));
+    assert!(super::is_secure(Some(50), 0, None) && super::is_secure(Some(0), 1 << 24, None) && !super::is_secure(Some(49), 0, None));
 }
 
 #[test]
@@ -1022,7 +1041,11 @@ fn a_read_that_hit_a_cap_says_so_on_every_window_of_its_process() {
     let (cut, whole): (Vec<&Window>, Vec<&Window>) = o.windows.iter().partition(|w| w.pid == 7);
     assert_eq!(cut.len(), 2);
     for w in cut {
-        assert_eq!(reasons(w), Some(json!(["max_nodes", "max_depth", "max_remote_reads"])), "each once, in the helper's order");
+        assert_eq!(
+            reasons(w),
+            Some(json!(["max_depth", "max_nodes", "max_remote_reads"])),
+            "each once, sorted whatever the helper's order"
+        );
     }
     assert!(whole.iter().all(|w| reasons(w).is_none()), "another process's windows are whole");
     assert!(o.errors.is_empty(), "a cut tree is not a failed read");
@@ -1030,4 +1053,148 @@ fn a_read_that_hit_a_cap_says_so_on_every_window_of_its_process() {
     for none in [json!([]), Value::Null] {
         assert!(truncated(none).windows.iter().all(|w| reasons(w).is_none()));
     }
+}
+
+#[test]
+fn a_class_named_secure_text_field_is_secure_in_the_read_and_in_the_check() {
+    // The read and `sim-core`'s field check ask one function (#4503): a masked value and a secure field agree.
+    let n = raw(json!({"type": kind::TEXT_FIELD, "class": "UIKit.UISecureTextField", "value": "hunter2"}));
+    assert_eq!(n.native["flags"], json!(["password"]));
+    assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()));
+    assert!(super::is_secure(Some(kind::TEXT_FIELD), 0, Some("UIKit.UISecureTextField")));
+    assert!(!super::is_secure(Some(kind::TEXT_FIELD), 0, Some("UITextField")));
+}
+
+/// Every way a node is secure that either rule has known: the automation type, the private trait and a
+/// class named `SecureTextField` (`sim-core`'s `node_text` field check has the same table in its tests).
+const SECURE_NODES: [(Option<i64>, u64, Option<&str>); 8] = [
+    (Some(kind::SECURE_TEXT_FIELD), 0, None),
+    (Some(kind::SECURE_TEXT_FIELD), 0, Some("UITextField")),
+    (Some(0), 1 << 24, Some("WebAccessibilityObjectWrapper")),
+    (Some(kind::TEXT_FIELD), 0, Some("UISecureTextField")),
+    (Some(kind::TEXT_FIELD), 0, Some("UIKit.UISecureTextField")),
+    (Some(kind::TEXT_FIELD), 0, Some("_UISecureTextField")),
+    (None, 0, Some("SecureTextField")),
+    (Some(kind::TEXT_FIELD), 0, Some("XCUIElementTypeSecureTextField")),
+];
+
+#[test]
+fn a_secure_value_is_in_no_output_whichever_rule_names_the_field_secure() {
+    for (ty, traits, class) in SECURE_NODES {
+        let n = raw(
+            json!({"type": ty, "traits": traits | trait_bit::TEXT_ENTRY, "class": class, "value": "hunter2", "placeholder": "Password"}),
+        );
+        assert!(super::is_secure(ty, traits, class), "{ty:?} {traits} {class:?}");
+        assert_eq!(n.native["flags"], json!(["password"]), "{class:?}");
+        assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()), "{class:?}");
+        assert!(!serde_json::to_string(&n).expect("json").contains("hunter2"), "{class:?}: the value is nowhere in the node");
+    }
+    // Neighbors: a plain field, a search field and a web input keep their text.
+    for class in ["UITextField", "UISearchBarTextField", "WebAccessibilityObjectWrapper", "UITextView"] {
+        let n = raw(json!({"type": kind::TEXT_FIELD, "class": class, "value": "hunter2"}));
+        assert!(!super::is_secure(Some(kind::TEXT_FIELD), 0, Some(class)), "{class}");
+        assert_eq!(n.value.as_deref(), Some("hunter2"), "{class}");
+    }
+}
+
+#[test]
+fn typed_text_equal_to_the_placeholder_reads_empty_because_the_data_cannot_tell_it_apart() {
+    // iOS 27.2 reads an empty field's placeholder out as its value, with the same traits as a field holding
+    // that text (`a11y-axserver-keyboard-ios27.2.json` is an empty field, recorded; no capture has a field
+    // typed with its own placeholder): nothing in `value`, `placeholder` or `traits` differs, so the read
+    // takes the likelier case, an empty field. A user who typed exactly the placeholder reads "" (#4503).
+    let empty = raw(json!({"type": kind::TEXT_FIELD, "traits": trait_bit::TEXT_ENTRY, "value": "Search", "placeholder": "Search"}));
+    let typed = raw(json!({"type": kind::TEXT_FIELD, "traits": trait_bit::TEXT_ENTRY, "value": "Search", "placeholder": "Search"}));
+    assert_eq!(empty.value, typed.value);
+    assert_eq!(typed.value.as_deref(), Some(""));
+    // A secure field the same way, and never its text either way.
+    let secure = raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "Password", "placeholder": "Password"}));
+    assert_eq!(secure.value, None);
+    // Text that only differs by case or space is text.
+    assert_eq!(raw(json!({"type": kind::TEXT_FIELD, "value": "search", "placeholder": "Search"})).value.as_deref(), Some("search"));
+}
+
+// ---- The other Apple platforms (#2522) ----
+
+// Captured by the helper: Settings' Accessibility page on an Apple TV 4K (tvOS 26.5, 1920 x 1080
+// points at 2x), and the Home View on an Apple Vision Pro (visionOS 27.2; the helper was told the
+// shell was SpringBoard, corrected here).
+const TV_SETTINGS: &str = include_str!("../testdata/a11y-axserver-settings-tvos26.5.json");
+const VISION_HOME: &str = include_str!("../testdata/a11y-axserver-home-visionos27.2.json");
+
+// Settings on an Apple Watch (watchOS 27.2, 208 x 248 points at 2x), over the watch face.
+const WATCH_SETTINGS: &str = include_str!("../testdata/a11y-axserver-settings-watchos27.2.json");
+
+const WATCH: Screen = Screen { scale: 2.0, width_px: 416, height_px: 496 };
+const APPLE_4K: Screen = Screen { scale: 2.0, width_px: 3840, height_px: 2160 };
+
+fn observe_on(json: &str, screen: Screen) -> Observation {
+    match parse(json.as_bytes(), screen).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => panic!("not an observation"),
+    }
+}
+
+/// The focus engine's element is the input focus, in the app's own tree, not the shell's scene view
+/// that holds the app (which has native focus as well).
+#[test]
+fn on_tvos_the_focus_engines_element_has_the_focus() {
+    let o = observe_on(TV_SETTINGS, APPLE_4K);
+    let focus = o.focus.as_ref().expect("a focus");
+    let window = &o.windows[focus.window];
+    assert_eq!(window.bundle_id.as_deref(), Some("com.apple.TVSettings"));
+    let node = all(&window.root).into_iter().find(|n| Some(key(n)) == focus.key.as_deref()).expect("the focused node");
+    assert_eq!((node.label.as_deref(), node.focused, node.focusable), (Some("Accessibility Shortcut"), Some(true), Some(true)));
+    let marked: Vec<_> = o.windows.iter().flat_map(|w| all(&w.root)).filter(|n| n.focused == Some(true)).collect();
+    // The table lists the cell twice (`ios_dupes` marks the copy in the frame).
+    assert!(marked.iter().all(|n| n.bounds == node.bounds && n.label == node.label), "{marked:?}");
+    // PineBoard's windows are the system's.
+    assert!(o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some(PINEBOARD)).all(|w| w.kind == WindowKind::System));
+}
+
+/// iOS gives native focus to elements that don't have the keyboard, so it isn't input focus there.
+#[test]
+fn native_focus_is_input_focus_on_tvos_only() {
+    let tv: Value = serde_json::from_str(TV_SETTINGS).expect("json");
+    let mut phone = tv;
+    phone["processes"][0]["bundle"] = json!(SPRINGBOARD);
+    let o = observe_on(&phone.to_string(), APPLE_4K);
+    assert!(o.windows.iter().flat_map(|w| all(&w.root)).all(|n| n.focused != Some(true)));
+}
+
+#[test]
+fn visionos_controls_are_behind_its_home_view_and_the_home_view_behind_an_app() {
+    let mut o = observe_on(VISION_HOME, APPLE_4K);
+    let front = |o: &Observation| o.windows[o.focus.as_ref().expect("a focus").window].bundle_id.clone();
+    assert_eq!(front(&o).as_deref(), Some("com.apple.RealityLauncher"));
+    AppOrder::default().apply(&mut o, 0);
+    let apps: Vec<_> = o.windows.iter().filter(|w| w.kind == WindowKind::Application).filter_map(|w| w.bundle_id.as_deref()).collect();
+    assert_eq!(apps.first(), Some(&"com.apple.RealityLauncher"));
+    let launcher = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("com.apple.RealityLauncher")).expect("the Home View");
+    assert_eq!(labeled(launcher, "Settings").expect("Settings").actions, ["click"]);
+
+    // An app opened from it (Chrome's process renamed: only its bundle id says what it is).
+    let app = VISION_HOME.replace("com.apple.RealityChrome", "com.example.app");
+    assert_eq!(front(&observe_on(&app, APPLE_4K)).as_deref(), Some("com.example.app"));
+}
+
+#[test]
+fn each_platforms_shell_is_known_by_its_process() {
+    for (process, bundle) in SHELLS {
+        assert_eq!(shell_of_process(process), Some(bundle));
+        assert!(is_shell(bundle) && app_depth(bundle) == 0);
+    }
+    assert_eq!(shell_of_process("Preferences"), None);
+    assert!(!is_shell("com.apple.Preferences"));
+}
+
+#[test]
+fn on_watchos_an_app_is_in_front_of_the_watch_face_and_carousel_is_the_shell() {
+    let o = observe_on(WATCH_SETTINGS, WATCH);
+    let front = &o.windows[o.focus.as_ref().expect("a focus").window];
+    assert_eq!(front.bundle_id.as_deref(), Some("com.apple.NanoSettings"));
+    assert!(o.windows.iter().any(|w| w.bundle_id.as_deref() == Some("com.apple.clockface")));
+    assert!(o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some("com.apple.Carousel")).all(|w| w.kind == WindowKind::System));
+    let row = labeled(front, "Notifications").expect("the row");
+    assert_eq!((row.identifier.as_deref(), row.actions.as_slice()), (Some("NOTIFICATIONS_ID"), ["click".to_owned()].as_slice()));
 }

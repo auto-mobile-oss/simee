@@ -37,14 +37,19 @@ under `launchd_sim`); for Android it's both forced and wanted:
 - A wedged or crashed guest can't take the window or the API server down.
 - Tools that already speak to the stock emulator (`adb`, `adb emu`, AutoMobile) keep working,
   because `emu` keeps the stock console and advertises itself where the SDK tools look
-  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`).
+  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`; Linux: android.md).
 
 The front ends drive an Android device the way any tool can: `sim-android` sends console commands
 (input events, sensors, location, rotation, the hinge, screenshots, `kill`) and streams frames and
 touches over the display socket. It never links the VMM.
 
 Inside `emu`, the machine reaches the hypervisor through one seam, `emu-vmm`'s `hv` module, with
-one backend per host selected at build time (Hypervisor.framework today; KVM on Linux is #54).
+one backend per host selected at build time: Hypervisor.framework on Apple silicon, KVM on x86_64
+Linux (simee's own x86 board, [design/x86-machine-model.md](design/x86-machine-model.md)) and KVM on
+arm64 Linux (#54, no Android image booted yet). On x86_64 Linux the
+same seam has a second backend for hosts without KVM: simee's own x86-64 CPU
+([design/x86-translator.md](design/x86-translator.md)), picked at each start. QEMU (`emu_vmm::soft`) runs the guest
+only with `EMU_X86_BOARD=qemu`, for one release, or where the host can't run simee's CPU.
 The seam sits above the vCPU run loop rather than at the raw vCPU calls, because hypervisors
 differ in what the kernel does for the VMM: Hypervisor.framework hands WFI wakeups, PSCI and raw
 MMIO syndromes to userspace, while KVM handles WFI, the timer, PSCI and interrupt injection

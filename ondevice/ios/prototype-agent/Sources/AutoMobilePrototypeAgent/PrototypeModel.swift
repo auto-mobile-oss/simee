@@ -150,7 +150,11 @@
 
         /// `clear_prototype_storage`: the number of stored keys removed for `id`.
         func clearStorage(id: String) throws -> Int {
-            try storage?.clear(id: id) ?? 0
+            let stored = try storage?.clear(id: id) ?? 0
+            guard let auth = platformRegistry.modules["auth"] as? PrototypeAuthModule else { return stored }
+            let sessions = try auth.clear(id: id)
+            updatePlatformState(platformRegistry.snapshot)
+            return stored + sessions
         }
 
         var safeInsets = UIEdgeInsets.zero
@@ -274,13 +278,20 @@
         @ObservationIgnored private lazy var platformDriver: PrototypePlatformDriver = {
             let driver = PrototypePlatformDriver(registry: platformRegistry, clock: clock)
             driver.realtime = realtimeModule
-            driver.onComplete = { [weak self] id, result, duration in
+            driver.onComplete = { [weak self] id, result, duration, simulated in
                 self?.apply(activity: false) { $0.completePlatformCall(
                     id,
                     result,
                     durationMs: duration,
-                    atMs: self?.clock.nowMilliseconds ?? 0
+                    atMs: self?.clock.nowMilliseconds ?? 0,
+                    simulated: simulated
                 ) }
+            }
+            driver.accepts = { [weak self] id, result, duration, simulated in
+                self?.session.acceptsPlatformResult(id, result, durationMs: duration, simulated: simulated) ?? false
+            }
+            (platformRegistry.modules["auth"] as? PrototypeAuthModule)?.onChooser = { [weak self] chooser in
+                self?.signInChooser = chooser
             }
             driver.onState = { [weak self] snapshot in self?.updatePlatformState(snapshot) }
             driver.onEvent = { [weak self] event in
@@ -307,6 +318,16 @@
                 return []
             }
         }
+
+        /// The open account chooser of `auth.signIn` (#4094), drawn over everything the spec draws.
+        private(set) var signInChooser: PrototypeSignInChooser? {
+            didSet {
+                if signInChooser != nil { endEditing() }
+                onSignInChooserChange?()
+            }
+        }
+
+        @ObservationIgnored var onSignInChooserChange: (() -> Void)?
 
         /// Runs the `request` actions the session starts and cancels (#12529).
         @ObservationIgnored var requestDriver: PrototypeRequestDriver?
@@ -342,8 +363,17 @@
             updatePlatformState(platformRegistry.snapshot)
         }
 
-        func pauseTimers() { timers.pause() }
-        func resumeTimers() { timers.resume() }
+        func pauseTimers() {
+            timers.pause()
+            media?.setForeground(false)
+        }
+
+        func resumeTimers() {
+            timers.resume()
+            media?.setForeground(true)
+        }
+
+        var media: PrototypeMediaModule? { platformRegistry.modules["media"] as? PrototypeMediaModule }
 
         func queueCallOutcome(id: String, call: String, outcome: JSONValue) -> String? {
             platformDriver.queueCallOutcome(id: id, call: call, outcome: outcome, session: session)
@@ -386,10 +416,7 @@
                 // A synchronous MainActor apply is the production exclusive section: it cannot
                 // suspend or re-enter the controller. Core tests inject a non-reentrant async mutex.
                 exclusively: { work in try work() },
-                isCurrent: { [weak self] channel in
-                    self?.session.isShown == true &&
-                        self?.session.spec?.channels?.objectFields?[channel] != nil
-                },
+                isCurrent: { [weak self] effect in self?.session.accepts(effect) == true },
                 apply: { [weak self] effect in
                     self?.apply(activity: false) { session in
                         do { return try session.applyChannelEffect(effect) }
@@ -399,6 +426,9 @@
             )
             return PrototypeRealtimeModule(config: realtimeConfig, sink: sink, clock: clock)
         }()
+
+        /// What the runtime can do because it owns channels.
+        var realtimeCapabilities: [String] { realtimeConfig == nil ? [] : platformRegistry.realtimeCapabilities() }
 
         @ObservationIgnored private let clock: PrototypeClock
 
@@ -426,6 +456,7 @@
             self.runtime = runtime
             self.storage = storage
             timerLifecycle = PrototypeTimerLifecycle(model: self)
+            platformRegistry.useShareAssets { [weak self] in self?.session.uploadAssets }
         }
 
         /// Local override of the five-minute idle TTL; no wire field carries it. Applies from the next
@@ -511,6 +542,7 @@
                     prepared?.spec ?? spec,
                     previousLocationBlock: session.spec?.locationBlock,
                     previousSensorsBlock: session.spec?.sensorsBlock,
+                    previousSpec: session.spec,
                     previousSessionID: showRevision,
                     sessionID: showRevision + 1
                 ) {
@@ -570,6 +602,9 @@
             realtimeModule?.update(session.resolvedChannels)
             return outcome
         }
+
+        /// The shown prototype's device media items (#4055), where a host can put some.
+        @ObservationIgnored var deviceMedia: PrototypeDeviceMedia?
 
         /// Uploaded assets are tracked independently of session transitions.
         func putAsset(_ id: String, _ image: UIImage, data: Data) {
@@ -847,6 +882,8 @@
                 platformDriver.resetNotificationEvents()
                 platformRegistry.configure(locationBlock: nil)
                 platformRegistry.configure(sensorsBlock: nil)
+                platformRegistry.configureMedia(for: nil)
+                platformRegistry.configureAuth(for: nil)
                 hitRects.removeAll()
                 onVisibilityChange?(false)
             }
@@ -854,6 +891,10 @@
             timers.perform(timerCommands)
             platformDriver.perform(platformCommands)
             requestDriver?.perform(requestCommands)
+            // Last: a queue that moves on delivers its own transition.
+            if session.isShown, previous.structureRevision != next.structureRevision {
+                platformDriver.dataChanged(session.spec)
+            }
         }
 
         private func publish(_ event: PrototypeEvent, timestamp: Int) {
@@ -874,6 +915,14 @@
         /// Upload progress follows ordinary state transitions without counting as user activity.
         func writeUploadProgress(_ requestId: String, key: String, value: Int) {
             apply(activity: false) { $0.writeUploadProgress(requestId, key: key, value: value) }
+        }
+
+        /// The player's position follows its clock without counting as user activity.
+        func mirrorMediaPosition(_ key: String, _ value: Double) {
+            apply(activity: false) {
+                $0.mirrorMediaPosition(key: key, value: value)
+                return []
+            }
         }
 
         /// A request's answer. Not user activity: it neither restarts the idle TTL nor needs the
@@ -900,7 +949,7 @@
             @unknown default: nil
             }
             return platformRegistry.report(
-                runtime: runtime, inFlight: session.platformInFlight, appState: appState
+                runtime: runtime, inFlight: session.platformInFlight, appState: appState, realtime: realtimeModule
             ).wireObject
         }
 

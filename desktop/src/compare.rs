@@ -515,6 +515,9 @@ pub fn sheet(s: &State, t: Theme) -> Option<El> {
         .key("compare-sheet")
         .role("dialog")
         .label(format!("Compare {left_name} with {right_name}"))
+        // The three panels' width. Left to its content, the card is as tall as the footer's
+        // wrapping status line would be at no width, with empty space below the buttons.
+        .w(PANEL.0 * 3.0 + 12.0 * 2.0 + 16.0 * 2.0)
         .padding(16.0)
         .gap(12.0)
         .radius(radius::MD)
@@ -703,6 +706,21 @@ mod tests {
         assert!(o.stretched, "an iPhone's shape against a Pixel's");
         assert_eq!(text_of(&rt, "compare-score-text"), o.score());
         assert!(element(&rt, "compare-with-pixel_9").is_some(), "the Pixel is the right side's choice");
+    }
+
+    /// The card ends one padding below its last row, however long the status line under it is.
+    #[test]
+    fn the_card_is_as_tall_as_its_rows() {
+        for scene in [alone_scene, devices_scene, reference_scene] {
+            let rt = runtime(scene);
+            let [_, y, _, h] = element(&rt, "compare-sheet").expect("the card").rect;
+            let bottom = ["compare-score", "compare-close"]
+                .map(|k| element(&rt, k).unwrap_or_else(|| panic!("{k}")).rect)
+                .into_iter()
+                .map(|[_, y, _, h]| y + h)
+                .fold(0.0, f32::max);
+            assert!((y + h - bottom - 16.0).abs() <= 1.0, "the card ends at {}, its rows at {bottom}", y + h);
+        }
     }
 
     #[test]

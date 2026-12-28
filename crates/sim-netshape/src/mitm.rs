@@ -166,9 +166,10 @@ pub(crate) fn intercept(
     let _ = up_tcp.set_read_timeout(None);
     // 4. The relay, ended (both sockets shut) when inspection goes off.
     let Some(_live) = s.live(generation, &[&client, &up_tcp]) else {
-        let _ = client.shutdown(Shutdown::Both);
+        crate::proxy::end(&client);
         return;
     };
+    let _relay = s.open_relay(&host, &client, &up_tcp);
     let limit = ins.body_limit;
     let watcher: Box<dyn Watcher> = match chosen.as_deref() {
         Some(b"h2") => Box::new(crate::h2::H2::new(limit).with_budget(s.budget.clone())),
@@ -192,11 +193,7 @@ pub(crate) fn intercept(
     let mocking = mocking.as_ref().map(|m| (m, &*app));
     let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch, mocking);
     let now = Instant::now();
-    if watch.finish(s, now) > 0 {
-        ins.forgive(&host);
-        return;
-    }
-    if watch.stale(s) {
+    if watch.finish(s, now) > 0 || watch.stale(s) {
         return;
     }
     let mut flow = flow;
@@ -211,6 +208,44 @@ pub(crate) fn intercept(
         flow.inspect_note = Some("no HTTP request was read on this connection (a speculative preconnect closes like this)".into());
     }
     s.record(flow);
+}
+
+/// Opens the tunnel and fails the app's TLS handshake (#4769): with an alert, or with a certificate
+/// nobody trusts where the inspector says so. `rest` is what the app sent past its `CONNECT`,
+/// and `opened` what says its tunnel is open.
+pub(crate) fn fail_handshake(ins: &Inspector, client: &mut TcpStream, rest: &[u8], host: &str, opened: &[u8]) {
+    let _ = client.set_read_timeout(Some(HANDSHAKE));
+    if client.write_all(opened).is_err() {
+        return;
+    }
+    if ins.untrusted {
+        // The app's refusal is the point: how the handshake ended is nothing to report.
+        let _ = show_stranger(ins, client, rest, host);
+    } else {
+        let mut hello = [0u8; 16 * 1024];
+        if !rest.is_empty() || client.read(&mut hello).is_ok_and(|n| n > 0) {
+            let _ = client.write_all(&[21, 3, 3, 0, 2, 2, 40]);
+        }
+    }
+    crate::proxy::end(client);
+}
+
+/// Handshakes with a self-signed certificate until the app gives up on it.
+fn show_stranger(ins: &Inspector, client: &mut TcpStream, mut rest: &[u8], host: &str) -> Result<(), String> {
+    let config = ServerConfig::builder_with_provider(ins.provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Fixed(ins.stranger(host)?)));
+    let mut conn = rustls::ServerConnection::new(Arc::new(config)).map_err(|e| e.to_string())?;
+    while !rest.is_empty() {
+        conn.read_tls(&mut rest).map_err(|e| e.to_string())?;
+        conn.process_new_packets().map_err(|e| e.to_string())?;
+    }
+    while conn.is_handshaking() {
+        conn.complete_io(client).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// simee's TLS to the origin over `tcp`, checked against the inspector's roots.
@@ -474,7 +509,7 @@ impl Ends<'_> {
     fn abort(&self) {
         for end in [self.device, self.origin] {
             if let Ok(w) = end.wr.lock() {
-                let _ = w.shutdown(Shutdown::Both);
+                crate::proxy::end(&w);
             }
         }
     }
@@ -1210,6 +1245,34 @@ mod tests {
     }
 
     #[test]
+    fn a_request_on_a_connection_still_open_clears_the_strikes() {
+        let r = rig("keepalive", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        let preconnect = || drop(tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("handshake"));
+        for n in 1..=2 {
+            preconnect();
+            settle(&r.proxy, n);
+        }
+        // A request is answered and its connection stays open, as a browser keeps it.
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+        tls.write_all(b"GET /kept HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        let mut got = Vec::new();
+        let mut b = [0u8; 1024];
+        while !got.ends_with(b"\"}") {
+            let n = tls.read(&mut b).expect("response");
+            got.extend_from_slice(&b[..n]);
+        }
+        assert_eq!(settle(&r.proxy, 3).len(), 3);
+        for n in 4..=5 {
+            preconnect();
+            assert_eq!(settle(&r.proxy, n).len(), n);
+        }
+        assert!(r.proxy.pinned().is_empty(), "two closes since a decrypted request: {:?}", r.proxy.pinned());
+        drop(tls);
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    #[test]
     fn an_app_that_keeps_closing_right_after_the_handshake_is_pinned_after_a_few() {
         let r = rig("postpin", 1024, true);
         let port = serve(&r.origin, &[b"http/1.1"]);
@@ -1395,6 +1458,41 @@ mod tests {
             [(Some("/mocked"), Some(404), Some("gone")), (Some("/rewritten"), Some(200), Some("rw")), (Some("/plain"), Some(200), None)]
         );
         assert_eq!(flows[1].response_body.as_ref().map(|b| b.data.as_str()), Some("changed"), "the log shows what the app got");
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #4769: a `fail: tls` rule ends the handshake with an alert, once; the next one succeeds, and
+    /// a `limit` lets a request rule's host answer again.
+    #[test]
+    fn a_failed_handshake_and_a_spent_rule_let_the_next_call_through() {
+        let r = rig("mock-fail", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        mocks(
+            &r,
+            serde_json::json!([
+                {"id": "hs", "match": {"host": "127.0.0.1"}, "fail": "tls", "limit": 1},
+                {"id": "once", "respond": {"status": 503, "body": "down"}, "limit": 1},
+            ]),
+        );
+        let Err(why) = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]) else { panic!("the handshake went through") };
+        let why = why.to_string();
+        assert!(why.contains("HandshakeFailure"), "{why}");
+        assert!(tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).is_err(), "the call's own retry");
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("the next handshake");
+        tls.write_all(b"GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        read_until(&mut tls, |g| g.ends_with(b"down"));
+        tls.write_all(b"GET /b HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        read_until(&mut tls, |g| has(g, br#"{"path":"/b"}"#));
+        let seen: Vec<_> = settle(&r.proxy, 4).iter().map(|f| (f.status, f.mocked.clone())).collect();
+        assert_eq!(seen, [(None, Some("hs".into())), (None, Some("hs".into())), (Some(503), Some("once".into())), (Some(200), None)]);
+        assert_eq!(r.proxy.mocks().0.hits(), [("hs", 1, true), ("once", 1, true)]);
+        // Android's way: a certificate nobody trusts, and no retry to allow for.
+        let ins = Inspector::with_roots(r.ca.clone(), 1024, RootCertStore::empty()).failing_untrusted(true);
+        r.proxy.set_inspector(Some(Arc::new(ins)));
+        mocks(&r, serde_json::json!([{"id": "hs", "fail": "tls", "limit": 1}]));
+        let Err(why) = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]) else { panic!("the handshake went through") };
+        assert!(why.to_string().contains("certificate"), "{why}");
+        assert_eq!(r.proxy.mocks().0.hits(), [("hs", 1, true)]);
         std::fs::remove_dir_all(&r.dir).ok();
     }
 

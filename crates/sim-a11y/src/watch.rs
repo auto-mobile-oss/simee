@@ -46,6 +46,9 @@ pub enum Cause {
     },
     /// A read again after one in which a process couldn't be read ([`Retry`]).
     Retry,
+    /// iOS: the screen said its properties changed, which is how it tells of a rotation: an app
+    /// that turns may send no notification (#4455).
+    Rotation,
 }
 
 impl Cause {

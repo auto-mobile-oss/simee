@@ -13,7 +13,9 @@
 //! under the state lock and clamped to never go back, so two vCPUs' accesses count in order.
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::pio::{GuestNanos, PioDevice, Waker, ns_to_ticks, ticks_to_ns};
+use emu_ticks::{Pit as Mode, ns_to_ticks};
+
+use super::pio::{GuestNanos, PioDevice, Waker};
 use crate::irq::IrqLine;
 
 /// The PIT's input clock, in hertz.
@@ -60,7 +62,7 @@ impl Channel {
             mode: 0,
             access: ACCESS_LOHI,
             bcd: false,
-            reload: 0x1_0000,
+            reload: emu_ticks::PIT_FULL,
             armed: false,
             pending_lo: None,
             read_hi: false,
@@ -74,79 +76,41 @@ impl Channel {
     }
 
     /// The mode as counted: 6 and 7 are 2 and 3; 1, 4 and 5 behave as 0 here.
-    fn kind(&self) -> u8 {
+    fn kind(&self) -> Mode {
         match self.mode {
-            2 | 6 => 2,
-            3 | 7 => 3,
-            _ => 0,
+            2 | 6 => Mode::Rate,
+            3 | 7 => Mode::Square,
+            _ => Mode::Once,
         }
     }
 
     fn elapsed(&self, now: u64) -> u64 {
-        self.base + self.since.map_or(0, |s| ns_to_ticks(now.saturating_sub(s), PIT_HZ))
+        emu_ticks::add(self.base, self.since.map_or(0, |s| ns_to_ticks(now.saturating_sub(s), PIT_HZ)))
     }
 
     fn count(&self, now: u64) -> u16 {
-        if !self.armed {
-            return 0;
-        }
-        let e = self.elapsed(now);
-        let r = self.reload;
-        let v = match self.kind() {
-            0 => (r as i64 - e as i64).rem_euclid(0x1_0000) as u64,
-            2 => r - e % r,
-            _ => {
-                // Square wave: the counter steps by two through each half period.
-                let hi = r.div_ceil(2);
-                let pos = e % r;
-                let step = if pos < hi { pos } else { pos - hi };
-                r.saturating_sub(2 * step) & !1
-            }
-        };
-        v as u16
+        if self.armed { emu_ticks::pit_count(self.kind(), self.reload, self.elapsed(now)) } else { 0 }
     }
 
     fn out(&self, now: u64) -> bool {
+        let once = matches!(self.kind(), Mode::Once);
         if !self.armed {
             // After a control word: mode 0's output goes low, the others' high.
-            return self.kind() != 0;
+            return !once;
         }
-        let e = self.elapsed(now);
-        let r = self.reload;
-        match self.kind() {
-            0 => e >= r,
-            // Gate low forces modes 2 and 3 high.
-            _ if !self.gate => true,
-            2 => r < 2 || r - e % r != 1,
-            _ => e % r < r.div_ceil(2),
-        }
+        // Gate low forces modes 2 and 3 high.
+        (!once && !self.gate) || emu_ticks::pit_out(self.kind(), self.reload, self.elapsed(now))
     }
 
     /// Periods completed: mode 0's one terminal count, modes 2 and 3's every reload.
     fn periods(&self, now: u64) -> u64 {
-        if !self.armed {
-            return 0;
-        }
-        let e = self.elapsed(now);
-        match self.kind() {
-            0 => u64::from(e >= self.reload),
-            _ => e / self.reload,
-        }
+        if self.armed { emu_ticks::pit_periods(self.kind(), self.reload, self.elapsed(now)) } else { 0 }
     }
 
     /// Guest time of the next period end, while counting.
     fn next_edge(&self, now: u64) -> Option<u64> {
-        let since = self.since?;
-        if !self.armed {
-            return None;
-        }
-        let target = match self.kind() {
-            0 if self.fired > 0 => return None,
-            0 => self.reload,
-            _ => (self.fired + 1) * self.reload,
-        };
-        let more = target.saturating_sub(self.base);
-        Some(since.saturating_add(ticks_to_ns(more, PIT_HZ)).max(now))
+        let since = self.since.filter(|_| self.armed)?;
+        emu_ticks::pit_deadline(self.kind(), self.reload, self.fired, self.base, since, now, PIT_HZ)
     }
 
     fn status_byte(&self, now: u64) -> u8 {
@@ -154,7 +118,7 @@ impl Channel {
     }
 
     fn load(&mut self, count: u16, now: u64) {
-        self.reload = if count == 0 { 0x1_0000 } else { u64::from(count) };
+        self.reload = emu_ticks::pit_reload(count);
         self.armed = true;
         self.base = 0;
         self.fired = 0;
@@ -166,7 +130,7 @@ impl Channel {
             return;
         }
         if gate {
-            if self.kind() != 0 {
+            if !matches!(self.kind(), Mode::Once) {
                 // A rising gate reloads modes 2 and 3.
                 self.base = 0;
                 self.fired = 0;
@@ -283,7 +247,7 @@ impl Pit {
                 None => {
                     c.pending_lo = Some(v);
                     // Mode 0 stops counting at the first byte of a new count.
-                    if c.kind() == 0 && c.armed {
+                    if matches!(c.kind(), Mode::Once) && c.armed {
                         c.base = c.elapsed(now);
                         c.since = None;
                     }
@@ -372,6 +336,7 @@ mod tests {
     use super::*;
     use crate::irq::CountLine;
     use crate::x86::pio::{ManualNanos, PioBus};
+    use emu_ticks::ticks_to_ns;
 
     struct Board {
         bus: PioBus,
@@ -450,6 +415,20 @@ mod tests {
         outb(&b, PORT_B, 1);
         b.time.advance(ticks_to_ns(0x100, PIT_HZ));
         assert_eq!(u16::from_le_bytes([inb(&b, 0x42), inb(&b, 0x42)]), 0x0e00);
+    }
+
+    /// A count of 1 in mode 2 asks for an interrupt every 838 ns: they are served at a bounded rate.
+    #[test]
+    fn a_count_of_one_is_polled_at_a_bounded_rate() {
+        let b = board();
+        outb(&b, PIT_CMD, 0x34);
+        outb(&b, 0x40, 1);
+        outb(&b, 0x40, 0);
+        for _ in 0..3 {
+            let now = b.time.now_ns();
+            assert_eq!(b.pit.poll(), Some(now + emu_ticks::MIN_PERIOD_NS));
+            b.time.advance(emu_ticks::MIN_PERIOD_NS);
+        }
     }
 
     /// Read-back status: output, null count, access, mode.

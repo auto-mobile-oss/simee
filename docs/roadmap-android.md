@@ -69,6 +69,10 @@ AutoMobile's readiness check.
 
 ## Snapshots — blocked on the renderer
 
+`device_snapshot` saves a running device's apps, their data and its settings and puts them back
+(#2511); on a stock emulator it uses that emulator's own snapshot. What follows is about saving the
+whole machine in emu (#173).
+
 AutoMobile's `deviceSnapshot` drives `avd snapshot save|load`. RAM, vCPU (including the GIC
 state the framework exposes), device and disk state (APFS clones) are ours to write; the GPU is
 not. The SDK's renderer refuses `stream_renderer_snapshot` ("Snapshot save requested without

@@ -153,6 +153,7 @@ fn site_list_and_urls() {
     );
     assert_eq!(sys_img_url("default"), format!("{REPO_URL}sys-img/android/sys-img2-3.xml"));
     assert_eq!(sys_img_url("google_apis_ps16k"), format!("{REPO_URL}sys-img/google_apis/sys-img2-3.xml"));
+    assert_eq!(sys_img_url("android-automotive-ps16k"), format!("{REPO_URL}sys-img/android-automotive/sys-img2-3.xml"));
     assert_eq!(sys_img_url("android-tv"), format!("{REPO_URL}sys-img/android-tv/sys-img2-3.xml"));
     for xr in ["google-xr", "android-xr", "android-xr-v3-playstore", "android-xr-preview-playstore", "ai-glasses"] {
         assert_eq!(sys_img_url(xr), format!("{REPO_URL}sys-img/google_xr/sys-img2-3.xml"), "{xr}");
@@ -647,12 +648,11 @@ fn the_current_host_matches_the_build_target() {
 
 #[test]
 fn a_missing_host_tool_says_what_to_install() {
-    let dir = std::env::temp_dir().join(format!("emu-sdk-missing-tool-{}", std::process::id()));
+    let dir = scratch("missing-tool");
     let mut sdk = Sdk::new(&dir).expect("sdk");
     sdk.quiet = true;
     sdk.curl = "/nonexistent/curl".into();
     let err = sdk.manifest("https://example.invalid/repository2-3.xml").expect_err("no curl").to_string();
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(err.contains("`/nonexistent/curl` not found: install curl"), "{err}");
 }
 
@@ -669,7 +669,8 @@ fn allocated(meta: &std::fs::Metadata) -> Option<u64> {
 
 #[test]
 fn write_sparse_skips_zero_blocks_and_keeps_contents() {
-    let path = std::env::temp_dir().join(format!("emu-sdk-sparse-{}.img", std::process::id()));
+    let dir = scratch("sparse");
+    let path = dir.join("a.img");
     // 3 MiB: crosses the copy buffer, with data at a buffer edge and a short non-zero tail.
     let mut data = vec![0u8; 3 * (1 << 20) + 100];
     data[5 * 4096 + 7] = 1;
@@ -681,17 +682,69 @@ fn write_sparse_skips_zero_blocks_and_keeps_contents() {
     drop(file);
     let back = std::fs::read(&path).expect("read");
     let allocated = allocated(&std::fs::metadata(&path).expect("meta"));
-    let _ = std::fs::remove_file(&path);
     assert_eq!(back, data, "contents unchanged");
     assert_eq!((len, written), (data.len() as u64, 3 * 4096 + 100), "only the four non-zero blocks");
     if let Some(bytes) = allocated {
         assert!(bytes < 64 * 1024, "{bytes} bytes allocated for 3 MiB");
     }
 
-    let empty = std::env::temp_dir().join(format!("emu-sdk-sparse-empty-{}.img", std::process::id()));
+    let empty = dir.join("empty.img");
     let (len, written) = write_sparse(&[][..], &std::fs::File::create(&empty).expect("create")).expect("empty");
-    let _ = std::fs::remove_file(&empty);
     assert_eq!((len, written), (0, 0));
+}
+
+/// A source that fails part way, or a file that can't be written, ends the copy with its error.
+#[test]
+fn write_sparse_ends_on_either_sides_error() {
+    struct Fails(usize);
+    impl std::io::Read for Fails {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::Error::other("source gone"));
+            }
+            let n = buf.len().min(self.0);
+            buf[..n].fill(1);
+            self.0 -= n;
+            Ok(n)
+        }
+    }
+    let dir = scratch("sparse-errors");
+    let path = dir.join("a.img");
+    let file = std::fs::File::create(&path).expect("create");
+    let e = write_sparse(Fails(9 << 20), &file).expect_err("the source fails");
+    assert_eq!(e.to_string(), "source gone");
+    // Opened for reading: the first write fails, with far more to read than the buffers hold.
+    let read_only = std::fs::File::open(&path).expect("open");
+    let e = write_sparse(std::io::Read::take(std::io::repeat(1), 64 << 20), &read_only).expect_err("the file fails");
+    assert_ne!(e.to_string(), "source gone");
+}
+
+/// The three costs of installing `SIMEE_BENCH_ZIP` (its largest member), one at a time and together.
+#[test]
+#[ignore = "benchmark"]
+fn install_costs() {
+    let zip = PathBuf::from(std::env::var_os("SIMEE_BENCH_ZIP").expect("SIMEE_BENCH_ZIP=an archive"));
+    let dir = scratch("install-costs");
+    let mut a = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(&zip).expect("open"))).expect("zip");
+    let big = (0..a.len()).max_by_key(|&i| a.by_index(i).expect("member").size()).expect("a member");
+    for round in 0..4 {
+        let t = std::time::Instant::now();
+        let sha = sha1_file(&zip).expect("sha1");
+        let hashed = t.elapsed();
+        let t = std::time::Instant::now();
+        let len = std::io::copy(&mut a.by_index(big).expect("member"), &mut std::io::sink()).expect("inflate");
+        let inflated = t.elapsed();
+        let out = dir.join("out.img");
+        let file = std::fs::File::create(&out).expect("create");
+        let t = std::time::Instant::now();
+        let wrote = write_sparse(a.by_index(big).expect("member"), &file).expect("write");
+        println!(
+            "round {round}: sha1 {hashed:.2?} ({}), inflate {len} bytes {inflated:.2?}, write_sparse {:.2?} {wrote:?}",
+            &sha[..8],
+            t.elapsed()
+        );
+        std::fs::remove_file(&out).expect("rm");
+    }
 }
 
 /// A system image installs with its disk images sparse and everything else unpacked as is.
@@ -737,7 +790,7 @@ fn installs_system_images_with_sparse_disks() {
 #[test]
 fn tag_variants_are_found_on_whichever_site_lists_them() {
     // `android-wear-signed` images live on the `android-wear` site; there's no site of their own.
-    let dir = std::env::temp_dir().join(format!("emu-sdk-sites-{}", std::process::id()));
+    let dir = scratch("sites");
     let mut sdk = Sdk::new(&dir).expect("sdk");
     sdk.quiet = true;
     sdk.curl = "/nonexistent/curl".into(); // offline: only cached manifests load
@@ -758,10 +811,60 @@ fn tag_variants_are_found_on_whichever_site_lists_them() {
     let found = sdk.find_system_image("34", "android-wear-signed", "arm64-v8a", HOST).map(|d| d.path);
     let listed = sdk.system_image_manifests(Some("android-wear-signed")).map(|m| m.len());
     let missing = sdk.find_system_image("34", "android-tv", "arm64-v8a", HOST).map(|d| d.path);
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(found.expect("found"), "system-images;android-34-ext9;android-wear-signed;arm64-v8a");
     assert_eq!(listed.expect("listed"), 1, "the TV site isn't cached, so it's skipped");
     assert!(missing.is_err());
+}
+
+/// A tag without a site of its own: the site that lists its image says which license it is under and why it can't be had.
+#[test]
+fn an_image_on_another_tags_site_has_that_sites_license_and_error() {
+    let dir = scratch("elsewhere");
+    let mut sdk = Sdk::new(&dir).expect("sdk");
+    sdk.quiet = true;
+    sdk.curl = "/nonexistent/curl".into(); // offline: only cached manifests load
+    std::fs::create_dir_all(sdk.downloads()).expect("downloads");
+    let cache = |url: &str, text: &str| std::fs::write(sdk.cache_path(url), text).expect("cache");
+    cache(
+        &sites_url(),
+        r#"<common:site-list xmlns:sdk="http://schemas.android.com/sdk/android/addons-list/5" xmlns:common="http://schemas.android.com/repository/android/sites-common/1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <site xsi:type="sdk:sysImgSiteType"><displayName>Cars</displayName><url>sys-img/android-automotive/sys-img2-3.xml</url></site>
+</common:site-list>"#,
+    );
+    cache(
+        &sys_img_url("android-automotive"),
+        r#"<sys-img:sdk-sys-img xmlns:sys-img="http://schemas.android.com/sdk/android/repo/sys-img2/03" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<license id="android-sdk-preview-license" type="text">Preview License Agreement</license>
+<channel id="channel-0">stable</channel><channel id="channel-2">dev</channel>
+<remotePackage path="system-images;android-36.1;android-automotive-playstore;x86_64"><uses-license ref="android-sdk-preview-license"/><revision><major>1</major></revision><display-name>x</display-name><channelRef ref="channel-2"/><archives><archive><complete><size>1</size><checksum type="sha1">5555555555555555555555555555555555555555</checksum><url>1.zip</url></complete></archive></archives></remotePackage>
+</sys-img:sdk-sys-img>"#,
+    );
+    let find = |channels: &[&str]| sdk.find_system_image_in("36.1", "android-automotive-playstore", "x86_64", HOST, channels);
+    let stable = find(&["stable"]);
+    let terms = find(&["stable", "dev"]).map(|d| sdk.terms_of(&d).id);
+    let _ = std::fs::remove_dir_all(&dir);
+    let why = stable.expect_err("only on dev").to_string();
+    assert!(why.contains("no stable archive"), "{why}");
+    assert_eq!(terms.expect("found on dev"), "android-sdk-preview-license");
+}
+
+/// #4335: an API level no image of a tag has is refused from the tag's own site.
+#[test]
+fn a_tag_with_its_own_site_is_looked_up_there_only() {
+    let dir = scratch("own-site");
+    let mut sdk = Sdk::new(&dir).expect("sdk");
+    sdk.quiet = true;
+    sdk.curl = "/nonexistent/curl".into(); // only cached manifests load: the site list isn't one
+    let site = sys_img_url("android-automotive");
+    std::fs::create_dir_all(sdk.downloads()).expect("downloads");
+    std::fs::write(sdk.cache_path(&site), include_str!("../testdata/sys-img-android-automotive.xml")).expect("cache");
+    let missing = sdk.find_system_image("99", "android-automotive", "arm64-v8a", HOST).map(|d| d.path);
+    assert!(matches!(missing, Err(Error::UnknownPackage(..))), "{missing:?}");
+    // A tag that site doesn't list may be on another, so the list is asked for.
+    std::fs::write(sdk.cache_path(&sys_img_url("other")), include_str!("../testdata/sys-img-android-automotive.xml")).expect("cache");
+    let elsewhere = sdk.find_system_image("34", "other", "arm64-v8a", HOST).map(|d| d.path);
+    assert!(!matches!(elsewhere, Ok(_) | Err(Error::UnknownPackage(..))), "{elsewhere:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 mod dhu_tests {
@@ -1985,24 +2088,78 @@ fn rollback_renderer_waits_for_the_renderer_lock() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
+/// The curl of macOS 27.3.1 with `--retry`: it exits 0 whatever became of the download (#5645).
+#[cfg(unix)]
 #[test]
-fn retry_decision_retries_only_transient_failures() {
-    use std::time::Duration;
-    for code in [18, 28, 35, 52, 56, 92] {
-        assert!(retry_decision(Some(code), "", 0).is_some(), "curl {code}");
+fn a_download_that_curl_only_calls_done_doesnt_count() {
+    const URL: &str = "https://x/repository2-3.xml";
+    const OLD: &str = "<sdk-repository><old/></sdk-repository>";
+    const NEW: &str = "<sdk-repository><new/></sdk-repository>";
+    let work = scratch("curl-exit");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    let (curl, args) = (work.join("curl"), work.join("args"));
+    // Saves `body` where `-o` says, or nothing, and exits 0.
+    let answers = |body: Option<&str>| {
+        let save = body.map_or("true".to_owned(), |b| format!("printf '%s' '{b}' > \"$out\""));
+        let find = "out=\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done";
+        sim_core::script::write_script(&curl, &format!("echo \"$@\" >> '{}'\n{find}\n{save}\nexit 0\n", args.display()));
+    };
+    sdk.curl = curl.clone();
+    let cache = sdk.cache_path(URL);
+    let part = cache.with_extension("part");
+    std::fs::create_dir_all(sdk.downloads()).expect("dir");
+
+    // A 404 or a refused connection saves nothing, a dropped one a part.
+    for body in [None, Some(""), Some(&NEW[..20])] {
+        answers(body);
+        // Nor does what an earlier run left count.
+        std::fs::write(&part, NEW).expect("part");
+        let err = sdk.fetch_cached(URL).expect_err("not a manifest").to_string();
+        assert!(err.contains(URL) && err.contains("curl reported success"), "{body:?}: {err}");
+        assert!(!cache.exists() && !part.exists(), "{body:?} was kept");
     }
-    let r = retry_decision(Some(22), "curl: (22) The requested URL returned error: 503", 0).expect("5xx retries");
-    assert_eq!(r, Retry { delay: Duration::from_secs(2), http1: false });
-    assert_eq!(retry_decision(Some(92), "", 1), Some(Retry { delay: Duration::from_secs(4), http1: true }));
-    assert_eq!(retry_decision(Some(56), "", 2).map(|r| r.delay), Some(Duration::from_secs(8)));
-    // Permanent: a 404, a full disk, a resume the server refuses, a signal.
-    assert_eq!(retry_decision(Some(22), "curl: (22) The requested URL returned error: 404", 0), None);
-    for code in [23, 33, 60] {
-        assert_eq!(retry_decision(Some(code), "", 0), None, "curl {code}");
+    // With a copy from before, that one is used and kept.
+    std::fs::write(&cache, OLD).expect("cache");
+    sdk.refresh = true;
+    assert_eq!(sdk.fetch_cached(URL).expect("the cached copy"), OLD);
+    assert_eq!(std::fs::read_to_string(&cache).expect("cache"), OLD);
+    // A cut-short copy that an older simee cached is fetched again, however new it is.
+    sdk.refresh = false;
+    std::fs::write(&cache, &OLD[..20]).expect("cache");
+    answers(Some(NEW));
+    assert_eq!(sdk.fetch_cached(URL).expect("fetched"), NEW);
+    assert_eq!(std::fs::read_to_string(&cache).expect("cache"), NEW);
+
+    // An archive counts by its size, then its digest.
+    let zip = "0123456789";
+    let d = Download {
+        path: "platform-tools".into(),
+        revision: Revision { major: 1, minor: 0, micro: 0, preview: None },
+        api_level: None,
+        tags: vec![],
+        channel: "stable".into(),
+        url: "https://x/pt.zip".into(),
+        size: zip.len() as u64,
+        sha1: "87acec17cd9dcd20a716cc2cf67417b71c8a7016".into(),
+    };
+    let part = sdk.downloads().join("pt.zip.part");
+    for (body, wrong) in [(&zip[..4], "size"), ("012345678x", "sha1")] {
+        answers(Some(body));
+        match sdk.fetch_verified(&d) {
+            Err(Error::Verify { what, .. }) => assert_eq!(what, wrong),
+            other => panic!("{body:?}: {other:?}"),
+        }
+        assert!(!part.exists(), "{body:?} was kept");
     }
-    assert_eq!(retry_decision(None, "", 0), None);
-    // Out of retries.
-    assert_eq!(retry_decision(Some(92), "", MAX_DOWNLOAD_RETRIES), None);
+    answers(None);
+    sdk.fetch_verified(&d).expect_err("nothing was saved");
+    answers(Some(zip));
+    assert_eq!(sdk.fetch_verified(&d).expect("whole"), part);
+
+    // curl's own retries are what broke its exit code.
+    let args = std::fs::read_to_string(&args).expect("args");
+    assert!(!args.contains("--retry"), "{args}");
 }
 
 /// A pinned file (a speech model's weights, #2952) lands at its destination only when its size
@@ -2116,4 +2273,39 @@ fn concurrent_installs_on_two_hosts_share_one_cache_entry() {
     for sdk in &hosts {
         assert_eq!(adb_of(sdk), "adb 37.0.3\n");
     }
+}
+
+/// `SIMEE_TEST_FULL_DISK`: a directory on a small file system of its own, which this fills after the
+/// check for space has passed (#5615).
+#[test]
+#[ignore = "fills the file system it is given: scripts/check-volumes.sh"]
+fn a_disk_that_fills_during_a_download_says_so_and_the_next_run_resumes() {
+    let full = PathBuf::from(std::env::var_os("SIMEE_TEST_FULL_DISK").expect("SIMEE_TEST_FULL_DISK"));
+    let work = scratch("full-disk");
+    let archive = work.join("image.zip");
+    let bytes: Vec<u8> = (0..8u32 << 20).map(|i| (i ^ (i >> 9)) as u8).collect();
+    std::fs::write(&archive, &bytes).expect("archive");
+    let mut sdk = Sdk::new(full.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    let d = Download {
+        path: "platform-tools".into(),
+        revision: Revision { major: 1, minor: 0, micro: 0, preview: None },
+        api_level: None,
+        tags: Vec::new(),
+        channel: "stable".into(),
+        url: format!("file://{}", archive.display()),
+        size: bytes.len() as u64,
+        sha1: sha1_hex(&bytes),
+    };
+    std::fs::create_dir_all(sdk.downloads()).expect("downloads");
+    let part = sdk.downloads().join("image.zip.part");
+    let ballast = sim_core::scratch::Ballast::fill(&full, 2 << 20);
+    let err = sdk.fetch_archive(&d, &part).expect_err("the disk is full").to_string();
+    assert!(err.contains("the disk is full") && err.contains("free on"), "{err}");
+    let have = std::fs::metadata(&part).expect("what arrived is kept").len();
+    assert!(have > 0 && have < d.size, "{have}");
+    drop(ballast);
+    sdk.fetch_archive(&d, &part).expect("there is space again");
+    assert_eq!(sha1_file(&part).expect("sha1"), d.sha1, "the resumed file is whole");
+    std::fs::remove_dir_all(full.join("sdk")).expect("clean");
 }

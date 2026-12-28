@@ -132,7 +132,7 @@ class ResponseContractFixtureTest {
         .map { File(it, relative) }
         .firstOrNull { it.isFile }
     val regenerate =
-      "Regenerate: cd android && AUTOMOBILE_FIXTURE_OUT_DIR=\$PWD/../test/fixtures/android-contract ./gradlew :protocol:test --tests '*ResponseContractFixtureTest*'"
+      "Regenerate with ondevice/test/fixtures/android-contract/README.md's command"
     assertTrue(committed != null, "Could not locate $relative. $regenerate")
     assertEquals(committed.readText(Charsets.UTF_8), generated, regenerate)
   }

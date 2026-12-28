@@ -39,6 +39,18 @@ pub enum PlaybackState {
     Unknown,
 }
 
+impl PlaybackState {
+    /// Every state a session can report, without `Unknown`.
+    pub fn known() -> impl Iterator<Item = PlaybackState> {
+        STATES_BY_CODE.into_iter()
+    }
+
+    /// The state with this name, as answers write it (`playing`).
+    pub fn named(name: &str) -> Option<PlaybackState> {
+        PlaybackState::known().find(|s| serde_json::to_value(s).is_ok_and(|v| v == name))
+    }
+}
+
 /// The transport keys `cmd media_session dispatch` takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]

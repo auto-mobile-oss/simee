@@ -7,7 +7,9 @@
 //! sees the mark, reads its registers, walks its stack while it is stopped (the stack can't
 //! change under the walk) and answers before it goes back in. A vCPU waiting in the host (WFI,
 //! or powered off) is away: the profiler's thread records it idle without stopping anything.
-//! What the backend gives is a [`Bound`]: per-vCPU marks and answers, and a kick.
+//! What the backend gives is a [`Bound`]: per-vCPU marks and answers, and a kick. KVM on x86 meets
+//! the same way (`hv/kvm_x86.rs`), except that a halted vCPU waits in the kernel: it is kicked too,
+//! and answers idle.
 //!
 //! Why kick rather than sample at the exits that happen anyway: under a CPU-bound guest the
 //! exits are mostly the timer's, so samples taken at them would land where the timer interrupt
@@ -235,7 +237,7 @@ impl Hub {
         }
         let Some(vcpus) = self.bound.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|b| b.vcpus()) else {
             return Err(
-                "no vCPU sampler here: the hypervisor backend doesn't profile (Hypervisor.framework only), or the guest isn't running"
+                "no vCPU sampler here: the backend doesn't profile (Hypervisor.framework and simee's x86 board on KVM do; simee's own x86-64 CPU doesn't), or the guest isn't running"
                     .into(),
             );
         };

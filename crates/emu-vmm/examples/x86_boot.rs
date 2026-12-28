@@ -1,23 +1,25 @@
 //! Boots an x86_64 kernel (a bzImage, such as an Android system image's `kernel-ranchu`) on the
-//! x86 machine under the Windows Hypervisor Platform, with the probe initramfs (`x86::probe`:
+//! x86 machine under the Windows Hypervisor Platform or Linux's KVM, with the probe initramfs (`x86::probe`:
 //! an `/init` that prints one line) unless another initrd is given, and waits for a line on the
-//! serial console: the first-boot check of #2249, which the `Windows x86 boot` workflow runs. The
-//! workflow also expects the kernel's `ttyS0 at I/O 0x3f8` line (the DSDT's COM1, #2277).
+//! serial console: the first-boot check of #2249, which the `Windows x86 boot` and `Linux x86 boot` workflows run. They
+//! also expect the kernel's `ttyS0 at I/O 0x3f8` line (the DSDT's COM1, #2277).
 //!
 //!     cargo run --release -p simee-emu-vmm --example x86_boot -- <bzImage> [--initrd PATH]
-//!         [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]
+//!         [--expect TEXT]... [--timeout SECS] [--mem MIB] [--cpus N] [--high-window] [-- cmdline...]
+//!
+//! `--high-window` gives the PCI root bridge the window above RAM that graphics memory goes in.
 //!
 //! The guest console (COM1) goes to stdout as it arrives. Exits 0 when every expected text (each
 //! `--expect`; by default the probe's line) has appeared, printing the time
 //! from launch to the last; 1 when the machine stops
 //! first or the timeout passes, with how it stopped and its exit counters.
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use std::time::{Duration, Instant};
 
     use simee_emu_vmm::vcpu::StopReason;
-    use simee_emu_vmm::x86::machine::{X86Config, start};
+    use simee_emu_vmm::x86::machine::X86Config;
     use simee_emu_vmm::x86::probe::{PROBE_LINE, initramfs};
 
     let launched = Instant::now();
@@ -25,7 +27,7 @@ fn main() -> std::process::ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "x86_boot: {e}\nusage: x86_boot <bzImage> [--initrd PATH] [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]"
+                "x86_boot: {e}\nusage: x86_boot <bzImage> [--initrd PATH] [--expect TEXT]... [--timeout SECS] [--mem MIB] [--cpus N] [--high-window] [-- cmdline...]"
             );
             return ExitCode::from(2);
         }
@@ -49,16 +51,35 @@ fn main() -> std::process::ExitCode {
         "8250.nr_uarts=1 console=ttyS0 earlycon=uart8250,io,0x3f8,115200 no_timer_check panic=-1 rdinit=/init".into()
     });
     eprintln!(
-        "x86_boot: kernel {} ({} bytes), initrd {} bytes, {} MiB, command line: {cmdline}",
+        "x86_boot: kernel {} ({} bytes), initrd {} bytes, {} MiB, {} CPUs, command line: {cmdline}",
         args.kernel,
         kernel.len(),
         initrd.len(),
-        args.mem_mib
+        args.mem_mib,
+        args.cpus
     );
     let (found_tx, found_rx) = std::sync::mpsc::channel();
     let console = Watch { line: Vec::new(), pending: pending.clone(), launched, first: None, found: Some(found_tx) };
-    let cfg = X86Config { kernel, initrd: Some(initrd), cmdline, ram: args.mem_mib << 20, cpus: 1, console: Box::new(console) };
-    let running = match start(cfg) {
+    let cfg = X86Config {
+        kernel,
+        initrd: Some(initrd),
+        cmdline,
+        ram: args.mem_mib << 20,
+        cpus: args.cpus,
+        high_window: args.high_window,
+        acpi: Vec::new(),
+        console: Box::new(console),
+        clock: Default::default(),
+    };
+    // `EMU_X86_CPU=soft` runs the guest on simee's own CPU instead of KVM.
+    #[cfg(hv_kvm_x86)]
+    let started = simee_emu_vmm::hv::x86::cpu().and_then(|cpu| {
+        eprintln!("x86_boot: guest CPU: {cpu:?}");
+        simee_emu_vmm::x86::machine::start_with(cpu, cfg)
+    });
+    #[cfg(not(hv_kvm_x86))]
+    let started = simee_emu_vmm::x86::machine::start(cfg);
+    let running = match started {
         Ok(r) => r,
         Err(e) => {
             eprintln!("x86_boot: could not start the machine: {e:#}");
@@ -85,6 +106,10 @@ fn main() -> std::process::ExitCode {
         }
     };
     let exits = running.exits();
+    #[cfg(hv_kvm_x86)]
+    if let Some(line) = running.summary() {
+        eprintln!("x86_boot: {line}");
+    }
     let reason = running.stop(StopReason::Requested);
     for (i, e) in exits.iter().enumerate() {
         let counts: Vec<String> = e.iter().filter(|(_, n)| *n > 0).map(|(k, n)| format!("{k}={n}")).collect();
@@ -106,19 +131,30 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 struct Args {
     kernel: String,
     initrd: Option<String>,
     expect: Vec<String>,
     timeout_secs: u64,
     mem_mib: u64,
+    cpus: u32,
+    high_window: bool,
     cmdline: Option<String>,
 }
 
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { kernel: String::new(), initrd: None, expect: Vec::new(), timeout_secs: 120, mem_mib: 1024, cmdline: None };
+    let mut a = Args {
+        kernel: String::new(),
+        initrd: None,
+        expect: Vec::new(),
+        timeout_secs: 120,
+        mem_mib: 1024,
+        cpus: 1,
+        high_window: false,
+        cmdline: None,
+    };
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
@@ -126,6 +162,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--expect" => a.expect.push(value()?),
             "--timeout" => a.timeout_secs = value()?.parse().map_err(|e| format!("--timeout: {e}"))?,
             "--mem" => a.mem_mib = value()?.parse().map_err(|e| format!("--mem: {e}"))?,
+            "--cpus" => a.cpus = value()?.parse().map_err(|e| format!("--cpus: {e}"))?,
+            "--high-window" => a.high_window = true,
             "--" => {
                 a.cmdline = Some(it.collect::<Vec<_>>().join(" "));
                 break;
@@ -142,7 +180,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
 
 /// The guest console: copied to stdout as it comes, each line checked for the expected texts;
 /// `found` fires when the last of `pending` has appeared.
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 struct Watch {
     line: Vec<u8>,
     pending: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
@@ -151,7 +189,7 @@ struct Watch {
     found: Option<std::sync::mpsc::Sender<std::time::Duration>>,
 }
 
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 impl std::io::Write for Watch {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.first.is_none() {
@@ -184,8 +222,8 @@ impl std::io::Write for Watch {
     }
 }
 
-#[cfg(not(hv_whpx))]
+#[cfg(not(hv_x86))]
 fn main() -> std::process::ExitCode {
-    eprintln!("x86_boot runs the x86 machine on the Windows Hypervisor Platform: x86_64 Windows only");
+    eprintln!("x86_boot runs the x86 machine on the Windows Hypervisor Platform or KVM: x86_64 Windows and Linux only");
     std::process::ExitCode::from(2)
 }

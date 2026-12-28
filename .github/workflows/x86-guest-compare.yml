@@ -1,0 +1,148 @@
+name: x86 guest compare
+
+# What a guest sees of simee's own x86 board on KVM, of QEMU with emu's devices and of the stock
+# emulator (#4822): one API 36 image boots on each in turn, and scripts/ci/x86-guest-diff.py fails on
+# a difference that scripts/ci/x86-guest-differences.toml doesn't explain. The guest's clocks are held
+# against the host's for ten minutes on simee's board. And kvm-unit-tests, KVM's own guest programs, on
+# simee's board and on QEMU (scripts/ci/kvm-unit-tests.sh).
+#
+# Weekly: three boots and a stock emulator to download are too much for each pull request. Dispatch it
+# on a branch that changes what the guest sees.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 7 * * 3"
+
+concurrency:
+  group: x86-guest-compare-${{ github.ref }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+      STOCK_ZIP: emulator-linux_x64-16970787.zip
+      STOCK_SHA256: a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - name: Build emu
+        run: cargo build --locked --release -p simee-emu
+      # What the renderer, provisioned below, links to.
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - name: Provision
+        run: |
+          sudo apt-get install -yq --no-install-recommends libnss3 libasound2t64 acpica-tools
+          # The board is named so that it fetches a QEMU, which a host with KVM doesn't need otherwise.
+          EMU_X86_BOARD=qemu target/release/emu -provision 36 -tag default -abi x86_64
+          target/release/emu -provision-renderer
+          stock="$RUNNER_TEMP/stock-sdk"
+          mkdir -p "$stock"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$STOCK_ZIP" "https://dl.google.com/android/repository/$STOCK_ZIP"
+          echo "$STOCK_SHA256  $RUNNER_TEMP/$STOCK_ZIP" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$STOCK_ZIP" -d "$stock"
+          for d in platform-tools system-images; do ln -s "$ANDROID_HOME/$d" "$stock/$d"; done
+      - name: Boot each machine and collect
+        run: |
+          EMU=target/release/emu scripts/ci/x86-guest-compare.sh "$ANDROID_HOME/platform-tools/adb" cmp \
+            system-images/android-36/default/x86_64 compare 600 \
+            native=target/release/emu qemu=target/release/emu "stock=$RUNNER_TEMP/stock-sdk"
+      - name: Differences
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I scripts/ci/x86-guest-diff.py compare scripts/ci/x86-guest-differences.toml native qemu stock | tee compare/differences.txt
+          { cat compare/*/drift.txt; cat compare/differences.txt; } | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        run: for d in compare/*/facts/acpi; do (cd "$d" && for t in DSDT APIC FACP HPET; do iasl -d "$t" || true; done) > /dev/null 2>&1; done
+      # PCI addresses have colons, which an artifact's names can't.
+      - if: ${{ !cancelled() }}
+        run: tar czf compare.tgz compare
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-guest-compare
+          path: compare.tgz
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - name: Build x86_boot
+        run: cargo build --locked --release -p simee-emu-vmm --example x86_boot
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends qemu-system-x86 gcc make binutils
+      - name: Build kvm-unit-tests
+        run: |
+          git clone -q --depth 1 -b v2026-04-17 https://gitlab.com/kvm-unit-tests/kvm-unit-tests.git "$RUNNER_TEMP/kut"
+          cd "$RUNNER_TEMP/kut"
+          [ "$(git rev-parse HEAD)" = ea91ac1763561b23e7eba3f7c1fa3d45f29b89be ]
+          ./configure --arch=x86_64
+          make -j"$(nproc)" > build.log 2>&1 || { tail -30 build.log; exit 1; }
+      # Left out: `ioapic`, whose interrupts come from QEMU's test device, and `msr`, which stops at an
+      # MSR of the runner's CPU on both.
+      - name: Run
+        run: |
+          scripts/ci/kvm-unit-tests.sh "$RUNNER_TEMP/kut" target/release/examples/x86_boot units <<P
+          2 apic
+          2 smptest
+          4 smptest
+          1 tsc
+          1 tsc_adjust
+          1 eventinj
+          1 idt_test
+          1 hypercall
+          1 memory
+          1 pcid
+          1 umip
+          1 xsave
+          2 kvmclock_test 10000000 $(date +%s)
+          1 vmexit cpuid
+          1 vmexit vmcall
+          1 vmexit inl_from_pmtimer
+          1 vmexit mov_to_cr8
+          1 vmexit tscdeadline
+          2 vmexit ipi
+          2 vmexit ipi_halt
+          P
+      - if: ${{ !cancelled() }}
+        run: sed 's/^/    /' units/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-unit-tests
+          path: units/

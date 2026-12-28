@@ -1,5 +1,4 @@
-# The sample's sources and assets, which the playground's demos module compiles in (Gradle's
-# sourceSets in ondevice/android/playground/demos/build.gradle.kts).
+# The sample's sources and assets, which the playground's demos module compiles in.
 filegroup(
     name = "srcs",
     srcs = glob(["src/main/java/**/*.kt"]),

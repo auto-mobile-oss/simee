@@ -8,7 +8,7 @@ use std::time::Duration;
 use sim_coresim::videotoolbox::{PixelBuffer, PixelBufferPool, PixelFormat};
 use sim_rtc::{Profile as RtcProfile, ProfileLevelId};
 use simee_encode::annexb::{self, NAL_IDR, NAL_PPS, NAL_SPS};
-use simee_encode::{AccessUnit, Decoder, Encoder, EncoderConfig, Error, Profile, VtEncoder};
+use simee_encode::{AccessUnit, Decoder, Encoder, EncoderConfig, Error, Hardware, Profile, VtEncoder};
 
 /// A moving diagonal gradient with a block that slides across, `frame` steps along.
 fn picture(pool: &PixelBufferPool, frame: u32) -> PixelBuffer {
@@ -85,6 +85,21 @@ fn constrained_baseline_with_forced_keyframes_decodes() {
     }
     assert_eq!((encoder.output_size(), encoder.sessions()), (Some((320, 240)), 1));
     eprintln!("hardware: {:?}", encoder.hardware());
+}
+
+/// Without a media engine (a macOS VM), or when it is asked for: the same profile, from Apple's software encoder.
+#[test]
+fn the_software_encoder_makes_constrained_baseline_too() {
+    let config = EncoderConfig { hardware: Hardware::Software, ..EncoderConfig::default() };
+    let Some((units, encoder)) = encode(config, (320, 240), PixelFormat::Bgra, 6, &[3]) else { return };
+    assert_eq!(encoder.hardware(), Some(false));
+    assert_eq!(units.iter().map(|u| u.keyframe).collect::<Vec<_>>(), [true, false, false, true, false, false]);
+    let plid = sps(&units[0]);
+    assert_eq!(plid.profile(), RtcProfile::ConstrainedBaseline, "{plid}");
+    let mut decoder = Decoder::new();
+    for (i, u) in units.iter().enumerate() {
+        assert_eq!(decoder.decode(&u.data).unwrap_or_else(|e| panic!("access unit {i}: {e}")), (320, 240), "access unit {i}");
+    }
 }
 
 #[test]

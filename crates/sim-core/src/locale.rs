@@ -13,15 +13,17 @@
 //!   once. The time zone is `cmd alarm set-timezone` (API 29+), read back from
 //!   `persist.sys.timezone`; reset puts back the zone the emulator gave the guest at boot (the host's,
 //!   `qemu.timezone`, or `vendor.qemu.timezone` on API 34+). Right-to-left is the developer
-//!   option's `debug.force_rtl`, as a global setting and the system property views read; apps lay
-//!   out with it from their next start.
+//!   option's `debug.force_rtl`, as a global setting and the system property the framework reads when
+//!   its configuration gets locales: simee's guest agent hands it its own again
+//!   ([`android::direction_request`]), or the framework is restarted where there is no agent. The 12 or 24-hour clock is the `time_12_24` system setting.
 //! - **iOS** (the device's own `defaults` and `launchctl`): `AppleLanguages` and `AppleLocale` in
 //!   the device's global domain, or `AppleLanguages` in one app's domain; apps read them at launch.
 //!   A reset of a global key writes back what the device had before simee's first set (kept by the
 //!   caller as a [`Saved`]). The time zone is `TZ` in the device launchd's environment (CFTimeZone
 //!   reads `TZ` before the system zone), which every process the device starts from then on
 //!   inherits, until the device shuts down. Right-to-left is `AppleTextDirection` and
-//!   `NSForceRightToLeftWritingDirection`, in one app's domain or the global one.
+//!   `NSForceRightToLeftWritingDirection`, in one app's domain or the global one. The 12 or 24-hour
+//!   clock is [`HOUR_KEYS`], one on and the other gone.
 
 use std::collections::BTreeMap;
 
@@ -49,10 +51,13 @@ pub enum Setting {
     TimeZone,
     /// Right-to-left layout forced on.
     Rtl,
+    /// The clock's 12 or 24 hours, over the region format's own.
+    HourCycle,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 5] = [Setting::Language, Setting::Locale, Setting::AppLanguage, Setting::TimeZone, Setting::Rtl];
+    pub const ALL: [Setting; 6] =
+        [Setting::Language, Setting::Locale, Setting::AppLanguage, Setting::TimeZone, Setting::Rtl, Setting::HourCycle];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -61,6 +66,7 @@ impl Setting {
             Setting::AppLanguage => "app_language",
             Setting::TimeZone => "time_zone",
             Setting::Rtl => "rtl",
+            Setting::HourCycle => "hour_cycle",
         }
     }
 
@@ -81,6 +87,8 @@ pub enum Wanted {
     Zone(String),
     /// Right-to-left on or off.
     Rtl(bool),
+    /// `12` or `24`.
+    Hours(&'static str),
 }
 
 /// What one call does: read only, set a value, or put the device's own back.
@@ -112,7 +120,7 @@ impl Request {
         }
         match (setting, bundle_id) {
             (Setting::AppLanguage, None) => return Err("`app_language` needs `bundle_id`: the app whose language it sets".into()),
-            (Setting::Language | Setting::Locale | Setting::TimeZone, Some(_)) => {
+            (Setting::Language | Setting::Locale | Setting::TimeZone | Setting::HourCycle, Some(_)) => {
                 return Err(format!("the {} is the device's: `bundle_id` is only for app_language and rtl", what(setting)));
             }
             (Setting::Rtl, Some(_)) if platform == Platform::Android => {
@@ -131,6 +139,7 @@ impl Request {
                 Setting::Locale => Wanted::Tags(vec![language_tag(text(v, setting)?)?]),
                 Setting::TimeZone => Wanted::Zone(time_zone(text(v, setting)?)?),
                 Setting::Rtl => Wanted::Rtl(v.as_bool().ok_or_else(|| format!("rtl's `value` is true or false, not {v}"))?),
+                Setting::HourCycle => Wanted::Hours(hours(v)?),
             }),
         };
         Ok(Request { setting, change, bundle_id: bundle_id.map(str::to_owned) })
@@ -145,11 +154,21 @@ fn what(setting: Setting) -> &'static str {
         Setting::AppLanguage => "app's language",
         Setting::TimeZone => "time zone",
         Setting::Rtl => "layout direction",
+        Setting::HourCycle => "12 or 24-hour clock",
     }
 }
 
 fn text(v: &Value, setting: Setting) -> Result<&str, String> {
     v.as_str().ok_or_else(|| format!("{}'s `value` is a string, not {v}", setting.name()))
+}
+
+/// `12` or `24`, as a string or a number.
+fn hours(v: &Value) -> Result<&'static str, String> {
+    match (v.as_str(), v.as_u64()) {
+        (Some("12"), _) | (_, Some(12)) => Ok("12"),
+        (Some("24"), _) | (_, Some(24)) => Ok("24"),
+        _ => Err(format!("hour_cycle's `value` is 12 or 24, not {v}")),
+    }
 }
 
 /// An app's id as `defaults` and adb take it: letters, digits, `.`, `-` and `_`, not starting with
@@ -328,6 +347,26 @@ pub mod android {
         argv(&["am", "restart"])
     }
 
+    /// The first user's state: `RUNNING_UNLOCKED` once its apps can run.
+    pub fn user_state() -> Argv {
+        argv(&["am", "get-started-user-state", "0"])
+    }
+
+    /// The activity Home opens, as `package/activity` on the last line.
+    pub fn resolve_home() -> Argv {
+        argv(&["cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"])
+    }
+
+    /// Whether [`resolve_home`]'s answer names a launcher, not Settings' `FallbackHome`, which stands
+    /// in while the user is still locked after a start.
+    pub fn has_launcher(out: &str) -> bool {
+        out.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .is_some_and(|l| l.contains('/') && !l.contains(' ') && !l.contains("FallbackHome"))
+    }
+
     /// The same as root, when `am restart` is refused.
     pub fn restart_as_root() -> Argv {
         setprop("ctl.restart", "zygote")
@@ -372,7 +411,13 @@ pub mod android {
     pub const PRODUCT_LOCALE_PROP: &str = "ro.product.locale";
     pub const LOCALE_PROP: &str = "persist.sys.locale";
 
-    /// The developer option's name, both as a global setting and as the property views read.
+    /// What asks simee's guest agent to put [`FORCE_RTL`] in force: the configuration takes its own
+    /// locales again, and the layout direction with them.
+    pub fn direction_request() -> serde_json::Value {
+        serde_json::json!({"op": "direction"})
+    }
+
+    /// The developer option's name, both as a global setting and as the property the framework reads.
     pub const FORCE_RTL: &str = "debug.force_rtl";
 
     pub fn rtl_put(on: bool) -> Argv {
@@ -385,6 +430,21 @@ pub mod android {
 
     pub fn rtl_get() -> Argv {
         argv(&["settings", "get", "global", FORCE_RTL])
+    }
+
+    /// The setting `DateFormat.is24HourFormat` reads: `12`, `24`, or none for the locale's own.
+    pub const TIME_12_24: &str = "time_12_24";
+
+    pub fn hours_put(hours: &str) -> Argv {
+        argv(&["settings", "put", "system", TIME_12_24, hours])
+    }
+
+    pub fn hours_delete() -> Argv {
+        argv(&["settings", "delete", "system", TIME_12_24])
+    }
+
+    pub fn hours_get() -> Argv {
+        argv(&["settings", "get", "system", TIME_12_24])
     }
 
     /// The file the settings provider keeps user 0's `system` settings in (`system_locales`).
@@ -407,6 +467,17 @@ pub mod android {
 pub fn parse_stamp(out: &str) -> Option<String> {
     let line = out.lines().next()?.trim();
     line.starts_with(|c: char| c.is_ascii_digit()).then(|| line.to_owned())
+}
+
+/// Whether a language tag is written right to left: by its script when it names one, else by its
+/// language's usual one.
+pub fn is_rtl(tag: &str) -> bool {
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next().unwrap_or_default().to_ascii_lowercase();
+    if let Some(script) = parts.next().filter(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_alphabetic())) {
+        return ["arab", "hebr", "thaa", "syrc", "nkoo", "adlm"].contains(&script.to_ascii_lowercase().as_str());
+    }
+    ["ar", "azb", "ckb", "dv", "fa", "he", "iw", "ji", "ks", "nqo", "pnb", "ps", "sd", "syr", "ug", "ur", "yi"].contains(&language.as_str())
 }
 
 /// The configuration in force, as `am get-config` prints it.
@@ -471,6 +542,15 @@ pub fn parse_rtl(out: &str) -> Option<bool> {
     }
 }
 
+/// `settings get system time_12_24`'s answer: `12`, `24`, or `None` when the locale decides.
+pub fn parse_hours(out: &str) -> Option<&'static str> {
+    match out.trim() {
+        "12" => Some("12"),
+        "24" => Some("24"),
+        _ => None,
+    }
+}
+
 /// A property's value: `None` when empty.
 pub fn parse_prop(out: &str) -> Option<String> {
     Some(out.trim()).filter(|v| !v.is_empty()).map(str::to_owned)
@@ -501,6 +581,8 @@ pub const APPLE_LANGUAGES: &str = "AppleLanguages";
 pub const APPLE_LOCALE: &str = "AppleLocale";
 /// The two keys that force right-to-left: the text direction, and the writing direction UIKit reads.
 pub const RTL_KEYS: [&str; 2] = ["AppleTextDirection", "NSForceRightToLeftWritingDirection"];
+/// The keys Settings' 24-Hour Time switch writes, with the clock each forces.
+pub const HOUR_KEYS: [(&str, &str); 2] = [("24", "AppleICUForce24HourTime"), ("12", "AppleICUForce12HourTime")];
 /// The variable CFTimeZone reads before the system zone.
 pub const TZ: &str = "TZ";
 
@@ -614,6 +696,18 @@ fn write_key(key: &str, value: &[String]) -> Argv {
     match (key, value) {
         (APPLE_LOCALE, [one]) => write_string(GLOBAL, key, one),
         _ => write_tags(GLOBAL, key, value),
+    }
+}
+
+/// The `locale` call that puts `setting` back to `value`, as a read of it answered: a list of
+/// languages as the one string a set takes, and nothing (`null`, no languages) as a reset.
+pub fn restore_params(setting: &str, value: &Value) -> Value {
+    match value {
+        Value::Array(tags) if !tags.is_empty() => {
+            json!({"setting": setting, "value": tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")})
+        }
+        Value::Null | Value::Array(_) => json!({"setting": setting, "reset": true}),
+        value => json!({"setting": setting, "value": value}),
     }
 }
 
@@ -735,6 +829,33 @@ pub fn ios_apply(run: &mut Run<'_>, req: &Request, saved: &mut Saved) -> Result<
             }
             json!(now)
         }
+        Setting::HourCycle => {
+            let wanted = match &req.change {
+                Change::Read => None,
+                Change::Set(Wanted::Hours(hours)) => Some(Some(*hours)),
+                Change::Reset => Some(None),
+                Change::Set(other) => return Err(format!("the clock isn't {other:?}")),
+            };
+            if let Some(want) = wanted {
+                for (hours, key) in HOUR_KEYS {
+                    let args =
+                        if want == Some(hours) { argv(&["write", GLOBAL, key, "-bool", "YES"]) } else { argv(&["delete", GLOBAL, key]) };
+                    defaults(run, args, &mut ran)?;
+                }
+            }
+            let mut now = None;
+            for (hours, key) in HOUR_KEYS {
+                let on =
+                    defaults_read(run, GLOBAL, key)?.is_some_and(|v| matches!(v.first().map(String::as_str), Some("1" | "YES" | "true")));
+                now = now.or(on.then_some(hours));
+            }
+            if let Some(want) = wanted
+                && now != want
+            {
+                return Err(format!("the clock reads {} after setting {}", now.unwrap_or("nothing"), want.unwrap_or("nothing")));
+            }
+            json!(now)
+        }
     };
     let mut out = json!({"setting": req.setting.name(), "value": value, "commands": ran, "restarted": false, "note": ios_note(req)});
     if let Some(b) = app {
@@ -766,7 +887,7 @@ pub fn ios_note(req: &Request) -> &'static str {
             "processes the device starts from now on run in it: relaunch an app to see it; it lasts until the device shuts down"
         }
         Setting::Rtl if req.bundle_id.is_some() => "the app reads it at launch: relaunch it (terminate, then launch) to see it",
-        Setting::Rtl => "apps read it at launch: relaunch an app (terminate, then launch) to see it",
+        Setting::Rtl | Setting::HourCycle => "apps read it at launch: relaunch an app (terminate, then launch) to see it",
     }
 }
 
@@ -776,13 +897,23 @@ pub fn android_note(setting: Setting) -> &'static str {
         Setting::Language | Setting::Locale => "Android has one list of system locales: language and locale both set it",
         Setting::AppLanguage => "applied to the app now (its activities are recreated)",
         Setting::TimeZone => "in force now: apps are told the time zone changed",
-        Setting::Rtl => "apps lay out with it from their next start: relaunch an app to see it",
+        Setting::Rtl => "in force now: an open app lays its screen out again",
+        Setting::HourCycle => "in force now: an app shows it the next time it formats a time",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_value_goes_back_as_the_call_that_sets_it() {
+        assert_eq!(restore_params("language", &json!(["fr-FR", "en"])), json!({"setting": "language", "value": "fr-FR,en"}));
+        assert_eq!(restore_params("rtl", &json!(false)), json!({"setting": "rtl", "value": false}));
+        for nothing in [Value::Null, json!([])] {
+            assert_eq!(restore_params("app_language", &nothing), json!({"setting": "app_language", "reset": true}));
+        }
+    }
 
     #[test]
     fn language_tags_are_checked_and_put_in_their_usual_case() {
@@ -860,8 +991,20 @@ mod tests {
         assert_eq!(android::app_locales_set("com.a.b", &tags), ["cmd", "locale", "set-app-locales", "com.a.b", "--locales", "fr-FR,en"]);
         assert_eq!(android::app_locales_set("com.a.b", &[]), ["cmd", "locale", "set-app-locales", "com.a.b"]);
         assert_eq!(android::set_timezone("UTC"), ["cmd", "alarm", "set-timezone", "UTC"]);
+        assert_eq!(android::hours_put("24"), ["settings", "put", "system", "time_12_24", "24"]);
+        assert_eq!((parse_hours("24\n"), parse_hours("12"), parse_hours("null\n")), (Some("24"), Some("12"), None));
         assert_eq!(android::rtl_put(true), ["settings", "put", "global", "debug.force_rtl", "1"]);
         assert_eq!(android::restart_as_root(), ["setprop", "ctl.restart", "zygote"]);
+    }
+
+    #[test]
+    fn a_tag_is_right_to_left_by_its_script_or_its_language() {
+        for tag in ["ar-EG", "he-IL", "iw", "fa", "ur-PK", "az-Arab-IR", "ckb"] {
+            assert!(is_rtl(tag), "{tag}");
+        }
+        for tag in ["en-US", "de", "ar-Latn", "sr-Latn-RS", "ku", ""] {
+            assert!(!is_rtl(tag), "{tag}");
+        }
     }
 
     #[test]
@@ -1100,6 +1243,13 @@ mod tests {
         let r = go(&mut dev, &mut saved, "rtl", None, true, None).expect("global reset, nothing set");
         assert_eq!(r["value"], Value::Null);
         assert_eq!(go(&mut dev, &mut saved, "rtl", Some(json!(false)), false, None).expect("off")["value"], false);
+
+        assert_eq!(go(&mut dev, &mut saved, "hour_cycle", None, false, None).expect("the locale's own")["value"], Value::Null);
+        for (value, reads) in [(json!(24), "24"), (json!("12"), "12")] {
+            assert_eq!(go(&mut dev, &mut saved, "hour_cycle", Some(value), false, None).expect("hours")["value"], reads);
+        }
+        assert_eq!(go(&mut dev, &mut saved, "hour_cycle", None, true, None).expect("reset")["value"], Value::Null);
+        assert!(go(&mut dev, &mut saved, "hour_cycle", Some(json!("13")), false, None).expect_err("hours").contains("12 or 24"));
 
         let r = go(&mut dev, &mut saved, "time_zone", Some(json!("Asia/Tokyo")), false, None).expect("tz");
         assert_eq!((r["value"].clone(), r["commands"].clone()), (json!("Asia/Tokyo"), json!(["launchctl setenv TZ Asia/Tokyo"])));

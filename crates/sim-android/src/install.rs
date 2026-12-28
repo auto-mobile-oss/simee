@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use sim_core::android_install::{self as plan, Options};
+use sim_core::android_install::{self as plan, Bundle, Options};
 
 use crate::adb::AdbOps;
 use crate::adb::native::NativeAdb;
@@ -72,6 +72,92 @@ impl Adb {
         let command = plan::existing_command(package_name(package)?, user);
         let ran = self.native_client()?.shell(&command, self.deadlines.install).map_err(crate::adb::OpError::message)?;
         finish_existing(ran.ok, &ran.text)
+    }
+}
+
+/// An APK set (`.apks`) ready to install: the caller's own, or one built from an `.aab` in a scratch
+/// directory of its own (calls can run at once on one device), which goes when this does.
+#[derive(Debug)]
+pub struct ApkSet {
+    pub apks: PathBuf,
+    scratch: Option<PathBuf>,
+}
+
+impl ApkSet {
+    /// The set at `apks`, left where it is.
+    pub fn given(apks: &Path) -> ApkSet {
+        ApkSet { apks: apks.to_owned(), scratch: None }
+    }
+}
+
+impl Drop for ApkSet {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.scratch {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// `text` in a new file at `path` that only this user can read.
+fn private_file(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+impl Adb {
+    fn bundletool(&self, args: &[String], secrets: &[&str]) -> Result<(), String> {
+        let tool = self.bundletool.as_ref().ok_or(
+            "installing an .aab or .apks needs `bundletool` on the PATH (https://developer.android.com/tools/bundletool); an .apk installs \
+             without it",
+        )?;
+        let what = format!("bundletool {}", args[0]);
+        match crate::apps::output_within(std::process::Command::new(tool).args(args), self.deadlines.install, &what)? {
+            (true, ..) => Ok(()),
+            (false, stdout, stderr) => Err(format!("{what} failed: {}", plan::bundletool_failure(&format!("{stderr}\n{stdout}"), secrets))),
+        }
+    }
+
+    /// Builds the APK set of the `.aab` at `bundle` for this device (`bundletool build-apks`).
+    pub fn build_apks(&self, bundle: &Path, with: &Bundle) -> Result<ApkSet, String> {
+        static SCRATCH: AtomicU64 = AtomicU64::new(0);
+        if !bundle.is_file() {
+            return Err(format!("{} isn't a file", bundle.display()));
+        }
+        let n = SCRATCH.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("simee-aab-{}-{}-{n}", std::process::id(), self.serial));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let set = ApkSet { apks: dir.join("app.apks"), scratch: Some(dir.clone()) };
+        let (store, key) = (dir.join("store"), dir.join("key"));
+        let mut secrets = Vec::new();
+        if let Some(k) = &with.keystore {
+            private_file(&store, &k.store_password)?;
+            private_file(&key, &k.key_password)?;
+            secrets.extend([k.store_password.as_str(), k.key_password.as_str()]);
+        }
+        let (adb, store, key) = (self.binary()?.display().to_string(), store.display().to_string(), key.display().to_string());
+        let args = plan::build_apks_args(
+            &bundle.display().to_string(),
+            &set.apks.display().to_string(),
+            &adb,
+            &self.serial,
+            with,
+            Some((&store, &key)),
+        );
+        self.bundletool(&args, &secrets)?;
+        Ok(set)
+    }
+
+    /// Installs the APK set at `apks` (`bundletool install-apks`), which picks this device's splits.
+    pub fn install_apks(&self, apks: &Path, modules: &[String], options: &Options) -> Result<(), String> {
+        if !apks.is_file() {
+            return Err(format!("{} isn't a file", apks.display()));
+        }
+        let adb = self.binary()?.display().to_string();
+        self.bundletool(&plan::install_apks_args(&apks.display().to_string(), &adb, &self.serial, modules, options), &[])
     }
 }
 

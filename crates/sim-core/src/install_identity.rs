@@ -161,38 +161,40 @@ pub fn apk_version_name(apk: &[u8]) -> Option<String> {
 }
 
 fn apk_manifest_attr(apk: &[u8], attr: &str) -> Option<String> {
+    manifest_attr(&entry(apk, |name| name == b"AndroidManifest.xml", MAX_MANIFEST)?, attr)
+}
+
+/// The largest base APK read out of an APK set.
+const MAX_BASE: u64 = 1 << 30;
+
+/// The base APK in the bundletool APK set `apks` (its whole bytes): `splits/base-master.apk`, or
+/// for a set built otherwise `universal.apk` or the first standalone. `None` when it has none.
+pub fn apk_set_base(apks: &[u8]) -> Option<Vec<u8>> {
+    let named = |wanted: fn(&[u8]) -> bool| entry(apks, wanted, MAX_BASE);
+    named(|n| n == b"splits/base-master.apk")
+        .or_else(|| named(|n| n == b"universal.apk"))
+        .or_else(|| named(|n| n.starts_with(b"splits/base-master") && n.ends_with(b".apk")))
+        .or_else(|| named(|n| n.starts_with(b"standalones/") && n.ends_with(b".apk")))
+}
+
+/// The first entry of the ZIP `apk` whose name is `wanted`, inflated; at most `max` bytes.
+fn entry(apk: &[u8], wanted: impl Fn(&[u8]) -> bool, max: u64) -> Option<Vec<u8>> {
     let tail = &apk[apk.len().saturating_sub(crate::apk_sign::TAIL_LEN as usize)..];
     let (cd_at, cd_len) = crate::apk_sign::end_record(tail)?;
     let cd = apk.get(usize::try_from(cd_at).ok()?..usize::try_from(cd_at.checked_add(cd_len)?).ok()?)?;
-    let (offset, method, compressed, size) = manifest_entry(cd)?;
-    let local = apk.get(usize::try_from(offset).ok()?..)?;
-    let entry = crate::apk_sign::Entry { offset, method, compressed, size };
+    // The first of that name decides, as the package manager reads it.
+    let entry = crate::apk_sign::listed(cd).find(|l| wanted(l.name)).filter(|l| l.plain && l.entry.size <= max)?.entry;
+    let local = apk.get(usize::try_from(entry.offset).ok()?..)?;
     let start = usize::try_from(crate::apk_sign::data_offset(&entry, local)?).ok()?;
-    let data = apk.get(start..start.checked_add(usize::try_from(compressed).ok()?)?)?;
-    let xml = match method {
-        0 => data.to_vec(),
-        8 => inflate(data, size)?,
-        _ => return None,
-    };
-    manifest_attr(&xml, attr)
+    unpack(&entry, apk.get(start..start.checked_add(usize::try_from(entry.compressed).ok()?)?)?)
 }
 
-/// The `AndroidManifest.xml` entry in the central directory `cd`: its local header's offset, method
-/// and compressed and inflated sizes. `None` for an encrypted, ZIP64 or oversized one.
-fn manifest_entry(cd: &[u8]) -> Option<(u64, u16, u64, u64)> {
-    let mut at = 0usize;
-    loop {
-        let h = cd.get(at..at.checked_add(46)?).filter(|h| h[..4] == [0x50, 0x4b, 0x01, 0x02])?;
-        let word = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
-        let half = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
-        let name_len = usize::from(half(28));
-        let name = cd.get(at + 46..at + 46 + name_len)?;
-        if name == b"AndroidManifest.xml" {
-            let (compressed, size, offset) = (word(20), word(24), word(42));
-            let ok = h[8] & 1 == 0 && ![compressed, size, offset].contains(&u32::MAX) && u64::from(size) <= MAX_MANIFEST;
-            return ok.then(|| (u64::from(offset), half(10), u64::from(compressed), u64::from(size)));
-        }
-        at += 46 + name_len + usize::from(half(30)) + usize::from(half(32));
+/// The bytes `entry` holds, from its `data` in the file: stored, or inflated to exactly its size.
+pub(crate) fn unpack(entry: &crate::apk_sign::Entry, data: &[u8]) -> Option<Vec<u8>> {
+    match entry.method {
+        0 => Some(data.to_vec()),
+        8 => inflate(data, entry.size),
+        _ => None,
     }
 }
 
@@ -200,28 +202,13 @@ fn manifest_entry(cd: &[u8]) -> Option<(u64, u16, u64, u64)> {
 fn inflate(data: &[u8], size: u64) -> Option<Vec<u8>> {
     use std::io::Read as _;
     let mut out = Vec::new();
-    flate2::read::DeflateDecoder::new(data).take(MAX_MANIFEST + 1).read_to_end(&mut out).ok()?;
+    flate2::read::DeflateDecoder::new(data).take(size.saturating_add(1)).read_to_end(&mut out).ok()?;
     (out.len() as u64 == size).then_some(out)
 }
 
 #[cfg(target_family = "wasm")]
 fn inflate(_: &[u8], _: u64) -> Option<Vec<u8>> {
     None
-}
-
-const RES_XML: u16 = 0x0003;
-const RES_STRING_POOL: u16 = 0x0001;
-const RES_XML_START_ELEMENT: u16 = 0x0102;
-const UTF8_FLAG: u32 = 1 << 8;
-/// `Res_value`'s string type.
-const TYPE_STRING: u8 = 0x03;
-
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
-}
-
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 /// The `package` attribute of the first element (`<manifest>`) of a binary XML document.
@@ -232,98 +219,16 @@ pub fn manifest_package(xml: &[u8]) -> Option<String> {
 /// The attribute `attr` of the first element (`<manifest>`) of a binary XML document. `package`
 /// has no namespace; the others (`versionName`) are `android:` ones, matched by local name.
 fn manifest_attr(xml: &[u8], attr: &str) -> Option<String> {
-    if u16_at(xml, 0)? != RES_XML {
+    let manifest = crate::axml::elements(xml)?.next()?.ok()?;
+    if !manifest.is("manifest") {
         return None;
     }
-    let mut at = usize::from(u16_at(xml, 2)?);
-    let mut pool: Option<&[u8]> = None;
-    while at < xml.len() {
-        let kind = u16_at(xml, at)?;
-        let header = usize::from(u16_at(xml, at + 2)?);
-        let size = usize::try_from(u32_at(xml, at + 4)?).ok()?;
-        let chunk = xml.get(at..at.checked_add(size)?)?;
-        if size < 8 || header > size {
-            return None;
-        }
-        match kind {
-            RES_STRING_POOL => pool = Some(chunk),
-            RES_XML_START_ELEMENT => {
-                let strings = pool?;
-                if string(strings, u32_at(chunk, 20)?)? != "manifest" {
-                    return None;
-                }
-                let attr_start = header + usize::from(u16_at(chunk, 24)?);
-                let attr_size = usize::from(u16_at(chunk, 26)?);
-                let count = usize::from(u16_at(chunk, 28)?);
-                if attr_size < 20 {
-                    return None;
-                }
-                return (0..count).find_map(|i| {
-                    let a = attr_start.checked_add(i.checked_mul(attr_size)?)?;
-                    let (ns, name, raw) = (u32_at(chunk, a)?, u32_at(chunk, a + 4)?, u32_at(chunk, a + 8)?);
-                    if (ns != u32::MAX) != (attr != "package") || string(strings, name)? != attr {
-                        return None;
-                    }
-                    let index = if raw != u32::MAX {
-                        raw
-                    } else if *chunk.get(a + 15)? == TYPE_STRING {
-                        u32_at(chunk, a + 16)?
-                    } else {
-                        return None;
-                    };
-                    string(strings, index)
-                });
-            }
-            _ => {}
-        }
-        at += size;
-    }
-    None
-}
-
-/// String `index` of the string pool chunk `pool`, UTF-8 or UTF-16.
-fn string(pool: &[u8], index: u32) -> Option<String> {
-    let count = u32_at(pool, 8)?;
-    if index >= count {
-        return None;
-    }
-    let flags = u32_at(pool, 16)?;
-    let strings = usize::try_from(u32_at(pool, 20)?).ok()?;
-    let header = usize::from(u16_at(pool, 2)?);
-    let offset = usize::try_from(u32_at(pool, header.checked_add(usize::try_from(index).ok()?.checked_mul(4)?)?)?).ok()?;
-    let mut at = strings.checked_add(offset)?;
-    if flags & UTF8_FLAG != 0 {
-        // Its length in UTF-16 units, then in bytes, each one byte or two with the high bit set.
-        fn len8(pool: &[u8], at: &mut usize) -> Option<usize> {
-            let first = usize::from(*pool.get(*at)?);
-            *at += 1;
-            if first & 0x80 == 0 {
-                return Some(first);
-            }
-            let second = usize::from(*pool.get(*at)?);
-            *at += 1;
-            Some(((first & 0x7f) << 8) | second)
-        }
-        len8(pool, &mut at)?;
-        let bytes = len8(pool, &mut at)?;
-        return String::from_utf8(pool.get(at..at.checked_add(bytes)?)?.to_vec()).ok();
-    }
-    let first = usize::from(u16_at(pool, at)?);
-    at += 2;
-    let units = if first & 0x8000 == 0 {
-        first
-    } else {
-        let second = usize::from(u16_at(pool, at)?);
-        at += 2;
-        ((first & 0x7fff) << 16) | second
-    };
-    let raw = pool.get(at..at.checked_add(units.checked_mul(2)?)?)?;
-    String::from_utf16(&raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).ok()
+    manifest.attr(attr != "package", attr)?.text()
 }
 
 /// Builders of small APKs for tests (here and in the crates that fetch one).
 pub mod testing {
-    use super::*;
+    use crate::axml::{RES_STRING_POOL, RES_XML, RES_XML_START_ELEMENT, TYPE_STRING, UTF8_FLAG};
 
     /// A binary XML document: a string pool of `strings` (UTF-8 or UTF-16) and one start element
     /// `element` with `attrs` (namespace index or none, name index, raw value index or none, typed
@@ -439,6 +344,16 @@ mod tests {
             assert_eq!(apk_package(&apk).as_deref(), Some("com.example.app"), "deflate {deflate}");
         }
         assert_eq!(apk_package(&crate::apk_sign::testing::zip(&[("classes.dex", b"dex", false)])), None);
+        // An APK set's base is an entry of its own.
+        let set = crate::apk_sign::testing::zip(&[
+            ("toc.pb", b"t", true),
+            ("splits/base-en.apk", b"en", false),
+            ("splits/base-master.apk", b"base", true),
+        ]);
+        assert_eq!(apk_set_base(&set).as_deref(), Some(b"base".as_slice()));
+        let universal = crate::apk_sign::testing::zip(&[("toc.pb", b"t", true), ("universal.apk", b"all", false)]);
+        assert_eq!(apk_set_base(&universal).as_deref(), Some(b"all".as_slice()));
+        assert_eq!(apk_set_base(&crate::apk_sign::testing::zip(&[("toc.pb", b"t", false)])), None);
         assert_eq!(apk_package(b"PK"), None);
     }
 

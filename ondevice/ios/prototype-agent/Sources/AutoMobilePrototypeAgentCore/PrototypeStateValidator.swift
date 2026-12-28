@@ -299,6 +299,7 @@ enum PrototypeStateValidator {
             "dialog": "Dialog",
             "snackbar": "Snackbar",
             "menu": "Menu",
+            "popover": "Popover",
             "tooltip": "Tooltip",
             "drawer": "Drawer",
         ]

@@ -27,6 +27,8 @@
 use serde_json::{Value, json};
 
 use crate::device::DeviceInfo;
+use sim_a11y::window_insets;
+
 use crate::form_factor::Density;
 use crate::ios_display::IosDisplay;
 use crate::overlay::{Insets, Keepout, Rect, turn_rect};
@@ -198,78 +200,37 @@ pub fn model(info: &DeviceInfo, screens: &[Screen], panel: (u32, u32), turn: Rot
 
 // ----- Android ----------------------------------------------------------------------------------
 
-/// The inset types an app's `systemBars() | displayCutout()` covers, as `InsetsSource`'s `type=`
-/// names them (API 36).
+/// The inset types an app's `systemBars() | displayCutout()` covers.
 const SAFE_TYPES: [&str; 4] = ["statusBars", "navigationBars", "captionBar", "displayCutout"];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
-    Top,
-    Left,
-    Bottom,
-    Right,
-}
-
-/// One `InsetsSource` line: its id, type, frame (left, top, right, bottom), visibility and side.
-#[derive(Clone, Debug, PartialEq)]
-struct InsetsSource<'a> {
-    id: &'a str,
-    kind: &'a str,
-    frame: [i64; 4],
-    visible: bool,
-    side: Option<Side>,
-}
 
 /// The safe area an Android guest's window manager reports, from `dumpsys window displays`' text
 /// (display 0). `None` when it carries no `InsetsSource` lines in the form this reads (checked on
 /// API 36; older guests name their sources differently) or no `DisplayFrames` line.
 pub fn android(text: &str) -> Option<SafeArea> {
     let display = crate::window::display_zero(text);
-    let (w, h, surface) = display_frames(display)?;
-    let rotation = Rotation::from_surface(surface)?;
-    let mut seen: Vec<&str> = Vec::new();
-    let mut insets = Insets::default();
-    let mut any = false;
-    for line in display.lines() {
-        let Some(source) = insets_source(line.trim_start()) else { continue };
-        if seen.contains(&source.id) {
-            continue;
-        }
-        seen.push(source.id);
-        any = true;
-        if !source.visible || !SAFE_TYPES.contains(&source.kind) {
-            continue;
-        }
-        let [l, t, r, b] = source.frame;
-        if r <= l || b <= t {
-            continue;
-        }
-        let Some(side) = source.side.or_else(|| side_of(source.frame, (w, h))) else { continue };
-        let (slot, inset) = match side {
-            Side::Top => (&mut insets.top, b),
-            Side::Bottom => (&mut insets.bottom, i64::from(h) - t),
-            Side::Left => (&mut insets.left, r),
-            Side::Right => (&mut insets.right, i64::from(w) - l),
-        };
-        *slot = slot.max(inset.clamp(0, i64::from(w.max(h))) as f32);
-    }
-    if !any {
+    let lines: Vec<&str> = display.lines().collect();
+    let (w, h, surface) = window_insets::display_frames(&lines)?;
+    let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+    let rotation = Rotation::from_surface(u32::from(surface))?;
+    // The sources, their sides and their largest edge are the stock path's `insets` reading
+    // (`sim_a11y::window_insets`), which follows the native reader's.
+    let sources = window_insets::sources(&lines);
+    if sources.is_empty() {
         return None;
     }
+    let e = window_insets::edges(&sources, false, (i32::try_from(w).ok()?, i32::try_from(h).ok()?), &SAFE_TYPES);
+    let insets = Insets { top: e.top as f32, bottom: e.bottom as f32, left: e.left as f32, right: e.right as f32 };
     let cutout = display.lines().map(str::trim_start).find_map(|l| l.strip_prefix("mDisplayCutout="));
-    let cutouts = cutout.map(bounding_rects).unwrap_or_default();
+    let cutouts = window_insets::cutout_rects(&lines)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|[l, t, r, b]| [l as f32, t as f32, (r - l) as f32, (b - t) as f32])
+        .collect();
     let cutout_path = cutout.and_then(|c| {
         let spec = braced(c, "cutoutSpec={")?.trim();
         (!spec.is_empty()).then(|| (spec.to_owned(), path_bounds(c, spec, rotation)))
     });
     Some(SafeArea { source: Source::Os, size: (w, h), rotation, scale: dpi(display).map(|d| d / 160.0), insets, cutouts, cutout_path })
-}
-
-/// `DisplayFrames w=720 h=1280 r=0`: the display's size as it shows and its `Surface` rotation.
-fn display_frames(text: &str) -> Option<(u32, u32, u32)> {
-    let line = text.lines().map(str::trim_start).find(|l| l.starts_with("DisplayFrames "))?;
-    let field = |key: &str| line.split_whitespace().find_map(|f| f.strip_prefix(key)?.parse::<u32>().ok());
-    Some((field("w=")?, field("h=")?, field("r=")?))
 }
 
 /// The display's density from its header: `init=720x1280 320dpi`, or after a `wm density`
@@ -285,69 +246,11 @@ fn dpi(text: &str) -> Option<f32> {
     dpi_after("base=").or_else(|| dpi_after("init="))
 }
 
-/// `InsetsSource id=27 type=displayCutout frame=[0,0][720,136] visible=true flags= sideHint=TOP …`.
-fn insets_source(line: &str) -> Option<InsetsSource<'_>> {
-    let rest = line.strip_prefix("InsetsSource ")?;
-    let field = |key: &str| rest.split_whitespace().find_map(|f| f.strip_prefix(key));
-    let frame = field("frame=")?;
-    let nums: Vec<i64> =
-        frame.split(|c: char| !(c.is_ascii_digit() || c == '-')).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
-    let frame: [i64; 4] = nums.try_into().ok()?;
-    let side = match field("sideHint=") {
-        Some("TOP") => Some(Side::Top),
-        Some("BOTTOM") => Some(Side::Bottom),
-        Some("LEFT") => Some(Side::Left),
-        Some("RIGHT") => Some(Side::Right),
-        _ => None,
-    };
-    Some(InsetsSource { id: field("id=")?, kind: field("type=")?, frame, visible: field("visible=") == Some("true"), side })
-}
-
-/// The edge a frame lies along when it names none, as `InsetsSource.calculateInsets` decides: a
-/// full-width frame at the top or bottom, a full-height one at the left or right.
-fn side_of([l, t, r, b]: [i64; 4], (w, h): (u32, u32)) -> Option<Side> {
-    let (w, h) = (i64::from(w), i64::from(h));
-    if l <= 0 && r >= w {
-        if t <= 0 {
-            return Some(Side::Top);
-        }
-        if b >= h {
-            return Some(Side::Bottom);
-        }
-    }
-    if t <= 0 && b >= h {
-        if l <= 0 {
-            return Some(Side::Left);
-        }
-        if r >= w {
-            return Some(Side::Right);
-        }
-    }
-    None
-}
-
 /// What follows `key` up to its closing brace (none nest inside the fields read here).
 fn braced<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let start = text.find(key)? + key.len();
     let len = text[start..].find('}')?;
     Some(&text[start..start + len])
-}
-
-/// `boundingRect={Bounds=[Rect(0, 0 - 0, 0), Rect(0, 0 - 136, 136), …]}`: the non-empty ones as
-/// left, top, width, height.
-fn bounding_rects(cutout: &str) -> Vec<Rect> {
-    let Some(bounds) = cutout.find("boundingRect={").map(|i| &cutout[i..]) else { return Vec::new() };
-    let bounds = bounds.split(']').next().unwrap_or_default();
-    bounds
-        .split("Rect(")
-        .skip(1)
-        .filter_map(|r| {
-            let body = r.split(')').next()?;
-            let n: Vec<f32> = body.split([',', '-']).filter_map(|s| s.trim().parse().ok()).collect();
-            let [l, t, rr, b]: [f32; 4] = n.try_into().ok()?;
-            (rr > l && b > t).then_some([l, t, rr - l, b - t])
-        })
-        .collect()
 }
 
 /// The cutout path's bounds on the shown screen, from `cutoutSpec`, the natural display's size

@@ -1,15 +1,15 @@
-//! Which display a software-mode boot gives the guest (#1655): the AVD's own, or the
-//! `software-lite` profile's 540x960 at 30 Hz.
+//! Which display a boot on x86_64 Linux gives the guest (#1655), on simee's own board or in QEMU: the
+//! AVD's own, or the `software-lite` profile's 540x960 at 30 Hz.
 //!
-//! In software mode the guest's CPU and SwiftShader's frames share the host's few cores, and a 30 Hz
+//! Without KVM (software mode) the guest's CPU and SwiftShader's frames share the host's few cores, and a 30 Hz
 //! display settled idle host CPU at 0.61 against 0.73 cores (docs/android.md "Software mode").
 //! A headless boot (no window: `-no-window`, CI, a host with no display) has nobody to see 60 Hz,
 //! so it defaults to the lite profile; a person at a display, an explicit `-profile` or an AVD that
 //! sets its own screen or refresh rate keeps what they chose. Only phones are shrunk, asked or
 //! not: the other form factors have screens of their own (`-create-avd` refuses the profile for
 //! them too). The AVD's files are never rewritten: the choice is applied to the in-memory config of
-//! this boot. Only software mode reads it; a hypervisor boot refuses `-profile software-lite`
-//! ([`hypervisor_boot`]) rather than ignore it.
+//! this boot. Only x86_64 Linux reads it; a boot on Apple silicon or arm64 Linux refuses
+//! `-profile software-lite` ([`hypervisor_boot`]) rather than ignore it.
 
 use emu_avd::{Avd, SOFTWARE_LITE_LCD, SOFTWARE_LITE_VSYNC_HZ};
 
@@ -103,11 +103,11 @@ pub fn decide(i: &Input) -> Decision {
     Decision {
         lcd: screen_free.then_some(SOFTWARE_LITE_LCD),
         vsync_hz: vsync_free.then_some(SOFTWARE_LITE_VSYNC_HZ),
-        why: format!("headless software mode by default ({headless})"),
+        why: format!("the default for a headless boot on x86_64 Linux ({headless})"),
     }
 }
 
-/// Whether a boot on the hypervisor (Apple silicon, arm64 Linux) can take `-profile requested`.
+/// Whether a boot on Apple silicon or arm64 Linux can take `-profile requested`.
 /// It gives the guest the AVD's own display, so `full` is what it does anyway; `software-lite` is
 /// refused, not ignored.
 #[cfg_attr(not(hv), allow(dead_code))]
@@ -115,8 +115,8 @@ pub fn hypervisor_boot(requested: Option<&str>) -> Result<(), String> {
     match requested {
         None | Some(FULL) => Ok(()),
         Some(name) => Err(format!(
-            "-profile {name} chooses the display of a boot in software mode (x86_64 Linux); this host boots \
-             on the hypervisor at the AVD's own display. For a smaller phone make one with \
+            "-profile {name} chooses the display of a boot on x86_64 Linux; this host boots \
+             at the AVD's own display. For a smaller phone make one with \
              emu -create-avd NAME -sysdir ... -profile {name}, or boot with -profile full"
         )),
     }
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_software_mode_defaults_to_lite() {
+    fn a_headless_boot_defaults_to_lite() {
         for i in [
             headless(),
             Input { no_window: false, ci: true, display: true, ..headless() },
@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(hypervisor_boot(None), Ok(()));
         assert_eq!(hypervisor_boot(Some(FULL)), Ok(()), "the AVD's own display is what a hypervisor boot gives");
         let why = hypervisor_boot(Some("software-lite")).expect_err("refused, not silently ignored");
-        assert!(why.contains("-profile software-lite") && why.contains("software mode"), "{why}");
+        assert!(why.contains("-profile software-lite") && why.contains("a boot on x86_64 Linux"), "{why}");
         assert!(why.contains("-create-avd") && why.contains("-profile full"), "says what to do instead: {why}");
     }
 
@@ -251,6 +251,7 @@ mod tests {
             config: Default::default(),
             sysdir: "/nonexistent".into(),
             sdk_root: None,
+            features: Default::default(),
         };
         std::sync::Arc::make_mut(&mut avd.config).extend([("hw.lcd.width".to_owned(), "720".to_owned())]);
         let before = avd.config.clone();

@@ -98,20 +98,44 @@ impl System {
 
 /// Notice on Linux when a software mode other than lavapipe runs SwiftShader: the SDK's lavapipe
 /// crashes `emu` around the end of boot there (#4033), so only `lavapipe` itself runs it.
-pub const LINUX_SOFTWARE_NOTICE: &str = "emu: on Linux hosts this mode runs SwiftShader; only -gpu lavapipe (or \
-     hw.gpu.mode=lavapipe) runs lavapipe, which can crash late in boot (#4033)";
+pub const LINUX_SOFTWARE_NOTICE: &str = "emu: this mode runs SwiftShader with this renderer; only -gpu lavapipe (or \
+     hw.gpu.mode=lavapipe) runs its lavapipe, which can crash late in boot (#4033)";
 
 /// Notice on Linux for `host`: there is no host GPU backend there yet.
 pub const LINUX_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on Linux yet; running SwiftShader \
      (-gpu-driver names a Vulkan driver)";
 
-/// Linux's table: `lavapipe` runs lavapipe; `auto` and the default run SwiftShader; `host` and
+/// The mode Linux's tables go by: the flag, else the AVD's `hw.gpu.mode` where it names one (`off`,
+/// `none` and unknown names keep the default).
+fn linux_mode<'a>(flag: Option<&'a str>, config_mode: Option<&'a str>) -> Option<&'a str> {
+    flag.or_else(|| config_mode.filter(|m| !matches!(*m, "off" | "none") && choose(m).is_some()))
+}
+
+/// Notice for `host` where simee's lavapipe draws: Linux has no host GPU backend yet.
+pub const LAVAPIPE_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on Linux yet; running lavapipe (software Vulkan)";
+
+/// Notice on arm64 Linux when SwiftShader is asked for and the renderer comes without it.
+pub const KVM_NO_SWIFTSHADER_NOTICE: &str = "emu: this renderer has no SwiftShader (arm64 Linux gets lavapipe alone); running lavapipe";
+
+/// The driver where the renderer carries simee's lavapipe (#4160): lavapipe for the default and
+/// every mode, except SwiftShader where it is asked for by name and the renderer has it
+/// (`swiftshader_ships`). arm64 Linux always goes by this table, x86_64 Linux when that lavapipe
+/// can load; otherwise [`resolve`]'s Linux table applies, which defaults to SwiftShader.
+pub fn resolve_lavapipe(flag: Option<&str>, config_mode: Option<&str>, swiftshader_ships: bool) -> GpuChoice {
+    let asked = linux_mode(flag, config_mode).and_then(choose);
+    let lavapipe = |notice| GpuChoice { backend: Backend::Lavapipe, guest_fallback: asked.is_some_and(|c| c.guest_fallback), notice };
+    match asked.map(|c| c.backend) {
+        Some(Backend::SwiftShader) if swiftshader_ships => GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None },
+        Some(Backend::SwiftShader) => lavapipe(Some(KVM_NO_SWIFTSHADER_NOTICE)),
+        Some(Backend::Host) if linux_mode(flag, config_mode) == Some("host") => lavapipe(Some(LAVAPIPE_HOST_NOTICE)),
+        _ => lavapipe(None),
+    }
+}
+
+/// Linux's table where simee's lavapipe isn't in the renderer: `lavapipe` runs lavapipe; `auto` and the default run SwiftShader; `host` and
 /// every other software mode do too, with a notice.
 fn linux(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
-    let mode = match flag {
-        Some(f) => Some(f),
-        None => config_mode.filter(|m| !matches!(*m, "off" | "none") && choose(m).is_some()),
-    };
+    let mode = linux_mode(flag, config_mode);
     let swift = |notice| GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice };
     match mode {
         Some("lavapipe") => GpuChoice { backend: Backend::Lavapipe, guest_fallback: false, notice: None },
@@ -143,17 +167,43 @@ pub fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, system: System)
     choice
 }
 
+/// Why a guest draws with the host's GL on a host that has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoGl {
+    /// Its image can't draw everything on its own ANGLE: what is wrong there.
+    Image(&'static str),
+    /// The same of a kind of image that no newer one fixes.
+    Kind(&'static str),
+    /// Its own ANGLE would draw, and this setting takes it off that.
+    Asked(&'static str),
+}
+
 /// Why a boot can't reach `sys.boot_completed` for want of the host renderer (Android's
-/// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when it
-/// can. `kvm`: the KVM backend, which boots without the renderer so far (#2239). `sdk_root` is
-/// the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
+/// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when
+/// nothing here stops it. `no_gl`: the guest draws with the host's GL (its GLES isn't ANGLE) and the
+/// host's renderer runs without it, as on Linux (#2239). `sdk_root` is the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
 /// `none` render on its lavapipe. `-no-renderer` boots anyway, for a boot that stops short.
-pub fn renderer_gap(has_renderer: bool, kvm: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
-    if kvm {
-        return Some(format!(
-            "the KVM backend has no host GPU renderer yet (#2239), and Android stops short of sys.boot_completed \
-             without one (#2270); {BOOT_ANYWAY}"
-        ));
+pub fn renderer_gap(has_renderer: bool, no_gl: Option<NoGl>, sdk_root: Option<&std::path::Path>) -> Option<String> {
+    match no_gl {
+        Some(NoGl::Image(fault)) => {
+            return Some(format!(
+                "this image draws with the host's GL, which simee has none of on Linux (#2239), and {fault}. Android stops short of \
+                 sys.boot_completed without graphics (#2270): use a newer image, API 35 or later (emu -provision 36); {BOOT_ANYWAY}"
+            ));
+        }
+        Some(NoGl::Kind(fault)) => {
+            return Some(format!(
+                "this image draws with the host's GL, which simee has none of on Linux (#2239), and {fault}. Android stops short of \
+                 sys.boot_completed without graphics (#2270), and no image of this kind draws here: use a Mac; {BOOT_ANYWAY}"
+            ));
+        }
+        Some(NoGl::Asked(setting)) => {
+            return Some(format!(
+                "{setting} makes this image draw with the host's GL, which simee has none of on Linux (#2239). Android stops short of \
+                 sys.boot_completed without graphics (#2270): remove {setting} and the image draws on its own ANGLE; {BOOT_ANYWAY}"
+            ));
+        }
+        None => {}
     }
     if has_renderer {
         return None;
@@ -164,6 +214,18 @@ pub fn renderer_gap(has_renderer: bool, kvm: bool, sdk_root: Option<&std::path::
          Android stops short of sys.boot_completed without one (#2270): install it with emu -provision-renderer; \
          {BOOT_ANYWAY}"
     ))
+}
+
+/// Why a boot on software Vulkan is refused on macOS: the renderer has to share the memory the guest maps
+/// (#5219), and the one in `lib64` can't.
+pub fn shared_memory_gap(backend: Backend, lib64: &std::path::Path, can_share: impl FnOnce() -> bool) -> Option<String> {
+    (backend != Backend::Host && !can_share()).then(|| {
+        format!(
+            "software Vulkan on macOS needs a renderer that can share its memory with the guest, and the one in {} (Google's \
+             37.2.13 or older) can't: install one that does with emu -provision-renderer, or use -gpu host",
+            lib64.display()
+        )
+    })
 }
 
 /// How [`renderer_gap`]'s refusal is waived on purpose.
@@ -179,22 +241,70 @@ mod tests {
     }
 
     #[test]
+    fn only_software_vulkan_needs_a_renderer_that_shares_memory() {
+        let lib64 = std::path::Path::new("/sdk/emulator/lib64");
+        let why = shared_memory_gap(Backend::Lavapipe, lib64, || false).expect("refused");
+        for want in ["emu -provision-renderer", "/sdk/emulator/lib64", "-gpu host"] {
+            assert!(why.contains(want), "{want}: {why}");
+        }
+        assert!(!why.contains('\n'), "one line: {why}");
+        assert_eq!(shared_memory_gap(Backend::Lavapipe, lib64, || true), None);
+        assert_eq!(shared_memory_gap(Backend::Host, lib64, || panic!("read")), None, "Metal's memory");
+    }
+
+    #[test]
     fn a_boot_without_the_renderer_is_refused_with_the_fix_and_the_sdk() {
         let sdk = std::path::Path::new("/sdk/here");
-        let why = renderer_gap(false, false, Some(sdk)).expect("refused");
+        let why = renderer_gap(false, None, Some(sdk)).expect("refused");
         for want in ["emu -provision-renderer", "/sdk/here", "SIMEE_RENDERER", "-no-renderer", "boot_completed"] {
             assert!(why.contains(want), "{want}: {why}");
         }
         assert!(!why.contains('\n'), "one line, the last a launcher shows: {why}");
-        assert!(renderer_gap(false, false, None).expect("refused").contains("ANDROID_HOME"));
+        assert!(renderer_gap(false, None, None).expect("refused").contains("ANDROID_HOME"));
     }
 
     #[test]
-    fn a_boot_with_the_renderer_goes_ahead_and_kvm_is_refused_either_way() {
-        assert_eq!(renderer_gap(true, false, None), None);
+    fn a_boot_with_the_renderer_goes_ahead_unless_the_guest_needs_host_gl_the_host_lacks() {
+        assert_eq!(renderer_gap(true, None, None), None);
         for has in [true, false] {
-            let why = renderer_gap(has, true, None).expect("kvm refused");
-            assert!(why.contains("#2239") && why.contains("-no-renderer"), "{why}");
+            let why = renderer_gap(has, Some(NoGl::Image("its own ANGLE is broken")), None).expect("refused");
+            assert!(
+                why.contains("#2239")
+                    && why.contains("its own ANGLE is broken. ")
+                    && why.contains("API 35 or later")
+                    && why.contains("-no-renderer"),
+                "{why}"
+            );
+            assert!(!why.contains('\n'), "{why}");
+        }
+        let why = renderer_gap(true, Some(NoGl::Kind("its own ANGLE is broken")), None).expect("refused");
+        assert!(why.contains("its own ANGLE is broken. ") && why.contains("use a Mac") && !why.contains("newer image"), "{why}");
+        let why = renderer_gap(true, Some(NoGl::Asked("EMU_GUEST_EGL")), None).expect("refused");
+        assert!(why.contains("remove EMU_GUEST_EGL") && !why.contains("newer image") && !why.contains('\n'), "{why}");
+    }
+
+    #[test]
+    fn simees_lavapipe_runs_every_mode_and_swiftshader_only_when_asked_and_present() {
+        let lavapipe = |guest_fallback, notice| GpuChoice { backend: Backend::Lavapipe, guest_fallback, notice };
+        for ships in [true, false] {
+            for (f, c) in [(None, None), (Some("auto"), None), (None, Some("auto")), (None, Some("off")), (None, Some("mesa"))] {
+                assert_eq!(resolve_lavapipe(f, c, ships), lavapipe(false, None), "{f:?} {c:?}");
+            }
+            for m in ["lavapipe", "swangle", "angle_indirect"] {
+                assert_eq!(resolve_lavapipe(Some(m), None, ships), lavapipe(false, None), "{m}");
+            }
+            for m in ["software", "guest", "off", "none"] {
+                assert_eq!(resolve_lavapipe(Some(m), None, ships), lavapipe(true, None), "{m}: stock's in-guest notice");
+            }
+            assert_eq!(resolve_lavapipe(Some("host"), None, ships), lavapipe(false, Some(LAVAPIPE_HOST_NOTICE)));
+            assert_eq!(resolve_lavapipe(None, Some("host"), ships), lavapipe(false, Some(LAVAPIPE_HOST_NOTICE)));
+            assert_eq!(resolve_lavapipe(Some("lavapipe"), Some("swiftshader"), ships), lavapipe(false, None), "the flag wins");
+        }
+        for m in ["swiftshader", "swiftshader_indirect"] {
+            let swift = GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None };
+            assert_eq!(resolve_lavapipe(Some(m), None, true), swift, "{m}");
+            assert_eq!(resolve_lavapipe(None, Some(m), true), swift, "{m}");
+            assert_eq!(resolve_lavapipe(Some(m), None, false), lavapipe(false, Some(KVM_NO_SWIFTSHADER_NOTICE)), "{m}");
         }
     }
 

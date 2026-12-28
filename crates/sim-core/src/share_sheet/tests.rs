@@ -262,6 +262,27 @@ fn ios_27_lists_app_cells_whose_title_is_their_own_text() {
     assert_eq!(summary(&sheet), [("Reminders", App), ("Playground", App), ("More", Action), ("Copy", Action), ("Save to Files", Action)]);
 }
 
+/// iOS 27.2's cells are a collection's, and their titles sit a view deeper.
+#[test]
+fn ios_27_2_lists_a_collection_s_cells() {
+    let frame: ObserveFrame = serde_json::from_str(include_str!("ios27.2-observe.json")).unwrap();
+    let sheet = detect_sheet(&frame).unwrap();
+    assert_eq!(
+        summary(&sheet),
+        [
+            ("News", App),
+            ("Reminders", App),
+            ("Safari", App),
+            ("More", Action),
+            ("Copy", Action),
+            ("Add to Bookmarks", Action),
+            ("Add to Reading List", Action),
+            ("View More", Action),
+        ]
+    );
+    assert!(sheet.targets.iter().all(|t| !t.off_screen) && sheet.outside.is_some());
+}
+
 #[test]
 fn the_shared_text_preview_is_not_a_target() {
     for file in ["ios26-activityviewcontroller-observe.json", "ios27-activityviewcontroller-observe.json"] {
@@ -297,4 +318,64 @@ fn a_sheet_serializes_with_snake_case_kinds() {
     assert_eq!(v["kind"], "ios_activity_view_controller");
     assert_eq!(v["targets"][2]["kind"], "action");
     assert!(v["targets"][0].get("position").is_none());
+}
+
+#[test]
+fn a_target_is_named_by_its_label_or_app_and_a_repeat_is_the_same_one() {
+    let row = |label: &str, suggested, position: Option<(u32, u32)>| ShareTarget {
+        label: label.into(),
+        title: "App".into(),
+        kind: TargetKind::App,
+        app_id: Some("com.example.app".into()),
+        position: position.map(|(row, column)| Position { row, column }),
+        suggested,
+        bounds: Bounds { x: 0, y: 0, width: 10, height: 10 },
+        node: (1, "k".into()),
+        off_screen: false,
+    };
+    let sheet =
+        |targets| Sheet { kind: SheetKind::AndroidIntentresolver, targets, collapsed: false, handle: None, list: None, outside: None };
+    let s = sheet(vec![row("Send", true, Some((0, 0))), row("Send", false, Some((4, 1))), row("Print", true, Some((0, 1)))]);
+    assert_eq!(s.matching(&By::Label("Send".into())).len(), 1, "the strip repeats the list");
+    assert_eq!(s.matching(&By::Label("App".into())).len(), 2, "the title names it too");
+    assert_eq!(s.matching(&By::App("com.example.app".into())).len(), 2);
+    assert!(s.matching(&By::Label("send".into())).is_empty(), "exactly");
+    assert!(row("Send", false, Some((4, 1))).is(&row("Send", false, Some((4, 1)))));
+    assert!(!row("Send", false, Some((4, 1))).is(&row("Send", false, Some((5, 1)))));
+    assert!(row("Send", false, None).is(&row("Send", false, None)) && !row("Send", false, None).is(&row("Print", false, None)));
+}
+
+#[test]
+fn an_ios_sheet_closes_by_a_tap_the_sheet_does_not_cover() {
+    for file in ["ios26-activityviewcontroller-observe.json", "ios27-activityviewcontroller-observe.json"] {
+        let f = ios(file);
+        let s = detect_sheet(&f).unwrap();
+        let (x, y) = s.outside.unwrap_or_else(|| panic!("{file}: no free part"));
+        let covers = |id_: &str| {
+            let n = f.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(Node::walk).rfind(|n| id(n) == Some(id_)).unwrap();
+            holds(n.bounds.unwrap(), (x, y))
+        };
+        assert!(covers("PopoverDismissRegion") && !covers("ShareSheet.RemoteContainerView"), "{file}: {x},{y}");
+    }
+    let b = |x, y, width, height| Bounds { x, y, width, height };
+    assert_eq!(outside(b(0, 0, 100, 200), b(0, 80, 100, 120)), Some((50, 40)), "above the sheet");
+    assert_eq!(outside(b(0, 0, 100, 200), b(0, 0, 100, 200)), None, "all of it covered");
+}
+
+#[test]
+fn a_target_with_two_activities_asks_which() {
+    let node = |key: &str, id: &str, label: Option<&str>, children: serde_json::Value| serde_json::json!({"key": key, "role": "group", "identifier": id, "label": label, "children": children});
+    let row = |key: &str, says: &str| node(key, "android:id/text", Some(says), serde_json::json!([]));
+    // API 36, Gmail chosen for a shared text.
+    let list = node("list", "android:id/listContainer", None, serde_json::json!([row("a", "Chat"), row("b", "Gmail")]));
+    let title = node("title", "android:id/title", Some("Gmail"), serde_json::json!([]));
+    let mut f = ios("ios27-activityviewcontroller-observe.json");
+    assert!(activity_choices(&f).is_empty());
+    f.windows.truncate(1);
+    f.windows[0].app = Some("com.android.intentresolver".into());
+    f.windows[0].root = Some(
+        serde_json::from_value(node("d", "com.android.intentresolver:id/chooser_dialog_content", None, serde_json::json!([title, list])))
+            .unwrap(),
+    );
+    assert_eq!(activity_choices(&f), ["Chat", "Gmail"]);
 }

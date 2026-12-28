@@ -22,11 +22,13 @@
 # the critical path's length, and every simee-core unit's duration. BUILD_TIMES_TIMINGS_DIR=DIR
 # keeps each round's HTML and its critical path (ci-round1.html, ci-round1.critical.txt) there;
 # keep it outside the checkout.
-#   inc-a11y, inc-body, inc-recording, inc-form_factor
+#   inc-a11y, inc-body, inc-recording, inc-form_factor, inc-prototype
 #              a warm `cargo test --workspace --no-run`, then one timed after a one-line change in
 #              crates/sim-a11y/src/wire.rs, crates/sim-body/src/lib.rs, crates/sim-recording/src/lib.rs,
 #              crates/sim-core/src/form_factor.rs (the first three moved out of sim-core in the split);
-#              also records how many crates it compiled (cargo's "Compiling" lines)
+#              also records how many crates it compiled (cargo's "Compiling" lines);
+#              inc-prototype changes crates/sim-prototype/src/lib.rs, the crate whose integration
+#              tests are one binary (#1656)
 # Whole check:
 #   check      scripts/check.sh --all, warm        (an uncounted run first, then the timed one;
 #                                                   --all so the steps don't depend on the diff)
@@ -66,7 +68,7 @@ done
 [ "$BENCH_QUICK" = 1 ] && only=${only:-workspace}
 only=${only:-workspace desktop emu leaf core check}
 for b in $only; do
-  case $b in workspace | desktop | emu | leaf | core | check | ci | ci4 | inc-a11y | inc-body | inc-recording | inc-form_factor) ;; *) bench_die "unknown build $b (workspace desktop emu leaf core check ci ci4 inc-a11y inc-body inc-recording inc-form_factor)" ;; esac
+  case $b in workspace | desktop | emu | leaf | core | check | ci | ci4 | inc-a11y | inc-body | inc-recording | inc-form_factor | inc-prototype) ;; *) bench_die "unknown build $b (workspace desktop emu leaf core check ci ci4 inc-a11y inc-body inc-recording inc-form_factor inc-prototype)" ;; esac
 done
 leaf_file=${BUILD_TIMES_LEAF_FILE:-$BENCH_REPO/apps/simee/src/main.rs}
 core_file=${BUILD_TIMES_CORE_FILE:-$BENCH_REPO/crates/sim-core/src/lib.rs}
@@ -74,6 +76,7 @@ core_src=$BENCH_REPO/crates/sim-core/src
 a11y_file=$BENCH_REPO/crates/sim-a11y/src/wire.rs
 body_file=$BENCH_REPO/crates/sim-body/src/lib.rs
 recording_file=$BENCH_REPO/crates/sim-recording/src/lib.rs
+prototype_file=$BENCH_REPO/crates/sim-prototype/src/lib.rs
 timings_dir=${BUILD_TIMES_TIMINGS_DIR:-}
 
 # The files a run has changed, as "file|backup|mtime reference" lines in $edited. restore_all puts
@@ -112,7 +115,7 @@ edit_file() {
 end_edit() { restore_all; }
 
 if [ "$dry_run" = 1 ]; then
-  for f in "$leaf_file" "$core_file" "$a11y_file" "$body_file" "$recording_file" "$core_src/form_factor.rs"; do
+  for f in "$leaf_file" "$core_file" "$a11y_file" "$body_file" "$recording_file" "$prototype_file" "$core_src/form_factor.rs"; do
     before=$(cksum <"$f") || bench_die "can't read $f"
     mtime=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")
     edit_file "$f" "dry run"
@@ -232,6 +235,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       ci4) ci_build "ci clean -j 4" 4 ;;
       inc-a11y) incremental_test "a11y change" "$a11y_file" ;;
       inc-body) incremental_test "body change" "$body_file" ;;
+      inc-prototype) incremental_test "prototype change" "$prototype_file" ;;
       inc-recording) incremental_test "recording change" "$recording_file" ;;
       inc-form_factor) incremental_test "form_factor change" "$core_src/form_factor.rs" ;;
       check)

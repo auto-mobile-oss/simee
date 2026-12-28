@@ -108,7 +108,13 @@ mod tests {
         let took = started.elapsed();
         assert!(took >= Duration::from_millis(200) && took < Duration::from_secs(5), "{took:?}");
         assert!(!exists(pid), "pid {pid} was left running or a zombie");
-        // One that honors SIGINT exits well before the drain.
+        // One that honors SIGINT exits well before the drain. Children inherit an ignored SIGINT,
+        // which is what a script's `&` starts the tests with (#4740): none here would honor it then.
+        let ignored = sh("kill -INT $$; echo ignored").output().expect("sh").stdout;
+        if !ignored.is_empty() {
+            eprintln!("SKIP: this process was started with SIGINT ignored");
+            return;
+        }
         let child = sh("exec sleep 30").spawn().expect("spawned");
         let pid = child.id();
         let started = Instant::now();

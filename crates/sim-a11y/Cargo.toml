@@ -19,7 +19,7 @@ doctest = false
 serde.workspace = true
 # `float_roundtrip`: `wire` hashes the binary64 a number's text means (docs/observe.md "Hashing"),
 # so a float must parse to the nearest value, not within one ULP of it.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
 # `uiautomator`: a window dump is a small read-only XML tree.
 roxmltree.workspace = true
 # `audit`: a finding's fingerprint.

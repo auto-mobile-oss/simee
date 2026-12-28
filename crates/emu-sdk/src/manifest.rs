@@ -229,6 +229,11 @@ fn num<T: std::str::FromStr>(n: Node<'_, '_>, name: &str) -> Option<T> {
     text(n, name)?.parse().ok()
 }
 
+/// Whether `xml` is a document from its first tag to its last, which one that was cut short isn't.
+pub(crate) fn whole(xml: &str) -> Result<()> {
+    parse_doc(xml).map(|_| ())
+}
+
 fn parse_doc(xml: &str) -> Result<roxmltree::Document<'_>> {
     roxmltree::Document::parse(xml).map_err(|e| Error::Manifest(e.to_string()))
 }
@@ -339,9 +344,11 @@ impl Manifest {
             .ok_or_else(|| Error::NoArchive(path.to_string(), host.to_string()))
     }
 
-    /// The license package `path` is under, with the text the repository shows for it.
-    pub fn license_of(&self, path: &str) -> Option<&License> {
-        let id = self.packages.iter().filter(|p| p.path == path).find_map(|p| p.license.as_deref())?;
+    /// The license `d` is under, with the text the repository shows for it. It is that version's own: one path's
+    /// dev version can be under the preview license while its stable one is under the SDK License.
+    pub fn license_of(&self, d: &Download) -> Option<&License> {
+        let same = |p: &&RemotePackage| p.path == d.path && p.revision == d.revision && p.channel == d.channel;
+        let id = self.packages.iter().filter(same).find_map(|p| p.license.as_deref())?;
         self.licenses.iter().find(|l| l.id == id)
     }
 
@@ -381,6 +388,11 @@ impl Manifest {
             }
             r => r,
         }
+    }
+
+    /// Whether any system image here is `tag`'s, whatever its API level, host or channel.
+    pub(crate) fn lists_tag(&self, tag: &str) -> bool {
+        self.packages.iter().any(|p| SysImagePath::parse(&p.path).is_some_and(|s| s.tag == tag))
     }
 
     /// The newest stable version of every package that has an archive for `host`, by path.

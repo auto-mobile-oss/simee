@@ -2,7 +2,8 @@
 //! and time range, the records that overlap them, and the retention. The store is
 //! `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on
 //! Windows; [`Store::default_root`]). A device is named by its id in the store (a UDID or an
-//! AVD name), not resolved against the running devices: history outlives a device.
+//! AVD name). A `device` given as a name, serial or UDID is resolved to that id first when it
+//! resolves ([`resolve_device`]); one that doesn't stays literal: history outlives a device.
 //!
 //! Times are Unix milliseconds everywhere: `from`, `to`, each point's `t`, a record's `t0`, `t1`.
 //!
@@ -28,6 +29,7 @@ use crate::params::{err, need_str, str_param, strings};
 
 pub const METHODS: &[&str] = &[
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -204,7 +206,25 @@ fn start_sampler_every(every: std::time::Duration) {
 
 /// Runs `method` on the host's store.
 pub fn call(method: &str, p: &Value) -> Result<Value, String> {
-    call_with_load(&host_store()?, method, p, now_ms(), &mut open_with_host, &host_load)
+    let store = host_store()?;
+    if method == "perf_watch" {
+        return crate::perf_watch::call(&store, p);
+    }
+    call_with_load(&store, method, p, now_ms(), &mut open_with_host, &host_load)
+}
+
+/// `p` with its `device` replaced by what `resolve` makes of it (a name, UDID, AVD name or adb
+/// serial to the id the store files it under). The store keys records by id, so a name never
+/// matches them as given. History outlives devices: a `device` that doesn't resolve stays as
+/// given and filters on that literal value.
+pub(crate) fn resolve_device(p: &Value, resolve: &mut dyn FnMut(&str) -> Option<String>) -> Value {
+    let mut p = p.clone();
+    if let Some(d) = str_param(&p, "device")
+        && let Some(id) = resolve(d)
+    {
+        p["device"] = json!(id);
+    }
+    p
 }
 
 /// The host's 1-minute load over its CPUs, now: what a check and a baseline record of the host.
@@ -563,7 +583,7 @@ fn record_breach(
 }
 
 /// A manifest with its directory and artifact path, as the methods return it.
-fn record_json(store: &Store, m: &Manifest) -> Value {
+pub(crate) fn record_json(store: &Store, m: &Manifest) -> Value {
     let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
     if let (Ok(dir), Ok(artifact)) = (store.records().dir(&m.device, &m.id), store.records().artifact(m)) {
         v["dir"] = json!(dir);
@@ -782,7 +802,7 @@ pub(crate) fn call_with_load(
             let mut metrics: Vec<String> = rules.iter().map(|r| r.metric.clone()).collect();
             metrics.sort();
             metrics.dedup();
-            let series = read_series(store, device, &metrics, span, now)?;
+            let series = read_series(store, device, &budget::with_companions(metrics), span, now)?;
             let max_load = max_host_load(p)?;
             let (host_load, load_source) = window_host_load(store, device, span, now, load)?;
             let at =
@@ -856,13 +876,14 @@ pub(crate) fn call_with_load(
             if metrics.is_empty() {
                 metrics = store.metrics(device).map_err(err)?.into_keys().collect();
             }
-            let series = read_series(store, device, &metrics, span, now)?;
+            let series = read_series(store, device, &budget::with_companions(metrics.clone()), span, now)?;
             let replace = opt_bool(p, "replace")?;
             let mut run = Baseline::new(name, device, app, span, now, ttl_d);
             let max_load = max_host_load(p)?;
             run.host_load = window_host_load(store, device, span, now, load)?.0;
-            for (m, (points, raw)) in &series {
-                if let Some(mb) = MetricBaseline::of(&stats::Window::new(points, *raw), budget::metric_unit(m)) {
+            for (m, (_, raw)) in series.iter().filter(|(m, _)| *m != budget::STILL_METRIC) {
+                let (points, _) = budget::judged(&series, m);
+                if let Some(mb) = MetricBaseline::of(&stats::Window::new(&points, *raw), budget::metric_unit(m)) {
                     run.metrics.insert(m.clone(), mb);
                 }
             }
@@ -1104,6 +1125,28 @@ mod tests {
             let e = call(s, m, json!({"id": a.id}), 0).expect_err(m);
             assert!(e.contains("no performance record"), "{m}: {e}");
         }
+    }
+
+    #[test]
+    fn a_device_name_finds_the_records_filed_under_its_id() {
+        let t = store("names");
+        let s = &t.0;
+        record(s, 1_000, 2_000, None);
+        // A fake resolver: the store's key is `pixel`; "Pixel 9" is its name, "emulator-5554" its serial.
+        let fake = |q: &str| matches!(q, "Pixel 9" | "emulator-5554" | "pixel").then(|| "pixel".to_owned());
+        let listed = |device: &str, method: &str| {
+            let p = resolve_device(&json!({"device": device}), &mut |q| fake(q));
+            let v = call(s, method, p, 0).expect(method);
+            (v["records"].as_array().map(Vec::len), v["devices"].as_array().map(Vec::len))
+        };
+        for d in ["Pixel 9", "emulator-5554", "pixel"] {
+            assert_eq!(listed(d, "perf_records").0, Some(1), "{d}");
+            assert_eq!(listed(d, "perf_metrics").1, Some(1), "{d}");
+        }
+        // A device that doesn't resolve filters on the literal value, and a missing `device` stays missing.
+        assert_eq!(listed("gone-device", "perf_records").0, Some(0));
+        assert_eq!(resolve_device(&json!({"device": "gone-device"}), &mut |q| fake(q)), json!({"device": "gone-device"}));
+        assert_eq!(resolve_device(&json!({"kind": "hang"}), &mut |_| panic!("no device")), json!({"kind": "hang"}));
     }
 
     #[test]

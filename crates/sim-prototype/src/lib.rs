@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 
 pub mod a11y;
+pub mod asset;
+mod ble;
 pub mod budget;
 pub mod bundle;
 pub mod capability;
@@ -19,10 +21,13 @@ pub mod events;
 mod export_common;
 mod fields;
 mod gates;
+pub mod host;
 mod http_url;
 pub mod json;
 mod links;
 mod media;
+pub mod media_item;
+pub mod media_upload;
 pub mod mock;
 mod motion;
 mod notify;
@@ -45,6 +50,8 @@ pub mod saved;
 mod semantic;
 mod sensitive_sinks;
 mod shared_element;
+pub mod simulate;
+pub mod stamp;
 mod state_types;
 mod strings;
 pub mod swiftui_export;
@@ -52,6 +59,8 @@ mod template;
 mod timers;
 pub mod validate;
 pub mod web_export;
+pub mod web_page;
+pub mod web_preview;
 mod widgets;
 
 pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};

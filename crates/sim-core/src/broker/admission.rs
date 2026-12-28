@@ -45,6 +45,8 @@ pub const DEVICE_CAP_RETRY_AFTER_MS: u64 = 5_000;
 pub const HOST_HOLD_RETRY_AFTER_MS: u64 = 10_000;
 /// `retry_after_ms` of a `host_backoff` refusal: a backoff takes longer to clear than a hold.
 pub const HOST_BACKOFF_RETRY_AFTER_MS: u64 = 30_000;
+/// `retry_after_ms` of a `not_ready` refusal: the device was given back, so the next open starts over.
+pub const NOT_READY_RETRY_AFTER_MS: u64 = 10_000;
 
 /// What the request does when it can't be admitted now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -121,9 +123,30 @@ pub enum Code {
     DeviceCap,
     HostHold,
     HostBackoff,
+    /// An app the requirement names isn't on the device and couldn't be installed.
+    AppUnavailable,
+    /// The device wasn't ready before the open's one deadline.
+    NotReady,
+    /// No matching device can be put at the state the requirement names, or restoring it failed.
+    StateUnavailable,
 }
 
 impl Code {
+    /// Every code: a new one goes here and in `error_detail::CODES`.
+    pub const ALL: [Code; 11] = [
+        Code::InvalidRequirement,
+        Code::UnsupportedHardware,
+        Code::MissingRuntime,
+        Code::RuntimeIncompatible,
+        Code::SessionCap,
+        Code::DeviceCap,
+        Code::HostHold,
+        Code::HostBackoff,
+        Code::AppUnavailable,
+        Code::NotReady,
+        Code::StateUnavailable,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Code::InvalidRequirement => "invalid_requirement",
@@ -134,6 +157,9 @@ impl Code {
             Code::DeviceCap => "device_cap",
             Code::HostHold => "host_hold",
             Code::HostBackoff => "host_backoff",
+            Code::AppUnavailable => "app_unavailable",
+            Code::NotReady => "not_ready",
+            Code::StateUnavailable => "state_unavailable",
         }
     }
 
@@ -148,6 +174,7 @@ impl Code {
             Code::DeviceCap => Some(DEVICE_CAP_RETRY_AFTER_MS),
             Code::HostHold => Some(HOST_HOLD_RETRY_AFTER_MS),
             Code::HostBackoff => Some(HOST_BACKOFF_RETRY_AFTER_MS),
+            Code::NotReady => Some(NOT_READY_RETRY_AFTER_MS),
             _ => None,
         }
     }

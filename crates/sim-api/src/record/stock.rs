@@ -274,8 +274,9 @@ impl Chain {
 
 /// How long a `record_stop` on a take another stop is finishing waits for it: a pull, then a remux.
 const STOP_WAIT: Duration = Duration::from_secs(600);
-/// How long the server's exit waits for stops that are running.
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
+/// How long the server's exit waits for stops that are running: as long as one stop may take (a
+/// stock stop was measured at 135 s and more, and leaving earlier leaves the recording crashed).
+const SHUTDOWN_WAIT: Duration = STOP_WAIT;
 
 /// A stop in progress, which a second `record_stop` of the same take waits on.
 #[derive(Default)]
@@ -285,6 +286,10 @@ pub(super) struct Stopping {
 }
 
 impl Stopping {
+    fn is_done(&self) -> bool {
+        self.done.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
     fn finish(&self, result: Result<Value, String>) {
         *self.done.lock().unwrap_or_else(|p| p.into_inner()) = Some(result);
         self.ended.notify_all();
@@ -302,6 +307,23 @@ impl Stopping {
             };
             done = self.ended.wait_timeout(done, left).unwrap_or_else(|p| p.into_inner()).0;
         }
+    }
+}
+
+/// Ends a stop's entry in the being-stopped list when the stop returns or unwinds. A stop that
+/// panicked answers its waiters with an error.
+struct LeaveStopping<'a> {
+    rec: &'a Recorders,
+    id: &'a str,
+    ending: &'a Stopping,
+}
+
+impl Drop for LeaveStopping<'_> {
+    fn drop(&mut self) {
+        if !self.ending.is_done() {
+            self.ending.finish(Err(format!("the stop of recording `{}` panicked: its files may be unfinished", self.id)));
+        }
+        self.rec.stopping().remove(self.id);
     }
 }
 
@@ -328,6 +350,7 @@ pub(super) struct StockTake {
     /// How long it lives without a `record_status` carrying its token (`None`: no lease).
     lease: Option<Duration>,
     lease_until: Mutex<Option<Instant>>,
+    max_duration: Option<Duration>,
     token: String,
     /// What the take says of itself beyond the manifest's: `lease_lapsed`, a log source that failed.
     warnings: Mutex<Vec<String>>,
@@ -344,6 +367,11 @@ pub(super) struct StockTake {
 }
 
 impl StockTake {
+    /// Whether its files are still being made. One whose chain is busy (a pull) is.
+    pub(super) fn running(&self) -> bool {
+        self.chain.try_lock().map_or(true, |c| c.failed.is_none())
+    }
+
     /// This take's chain, moved to what `now` says, and its logs written.
     fn tick(&self, now: Instant) {
         // A stop holds the chain while it finalizes and pulls: a tick doesn't wait behind it.
@@ -368,6 +396,11 @@ impl StockTake {
 
     pub fn lease_until(&self) -> Option<Instant> {
         *self.lease_until.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// When `max_duration_s` is up.
+    pub fn ends_at(&self) -> Option<Instant> {
+        self.max_duration.map(|d| self.epoch + d)
     }
 
     /// Renews the lease from `now`; a take with none is unchanged.
@@ -612,6 +645,7 @@ impl Recorders {
             keep,
             lease: options.lease,
             lease_until: Mutex::new(options.lease.map(|l| epoch + l)),
+            max_duration: options.max_duration,
             token: sim_core::entropy::hex(16).map_err(|e| discard(e.to_string()))?,
             warnings: Mutex::default(),
             lapsing: AtomicBool::new(false),
@@ -653,6 +687,7 @@ impl Recorders {
             "shared_encoder": false,
             "device": target.udid,
             "lease_s": options.lease.map(|l| l.as_secs()),
+            "max_duration_s": options.max_duration.map(|d| d.as_secs()),
             "max_size": size.map(|(w, h)| w.max(h)),
             "segment_s": LIMIT_S,
             "dir": dir,
@@ -678,8 +713,11 @@ impl Recorders {
                 continue;
             }
             take.tick(now);
-            if take.lease_until().is_some_and(|at| at <= now) && !take.lapsing.swap(true, Ordering::SeqCst) {
-                if let Some(lease) = take.lease {
+            let past = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+            if (past(take.ends_at()) || past(take.lease_until())) && !take.lapsing.swap(true, Ordering::SeqCst) {
+                if let (Some(max), true) = (take.max_duration, past(take.ends_at())) {
+                    take.warn(super::max_duration_note(max));
+                } else if let Some(lease) = take.lease {
                     take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
                 }
                 let me = self.me.clone();
@@ -755,10 +793,12 @@ impl Recorders {
             stopping.insert(id.to_owned(), ending.clone());
             (take, ending)
         };
+        // Leaves the being-stopped list however the stop ends, a panic included: a take left there
+        // would read as running for good, and make the server's exit wait out its whole bound.
+        let _leave = LeaveStopping { rec: self, id, ending: &ending };
         let result = self.stop_taken(&take);
         // The manifest is written: a reader that finds the id gone finds the recording finished.
         ending.finish(result.clone());
-        self.stopping().remove(id);
         result
     }
 
@@ -860,15 +900,81 @@ impl Recorders {
 
     /// Ends every stock take of this process, finishing its files: for the server's exit.
     pub(super) fn stop_all_stock(&self) {
-        let ids: Vec<String> = self.stock().keys().cloned().collect();
-        for id in ids {
-            let _ = self.stop_stock(&id);
-        }
-        // A lapse stop already running finishes its recording; leaving now would leave it crashed.
+        // One deadline for the takes this stops itself and the lease stops already running.
         let deadline = Instant::now() + SHUTDOWN_WAIT;
-        while !self.stopping().is_empty() && Instant::now() < deadline {
+        let ids: Vec<String> = self.stock().keys().cloned().collect();
+        let mut named = ids.clone();
+        named.extend(self.stopping().keys().cloned());
+        if named.is_empty() {
+            return;
+        }
+        // The exit can take minutes: say what it is finishing (the log, never stdout: that is the
+        // protocol in `simee mcp`).
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!("simee: finishing recording(s) {} before exiting (up to {} s)", named.join(", "), SHUTDOWN_WAIT.as_secs()),
+        );
+        // Each stop on a thread of its own, so one slow pull doesn't spend the others' time.
+        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(ids.len()));
+        for id in ids {
+            let done = pending.clone();
+            let stop = move |rec: &Recorders, id: &str| {
+                // Lowered however the stop ends, a panic included: a count left up would make the
+                // exit wait out its whole bound.
+                let _lower = LowerPending(&done);
+                let _ = rec.stop_stock(id);
+            };
+            match self.me.upgrade() {
+                Some(rec) => {
+                    let (rec2, id2) = (rec.clone(), id.clone());
+                    let stop2 = stop.clone();
+                    if std::thread::Builder::new().name("simee-record-stock-exit".into()).spawn(move || stop2(&rec2, &id2)).is_err() {
+                        stop(&rec, &id);
+                    }
+                }
+                None => stop(self, &id),
+            }
+        }
+        if !self.wait_until(deadline, &pending) {
+            let mut left: Vec<String> = self.stock().keys().cloned().collect();
+            left.extend(self.stopping().keys().cloned());
+            sim_core::serve_log::warn(
+                "sim_api",
+                &format!(
+                    "simee: exiting after {} s with recording(s) {} still being stopped: they may be left unfinished",
+                    SHUTDOWN_WAIT.as_secs(),
+                    left.join(", ")
+                ),
+            );
+        }
+    }
+
+    /// Waits up to `bound` for the stops running (a lease's, on its own thread) to finish their
+    /// recordings; leaving sooner would leave them crashed. False if some were still running.
+    /// (Tests wait with a bound of their own.)
+    #[cfg(test)]
+    pub(super) fn wait_for_stops(&self, bound: Duration) -> bool {
+        self.wait_until(Instant::now() + bound, &std::sync::atomic::AtomicUsize::new(0))
+    }
+
+    /// Waits until `deadline` for no stop to be running and `pending` stops not yet begun to be 0.
+    fn wait_until(&self, deadline: Instant, pending: &std::sync::atomic::AtomicUsize) -> bool {
+        while pending.load(Ordering::SeqCst) > 0 || !self.stopping().is_empty() {
+            if Instant::now() >= deadline {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
+        true
+    }
+}
+
+/// Lowers a count of stops pending by one when dropped: once, whether the stop returns, errs or panics.
+struct LowerPending<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for LowerPending<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

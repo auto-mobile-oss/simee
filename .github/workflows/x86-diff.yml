@@ -1,0 +1,122 @@
+name: x86 diff
+
+# simee's x86-64 interpreter and generated code against a real CPU through KVM (crates/emu-x86diff, #4834): a minute of cases
+# on a push that touches the translator, and 10,000 cases of every instruction form each night or by hand.
+# Never a required check: a hosted runner's CPU model varies, and with it what a case finds. The log names
+# the CPU and the seed; `x86-diff case '<line>'` runs one printed case again.
+on:
+  push:
+    branches: [main, work/x86-*]
+    paths:
+      - crates/emu-x86*/**
+      - crates/emu-kvm/**
+      - .github/workflows/x86-diff.yml
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: Cases of each form in each mode
+        default: "10000"
+      groups:
+        description: "integer, segment, system, mmx, x87 and sse, with commas"
+        default: integer,segment,system,mmx,x87,sse
+      with:
+        description: "The second engine: interpreter, or kvm for the CPU against itself"
+        default: interpreter
+      seed:
+        description: The seed; empty for the run's number
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-diff-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  quick:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo build --locked --release -p simee-emu-x86diff
+      - name: The CPU against itself, every group
+        run: target/release/x86-diff run --with kvm --cases 60 --seconds 30 --seed "$GITHUB_RUN_NUMBER"
+      - name: The interpreter against the CPU, integer, segment and system instructions
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with interpreter --groups integer,segment,system --cases 1000 --seconds 80 --seed "$GITHUB_RUN_NUMBER"
+      - name: The same, SSE
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with interpreter --groups sse --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
+      - name: The same, MMX
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with interpreter --groups mmx --cases 1000 --seconds 20 --seed "$GITHUB_RUN_NUMBER"
+      - name: The same, x87
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff run --with interpreter --groups x87 --cases 1000 --seconds 40 --seed "$GITHUB_RUN_NUMBER"
+      - name: Cases of several system instructions
+        if: ${{ !cancelled() }}
+        run: target/release/x86-diff cases crates/emu-x86diff/cases/system.txt
+
+  # The comparison's own tests: that the CPU agrees with itself, that planted bugs are found, what comes before a vector
+  # instruction's own work, and generated code.
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo test --locked -p simee-emu-x86diff --test kvm --test vector --test generated -- --nocapture
+        env:
+          # Without KVM they fail, not pass.
+          EMU_X86DIFF_NEEDS_KVM: 1
+
+  exits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo build --locked --release -p simee-emu-x86diff
+      - name: Which forms leave the guest, and which of those KVM runs in software
+        run: target/release/x86-diff exits
+
+  forms:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo build --locked --release -p simee-emu-x86diff
+      - env:
+          CASES: ${{ inputs.cases || '10000' }}
+          FORM_GROUPS: ${{ inputs.groups || 'integer,segment,system,mmx,x87,sse' }}
+          WITH: ${{ inputs.with || 'interpreter' }}
+          SEED: ${{ inputs.seed || github.run_number }}
+          SHARD: ${{ matrix.shard }}/4
+        run: target/release/x86-diff run --with "$WITH" --groups "$FORM_GROUPS" --cases "$CASES" --shard "$SHARD" --seed "$SEED"

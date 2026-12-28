@@ -1,5 +1,5 @@
-// Generated from schemas/prototype-spec-contract.json; do not edit.
-// Regenerate: bun scripts/prototype/generate-prototype-spec-models.ts
+// Generated from crates/sim-prototype/contract/prototype-spec-contract.json; do not edit.
+// Regenerate: cargo xtask prototype-models
 package dev.jasonpearson.automobile.protocol
 
 import kotlinx.serialization.SerialName
@@ -2132,6 +2132,71 @@ data class PrototypeLoadingIndicatorNode(
   override val keyframes: JsonObject? = null,
   override val attentionLoop: PrototypeLoop? = null,
   val contained: Boolean? = null,
+) : PrototypeNode()
+
+/** [child] with a menu of 1 to 12 [items] that a long press opens (`prototype_context_menu_v1`). */
+@SerialName("contextMenu")
+@Serializable
+data class PrototypeContextMenuNode(
+  override val id: String? = null,
+  override val testTag: String? = null,
+  override val contentDescription: String? = null,
+  override val onTap: List<PrototypeAction>? = null,
+  override val style: PrototypeStyle? = null,
+  override val styleWhen: List<PrototypeStyleWhen>? = null,
+  override val visibleWhen: PrototypeCondition? = null,
+  override val shared: PrototypeShared? = null,
+  override val sharedKey: String? = null,
+  override val transition: PrototypeTransition? = null,
+  override val press: PrototypePress? = null,
+  override val animate: PrototypeAnimate? = null,
+  override val anchor: PrototypeAnchor? = null,
+  override val span: Int? = null,
+  override val safeAreaPadding: PrototypeSafeAreaPadding? = null,
+  override val scrollTransition: PrototypeScrollTransition? = null,
+  override val scrollLinked: PrototypeScrollLinked? = null,
+  override val onAppear: List<PrototypeAction>? = null,
+  override val semantics: PrototypeSemantics? = null,
+  override val ios: PrototypeIosNamespace? = null,
+  override val android: PrototypeAndroidNamespace? = null,
+  override val keyframes: JsonObject? = null,
+  override val attentionLoop: PrototypeLoop? = null,
+  val child: PrototypeNode,
+  val items: List<PrototypeMenuItem>,
+) : PrototypeNode()
+
+/**
+ * A surface shown while [openWhen] holds: beside its parent in a window 600 dp or wider, a sheet in
+ * a narrower one (`prototype_context_menu_v1`).
+ */
+@SerialName("popover")
+@Serializable
+data class PrototypePopoverNode(
+  override val id: String? = null,
+  override val testTag: String? = null,
+  override val contentDescription: String? = null,
+  override val onTap: List<PrototypeAction>? = null,
+  override val style: PrototypeStyle? = null,
+  override val styleWhen: List<PrototypeStyleWhen>? = null,
+  override val visibleWhen: PrototypeCondition? = null,
+  override val shared: PrototypeShared? = null,
+  override val sharedKey: String? = null,
+  override val transition: PrototypeTransition? = null,
+  override val press: PrototypePress? = null,
+  override val animate: PrototypeAnimate? = null,
+  override val anchor: PrototypeAnchor? = null,
+  override val span: Int? = null,
+  override val safeAreaPadding: PrototypeSafeAreaPadding? = null,
+  override val scrollTransition: PrototypeScrollTransition? = null,
+  override val scrollLinked: PrototypeScrollLinked? = null,
+  override val onAppear: List<PrototypeAction>? = null,
+  override val semantics: PrototypeSemantics? = null,
+  override val ios: PrototypeIosNamespace? = null,
+  override val android: PrototypeAndroidNamespace? = null,
+  override val keyframes: JsonObject? = null,
+  override val attentionLoop: PrototypeLoop? = null,
+  val openWhen: PrototypeSheetCondition,
+  val child: PrototypeNode,
 ) : PrototypeNode()
 
 @Serializable

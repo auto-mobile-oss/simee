@@ -75,8 +75,7 @@ pub fn agent_name(abi: Abi) -> String {
 
 /// Where built agents are kept on the host.
 pub fn cache_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    home.join("Library/Caches/simee/compose-inspector")
+    sim_core::dirs::cache_subdir("compose-inspector")
 }
 
 /// The compiler and linker the agent is built with.
@@ -371,7 +370,7 @@ impl Adb {
                     "echo abi $(getprop ro.product.cpu.abi); echo debuggable $(getprop ro.debuggable); \
                      for p in {}; do echo threads $p $(ps -T -p $p -o CMD | grep -c ADB-JDWP); done; \
                      run-as {package} sh -c 'echo runas $PWD' 2>/dev/null; echo data $(dumpsys package {package} | grep -m1 dataDir=); \
-                     for f in {DEVICE_TMP}/simee-compose-inspector-*.so; do echo pushed $f; done",
+                     for f in {DEVICE_TMP}/simee-compose-inspector-*.so; do [ -s $f ] && echo pushed $f; done; true",
                     pids(&processes)
                 ),
                 query,
@@ -401,7 +400,7 @@ impl Adb {
         // In the app's directory, as the app (or as root, then handed to the app): the agent's
         // file, and no report left from an earlier window.
         let place = format!(
-            "mkdir -p {dir} && cd {dir} && rm -f *.txt *.tmp && {{ [ -f {name} ] || {{ rm -f simee-compose-inspector-*.so; cp {DEVICE_TMP}/{name} {name}; }}; }}"
+            "mkdir -p {dir} && cd {dir} && rm -f *.txt *.tmp && {{ [ -s {name} ] || {{ rm -f simee-compose-inspector-*.so; cp {DEVICE_TMP}/{name} {name}; }}; }}"
         );
         let in_app = |script: &str| match access {
             Access::RunAs => format!("run-as {package} sh -c {}", shell_quote(script)),
@@ -576,7 +575,7 @@ mod tests {
         assert_eq!(
             calls[4],
             format!(
-                "shell run-as com.example.app sh -c 'mkdir -p {dir} && cd {dir} && rm -f *.txt *.tmp && {{ [ -f {name} ] || {{ rm -f simee-compose-inspector-*.so; cp /data/local/tmp/{name} {name}; }}; }}' \
+                "shell run-as com.example.app sh -c 'mkdir -p {dir} && cd {dir} && rm -f *.txt *.tmp && {{ [ -s {name} ] || {{ rm -f simee-compose-inspector-*.so; cp /data/local/tmp/{name} {name}; }}; }}' \
                  && {{ echo placed; for p in 4321 4400; do cmd activity attach-agent $p '{dir}/{name}=start,{dir}/start-'$p.txt; done; }}; \
                  dumpsys gfxinfo com.example.app reset >/dev/null 2>&1; true"
             )

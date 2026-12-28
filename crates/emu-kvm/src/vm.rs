@@ -1,63 +1,106 @@
 //! The VM: guest memory slots, interrupt lines, ioeventfds and the in-kernel GIC.
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use emu_hvf::{GuestRam, HostRange};
-use kvm_bindings::kvm_userspace_memory_region;
+use kvm_bindings::{KVM_CAP_HALT_POLL, kvm_enable_cap, kvm_userspace_memory_region};
 use kvm_ioctls::{IoEventAddress, NoDatamatch, VmFd};
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 
+use crate::slots::{SlotError, Slots};
 use crate::{Error, Result, Vcpu, kvm_err};
 
-/// Memory slots in use: `(slot, guest address, length)`.
-struct Slots {
-    used: Vec<(u32, u64, u64)>,
-    limit: u32,
+/// The memory slots, and how long each map and unmap took in the kernel, in ns, up to [`TIMED`] of
+/// each.
+struct Memory {
+    slots: Slots,
+    maps: Vec<u32>,
+    unmaps: Vec<u32>,
 }
 
-impl Slots {
-    /// The lowest free slot number for `[gpa, gpa + len)`, which must not overlap a used slot.
-    fn claim(&mut self, gpa: u64, len: u64) -> Result<u32> {
-        if len == 0 || gpa.checked_add(len).is_none() {
-            return Err(Error::Invalid("a memory slot needs a non-empty range inside the address space"));
-        }
-        if self.used.iter().any(|&(_, g, l)| gpa < g + l && g < gpa + len) {
-            return Err(Error::Invalid("guest memory ranges overlap"));
-        }
-        let slot = (0..self.limit).find(|s| self.used.iter().all(|&(u, _, _)| u != *s)).ok_or(Error::Invalid("out of KVM memory slots"))?;
-        self.used.push((slot, gpa, len));
-        Ok(slot)
-    }
+/// Times kept per kind: a boot and an hour of use map a few thousand blobs; the rest go uncounted.
+const TIMED: usize = 1 << 16;
 
-    /// Frees the slot mapped exactly at `[gpa, gpa + len)`.
-    fn release(&mut self, gpa: u64, len: u64) -> Option<u32> {
-        let i = self.used.iter().position(|&(_, g, l)| g == gpa && l == len)?;
-        Some(self.used.swap_remove(i).0)
+fn timed(into: &mut Vec<u32>, since: Instant) {
+    if into.len() < TIMED {
+        into.push(u32::try_from(since.elapsed().as_nanos()).unwrap_or(u32::MAX));
+    }
+}
+
+/// What a VM's memory slots cost it so far ([`Vm::slot_stats`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotStats {
+    /// Slots in use at once, at most, of the `limit` this kernel allows a VM.
+    pub peak: usize,
+    pub limit: u32,
+    pub maps: Times,
+    pub unmaps: Times,
+}
+
+/// Calls counted, and their median and 99th percentile in ns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Times {
+    pub count: usize,
+    pub p50: u32,
+    pub p99: u32,
+}
+
+impl Times {
+    fn of(ns: &[u32]) -> Times {
+        let mut ns = ns.to_vec();
+        ns.sort_unstable();
+        let at = |percent: usize| ns.get((ns.len() * percent).div_ceil(100).max(1) - 1).copied().unwrap_or(0);
+        Times { count: ns.len(), p50: at(50), p99: at(99) }
     }
 }
 
 /// A KVM virtual machine. Several can exist in one process; emu runs one.
 pub struct Vm {
     pub(crate) fd: VmFd,
-    slots: Mutex<Slots>,
+    memory: Mutex<Memory>,
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) routes: Mutex<crate::irqchip::Routes>,
 }
 
 impl Vm {
     pub(crate) fn new(fd: VmFd, memslots: usize) -> Vm {
-        Vm { fd, slots: Mutex::new(Slots { used: Vec::new(), limit: u32::try_from(memslots).unwrap_or(u32::MAX).max(1) }) }
+        Vm {
+            fd,
+            memory: Mutex::new(Memory {
+                slots: Slots::new(u32::try_from(memslots).unwrap_or(u32::MAX).max(1)),
+                maps: Vec::new(),
+                unmaps: Vec::new(),
+            }),
+            #[cfg(target_arch = "x86_64")]
+            routes: Mutex::default(),
+        }
     }
 
-    fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
-        self.slots.lock().unwrap_or_else(|e| e.into_inner())
+    fn memory(&self) -> std::sync::MutexGuard<'_, Memory> {
+        self.memory.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Maps `ram` into the guest at its base address, readable, writable and executable, with
+    /// How long the kernel looks for work before it puts a halted vCPU's thread to sleep, at most and for this VM only,
+    /// instead of the host's `halt_poll_ns`. 0 sleeps at once. Callable from any thread while the guest runs; a kernel before
+    /// 5.11 can't, and keeps the host's.
+    pub fn set_halt_poll(&self, max: std::time::Duration) -> Result<()> {
+        let ns = u64::from(u32::try_from(max.as_nanos()).map_err(|_| Error::Invalid("halt polling is at most 4 s"))?);
+        let cap = kvm_enable_cap { cap: KVM_CAP_HALT_POLL, args: [ns, 0, 0, 0], ..Default::default() };
+        self.fd.enable_cap(&cap).map_err(kvm_err("KVM_ENABLE_CAP(halt polling)"))
+    }
+
+    /// Maps `ram` into the guest at its base address (a slot for each of its regions: nothing is
+    /// mapped at a hole, so an access there exits as MMIO), readable, writable and executable, with
     /// dirty logging off. The caller keeps `ram` alive as long as the VM (the machine holds an
     /// `Arc`). Pages `ram` gives back to the host ([`GuestRam::discard`]) stay correct: KVM
     /// follows the host mapping through its MMU notifier.
     pub fn map_ram(&self, ram: &GuestRam) -> Result<()> {
-        let host = ram.host_range(ram.base(), ram.len() as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
-        self.map_raw(host, ram.base())
+        for (gpa, len) in ram.regions() {
+            let host = ram.host_range(gpa, len as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
+            self.map_raw(host, gpa)?;
+        }
+        Ok(())
     }
 
     /// The guest's stage-2 translation granule in KiB. KVM builds stage 2 with the host kernel's
@@ -77,33 +120,45 @@ impl Vm {
         if !(host.as_ptr() as u64).is_multiple_of(page) || !ipa.is_multiple_of(page) || !(host.len() as u64).is_multiple_of(page) {
             return Err(Error::Invalid("guest memory must be host-page aligned"));
         }
-        let mut slots = self.slots();
-        let slot = slots.claim(ipa, host.len() as u64)?;
-        let region = kvm_userspace_memory_region {
-            slot,
-            flags: 0,
-            guest_phys_addr: ipa,
-            memory_size: host.len() as u64,
-            userspace_addr: host.as_ptr() as u64,
+        let len = host.len() as u64;
+        let Memory { slots, maps, .. } = &mut *self.memory();
+        let set = |slot| {
+            let region = kvm_userspace_memory_region {
+                slot,
+                flags: 0,
+                guest_phys_addr: ipa,
+                memory_size: len,
+                userspace_addr: host.as_ptr() as u64,
+            };
+            let since = Instant::now();
+            // SAFETY: the range is a live host mapping of `memory_size` bytes that the caller keeps
+            // mapped while the slot exists (the contract above); KVM only accesses it through the
+            // host page tables, so a later munmap can't make the kernel touch freed memory.
+            let r = unsafe { self.fd.set_user_memory_region(region) };
+            timed(maps, since);
+            r
         };
-        // SAFETY: the range is a live host mapping of `memory_size` bytes that the caller keeps
-        // mapped while the slot exists (the contract above); KVM only accesses it through the
-        // host page tables, so a later munmap can't make the kernel touch freed memory.
-        let r = unsafe { self.fd.set_user_memory_region(region) };
-        if let Err(e) = r {
-            slots.release(ipa, host.len() as u64);
-            return Err(kvm_err("KVM_SET_USER_MEMORY_REGION")(e));
-        }
-        Ok(())
+        slots.map(ipa, len, set).map_err(slot_err)
     }
 
     /// Removes the slot [`Vm::map_raw`] mapped at exactly `[ipa, ipa + len)`.
     pub fn unmap_raw(&self, ipa: u64, len: usize) -> Result<()> {
-        let mut slots = self.slots();
-        let slot = slots.release(ipa, len as u64).ok_or(Error::Invalid("no guest memory mapped there"))?;
-        let region = kvm_userspace_memory_region { slot, flags: 0, guest_phys_addr: ipa, memory_size: 0, userspace_addr: 0 };
-        // SAFETY: a zero-sized region deletes the slot; no host memory is referenced.
-        unsafe { self.fd.set_user_memory_region(region) }.map_err(kvm_err("KVM_SET_USER_MEMORY_REGION"))
+        let Memory { slots, unmaps, .. } = &mut *self.memory();
+        let delete = |slot| {
+            let region = kvm_userspace_memory_region { slot, flags: 0, guest_phys_addr: ipa, memory_size: 0, userspace_addr: 0 };
+            let since = Instant::now();
+            // SAFETY: a zero-sized region deletes the slot; no host memory is referenced.
+            let r = unsafe { self.fd.set_user_memory_region(region) };
+            timed(unmaps, since);
+            r
+        };
+        slots.unmap(ipa, len as u64, delete).map_err(slot_err)
+    }
+
+    /// What the memory slots cost so far.
+    pub fn slot_stats(&self) -> SlotStats {
+        let m = self.memory();
+        SlotStats { peak: m.slots.peak(), limit: m.slots.limit(), maps: Times::of(&m.maps), unmaps: Times::of(&m.unmaps) }
     }
 
     /// A notification for 4-byte guest stores to MMIO address `addr` (of `value`, or of any value
@@ -111,13 +166,26 @@ impl Vm {
     /// [`Notifier`]; the vCPU never exits to userspace. A store that doesn't match exits as MMIO.
     pub fn ioeventfd(&self, addr: u64, value: Option<u32>) -> Result<Notifier> {
         let evt = EventFd::new(EFD_NONBLOCK).map_err(|e| Error::Kvm { call: "eventfd", err: e })?;
+        self.register_ioevent(&evt, addr, value)?;
+        Ok(Notifier(evt))
+    }
+
+    /// [`Vm::ioeventfd`] on `bell`, an eventfd of the caller's: the store wakes whatever waits on
+    /// it. It stays registered as long as the VM lives, whatever happens to `bell`.
+    pub fn ioeventfd_to(&self, bell: BorrowedFd<'_>, addr: u64, value: Option<u32>) -> Result<()> {
+        let own = bell.try_clone_to_owned().map_err(|err| Error::Kvm { call: "duplicating an eventfd", err })?;
+        // SAFETY: `own` is a descriptor nothing else owns; the EventFd takes it over and closes it.
+        let evt = unsafe { EventFd::from_raw_fd(own.into_raw_fd()) };
+        self.register_ioevent(&evt, addr, value)
+    }
+
+    fn register_ioevent(&self, evt: &EventFd, addr: u64, value: Option<u32>) -> Result<()> {
         let at = IoEventAddress::Mmio(addr);
         match value {
-            Some(v) => self.fd.register_ioevent(&evt, &at, v),
-            None => self.fd.register_ioevent(&evt, &at, NoDatamatch),
+            Some(v) => self.fd.register_ioevent(evt, &at, v),
+            None => self.fd.register_ioevent(evt, &at, NoDatamatch),
         }
-        .map_err(kvm_err("KVM_IOEVENTFD"))?;
-        Ok(Notifier(evt))
+        .map_err(kvm_err("KVM_IOEVENTFD"))
     }
 
     /// A [`Notifier`] whose signal injects an edge on `gsi` inside the kernel (`KVM_IRQFD`),
@@ -218,7 +286,7 @@ impl Vgic {
 
 /// An eventfd KVM signals ([`Vm::ioeventfd`]) or listens on ([`Vm::irqfd`]). Poll its fd
 /// (`AsFd`) for readability.
-pub struct Notifier(EventFd);
+pub struct Notifier(pub(crate) EventFd);
 
 impl Notifier {
     /// Consumes pending signals; true if there were any. Never blocks.
@@ -239,6 +307,13 @@ impl AsFd for Notifier {
     }
 }
 
+fn slot_err(e: SlotError<vmm_sys_util::errno::Error>) -> Error {
+    match e {
+        SlotError::Refused(why) => Error::Invalid(why),
+        SlotError::Kernel(e) => kvm_err("KVM_SET_USER_MEMORY_REGION")(e),
+    }
+}
+
 fn page_size() -> u64 {
     // SAFETY: sysconf has no preconditions.
     let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -250,19 +325,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slots_take_the_lowest_free_number_and_refuse_overlaps() {
-        let mut s = Slots { used: Vec::new(), limit: 3 };
-        assert_eq!(s.claim(0x4000_0000, 0x1000).ok(), Some(0));
-        assert_eq!(s.claim(0x8000_0000, 0x1000).ok(), Some(1));
-        assert!(s.claim(0x4000_0800, 0x1000).is_err(), "overlaps slot 0");
-        assert!(s.claim(0x3fff_f800, 0x1000).is_err(), "overlaps slot 0 from below");
-        assert!(s.claim(0, 0).is_err(), "empty");
-        assert!(s.claim(u64::MAX - 1, 4).is_err(), "wraps");
-        assert_eq!(s.claim(0x4000_1000, 0x1000).ok(), Some(2), "adjacent is fine");
-        assert!(s.claim(0x9000_0000, 0x1000).is_err(), "all slots used");
-        assert_eq!(s.release(0x8000_0000, 0x1000), Some(1));
-        assert_eq!(s.release(0x8000_0000, 0x1000), None, "already free");
-        assert_eq!(s.release(0x4000_0000, 0x800), None, "only exact ranges");
-        assert_eq!(s.claim(0x9000_0000, 0x1000).ok(), Some(1), "a freed number is reused");
+    fn times_are_the_median_and_the_99th_percentile() {
+        assert_eq!(Times::of(&[]), Times::default());
+        assert_eq!(Times::of(&[7]), Times { count: 1, p50: 7, p99: 7 });
+        let ns: Vec<u32> = (1..=200).rev().collect();
+        assert_eq!(Times::of(&ns), Times { count: 200, p50: 100, p99: 198 });
     }
 }

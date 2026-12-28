@@ -3,6 +3,7 @@ package dev.jasonpearson.automobile.ctrlproxy.prototype
 import androidx.compose.ui.layout.ContentScale
 import dev.jasonpearson.automobile.protocol.PrototypeAssetContract
 import dev.jasonpearson.automobile.protocol.PrototypeBottomNavNode
+import dev.jasonpearson.automobile.protocol.PrototypeCameraPreviewNode
 import dev.jasonpearson.automobile.protocol.PrototypeFontFamily
 import dev.jasonpearson.automobile.protocol.PrototypeImageNode
 import dev.jasonpearson.automobile.protocol.PrototypeItem
@@ -96,6 +97,11 @@ fun prototypeAssetReferences(root: PrototypeNode): List<String> {
   // A `media:` id is minted on the device (#14192): never an upload, never reported missing.
   return ids.filterNot(PrototypeAssetContract::isMediaId)
 }
+
+/** Whether [root] has a `cameraPreview` node anywhere, shown or not. */
+@InternalAutoMobilePrototypeApi
+fun prototypeHasCameraPreview(root: PrototypeNode): Boolean =
+  root is PrototypeCameraPreviewNode || prototypeDescendants(root).any(::prototypeHasCameraPreview)
 
 /** Includes inactive style alternatives and hidden descendants, before a spec can be shown. */
 internal fun prototypeNodeShaders(node: PrototypeNode): List<PrototypeShader> =

@@ -53,6 +53,8 @@ pub trait Editor {
     fn tap(&mut self, x: i32, y: i32) -> Result<(), String>;
     /// Key reports, in order.
     fn keys(&mut self, keys: &[KeyEvent]) -> Result<(), String>;
+    /// Selects the focused field's text and deletes it, as `type`'s `clear` does.
+    fn clear(&mut self) -> Result<(), String>;
     /// Text entered as `type` enters it. `secret` is a secure field's text: what has to be
     /// pasted (no US key) mustn't stay on the pasteboard.
     fn type_text(&mut self, text: &str, secret: bool) -> Result<(), String>;
@@ -201,7 +203,7 @@ fn focus(ed: &mut dyn Editor, field: &Field, here: &mut Request) -> Result<(), S
 /// Select-all and Delete; a field that ignores select-all (a React Native wrapper) keeps its text
 /// and is deleted a character at a time. A secure field reads its bullets.
 fn empty(ed: &mut dyn Editor, here: &Request) -> Result<(), String> {
-    ed.keys(&nt::select_all_delete())?;
+    ed.clear()?;
     let deadline = ed.now() + EMPTY_WAIT;
     if wait_for(ed, here, deadline, |f| f.text.is_empty())?.is_none()
         && let Some((_, _, left)) = last_read(ed, here)?

@@ -30,6 +30,19 @@ impl Delivery {
             other => Delivery::Reserved(other),
         }
     }
+
+    /// The 3-bit field.
+    pub fn bits(self) -> u8 {
+        match self {
+            Delivery::Fixed => 0,
+            Delivery::LowestPriority => 1,
+            Delivery::Smi => 2,
+            Delivery::Nmi => 4,
+            Delivery::Init => 5,
+            Delivery::ExtInt => 7,
+            Delivery::Reserved(other) => other & 7,
+        }
+    }
 }
 
 /// One interrupt message, MSI-shaped: what an IOAPIC redirection entry or a PCI MSI says.
@@ -48,18 +61,32 @@ pub struct Interrupt {
 
 /// Delivers interrupt messages to the local APICs.
 pub trait Inject: Send + Sync {
-    fn inject(&self, irq: Interrupt);
+    /// Whether a CPU took it: an IOAPIC input waits for the EOI of a level-triggered one only then. An injector that
+    /// doesn't know says yes.
+    fn inject(&self, irq: Interrupt) -> bool;
+
+    /// The guest set IOAPIC input `pin` to send the level-triggered `irq`, or something that needs
+    /// no EOI (`None`). For a hypervisor that reports only the EOIs it was told to expect (KVM).
+    /// Called before that input delivers, with the IOAPIC locked so calls arrive in the order of the
+    /// guest's writes: don't call back into it. Masking an input isn't reported, since an interrupt
+    /// it sent before may still be in service.
+    fn route(&self, _pin: u32, _irq: Option<Interrupt>) {}
 }
 
-/// Test double: records every injection.
+/// Test double: records every injection, and takes them unless told to refuse.
 #[cfg(test)]
 #[derive(Default)]
-pub struct Recorder(pub std::sync::Mutex<Vec<Interrupt>>);
+pub struct Recorder(pub std::sync::Mutex<Vec<Interrupt>>, pub std::sync::Mutex<Vec<(u32, Option<u8>)>>, pub std::sync::atomic::AtomicBool);
 
 #[cfg(test)]
 impl Inject for Recorder {
-    fn inject(&self, irq: Interrupt) {
+    fn inject(&self, irq: Interrupt) -> bool {
         self.0.lock().expect("recorder lock").push(irq);
+        !self.2.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn route(&self, pin: u32, irq: Option<Interrupt>) {
+        self.1.lock().expect("recorder lock").push((pin, irq.map(|i| i.vector)));
     }
 }
 
@@ -68,6 +95,11 @@ impl Recorder {
     /// The vectors injected since the last call.
     pub fn take(&self) -> Vec<u8> {
         std::mem::take(&mut *self.0.lock().expect("recorder lock")).into_iter().map(|i| i.vector).collect()
+    }
+
+    /// The routes reported since the last call: the input and its level-triggered vector.
+    pub fn take_routes(&self) -> Vec<(u32, Option<u8>)> {
+        std::mem::take(&mut *self.1.lock().expect("recorder lock"))
     }
 }
 

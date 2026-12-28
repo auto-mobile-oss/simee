@@ -7,6 +7,7 @@ use crate::a11y::ios_wire::{self, Read};
 const ANDROID: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
 const IOS_ALERT: &str = include_str!("../../sim-a11y/testdata/a11y-axserver-alert-ios26.5.json");
 const IOS_KEYBOARD: &str = include_str!("../../sim-a11y/testdata/a11y-axserver-keyboard-ios27.2.json");
+const RESOLVER: &str = include_str!("../testdata/observe-resolver-api36.json");
 const ANR_PENDING: &str = include_str!("../testdata/dumpsys-window-windows-anr-pending-api36.txt");
 const ANR_FOCUSED: &str = include_str!("../testdata/dumpsys-window-windows-anr-focused-api36.txt");
 
@@ -45,8 +46,17 @@ fn aerr_frame(title: &str, with_wait: bool) -> ObserveFrame {
 fn ios(json: &str) -> ObserveFrame {
     let screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
     let Reply::Observation(o) = parse(json.as_bytes(), screen).expect("parses") else { panic!("not an observation") };
-    let read =
-        Read { device: "U", epoch: "00000000000000aa", seq: 1, captured_ns: 1, device_uptime_ms: 1, rotation: 0, rotation_error: None };
+    let read = Read {
+        device: "U",
+        epoch: "00000000000000aa",
+        seq: 1,
+        captured_ns: 1,
+        device_uptime_ms: 1,
+        rotation: 0,
+        rotation_error: None,
+        turning: false,
+        safe_area: None,
+    };
     ObserveFrame::from_value(&ios_wire::observe_frame(&o, screen, &read)).expect("frame")
 }
 
@@ -206,7 +216,13 @@ fn system_alert_ios_permission_forms() {
 
     let a = detect(&ios_alert(&["Don’t Allow", "OK"], "“App” Would Like to Access the Camera")).expect("alert");
     assert_eq!(a.kind, Kind::Permission);
-    assert!(pick(&a, &Press::Accept).expect_err("OK is not a known allow").contains("accept"));
+    assert_eq!(pick(&a, &Press::Accept).expect("OK grants beside a refusal").label.as_deref(), Some("OK"));
+    let a = detect(&ios_alert(&["Ask App Not to Track", "Allow"], "Allow “App” to track your activity?")).expect("tracking");
+    assert_eq!((a.kind, pick(&a, &Press::Deny).expect("deny").key.as_str()), (Kind::Permission, "b0"));
+    // An app's own alert has no refusal: nothing on it is a grant to a policy.
+    for own in [["OK", "Cancel"], ["Allow", "Later"], ["Continue", "Back"]] {
+        assert_eq!(detect(&ios_alert(&own, "Sync now?")).expect("alert").kind, Kind::Other, "{own:?}");
+    }
     let a = detect(&ios_alert(&["Nicht erlauben", "Erlauben"], "Zugriff")).expect("alert");
     assert_eq!(pick(&a, &Press::Accept).expect("accept").key, "b1");
 
@@ -214,6 +230,23 @@ fn system_alert_ios_permission_forms() {
     assert_eq!(a.kind, Kind::Other);
     assert!(pick(&a, &Press::Accept).is_err());
     assert_eq!(pick(&a, &Press::parse("Delete")).expect("label").key, "b1");
+}
+
+/// iOS 27.2's contacts prompt gives each button twice, one inside the other, and its accept button
+/// says "Continue" (seen on Maps).
+#[test]
+fn system_alert_ios_staged_prompt_lists_each_button_once() {
+    let mut f = ios_alert(&["Don’t Allow", "Continue"], "Allow “Maps” to access your contacts?");
+    let root = f.windows[0].root.as_mut().expect("root");
+    for (x, b) in root.children.iter_mut().skip(1).enumerate() {
+        b.bounds = serde_json::from_value(json!({"x": x * 500, "y": 1646, "width": 420, "height": 144})).expect("bounds");
+        let mut inner = b.clone();
+        inner.key = format!("{}/button", b.key);
+        b.children = vec![inner];
+    }
+    let a = detect(&f).expect("alert");
+    let keys: Vec<_> = a.buttons.iter().map(|b| (b.key.as_str(), b.kind)).collect();
+    assert_eq!((a.kind, keys), (Kind::Permission, vec![("b0", ButtonKind::Deny), ("b1", ButtonKind::Allow)]));
 }
 
 #[test]
@@ -239,4 +272,111 @@ fn system_alert_paste_matching_is_exact() {
     // The other button of a paste prompt refuses it, whatever it says.
     let a = detect(&ios_alert(&["Never", "Allow Paste"], "m")).expect("paste");
     assert_eq!(pick(&a, &Press::Deny).expect("deny").label.as_deref(), Some("Never"));
+}
+
+/// An app's own alert is drawn in the app's window (seen on Reminders, iOS 27.2): the page behind it
+/// lends it neither its title nor its buttons.
+#[test]
+fn system_alert_an_ios_apps_alert_leaves_the_page_behind_it_out() {
+    let mut f = ios_alert(&["Back", "Search"], "Reminders");
+    let mut view = node(
+        "a",
+        "group",
+        Some("Enable iCloud Syncing?"),
+        None,
+        vec![
+            node("t", "text", Some("Enable iCloud Syncing?"), None, vec![]),
+            node("m2", "text", Some("To enjoy the latest features"), None, vec![]),
+            node("n", "button", Some("Not Now"), None, vec![]),
+            node("g", "button", Some("Go to Settings"), None, vec![]),
+        ],
+    );
+    view["native"] = json!({"automation_type": 3, "class": "_UIAlertControllerPhoneTVMacView"});
+    f.windows[0].root.as_mut().expect("root").children.push(serde_json::from_value(view).expect("node"));
+    let a = detect(&f).expect("alert");
+    let labels: Vec<_> = a.buttons.iter().filter_map(|b| b.label.as_deref()).collect();
+    assert_eq!((a.title.as_deref(), labels), (Some("Enable iCloud Syncing?"), vec!["Not Now", "Go to Settings"]));
+    assert_eq!((a.kind, a.message.as_deref()), (Kind::Other, Some("To enjoy the latest features")));
+}
+
+/// Reminders' contacts prompt says "locations" in its message (iOS 27.2), and its buttons name the
+/// service and what they do in any language.
+#[test]
+fn system_alert_an_ios_privacy_prompt_is_read_by_its_button_ids() {
+    let message = "Reminders uses Contacts for locations, like Home and Work";
+    for labels in [["Don’t Allow", "Continue"], ["Ei", "Jatka"]] {
+        let mut f = ios_alert(&labels, message);
+        let kids = &mut f.windows[0].root.as_mut().expect("root").children;
+        kids[1].identifier = Some("kTCCServiceAddressBook-deny-button".into());
+        kids[2].identifier = Some("kTCCServiceAddressBook-learn-more-button".into());
+        let a = detect(&f).expect("alert");
+        let keys = (pick(&a, &Press::Accept).expect("accept").key.clone(), pick(&a, &Press::Deny).expect("deny").key.clone());
+        assert_eq!((a.kind, keys), (Kind::Permission, ("b1".into(), "b0".into())), "{labels:?}");
+    }
+}
+
+#[test]
+fn system_alert_the_app_chooser_lists_its_apps_and_enabled_buttons() {
+    let mut v: Value = serde_json::from_str(RESOLVER).expect("json");
+    let a = detect(&ObserveFrame::from_value(&v).expect("frame")).expect("a chooser");
+    assert_eq!((a.kind, a.title.as_deref(), a.message.as_deref()), (Kind::Chooser, Some("Share"), None));
+    let labels: Vec<&str> = a.buttons.iter().filter_map(|b| b.label.as_deref()).collect();
+    assert_eq!(labels, ["Save", "Read aloud", "Chrome"], "the rest is under the bar, and Just once waits for an app");
+    assert_eq!(chooser_row(&a, &a.buttons[2]), Some((360, 998)));
+    // Chosen: the two buttons take a press, and accept is the one that changes no default.
+    fn enable(n: &mut Value) {
+        if n["identifier"].as_str().is_some_and(|i| i.starts_with("android:id/button_")) {
+            n["enabled"] = json!(true);
+        }
+        n["children"].as_array_mut().into_iter().flatten().for_each(enable);
+    }
+    enable(&mut v["windows"][0]["root"]);
+    let a = detect(&ObserveFrame::from_value(&v).expect("frame")).expect("a chooser");
+    let accept = pick(&a, &Press::Accept).expect("Just once");
+    assert_eq!(accept.id.as_deref(), Some("android:id/button_once"));
+    assert_eq!(chooser_row(&a, &accept), None, "a button takes a click");
+    assert!(pick(&a, &Press::Deny).is_err());
+}
+
+#[test]
+fn system_alert_open_in_is_the_last_of_two_springboard_buttons() {
+    let mut a = detect(&ios_alert(&["Abbrechen", "Öffnen"], "In „Form“ öffnen?")).expect("alert");
+    assert!(open_in_button(&a).is_none(), "an app's own alert");
+    a.process = Some("com.apple.springboard".into());
+    a.kind = Kind::Other;
+    assert_eq!(open_in_button(&a).and_then(|b| b.label.as_deref()), Some("Öffnen"));
+    a.kind = Kind::Permission;
+    assert!(open_in_button(&a).is_none());
+}
+
+/// The contacts prompt's second page (iOS 27.2), an app's whole screen (#4854): the last button
+/// shares every contact, whatever it is called, and there is no refusal.
+#[test]
+fn the_contacts_prompts_second_page_is_an_alert_whose_last_button_grants() {
+    for labels in [["Select Contacts", "Share All 6 Contacts"], ["Valitse yhteystiedot", "Jaa kaikki 6"]] {
+        let mut f = ios_alert(&labels, "How do you want to share contacts?");
+        f.windows[0].kind = "app".into();
+        assert!(detect(&f).is_none(), "an app's own page");
+        f.windows[0].app = Some("com.apple.ContactsUI.LimitedAccessPromptView".into());
+        let kids = &mut f.windows[0].root.as_mut().expect("root").children;
+        kids[1].bounds = Some(crate::a11y::Bounds { x: 105, y: 2135, width: 996, height: 153 });
+        kids[2].bounds = Some(crate::a11y::Bounds { x: 105, y: 2336, width: 996, height: 153 });
+        let a = detect(&f).expect("alert");
+        assert_eq!((a.kind, a.title.as_deref()), (Kind::Permission, Some("How do you want to share contacts?")));
+        assert_eq!(pick(&a, &Press::Accept).expect("accept").label.as_deref(), Some(labels[1]));
+        assert!(pick(&a, &Press::Deny).is_err());
+    }
+}
+
+/// #4858: iOS asks before it hands an app a link of the app's own scheme.
+#[test]
+fn system_alert_open_in_is_accepted_with_open_and_denied_with_cancel() {
+    let a = detect(&ios_alert(&["Cancel", "Open"], "Open in “Maps”?")).expect("an alert");
+    assert_eq!(pick(&a, &Press::Accept).expect("accept").label.as_deref(), Some("Open"));
+    assert_eq!(pick(&a, &Press::Deny).expect("deny").label.as_deref(), Some("Cancel"));
+    let e = pick(&a, &Press::Label("Later".into())).expect_err("no such button");
+    assert!(e.contains("has no button labeled `Later`"), "{e}");
+    // Three buttons, or others beside Open, ask something else.
+    let other = detect(&ios_alert(&["Cancel", "Open", "Share"], "A file arrived")).expect("an alert");
+    assert!(pick(&other, &Press::Accept).is_err());
 }

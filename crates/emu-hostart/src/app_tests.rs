@@ -1,0 +1,176 @@
+use std::io::Write as _;
+
+use sim_core::scratch::Scratch;
+
+use super::*;
+
+/// The program's sources in the order `app/build.sh` reads them, the shrinker's rules and the test's app.
+const SOURCES: &[&str] = &[
+    include_str!("../app/src/App.kt"),
+    include_str!("../app/src/Broadcasts.kt"),
+    include_str!("../app/src/Dump.kt"),
+    include_str!("../app/src/Fake.kt"),
+    include_str!("../app/src/HostApp.kt"),
+    include_str!("../app/src/Natives.kt"),
+    include_str!("../app/src/Permissions.kt"),
+    include_str!("../app/src/Properties.kt"),
+    include_str!("../app/src/Reflect.kt"),
+    include_str!("../app/src/Running.kt"),
+    include_str!("../app/src/Screen.kt"),
+    include_str!("../app/src/Services.kt"),
+    include_str!("../app/src/Shared.kt"),
+    include_str!("../app/src/Stack.kt"),
+    include_str!("../app/src/StoodIn.kt"),
+    include_str!("../app/src/Windows.kt"),
+    include_str!("../app/keep.txt"),
+    include_str!("../app/fixture/Broadcasts.kt"),
+];
+
+#[test]
+fn the_dex_is_built_from_the_sources_beside_it() {
+    let sha: String = Sha256::digest(SOURCES.concat().as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        sha,
+        include_str!("../app/HostApp.sha256").trim(),
+        "app/src changed (or a file was added there and not here): run crates/emu-hostart/app/build.sh and commit the dex"
+    );
+}
+
+#[test]
+fn the_dex_holds_the_program_and_little_of_the_kotlin_library() {
+    assert!(DEX.starts_with(b"dex\n03"), "magic: {:?}", &DEX[..8]);
+    let has = |needle: &[u8]| DEX.windows(needle.len()).any(|w| w == needle);
+    assert!(has(b"Lsimee/host/HostApp;") && has(b"Lsimee/host/Natives;"));
+    assert!(DEX.len() < 1 << 20, "R8 leaves out what nothing uses: {} bytes", DEX.len());
+}
+
+#[test]
+fn every_native_the_program_declares_is_in_the_c_file() {
+    let natives = include_str!("../app/src/Natives.kt");
+    let declared: Vec<&str> = natives.split("external fun ").skip(1).filter_map(|s| s.split('(').next()).collect();
+    assert!(declared.len() >= 9, "{declared:?}");
+    for name in declared {
+        // The two that stay unregistered show what an unregistered native looks like.
+        let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
+        assert_eq!(here, !name.starts_with("missing"), "{name}");
+    }
+}
+
+#[test]
+fn both_halves_name_the_same_screen() {
+    let services = include_str!("../app/src/Services.kt");
+    use sim_core::host_app::{DPI, HEIGHT, WIDTH};
+    for (name, n) in [("WIDTH", WIDTH), ("HEIGHT", HEIGHT), ("DPI", DPI)] {
+        assert!(services.contains(&format!("const val {name} = {n}\n")), "{name}");
+    }
+}
+
+#[test]
+fn an_apks_libraries_are_listed_once_whatever_the_abi() {
+    let dir = Scratch::new("emu-hostart-app-libs");
+    let apk = dir.join("a.apk");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&apk).expect("file"));
+    for name in
+        ["classes.dex", "lib/arm64-v8a/libz.so", "lib/x86_64/libz.so", "lib/x86_64/liba.so", "lib/readme.txt", "assets/lib/x/libn.so"]
+    {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("entry");
+        zip.write_all(b"x").expect("bytes");
+    }
+    zip.finish().expect("zip");
+    assert_eq!(libraries(&apk).expect("reads"), ["liba.so", "libz.so"]);
+    std::fs::write(&apk, "no zip").expect("file");
+    assert!(libraries(&apk).expect_err("not a zip").to_string().contains("not an APK"));
+}
+
+#[cfg(unix)]
+mod on_unix {
+    use sim_core::host_app;
+    use sim_core::host_art::{LINUX_X86_64, MACOS_ARM64};
+    use sim_core::script::write_script;
+
+    use super::*;
+    use crate::runtime::tests::fake_runtime;
+
+    #[test]
+    fn the_native_half_is_built_once_and_a_failure_shows_what_the_compiler_said() {
+        let dir = Scratch::new("emu-hostart-app-native");
+        let cc = dir.join("cc");
+        write_script(&cc, "echo 'hostapp.c:1: no such header' >&2; exit 1\n");
+        let e = native(&dir.join("cache"), &|| Ok(cc.clone()), &|| false).expect_err("fails").to_string();
+        assert!(e.contains("no such header"), "{e}");
+        write_script(&cc, "echo ran >> \"$(dirname \"$0\")/runs\"\nwhile [ \"$1\" != -o ]; do shift; done\necho built > \"$2\"\n");
+        let made = native(&dir.join("cache"), &|| Ok(cc.clone()), &|| false).expect("builds");
+        assert_eq!(native(&dir.join("cache"), &|| panic!("it is there"), &|| false).expect("kept"), made);
+        assert_eq!(std::fs::read_to_string(dir.join("runs")).expect("runs"), "ran\n");
+        for name in LOADED_BY_NAME {
+            assert!(made.dir.join(format!("lib{name}.{EXTENSION}")).is_file(), "{name}");
+        }
+    }
+
+    /// The real source with this host's compiler, when it has one.
+    #[test]
+    fn the_c_file_builds_here() {
+        let Ok(cc) = find_compiler() else { return eprintln!("skipped: no C compiler") };
+        let dir = Scratch::new("emu-hostart-app-cc");
+        native(&dir, &|| Ok(cc.clone()), &|| false).expect("builds");
+    }
+
+    fn framework() -> Framework {
+        Framework {
+            boot_jars: vec![("/system/framework/framework.jar".into(), "/fw/framework.jar".into())],
+            native_lib: "/ll/libandroid_runtime.so".into(),
+            icu_data: "/ll/icu.dat".into(),
+            keyboard: "/ll/Generic.kcm".into(),
+            build_prop: "/fw/build.prop".into(),
+            fonts: "/ll/fonts".into(),
+            profile: *LINUX_X86_64.profile,
+        }
+    }
+
+    #[test]
+    fn a_run_hands_the_program_its_files_and_reads_what_it_wrote() {
+        let dir = Scratch::new("emu-hostart-app-run");
+        fake_runtime(&dir);
+        write_script(
+            &dir.join("bin/dalvikvm64"),
+            r#"while [ "$1" != --results ]; do shift; done
+R=$2
+while [ "$1" != --main ]; do shift; done
+printf '%s\n' "$@" > args
+cp "$8" given-steps
+cp "$9" given-reviewed
+echo '{"event":"started","package":"a.b","activity":"a.b.Main","ms":3,"stood_in":[]}' >> "$R"
+echo '{"event":"step","ok":true}' >> "$R"
+echo '{"event":"done"}' >> "$R"
+"#,
+        );
+        let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
+        assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err());
+        let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
+        let out = run(&Request {
+            runtime: &runtime,
+            framework: &framework(),
+            resources: Path::new("/fw/framework-res.apk"),
+            native: &native,
+            work: &work,
+            apk: Path::new("/x/app.apk"),
+            activity: None,
+            steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
+            strict: Some("service a.B.c\n"),
+            sandbox: None,
+            timeout: Duration::from_secs(20),
+            output_limit: 1024,
+            on_start: &|_| {},
+            canceled: &|| false,
+        })
+        .expect("runs");
+        assert_eq!(host_app::parse(&out.results).status(&out.ending, 1), "done", "{}", String::from_utf8_lossy(&out.output));
+        let read = |f: &str| std::fs::read_to_string(work.join(f)).expect(f);
+        let args = read("args");
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args[..5], ["--main", MAIN, native.library.to_str().expect("utf8"), "/fw/framework-res.apk", "/x/app.apk"]);
+        assert_eq!(args[5], "", "the launcher's activity");
+        assert!(read("given-steps").contains(&*screenshot(&work, 0).to_string_lossy()), "its picture stays in the run's folder");
+        assert_eq!(read("given-reviewed"), "service a.B.c\n");
+    }
+}

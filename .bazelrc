@@ -21,18 +21,20 @@ common:ci --color=no
 common:ci --curses=no
 common:ci --noshow_progress
 # --- On-device Android (docs/bazel.md "On-device Android") ------------------------------------
-# JDK 21 runs the tools and tests, and Java and Kotlin compile to Java 21 bytecode
-# (build-java-target in ondevice/android/gradle/libs.versions.toml).
+# JDK 21 runs the tools and tests, and Java and Kotlin compile to Java 21 bytecode.
 common --java_runtime_version=remotejdk_21
 common --tool_java_runtime_version=remotejdk_21
 common --java_language_version=21
 common --tool_java_language_version=21
-# The Android SDK and compileSdk 37.1 (build-android-compileSdk), only with --config=android
+# The Android SDK and compileSdk 37.1, only with --config=android
 # (scripts/ondevice-build.sh passes it): @androidsdk downloads its pinned packages only when
 # SIMEE_ANDROID_SDK=pinned (bazel/android/sdk.bzl), and is empty otherwise, so other builds (the
 # Rust targets) don't fetch it; the api_level flag names a target that empty repository lacks.
 common:android --repo_env=SIMEE_ANDROID_SDK=pinned
 common:android --@androidsdk//:api_level=37.1
+# An APK runs on every ABI: its libraries' native code (Compose's graphics-path) for all four, not the
+# build machine's alone.
+common:android --@rules_android//flags:android_platforms=@@//bazel/android:arm64-v8a,@@//bazel/android:armeabi-v7a,@@//bazel/android:x86,@@//bazel/android:x86_64
 # Merge the libraries' uses-permission into an app's manifest, as Gradle does (rules_android
 # drops them by default: ProtoViewer would lose prototype-compose's USE_BIOMETRIC).
 build --@rules_android//flags:merge_android_manifest_permissions
@@ -61,15 +63,46 @@ common --downloader_config=bazel/downloader.cfg
 
 # grotz (tinkworks/grotz): the remote cache and x86_64 Linux build machine. Its address and key go
 # in user.bazelrc (docs/bazel.md), never here: whoever knows the address can wake the machine.
-build:cache --remote_timeout=10m
+# A cache call gives up after a minute (Bazel's default) and is tried again. grotz sometimes stops answering
+# every open call until the callers give up; with 10 minutes here, each time cost every running build 8 to
+# 10 minutes (docs/bazel.md "When grotz stops answering").
+build:cache --remote_timeout=60s
 
 # The same, with compiles and tests on grotz.
 build:rbe --config=cache
+# An action that runs on grotz may take longer than a cache call.
+build:rbe --remote_timeout=10m
 build:rbe --extra_execution_platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64
 build:rbe --jobs=16
 build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --remote_download_minimal
+
+# --config=rbe for the on-device Android build (#4431): the strategies above name local workers for these
+# actions, which would keep them off grotz.
+build:rbe-android --config=rbe
+build:rbe-android --strategy=KotlinCompile=remote,worker
+build:rbe-android --strategy=Javac=remote,worker
+build:rbe-android --strategy=AaptPackage=remote,worker
+build:rbe-android --strategy=AndroidResourceParser=remote,worker
+build:rbe-android --strategy=AndroidResourceValidator=remote,worker
+build:rbe-android --strategy=AndroidResourceCompiler=remote,worker
+build:rbe-android --strategy=RClassGenerator=remote,worker
+build:rbe-android --strategy=AndroidResourceLink=remote,worker
+build:rbe-android --strategy=AndroidAapt2=remote,worker
+build:rbe-android --strategy=AndroidAssetMerger=remote,worker
+build:rbe-android --strategy=AndroidResourceMerger=remote,worker
+build:rbe-android --strategy=AndroidCompiledResourceMerger=remote,worker
+build:rbe-android --strategy=ManifestMerger=remote,worker
+build:rbe-android --strategy=AndroidManifestMerger=remote,worker
+build:rbe-android --strategy=Aapt2Optimize=remote,worker
+build:rbe-android --strategy=AARGenerator=remote,worker
+build:rbe-android --strategy=ProcessDatabinding=remote,worker
+build:rbe-android --strategy=GenerateDataBindingBaseClasses=remote,worker
+build:rbe-android --strategy=Desugar=remote,worker
+build:rbe-android --strategy=DexBuilder=remote,worker
+# scripts/ondevice-build.sh copies the APKs out.
+build:rbe-android --remote_download_outputs=toplevel
 
 # The address, key and who is calling (never committed; laptop or ci):
 #   build:cache --remote_cache=grpcs://<app>.fly.dev

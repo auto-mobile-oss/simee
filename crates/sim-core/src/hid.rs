@@ -120,6 +120,9 @@ impl Button {
         let source = match (self, form_factor) {
             (Self::Home, _) => 0x0,
             (Self::Lock, _) => 0x1,
+            // An iPhone's side button is the one that locks it. The watch's source (0xbb8) does
+            // nothing there (iOS 27.2, #4858), and dtuhidd has one usage for both.
+            (Self::Side, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)) => 0x1,
             (Self::Side, _) => 0xbb8,
             (Self::Siri, _) => 0x40_0002,
             (Self::ApplePay, _) => 0x1f4,
@@ -369,13 +372,30 @@ pub struct KeyEvent {
     pub direction: Direction,
 }
 
+/// How many times an iOS simulator is told that `usage` went `direction`: a modifier's release (left
+/// and right Control, Shift, Option, Command: usages 0xE0 to 0xE7) twice, everything else once. With
+/// the hardware keyboard disconnected, iOS (27.2) keeps a modifier released once held down: "Hello
+/// world" came out "HELLO WORLD", and so did the text of every later call. A second release, right
+/// after the first, clears it; with the hardware keyboard connected it changes nothing (#4652).
+pub fn apple_key_reports(usage: u32, direction: Direction) -> usize {
+    if (0xe0..=0xe7).contains(&usage) && direction == Direction::Up { 2 } else { 1 }
+}
+
+/// The error for the character at 1-based `position` of typed text that has no key. It names the
+/// position and never the character or its code point: what a caller types may be a password, and
+/// an error reaches replies, logs and the audit log.
+pub fn no_key_message(position: usize) -> String {
+    format!("character {position} has no key on the US layout")
+}
+
 /// The key reports that type `text` on the US layout, in order: each character's key down and
-/// up, with left shift pressed around it when the character needs shift. `Err` is the first
-/// character that has no key ([`keystroke`]), before anything is sent.
-pub fn key_events(text: &str) -> Result<Vec<KeyEvent>, char> {
+/// up, with left shift pressed around it when the character needs shift. `Err` is the 1-based
+/// position of the first character that has no key ([`keystroke`]), before anything is sent. It is
+/// a position, never the character: the text may be a password ([`no_key_message`]).
+pub fn key_events(text: &str) -> Result<Vec<KeyEvent>, usize> {
     let mut out = Vec::with_capacity(text.len() * 2);
-    for c in text.chars() {
-        let stroke = keystroke(c).ok_or(c)?;
+    for (i, c) in text.chars().enumerate() {
+        let stroke = keystroke(c).ok_or(i + 1)?;
         let mut push = |usage, direction| out.push(KeyEvent { usage, direction });
         if stroke.shift {
             push(KEY_LEFT_SHIFT, Direction::Down);
@@ -605,6 +625,24 @@ mod tests {
         assert_eq!(keystroke('é'), None);
     }
 
+    /// Every report an iOS simulator gets for "aB" (#4652): both releases of Shift, nothing else twice.
+    #[test]
+    fn an_ios_simulator_is_told_twice_that_a_modifier_was_released() {
+        let sent: Vec<(u32, bool)> = key_events("aB")
+            .expect("keys")
+            .iter()
+            .flat_map(|k| std::iter::repeat_n((k.usage, k.direction == Direction::Down), apple_key_reports(k.usage, k.direction)))
+            .collect();
+        assert_eq!(
+            sent,
+            [(4, true), (4, false), (KEY_LEFT_SHIFT, true), (5, true), (5, false), (KEY_LEFT_SHIFT, false), (KEY_LEFT_SHIFT, false)]
+        );
+        for usage in 0xe0..=0xe7 {
+            assert_eq!((apple_key_reports(usage, Direction::Down), apple_key_reports(usage, Direction::Up)), (1, 2), "{usage:#x}");
+        }
+        assert_eq!((apple_key_reports(0xdf, Direction::Up), apple_key_reports(0xe8, Direction::Up)), (1, 1));
+    }
+
     #[test]
     fn typed_text_is_down_up_per_key_with_shift_around_shifted_ones() {
         let (down, up) = (Direction::Down, Direction::Up);
@@ -625,7 +663,8 @@ mod tests {
             ]
         );
         assert_eq!(key_events("").expect("nothing"), []);
-        assert_eq!(key_events("ok é"), Err('é'), "refused whole, naming the character");
+        assert_eq!(key_events("ok é"), Err(4), "refused whole, naming the position");
+        assert_eq!(no_key_message(4), "character 4 has no key on the US layout");
     }
 
     #[test]
@@ -688,6 +727,15 @@ mod tests {
         let why =
             apple_legacy_refusal(Button::Siri, Some(FormFactor::Tablet), "com.apple.CoreSimulator.SimRuntime.iOS-27-2").expect("iPad");
         assert!(why.contains("iOS 27.2"), "names the runtime: {why}");
+    }
+
+    #[test]
+    fn an_iphones_side_button_is_its_lock_button() {
+        for f in [FormFactor::Phone, FormFactor::Tablet, FormFactor::Foldable] {
+            assert_eq!(Button::Side.apple_press(Some(f)), Button::Lock.apple_press(Some(f)), "{f:?}");
+        }
+        assert_eq!(crate::dtuhidd::button_usage(Button::Side), crate::dtuhidd::button_usage(Button::Lock));
+        assert_eq!(Button::Side.apple_press(Some(FormFactor::Watch)).map(|p| p.source), Some(0xbb8));
     }
 
     #[test]

@@ -19,6 +19,7 @@
 
 mod a11y;
 mod a11y_audit;
+mod act_around;
 mod add_files;
 mod android;
 mod android_app_ops;
@@ -35,6 +36,7 @@ mod android_controls;
 mod android_crash;
 mod android_ctrlproxy;
 mod android_display_profile;
+mod android_displays;
 mod android_fault;
 mod android_files;
 mod android_fingerprint;
@@ -42,33 +44,45 @@ mod android_hang;
 mod android_haptics;
 mod android_ime;
 mod android_intent;
+mod android_keystore;
 mod android_locale;
 mod android_logs;
 mod android_media;
+mod android_media_session;
 mod android_mem;
 mod android_method_trace;
+mod android_motion;
 mod android_net;
 mod android_notify;
 mod android_park;
-mod android_prototype;
+mod android_resources;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
+mod android_stand_ins;
 mod android_state;
 mod android_system;
 mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;
 mod android_wake_unlock;
+mod apk_check;
 mod app_bundle;
 mod app_info;
+mod app_list;
 // The in-app shim (#2948): only the iOS backend launches with it; its environment is tested everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
 mod app_state;
+mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
+mod ble_peripheral;
+mod by_selector;
+mod integrity;
+mod ui_state;
+mod wait_for;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
 pub(crate) use sim_api_tooling::{storage, tooling};
@@ -77,52 +91,83 @@ mod camera_host;
 mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 pub(crate) use sim_api_core::bounded;
+mod call_log;
 mod call_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod compare;
+mod content_seed;
 mod contrast;
 mod db;
 mod devtools;
 mod doctor;
+mod drives;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
+#[cfg(all(test, unix))]
+mod error_codes_tests;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
+pub use pool_timer::run_pools;
+mod device_incidents;
 mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
+mod build_app;
 mod demo_list;
 mod demo_render;
 mod device_reset;
+mod device_snapshot;
 mod failure;
 mod farm;
+mod farm_metrics;
 mod finish;
+mod focus_navigate;
 mod forward;
 pub mod frames;
 mod gym_check;
 mod highlight;
+mod host_app;
+mod host_test;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
 mod idle;
+mod ime_typing;
 mod inspect;
 mod install_check;
+mod install_guard;
 #[cfg(target_os = "macos")]
 mod ios;
+/// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use ios::helpers::write_all as write_ios_helpers;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod kill_profile;
+mod last_action;
 mod lease;
 mod plan_run;
+mod plan_runs;
 mod plan_suite;
 mod pool_runner;
+mod pool_timer;
+mod prototype;
+mod prototype_export;
+mod prototype_stamp;
+mod ready;
+mod record_calls;
+mod record_touches;
 mod sdk_request;
 mod session_broker;
+mod share_sheet;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
+mod ios_failures;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
 // Reads the main thread through macOS's libproc; its watcher and its tests build on every host.
@@ -134,6 +179,7 @@ mod ios_links;
 #[cfg(test)]
 mod ios_service;
 mod journal;
+mod journal_facets;
 mod keyboard;
 #[cfg(target_os = "macos")]
 mod launchctl_helper;
@@ -142,21 +188,26 @@ mod launchctl_helper;
 mod launchctl_slot;
 pub(crate) use sim_api_core::launchd_env;
 mod links;
+mod manufacturer_profile;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
 pub mod metrics;
+mod mic_source;
 mod perf_query;
+mod perf_watch;
 #[cfg(test)]
 mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
+mod notification;
 mod observe;
 mod observe_handoff;
 #[cfg(target_os = "macos")]
 mod observe_ios;
+mod observe_shot;
 mod outputs;
 pub(crate) use sim_api_core::params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
@@ -166,6 +217,7 @@ mod app_series;
 mod device_sampler;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
+mod part_of_screen;
 mod perf;
 pub mod physical;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -174,6 +226,8 @@ pub mod prefs;
 mod procgroup;
 pub(crate) use sim_api_core::progress;
 mod record;
+mod refuse_early;
+mod relocate;
 mod route;
 pub mod scene;
 mod scene_layout;
@@ -194,6 +248,7 @@ pub mod shutdown;
 mod shutdown_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod signposts;
+mod sleep_hold;
 mod startup;
 // A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
 #[cfg(unix)]
@@ -206,7 +261,10 @@ pub(crate) use sim_api_stream as stream;
 mod stream_host;
 #[cfg(test)]
 mod stream_tests;
+mod swipe_edge;
 mod system_alert;
+mod system_alert_ios;
+mod system_alert_policy;
 mod tasks;
 /// What the Tear models (`tear/`) reach private code by.
 #[cfg(feature = "tear")]
@@ -214,6 +272,7 @@ pub mod tear_seams;
 mod thumbnail;
 mod tooling_host;
 mod touch_latency;
+mod trace;
 mod transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
@@ -225,6 +284,7 @@ mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod nav_reader;
+mod navigation;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -241,7 +301,7 @@ mod xctrace;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -274,6 +334,17 @@ pub use sim_camera::device::DeviceKind;
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
 
+/// A parameter `session_open`, `plan_runs` and `farm_status` take from the MCP server for a client
+/// limited to some devices: `{devices: [id], create?: bool}`, the only devices the session may take (and
+/// whether it may make one), whose runs count or that `headroom` counts. It only narrows a call; no schema lists it.
+pub const WITHIN: &str = "_within";
+
+/// How `pools {name}` and `pool_delete` answer for a pool that isn't there.
+pub const NO_POOL: &str = "no pool `";
+
+/// What the lease owner of a broker session starts with; the session's id follows.
+pub const SESSION_OWNER: &str = session_broker::OWNER;
+
 /// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
 pub use failure::RECORDING_HINT;
 
@@ -285,6 +356,12 @@ pub use failure::RECORDING_HINT;
 /// audit log.
 pub fn state_dir() -> Option<PathBuf> {
     sim_core::state_dir::state_dir()
+}
+
+/// Where a call whose `params` carry the owner of an open session with an artifact directory leaves
+/// the output `name`: `outputs/<name>` in it (#4283).
+pub fn session_output(params: &serde_json::Value, name: &str) -> Option<PathBuf> {
+    session_broker::saved::output(params, name)
 }
 
 /// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
@@ -437,9 +514,10 @@ impl<S> std::ops::Deref for TestStore<S> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
+pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
-pub use outputs::output_schema;
+pub use outputs::{output_def, output_schema, output_schema_with_refs};
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
 pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
@@ -610,7 +688,7 @@ fn respond(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, o
 }
 
 /// [`respond`], with the deprecation notice of the method that answered.
-fn respond_warning(
+pub(crate) fn respond_warning(
     id: &Value,
     outcome: &Result<Value, String>,
     binary: Option<usize>,
@@ -646,16 +724,19 @@ fn reply(
     out: &mut Vec<u8>,
     call: impl FnOnce(&str, &Value) -> Result<Value, String>,
 ) -> Option<Vec<u8>> {
-    let req = match serde_json::from_str::<Request>(line) {
-        Ok(req) => req,
-        Err(e) => {
-            respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
-            return None;
-        }
-    };
-    // A static answer is written as its stored bytes (the same line `respond` would make).
-    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned && methods::deprecation(&req.method).is_none())
-    {
+    // A request may carry a saved `observe` frame (`screen_compare`'s, `system_alert`'s): past serde_json's own nesting limit.
+    let req =
+        match sim_a11y::wire::parse_json(line.as_bytes()).and_then(|v| serde_json::from_value::<Request>(v).map_err(|e| e.to_string())) {
+            Ok(req) => req,
+            Err(e) => {
+                respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
+                return None;
+            }
+        };
+    // A static answer is written as its stored bytes (the same line `respond` would make), unless
+    // calls are counted or all logged.
+    let canned = canned && !metrics::enabled() && !call_log::every_call() && methods::deprecation(&req.method).is_none();
+    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned) {
         out.extend_from_slice(b"{\"id\":");
         serde_json::to_writer(&mut *out, &req.id).ok();
         out.extend_from_slice(b",\"ok\":true,\"result\":");
@@ -706,7 +787,26 @@ pub fn call_method_binary(session: &mut methods::Session, method: &str, params: 
 /// Requests are read through a buffer this large, and responses read back through one too.
 const IO_BUFFER: usize = 64 * 1024;
 
+/// The API connections open now, and how many were ever made.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+static MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// How many API connections this process has open, and how many it has served since it started: a
+/// watcher that looks now and then still sees one that came and went between two looks.
+pub fn connections() -> (usize, usize) {
+    (OPEN.load(Ordering::SeqCst), MADE.load(Ordering::SeqCst))
+}
+
 fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send + Sync)) {
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    OPEN.fetch_add(1, Ordering::SeqCst);
+    MADE.fetch_add(1, Ordering::SeqCst);
+    let _open = Open;
     let mut session = make();
     // A socket connection is a lease holder of its own; its close ends the leases it holds.
     session.lease.bind();
@@ -857,11 +957,13 @@ pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
-/// files, and every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
+/// files, every on-demand trace, so no `perfetto` or `xctrace` outlives the server (#668), and
+/// every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
 /// for the transcode worker to requeue its job: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
+    trace::stop_all();
     ios::stop_log_streams();
     // The reader connections `observe` keeps, and their `adb forward`s: a static is never dropped.
     observe::close_kept();
@@ -869,6 +971,13 @@ pub fn stop_streams() {
     if shutdown::shutting_down() {
         transcode::wait_for_shutdown();
     }
+}
+
+/// Puts back what this process holds devices at (`screen_awake`, and what the leases ending with it
+/// changed), before a long-lived process that isn't [`serve`] exits on a signal.
+pub fn restore_devices() {
+    #[cfg(unix)]
+    awake::restore_on_exit(methods::Session::default);
 }
 
 /// How long a shutdown gives the calls in flight to finish, or to stop at a safe point, before it
@@ -886,24 +995,31 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 ///
 /// Once a signal arrives, [`call_canceled`] is true for every call in this process, as a watched
 /// caller's cancel is for its own call.
+///
+/// `listening` is called once the socket is bound; its error ends the server.
 #[cfg(unix)]
-pub fn serve(path: &Path) -> std::io::Result<i32> {
+pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     record::startup_scan();
-    serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
+    watch_sessions();
+    run_pools();
+    serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, listening)
 }
 
 /// Listens on the named pipe `path` names (`transport.rs`) and serves connections until the
 /// process is stopped. Windows has no signals, and its console events aren't watched yet (#245),
 /// so there is no orderly shutdown here: a Ctrl-C ends the process, the pipe goes with it, and a
-/// call in flight is cut off.
+/// call in flight is cut off. `listening` is called once the pipe is bound; its error ends the server.
 #[cfg(not(unix))]
-pub fn serve(path: &Path) -> std::io::Result<i32> {
+pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
     tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
+    listening()?;
+    watch_sessions();
+    run_pools();
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
     loop {
@@ -930,9 +1046,14 @@ fn reconcile_pairs(make: &MakeSession) {
 
 /// [`serve`]'s loop and shutdown, with each connection's session made by `make` and `drain` for
 /// how long the calls in flight get; `ready` is called once the socket is bound and the signals
-/// are watched.
+/// are watched, and its error ends the server.
 #[cfg(unix)]
-fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: impl FnOnce()) -> std::io::Result<i32> {
+fn serve_until_signal(
+    path: &Path,
+    make: MakeSession,
+    drain: Duration,
+    ready: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<i32> {
     let listener = bind(path)?;
     // Held until the shutdown has removed the file: a socket still bound keeps its inode.
     shutdown::remove_on_exit(path);
@@ -940,30 +1061,36 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
     // The shutdown runs on a thread of its own while this one goes on accepting, and says it is
     // done on a socket of the server's own: nothing depends on the socket file still being there.
     let (done, says_done) = Stream::pair()?;
+    let at_exit = Arc::clone(&make);
     shutdown::watch(move |_| {
-        shut_down(drain);
+        shut_down(drain, at_exit);
         let _ = (&says_done).write_all(&[1]);
     })?;
+    if let Err(e) = ready() {
+        shutdown::remove_sockets();
+        return Err(e);
+    }
     // The saved Wear OS pairs whose devices still run after a restart get their bridges back.
     reconcile_pairs(&make);
     let threads = Threads::new(make);
-    ready();
     let served = accept_until_done(&listener, &done, &threads);
     if served.is_err() {
-        shut_down(drain);
+        shut_down(drain, Arc::clone(&threads.make));
     }
     drop(listener);
     served.map(|()| shutdown::signal().map_or(0, shutdown::exit_code))
 }
 
 /// [`serve`]'s shutdown: the calls in flight get `drain`, then the streams (WHIP streams,
-/// recordings and iOS log streams) stop and the sockets are removed.
+/// recordings and iOS log streams) stop, the devices get back what this server held them at
+/// ([`awake::restore_on_exit`], through a session `make` makes) and the sockets are removed.
 #[cfg(unix)]
-fn shut_down(drain: Duration) {
+fn shut_down(drain: Duration, make: MakeSession) {
     if !shutdown::drain(drain) {
-        sim_api_core::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
+        sim_core::serve_log::warn("sim_api", &format!("simee: calls still running after {} s: stopping anyway", drain.as_secs()));
     }
     stop_streams();
+    awake::restore_on_exit(move || make());
     shutdown::remove_sockets();
 }
 
@@ -997,7 +1124,9 @@ fn accept_until_done(listener: &Listener, done: &Stream, threads: &Arc<Threads>)
 
 /// Serves on a background thread; returns once the socket is bound.
 pub fn serve_in_background(path: PathBuf) -> std::io::Result<()> {
-    serve_in_background_with(path, methods::Session::default)
+    serve_in_background_with(path, methods::Session::default)?;
+    watch_sessions();
+    Ok(())
 }
 
 /// [`serve_in_background`] with each connection's session made by `make` (a test's own SDK and
@@ -1033,6 +1162,11 @@ pub fn set_long_lived() {
     LONG_LIVED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether this process outlives the calls it runs: a server, or [`set_long_lived`]'s.
+pub(crate) fn long_lived() -> bool {
+    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether input one call holds (a pinch, a pointer button) can be let go by a later call: a
 /// server, or a long-lived in-process caller ([`set_long_lived`]). The connections `observe` keeps
 /// are kept only then too.
@@ -1041,7 +1175,17 @@ pub(crate) fn holds_across_calls() -> bool {
     if let Some(pinned) = HOLDS_PIN.with(std::cell::Cell::get) {
         return pinned;
     }
-    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+    long_lived()
+}
+
+pub use call_log::heartbeat as log_heartbeat;
+
+/// Releases broker sessions when their time is up, from now on: whichever process opened them, for
+/// as long as this one runs (#5119), and keeps the host awake while a device is in use (#5563). [`serve`] and [`serve_in_background`] call it; an MCP server
+/// calls it for itself.
+pub fn watch_sessions() {
+    session_broker::watch_sessions();
+    sleep_hold::start();
 }
 
 #[cfg(test)]
@@ -1148,7 +1292,8 @@ impl Client {
         self.stream.get_mut().write_all(&request).map_err(|e| e.to_string())?;
         self.line.clear();
         self.stream.read_until(b'\n', &mut self.line).map_err(|e| e.to_string())?;
-        let mut value: Value = serde_json::from_slice(&self.line).map_err(|e| format!("bad response: {e}"))?;
+        // Past serde_json's own nesting limit: an `observe` tree is read to depth 100.
+        let mut value: Value = sim_a11y::wire::parse_json(&self.line).map_err(|e| format!("bad response: {e}"))?;
         if self.line.capacity() > IO_BUFFER {
             self.line = Vec::new();
         }
@@ -1173,6 +1318,39 @@ impl Client {
             return Err(format!("the reply ended after {} of {len} bytes", bytes.len()));
         }
         Ok(bytes)
+    }
+}
+
+/// A socket file nobody listens on, as a crashed server leaves, for the tests that expect a refusal.
+///
+/// The listener is bound and dropped in a child process, never here: a test thread that forks
+/// meanwhile hands its child a copy of any listener this process holds, and the socket accepts
+/// until that child execs, so a connect that must be refused succeeds.
+#[cfg(all(test, unix))]
+pub(crate) mod stale_socket {
+    use std::path::Path;
+
+    const PATH: &str = "SIMEE_STALE_SOCKET_PATH";
+
+    /// Leaves a socket file at `path` with no listener, and none in this process.
+    pub(crate) fn leave(path: &Path) {
+        let exe = std::env::current_exe().expect("exe");
+        let status = std::process::Command::new(exe)
+            .args(["--exact", "stale_socket::binds_and_exits", "--test-threads=1"])
+            .env(PATH, path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn");
+        assert!(status.success(), "the child that binds the socket failed: {status}");
+        assert!(path.exists(), "the child left no socket at {}", path.display());
+    }
+
+    /// The child of [`leave`]: binds the socket and exits, which closes the listener and keeps the file.
+    #[test]
+    fn binds_and_exits() {
+        let Some(path) = std::env::var_os(PATH) else { return };
+        drop(std::os::unix::net::UnixListener::bind(path).expect("bind"));
     }
 }
 

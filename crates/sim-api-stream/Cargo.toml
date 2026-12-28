@@ -19,6 +19,8 @@ doctest = false
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
 # C++ source, which needs a C++ compiler). Off by default; macOS has VideoToolbox without it.
 openh264 = ["sim-encode/openh264"]
+# `https` WHIP endpoints (`simee-rtc`'s `tls`: aws-lc's C).
+tls = ["sim-rtc/tls"]
 # The fakes `simee-api`'s shutdown tests start in a child process (`src/testing.rs`, unix).
 testing = []
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write the Bazel pilot's BUILD files from Cargo's metadata (docs/bazel.md).
 
-For `simee` and `simee-api` and every workspace crate they build on (on x86_64 Linux), it writes the
+For `simee`, `simee-api` and `simee-whep-tests` and every workspace crate they build on (on x86_64 Linux), it writes the
 crate's BUILD.bazel: its library (or the `simee` binary) and unit tests through `bazel/crate.bzl`,
 with the features Cargo resolves for the workspace, the workspace crates it depends on, and the
 files outside the crate that its tests read, found by scanning its sources for path literals. The
@@ -15,7 +15,8 @@ import difflib, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-unknown-linux-gnu"
-ROOTS = ["simee", "simee-api"]
+# `simee-whep-tests` is a root of its own: nothing here builds on it.
+ROOTS = ["simee", "simee-api", "simee-whep-tests"]
 # Tests that run `curl`, which grotz's build machine image (Ubuntu 24.04, by digest in MODULE.bazel)
 # doesn't have.
 CURL = {
@@ -25,7 +26,8 @@ CURL = {
         "runtime_fetch::tests::fetch_text_reads_a_bounded_document",
     ],
     "simee-android": ["ctrlproxy_apk::tests::"],
-    "simee-emu-sdk": ["tests::installs_system_images_with_sparse_disks"],
+    "simee-emu-sdk": ["tests::installs_system_images_with_sparse_disks", "hostart::tests::"],
+    "simee-api": ["host_test::tests::install_fetches_the_pinned_runtime_once_and_runs_on_it"],
     "simee-api-tooling": [
         "tooling::apple_change::tests::native_sources::",
         "tooling::change::tests::staging_without_the_license_accepted_is_refused_naming_it_and_downloads_nothing",
@@ -246,12 +248,12 @@ def main():
         "filegroup(\n    name = \"ondevice_test_data\",\n"
         '    srcs = glob([\n        "ondevice/benchmark/**",\n        "ondevice/schemas/**",\n        "ondevice/test/**",\n    ]),\n'
         '    visibility = ["//ondevice:__subpackages__"],\n)\n'
-        "\n# The JSON schemas the Android protocol module carries as Java resources.\n"
+        "\n# The JSON schemas the Android protocol module carries as Java resources and the iOS prototype agent as text.\n"
         "filegroup(\n    name = \"ondevice_schemas\",\n"
         '    srcs = [\n'
         + "".join(f'        "ondevice/schemas/prototype-{n}.json",\n' for n in ("asset-contract", "platform-permissions", "spec-contract"))
         + "    ],\n"
-        '    visibility = ["//ondevice/android/protocol:__pkg__"],\n)\n'
+        '    visibility = [\n        "//ondevice/android/protocol:__pkg__",\n        "//ondevice/ios/prototype-agent:__pkg__",\n    ],\n)\n'
     )
     for g, (srcs, d) in sorted(root_groups.items()):
         literal = [s for s in srcs if s.startswith('"')]

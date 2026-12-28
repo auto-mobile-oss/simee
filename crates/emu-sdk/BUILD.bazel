@@ -14,5 +14,6 @@ simee_library(
     ],
     test_skip = [
         "tests::installs_system_images_with_sparse_disks",
+        "hostart::tests::",
     ],
 )

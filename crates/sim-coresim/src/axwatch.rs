@@ -66,6 +66,8 @@ pub struct Watch {
     reads: u64,
     /// The transient UI events not yet taken, oldest first (at most [`MAX_EVENTS`]).
     events: VecDeque<UiEvent>,
+    /// An event came that has not ended a [`Watch::next`] yet, nor been taken.
+    untold: bool,
 }
 
 /// The most transient UI events a watch holds for a caller that hasn't taken them; past it the
@@ -114,6 +116,7 @@ impl Watch {
             ended: None,
             reads: 1,
             events: VecDeque::new(),
+            untold: false,
         })
     }
 
@@ -137,6 +140,7 @@ impl Watch {
         while let Ok(event) = self.rx.try_recv() {
             self.take(event);
         }
+        self.untold = false;
         self.events.drain(..).collect()
     }
 
@@ -150,9 +154,10 @@ impl Watch {
     /// finish; the triggers it didn't answer wait for the next call). The exception is a read
     /// already due when the call comes: that one runs even when `until` has passed, so
     /// `next(Instant::now())` (a `watch {wait_ms: 0}`) reads a due change instead of always
-    /// answering `None` (#2180). A transient UI event ends the wait too: the call answers `None` as
-    /// one is held and no read is due, and [`Watch::take_events`] gives it. An error ends the watch
-    /// (the helper or its trigger stream is gone); start a new one.
+    /// answering `None` (#2180). A transient UI event ends the wait too: the call answers `None` when
+    /// one came since the last call and no read is due, and [`Watch::take_events`] gives it. Each
+    /// ends one wait, so a caller that never takes them still waits. An error ends the watch (the
+    /// helper or its trigger stream is gone); start a new one.
     pub fn next(&mut self, until: Instant) -> Result<Option<Change>> {
         let mut read_once = false;
         loop {
@@ -182,7 +187,7 @@ impl Watch {
                 }
                 continue;
             }
-            if !self.events.is_empty() {
+            if std::mem::take(&mut self.untold) {
                 return Ok(None);
             }
             let wake = [due, self.retry.due()].into_iter().flatten().fold(until, Instant::min);
@@ -203,6 +208,7 @@ impl Watch {
                         self.events.pop_front();
                     }
                     self.events.push_back(event);
+                    self.untold = true;
                 }
             }
             Event::Ended(why) => self.ended = Some(why),
@@ -232,9 +238,12 @@ impl Watch {
         // is a change too: an assert (or a runner's session ending) shows on the next diff, not
         // only once a tree changes.
         let automation_moved = observation.automation.is_some() && observation.automation != self.current.automation;
+        // So is an interface turned over (landscape left to right): a full-screen app's boxes stay
+        // the same, and the frame's rotation doesn't.
+        let turned = observation.turn.is_some() && self.current.turn.is_some() && observation.turn != self.current.turn;
         let structural = match outcome {
             Outcome::Changed { structural } => structural,
-            Outcome::Same if automation_moved => false,
+            Outcome::Same if automation_moved || turned => false,
             Outcome::Same => return Ok(None),
         };
         self.current = observation.clone();
@@ -256,6 +265,8 @@ fn lock(server: &Mutex<AxServer>) -> MutexGuard<'_, AxServer> {
 
 #[cfg(test)]
 mod tests {
+    use sim_core::a11y::ios_ax::Turn;
+
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -414,6 +425,25 @@ mod tests {
     }
 
     #[test]
+    fn an_event_nobody_takes_ends_one_wait_only() {
+        let (server, _device, triggers) = stand_in("axwatch-test-untaken");
+        let mut watch = Watch::over(server, fast()).expect("watch");
+        let say = |text: &str| triggers.send(format!(r#"{{"t":"event","type":"announcement","text":"{text}"}}"#)).expect("send");
+        say("Saved");
+        assert!(watch.next(Instant::now() + Duration::from_secs(5)).expect("next").is_none());
+        // Still held, but told: the next call waits its time out instead of answering at once.
+        let asked = Instant::now();
+        assert!(watch.next(asked + Duration::from_millis(300)).expect("next").is_none());
+        assert!(asked.elapsed() >= Duration::from_millis(300), "waited {:?}", asked.elapsed());
+        // A new one ends a wait again, and both are there to take.
+        say("Sent");
+        let asked = Instant::now();
+        assert!(watch.next(asked + Duration::from_secs(5)).expect("next").is_none());
+        assert!(asked.elapsed() < Duration::from_secs(2), "the new event ended the wait");
+        assert_eq!(watch.take_events().len(), 2);
+    }
+
+    #[test]
     fn an_announcement_is_an_event_at_once_and_no_read() {
         let (server, device, triggers) = stand_in("axwatch-test-announce");
         let mut watch = Watch::over(server, fast()).expect("watch");
@@ -456,6 +486,7 @@ mod tests {
                     Cause::Simee { method } => method.clone(),
                     Cause::Accessibility { notification, .. } => notification.to_string(),
                     Cause::Retry => "retry".into(),
+                    Cause::Rotation => "rotation".into(),
                 };
                 (name, c.count)
             })
@@ -535,6 +566,43 @@ mod tests {
         pokes::poke("axwatch-test-automation", Cause::simee("watch"));
         assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
         assert_eq!(device.observes.load(Ordering::SeqCst), 3);
+    }
+
+    /// `server` with these turns, one per look; the last one stays.
+    fn with_turns(mut server: AxServer, turns: &[Option<u8>]) -> AxServer {
+        let mut turns = turns.to_vec();
+        server.read_turns_with(Box::new(move || if turns.len() > 1 { turns.remove(0) } else { turns[0] }));
+        server
+    }
+
+    #[test]
+    fn a_read_the_interface_turned_under_is_made_again() {
+        let (server, device, _triggers) = stand_in("axserver-test-turn");
+        let mut server = with_turns(server, &[Some(0), Some(1), Some(1)]);
+        assert_eq!(server.observe().expect("read").turn, Some(Turn::Steady(1)));
+        assert_eq!(device.observes.load(Ordering::SeqCst), 2, "the first read's looks differed");
+        assert_eq!(server.observe().expect("read").turn, Some(Turn::Steady(1)));
+        assert_eq!(device.observes.load(Ordering::SeqCst), 3);
+        // One that never holds still is given after three, and says so.
+        let mut server = with_turns(server, &[Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(server.observe().expect("read").turn, Some(Turn::Turning(3)));
+        assert_eq!(device.observes.load(Ordering::SeqCst), 6);
+        // A look that failed says nothing of the read, and costs no other.
+        let mut server = with_turns(server, &[Some(0), None]);
+        assert_eq!(server.observe().expect("read").turn, None);
+        assert_eq!(device.observes.load(Ordering::SeqCst), 7);
+    }
+
+    #[test]
+    fn a_read_that_finds_only_the_interface_turned_over_yields_a_change() {
+        let (server, _device, _triggers) = stand_in("axwatch-test-turn");
+        // The base read is landscape left; every later one landscape right, with the same boxes.
+        let mut watch = Watch::over(with_turns(server, &[Some(3), Some(3), Some(1)]), fast()).expect("watch");
+        pokes::poke("axwatch-test-turn", Cause::simee("rotate"));
+        let change = watch.next(Instant::now() + Duration::from_secs(5)).expect("next").expect("a change");
+        assert_eq!((change.observation.turn, change.structural), (Some(Turn::Steady(1)), false));
+        pokes::poke("axwatch-test-turn", Cause::simee("rotate"));
+        assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
     }
 
     #[test]

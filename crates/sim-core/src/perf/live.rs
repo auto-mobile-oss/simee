@@ -62,17 +62,17 @@ impl Head {
     /// Each queue is time-ordered, so the window's ends are found by binary search.
     fn window(&self, rules: &[Rule], to: i64, window_ms: i64) -> super::budget::Series {
         let mut out = super::budget::Series::new();
-        for rule in rules {
-            if out.contains_key(&rule.metric) {
-                continue;
-            }
-            let Some(q) = self.series.get(&rule.metric) else { continue };
+        let mut names: Vec<String> = rules.iter().map(|r| r.metric.clone()).collect();
+        names.sort();
+        names.dedup();
+        for name in super::budget::with_companions(names) {
+            let Some(q) = self.series.get(&name) else { continue };
             let lo = q.partition_point(|&(t, _)| t <= to - window_ms);
             let hi = q.partition_point(|&(t, _)| t <= to);
             // A negative window is empty, not a reversed range.
             let lo = lo.min(hi);
             let pts: Vec<Agg> = q.range(lo..hi).map(|&(t, v)| Agg::sample(t, v)).collect();
-            out.insert(rule.metric.clone(), (pts, true));
+            out.insert(name, (pts, true));
         }
         out
     }
@@ -186,6 +186,18 @@ mod tests {
         let r = bad.report(&rules, 15_000, FailOn::Error, at());
         assert_eq!(r.verdict, Verdict::Fail);
         assert_eq!(summary(&r), "fail · frames.fps p50 >= 55 error (43 vs 55)");
+    }
+
+    #[test]
+    fn a_still_head_has_no_breach() {
+        let rules = [parse_rule("frames.fps p50 >= 55 error").expect("rule")];
+        let mut h = Head::new(600_000);
+        for s in 0..60 {
+            h.push("frames.fps", s * 1000, 0.0);
+            h.push("frames.still", s * 1000, 1.0);
+        }
+        assert!(h.breaches(&rules, 15_000, 1000, at()).is_empty());
+        assert_eq!(h.report(&rules, 15_000, FailOn::Error, at()).verdict, Verdict::NotEvaluated);
     }
 
     #[test]

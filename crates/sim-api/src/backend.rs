@@ -36,13 +36,20 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `simctl privacy` (its own service list); both read back from TCC.db and locationd.
     ("privacy", Platform::Android, Support::Missing, Support::All),
     ("privacy", Platform::Ios, Support::All, Support::All),
-    // `screen_awake` (#2463). Native: the guest channel's settings call (not built yet). Stock:
+    // `screen_awake` (#2463). Native: simee's guest agent writes the settings, from API 30. Stock:
     // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
-    ("screen_awake", Platform::Android, Support::Missing, Support::All),
+    ("screen_awake", Platform::Android, Support::Since(30), Support::All),
     // `content` (#2476, #2775). Native: simee's guest agent (the settings agent, an app_process
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
     ("content", Platform::Android, Support::Since(30), Support::All),
+    // `seed` (#2512). Its provider calls take `content`'s two paths; a message and a contact's photo are
+    // written as root over adb on both, since no provider call may.
+    ("seed", Platform::Android, Support::Since(30), Support::All),
+    // `device_resources` (#2519). iOS: the device's launchctl through CoreSimulator, or `simctl spawn launchctl`.
+    // Android: package, role and settings calls by simee's guest agent (API 30+), or adb's `cmd` and `settings`.
+    ("device_resources", Platform::Ios, Support::All, Support::All),
+    ("device_resources", Platform::Android, Support::Since(30), Support::All),
     // `ime` (#2438, #2770). Native: simee's guest agent (the settings agent, an app_process
     // server): IInputMethodManager's lists and the input_method service's shell command for the
     // changes, as shell, from API 30, the agent's floor. Stock: adb's `ime` and `settings get
@@ -67,6 +74,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `app_info` (#2443, #2643). Native: simee's own adb client to adbd (no `adb` binary or
     // server; devices simee's emu runs). Stock: the `adb` binary. Both read `dumpsys package`,
     // `pm path` and the base APK's signing block (three small `exec-out` ranges).
+    // The answer with details (#4770); the ids alone have one path.
+    ("apps", Platform::Android, Support::Since(30), Support::All),
+    ("apps", Platform::Ios, Support::All, Support::All),
     ("app_info", Platform::Android, Support::All, Support::All),
     // Native: the bundle container found on the host by its metadata, or a system app's bundle in
     // the runtime root by its Info.plist (#3188). Stock: `xcrun simctl get_app_container`. Both
@@ -84,11 +94,14 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // emu runs; Java has no call that lists every property).
     ("users", Platform::Android, Support::Since(30), Support::All),
     ("getprop", Platform::Android, Support::All, Support::All),
+    // `setprop` (#4779): the guest's `setprop`, over the same two adbs.
+    ("setprop", Platform::Android, Support::All, Support::All),
     // `wear` (#2523). Stock: the power keys and `dumpsys power` for ambient, the Wear OS system's
     // `DEBUG_SURFACE` broadcast for tiles, complications and watch faces. Native, the guest agent, is missing.
     ("wear", Platform::Android, Support::Missing, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
-    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
+    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). `criterion:
+    // jank`'s native path is the guest agent's `gfxinfo` dump (#4556), from API 30. iOS has
     // one path (the display's frame callback) and refuses `backend`.
     ("wait_idle", Platform::Android, Support::All, Support::All),
     // `app_compat` (#2589), from API 30. Native: `cmd activity compat` through simee's own adb
@@ -101,12 +114,20 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `jobs` and `alarms` (#2513). Stock: `dumpsys jobscheduler`, `dumpsys alarm` and `cmd
     // jobscheduler run` over adb. Native, the app_process server's JobScheduler and AlarmManager
     // reads, is missing.
+    // `media_session` (#2520): `dumpsys media_session` and `cmd media_session dispatch`, over simee's own adb client or the `adb` binary.
+    ("media_session", Platform::Android, Support::All, Support::All),
     ("jobs", Platform::Android, Support::Missing, Support::All),
     ("alarms", Platform::Android, Support::Missing, Support::All),
     // `install` options (#2441). Native: the files streamed over simee's own adb client into one
     // `cmd package` install session (#4387; pushed and `pm` on Android 6 and older; simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
+    // `host_app` (#4487), no device. Native: an APK's activity on host ART. Stock, the same steps on a booted device, is to come.
+    ("host_app", Platform::Android, Support::All, Support::Missing),
+    // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host or an Apple silicon Mac, the pinned prebuilt
+    // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
+    // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
+    ("host_test", Platform::Android, Support::All, Support::All),
     // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
     ("car_prepare", Platform::Android, Support::All, Support::All),
     // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
@@ -124,10 +145,20 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
     // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
     ("haptics", Platform::Android, Support::All, Support::All),
+    // `ble_peripheral` (#2524). Native: emu's console `ble`, a peripheral on the netsimd the guest's Bluetooth joined. Stock:
+    // none; neither adb nor the stock emulator's console can start one, so `backend: stock` answers `unsupported`.
+    ("ble_peripheral", Platform::Android, Support::All, Support::Missing),
+    // `keystore` (#2517). list and reset run the guest's `keystore_cli_v2` as the app's uid: native over
+    // simee's own adb client, stock over the `adb` binary. attestation is native only (CtrlProxy's
+    // WebSocket over an `adb forward`): no stock tool exports a chain, so `backend: stock` is `unsupported`.
+    ("keystore", Platform::Android, Support::All, Support::All),
     // `prototype` (#3330). Native: CtrlProxy's WebSocket (`show_prototype`, `patch_prototype`,
     // `dismiss_prototype`, `inspect_prototypes`) over an `adb forward`. Stock: none; adb has no
     // command that shows or patches a prototype, so `backend: stock` answers `unsupported`.
+    // `keyboard_profiles` (#2516): CtrlProxy's input method, so native only.
+    ("keyboard_profiles", Platform::Android, Support::All, Support::Missing),
     ("prototype", Platform::Android, Support::All, Support::Missing),
+    ("prototype", Platform::Ios, Support::All, Support::Missing),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
     // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
@@ -148,9 +179,14 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("keyboard", Platform::Ios, Support::All, Support::Missing),
     ("ime_action", Platform::Android, Support::Since(30), Support::All),
     ("ime_action", Platform::Ios, Support::All, Support::Missing),
+    // `focus_navigate` (#2522). Native: the UI reader's frames and `button`'s native presses. Stock: Android's
+    // `uiautomator dump` and `input keyevent`; Apple TV has none (simctl neither reads the screen nor sends input).
+    ("focus_navigate", Platform::Android, Support::All, Support::All),
+    ("focus_navigate", Platform::Ios, Support::All, Support::Missing),
     // `system_alert` (#3433), Android only. Native: the observe frame's alert window through the UI reader, pressed with
     // `act click`. Stock: `uiautomator dump`'s frame, pressed with `input tap` at the node's bounds.
     ("system_alert", Platform::Android, Support::All, Support::All),
+    ("system_alert", Platform::Ios, Support::All, Support::Missing),
     // `record_start` and `record_stop` (#3436). Native: emu's display socket through the shared encoder (a
     // stock emulator has none, so `auto` falls back). Stock: `adb shell screenrecord` chained past its
     // 180 s limit, its files pulled and cut into the same 2 s fMP4 segments with the host's ffmpeg. A
@@ -164,8 +200,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `settle {ready: "ui"}` (#2485): how SpringBoard's screen is waited for on a booted device
     // (the quiet wait has one path). Native: reads through observe's accessibility helper until
     // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
-    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
-    // core tool takes no `backend`, for the core tools/list's size budget).
+    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait
+    // on the path its own `backend` picks for the boot.
     ("settle", Platform::Ios, Support::All, Support::All),
     // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
     // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
@@ -183,8 +219,15 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("notification_policy", Platform::Android, Support::Since(30), Support::All),
     // `notifications` and `notification_post` (#2471) on Android: the same guest agent and `adb`
     // paths, `dumpsys notification --noredact` read the same way and `cmd notification post`.
+    // iOS's `notifications` reads Notification Center by `observe`, and `notification` acts on
+    // either by `observe`, `act` and simee's input. iOS's `notification_post` is a push, by `push`'s
+    // two paths. On Android a channel and buttons are native only: `cmd` has no option for them.
     ("notifications", Platform::Android, Support::Since(30), Support::All),
+    ("notifications", Platform::Ios, Support::All, Support::Missing),
+    ("notification", Platform::Android, Support::All, Support::All),
+    ("notification", Platform::Ios, Support::All, Support::Missing),
     ("notification_post", Platform::Android, Support::Since(30), Support::All),
+    ("notification_post", Platform::Ios, Support::All, Support::All),
     // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
     // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
     // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl
@@ -209,6 +252,15 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `unsupported`.
     ("observe", Platform::Android, Support::All, Support::All),
     ("observe", Platform::Ios, Support::All, Support::Missing),
+    // `wait_for` (#4768) reads by `observe`.
+    ("wait_for", Platform::Android, Support::All, Support::All),
+    ("wait_for", Platform::Ios, Support::All, Support::Missing),
+    // `share_sheet` (#4100) reads by `observe`, and works the sheet by `tap`, `swipe` and `global_action`.
+    ("share_sheet", Platform::Android, Support::All, Support::All),
+    ("share_sheet", Platform::Ios, Support::All, Support::Missing),
+    // `set_ui_state` (#4776) reads by `observe`, and sets by `act` and `tap`.
+    ("set_ui_state", Platform::Android, Support::All, Support::All),
+    ("set_ui_state", Platform::Ios, Support::All, Support::Missing),
     // `act` on Android (#2432). Native: the reader's `performAction`. Stock: a stock read finds the
     // node, and `input` taps, holds, swipes or types at its bounds. `auto` acts through input only
     // when the reader couldn't start on the device (nothing was sent).
@@ -245,10 +297,18 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `log show` spawned through CoreSimulator; stock is `xcrun simctl spawn <udid> log show`.
     ("logs", Platform::Android, Support::Since(30), Support::All),
     ("logs", Platform::Ios, Support::All, Support::All),
+    // `stand_ins` (#5473) reads the same log by the same two paths.
+    ("stand_ins", Platform::Android, Support::Since(30), Support::All),
     // `signposts {action: start}` on iOS (#3305): the in-device `log stream --signpost`. Native:
     // spawned through CoreSimulator; stock: `xcrun simctl spawn <udid> log stream`. `status` and
     // `stop` act on the server's session and refuse `backend`.
     ("signposts", Platform::Ios, Support::All, Support::All),
+    // On-demand traces (#668). Android: the device's `perfetto`, native over simee's adb client,
+    // stock over the `adb` binary. iOS: only `xcrun xctrace` records one.
+    ("trace_start", Platform::Android, Support::All, Support::All),
+    ("trace_start", Platform::Ios, Support::Missing, Support::All),
+    ("trace", Platform::Android, Support::All, Support::All),
+    ("trace", Platform::Ios, Support::Missing, Support::All),
     // `ui_updates {source: "uikit"}` on iOS (#741): UIKit's update signposts read from one
     // `log stream --signpost` in the device. Native: `log` spawned through CoreSimulator. Stock:
     // `xcrun simctl spawn <udid> log stream`. The same `log`, arguments and lines. iOS's other
@@ -262,6 +322,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // (`startUIRequestWithText:`, XCUISiriService's) to assistantd. Stock: none; simctl has no Siri
     // button or assistant command, so `backend: stock` answers `unsupported`.
     ("siri", Platform::Ios, Support::All, Support::Missing),
+    // `keychain_items` (#2518): simee's in-device tool, built with the app's own access groups, asks securityd. Native
+    // starts it through CoreSimulator, stock with `simctl spawn`: `simctl keychain` itself only empties the whole keychain.
+    ("keychain_items", Platform::Ios, Support::All, Support::All),
     // `prototype_launch` (#2528): AutoMobile's prototype agent inserted through CoreSimulator's
     // launch (`DYLD_INSERT_LIBRARIES`) and its handshake checked. Stock: none; no stock tool
     // builds, inserts or talks to the agent, so `backend: stock` answers `unsupported`.
@@ -283,6 +346,42 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("containers", Platform::Ios, Support::All, Support::All),
     ("certs", Platform::Ios, Support::All, Support::All),
     ("cert_remove", Platform::Ios, Support::All, Support::All),
+    // `clipboard_get`, `clipboard_set`, `add_media` and `cert_install` on iOS (#2535). Native:
+    // CoreSimulator in process (its `SimPasteboardInterface`, `addMedia:` and
+    // `addCertificateAtURL:`). Stock: `simctl pbpaste`, `pbcopy`, `addmedia` and `keychain
+    // add-root-cert`. Android's have one path and refuse `backend`. `clipboard_set` answers null,
+    // which the report can't stamp.
+    ("clipboard_get", Platform::Ios, Support::All, Support::All),
+    ("clipboard_set", Platform::Ios, Support::All, Support::All),
+    ("add_media", Platform::Ios, Support::All, Support::All),
+    ("cert_install", Platform::Ios, Support::All, Support::All),
+    // `location`, `appearance`, `content_size` and `push` on iOS (#2451). Native: CoreSimulator in
+    // process. Stock: `simctl location`, `ui appearance`, `ui content_size` and `push`. Android's
+    // have one path and refuse `backend`. `location`, `push` and `appearance` with a mode answer
+    // null, which the report can't stamp.
+    ("location", Platform::Ios, Support::All, Support::All),
+    ("appearance", Platform::Ios, Support::All, Support::All),
+    ("content_size", Platform::Ios, Support::All, Support::All),
+    ("push", Platform::Ios, Support::All, Support::All),
+    // The rest of the one-shot device calls: `simctl openurl` and `status_bar override|list|clear`.
+    // `clear_status_bar` answers null.
+    ("open_url", Platform::Ios, Support::All, Support::All),
+    ("status_bar", Platform::Ios, Support::All, Support::All),
+    ("clear_status_bar", Platform::Ios, Support::All, Support::All),
+    // An app's install, uninstall, launch and terminate on iOS (#2451): `simctl`'s of the same names.
+    ("install", Platform::Ios, Support::All, Support::All),
+    ("uninstall", Platform::Ios, Support::All, Support::All),
+    ("terminate", Platform::Ios, Support::All, Support::All),
+    ("launch", Platform::Ios, Support::All, Support::All),
+    // A simulator made, copied, booted, shut down, erased and deleted (#2451): `simctl`'s of the same names.
+    // Both paths pick the type and runtime, and relocate a copy, the same way. `erase` and
+    // `delete` answer null, as a plain `shutdown` does; `shutdown {force}` is native only.
+    ("create", Platform::Ios, Support::All, Support::All),
+    ("clone", Platform::Ios, Support::All, Support::All),
+    ("boot", Platform::Ios, Support::All, Support::All),
+    ("shutdown", Platform::Ios, Support::All, Support::All),
+    ("erase", Platform::Ios, Support::All, Support::All),
+    ("delete", Platform::Ios, Support::All, Support::All),
     // `add_files` (#3047). Android: both push over adb and run `add_media`'s scan and media store
     // read; native asks simee's guest agent (the provider's `scan_file` call and a query as shell,
     // from API 30, the agent's floor), stock runs the guest's `content` command. iOS: native copies
@@ -292,8 +391,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("add_files", Platform::Ios, Support::All, Support::Missing),
     // `widgets` (#3050). Native: simee's guest agent from API 30 (the appwidget service's dump,
     // and bind and delete as its own host) and observe's frame for `read`. Stock: `dumpsys
-    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds or deletes a
-    // widget, so stock refuses `bind` and `remove` in its check. `list` and `read` never fall back
+    // appwidget` and `uiautomator dump` for `list` and `read`; no shell command binds, places or
+    // deletes a widget, so stock refuses `bind`, `place` and `remove` in its check. `list` and `read` never fall back
     // after a native failure (`widgets` is classed as acting): only a failed native check, such as
     // no agent on this host, runs stock; a failed dump or observe frame is the error.
     ("widgets", Platform::Android, Support::Since(30), Support::All),
@@ -393,15 +492,35 @@ pub fn run<C, N, S>(
 /// of `foreground` reads.
 pub fn parity_ignored(method: &str) -> &'static [&'static str] {
     match method {
-        "screenshot" => &["png", "jpeg", "raw", "path"],
+        "screenshot" => &["png", "jpeg", "raw", "hash", "path", "captured_ns"],
         // How long each waited and how many changes it saw: the paths poll at different rates and
         // count different frames (every window vs the app's). Which app stock counted is its own.
-        "wait_idle" => &["waited_ms", "frames", "bundle_id", "first_frame_ms"],
+        "wait_idle" => &["waited_ms", "frames", "polls", "bundle_id", "first_frame_ms", "ignored"],
         // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
         "intent" => &["command"],
         // Which process the app got: each path starts it anew.
         "launch" => &["pid"],
         "app_links" => &["commands"],
+        // How long each took and each one's own bookkeeping: its processes and runtime, Gradle's command line and
+        // reports, what it printed, notes (stock's says an assumption failure reads as ignored), and a failure's stack frames
+        // (each runtime's own: the e2e test compares their first lines, the throwable and its message).
+        "host_test" => &[
+            "duration_ms",
+            "prepare_ms",
+            "prepared_with",
+            "output",
+            "output_truncated",
+            "runtime",
+            "pids",
+            "shards",
+            "jobs",
+            "bazel",
+            "gradle",
+            "notes",
+            "timeout_s",
+            "current",
+            "stack",
+        ],
         // The `content` command line, or the provider call the agent made.
         "content" => &["command"],
         // What each path ran, and the media store's row ids (each run adds new rows).
@@ -419,9 +538,14 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // dumpsys names no keyboard window and no key label; each path says what it sent.
         "keyboard" => &["window", "return_label"],
         "ime_action" => &["via"],
+        // A dump names windows and nodes its own way, and its text fields carry no description of their own.
+        "focus_navigate" => &["path", "focused_element"],
         // Each path's window is timed on the host around its own stream, and kept as its own
         // performance record (#741).
         "ui_updates" => &["duration_ms", "record"],
+        // Two recordings are never the same: each its own record, times, size and measurements.
+        "trace_start" => &["trace_id", "started_ms"],
+        "trace" => &["id", "t0", "t1", "bytes", "dir", "artifact", "summary"],
         // Each path presses its own way, and names windows and nodes its own way: the reader's window ids and
         // source node keys, or a dump's hashed window ids and path keys (#2431).
         "system_alert" => &["via", "window", "key"],
@@ -434,6 +558,9 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
             &["id", "dir", "bytes", "span", "video", "clock", "tracks", "warnings", "origin", "created", "updated", "keep", "markers"]
         }
         // How long each path took, and which report it found (the same one, read the same way).
+        // A dump names windows and nodes its own way, and takes longer.
+        "wait_for" => &["waited_ms", "polls", "target"],
+        "set_ui_state" | "notification" => &["waited_ms"],
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
         "crash_app" => &["waited_ms", "pid", "report"],
@@ -484,29 +611,46 @@ mod tests {
                         include_str!("ios/shake.rs"),
                         include_str!("ios/siri.rs"),
                         include_str!("ios/ctrlproxy.rs"),
+                        include_str!("ios/keychain.rs"),
+                        include_str!("ios/stock_apps.rs"),
+                        include_str!("ios/stock_lifecycle.rs"),
+                        include_str!("ios/stock_settings.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs"),
-                        include_str!("sdk_events.rs")
+                        include_str!("focus_navigate.rs"),
+                        include_str!("sdk_events.rs"),
+                        include_str!("system_alert_ios.rs"),
+                        include_str!("ios/resources.rs"),
+                        include_str!("prototype.rs")
                     )
                 }
                 Platform::Android => {
                     concat!(
                         include_str!("observe.rs"),
+                        include_str!("focus_navigate.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("android.rs"),
                         include_str!("android_connectivity.rs"),
                         include_str!("android_display_profile.rs"),
                         include_str!("android_app_ops.rs"),
                         include_str!("android_background.rs"),
+                        include_str!("android_media_session.rs"),
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
-                        include_str!("android_prototype.rs"),
+                        include_str!("android_keystore.rs"),
+                        include_str!("prototype.rs"),
+                        include_str!("ble_peripheral.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs"),
+                        include_str!("android_stand_ins.rs"),
                         include_str!("add_files.rs"),
+                        include_str!("content_seed.rs"),
+                        include_str!("android_resources.rs"),
                         include_str!("android_widgets.rs"),
+                        include_str!("host_app.rs"),
+                        include_str!("host_test.rs"),
                         include_str!("android_car_prepare.rs"),
                         include_str!("system_alert.rs"),
                         include_str!("record/mod.rs")
@@ -520,6 +664,12 @@ mod tests {
                     Platform::Android => include_str!("android_app_state.rs"),
                 };
                 assert!(module.contains("crate::backend::run(\n        method,"), "{m} on {} doesn't call backend::run", platform.as_str());
+                continue;
+            }
+            // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
+            if matches!(*m, "wait_for" | "set_ui_state" | "notification" | "share_sheet")
+                || (*m, *platform) == ("notifications", Platform::Ios)
+            {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its
@@ -540,8 +690,13 @@ mod tests {
                 crate::highlight::is_method(m) && include_str!("highlight.rs").contains("crate::backend::run(\n        \"highlight\",");
             // `sdk_request` and `sdk_capabilities` run through one call, given the method's name.
             let sdk = crate::sdk_request::is_method(m) && include_str!("sdk_request.rs").contains("crate::backend::run(\n        method,");
+            // `trace` and `trace_start` run through one call per platform, given the method's name.
+            let trace = crate::trace::is_method(m) && include_str!("trace.rs").contains("crate::backend::run(\n        method,");
+            // iOS's clipboard methods run through one call (`ios.rs`'s `clipboard`), given the method's name.
+            let clipboard = matches!(*m, "clipboard_get" | "clipboard_set")
+                && include_str!("ios.rs").contains("crate::backend::run(\n        method,\n        sim_core::platform::Platform::Ios,");
             assert!(
-                source.contains(&arm) || call || keyboard || highlight || a11y || sdk,
+                source.contains(&arm) || call || keyboard || highlight || a11y || sdk || trace || clipboard,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );

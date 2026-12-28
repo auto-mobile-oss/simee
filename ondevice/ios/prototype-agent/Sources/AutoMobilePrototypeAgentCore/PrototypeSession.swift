@@ -174,7 +174,7 @@ struct PrototypeSession {
         guard let root = spec?.root else { return [] }
         func visit(_ node: PrototypeNode, _ path: String) -> [(String, [PrototypeAction])] {
             guard node.visibleWhen?.holds(state) ?? true else { return [] }
-            if ["bottomSheet", "dialog", "menu", "snackbar"].contains(node.type),
+            if ["bottomSheet", "dialog", "menu", "popover", "snackbar"].contains(node.type),
                !(node.openWhen?.holds(state) ?? false) { return [] }
             let own = node.onAppear.map { [(path, $0)] } ?? []
             return own + node.currentChildEntries(path: path, pages: pages, stacks: stacks, state: state)
@@ -508,10 +508,32 @@ struct PrototypeSession {
         return run(decoded)
     }
 
+    /// Whether `effect` comes from the channel as it is declared now. A show or patch may replace a
+    /// channel's routes while a frame for the old ones waits; that frame must not run them.
+    func accepts(_ effect: PrototypeChannelEffect) -> Bool {
+        guard isShown, let now = spec?.channels?.objectFields?[effect.channel]?.objectFields else { return false }
+        // The URL and headers are bound to state and data when the channel connects.
+        func unbound(_ fields: [String: JSONValue]) -> JSONValue {
+            .object(fields.filter { $0.key != "url" && $0.key != "headers" })
+        }
+        return PrototypePatch.equal(unbound(now), unbound(effect.declaration))
+    }
+
     /// Applies one sink effect atomically through the normal session transition. The caller checks
     /// owner identity and the current declaration inside its exclusive section before entering here.
+    /// A step that throws leaves the session as it was: no connection state without its event.
     mutating func applyChannelEffect(_ effect: PrototypeChannelEffect) throws -> [PrototypeEvent] {
         guard isShown else { return [] }
+        let saved = self
+        do {
+            return try applyChannelSteps(effect)
+        } catch {
+            self = saved
+            throw error
+        }
+    }
+
+    private mutating func applyChannelSteps(_ effect: PrototypeChannelEffect) throws -> [PrototypeEvent] {
         if let snapshot = effect.state {
             var platform = spec?.platformState ?? [:]
             var realtime = platform["realtime"]?.objectFields ?? [:]
@@ -520,7 +542,9 @@ struct PrototypeSession {
             try setPlatformState(platform)
         }
         var events: [PrototypeEvent] = []
-        if let name = effect.eventName { events += try deliverPlatformEvent(name, data: effect.event) }
+        if let name = effect.eventName { events += try deliverPlatformEvent(
+            name, data: effect.event, simulated: effect.simulated
+        ) }
         events += try runChannelActions(effect.actions, event: effect.event)
         return events
     }
@@ -541,7 +565,8 @@ struct PrototypeSession {
                     if case let .success(resolved) = PrototypeDataWrite.resolveValue(value, inputs: inputs) {
                         return .string(resolved.displayString)
                     }
-                    return value
+                    // A header is text on every runtime; one that does not resolve is empty, as on Android.
+                    return .string("")
                 })
             }
             return .object(fields)
@@ -1560,6 +1585,16 @@ extension PrototypeSession {
         return emitStateChange([key])
     }
 
+    /// A playing `videoPlayer`'s position in its `positionKey`: the player's clock, not a person, so no
+    /// `change` event is sent.
+    mutating func mirrorMediaPosition(key: String, value: Double) {
+        guard isShown, case .number? = state[key] else { return }
+        var next = state
+        next[key] = .number(value)
+        guard next != state, accepts(next) else { return }
+        state = next
+    }
+
     /// A response (or failure) for a request this session started. A request that was cancelled,
     /// belongs to a prototype that is gone, or never existed changes and emits nothing.
     mutating func completeRequest(_ requestId: String, _ response: PrototypeRequestResponse) -> [PrototypeEvent] {
@@ -1857,6 +1892,17 @@ extension PrototypeSession {
         return events + completePlatformCall(id, .success(PrototypeClipboardModule.pasteValue(text)), durationMs: 0)
     }
 
+    /// Whether a binding copies a secure state key, by name, through a derived value or in an object.
+    private static func readsSecureState(_ binding: JSONValue, secure: Set<String>, spec: PrototypeSpec) -> Bool {
+        guard !secure.isEmpty, let fields = binding.objectFields else { return false }
+        if let members = fields["object"]?.objectFields {
+            return members.values.contains { readsSecureState($0, secure: secure, spec: spec) }
+        }
+        if let key = fields["state"]?.stringValue { return secure.contains("state:\(key)") }
+        guard let name = fields["derived"]?.stringValue, let entry = spec.derive?[name] else { return false }
+        return PrototypeDerive.stateKeys(entry).contains { secure.contains("state:\($0)") }
+    }
+
     private mutating func runPlatform(_ action: PrototypeAction) -> [PrototypeEvent] {
         guard let spec else { return [] }
         var events: [PrototypeEvent] = []
@@ -1878,11 +1924,28 @@ extension PrototypeSession {
             case let .failure(error): failure = .failure(.invalidArgs, error.message)
             }
         }
+        if action.call == "share.open" {
+            // A secure key is left out, so its placeholder stays as written; a binding to one is refused.
+            let secure = Set(spec.storage?.secure ?? [])
+            if (action.args ?? [:]).values.contains(where: { Self.readsSecureState($0, secure: secure, spec: spec) }) {
+                failure = .failure(.invalidArgs, "Secure state cannot be copied to platform args")
+            }
+            var shareInputs: [String: JSONValue] = [
+                "state": .object(state.filter { !secure.contains("state:\($0.key)") }),
+            ]
+            shareInputs["data"] = spec.data.map(JSONValue.object)
+            for (name, value) in args {
+                args[name] = PrototypeShare.bindArgument(name, value, shareInputs)
+            }
+        }
         let call = PlatformCall(callId: "p-\(platformIssued)", call: action.call ?? "", args: args)
+        // The share sheet waits for the user unless the action sets `timeoutMs`: the default is far
+        // shorter than choosing where to share. Teardown still closes it.
         let job = PrototypePlatformJob(
             call: call,
             timeoutMs: action.timeoutMs.flatMap { Int(exactly: $0) }
-                ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS")
+                ?? PrototypeContractValidator.limit("DEFAULT_PROTOTYPE_PLATFORM_TIMEOUT_MS"),
+            waitsForUser: action.call == "share.open" && action.timeoutMs == nil
         )
         let pending = PrototypeInFlightPlatformCall(
             job: job, action: action, eventData: platformEventData,
@@ -1910,11 +1973,12 @@ extension PrototypeSession {
     }
 
     mutating func completePlatformCall(
-        _ id: String, _ result: PlatformCallResult, durationMs: Int, atMs: Int = 0
+        _ id: String, _ result: PlatformCallResult, durationMs: Int, atMs: Int = 0, simulated: Bool = false
     )
         -> [PrototypeEvent]
     {
-        guard isShown, let pending = platformCalls.removeValue(forKey: id) else { return [] }
+        guard isShown, var pending = platformCalls.removeValue(forKey: id) else { return [] }
+        pending.simulated = simulated
         if let entry = PrototypeFeedbackEntry.entry(
             call: pending.job.call.call, args: pending.job.call.args, result: result,
             nodeId: pending.nodeId, timeMs: atMs
@@ -1922,6 +1986,39 @@ extension PrototypeSession {
             feedbackLog.record(entry)
         }
         return finishPlatform(pending, result, durationMs: durationMs)
+    }
+
+    /// Whether `/data` can hold `result` and its metadata; nothing is changed.
+    func acceptsPlatformResult(_ id: String, _ result: PlatformCallResult, durationMs: Int, simulated: Bool) -> Bool {
+        guard isShown, var pending = platformCalls[id] else { return false }
+        pending.simulated = simulated
+        guard case let .success(value) = result, !Self.removesInto(pending), let into = Self.into(pending)
+        else { return true }
+        var trial = self
+        return trial.writePlatformResult(pending, result, value: value, into: into, durationMs: durationMs) != nil
+    }
+
+    /// A sign-in writes to `/data/session` when its action names no `into` (#4094).
+    private static func into(_ pending: PrototypeInFlightPlatformCall) -> String? {
+        pending.action.into ?? (pending.job.call.moduleName == "auth" ? PrototypeAuthSession.defaultInto : nil)
+    }
+
+    private static func removesInto(_ pending: PrototypeInFlightPlatformCall) -> Bool {
+        pending.job.call.call == PrototypeAuthModule.signOut
+    }
+
+    /// The value and its metadata, or nil when either is refused, which leaves `self` half written.
+    private mutating func writePlatformResult(
+        _ pending: PrototypeInFlightPlatformCall, _ result: PlatformCallResult, value: JSONValue, into: String,
+        durationMs: Int
+    )
+        -> [PrototypeEvent]?
+    {
+        guard case let .success(written) = commitDataWrite(.set, path: into, value: value),
+              case let .success(metaEvents) = commitDataWrite(
+                  .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
+              ) else { return nil }
+        return written + metaEvents
     }
 
     private mutating func finishPlatform(
@@ -1932,35 +2029,52 @@ extension PrototypeSession {
         let saved = self
         var result = result
         var events: [PrototypeEvent] = []
-        if case let .success(value) = result, let into = pending.action.into {
+        let into = Self.into(pending)
+        if case let .success(value) = result, let into {
             // Both the data limit and rebuilding the rendered tree must accept body plus metadata.
-            if case let .success(written) = commitDataWrite(.set, path: into, value: value),
-               case let .success(metaEvents) = commitDataWrite(
-                   .set, path: into + "__meta", value: platformMeta(result, durationMs: durationMs)
-               )
-            {
-                events += written + metaEvents
+            if Self.removesInto(pending) {
+                // A sign-out never depends on `/data`: it removes what `into` holds, when that is allowed.
+                if case let .success(removed) = commitDataWrite(.remove, path: into, value: nil) { events += removed }
+                if case let .success(written) = commitDataWrite(
+                    .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
+                ) { events += written }
+            } else if let written = writePlatformResult(
+                pending, result, value: value, into: into, durationMs: durationMs
+            ) {
+                events += written
             } else {
                 self = saved
                 result = .failure(.platformError, "Platform result and metadata could not be stored")
             }
         }
-        if case .failure = result, let into = pending.action.into,
+        if case .failure = result, let into,
            case let .success(written) = commitDataWrite(
-               .set, path: into + "__meta", value: platformMeta(result, durationMs: durationMs)
+               .set, path: into + "__meta", value: platformMeta(pending, result, durationMs: durationMs)
            ) { events += written }
         let failed: Bool
         if case .failure = result { failed = true } else { failed = false }
         events += writeRequestStatus(pending.action.statusKey, failed ? "error" : "success")
+        let completion = events.endIndex
         events += platformCompletionEvent(pending, result, durationMs: durationMs)
         let previous = platformEventData
         platformEventData = pending.eventData
         defer { platformEventData = previous }
-        return events + run((failed ? pending.action.onError : pending.action.onSuccess) ?? [])
+        events += run((failed ? pending.action.onError : pending.action.onSuccess) ?? [])
+        // The event precedes its follow-ups' events, but counts the calls they started.
+        if events.indices.contains(completion), var fields = events[completion].payload.objectFields {
+            fields["inFlight"] = .number(Double(platformInFlight[pending.job.call.moduleName, default: 0]))
+            events[completion].payload = .object(fields)
+        }
+        return events
     }
 
-    private func platformMeta(_ result: PlatformCallResult, durationMs: Int) -> JSONValue {
+    private func platformMeta(
+        _ pending: PrototypeInFlightPlatformCall, _ result: PlatformCallResult, durationMs: Int
+    )
+        -> JSONValue
+    {
         var fields: [String: JSONValue] = ["durationMs": .number(Double(max(0, durationMs)))]
+        if pending.simulated { fields["simulated"] = .bool(true) }
         if case let .success(value) = result, case let .bool(approximate)? = value.objectFields?["approximate"] {
             fields["approximate"] = .bool(approximate)
         }
@@ -1984,7 +2098,7 @@ extension PrototypeSession {
     )
         -> [PrototypeEvent]
     {
-        var fields = platformMeta(result, durationMs: durationMs).objectFields ?? [:]
+        var fields = platformMeta(pending, result, durationMs: durationMs).objectFields ?? [:]
         if pending.job.call.call.hasPrefix("clipboard.") {
             fields["op"] = .string(String(pending.job.call.call.dropFirst("clipboard.".count)))
             let copied = pending.job.call.args["text"]?.stringValue

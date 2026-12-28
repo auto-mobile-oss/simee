@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sim_core::clock::{CLOCK_SKEW_GUEST, ClockMap, GuestClock, MonotonicPair, SNAPSHOT_EVERY_NS, Snapshot};
+use sim_core::platform::Platform;
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 use sim_recording::recording::events::Event;
@@ -62,6 +63,7 @@ pub(super) struct Setup {
     pub dir: PathBuf,
     pub token: String,
     pub lease: Option<Duration>,
+    pub max_duration: Option<Duration>,
     pub lease_until: Option<Instant>,
     pub keep: bool,
     pub origin_mono_ns: u64,
@@ -86,6 +88,7 @@ pub(super) struct Take {
     pub name: String,
     pub dir: PathBuf,
     pub lease: Option<Duration>,
+    pub max_duration: Option<Duration>,
     pub keep: bool,
     pub origin_mono_ns: u64,
     pub shared_encoder: bool,
@@ -96,6 +99,8 @@ pub(super) struct Take {
     transcode_worker: bool,
     token: String,
     lease_until: Mutex<Option<Instant>>,
+    /// When `max_duration` is up; set once it records.
+    ends_at: Mutex<Option<Instant>>,
     mono: fn() -> u64,
     wall: fn() -> u64,
     store: RecordingStore,
@@ -168,6 +173,7 @@ impl Take {
             name: setup.name,
             dir: setup.dir,
             lease: setup.lease,
+            max_duration: setup.max_duration,
             keep: setup.keep,
             origin_mono_ns: setup.origin_mono_ns,
             shared_encoder: setup.shared_encoder,
@@ -178,6 +184,7 @@ impl Take {
             transcode_worker: setup.transcode_worker,
             token: setup.token,
             lease_until: Mutex::new(setup.lease_until),
+            ends_at: Mutex::default(),
             mono: setup.mono,
             wall: setup.wall,
             store: setup.store,
@@ -229,6 +236,14 @@ impl Take {
 
     pub fn set_lease_until(&self, at: Option<Instant>) {
         *self.lease_until.lock().unwrap_or_else(|p| p.into_inner()) = at;
+    }
+
+    pub fn ends_at(&self) -> Option<Instant> {
+        *self.ends_at.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn set_ends_at(&self, at: Option<Instant>) {
+        *self.ends_at.lock().unwrap_or_else(|p| p.into_inner()) = at;
     }
 
     /// When the take began, on the host's monotonic clock: what orders takes of one device.
@@ -509,7 +524,7 @@ impl Take {
     pub fn start_audio(&self, source: AudioSource) {
         let (store, device, id) = (self.store.clone(), self.device.clone(), self.id.clone());
         let first = move |rate: u32| {
-            let _ = store.update(&device, &id, |m| m.audio = Some(pcm_track(rate)));
+            let _ = store.update(&device, &id, |m| m.audio = Some(pcm_track(rate, m.device.platform)));
         };
         match AudioTap::start(source, self.dir.clone(), self.origin_mono_ns, first) {
             Ok(tap) => *self.audio.lock().unwrap_or_else(|p| p.into_inner()) = Some(tap),
@@ -788,6 +803,9 @@ impl Take {
                 .collect()
         };
         let audio = self.audio.lock().unwrap_or_else(|p| p.into_inner()).take().map(|tap| tap.finish());
+        for w in audio.iter().flat_map(|a| &a.warnings) {
+            self.warn(format!("audio: {w}"));
+        }
         if let Some(e) = audio.as_ref().and_then(|a| a.error.clone()) {
             self.warn(format!("error: audio: {e}"));
         }
@@ -835,7 +853,7 @@ impl Take {
             }
             m.clock.snapshots = snapshots;
             if let Some((rate, _)) = audio.as_ref().and_then(|a| a.track) {
-                m.audio = Some(pcm_track(rate));
+                m.audio = Some(pcm_track(rate, m.device.platform));
             }
             if let Some(track) = perf {
                 m.tracks.perf = Some(track);
@@ -850,7 +868,13 @@ impl Take {
     }
 }
 
-/// A live audio track: PCM segments at `rate` in `audio/`.
-fn pcm_track(rate: u32) -> Audio {
-    Audio { state: VideoState::Segments, codec: "pcm".into(), sample_rate: Some(rate), ..Audio::default() }
+/// A live audio track of a device on `platform`: PCM segments at `rate` in `audio/`.
+fn pcm_track(rate: u32, platform: Option<Platform>) -> Audio {
+    Audio {
+        state: VideoState::Segments,
+        codec: "pcm".into(),
+        sample_rate: Some(rate),
+        offset_ms: Audio::offset_ms_on(platform),
+        ..Audio::default()
+    }
 }

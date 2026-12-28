@@ -96,6 +96,60 @@ fn a_fake_sdk_says_hello_sends_batches_reads_them_back_and_answers_a_request() {
     assert!(host.request("com.other", None, "capabilities", json!({}), 0).is_err(), "no connection");
 }
 
+/// #4553
+#[test]
+fn a_route_holds_while_the_process_that_reported_it_is_connected() {
+    let dir = Scratch::short("sdk-host-route");
+    std::fs::create_dir_all(&dir).unwrap();
+    let host = SdkHost::new("emulator-5554");
+    let token = host.arm("com.example.app").unwrap();
+    let listener = host.listen_unix(&dir.path().join("sdk.sock")).unwrap();
+    let start = |pid: u32| {
+        let mut sdk = Sdk::connect(listener.path());
+        let mut hello = golden("msg-hello.jsonl");
+        (hello["token"], hello["pid"]) = (json!(token), json!(pid));
+        sdk.send(&hello);
+        sdk.recv();
+        sdk
+    };
+    let gone = |n: usize| {
+        let from = Instant::now();
+        while host.connected().len() != n {
+            assert!(from.elapsed() < Duration::from_secs(10), "{} connected", host.connected().len());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut sdk = start(1);
+    assert_eq!(host.route("com.example.app"), None, "connected, and silent");
+    sdk.send(&batch("b-0001"));
+    sdk.recv();
+    let route = host.route("com.example.app").expect("a route");
+    assert_eq!((route.destination.as_str(), route.arguments["id"].as_str()), ("home", "7"));
+    assert_eq!(host.route("com.other"), None);
+    drop(sdk);
+    gone(0);
+    assert_eq!(host.route("com.example.app"), None, "the app is gone");
+    // The same process again, then a new one.
+    let sdk = start(1);
+    assert!(host.route("com.example.app").is_some());
+    drop(sdk);
+    gone(0);
+    let mut sdk = start(2);
+    assert_eq!(host.route("com.example.app"), None);
+    // Events in time order, whatever order the batches come in.
+    let mut go = |id: &str, destination: &str, later: i64| {
+        let mut b = batch(id);
+        b["events"][0]["destination"] = json!(destination);
+        b["events"][0]["timestamp"] = json!(b["events"][0]["timestamp"].as_i64().unwrap() + later);
+        sdk.send(&b);
+        sdk.recv();
+        host.route("com.example.app").map(|r| r.destination)
+    };
+    assert_eq!(go("b-0002", "left on disk", -5), None, "the last process's");
+    assert_eq!(go("b-0003", "cart", 50).as_deref(), Some("cart"));
+    assert_eq!(go("b-0004", "earlier", 20).as_deref(), Some("cart"));
+}
+
 #[test]
 fn a_request_to_a_silent_app_times_out() {
     let dir = Scratch::short("sdk-host-timeout");

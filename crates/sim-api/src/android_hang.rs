@@ -6,7 +6,7 @@
 //! stack}` event. The same entry is in `crash_reports` and `failures_watch`. The bookkeeping (events,
 //! `since`, stop) is `ios_hang::Watches`.
 //!
-//! With `threshold_ms` (500 to 4999) the watch also finds a stall under the system's 5 s, no root
+//! With `threshold_ms` (500 to 4999) the watch also finds a stall under the system's 5 s (longer where `ro.hw_timeout_multiplier` says so), no root
 //! needed: every `sim_core::thread_stall::interval` (a quarter to a whole second, half the threshold)
 //! one `adb shell sh` reads the main thread's `stat`, `schedstat` and `wchan`, and
 //! `thread_stall::Detector` turns the readings into one `{kind: "hang", source: "stall"}` event per
@@ -32,9 +32,6 @@ use crate::params::str_param;
 
 static WATCHES: LazyLock<Watches> = LazyLock::new(Default::default);
 
-/// The system's ANR timeout for an input event, what an ANR's `threshold_ms` says.
-const SYSTEM_ANR_MS: u64 = thread_stall::SYSTEM_ANR_MS;
-
 /// A logcat read is small (one tag at error level); a trace or a dump can be megabytes.
 const LOG: ExecLimits = ExecLimits { timeout: Duration::from_secs(15), max_bytes: 4 << 20 };
 const DUMP: ExecLimits = ExecLimits { timeout: Duration::from_secs(30), max_bytes: 16 << 20 };
@@ -47,6 +44,8 @@ pub(crate) struct Timing {
     /// How long after the `ANR in` line to look for the trace or the DropBox entry, and how often.
     pub stack_wait: Duration,
     pub stack_poll: Duration,
+    /// The guest's ANR timeout for an input event, what an ANR's `threshold_ms` says.
+    pub system_anr_ms: u64,
     /// Where ART writes traces.
     pub anr_dir: String,
     /// Between main-thread readings; `None` is `thread_stall::interval` of the threshold.
@@ -62,6 +61,7 @@ impl Default for Timing {
             poll: Duration::from_secs(2),
             stack_wait: Duration::from_secs(20),
             stack_poll: Duration::from_secs(1),
+            system_anr_ms: thread_stall::system_anr_ms(""),
             anr_dir: "/data/anr".into(),
             stall_interval: None,
             proc_dir: "/proc".into(),
@@ -76,24 +76,32 @@ pub(crate) fn call(android: &sim_android::Android, d: &sim_android::Device, p: &
     let pid_param = p.get("pid").and_then(Value::as_i64);
     let resolve = || WATCHES.resolve(udid, pid_param.and_then(|n| i32::try_from(n).ok()), str_param(p, "bundle_id"));
     // Android's threshold is its own (under the system's ANR), checked before the iOS one.
-    let stall = if str_param(p, "action").unwrap_or("start") == "start" {
-        thread_stall::threshold(match p.get("threshold_ms").filter(|v| !v.is_null()) {
+    let (stall, system_anr_ms) = if str_param(p, "action").unwrap_or("start") == "start" {
+        let given = match p.get("threshold_ms").filter(|v| !v.is_null()) {
             None => None,
             Some(v) => Some(v.as_i64().ok_or("threshold_ms must be an integer number of milliseconds")?),
-        })?
+        };
+        let system = guest_anr_ms(&d.adb(android)?);
+        (thread_stall::threshold(given, system)?, system)
     } else {
-        None
+        (None, thread_stall::system_anr_ms(""))
     };
     match crate::ios_hang::action(p)? {
         Action::Start { .. } => {
             let adb = d.adb(android)?;
             let t = adb.mem_target(str_param(p, "bundle_id"), pid_param)?;
             let package = t.package.ok_or_else(|| format!("{} is no app's process: `hang_watch` watches an app's ANRs", t.process))?;
-            start(&WATCHES, udid, adb, &package, t.pid, stall, Timing::default())
+            start(&WATCHES, udid, adb, &package, t.pid, stall, Timing { system_anr_ms, ..Timing::default() })
         }
         Action::Status { since } => WATCHES.status(udid, resolve()?, since),
         Action::Stop => WATCHES.stop(udid, resolve()?),
     }
+}
+
+/// The guest's ANR timeout for an input event: Android's own where the property can't be read.
+fn guest_anr_ms(adb: &Adb) -> u64 {
+    let prop = adb.exec("getprop", &["ro.hw_timeout_multiplier".to_owned()], &[], LOG).map(|ran| ran.stdout);
+    thread_stall::system_anr_ms(prop.as_deref().unwrap_or_default())
 }
 
 /// Starts the watch of `package`'s ANRs, whose process now is `pid`. The logcat read that marks
@@ -104,7 +112,7 @@ fn start(watches: &Watches, device: &str, adb: Adb, package: &str, pid: i32, sta
     for a in read_log(&adb, package)? {
         seen.insert(key(&a));
     }
-    let target = Target { pid, bundle_id: Some(package.to_owned()), threshold_ms: stall.unwrap_or(SYSTEM_ANR_MS) };
+    let target = Target { pid, bundle_id: Some(package.to_owned()), threshold_ms: stall.unwrap_or(timing.system_anr_ms) };
     // What the device already holds of earlier ANRs (an app that ANRed before the watch started and
     // was told to wait) is never the stack of a later one, even of the same pid.
     let mut used = HashSet::new();
@@ -168,7 +176,7 @@ fn watch(
                 Some(Read::Thread(poll)) => {
                     let at_ms = begun.elapsed().as_millis() as u64;
                     if let Some(h) = s.detector.observe(at_ms, poll) {
-                        sink.emit(stall_event(package, s, &h));
+                        sink.emit(stall_event(package, s, &h, timing.system_anr_ms));
                     }
                 }
                 // A failed or torn read is tried again next interval.
@@ -183,7 +191,7 @@ fn watch(
         let Ok(anrs) = read_log(adb, package) else { continue };
         for a in anrs.into_iter().filter(|a| seen.insert(key(a))) {
             let Some(found) = find_stack(adb, &a, timing, &mut used, stopped) else { return };
-            sink.emit(event(package, &a, found));
+            sink.emit(event(package, &a, found, timing.system_anr_ms));
         }
     }
 }
@@ -195,12 +203,12 @@ fn read_thread(adb: &Adb, pid: i32, timing: &Timing) -> Option<Read> {
     Some(thread_stall::parse_poll(&ran.stdout))
 }
 
-fn stall_event(package: &str, s: &Stalls, h: &thread_stall::Stall) -> Value {
+fn stall_event(package: &str, s: &Stalls, h: &thread_stall::Stall, system_ms: u64) -> Value {
     json!({
         "kind": "hang", "source": "stall", "stall_kind": h.kind.name(), "pid": s.pid, "bundle_id": package,
         "threshold_ms": s.threshold_ms, "stalled_ms": h.stalled_ms, "at_ms": crate::ios_logs::wall_ms(),
         "stack": null, "stack_from": null,
-        "error": format!("no stack: the main thread's stack needs root; a stall to {} s is also the system's ANR, with its stack", SYSTEM_ANR_MS / 1000),
+        "error": format!("no stack: the main thread's stack needs root; a stall to {} s is also the system's ANR, with its stack", system_ms / 1000),
     })
 }
 
@@ -270,9 +278,9 @@ fn trace_stack(adb: &Adb, a: &LogAnr, dir: &str) -> Option<(String, String)> {
     Some((name, anr::main_thread_stack(&text, Some(pid))?))
 }
 
-fn event(package: &str, a: &LogAnr, f: Found) -> Value {
+fn event(package: &str, a: &LogAnr, f: Found, system_ms: u64) -> Value {
     json!({
-        "kind": "hang", "source": "anr", "pid": a.pid, "bundle_id": package, "threshold_ms": SYSTEM_ANR_MS,
+        "kind": "hang", "source": "anr", "pid": a.pid, "bundle_id": package, "threshold_ms": system_ms,
         "at_ms": crate::ios_logs::wall_ms(), "logcat_at": a.at, "component": a.component, "reason": a.reason,
         "summary": f.summary, "stack": f.stack, "stack_from": f.from, "dropbox": f.dropbox, "error": f.error,
     })
@@ -300,6 +308,7 @@ mod tests {
             poll: Duration::from_millis(10),
             stack_wait: Duration::from_millis(300),
             stack_poll: Duration::from_millis(10),
+            system_anr_ms: thread_stall::system_anr_ms("10\n"),
             anr_dir: dir.display().to_string(),
             stall_interval: None,
             proc_dir: "/nonexistent".into(),
@@ -363,6 +372,7 @@ mod tests {
         assert_eq!(ev["reason"].as_str(), Some("Input dispatching timed out (not responding)"));
         assert_eq!(ev["component"].as_str(), Some("com.example.app/.MainActivity"));
         assert_eq!(ev["dropbox"]["tag"].as_str(), Some("data_app_anr"));
+        assert_eq!(ev["threshold_ms"].as_u64(), Some(50_000), "this guest's timeouts are stretched ten times");
         // Read again, the same line is not a second event.
         std::thread::sleep(Duration::from_millis(80));
         assert_eq!(w.status("d", 4321, 0).expect("status")["events"].as_array().map(Vec::len), Some(1));

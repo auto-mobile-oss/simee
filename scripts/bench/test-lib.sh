@@ -224,5 +224,53 @@ android_stop "$slow" 5700
 check "android_stop: an emulator whose command was never seen still gets the console kill" "$(grep -qx -- '-s emulator-5700 emu kill' "$fake_log" && echo ok)"
 check "and is gone" "$(no_if alive "$slow")"
 
+# --- The renderer emu ran ---
+
+ran="$work/renderer.log"
+echo "emu: running Google's gfxstream renderer from /sdk/emulator/lib64 (r37.3.10), because simee's own didn't load: x" >"$ran"
+check "emu_not_simees_renderer: Google's in place of simee's that failed" "$([ "$(emu_not_simees_renderer "$ran")" = "$(cat "$ran")" ] && echo ok)"
+echo "emu: gfxstream renderer from /sdk/emulator/lib64 (r37.3.10; passed over: the gfxstream fork release is preferred but not installed (emu -provision-renderer))" >"$ran"
+check "emu_not_simees_renderer: Google's because simee's isn't installed" "$(yes_if emu_not_simees_renderer "$ran" | tail -1)"
+printf '%s\n' "emu: gfxstream renderer from /sdk/simee/renderer-fork/simee-1/lib64 (simee's gfxstream release simee-1)" \
+  "emu: gfxstream renderer from /sdk/emulator/lib64 (r37.3.10)" "emu: boot completed in 9.1s" >"$ran"
+check "emu_not_simees_renderer: not simee's own, nor Google's asked for by name" "$(no_if emu_not_simees_renderer "$ran")"
+
+# A whole android_boot: a fake emu prints its line and waits; the fake adb says the device is booted
+# once emu has, or a slow machine would read the log before the line is in it.
+# shellcheck disable=SC2016 # the fake's variable expands when it runs
+printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) [ ! -e "%s" ] || echo 1 ;; esac\n' "$work/booted" >"$BENCH_ADB"
+BENCH_EMU="$work/emu"
+BENCH_SDK="$work"
+# shellcheck disable=SC2016 # the fake's variable expands when it runs
+printf '#!/bin/sh\necho "source=$SIMEE_RENDERER_SOURCE board=$EMU_X86_BOARD qemu=$EMU_QEMU"\ncat "%s"\n: >"%s"\nexec sleep 30\n' "$work/says" "$work/booted" >"$BENCH_EMU"
+chmod +x "$BENCH_EMU"
+BENCH_TRACK_WAIT=2
+boot_once() ( # [arm]: its status, in a subshell: bench_die exits
+  BENCH_PIDS=()
+  rm -f "$work/booted"
+  trap 'kill "$BOOT_PID" 2>/dev/null' EXIT
+  SIMEE_RENDERER_SOURCE=fork BOOT_TIMEOUT=20 android_boot "${1:-emu}" avd 5700 "$work/boot.log" 2>"$work/boot.err"
+)
+echo "emu: boot completed in 9.1s" >"$work/says"
+check "android_boot: a boot on simee's renderer counts" "$(yes_if boot_once)"
+check "and emu gets SIMEE_RENDERER_SOURCE" "$(grep -q '^source=fork ' "$work/boot.log" && echo ok)"
+EMU_X86_BOARD=qemu EMU_QEMU=/q boot_once
+check "and EMU_X86_BOARD and EMU_QEMU" "$(grep -qx 'source=fork board=qemu qemu=/q' "$work/boot.log" && echo ok)"
+EMU_X86_BOARD=qemu EMU_QEMU=/q boot_once emu:EMU_X86_BOARD=
+check "but an arm's own settings win" "$(grep -qx 'source=fork board= qemu=/q' "$work/boot.log" && echo ok)"
+cpu_said() { # emu's line, what guest_cpu makes of it
+  printf 'emu: booting\n%s\nemu: boot completed in 9.1s\n' "$1" >"$work/cpu.log"
+  [ "$(guest_cpu "$work/cpu.log")" = "$2" ] && echo ok
+}
+check "guest_cpu: KVM" "$(cpu_said "emu: guest CPU on KVM, on simee's own x86 board" "guest CPU on KVM, on simee's own x86 board")"
+check "guest_cpu: simee's own CPU" "$(
+  cpu_said "emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board" "guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board"
+)"
+check "guest_cpu: QEMU" "$(cpu_said "emu: software mode: QEMU 11.1 at /a, b/q, guest CPU on TCG (-accel off)" "guest CPU on TCG (-accel off)")"
+check "guest_cpu: a Mac's log says none" "$(cpu_said "emu: hello" "")"
+echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
+boot_once
+check "android_boot: one on Google's in its place ends the run" "$([ $? = 2 ] && grep -q "didn't run simee's renderer" "$work/boot.err" && echo ok)"
+
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; fi
 exit "$([ "$fails" = 0 ] && echo 0 || echo 1)"

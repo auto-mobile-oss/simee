@@ -13,13 +13,20 @@ use crate::params::{need_str, opt_bool, str_param};
 /// The methods this module answers.
 pub(crate) const METHODS: &[&str] = &["containers", "ls", "read", "write", "rm", "du", "clear_container"];
 
-/// Answers one of [`METHODS`] for the running device `d`. Parameters are read before adb runs.
-pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
-    let b64 = &base64::engine::general_purpose::STANDARD;
-    let null = |r: Result<(), String>| r.map(|()| Value::Null);
-    // `ls` and `du` without a path mean the root, as iOS's do: here the device's `/` is in no
-    // app's container, so an empty path lists (and sizes) the app data dirs that can be read.
-    let root_or_path = str_param(p, "path").unwrap_or("");
+/// What a file call reads from its parameters, as the handler needs it.
+struct Request<'a> {
+    allow: Allow,
+    /// `ls` and `du` without a path mean the root, as iOS's do: here the device's `/` is in no
+    /// app's container, so an empty path lists (and sizes) the app data dirs that can be read.
+    path: &'a str,
+    /// What `write` writes.
+    bytes: Vec<u8>,
+}
+
+/// `method`'s parameters, checked before anything reaches the device: the flags, the path (a place
+/// in an app's container the method may change, where it changes) and what `write` writes.
+/// [`early`] reads it before a parked device is unparked.
+fn request<'a>(method: &str, p: &'a Value) -> Result<Request<'a>, String> {
     // `root: true` lets a call run `adb root` (it restarts adbd, dropping the device's forwards);
     // `pm_clear: true` lets clear_container run `pm clear`. Neither is done unasked.
     let allow = Allow {
@@ -27,9 +34,45 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         pm_clear: method == "clear_container" && opt_bool(p, "pm_clear")?.unwrap_or(false),
         offer_adb_root: true,
     };
-    if method == "containers" {
-        crate::backend::refuse_on_bypass(method, p, "on Android")?;
+    let mut req = Request { allow, path: str_param(p, "path").unwrap_or(""), bytes: Vec::new() };
+    match method {
+        "containers" => crate::backend::refuse_on_bypass(method, p, "on Android")?,
+        "ls" | "du" => {
+            if !req.path.is_empty() {
+                sim_android::files::locate(req.path)?;
+            }
+        }
+        "read" => {
+            req.path = need_str(p, "path")?;
+            sim_android::files::locate(req.path)?;
+        }
+        "write" => {
+            req.path = need_str(p, "path")?;
+            req.bytes = crate::refuse_early::file_bytes(p)?;
+            sim_android::files::writable_file(req.path)?;
+        }
+        "rm" => {
+            req.path = need_str(p, "path")?;
+            sim_android::files::removable(req.path)?;
+        }
+        _ => {
+            req.path = need_str(p, "path")?;
+            sim_android::files::clearable(req.path, allow.pm_clear)?;
+        }
     }
+    Ok(req)
+}
+
+/// What a file call is refused for by its parameters alone ([`crate::android::EARLY`]).
+pub(crate) fn early(method: &str, p: &Value) -> Result<(), String> {
+    request(method, p).map(drop)
+}
+
+/// Answers one of [`METHODS`] for the running device `d`. Parameters are read before adb runs.
+pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+    let b64 = &base64::engine::general_purpose::STANDARD;
+    let null = |r: Result<(), String>| r.map(|()| Value::Null);
+    let Request { allow, path, bytes } = request(method, p)?;
     match method {
         "containers" => {
             let sizes = opt_bool(p, "sizes")?.unwrap_or(false);
@@ -44,32 +87,17 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             ))
         }
         "ls" => {
-            let entries = d.adb(android)?.ls(root_or_path, allow)?;
+            let entries = d.adb(android)?.ls(path, allow)?;
             Ok(Value::Array(entries.into_iter().map(|e| json!({"name": e.name, "dir": e.dir, "bytes": e.bytes})).collect()))
         }
         "read" => {
-            let path = need_str(p, "path")?;
             let bytes = d.adb(android)?.read_file(path, allow)?;
             Ok(json!({"bytes": bytes.len(), "base64": b64.encode(&bytes), "text": String::from_utf8(bytes).ok()}))
         }
-        "write" => {
-            let path = need_str(p, "path")?;
-            let bytes = match (str_param(p, "text"), str_param(p, "base64")) {
-                (Some(t), _) => t.as_bytes().to_vec(),
-                (None, Some(b)) => b64.decode(b).map_err(|e| e.to_string())?,
-                (None, None) => return Err("give `text` or `base64`".into()),
-            };
-            null(d.adb(android)?.write_file(path, &bytes, allow))
-        }
-        "rm" => {
-            let path = need_str(p, "path")?;
-            null(d.adb(android)?.remove(path, allow))
-        }
-        "du" => Ok(json!({"bytes": d.adb(android)?.du(root_or_path, allow)?})),
-        _ => {
-            let path = need_str(p, "path")?;
-            null(d.adb(android)?.clear_container(path, allow))
-        }
+        "write" => null(d.adb(android)?.write_file(path, &bytes, allow)),
+        "rm" => null(d.adb(android)?.remove(path, allow)),
+        "du" => Ok(json!({"bytes": d.adb(android)?.du(path, allow)?})),
+        _ => null(d.adb(android)?.clear_container(path, allow)),
     }
 }
 

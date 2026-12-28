@@ -20,6 +20,7 @@ use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
 use crate::Report;
+use crate::cpu_load::{self, Steady};
 use crate::verdict::{Decision, Thresholds, Verdict};
 
 const MB: u64 = 1_000_000;
@@ -105,10 +106,11 @@ pub enum Profile {
 }
 
 impl Profile {
-    /// The profile a boot names (`profile` parameter): `slim` is the only one that changes the
-    /// cost; `automobile` and none cost the default's.
+    /// The profile a boot names (`profile` parameter): `slim` changes the cost, and so does
+    /// `slim-wallpaper`, whose wallpaper adds little once settled; `automobile` and none cost the
+    /// default's.
     pub fn named(name: Option<&str>) -> Profile {
-        if name == Some("slim") { Profile::Slim } else { Profile::Default }
+        if matches!(name, Some("slim" | "slim-wallpaper")) { Profile::Slim } else { Profile::Default }
     }
 
     /// The profile a running iOS device most likely has, when nothing records it: whichever
@@ -212,7 +214,9 @@ impl Default for Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostState {
     pub cpus: usize,
-    pub load1: Option<f64>,
+    pub load1: Option<Steady>,
+    /// Percent of CPU time idle over the last minute.
+    pub idle_pct: Option<Steady>,
     pub memory_total_bytes: Option<u64>,
     /// Linux `MemAvailable`; `None` on macOS, which judges by the kernel's level and percent.
     pub memory_available_bytes: Option<u64>,
@@ -244,7 +248,8 @@ impl HostState {
         let m = r.snapshot.memory.as_ref();
         HostState {
             cpus: r.snapshot.cpus,
-            load1: r.snapshot.load.map(|l| l.one),
+            load1: r.load1,
+            idle_pct: r.cpu_idle_pct,
             memory_total_bytes: m.map(|m| m.total_bytes),
             memory_available_bytes: m.and_then(|m| m.available_bytes),
             memory_free_pct: m.and_then(|m| m.free_percent),
@@ -260,6 +265,9 @@ pub struct Item {
     pub platform: Platform,
     pub form_factor: Option<FormFactor>,
     pub profile: Profile,
+    /// The vCPUs an Android device asks for, for the farm's `android_vcpus` budget; `None` counts
+    /// as [`crate::farm::DEFAULT_ANDROID_VCPUS`]. The cost estimate doesn't read it.
+    pub vcpus: Option<u32>,
 }
 
 /// The cost of each kind of device asked for, and how many.
@@ -313,6 +321,8 @@ pub struct Predicted {
     /// Available bytes now and after (Linux); `None` on macOS.
     pub memory_available_bytes: Option<Span>,
     pub load: Option<LoadSpan>,
+    /// Percent of CPU time idle over the last minute, and what the boots would leave of it.
+    pub cpu_idle_pct: Option<Span>,
 }
 
 /// The verdict on starting new devices, every reason, and the prediction behind it.
@@ -350,7 +360,7 @@ pub fn subject(items: &[Item]) -> String {
     let s = if n == 1 { "" } else { "s" };
     match items.first() {
         None => "no new device".to_owned(),
-        Some(first) if items.iter().all(|i| i == first) => match first.form_factor {
+        Some(first) if items.iter().all(|i| Item { vcpus: first.vcpus, ..*i } == *first) => match first.form_factor {
             Some(f) => format!("{n} more {} {} device{s}", first.platform.label(), f.as_str()),
             None => format!("{n} more {} device{s}", first.platform.label()),
         },
@@ -373,6 +383,7 @@ struct Judged {
     used: Option<Span>,
     avail: Option<Span>,
     load: Option<LoadSpan>,
+    idle: Option<Span>,
 }
 
 /// What `costs` take at their worst: at most `concurrency` of them (the first) boot at once, the
@@ -398,7 +409,9 @@ fn judge(host: &HostState, subject: &str, costs: &[&Cost], concurrency: usize, l
         Span { now: round1(now), after: round1(now + boot_mem as f64 / total as f64 * 100.0) }
     });
     let avail = host.memory_available_bytes.map(|a| Span { now: a as f64, after: (a as f64 - boot_mem as f64).max(0.0) });
-    let load = host.load1.map(|l| LoadSpan { now: round2(l), after: round2(l + boot_cpu / 100.0), limit: host.now.load_limit });
+    let boot_cores = boot_cpu / 100.0;
+    let load = host.load1.map(|l| LoadSpan { now: round2(l.now), after: round2(l.now + boot_cores), limit: host.now.load_limit });
+    let idle = host.idle_pct.map(|i| Span { now: round1(i.now), after: round1((i.now - boot_cpu / host.cpus.max(1) as f64).max(0.0)) });
     let (mut back, mut hold) = (Vec::new(), Vec::new());
     if let Some(u) = used {
         let line = |lim: f64, what: &str| {
@@ -424,9 +437,11 @@ fn judge(host: &HostState, subject: &str, costs: &[&Cost], concurrency: usize, l
             hold.push(line("minimum", limits.host.min_free_gb));
         }
     }
-    if let Some(l) = load.filter(|l| l.after >= l.limit) {
+    let cpu = host.load1.map(|l| cpu_load::judge(l, host.idle_pct, host.now.load_limit, limits.host.min_idle_pct, boot_cores, host.cpus));
+    if let (Some(l), Some(cpu_load::Judged::Over(why))) = (load, &cpu) {
+        let at = if l.after >= l.limit { "at or above" } else { "still too near" };
         hold.push(format!(
-            "load: {subject} would take the 1-minute load from {:.2} to {:.2} while booting, at or above the limit {:.2}",
+            "load: {subject} would take the 1-minute load from {:.2} to {:.2} while booting, {at} the limit {:.2}, and {why}",
             l.now, l.after, l.limit
         ));
     }
@@ -441,12 +456,16 @@ fn judge(host: &HostState, subject: &str, costs: &[&Cost], concurrency: usize, l
             parts.push(format!("memory used from {:.0}% to {:.0}%", u.now, u.after));
         }
         if let Some(l) = load {
-            parts.push(format!("the 1-minute load from {:.2} to {:.2} (limit {:.2})", l.now, l.after, l.limit));
+            let idle = match &cpu {
+                Some(cpu_load::Judged::Idle(why)) => format!(", but {why}"),
+                _ => String::new(),
+            };
+            parts.push(format!("the 1-minute load from {:.2} to {:.2} (limit {:.2}{idle})", l.now, l.after, l.limit));
         }
         let what = if parts.is_empty() { "nothing this host can measure".to_owned() } else { parts.join(" and ") };
         (Verdict::Admit, vec![format!("{subject} would take {what}")])
     };
-    Judged { verdict, reasons, used, avail, load }
+    Judged { verdict, reasons, used, avail, load, idle }
 }
 
 /// The verdict on starting `items` now: the prediction judged on `host` (memory used against
@@ -477,8 +496,15 @@ pub fn admit(
     let subject = subject(items);
     let refs: Vec<&Cost> = each.iter().collect();
     let host_blocks = host.now.verdict != Verdict::Admit;
-    let Judged { mut verdict, mut reasons, used, avail, load } = if items.is_empty() {
-        Judged { verdict: Verdict::Admit, reasons: vec!["no new device: nothing to admit".to_owned()], used: None, avail: None, load: None }
+    let Judged { mut verdict, mut reasons, used, avail, load, idle } = if items.is_empty() {
+        Judged {
+            verdict: Verdict::Admit,
+            reasons: vec!["no new device: nothing to admit".to_owned()],
+            used: None,
+            avail: None,
+            load: None,
+            idle: None,
+        }
     } else {
         judge(host, &subject, &refs, concurrency, limits)
     };
@@ -512,6 +538,7 @@ pub fn admit(
             memory_used_pct: used,
             memory_available_bytes: avail,
             load,
+            cpu_idle_pct: idle,
         },
     }
 }
@@ -672,7 +699,7 @@ pub fn pace<T, R>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::verdict::{MemReading, Reading, decide};
     use crate::{Level, ThermalState};
@@ -686,7 +713,8 @@ mod tests {
         let total = total_gib * GB;
         let avail = linux.then(|| (total as f64 * free_pct / 100.0) as u64);
         let reading = Reading {
-            load1: Some(load1),
+            load1: Some(Steady::new(load1)),
+            idle_pct: None,
             cpus,
             mem: Some(MemReading { available_bytes: avail, level: Level::Normal }),
             thermal,
@@ -694,7 +722,8 @@ mod tests {
         };
         HostState {
             cpus,
-            load1: Some(load1),
+            load1: Some(Steady::new(load1)),
+            idle_pct: None,
             memory_total_bytes: Some(total),
             memory_available_bytes: avail,
             memory_free_pct: Some(free_pct),
@@ -704,7 +733,7 @@ mod tests {
     }
 
     fn items(n: usize, platform: Platform, f: Option<FormFactor>) -> Vec<Item> {
-        vec![Item { platform, form_factor: f, profile: Profile::Default }; n]
+        vec![Item { platform, form_factor: f, profile: Profile::Default, vcpus: None }; n]
     }
 
     fn judged(h: &HostState, it: &[Item]) -> Admission {
@@ -769,7 +798,7 @@ mod tests {
     fn a_slim_farm_is_admitted_denser_than_a_default_one_on_the_same_host() {
         let h = host(64, 80.0, true, 32, 1.0, None);
         let n = |profile| {
-            let it = vec![Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile }; 40];
+            let it = vec![Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile, vcpus: None }; 40];
             admit(&h, &it, 1, seed, &Limits::default()).predicted.admissible
         };
         assert!(n(Profile::Slim) > n(Profile::Default), "{} vs {}", n(Profile::Slim), n(Profile::Default));
@@ -785,8 +814,8 @@ mod tests {
         assert!(e.cost(ios, phone, Profile::Slim).source.starts_with("this host"));
         assert_eq!(e.cost(ios, phone, Profile::Default), seed(ios, phone, Profile::Default), "slim samples don't move the default");
         let mixed = vec![
-            Item { platform: ios, form_factor: Some(phone), profile: Profile::Slim },
-            Item { platform: ios, form_factor: Some(phone), profile: Profile::Default },
+            Item { platform: ios, form_factor: Some(phone), profile: Profile::Slim, vcpus: None },
+            Item { platform: ios, form_factor: Some(phone), profile: Profile::Default, vcpus: None },
         ];
         let a = judged(&host(64, 59.0, true, 16, 2.0, None), &mixed);
         assert_eq!(a.predicted.costs.len(), 2, "one line per profile");
@@ -807,6 +836,7 @@ mod tests {
             (Profile::named(Some("slim")), Profile::named(Some("automobile")), Profile::named(None)),
             (Profile::Slim, Profile::Default, Profile::Default)
         );
+        assert_eq!(Profile::named(Some("slim-wallpaper")), Profile::Slim);
     }
 
     #[test]
@@ -827,7 +857,7 @@ mod tests {
         let mac64 = host(64, 59.0, false, 16, 2.0, None);
         // (host, items, verdict, admissible, a fragment of the first reason)
         let cases: Vec<(HostState, Vec<Item>, Verdict, usize, &str)> = vec![
-            // 3 x 3.764 GB of 68.7 GB: 41% to 57%; load 2 + 7.5 = 9.5 under 24.
+            // 3 x 3.764 GB of 68.7 GB: 41% to 57%; load 2 + 7.5 = 9.5 under 48.
             (
                 mac64.clone(),
                 items(3, Android, Some(Phone)),
@@ -835,7 +865,7 @@ mod tests {
                 3,
                 "3 more Android phone devices would take memory used from 41% to 57%",
             ),
-            (mac64.clone(), items(3, Android, Some(Phone)), Verdict::Admit, 3, "the 1-minute load from 2.00 to 9.50 (limit 24.00)"),
+            (mac64.clone(), items(3, Android, Some(Phone)), Verdict::Admit, 3, "the 1-minute load from 2.00 to 9.50 (limit 48.00)"),
             // 32 GiB: each phone is 11% of it: 42% to 86% at 4 (hold at 85), 97% at 5 (backoff at 95).
             (host(32, 58.0, false, 16, 2.0, None), items(3, Android, Some(Phone)), Verdict::Admit, 3, "from 42% to 75%"),
             (
@@ -852,10 +882,10 @@ mod tests {
                 3,
                 "at or above the backoff limit 95%",
             ),
-            // Load: 4 CPUs at 2.0, limit 6.0; one phone adds 2.5 (4.5), two 5.0 (7.0).
-            (host(64, 59.0, false, 4, 2.0, None), items(1, Android, Some(Phone)), Verdict::Admit, 1, "load from 2.00 to 4.50"),
+            // Load: 2 CPUs at 2.0, limit 6.0; one phone adds 2.5 (4.5), two 5.0 (7.0).
+            (host(64, 59.0, false, 2, 2.0, None), items(1, Android, Some(Phone)), Verdict::Admit, 1, "load from 2.00 to 4.50"),
             (
-                host(64, 59.0, false, 4, 2.0, None),
+                host(64, 59.0, false, 2, 2.0, None),
                 items(2, Android, Some(Phone)),
                 Verdict::Hold,
                 1,
@@ -901,9 +931,26 @@ mod tests {
     }
 
     #[test]
+    fn idle_cpus_admit_as_many_boots_as_fit_in_them() {
+        let phone = Some(FormFactor::Phone);
+        let mut h = host(256, 80.0, false, 16, 84.0, None);
+        assert_eq!(judged(&h, &items(1, Platform::Android, phone)).verdict, Verdict::Hold, "no idle time read");
+        // 45% of 16 CPUs is 7.2 cores: two boots of 2.5 fit, three don't.
+        h.idle_pct = Some(Steady::new(45.0));
+        h.now = Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 48.0 };
+        let one = judged(&h, &items(1, Platform::Android, phone));
+        assert_eq!(one.verdict, Verdict::Admit, "{:?}", one.reasons);
+        assert!(one.reasons[0].contains("from 84.00 to 86.50 (limit 48.00, but the CPUs are 45% idle"), "{:?}", one.reasons);
+        assert_eq!(one.predicted.cpu_idle_pct, Some(Span { now: 45.0, after: 29.4 }));
+        let three = judged(&h, &items(3, Platform::Android, phone));
+        assert_eq!((three.verdict, three.predicted.admissible), (Verdict::Hold, 2));
+        assert!(three.reasons[0].ends_with("the CPUs are 45% idle and booting takes 47%"), "{:?}", three.reasons);
+    }
+
+    #[test]
     fn the_prediction_has_the_numbers() {
         let mut it = items(2, Platform::Android, Some(FormFactor::Phone));
-        it.push(Item { platform: Platform::Ios, form_factor: Some(FormFactor::Tablet), profile: Profile::Default });
+        it.push(Item { platform: Platform::Ios, form_factor: Some(FormFactor::Tablet), profile: Profile::Default, vcpus: None });
         let a = judged(&host(64, 59.0, true, 16, 2.0, None), &it);
         let p = &a.predicted;
         assert_eq!(p.subject, "3 more devices");
@@ -913,7 +960,7 @@ mod tests {
         );
         assert_eq!((p.boot_cpu_pct, p.idle_cpu_pct), (780.0, 16.4));
         assert_eq!((p.boot_memory_bytes, p.idle_memory_bytes), ((2 * 3764 + 3500) * MB, (2 * 2800 + 2900) * MB));
-        assert_eq!(p.load, Some(LoadSpan { now: 2.0, after: 9.8, limit: 24.0 }));
+        assert_eq!(p.load, Some(LoadSpan { now: 2.0, after: 9.8, limit: 48.0 }));
         let avail = p.memory_available_bytes.expect("Linux");
         assert_eq!(avail.now - avail.after, p.boot_memory_bytes as f64);
         assert_eq!(a.verdict, Verdict::Admit);
@@ -964,11 +1011,11 @@ mod tests {
     fn at_most_k_devices_boot_at_once_and_the_rest_cost_their_idle() {
         use FormFactor::Phone;
         use Platform::Android;
-        // 16 CPUs at load 2 (limit 24), 256 GiB: 20 phones at 2.5 booting cores each.
+        // 16 CPUs at load 2 (limit 48), 256 GiB: 20 phones at 2.5 booting cores each.
         let h = host(256, 80.0, false, 16, 2.0, None);
         let twenty = items(20, Android, Some(Phone));
         let all_at_once = judged(&h, &twenty);
-        assert_eq!((all_at_once.predicted.admissible, all_at_once.verdict), (8, Verdict::Hold), "N x boot: 2 + 8 x 2.5 = 22");
+        assert_eq!((all_at_once.predicted.admissible, all_at_once.verdict), (18, Verdict::Hold), "N x boot: 2 + 18 x 2.5 = 47");
         // At most 4 at a time: 4 x 2.5 booting + 16 x 0.059 idle = 10.94 over the load of 2.
         let four = admit(&h, &twenty, 4, seed, &Limits::default());
         assert_eq!((four.predicted.admissible, four.verdict), (20, Verdict::Admit), "{:?}", four.reasons);
@@ -987,7 +1034,7 @@ mod tests {
         assert!(six.reasons[0].contains("at most 2 booting at once"), "{:?}", six.reasons);
     }
 
-    struct FakeClock(Cell<Duration>);
+    pub(crate) struct FakeClock(pub(crate) Cell<Duration>);
 
     impl Clock for FakeClock {
         fn elapsed(&self) -> Duration {

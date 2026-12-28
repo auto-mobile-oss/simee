@@ -1,0 +1,117 @@
+// The APK as an installed app: what the package manager says about it.
+package simee.host
+
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.content.pm.PackageParser
+import android.content.pm.ParceledListSlice
+import android.content.pm.ProviderInfo
+import android.content.pm.ResolveInfo
+import android.content.pm.pkg.FrameworkPackageUserState
+import java.io.File
+
+/** The installed app, as the package manager would describe it, from its own manifest. */
+class App(apk: File, data: File, private val allowed: Permissions) {
+  private val pkg = PackageParser().parsePackage(apk, 0)
+  private val state = FrameworkPackageUserState.DEFAULT
+  val info: ApplicationInfo =
+    PackageParser.generateApplicationInfo(pkg, FLAGS, state, 0).apply {
+      sourceDir = apk.path
+      publicSourceDir = apk.path
+      dataDir = data.path
+      credentialProtectedDataDir = data.path
+      deviceProtectedDataDir = data.path
+      nativeLibraryDir = File(data, "lib").path
+      uid = android.os.Process.myUid()
+      processName = processName ?: packageName
+      flags = flags or ApplicationInfo.FLAG_INSTALLED
+    }
+  val name: String = pkg.packageName
+
+  /** The permissions the manifest asks for, and those it defines. */
+  val requested: List<String> = pkg.requestedPermissions
+  val permissions = pkg.permissions.associate { it.info.name to it.info }
+  private val activities = pkg.activities.map { PackageParser.generateActivityInfo(it, FLAGS, state, 0).own() }
+  private val receivers = pkg.receivers.map { PackageParser.generateActivityInfo(it, FLAGS, state, 0).own() }
+  private val services = pkg.services.map { PackageParser.generateServiceInfo(it, FLAGS, state, 0).own() }
+  val providers: List<ProviderInfo> = pkg.providers.map { PackageParser.generateProviderInfo(it, FLAGS, state, 0).own() }
+
+  private fun <T : android.content.pm.ComponentInfo> T.own(): T = apply { applicationInfo = info }
+
+  fun activity(c: ComponentName) = activities.find { it.name == c.className }
+
+  /** This app's activities an intent reaches: the one it names, or those with a filter for it. */
+  fun resolve(intent: Intent, type: String?): List<ActivityInfo> {
+    intent.component?.let { return if (it.packageName == name) listOfNotNull(activity(it)) else emptyList() }
+    if (intent.`package` != null && intent.`package` != name) return emptyList()
+    return pkg.activities.filter { a -> a.intents.any { it.match(intent.action, type ?: intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 } }
+      .mapNotNull { a -> activities.find { it.name == a.info.name } }
+  }
+
+  /** The service of this app's an intent names or reaches. */
+  fun service(intent: Intent): android.content.pm.ServiceInfo? {
+    intent.component?.let { c -> return if (c.packageName == name) services.find { it.name == c.className } else null }
+    if (intent.`package` != name) return null
+    return pkg.services.firstOrNull { s -> s.intents.any { it.match(intent.action, intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 } }?.let { s -> services.find { it.name == s.info.name } }
+  }
+
+  /** The receivers in the manifest a broadcast from this app reaches, with their priority: only one sent to the app itself reaches any. */
+  fun receivers(intent: Intent, type: String?): List<Pair<ActivityInfo, Int>> {
+    intent.component?.let { c -> return if (c.packageName == name) receivers.filter { it.name == c.className }.map { it to 0 } else emptyList() }
+    if (intent.`package` != name) return emptyList()
+    return pkg.receivers.mapNotNull { r ->
+      val met = r.intents.filter { it.match(intent.action, type ?: intent.type, intent.scheme, intent.data, intent.categories, "host") >= 0 }
+      receivers.find { it.name == r.info.name }?.takeIf { met.isNotEmpty() }?.let { it to met.maxOf { f -> f.priority } }
+    }
+  }
+
+  /** The activity a launcher's icon starts. */
+  fun launcher(): String =
+    checkNotNull(resolve(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), null).firstOrNull()) { "no launcher activity" }.name
+
+  private fun resolved(a: Array<out Any?>) = resolve(a[0] as Intent, a[1] as String?).map { ResolveInfo().apply { activityInfo = it } }
+
+  /** The package manager's answers about this app. An unknown component is null: NameNotFoundException. */
+  val answers: Map<String, Answer> =
+    mapOf<String, Answer>(
+      "getApplicationInfo" to { a -> info.takeIf { a[0] == name } },
+      "getPackageInfo" to { a -> if (a[0] == name) packageInfo(a[1] as Long) else null },
+      "getActivityInfo" to { a -> activity(a[0] as ComponentName) },
+      "getReceiverInfo" to { a -> receivers.find { it.name == (a[0] as ComponentName).className } },
+      "getServiceInfo" to { a -> services.find { it.name == (a[0] as ComponentName).className } },
+      "getProviderInfo" to { a -> providers.find { it.name == (a[0] as ComponentName).className } },
+      "resolveIntent" to { a -> resolved(a).firstOrNull() },
+      "queryIntentActivities" to { a -> ParceledListSlice(resolved(a)) },
+      "getSdkSandboxPackageName" to { _ -> "com.android.sdksandbox" },
+      "getPackagesForUid" to { _ -> arrayOf(name) },
+      "getPackageUid" to { _ -> info.uid },
+      "hasSystemFeature" to { a -> a[0] == PackageManager.FEATURE_TOUCHSCREEN },
+    ) + allowed.packages + Properties(apk, name).answers
+
+  private fun packageInfo(flags: Long) =
+    android.content.pm.PackageInfo().also {
+      it.packageName = name
+      it.applicationInfo = info
+      it.versionName = pkg.mVersionName
+      it.setLongVersionCode(pkg.longVersionCode)
+      it.activities = activities.toTypedArray()
+      it.providers = providers.toTypedArray()
+      it.services = services.toTypedArray()
+      it.receivers = receivers.toTypedArray()
+      if (flags and PackageManager.GET_PERMISSIONS.toLong() != 0L) {
+        it.permissions = permissions.values.toTypedArray()
+        it.requestedPermissions = requested.toTypedArray()
+        it.requestedPermissionsFlags = IntArray(requested.size) { i ->
+          val granted = if (allowed.check(requested[i]) == 0) android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED else 0
+          android.content.pm.PackageInfo.REQUESTED_PERMISSION_REQUIRED or granted
+        }
+      }
+    }
+
+  companion object {
+    const val FLAGS = PackageManager.GET_META_DATA or PackageManager.GET_SHARED_LIBRARY_FILES
+  }
+}

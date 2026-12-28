@@ -15,7 +15,7 @@ struct Fake {
 impl Target for Fake {
     fn read(&mut self, _: Option<&str>) -> Result<Reading, String> {
         self.reads += 1;
-        Ok(Reading { tree: self.tree.clone(), source: "fake", scale: None })
+        Ok(Reading { tree: self.tree.clone(), source: "fake", scale: None, covered: None })
     }
 
     fn capture(&mut self) -> Result<Frame, String> {
@@ -506,4 +506,36 @@ fn the_keyboard_is_left_out_of_an_audit_unless_asked_for() {
     let all = run(&mut fake(), &p, &dir("kb")).expect("audit");
     assert!(in_keyboard(&all) > 20, "Gboard's keys: {all}");
     assert!(options(&json!({"include_keyboard": "yes"})).is_err());
+}
+
+/// #5138: the keyboard is out of the tree, and its pixels are still in the screenshot.
+#[test]
+fn text_behind_the_keyboard_is_not_evaluated_for_contrast() {
+    let (tree, _) = tree_with_a_window_above_the_keyboard();
+    struct Covering(Sourced, Option<std::collections::HashSet<String>>);
+    impl Target for Covering {
+        fn read(&mut self, app: Option<&str>) -> Result<Reading, String> {
+            self.0.read(app).map(|r| Reading { covered: self.1.clone(), ..r })
+        }
+        fn capture(&mut self) -> Result<Frame, String> {
+            self.0.capture()
+        }
+        fn scale(&mut self) -> Option<f64> {
+            self.0.scale()
+        }
+    }
+    let audit = |source, covered| {
+        let d = Sourced(Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 }, source);
+        let p = json!({"rules": ["insufficient-contrast"], "fail_on": "never"});
+        run(&mut Covering(d, covered), &p, &dir("kb-contrast")).expect("audit")["not_evaluated"].to_string()
+    };
+    fn ids(n: &A11yNode) -> Vec<String> {
+        std::iter::once(n.id.clone()).chain(n.children.iter().flat_map(ids)).collect()
+    }
+    let all = || Some(ids(&tree).into_iter().collect());
+    assert!(audit(SERVER, all()).contains("under the keyboard or another window"));
+    assert!(!audit(SERVER, Some(Default::default())).contains("keyboard"));
+    // A dump that couldn't ask the window manager says so; iOS's reader has nothing to say.
+    assert!(audit(sim_android::a11y::SOURCE_DUMP, None).contains("isn't known"));
+    assert!(!audit("axserver", None).contains("keyboard"));
 }

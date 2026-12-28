@@ -8,8 +8,9 @@
 //!   more attempts, `retry_delay_ms` apart. A step's `expect` is checked against the text of the
 //!   attempt's results (their compact JSON, one per call, joined by newlines); a miss is a failure.
 //! - A step's `expectations` are checked after its calls and `expect`, in order, through the port:
-//!   `elementVisible` is a [`Resolve::Wait`] (`timeoutMs`, else [`DEFAULT_EXPECTATION_TIMEOUT_MS`]).
-//!   An unsupported or unknown `type` fails the step by name. Each result is recorded beside the
+//!   `elementVisible`, `elementAbsent`, `textEquals` and `textContains` are each a [`Resolve::Wait`]
+//!   (`timeoutMs`, else [`DEFAULT_EXPECTATION_TIMEOUT_MS`]). Any other `type` is recorded as not
+//!   evaluated and the step goes on, as in AutoMobile. Each result is recorded beside the
 //!   step's calls.
 //! - `expectation: fail` inverts the step's outcome after its retries: a failure passes (recorded
 //!   as `expected_failure`) and a pass fails. An interrupted step stays interrupted.
@@ -18,7 +19,8 @@
 //!   (`screenshot`, or `observe`) goes through the step's port first; a failed capture is recorded
 //!   beside the step, never as the run's error.
 //! - The cancel flag is read before each step, so the step in progress finishes and is recorded,
-//!   then the run ends `canceled`.
+//!   then the run ends `canceled`. A port may cut the step itself (`PortError::Interrupted`: the
+//!   step is `interrupted`, never `passed`, and its error says whether its calls went out).
 //! - A port answering [`PortError::Interrupted`] (the device went away, the lease was lost) ends
 //!   the run `interrupted` with no retry. A run is never resumed: plans aren't idempotent.
 //! - `${name}` in a call's strings is replaced from [`RunOptions::params`]; an unknown name stays
@@ -30,21 +32,22 @@
 //!   device: a false one records the step `skipped` with a `skip_reason`, and no call goes out. A
 //!   plan whose `requires:` ([`RunOptions::requires`]) the device doesn't satisfy ends the run
 //!   `skipped` with no steps.
-//! - The record never holds typed text (a `type` call's `text` reads `[redacted]`) or the value of a
+//! - The record never holds typed text (a call's content arguments, the list of `sim_core::redact`, read
+//!   like `[redacted] (7 bytes)`) or the value of a
 //!   secret parameter, in an argument or an error. A secret named by a placeholder (`${KEY}`) that
 //!   no parameter answers redacts every parameter value, so a name that can't be read fails safe.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use std::collections::VecDeque;
 
 use sim_core::broker::requirement::Requirement;
 
-use super::cond::{DeviceFacts, check_requirement};
-use super::{Call, MappedStep, Resolve};
+use super::cond::{DeviceFacts, Guard, When, check_requirement};
+use super::{Call, MappedStep, Resolve, Shown};
 
 /// How long an `elementVisible` expectation waits without a `timeoutMs`: AutoMobile's default for
 /// `observe`'s `waitFor`, which it runs an expectation through.
@@ -80,6 +83,41 @@ pub trait StepPort {
     fn resolve(&mut self, _resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
         Ok(())
     }
+
+    /// Told once before a step's first attempt: a port that counts what the step has sent (across
+    /// its retries and its calls) starts again. The default ignores it.
+    fn step_started(&mut self) {}
+
+    /// The failure capture (`method` is the [`Capture`]'s): a read whose own failure never fails
+    /// the run. The default is a plain call.
+    fn capture(&mut self, method: &str) -> Result<Value, PortError> {
+        self.call(method, Value::Object(Map::new()))
+    }
+
+    /// Told before each call of a step which calls come just before and after it in the same step
+    /// (their methods): a port that does something around a call (waits, reads, retries) needs to
+    /// know it is one of a gesture's taps, such as a double tap's two, which must go out inside the
+    /// platform's double-tap window. The default ignores it.
+    fn surrounded_by(&mut self, _previous: Option<&str>, _next: Option<&str>) {}
+
+    /// Runs a swipe or scroll that has a `lookFor` (#4461): the port sends as many `method` swipes
+    /// as it takes for the element to show, and answers what the step answers. `resolve` is the
+    /// call's [`Resolve::Gesture`]. The default can't search, and says so.
+    fn search(&mut self, _method: &str, _resolve: &Resolve) -> Searched {
+        Searched {
+            outcome: Err(PortError::Failed("this device can't run `lookFor`: it has no way to scroll and read the screen".into())),
+            swipes: 0,
+        }
+    }
+}
+
+/// What a `lookFor` search did: how many swipes it sent (the record shows one call with that count,
+/// not one per swipe, whether the search found the element or not), and the step's answer or why it
+/// has none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Searched {
+    pub outcome: Result<Value, PortError>,
+    pub swipes: u32,
 }
 
 /// Time, injected so a test runs on a clock it moves.
@@ -190,6 +228,8 @@ pub struct StepRecord {
     pub skip_reason: Option<String>,
     /// The included plan file the step came from; `None` for the plan itself.
     pub source: Option<String>,
+    /// The step's parameters nothing read ([`MappedStep::ignored`]): the step ran without them.
+    pub ignored: Vec<String>,
 }
 
 /// One device's pass through a `criticalSection`.
@@ -532,12 +572,30 @@ fn new_record(step: &MappedStep, start_ms: u64) -> StepRecord {
         section: None,
         skip_reason: None,
         source: step.source.clone(),
+        ignored: step.ignored.clone(),
     }
 }
 
-/// Why a step's guards keep it from running, or `None` when they all hold.
+/// Why a step's guards keep it from running, or `None` when they all hold. A guard with a `${name}`
+/// that has no value keeps nothing back here: the step runs into [`no_value`], which fails it.
 fn unmet(step: &MappedStep, opts: &RunOptions, last: &str) -> Option<String> {
-    step.guards.iter().find_map(|g| g.unmet(&opts.facts, last))
+    if guard_without_value(step, &opts.params).is_some() {
+        return None;
+    }
+    step.guards.iter().find_map(|g| match g {
+        Guard::When(w) => {
+            let text = |t: &Option<String>| t.as_ref().map(|t| fill(t, &opts.params));
+            let w = When { contains: text(&w.contains), not_contains: text(&w.not_contains), ..w.clone() };
+            Guard::When(w).unmet(&opts.facts, last)
+        }
+        Guard::Requires { .. } => g.unmet(&opts.facts, last),
+    })
+}
+
+/// The first `${name}` of a step's `when` texts that no parameter fills.
+fn guard_without_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<String> {
+    let mut whens = step.guards.iter().filter_map(|g| if let Guard::When(w) = g { Some(w) } else { None });
+    whens.find_map(|w| w.texts().find_map(|t| first_unfilled(t, params)))
 }
 
 /// The record of a step that did not run.
@@ -567,6 +625,7 @@ fn run_step(
         return rec;
     };
     let mut last: Result<(), PortError> = Ok(());
+    port.step_started();
     for attempt in 0..=step.retries {
         if attempt > 0 && opts.retry_delay_ms > 0 {
             clock.sleep_ms(opts.retry_delay_ms);
@@ -603,7 +662,7 @@ fn run_step(
                 PortError::Failed(_) => StepStatus::Failed,
             };
             if rec.status == StepStatus::Failed && opts.screenshots_on_failure {
-                match port.call(opts.capture.method(), Value::Object(Map::new())) {
+                match port.capture(opts.capture.method()) {
                     Ok(v) => rec.capture = Some(redactor.value(&v)),
                     Err(e) => rec.capture_error = Some(redactor.text(e.message())),
                 }
@@ -631,8 +690,22 @@ fn attempt_once(
     results: &mut Vec<ExpectationRecord>,
     last_output: &mut String,
 ) -> Result<(), PortError> {
+    if let Some(name) = no_value(step, &opts.params) {
+        return Err(PortError::Failed(format!("`${{{name}}}` has no value: give `{name}` in the run's parameters")));
+    }
     let mut output = Vec::new();
-    for c in &step.calls {
+    for (i, c) in step.calls.iter().enumerate() {
+        port.surrounded_by(i.checked_sub(1).map(|j| step.calls[j].method), step.calls.get(i + 1).map(|n| n.method));
+        if let Some(Resolve::Gesture { look_for: Some(_), .. }) = &c.resolve {
+            let r = filled(c.resolve.as_ref().expect("a gesture"), &opts.params);
+            let found = port.search(c.method, &r);
+            let Resolve::Gesture { direction, look_for, .. } = &r else { unreachable!("filled keeps the variant") };
+            // The record shows what was tried, found or not, with a secret in `lookFor` redacted.
+            let args = json!({"direction": direction, "lookFor": look_for, "swipes": found.swipes});
+            calls.push(CallRecord { method: c.method.to_string(), args: redactor.call_args(c.method, &args) });
+            output.push(found.outcome?.to_string());
+            continue;
+        }
         let args = send(c, opts, port)?;
         calls.push(CallRecord { method: c.method.to_string(), args: redactor.call_args(c.method, &args) });
         output.push(port.call(c.method, args)?.to_string());
@@ -640,15 +713,16 @@ fn attempt_once(
     *last_output = output.join("\n");
     if let Some(e) = &step.expect {
         let text = output.join("\n");
-        if let Some(want) = &e.contains
+        let filled = |t: &Option<String>| t.as_ref().map(|t| fill(t, &opts.params));
+        if let Some(want) = filled(&e.contains)
             && !text.contains(want.as_str())
         {
-            return Err(PortError::Failed(format!("expected the output to contain `{}`", redactor.text(want))));
+            return Err(PortError::Failed(format!("expected the output to contain `{}`", redactor.text(&want))));
         }
-        if let Some(not) = &e.not_contains
+        if let Some(not) = filled(&e.not_contains)
             && text.contains(not.as_str())
         {
-            return Err(PortError::Failed(format!("expected the output not to contain `{}`", redactor.text(not))));
+            return Err(PortError::Failed(format!("expected the output not to contain `{}`", redactor.text(&not))));
         }
     }
     for expectation in &step.expectations {
@@ -662,6 +736,7 @@ fn attempt_once(
         results.push(ExpectationRecord { label: redactor.text(&label), passed: outcome.is_ok(), error });
         match outcome {
             Ok(()) => {}
+            Err(ExpectationError::Unsupported(_)) => {}
             Err(ExpectationError::Unmet(_) | ExpectationError::Invalid(_)) => {
                 let n = results.len();
                 let msg = results[n - 1].error.clone().unwrap_or_default();
@@ -676,8 +751,10 @@ fn attempt_once(
 enum ExpectationError {
     /// The device doesn't show what the expectation wants.
     Unmet(String),
-    /// The expectation can't be checked: malformed, unknown or unsupported.
+    /// The expectation is malformed.
     Invalid(String),
+    /// Its type is one nothing evaluates: noted, and the step goes on.
+    Unsupported(String),
     /// The port failed for a reason that ends the run.
     Port(PortError),
 }
@@ -687,6 +764,7 @@ impl ExpectationError {
         match self {
             ExpectationError::Unmet(m) => format!("(`{label}`) failed: {m}"),
             ExpectationError::Invalid(m) => format!("(`{label}`) can't be checked: {m}"),
+            ExpectationError::Unsupported(m) => format!("(`{label}`) was not evaluated: {m}"),
             ExpectationError::Port(e) => format!("(`{label}`) failed: {}", e.message()),
         }
     }
@@ -701,6 +779,9 @@ fn describe(v: &Value) -> String {
             out.push_str(&format!(" {k}={v}"));
         }
     }
+    if let Some(text) = o.get("text") {
+        out.push_str(&format!(" text={text}"));
+    }
     out
 }
 
@@ -711,35 +792,124 @@ fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), Expectati
         return Err(ExpectationError::Invalid("an expectation needs a string `type`".into()));
     };
     match kind {
-        "elementVisible" => {
+        "elementVisible" | "elementAbsent" | "textEquals" | "textContains" => {
+            let by_text = kind.starts_with("text");
             let selector = match o.get("selector") {
-                Some(Value::Object(m)) if !m.is_empty() => m.clone(),
-                _ => return Err(ExpectationError::Invalid("`elementVisible` needs a `selector` mapping".into())),
+                Some(Value::Object(m)) if by_text || !m.is_empty() => m.clone(),
+                None if by_text => Map::new(),
+                _ => return Err(ExpectationError::Invalid(format!("`{kind}` needs a `selector` mapping"))),
             };
+            let mut shown = None;
+            if by_text {
+                if selector.contains_key("text") {
+                    return Err(ExpectationError::Invalid(format!("`{kind}` takes the expected value in `text`, not `selector.text`")));
+                }
+                let Some(text) = o.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) else {
+                    return Err(ExpectationError::Invalid(format!("`{kind}` needs a non-empty `text`")));
+                };
+                shown = Some(Shown { text: text.to_owned(), exact: kind == "textEquals" });
+            }
+            let gone = kind == "elementAbsent";
             let timeout_ms = match o.get("timeoutMs") {
                 None => DEFAULT_EXPECTATION_TIMEOUT_MS,
                 Some(t) => t.as_u64().ok_or_else(|| ExpectationError::Invalid("`timeoutMs` is a number of milliseconds".into()))?,
             };
-            match port.resolve(&Resolve::Wait { selector, timeout_ms }, &mut Map::new()) {
+            match port.resolve(&Resolve::Wait { selector, timeout_ms, gone, shown }, &mut Map::new()) {
                 Ok(()) => Ok(()),
-                Err(PortError::Failed(m)) => Err(ExpectationError::Unmet(format!("not visible after {timeout_ms}ms: {m}"))),
+                Err(PortError::Failed(m)) => {
+                    let still = if gone { "still visible" } else { "not visible" };
+                    Err(ExpectationError::Unmet(format!("{still} after {timeout_ms}ms: {m}")))
+                }
                 Err(e @ PortError::Interrupted(_)) => Err(ExpectationError::Port(e)),
             }
         }
-        "hasAccessibilityIssues" => {
-            Err(ExpectationError::Invalid("`hasAccessibilityIssues` is unsupported: simee has no accessibility audit yet".into()))
-        }
-        other => Err(ExpectationError::Invalid(format!("unknown expectation type `{other}`"))),
+        other => Err(ExpectationError::Unsupported(format!(
+            "type `{other}` is not supported (supported: elementVisible, elementAbsent, textEquals, textContains)"
+        ))),
     }
+}
+
+/// The first `${name}` in what a step sends or checks that no parameter fills (#4855): the step would
+/// type or look for the placeholder itself.
+fn no_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<String> {
+    let map = |m: &Map<String, Value>| m.values().find_map(|v| unfilled(v, params));
+    step.calls
+        .iter()
+        .find_map(|c| {
+            map(&c.args).or_else(|| match c.resolve.as_ref()? {
+                Resolve::Element { selector, .. } | Resolve::Wait { selector, .. } | Resolve::ShapeBounds { selector } => map(selector),
+                Resolve::Gesture { direction, container, look_for, .. } => {
+                    first_unfilled(direction, params).or_else(|| container.iter().chain(look_for).find_map(map))
+                }
+                // Numbers of the screen's size: `args` holds them.
+                Resolve::Points { .. } => None,
+            })
+        })
+        .or_else(|| step.expectations.iter().find_map(|e| unfilled(e, params)))
+        .or_else(|| step.expect.iter().flat_map(|e| e.contains.iter().chain(&e.not_contains)).find_map(|t| first_unfilled(t, params)))
+        .or_else(|| guard_without_value(step, params))
+}
+
+fn unfilled(v: &Value, params: &BTreeMap<String, String>) -> Option<String> {
+    match v {
+        Value::String(s) => first_unfilled(s, params),
+        Value::Array(a) => a.iter().find_map(|x| unfilled(x, params)),
+        Value::Object(o) => o.values().find_map(|x| unfilled(x, params)),
+        _ => None,
+    }
+}
+
+/// The first placeholder of `s` named like a parameter (letters, digits, `_`, `-` and `.`) with no value.
+fn first_unfilled(s: &str, params: &BTreeMap<String, String>) -> Option<String> {
+    s.split("${").skip(1).filter_map(|tail| tail.split_once('}')).map(|(name, _)| name).find_map(|name| {
+        let named = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        (named && !params.contains_key(name)).then(|| name.to_owned())
+    })
 }
 
 /// The arguments a call goes out with: placeholders filled, then the port's resolution.
 fn send(c: &Call, opts: &RunOptions, port: &mut dyn StepPort) -> Result<Value, PortError> {
     let Value::Object(mut args) = substitute(&Value::Object(c.args.clone()), &opts.params) else { unreachable!("an object stays one") };
     if let Some(r) = &c.resolve {
-        port.resolve(r, &mut args)?;
+        port.resolve(&filled(r, &opts.params), &mut args)?;
     }
     Ok(Value::Object(args))
+}
+
+/// What the port resolves (an element's selector, a gesture's `direction`, `container` and `lookFor`)
+/// with its `${name}` placeholders filled.
+fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
+    let map = |m: &Map<String, Value>| match substitute(&Value::Object(m.clone()), params) {
+        Value::Object(o) => o,
+        _ => unreachable!("an object stays one"),
+    };
+    match r {
+        Resolve::Element { selector, stable, retry, checked, field, search_ms } => Resolve::Element {
+            selector: map(selector),
+            stable: *stable,
+            retry: *retry,
+            checked: *checked,
+            field: *field,
+            search_ms: *search_ms,
+        },
+        Resolve::Wait { selector, timeout_ms, gone, shown } => Resolve::Wait {
+            selector: map(selector),
+            timeout_ms: *timeout_ms,
+            gone: *gone,
+            shown: shown.as_ref().map(|s| Shown { text: fill(&s.text, params), exact: s.exact }),
+        },
+        Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
+        Resolve::Points { space } => Resolve::Points { space: *space },
+        Resolve::Gesture { direction, container, screen, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
+            direction: fill(direction, params),
+            container: container.as_ref().map(map),
+            screen: *screen,
+            look_for: look_for.as_ref().map(map),
+            max_swipes: *max_swipes,
+            max_time_ms: *max_time_ms,
+            max_unchanged: *max_unchanged,
+        },
+    }
 }
 
 /// `v` with each `${name}` of a string replaced by its parameter.
@@ -815,16 +985,24 @@ impl Redactor {
             Value::String(s) => Value::String(self.text(s)),
             Value::Array(a) => Value::Array(a.iter().map(|x| self.value(x)).collect()),
             Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), self.value(x))).collect()),
+            // A parameter that fills a number or a flag is one by now (#5124).
+            Value::Number(_) | Value::Bool(_) if self.secrets.iter().any(|s| s.trim().parse::<Value>().is_ok_and(|s| s == *v)) => {
+                Value::String(REDACTED.to_string())
+            }
             other => other.clone(),
         }
     }
 
     fn call_args(&self, method: &str, args: &Value) -> Value {
+        // The same list as the audit log's and a recording's export, so a method's typed or
+        // delivered text stays out of the record whichever step made the call.
         let mut v = self.value(args);
-        if method == "type"
-            && let Some(t) = v.get_mut("text")
-        {
-            *t = Value::String(REDACTED.to_string());
+        if let Some(fields) = v.as_object_mut() {
+            for name in sim_core::redact::content_fields(method) {
+                if let Some(field) = fields.get_mut(*name).filter(|f| !f.is_null()) {
+                    *field = Value::String(REDACTED.to_string());
+                }
+            }
         }
         v
     }

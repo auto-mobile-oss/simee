@@ -59,18 +59,22 @@ impl Adb {
     }
 }
 
+/// What an emulated CPU's `model name` starts with: simee's own (`emu_x86cpu`'s brand string), and QEMU's TCG, which `emu`
+/// runs with `-cpu max`.
+const EMULATED: [&str; 2] = ["simee virtual x86-64 CPU", "QEMU TCG CPU"];
+
 /// Whether the guest's CPU is emulated, from its first `model name` line (`/proc/cpuinfo`): only
-/// QEMU's TCG names itself "QEMU TCG CPU ..." (emu runs it with `-cpu max`). A KVM guest runs the
+/// simee's own CPU and QEMU's TCG name themselves so. A KVM guest runs the
 /// host's model (`-cpu host`), or on a generic CPU says "QEMU Virtual CPU", which is not TCG. Nothing
-/// else in cpuinfo tells TCG from KVM (`hypervisor` is set in both), so this stays narrow: a guest
+/// else in cpuinfo tells an emulated CPU from KVM (`hypervisor` is set in both), so this stays narrow: a guest
 /// whose line says something else counts as accelerated. `None` when there is no line (an arm64 guest).
 pub fn cpu_emulated(cpuinfo: &str) -> Option<bool> {
     let model = cpuinfo.lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, m)| m.trim()))?;
-    Some(model.starts_with("QEMU TCG CPU"))
+    Some(EMULATED.iter().any(|name| model.starts_with(name)))
 }
 
 impl Adb {
-    /// Whether this device's guest runs in software mode (TCG), asked of the guest, not the host:
+    /// Whether this device's guest runs in software mode (simee's own x86-64 CPU or QEMU's TCG), asked of the guest, not the host:
     /// `-accel off` on a KVM host is software, and a client that can't open `/dev/kvm` can still
     /// talk to a KVM guest (#4389). A guest that can't say counts as accelerated.
     pub fn software_guest(&self) -> bool {
@@ -195,7 +199,7 @@ fn anr_name(process: &str) -> String {
 /// The note of a boot that waited out `process`'s ANR dialog, which cleared after `waited_s`.
 pub fn boot_anr_waited(process: &str, waited_s: f64) -> String {
     format!(
-        "{} after boot: waited it out; its \"isn't responding\" dialog cleared after {waited_s:.1}s (the host was likely CPU-starved during boot)",
+        "{} after boot: waited it out; its \"isn't responding\" dialog cleared after {waited_s:.1}s (the host's CPU or disk was likely too slow for the boot)",
         anr_name(process)
     )
 }
@@ -204,9 +208,9 @@ pub fn boot_anr_waited(process: &str, waited_s: f64) -> String {
 /// the device is running, but the dialog takes its input.
 pub fn boot_anr_up(process: &str, waited_s: f64) -> String {
     format!(
-        "{} after boot: host was CPU-starved; its \"isn't responding\" dialog was still up after waiting {waited_s:.0}s. \
+        "{} after boot: the host's CPU or disk was too slow for it; its \"isn't responding\" dialog was still up after waiting {waited_s:.0}s. \
          The device is running, but the dialog takes every tap and key: answer it (Wait keeps {process} running), or shut the \
-         device down and boot it on a less loaded host",
+         device down and boot it with fewer others at once",
         anr_name(process)
     )
 }
@@ -218,6 +222,7 @@ mod tests {
     #[test]
     fn the_cpu_model_says_whether_the_guest_is_emulated() {
         assert_eq!(cpu_emulated("model name\t: QEMU TCG CPU version 2.5+\n"), Some(true));
+        assert_eq!(cpu_emulated("model name\t: simee virtual x86-64 CPU\n"), Some(true));
         assert_eq!(cpu_emulated("model name\t: QEMU Virtual CPU version 2.5+\n"), Some(false), "a KVM guest on a generic CPU");
         assert_eq!(cpu_emulated("processor\t: 0\nmodel name\t: Intel(R) Xeon(R) CPU\n"), Some(false));
         assert_eq!(cpu_emulated(""), None);
@@ -318,7 +323,7 @@ mod tests {
         let e = wait_out_anr(|| Some(Some("com.android.systemui".to_owned())), Duration::from_millis(40), Duration::from_millis(5))
             .expect_err("still up");
         assert!(t.elapsed() >= Duration::from_millis(40) && t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
-        assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
+        assert!(e.starts_with("System UI ANR after boot: the host's CPU or disk was too slow for it;"), "{e}");
         assert!(e.contains("device is running") && e.contains("Wait keeps com.android.systemui running"), "{e}");
         assert!(boot_anr_up("com.example.app", 60.0).starts_with("ANR in com.example.app after boot"));
         assert!(boot_anr_waited("com.example.app", 2.04).contains("cleared after 2.0s"));

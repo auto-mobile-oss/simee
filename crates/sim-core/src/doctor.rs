@@ -109,6 +109,8 @@ pub struct Android {
     pub sdk_warnings: Vec<String>,
     pub avd_home: String,
     pub avd_home_exists: bool,
+    /// The usual AVD directory and how many it has, when simee looks in another.
+    pub avds_left: Option<(String, usize)>,
     pub adb: Option<Tool>,
     /// An adb server answers on its port; `None`: not asked.
     pub adb_server: Option<bool>,
@@ -117,6 +119,19 @@ pub struct Android {
     pub emu: Option<Emu>,
     /// The command that signs `emu` for Hypervisor.framework (macOS), from `emu_help::sign_hint`.
     pub sign_hint: Option<String>,
+    /// `None`: not asked (no SDK).
+    pub jdk: Option<JdkReport>,
+}
+
+/// The JDK simee builds its on-device programs with (#5575).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JdkReport {
+    /// The one in use (`Java 21.0.13 at /jdk/bin/java, from JAVA_HOME`).
+    pub used: Option<String>,
+    /// What is wrong with those tried before it: what named each, and the problem.
+    pub rejected: Vec<(String, String)>,
+    /// The `java` a shell runs instead: its version and path, or what is wrong with it.
+    pub other_on_path: Option<String>,
 }
 
 /// Xcode's first-run state.
@@ -128,6 +143,17 @@ pub struct Apple {
     pub core_simulator: Option<String>,
     /// The CoreSimulator the selected Xcode ships, when it could be read.
     pub xcode_core_simulator: Option<String>,
+    /// How many simulator helpers came with simee already built (#3666).
+    pub prebuilt_helpers: usize,
+}
+
+/// The permission an iOS audio capture needs (#4103).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioPermission {
+    /// The app holds Screen & System Audio Recording, which covers audio taps.
+    pub screen_access: bool,
+    /// The app macOS holds responsible for simee (`Terminal (com.apple.Terminal)`), when known.
+    pub app: Option<String>,
 }
 
 /// Free space on the volume holding something simee writes.
@@ -154,6 +180,8 @@ pub struct Facts {
     pub android: Android,
     /// Xcode's state; `None` off a Mac or with no Xcode selected.
     pub apple: Option<Apple>,
+    /// `None` off a Mac, or when it can't be read.
+    pub audio: Option<AudioPermission>,
     pub disk: Vec<Disk>,
     pub ports: Vec<Port>,
 }
@@ -184,15 +212,16 @@ pub fn findings(facts: &Facts) -> Vec<Finding> {
     let mut out = features(facts);
     android(facts, &mut out);
     apple(facts, &mut out);
+    audio(facts, &mut out);
     disk(facts, &mut out);
     ports(facts, &mut out);
     out
 }
 
-/// A count of findings by level.
-pub fn counts(findings: &[Finding]) -> Value {
+/// A count of findings by level, and whether the host is `ready`: no finding is a `fail`.
+pub fn summary(findings: &[Finding]) -> Value {
     let n = |l: Level| findings.iter().filter(|f| f.status == l).count();
-    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail)})
+    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail), "ready": n(Level::Fail) == 0})
 }
 
 /// The support matrix's verdict on each feature, with the fix for each that is off.
@@ -204,6 +233,9 @@ fn features(facts: &Facts) -> Vec<Finding> {
         .map(|s| {
             let id = s.id;
             let finding = format!("{}: {}", s.name, s.reason);
+            if s.on && id == "android" && support::no_kvm(host.kvm).is_some() {
+                return row("host", id, Level::Warn, finding, feature_fix(id, os, facts));
+            }
             if s.on {
                 return row("host", id, Level::Ok, finding, None);
             }
@@ -251,6 +283,37 @@ fn feature_fix(id: &str, os: HostOs, facts: &Facts) -> Option<Fix> {
     }
 }
 
+fn jdk(j: &JdkReport, os: HostOs, out: &mut Vec<Finding>) {
+    let install = match os {
+        HostOs::MacOs => "brew install --cask temurin@21",
+        HostOs::Windows => "winget install EclipseAdoptium.Temurin.21.JDK",
+        HostOs::Linux => "sudo apt-get install -y openjdk-21-jdk-headless   # Debian, Ubuntu",
+    };
+    let problems = |of: &[(String, String)]| of.iter().map(|(from, why)| format!("{from}: {why}")).collect::<Vec<_>>().join("; ");
+    let Some(used) = &j.used else {
+        let why = if j.rejected.is_empty() { "JAVA_HOME is unset and the PATH has no java".to_owned() } else { problems(&j.rejected) };
+        let finding =
+            format!("no working JDK, 11 or later ({why}): simee can't build what `observe` and settings changes run on the device");
+        out.push(row("android", "jdk", Level::Warn, finding, command(install)));
+        return;
+    };
+    out.push(row("android", "jdk", Level::Ok, used.clone(), None));
+    if !j.rejected.is_empty() {
+        let finding = format!("{}. simee uses {used}, other tools may fail", problems(&j.rejected));
+        out.push(row(
+            "android",
+            "jdk_skipped",
+            Level::Warn,
+            finding,
+            command("export JAVA_HOME=<a JDK>   # 11 or later, in your shell's profile"),
+        ));
+    }
+    if let Some(other) = &j.other_on_path {
+        let finding = format!("a shell runs another java ({other}): tools that ignore JAVA_HOME use that one");
+        out.push(row("android", "jdk_path", Level::Info, finding, None));
+    }
+}
+
 fn android(facts: &Facts, out: &mut Vec<Finding>) {
     let a = &facts.android;
     let os = facts.host.os.unwrap_or(HostOs::MacOs);
@@ -281,6 +344,20 @@ fn android(facts: &Facts, out: &mut Vec<Finding>) {
         ));
     }
 
+    if let Some((usual, n)) = &a.avds_left {
+        let avds = if *n == 1 { "1 AVD".to_owned() } else { format!("{n} AVDs") };
+        out.push(row(
+            "android",
+            "avds_elsewhere",
+            Level::Info,
+            format!("{avds} in {usual} aren't used, because the AVD home is {}: changing it moves no device", a.avd_home),
+            None,
+        ));
+    }
+
+    if let Some(j) = &a.jdk {
+        jdk(j, os, out);
+    }
     match &a.adb {
         None => out.push(row(
             "android",
@@ -440,6 +517,32 @@ fn apple(facts: &Facts, out: &mut Vec<Finding>) {
             None => out.push(unread(format!("CoreSimulator {sys} and the selected Xcode's {xc} can't be compared"))),
         },
     }
+    let helpers = match a.prebuilt_helpers {
+        0 => "simee builds its simulator helpers on first use, with this Xcode's compilers and simulator SDKs".to_owned(),
+        n => format!("{n} simulator helpers came with simee already built"),
+    };
+    out.push(row("xcode", "ios_helpers", Level::Info, helpers, None));
+}
+
+/// Whether an iOS audio capture will hear anything. An app allowed System Audio Recording Only reads
+/// the same as one allowed nothing (macOS has no public call for it), so that is never a warning.
+fn audio(facts: &Facts, out: &mut Vec<Finding>) {
+    let Some(a) = &facts.audio else { return };
+    let app = a.app.as_deref().unwrap_or("the app that started simee");
+    out.push(if a.screen_access {
+        row("host", "audio_permission", Level::Ok, format!("iOS audio capture: {app} has Screen & System Audio Recording"), None)
+    } else {
+        row(
+            "host",
+            "audio_permission",
+            Level::Info,
+            format!(
+                "iOS audio capture needs System Audio Recording for {app}. Whether it has it can't be told here: macOS has no public way to \
+                 read it, and without it a capture is silent. audio_capture_start says so when a playing device sounds silent"
+            ),
+            doc("docs/ios.md#audio-capture-on-a-headless-mac"),
+        )
+    });
 }
 
 /// Whether this build can encode H.264 (`simee_encode::available()`), and what a person does when

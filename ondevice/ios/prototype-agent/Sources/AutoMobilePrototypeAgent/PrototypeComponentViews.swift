@@ -1174,7 +1174,10 @@
                     } else if node.type == "menu" {
                         PrototypeMenuOverlay(node: node, model: model)
                             .reportFrame(key: "modal.\(index)", model: model)
-                    } else if node.type == "bottomSheet" {
+                    } else if node.type == "popover", model.windowSize.width >= prototypePopoverMinWidth {
+                        PrototypePopoverOverlay(node: node, model: model)
+                            .reportFrame(key: "modal.\(index)", model: model)
+                    } else if ["bottomSheet", "popover"].contains(node.type) {
                         sheet(node, index: index)
                     } else if node.type == "dialog" {
                         ZStack {
@@ -1219,6 +1222,12 @@
                 {
                     PrototypeSelectOverlay(node: selected, model: model)
                         .reportFrame(key: "modal.select", model: model)
+                }
+            }
+            .overlay {
+                if let chooser = model.signInChooser {
+                    PrototypeSignInSheet(chooser: chooser, model: model)
+                        .reportFrame(key: "modal.signIn", model: model)
                 }
             }
             .onChange(of: modals.map(\.identity), initial: true) { _, _ in

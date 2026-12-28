@@ -148,10 +148,9 @@ Record the app version. Then decide whether simee's head unit takes the TCP sock
 
 ## 4. Android Automotive OS images (no certificate)
 
-**What simee runs.** The `car` form factor is `android-automotive`: 34-ext9 r5 was checked offline only (fstab,
-modules, `build.prop`, the VHAL pipe `qemud:car`); simee serves the
-vehicle HAL and virtio-snd, but "no car image has been booted on them yet" and EVS, the cluster display
-and the rotary controller aren't modeled (`docs/form-factors.md` known gaps and
+**What simee runs.** The `car` form factor is `android-automotive`: 34-ext9 r6 boots to its
+launcher on the vehicle HAL and virtio-snd that simee serves (2026-12-25), and `rotary` drives the car's
+own rotary service; EVS and the cluster display aren't modeled (`docs/form-factors.md` known gaps and
 [android.md](../android.md#automotive)).
 
 **What Google publishes.** Automotive images exist for arm64 and x86_64 at API 28 to 35, with or

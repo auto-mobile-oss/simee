@@ -14,6 +14,11 @@ leak-timeout = { period = "500ms", result = "fail" }
 filter = 'package(simee-emu-gfxstream) & test(=metal::tests::on_metal::a_color_buffer_heap_is_copied_into_a_bgra_surface_byte_for_byte)'
 success-output = "immediate"
 
+# Which instructions KVM runs itself differs from runner to runner, and with it what these tests can show (#4834).
+[[profile.default.overrides]]
+filter = 'package(simee-emu-x86diff) & (test(=a_case_may_leave_any_cr0_and_cr4) | test(=an_emulated_instruction_before_a_halt_is_marked) | test(=a_batch_of_plain_cases_runs_once))'
+success-output = "immediate"
+
 # The Chromium WHEP tests each start a MediaMTX and a headless Chromium and wait on real video: one
 # at a time (their timings are measured, and a few browsers at once would only measure each other),
 # and a minute before a test counts as slow. Overrides in the default profile apply to every profile.
@@ -21,6 +26,7 @@ success-output = "immediate"
 whep-browser = { max-threads = 1 }
 compute = { max-threads = "num-cpus" }
 whpx = { max-threads = 1 }
+vcpus = { max-threads = 1 }
 device = { max-threads = 1 }
 
 [[profile.default.overrides]]
@@ -34,6 +40,17 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [[profile.default.overrides]]
 filter = 'package(simee-emu-whpx)'
 test-group = 'whpx'
+
+# simee's own x86-64 CPU runs each vCPU of a test's guest on a thread of its own, and those of these tests wait for each other
+# all the time. On top of each other, or of a full host, each such wait takes milliseconds: on a runner with four CPUs twenty
+# of them ran past 120 s (#5187). So one of these at a time, and it takes a thread's place for each CPU. (`alone()` in
+# tests/rig is a lock in one process, which does the same under `cargo test`.) They take about 70 s on four CPUs, and start early
+# so that the run doesn't end with them alone.
+[[profile.default.overrides]]
+filter = 'package(simee-emu-x86soft) & (binary(apart) | binary(coherence) | binary(invalidate_smp) | binary(litmus) | binary(mmstress) | binary(pressure) | binary(smp))'
+test-group = 'vcpus'
+threads-required = "num-cpus"
+priority = 90
 
 # The device tests (e2e, e2e_android and parity_backend) launch, terminate and press home on one
 # device's front app, and share its keyboard, screen lock and radios (#2946, #3177). `FRONT_APP` and
@@ -58,6 +75,13 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'package(simee-core) | package(simee-body)'
 test-group = 'compute'
 
+# So do the x86-64 translator's: they decode, generate and run every opcode. Two to a CPU, five of them ran past 120 s
+# under `cargo llvm-cov` on a runner with four CPUs, two of them twice, and main was red (#5390).
+# The first override that matches counts, so simee-emu-x86soft's tests with several vCPUs stay in `vcpus` above.
+[[profile.default.overrides]]
+filter = 'package(simee-emu-x86cache) | package(simee-emu-x86dec) | package(simee-emu-x86diff) | package(simee-emu-x86gen) | package(simee-emu-x86run) | package(simee-emu-x86soft)'
+test-group = 'compute'
+
 # The Compose inspector agent's build test compiles the JVMTI agent for both ABIs with the host's
 # clang and lld, and under `cargo llvm-cov` on a loaded runner it passed the default profile's 30 s
 # (#1153): a minute before it counts as slow, like the others. Overrides in the default profile
@@ -66,14 +90,34 @@ test-group = 'compute'
 filter = 'package(simee-android) & test(=compose_inspector::tests::the_agent_builds_for_both_abis_where_the_host_has_the_tools)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# The audio helper's policy test runs `swiftc`, which a loaded host can make take most of the default
+# profile's 30 s (#4103): the same margin.
+[[profile.default.overrides]]
+filter = 'package(simee-audio) & test(=the_helpers_decisions)'
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 # The two corpus tests in simee-prototype's embed_export read and export every valid spec (over 400
 # files). With the crate and serde_json optimized (Cargo.toml) they took 14 to 20 s on a four-CPU VM
 # with eight test threads, and 21 to 25 s under `cargo llvm-cov`; at opt-level 0 they ran past the
 # default profile's 30 s kill. They get the margin the compose inspector's build test has (#1153): a
 # minute before they count as slow.
 [[profile.default.overrides]]
-filter = 'package(simee-prototype) & (test(=every_valid_spec_round_trips_through_its_envelope) | test(=the_corpus_uses_icons_and_capabilities))'
+filter = 'package(simee-prototype) & (test(=embed_export::every_valid_spec_round_trips_through_its_envelope) | test(=embed_export::the_corpus_uses_icons_and_capabilities))'
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# The longest of the x86-64 translator's tests and of the shaper's: up to 46 s each on mek's machines (8 pull requests of
+# 2026-12-28). Without a priority three of 42 s started last, and every run of the whole workspace ended with them alone
+# (#4343). Under 90, so they don't hold the CPUs the `vcpus` tests above wait for. By hand, not by nextest-priority.py:
+# main's `linux` job, whose logs it reads, doesn't run them.
+[[profile.default.overrides]]
+filter = '''
+    (binary_id(=simee-emu-x86gen) & test(=tests::sweep::every_block_keeps_the_rules))
+  | (binary_id(=simee-emu-x86soft::groups) & test(/^each_store_has_its_own_fault/))
+  | (binary_id(=simee-emu-x86run::generated) & test(/(string_and_bit_instructions|repeated_comparisons)_do_what_the_interpreter_does$/))
+  | (binary_id(=simee-emu-x86run::groups) & test(=a_page_that_goes_between_two_accesses_isnt_used_again))
+  | (binary_id(=simee-netshape::native) & test(=shaper_core_passes_its_tests_and_agrees_with_the_proxy))
+'''
+priority = 80
 
 # Generated from the `linux` job logs of the 3 main CI runs of 2026-12-14 and 2026-12-15 by scripts/ci/nextest-priority.py (docs/development.md
 # "Test order"): the tests slower than the tier's seconds in every run start first, so the
@@ -108,6 +152,12 @@ fail-fast = false
 retries = 1
 failure-output = "immediate-final"
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# `cargo llvm-cov` makes the x86-64 translator's sweeps many times slower: 3 to 29 s without it, over 120 s with it, on a
+# runner with four CPUs (2026-12-26, #5390).
+[[profile.ci.overrides]]
+filter = 'package(simee-emu-x86cache) | package(simee-emu-x86gen) | package(simee-emu-x86run) | package(simee-emu-x86soft)'
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 path = "junit.xml"

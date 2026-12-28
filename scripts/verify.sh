@@ -42,12 +42,22 @@ crates=(
   "crates/emu-diskmath Simee/Diskmath simee.diskmath"
   "crates/emu-virtq Simee/Virtq simee.virtq"
   "crates/emu-vsockcredit Simee/Vsockcredit simee.vsockcredit"
+  "crates/emu-ioapic Simee/Ioapic simee.ioapic"
+  "crates/emu-lapic Simee/Lapic simee.lapic"
+  "crates/emu-pciaddr Simee/Pciaddr simee.pciaddr"
+  "crates/emu-rammap Simee/Rammap simee.rammap"
+  "crates/emu-ticks Simee/Ticks simee.ticks"
+  "crates/emu-x86walk Simee/X86walk simee.x86walk"
   "crates/emu-gpumath Simee/Gpumath simee.gpumath"
   "crates/emu-guestclock Simee/Guestclock simee.guestclock"
   "crates/emu-netpkt Simee/Netpkt simee.netpkt"
   "crates/emu-pipeframe Simee/Pipeframe simee.pipeframe"
   "crates/emu-peermem Simee/Peermem simee.peermem"
+  "crates/emu-x86math Simee/X86math simee.x86math"
   "crates/emu-adbframe Simee/Adbframe simee.adbframe"
+  "crates/emu-blockmath Simee/Blockmath simee.blockmath"
+  "crates/emu-erofsmath Simee/Erofsmath simee.erofsmath"
+  "crates/sim-aapframe Simee/Aapframe simee.aapframe"
 )
 
 tag=$(cat verify/aeneas-release)
@@ -139,8 +149,18 @@ if [ "$lean" = 1 ]; then
     exit 1
   fi
   cd verify
-  if [ ! -d .lake/packages/mathlib/.lake/build ]; then
-    lake exe cache get
+  # Mathlib's prebuilt files, only for the modules that Aeneas's library and the proofs import and what
+  # those import: 1,504 of 9,117 files. Fetched again when a pin or that list changes, so that a bump
+  # never builds Mathlib from source. The stamp is in Mathlib's build directory, so `lake clean` takes it too.
+  lake env true # clones the packages
+  modules=$(grep -rhoE '^(public |private |meta )*import (all )?Mathlib[A-Za-z0-9_.]*' --include='*.lean' \
+    .lake/packages/aeneas/backends/lean Simee | sed 's/.* //' | sort -u)
+  want=$(cat lean-toolchain lake-manifest.json - <<<"$modules" | cksum)
+  stamp=.lake/packages/mathlib/.lake/build/simee-fetched
+  if [ "$(cat "$stamp" 2>/dev/null)" != "$want" ]; then
+    # shellcheck disable=SC2086 # one argument a module
+    lake exe cache get $modules
+    echo "$want" >"$stamp"
   fi
   lake build
 fi

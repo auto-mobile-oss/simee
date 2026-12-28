@@ -9,7 +9,7 @@
 //!   node id. A path names a position, so a key outlives no change above it.
 //! - Windows are the dump's window roots. A dump names no window id, type, layer, title or focus:
 //!   `id` is FNV-1a of the window's display, package and root class in 31 bits (the next free id on a
-//!   clash); `kind` is `alert` by the native rule (the dialog's resource ids), `system` for SystemUI's
+//!   clash); `kind` is `alert` by the native rule (the dialog's resource ids), `system` for SystemUI's (and its `com.android.systemui.*` siblings', #4503)
 //!   package and `app` otherwise; `layer` counts down from the first window listed; `active` and
 //!   `focused` are the window holding the focused node, else the first app window. `pid` and `title`
 //!   are null and `pip` false, as natively for `pid`.
@@ -21,17 +21,23 @@
 //!   `package` and `drawing-order` (API 34); none of `links`, `state_description`, `error`,
 //!   `pane_title`, `tooltip`, `unique_id`, `range`, `collection`, `collection_item`, `input_type`,
 //!   `live_region` or `max_text_length`.
+//! - A display has `insets` as the native reader's (#4568, [`window_insets`]) when the read's
+//!   `dumpsys window displays` came whole from API 30+ and describes the frame's screen, else none.
 //! - The envelope's `source` is `uiautomator`, `read_ms` is the host's round trip of the read (a
 //!   dump says nothing of its own time), and `keyboard` is left out: a dump lists no input method
-//!   window (the `keyboard` method's stock path reads `dumpsys input_method`).
+//!   window (the `keyboard` method's stock path reads `dumpsys input_method`). Where the keyboard
+//!   is comes from the window manager's lines instead (API 30 and up, #4502): a `keyboard` window on
+//!   top with its box and no nodes, so a tap keeps off it ([`window_insets::keyboard`]).
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use super::act::{Act, Acted};
 use super::uiautomator::{parse_bounds, role_for_class};
-use super::wire::{self, Node, ObserveFrame, Window};
+use super::window_insets::{self, Window};
+use super::wire::{self, ObserveFrame};
 use super::{Bounds, Role};
 
 /// The frames' `source`.
@@ -40,7 +46,32 @@ pub const SOURCE: &str = "uiautomator";
 /// The shell line that reads everything a stock frame holds, in one `adb exec-out`: the uptime,
 /// the display's size and density, then the dump (`/dev/tty` is the command's stdout under
 /// `exec-out`; not `--compressed`, so the views accessibility ignores are in it, as natively).
-pub const READ: &str = "cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty";
+///
+/// After the dump, in the same call (#4568), the display's insets: `dumpsys window displays` cut
+/// to the lines [`window_insets`] reads and the input method window's (#4735), between two marker lines, on a device at the insets'
+/// API floor; the first marker line carries the API level. The dump is read last so that the
+/// frame is never later than the insets: a turn between the two is seen by comparing rotations.
+pub const READ: &str = concat!(
+    "cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty; ",
+    "s=$(getprop ro.build.version.sdk); echo \"--simee-window-displays-- sdk=$s\"; ",
+    "if [ \"${s:-0}\" -ge 30 ]; then dumpsys window displays | grep -E '^ *(Display: |DisplayFrames |InsetsSource)|^ *mDisplayCutout='; ",
+    "dumpsys window InputMethod | grep -E '^ *(mDisplayId=|touchable region=)'; fi; ",
+    "echo --simee-window-displays-end--"
+);
+
+/// The part of [`READ`] after its dump: what the window manager says, for `Window::split`.
+pub fn window_read() -> &'static str {
+    READ.split_once("/dev/tty; ").map_or(READ, |(_, after)| after)
+}
+
+/// [`READ`] with the dump given at most `limit` on the device, whose own `timeout` ends it: ended from
+/// here, uiautomator would keep the device's one UiAutomation connection until it gave up by itself. A
+/// device too old to have `timeout` runs the dump without a limit.
+pub fn read_within(limit: Duration) -> String {
+    // `timeout 0` is no limit at all.
+    let secs = limit.max(Duration::from_millis(1)).as_secs_f64();
+    READ.replacen("uiautomator dump", &format!("$(command -v timeout >/dev/null && echo timeout {secs:.3}) uiautomator dump"), 1)
+}
 
 /// What the stock read printed, taken apart ([`split_read`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,18 +83,24 @@ pub struct Printed {
     pub size: Option<(i32, i32)>,
     /// `wm density`: the override density when one is set, else the physical one, in dpi.
     pub density: Option<u32>,
-    /// The dump, from `<?xml` or `<hierarchy` on.
+    /// The dump, from `<?xml` or `<hierarchy` on (up to the window manager's lines).
     pub xml: String,
+    /// The device's API level and `dumpsys window displays`, when the read printed them whole.
+    pub window: Window,
 }
 
 /// [`READ`]'s output taken apart. A dump that failed leaves `xml` as what uiautomator printed.
 pub fn split_read(text: &str) -> Printed {
+    let window = Window::split(text);
+    let text = text.rfind(window_insets::BEGIN).map_or(text, |i| &text[..i]);
     let start = text.find("<?xml").or_else(|| text.find("<hierarchy"));
     let (head, xml) = match start {
         Some(i) => (&text[..i], &text[i..]),
         None => (text, text),
     };
-    let mut out = Printed { xml: xml.to_owned(), ..Printed::default() };
+    let mut out = Printed { xml: xml.to_owned(), window, ..Printed::default() };
+    // What a dump that failed said: the lines that aren't the other commands' answers.
+    let mut said = Vec::new();
     let (mut size, mut override_size, mut density, mut override_density) = (None, None, None, None);
     for line in head.lines().map(str::trim) {
         if let Some(v) = line.strip_prefix("Physical size:") {
@@ -81,10 +118,15 @@ pub fn split_read(text: &str) -> Printed {
             && s >= 0.0
         {
             out.uptime_ms = Some((s * 1000.0).round() as u64);
+        } else if !line.is_empty() {
+            said.push(line);
         }
     }
     out.size = override_size.or(size);
     out.density = override_density.or(density);
+    if start.is_none() {
+        out.xml = said.join("\n");
+    }
     out
 }
 
@@ -141,7 +183,7 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
             focus = Some((i, key));
         }
         let bounds = root.attribute("bounds").and_then(parse_bounds).unwrap_or_default();
-        let base = if package.as_deref() == Some(SYSTEM_UI) { "system" } else { "app" };
+        let base = if package.as_deref().is_some_and(super::android_press::is_system_ui) { "system" } else { "app" };
         let kind = if identifiers.iter().any(|id| dialog_id(id)) { "alert" } else { base };
         let mut w = Map::new();
         w.insert("id".into(), json!(id));
@@ -171,7 +213,13 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
     if displays.is_empty() {
         displays.insert(0, describe_display(0, printed, rotation, &windows));
     }
-    Ok(json!({
+    for d in displays.values_mut() {
+        add_insets(d, &printed.window);
+    }
+    // The keyboard is over every window the dump lists: topmost first.
+    let keyboards: Vec<_> = displays.values().filter_map(|d| keyboard_window(d, &printed.window, windows.len() + 1, &mut ids)).collect();
+    windows.splice(0..0, keyboards);
+    let mut frame = json!({
         "wire": wire::WIRE,
         "frame": "observe",
         "platform": "android",
@@ -185,10 +233,11 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
         "displays": displays.into_values().collect::<Vec<_>>(),
         "focus": focus,
         "windows": windows,
-    }))
+    });
+    // The window in front, and no node with accessibility focus: a dump doesn't say which has it.
+    wire::derive_into(&mut frame)?;
+    Ok(frame)
 }
-
-const SYSTEM_UI: &str = "com.android.systemui";
 
 /// The id a stock frame gives a window before clashes: FNV-1a 64 of `<display>/<package>/<root
 /// class>`, in 31 bits, so the same window keeps it from one read to the next.
@@ -216,6 +265,41 @@ fn describe_display(id: i64, printed: &Printed, rotation: u8, windows: &[Map<Str
     json!({"id": id, "width": width, "height": height, "scale": scale, "rotation": rotation})
 }
 
+/// A display's id, size and rotation, as [`window_insets`] matches them to its dump.
+fn screen(display: &Value) -> Option<(i64, (i32, i32), u8)> {
+    let edge = |name: &str| i32::try_from(display[name].as_i64()?).ok();
+    Some((display["id"].as_i64()?, (edge("width")?, edge("height")?), u8::try_from(display["rotation"].as_u64()?).ok()?))
+}
+
+/// A display's `insets`, when the stock read has a whole window manager dump for the screen the
+/// frame reads ([`window_insets::display_insets`]); the display as it was otherwise.
+fn add_insets(display: &mut Value, window: &Window) {
+    if let Some((id, size, rotation)) = screen(display)
+        && let Some(insets) = window_insets::display_insets(window, id, size, rotation)
+        && let Ok(v) = serde_json::to_value(insets)
+    {
+        display["insets"] = v;
+    }
+}
+
+/// The software keyboard's window on a display that shows it (#4502): its box from the window
+/// manager's lines ([`window_insets::keyboard`]), with no nodes (a dump never has its keys), no
+/// package or title (those lines don't say), and never the active or focused window.
+fn keyboard_window(display: &Value, window: &Window, layer: usize, ids: &mut HashSet<i64>) -> Option<Map<String, Value>> {
+    let (display, size, rotation) = screen(display)?;
+    let bounds = window_insets::keyboard(window, display, size, rotation)?;
+    let mut id = window_id(display, None, "keyboard");
+    while !ids.insert(id) {
+        id = (id + 1) & 0x7fff_ffff;
+    }
+    let mut w = json!({
+        "id": id, "kind": "keyboard", "app": null, "title": null, "bounds": bounds, "display": display, "layer": layer,
+        "active": false, "focused": false, "pip": false, "root": null,
+    });
+    w["hash"] = json!(wire::window_hash(&w));
+    w.as_object().cloned()
+}
+
 fn text_attr(n: roxmltree::Node, name: &str) -> Option<String> {
     n.attribute(name).filter(|v| !v.is_empty()).map(str::to_owned)
 }
@@ -236,7 +320,9 @@ fn node(
     let class = text_attr(n, "class");
     let kids: Vec<roxmltree::Node> = n.children().filter(|c| c.has_tag_name("node")).collect();
     let role = role_for_class(class.as_deref().unwrap_or_default(), flag("clickable"), !kids.is_empty());
-    let (text, desc) = (text_attr(n, "text"), text_attr(n, "content-desc"));
+    // A password field's text never reaches a frame: one `•` per character, as the native reader sends.
+    let text = text_attr(n, "text").map(|t| if flag("password") { super::uiautomator::mask_password(&t) } else { t });
+    let desc = text_attr(n, "content-desc");
     let identifier = text_attr(n, "resource-id");
     let bounds = n.attribute("bounds").and_then(parse_bounds);
     // A dump lists rows scrolled out of a list with an empty box; the framework calls those not
@@ -372,7 +458,7 @@ impl StockInput {
     /// What `act` answers once the lines ran: `accepted` says the input was delivered (the stock
     /// tools can't say whether the app took it).
     pub fn acted(&self) -> Acted {
-        Acted { accepted: true, offered: Some(self.offered) }
+        Acted { accepted: true, offered: Some(self.offered), held: None }
     }
 }
 
@@ -423,10 +509,9 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
             "unsupported: stock set_text types with `input text`, which can't type {what}: use backend native, or tap the field and `type`"
         ));
     }
-    let b = visible_box(node, window).ok_or_else(|| format!("node {} has no box on the screen to touch", act.key))?;
     // Off the keyboard and any window over the node's (#4460), not the center of its box.
     let place = frame.windows.iter().position(|w| w.id == act.window).expect("the window was found above");
-    let (cx, cy) = super::android_press::tap_point(frame, place, window, node).map_err(|b| b.reason())?;
+    let ((cx, cy), b) = super::android_press::tap_target(frame, place, window, node).map_err(|b| b.reason())?;
     let tap = format!("input tap {cx} {cy}");
     let lines = match act.performs.as_str() {
         "click" | "focus" => vec![tap],
@@ -437,6 +522,7 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
                 node.native.get("class").and_then(Value::as_str).is_some_and(|c| c.contains("Horizontal") || c.contains("ViewPager"));
             let (near, far) =
                 if horizontal { (b.x + b.width / 4, b.x + b.width * 3 / 4) } else { (b.y + b.height / 4, b.y + b.height * 3 / 4) };
+            // Inside the part of the node a finger reaches: on the screen and off any window over it.
             // Forward shows what is after: the finger moves from the far edge toward the near one.
             let (from, to) = if forward { (far, near) } else { (near, far) };
             if horizontal {
@@ -473,15 +559,6 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
 
 /// Every action the stock path performs (`clear_text` is `set_text` with no text).
 pub const STOCK_ACTIONS: &[&str] = &["click", "focus", "long_click", "scroll_forward", "scroll_backward", "set_text", "clear_text"];
-
-/// The part of `node` on its window, so a touch lands on what is shown.
-fn visible_box(node: &Node, window: &Window) -> Option<Bounds> {
-    let b = node.bounds?;
-    let w = window.bounds;
-    let (left, top) = (b.x.max(w.x), b.y.max(w.y));
-    let (right, bottom) = ((b.x + b.width).min(w.x + w.width), (b.y + b.height).min(w.y + w.height));
-    (right > left && bottom > top).then(|| Bounds::from_corners(left, top, right, bottom))
-}
 
 /// `text` cut so no piece holds `%s`, which `input text` types as a space: the `%` ends one piece
 /// and the `s` starts the next. Empty text is no piece.

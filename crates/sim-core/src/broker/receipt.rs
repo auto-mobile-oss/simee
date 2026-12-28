@@ -52,6 +52,12 @@ pub struct AcquisitionPhases {
     pub settle_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_ms: Option<u64>,
+    /// Restoring the requirement's `state` (#5455).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_ms: Option<u64>,
+    /// Installing the requirement's `apps` (#2465).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_ms: Option<u64>,
 }
@@ -66,12 +72,58 @@ impl AcquisitionPhases {
             ("boot_ms", self.boot_ms),
             ("settle_ms", self.settle_ms),
             ("ready_ms", self.ready_ms),
+            ("restore_ms", self.restore_ms),
+            ("apps_ms", self.apps_ms),
             ("total_ms", self.total_ms),
         ]
         .into_iter()
         .filter_map(|(k, v)| v.map(|v| (k, v)))
         .collect()
     }
+}
+
+/// What a session's device was put at before it was handed out (the requirement's `state`, #5455).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Baseline {
+    pub name: String,
+    pub kind: BaselineKind,
+    /// The golden's UDID, for a clone of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub golden: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaselineKind {
+    /// A `device_snapshot` of the device.
+    Snapshot,
+    /// The device is a clone of a golden, as cloned or reset to it.
+    Golden,
+}
+
+/// The `reset` baseline the session's end puts its device back to (#5570).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetBaseline {
+    pub kind: ResetBaselineKind,
+    /// The baseline was taken from a device nobody vouches for: whatever was on it is in the baseline.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unverified: bool,
+    /// Why there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResetBaselineKind {
+    /// Taken from the device `session_open` just made.
+    Created,
+    /// The device had one before this session.
+    Recorded,
+    /// Taken from an existing device when it was admitted.
+    Admission,
+    /// It couldn't be taken, so the session's end can't reset the device.
+    NoBaseline,
 }
 
 /// The acquisition half of a receipt.
@@ -89,6 +141,17 @@ pub struct Acquisition {
     pub completed_at_ms: Option<u64>,
     #[serde(flatten)]
     pub phases: AcquisitionPhases,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Baseline>,
+    /// The device type or AVD profile the device is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_type: Option<String>,
+    /// Android only: its image's API level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_level: Option<u64>,
+    /// Absent for a hosted device, which isn't reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_baseline: Option<ResetBaseline>,
 }
 
 /// What a release reverted.
@@ -146,6 +209,11 @@ pub struct SessionReceipt {
     pub session: String,
     /// The profile key stats group by.
     pub profile: String,
+    /// What the client named the session by (#5516).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acquisition: Option<Acquisition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,6 +432,10 @@ mod tests {
             started_at_ms: done - total,
             completed_at_ms: Some(done),
             phases: AcquisitionPhases { create_ms: create, total_ms: Some(total), ..Default::default() },
+            baseline: None,
+            device_type: None,
+            api_level: None,
+            reset_baseline: None,
         }
     }
 
@@ -382,7 +454,7 @@ mod tests {
     }
 
     fn receipt(profile: &str, a: Option<Acquisition>, r: Option<Release>) -> SessionReceipt {
-        SessionReceipt { session: "s".into(), profile: profile.into(), acquisition: a, release: r }
+        SessionReceipt { session: "s".into(), profile: profile.into(), owner: None, label: None, acquisition: a, release: r }
     }
 
     #[test]

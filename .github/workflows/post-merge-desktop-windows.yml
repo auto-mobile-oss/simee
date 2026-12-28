@@ -73,6 +73,7 @@ jobs:
           $env:PATH = "C:\Program Files\NASM;$env:PATH"
           nasm -v
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           workspaces: desktop
           shared-key: desktop-windows
@@ -81,6 +82,17 @@ jobs:
       - run: cargo doc --locked --no-deps --profile ci
         env:
           RUSTDOCFLAGS: -D warnings
+      # Windows' own WARP reads past the end of a table while it compiles Rune's main shader, and now and then that
+      # crashes a render (#5227). Microsoft's package has a newer one, which a program loads from its own folder:
+      # with page heap on, 12 of 12 renders crash on the runner's WARP and none on this version (2026-12-26; 1.0.21
+      # crashes in the 3D view, so test a newer version the same way first). Its license allows testing only, on
+      # Windows: never put this file in anything simee ships.
+      - name: Use a WARP that takes Rune's shader
+        shell: pwsh
+        env:
+          WARP_VERSION: 1.0.16.1
+          WARP_SHA256: 4c702c5e40d4e7dcdd2a03809967b32eab6b80e333e73170674ca13cedaba27b
+        run: ../scripts/ci/windows-warp.ps1 -Out target/ci, target/ci/deps
       # SIMEE_REQUIRE_GPU turns "no GPU adapter" from a skip into a failure in `environment_snaps` and
       # `sheet_snaps` (the 3D view's wgpu pipeline, WGSL through naga to HLSL on DX12, on WARP: #2010).
       - run: cargo test --locked --profile ci
@@ -96,3 +108,23 @@ jobs:
           name: desktop-windows-scenes
           path: desktop/scenes/*.png
           if-no-files-found: warn
+      # Microsoft's license forbids passing the WARP file on, and rust-cache saves target/: take it out first. No
+      # `continue-on-error`: a job that fails here saves no cache.
+      - if: ${{ always() }}
+        name: Take the WARP file out again
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path target)) { exit 0 }
+          Get-ChildItem target -Recurse -Force -Filter d3d10warp.dll | Remove-Item -Force
+          $left = @(Get-ChildItem target -Recurse -Force -Filter d3d10warp.dll)
+          if ($left) { throw "still there: $left" }
+          Write-Host 'no d3d10warp.dll under target'
+      # Before rust-cache's post step saves: simee's own crates are built again every run, and rust-cache
+      # keeps them because they live outside desktop/ (#1977).
+      - if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        name: Leave simee's crates out of the cache
+        continue-on-error: true
+        working-directory: .
+        shell: bash
+        run: scripts/ci/cache-mtimes.sh --purge desktop/target

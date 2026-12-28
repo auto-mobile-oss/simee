@@ -1,8 +1,8 @@
-"""Module macros for the on-device Android build: the Bazel side of build-logic's convention plugins.
+"""Module macros for the on-device Android build.
 
-Every module keeps the Gradle source layout (src/main/kotlin, src/debug/kotlin, src/test/kotlin,
-src/main/res, src/main/AndroidManifest.xml), so Gradle and Bazel build the same files. Bazel builds
-the debug variant, as CI's Gradle job did.
+Every module keeps AutoMobile's (Gradle's) source layout (src/main/kotlin, src/debug/kotlin, src/test/kotlin,
+src/main/res, src/main/AndroidManifest.xml), so an import from AutoMobile applies as it is. Bazel
+builds the debug variant.
 
     android_jvm_module   automobile.kotlin-common + kotlin("jvm")  a Kotlin/JVM library
     android_lib_module   automobile.android-library                an Android library
@@ -23,6 +23,7 @@ load("@rules_kotlin//kotlin:core.bzl", "kt_kotlinc_options")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@simee_version//:version.bzl", "SIMEE_VERSION")
+load("//bazel/android/testing:host_art_dex.bzl", "host_art_dex")
 load(":neverlink.bzl", "neverlink")
 
 # automobile.kotlin-common's opt-ins (//bazel/android/kotlin:kotlinc_options); a module's own are
@@ -42,13 +43,12 @@ _PLUGINS = {
     "serialization": "//bazel/android/kotlin:serialization",
 }
 
-# build-android-minSdk, build-android-targetSdk.
 MIN_SDK = 24
 TARGET_SDK = 37
 
-_RUNNER = "dev.simee.bazel.testing.ShardedTestRunner"
+_RUNNER = "dev.simee.bazel.testing.ModuleTestRunner"
 
-# org.gradle.testWorker.jvmargs (ondevice/android/gradle.properties).
+# The test JVMs' flags.
 _TEST_JVM_FLAGS = [
     "-Dfile.encoding=UTF-8",
     "-Dsun.jnu.encoding=UTF-8",
@@ -59,7 +59,7 @@ _TEST_JVM_FLAGS = [
     "-Xms512m",
 ]
 
-# Robolectric 4.18.1's android-all-instrumented jars (build-logic's RobolectricAndroidAll):
+# Robolectric 4.18.1's android-all-instrumented jars:
 # SDK -> (rules_robolectric repository, version).
 _ROBOLECTRIC = {
     24: ("org_robolectric_android_all_instrumented_7_0_0_r1_robolectric_r1_i7", "7.0.0_r1-robolectric-r1-i7"),
@@ -100,11 +100,12 @@ def _glob_srcs(dirs):
     )
 
 def _kotlinc_options(name, opt_ins):
-    """The module's compiler options: the project's opt-ins plus its own."""
+    """The module's compiler options: the project's (//bazel/android/kotlin:kotlinc_options), with its own opt-ins added."""
     if not opt_ins:
         return None
     kt_kotlinc_options(
         name = name,
+        x_lambdas = "indy",
         x_optin = _OPT_INS + opt_ins,
     )
     return ":" + name
@@ -153,8 +154,8 @@ def _robolectric_deps(name, sdks):
     )
     return ":" + name, labels
 
-def _test_class_list(name, lib):
-    """The top-level classes of the test library's jar, which the runner hands to JUnit."""
+def test_class_list(name, lib):
+    """The classes of the test library's jar: the runner hands JUnit the top-level ones."""
     native.genrule(
         name = name,
         testonly = True,
@@ -162,7 +163,7 @@ def _test_class_list(name, lib):
         outs = [name + ".txt"],
         cmd = " ".join([
             "for j in $(locations %s); do case $$j in *-sources.jar|*.srcjar) ;; *.jar)" % lib,
-            "unzip -Z1 $$j | grep '\\.class$$' | grep -v '\\$$' | grep -v '^META-INF/' | grep -v 'module-info'",
+            "unzip -Z1 $$j | grep '\\.class$$' | grep -v '^META-INF/' | grep -v 'module-info'",
             "| sed -e 's/\\.class$$//' -e 's#/#.#g' ;; esac; done | sort -u > $@",
         ]),
     )
@@ -231,10 +232,10 @@ def _unit_tests(
         # rules_kotlin refuses a module that is both an associate and a dependency.
         deps = [d for d in _uniq(deps + test_deps + (["//bazel/android:android_jar_neverlink"] if android else [])) if d not in associates],
     )
-    classes = _test_class_list("test_classes", ":test_lib")
+    classes = test_class_list("test_classes", ":test_lib")
 
     flags = _TEST_JVM_FLAGS + ["-Dsimee.test.classes=$(rlocationpath %s)" % classes] + jvm_flags
-    data = [classes, "//:ondevice_test_data"] + native.glob(["**"], exclude = ["build/**", ".gradle/**", ".kotlin/**", "BUILD.bazel"]) + test_data
+    data = [classes, "//:ondevice_test_data"] + native.glob(["**"], exclude = ["build/**", "BUILD.bazel"]) + test_data
     tags = ["manual"] if manual else []
     if android:
         props, jars = _robolectric_deps("robolectric_deps", robolectric_sdks or [MIN_SDK])
@@ -252,13 +253,15 @@ def _unit_tests(
             manifest_values = dict(manifest_values, minSdkVersion = str(min_sdk)),
             robolectric_properties_file = props,
             tags = ["manual"],
-            # The launcher passes it through a shell: a nested class's $ would vanish.
-            test_class = "dev.simee.bazel.testing.ModuleSuite",
+            # android_local_test runs only Bazel's own JUnit 4 runner; in_module_dir.sh puts
+            # _RUNNER in front of it, which runs the tests instead.
+            test_class = _RUNNER,
             # Not test_deps (which :test_lib carries): Gradle's unit tests run against the main
             # variant's merged manifest, without the test libraries' (androidx.test's REORDER_TASKS).
-            deps = _uniq([":test_lib", "//bazel/android/testing:module_suite", library] + deps),
-            # runtime_deps go on the classpath ahead of the SDK's stub android.jar.
-            runtime_deps = ["//bazel/android/testing:mockable_android" + ("_defaults" if return_default_values else "")],
+            deps = _uniq([":test_lib", "//bazel/android/testing:runner", library] + deps),
+            # runtime_deps go on the classpath ahead of the SDK's stub android.jar. The tests come first,
+            # as in Gradle: one may define an android.* class of its own.
+            runtime_deps = [":test_lib", "//bazel/android/testing:mockable_android" + ("_defaults" if return_default_values else "")],
         )
     else:
         java_test(
@@ -278,10 +281,19 @@ def _unit_tests(
         name = "tests",
         size = size,
         srcs = ["//bazel/android/testing:in_module_dir.sh"],
-        args = ["$(rlocationpath :tests_jvm)", "_main/" + native.package_name()] + (["--android"] if android else []),
+        args = ["$(rlocationpath :tests_jvm)", "_main/" + native.package_name()] + (["--android", _RUNNER] if android else []),
         data = [":tests_jvm"],
         shard_count = shards if shards > 1 else None,
         tags = tags,
+    )
+
+    # The same tests as dex, which `simee host-test` builds to run them on host ART.
+    host_art_dex(
+        name = "tests_dex",
+        testonly = True,
+        tags = ["manual"],
+        test = ":tests_jvm",
+        test_lib = ":test_lib",
     )
 
 def android_jvm_module(
@@ -300,7 +312,7 @@ def android_jvm_module(
         shards = 1,
         tests_manual = False,
         visibility = ["//visibility:public"]):
-    """A Kotlin/JVM module (automobile.kotlin-common with kotlin("jvm")).
+    """A Kotlin/JVM module.
 
     Args:
       name: the library's name; defaults to the package's directory name.
@@ -317,7 +329,7 @@ def android_jvm_module(
       junit_platform: whether Gradle's test task uses the JUnit Platform (useJUnitPlatform()),
         which picks kotlin-test's JUnit 5 flavor.
       shards: how many JVMs run the tests.
-      tests_manual: run the tests only when named (CI's Gradle job didn't run them).
+      tests_manual: run the tests only when named (CI doesn't).
       visibility: who may depend on the library.
     """
     name = name or _module_name()
@@ -401,7 +413,7 @@ def android_lib_module(
         shards = 1,
         tests_manual = False,
         visibility = ["//visibility:public"]):
-    """An Android library module (automobile.android-library).
+    """An Android library module.
 
     Args:
       package: the module's namespace (its R and BuildConfig package).
@@ -426,7 +438,7 @@ def android_lib_module(
       test_data: files outside the module its tests read.
       test_jvm_flags: extra JVM flags for the tests.
       shards: how many JVMs run the tests.
-      tests_manual: run the tests only when named (CI's Gradle job didn't run them).
+      tests_manual: run the tests only when named (CI doesn't).
       visibility: who may depend on the library.
     """
     name = name or _module_name()
@@ -534,7 +546,7 @@ def android_app_module(
       test_data: files outside the module its tests read.
       test_jvm_flags: extra JVM flags for the tests.
       shards: how many JVMs run the tests.
-      tests_manual: run the tests only when named (CI's Gradle job didn't run them).
+      tests_manual: run the tests only when named (CI doesn't).
     """
     name = name or _module_name()
     plugins = _plugins(compose, serialization)

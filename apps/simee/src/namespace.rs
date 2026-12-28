@@ -86,24 +86,52 @@ fn claim_ports(name: &str, tmp: &Path) -> Result<std::ops::RangeInclusive<u16>> 
 }
 
 /// Runs this command again with the namespace's variables (only those the caller left unset),
-/// `SIMEE_NAMESPACE` and the applied marker. Never returns on unix; elsewhere it ends with the
-/// child's exit code.
+/// `SIMEE_NAMESPACE` and the applied marker ([`rerun_with`]).
 pub fn rerun(name: &str, derived: &ns::Derived) -> Result<std::convert::Infallible> {
+    let mut vars = derived.env(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    vars.extend([(ns::ENV, name.into()), (ns::APPLIED_ENV, "1".into())]);
+    rerun_with(vars, "in the namespace")
+}
+
+/// The directory flags (`--state-dir`, `--cache-dir`, `--avd-dir` and the others), each with its
+/// variable: runs this command again with the variables set, made absolute, unless they already are,
+/// and with the platform's own that they stand for ([`sim_core::dirs::platform_vars`]).
+/// `--state-dir` is refused in a namespace, whose own state directory and socket it would split.
+pub fn enter_dirs(flags: &[(&str, &'static str, Option<&Path>)], namespace: Option<&str>) -> Result<()> {
+    let mut vars: Vec<(&'static str, OsString)> = Vec::new();
+    for (flag, key, dir) in flags {
+        let Some(dir) = dir else { continue };
+        if let Some(name) = namespace.filter(|_| *flag == "--state-dir") {
+            anyhow::bail!("--state-dir and the namespace `{name}` (--namespace or SIMEE_NAMESPACE) both name a state directory: use one");
+        }
+        let dir = std::path::absolute(dir).with_context(|| format!("{flag} {}", dir.display()))?;
+        if std::env::var_os(key).is_none_or(|v| v != *dir.as_os_str()) {
+            vars.push((*key, dir.into_os_string()));
+        }
+    }
+    let given = |k: &str| vars.iter().find(|(key, _)| *key == k).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(k));
+    let platform = sim_core::dirs::platform_vars(&given);
+    vars.extend(platform);
+    if vars.is_empty() {
+        return Ok(());
+    }
+    match rerun_with(vars, "with the given directories")? {}
+}
+
+/// Runs this command again with `vars` set; `why` ends the error's "re-running simee". Never
+/// returns on unix; elsewhere it ends with the child's exit code.
+pub fn rerun_with(vars: Vec<(&'static str, OsString)>, why: &str) -> Result<std::convert::Infallible> {
     let exe = std::env::current_exe().context("finding simee's own path")?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(std::env::args_os().skip(1));
-    for (k, v) in derived.env(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty())) {
-        cmd.env(k, v);
-    }
-    cmd.env(ns::ENV, name).env(ns::APPLIED_ENV, "1");
+    cmd.args(std::env::args_os().skip(1)).envs(vars);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        Err(cmd.exec()).context("re-running simee in the namespace")
+        Err(cmd.exec()).with_context(|| format!("re-running simee {why}"))
     }
     #[cfg(not(unix))]
     {
-        let status = cmd.status().context("re-running simee in the namespace")?;
+        let status = cmd.status().with_context(|| format!("re-running simee {why}"))?;
         std::process::exit(status.code().unwrap_or(1))
     }
 }

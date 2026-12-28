@@ -19,6 +19,7 @@
 //! allocations leave them; `e2fsck -fn` accepts the result.
 
 use crate::hostfs::FileExt;
+use emu_blockmath::{Bit, FreeRun, GroupSpan, LeafRun, bit, free_run, group_span, leaf_run};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Error, ErrorKind};
@@ -533,10 +534,14 @@ impl<'a> Editor<'a> {
         for e in node[12..12 + entries * 12].as_chunks::<12>().0 {
             *budget = budget.checked_sub(1).ok_or_else(|| bad("the extent tree has more runs than the file has blocks"))?;
             if depth == 0 {
-                let len = u64::from(u16_at(e, 4));
-                let (len, unwritten) = if len > 32768 { (len - 32768, true) } else { (len, false) };
-                let start = (u64::from(u16_at(e, 6)) << 32) | u64::from(u32_at(e, 8));
-                out.push((u64::from(u32_at(e, 0)), if unwritten { 0 } else { start }, len));
+                // In order, not overlapping the run before, and inside the filesystem, as the
+                // kernel checks a leaf: `map` and the editor's writes then stay in this file's
+                // blocks.
+                let next = out.last().map_or(0, |&(l, _, n)| l + n);
+                match leaf_run(next, u32_at(e, 0), u16_at(e, 4), u16_at(e, 6), u32_at(e, 8), self.blocks) {
+                    LeafRun::Run { logical, physical, len } => out.push((logical, physical, len)),
+                    LeafRun::Corrupt => return Err(bad("corrupt extent: empty, out of order or past the filesystem")),
+                }
             } else {
                 let leaf = (u64::from(u16_at(e, 8)) << 32) | u64::from(u32_at(e, 4));
                 self.walk(&self.read_block(leaf)?, depth - 1, budget, out)?;
@@ -927,19 +932,22 @@ impl<'a> Editor<'a> {
             let mut bitmap = if uninit { vec![0u8; self.block as usize] } else { self.read_block(bitmap_at)? };
             let Some(index) = (0..self.inodes_per_group).find(|&i| {
                 let ino = g * self.inodes_per_group + i + 1;
-                ino >= first_ino && bitmap[(i / 8) as usize] & (1 << (i % 8)) == 0
+                let Bit { byte, mask } = bit(i);
+                ino >= first_ino && bitmap[byte as usize] & mask == 0
             }) else {
                 continue;
             };
             if uninit {
                 // Bits past the group's inodes read as used, as e2fsck expects.
                 for i in self.inodes_per_group..8 * self.block {
-                    bitmap[(i / 8) as usize] |= 1 << (i % 8);
+                    let Bit { byte, mask } = bit(i);
+                    bitmap[byte as usize] |= mask;
                 }
                 let flags = u16_at(&d, 0x12) & !BG_INODE_UNINIT;
                 put16(&mut d, 0x12, flags);
             }
-            bitmap[(index / 8) as usize] |= 1 << (index % 8);
+            let Bit { byte, mask } = bit(index);
+            bitmap[byte as usize] |= mask;
             self.set_desc_count(&mut d, 0x0E, 0x2E, free - 1);
             if dir {
                 let dirs = self.desc_field(&d, 0x10, 0x30, false);
@@ -978,27 +986,31 @@ impl<'a> Editor<'a> {
             }
             let bitmap_at = self.desc_field(&d, 0x00, 0x20, true);
             let mut bitmap = self.read_block(bitmap_at)?;
-            let group_start = self.first_data_block + g * self.blocks_per_group;
-            let in_group = self.blocks_per_group.min(self.blocks - group_start);
-            let is_free = |b: &[u8], i: u64| b[(i / 8) as usize] & (1 << (i % 8)) == 0;
+            // The group's blocks, inside the filesystem and no more than its bitmap holds
+            // (`open` refuses groups bigger than a block's bits).
+            let GroupSpan::Blocks { start: group_start, count: in_group } =
+                group_span(self.first_data_block, g, self.blocks_per_group, self.blocks)
+            else {
+                continue;
+            };
             let mut run = 0;
             let mut found = None;
             for i in 0..in_group {
-                if is_free(&bitmap, i) {
-                    run += 1;
-                    if run == n {
-                        found = Some(i + 1 - n);
+                let Bit { byte, mask } = bit(i);
+                match free_run(run, i, bitmap[byte as usize] & mask == 0, n) {
+                    FreeRun::Found { first } => {
+                        found = Some(first);
                         break;
                     }
-                } else {
-                    run = 0;
+                    FreeRun::Counting { run: r } => run = r,
                 }
             }
             let Some(first) = found else {
                 continue;
             };
             for i in first..first + n {
-                bitmap[(i / 8) as usize] |= 1 << (i % 8);
+                let Bit { byte, mask } = bit(i);
+                bitmap[byte as usize] |= mask;
             }
             self.set_desc_count(&mut d, 0x0C, 0x2C, free - n);
             if let Some(seed) = self.csum_seed {

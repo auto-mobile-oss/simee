@@ -39,6 +39,12 @@ and with Wi-Fi the mac80211_hwsim radio at slot 13 (stock puts all three on PCI;
 transport). With `-balloon` (off by default) simee also adds virtio-balloon at slot 14, which the stock board leaves
 empty; without it the board is unchanged.
 
+With `hw.sdCard=yes` and `-sdcard F`, stock 37.2.13 puts the card at slot 31 and moves vendor, metadata, userdata,
+cache and system down one each, while `androidboot.boot_devices` still names slot 27. Measured on an arm64 API 30
+image on 2026-12-26: init finds no `/dev/block/by-name/super`, reboots and starts over, 21
+times before the run was stopped. simee puts the card at slot 11, described last, so it is `vdf` (which `fstab.ranchu` has vold manage as
+`sdcard`) and the other five keep their slots and names (#3592).
+
 ## PCI devices (stock)
 
 virtio-snd, 2× virtio-console (logcat on `hvc1`, modem/bluetooth/uwb vports), 11× virtio-input,
@@ -58,7 +64,8 @@ The virtio-console ports (`/sys/class/virtio-ports/*/name`, emulator 37.2.13, 20
 The guest finds ports by name and numbers console ports in port order, so only the console
 ports' relative order matters (uwb must be the third). Images whose `vendor-build.prop` sets
 `ro.vendor.uwb.dev=/dev/uwb0` (android-canary-20261104) get `uwb` as a `virtserialport`
-instead, on stock (37.2.13, which reads that property) and simee alike. Stock serves bluetooth and uwb from
+instead, on stock (37.2.13, which reads that property) and simee alike. The API 37.2 watch image opens
+`/dev/uwb0` too but ships no `vendor-build.prop`: there simee reads the image's `init.ranchu.rc` (#5676). Stock serves bluetooth and uwb from
 netsimd; simee from a built-in controller with no peers (docs/research/bluetooth.md).
 
 The touch screen, `adb shell getevent -p` and `dumpsys input` on the same AVDs under both
@@ -188,7 +195,26 @@ API level: an M3 guest's `/proc/cpuinfo` has no `bti`. emu keeps the host's BT f
 up and clears it below 33 and when the AVD's level is unknown (`guest_id_aa64pfr1` in
 `crates/emu-vmm/src/vcpu.rs`). Below 33 it stays hidden because API 31's bionic maps BTI-marked
 libraries with `PROT_BTI`, which WebView 91's renderer sandbox kills (#2178). Every other field
-is the host's. Decided 2026-12-07 (#2271); the API 30/33/36 boots are not yet checked on a device.
+is the host's. Decided 2026-12-07 (#2271). Minor releases count as their major level: 36.1 and 37.x
+images see BTI from #5199 on. On an
+M3 Max, API 33 (google_apis) and 37.0 (Wear) boot with `bti` in `/proc/cpuinfo` (2026-12-25); the API 30 and 36
+boots are not yet checked.
+
+## The x86_64 board, seen from the guest
+
+`scripts/ci/x86-guest-compare.sh` boots API 36 `default` x86_64 on simee's own board, on QEMU and on
+stock (emulator 37.3.10), and `scripts/ci/x86-guest-differences.toml` lists every difference with its
+reason (#4822; first run 2026-12-25). From stock's tables and sysfs there:
+
+- The DSDT's COM1 (#2301): `_HID` `PNP0501`, `_UID` 1 and a `_CRS` (I/O `0x3f8`, 8 ports, IRQ 4)
+  byte for byte the same as emu's. Stock writes `_UID` as `OneOp` where emu writes a byte constant, the
+  same number to the guest. Its `_STA` reads the port's enable bit from the PIIX and answers 0x0f; emu
+  has none, which ACPI defines as 0x0f. Stock's sits under `\_SB.PCI0.ISA`, emu's under `\_SB`. Both
+  guests bind `ttyS0` to it.
+- The goldfish devices are ACPI devices at fixed addresses: the battery `GFSH0001` at `0xff010000`
+  (interrupt 16), the pipe `GFSH0003` (interrupt 18), `goldfish_sync` `GFSH0006` (interrupt 21).
+- The guest's clock source is kvm-clock and its CPU a model of stock's own ("Android virtual
+  processor", no AVX, no TSC deadline timer).
 
 ## Facts that cost time to find
 

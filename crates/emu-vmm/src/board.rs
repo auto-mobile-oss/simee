@@ -14,10 +14,10 @@ pub struct BoardInfo<'a> {
     pub initrd: Option<(u64, u64)>,
     /// Slots that hold a device; the rest are still described (and answer as empty), like stock.
     pub virtio_slots: u32,
-    /// A slot described after every other, so the guest probes it last: the second NIC (`eth1`)
-    /// must not be probed before the first, whose slot is higher. Still described in place of
-    /// its own entry, never twice.
-    pub late_slot: Option<u32>,
+    /// Slots described after every other, in this order, so the guest probes them last: the second NIC
+    /// (`eth1`) must not be probed before the first, whose slot is higher, nor the SD card (`vdf`)
+    /// before the other disks. Still described in place of their own entries, never twice.
+    pub late_slots: &'a [u32],
     /// Describe the PCIe host (goldfish address space lives there).
     pub pci: bool,
     /// With `pci`: the host's INTx interrupt-map, stock's (an Intel HDA's INTA, API 29 to 31).
@@ -120,8 +120,8 @@ pub fn build(b: &BoardInfo) -> Result<Vec<u8>, emu_fdt::FdtError> {
     f.prop_str("clock-names", "apb_pclk");
     f.end_node();
 
-    let in_order = (0..b.virtio_slots).filter(|s| Some(*s) != b.late_slot);
-    for slot in in_order.chain(b.late_slot.filter(|s| *s < b.virtio_slots)) {
+    let in_order = (0..b.virtio_slots).filter(|s| !b.late_slots.contains(s));
+    for slot in in_order.chain(b.late_slots.iter().copied().filter(|s| *s < b.virtio_slots)) {
         let addr = virtio_slot_addr(slot);
         f.begin_node(&format!("virtio_mmio@{addr:x}"));
         f.prop_str("compatible", "virtio,mmio");
@@ -234,7 +234,7 @@ mod tests {
             cmdline: "console=ttyAMA0",
             initrd: Some((INITRD_ADDR, INITRD_ADDR + 100)),
             virtio_slots: VIRTIO_MMIO_SLOTS,
-            late_slot: None,
+            late_slots: &[],
             pci: true,
             pci_intx: false,
             goldfish_pipe: true,
@@ -262,7 +262,7 @@ mod tests {
             cmdline: "",
             initrd: None,
             virtio_slots: VIRTIO_MMIO_SLOTS,
-            late_slot: None,
+            late_slots: &[],
             pci: false,
             pci_intx: false,
             goldfish_pipe: false,
@@ -289,7 +289,7 @@ mod tests {
             cmdline: "",
             initrd: None,
             virtio_slots: VIRTIO_MMIO_SLOTS,
-            late_slot: None,
+            late_slots: &[],
             pci: true,
             pci_intx,
             goldfish_pipe: true,
@@ -315,7 +315,7 @@ mod tests {
         text.find(&format!("virtio_mmio@{:x}", virtio_slot_addr(slot))).expect("slot described")
     }
 
-    fn board(late_slot: Option<u32>) -> Vec<u8> {
+    fn board(late_slots: &[u32]) -> Vec<u8> {
         build(&BoardInfo {
             cpus: 1,
             ram_bytes: 1 << 30,
@@ -325,7 +325,7 @@ mod tests {
             cmdline: "console=ttyAMA0",
             initrd: None,
             virtio_slots: VIRTIO_MMIO_SLOTS,
-            late_slot,
+            late_slots,
             pci: false,
             pci_intx: false,
             goldfish_pipe: false,
@@ -337,9 +337,9 @@ mod tests {
 
     #[test]
     fn the_segment_nic_is_described_after_the_nat_nic_so_it_probes_second() {
-        let plain = board(None);
+        let plain = board(&[]);
         assert!(position(&plain, slots::SEGMENT) < position(&plain, slots::NET), "address order, as stock");
-        let late = board(Some(slots::SEGMENT));
+        let late = board(&[slots::SEGMENT]);
         assert!(position(&late, slots::SEGMENT) > position(&late, slots::NET));
         assert!(position(&late, slots::SEGMENT) > position(&late, 31), "after every slot");
         // Neighboring behavior: every slot is still described once, and nothing else moved.
@@ -347,5 +347,12 @@ mod tests {
         assert_eq!(text.matches("virtio_mmio@").count(), VIRTIO_MMIO_SLOTS as usize);
         assert!(position(&late, 0) < position(&late, slots::NET) && position(&late, slots::NET) < position(&late, 31));
         assert_eq!(late.len(), plain.len(), "same nodes, different order");
+        // The SD card comes after every other disk, beside the segment or not.
+        let card = board(&[slots::SEGMENT, slots::SDCARD]);
+        assert!(
+            position(&card, slots::SDCARD) > position(&card, slots::VENDOR)
+                && position(&card, slots::SEGMENT) > position(&card, slots::NET)
+        );
+        assert_eq!(card.len(), plain.len());
     }
 }

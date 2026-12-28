@@ -65,12 +65,15 @@ fn a_frozen_app_is_idle_not_blocked() {
 
 #[test]
 fn the_threshold_is_optional_and_under_the_system_anr() {
-    assert_eq!(threshold(None), Ok(None));
-    assert_eq!(threshold(Some(500)), Ok(Some(500)));
-    assert_eq!(threshold(Some(4999)), Ok(Some(4999)));
-    assert!(threshold(Some(499)).expect_err("low").contains("at least 500"));
-    assert!(threshold(Some(-1)).is_err());
-    assert!(threshold(Some(5000)).expect_err("system").contains("5 s ANR"));
+    assert_eq!(threshold(None, 5000), Ok(None));
+    assert_eq!(threshold(Some(500), 5000), Ok(Some(500)));
+    assert_eq!(threshold(Some(4999), 5000), Ok(Some(4999)));
+    // Emulated CPUs: emu stretches the guest's timeouts, the input ANR's among them.
+    assert_eq!((system_anr_ms(""), system_anr_ms("10\n"), system_anr_ms("0"), system_anr_ms("x")), (5000, 50_000, 5000, 5000));
+    assert_eq!(threshold(Some(10_000), 50_000), Ok(Some(10_000)));
+    assert!(threshold(Some(499), 5000).expect_err("low").contains("at least 500"));
+    assert!(threshold(Some(-1), 5000).is_err());
+    assert!(threshold(Some(5000), 5000).expect_err("system").contains("5 s ANR"));
 }
 
 #[test]

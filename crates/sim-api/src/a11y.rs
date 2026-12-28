@@ -29,6 +29,9 @@ pub struct Reading {
     pub source: &'static str,
     /// Pixels per point the tree was scaled by (iOS); `None` where the source is in pixels.
     pub scale: Option<f64>,
+    /// The ids of the elements another window is drawn over, for `a11y_audit`; `None` where the
+    /// reader can't say.
+    pub covered: Option<std::collections::HashSet<String>>,
 }
 
 /// What one device gives the a11y methods.
@@ -79,7 +82,7 @@ fn read(target: &mut dyn Target, app: Option<&str>) -> Result<(Reading, u128), S
 
 fn tree(target: &mut dyn Target, p: &Value) -> Result<Value, String> {
     let (flat, interactive, budget) = options(p)?;
-    let (Reading { mut tree, source, scale }, read_ms) = read(target, str_param(p, "app"))?;
+    let (Reading { mut tree, source, scale, .. }, read_ms) = read(target, str_param(p, "app"))?;
     if interactive {
         a11y::retain_interactive(&mut tree);
     }
@@ -176,7 +179,7 @@ mod tests {
             self.asked.push(app.map(str::to_string));
             let mut tree = self.tree.clone();
             select_app(&mut tree, app)?;
-            Ok(Reading { tree, source: "fake", scale: Some(3.0) })
+            Ok(Reading { tree, source: "fake", scale: Some(3.0), covered: None })
         }
     }
 
@@ -270,6 +273,27 @@ mod tests {
         assert_eq!(ancestors[0]["role"], "application");
         assert!(r["element"].get("children").is_none());
         assert_eq!(d.reads, 1);
+    }
+
+    #[test]
+    fn element_answers_the_original_of_a_row_ios_lists_twice() {
+        // #4453: the later sibling is on top, and marked as the earlier one's copy.
+        let row = |key: &str, copy_of: Option<&str>| {
+            let mut n = A11yNode::new(sim_a11y::Role::Button);
+            n.label = Some("Display".into());
+            n.bounds = Some(sim_a11y::Bounds { x: 0, y: 100, width: 300, height: 60 });
+            n.native.insert("key".into(), json!(key));
+            if let Some(o) = copy_of {
+                n.native.insert(sim_a11y::ios_dupes::DUPLICATE_OF.into(), json!(o));
+            }
+            n
+        };
+        let mut root = A11yNode::new(sim_a11y::Role::Application);
+        root.bounds = Some(sim_a11y::Bounds { x: 0, y: 0, width: 400, height: 800 });
+        root.children = vec![row("original", None), row("copy", Some("original"))];
+        let mut d = Fake { tree: root, reads: 0, asked: vec![] };
+        let r = run(&mut d, "a11y_element", &json!({"x": 100, "y": 130})).expect("element");
+        assert_eq!(r["element"]["native"]["key"], "original");
     }
 
     #[test]

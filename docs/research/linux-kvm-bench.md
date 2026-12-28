@@ -9,8 +9,8 @@ rows: `summarize.py check` calls a hosted runner's run not publishable (no quiet
 
 ## What runs
 
-`.github/workflows/bench-linux.yml` ("Bench Linux KVM"), on `workflow_dispatch` (input: rounds,
-default 5) and nightly (04:17 UTC). Never on a push or a pull request; a run takes about 25
+`.github/workflows/bench-linux.yml` ("Bench Linux KVM"), on `workflow_dispatch` (inputs: rounds,
+default 5, and the suite, below) and nightly (04:17 UTC). Never on a push or a pull request; a run takes about 75
 minutes. On `ubuntu-latest` it:
 
 1. opens `/dev/kvm` to the runner user (`.github/actions/enable-kvm`, the same step `ci.yml` and
@@ -19,12 +19,35 @@ minutes. On `ubuntu-latest` it:
    (the same pinned versions and cache keys as `software-mode.yml`), and fetches the renderer, so the
    first cold boot doesn't include a download;
 3. waits up to two minutes for the 1-minute load to fall under half the CPUs (the build just loaded
-   the runner), then runs `scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate`;
-4. boots the stock emulator against emu on the same runner (the stock arm, below);
-5. appends the table, `summarize.py check`'s verdict on both results and the runner's profile to
-   the job summary, and uploads `bench/results/` and `bench/results-stock/` as the
-   `bench-linux-kvm` artifact;
-6. on `main` only, the `history` job records the run (see "History and regressions").
+   the runner), then runs
+   `scripts/bench/linux-kvm.sh --arms "native emu stock" --rounds 5 --port 5700 --no-quiet-gate`: emu on its own
+   x86 board (column `emu-native`, no QEMU, what emu runs on KVM by default; #4812, #4826), emu with QEMU
+   (`emu-kvm`, `EMU_X86_BOARD=qemu`) and the SDK's stock emulator (`SDK emulator`, the release and SHA-256
+   `software-mode.yml` pins, from an SDK of its own that links the same image), one after the other in every round, each
+   round starting one arm later;
+4. appends the table, `summarize.py check`'s verdict and the runner's profile to
+   the job summary, and uploads `bench/results/` as the `bench-linux-kvm` artifact;
+5. on `main` only, for the nightly suite, the `history` job records the run (see "History and regressions").
+
+A manual run picks a suite. `nightly` is the scheduled run. The others answer #4812's remaining rows and never
+enter the history:
+
+```bash
+gh workflow run bench-linux.yml -f suite=one-device     # adds --scroll-apk, --taps 60 and --io
+gh workflow run bench-linux.yml -f suite=one-device-lavapipe   # the board, `stock` and `stock-lavapipe` (-gpu lavapipe); frames only
+gh workflow run bench-linux.yml -f suite=two-devices    # --devices 2
+gh workflow run bench-linux.yml -f suite=four-devices   # --devices 4: boots, memory and idle CPU of four at once
+```
+
+GitHub picks the runner's CPU. `-f runners=6 -f rounds=3` repeats a suite on six runners at once, which is what
+[the protocol](bench-protocol.md#shared-hosted-machines) asks of a published row from a shared machine; each has its own artifact.
+Values of different runners are never averaged with each other. `scripts/bench/paired.py` compares the arms inside each
+round of each runner and prints the table's rows from those changes:
+
+```bash
+gh run download <run> -D results
+python3 -I scripts/bench/paired.py --base emu-native $(find results -name 'linux-kvm-*.json' ! -name '*.host.json')
+```
 
 ## What the script measures
 
@@ -39,8 +62,17 @@ TCG number. Each round:
 | peak RSS, MB | the highest RSS of emu and its children seen while booting, for the cold and the warm boot |
 | memory, MB | after `--settle` (60 s) on the warm boot: RSS (`ps`) and PSS (`/proc/<pid>/smaps_rollup`) of emu and everything below it. PSS splits shared pages between the processes sharing them, so it is the one to compare across tools; RSS counts the guest RAM mapping and the renderer's libraries in full |
 | idle host CPU, % of one core | user + system CPU of the same tree over the next `--window` (60 s), divided by the wall time from `/proc/uptime` |
+| KVM exits, per second | over the idle window and over the Compose scroll: how often the guest's CPUs left the guest, all exits and by kind (port I/O, MMIO, halt, a host interrupt). They are the kernel's own counters, `/sys/kernel/debug/kvm`, so they mean the same for every arm; they cover every VM on the host, and need `sudo` without a password (the rows are left out without it). Kinds not listed, such as MSR writes, are only in the total |
 | screenshot, ms | `--shots` (30) calls of `simee screenshot` (one process per call, through the display socket), p50 and p95, after one uncounted call; and the same for `adb exec-out screencap -p` |
 | frame pacing | `scripts/android-jank.sh`: 10 launcher app-drawer swipes up and down, then the launcher's `dumpsys gfxinfo`: janky frames %, frame time p50/p90/p99, frames rendered |
+| Compose scroll | with `--scroll-apk`, in the same rounds: the same swipes over a Compose `LazyColumn` of 500 rows and the same frame stats. The app is `docs/research/compose-trace/sample`, built with `gradle assemblePlainRelease`; only the `one-device` suite builds it |
+| tap to the first changed frame, ms | with `--taps N`: N taps on the launcher's empty workspace through `simee serve`, median and p90, as `input-latency.sh` times them (docs/research/input-latency.md). emu's arms only: the frames come from emu's display socket |
+| disk, MiB/s and ms | with `--io`, by the guest's clock: 256 MiB read back after the guest dropped its page cache, the same copied with an fsync (medians of 3), and 20 writes of 4 KiB with an fsync each. The host's page cache stays warm, so the read is the virtual disk's path, not the host's disk |
+| network, MiB/s | with `--io`: 200 MiB each way between the guest's `nc` and a server on the host's loopback, through the emulator's own network (medians of 3 after an uncounted one) |
+
+With `--devices N` a round boots N devices together, each on its own new AVD, twice (a first and a second boot),
+and records the time until the last and the median one booted, how many didn't, and the memory, idle CPU and
+KVM exits of all N together. Nothing else is measured then.
 
 `--quick` is a smoke run (one round, 10 s settle and window, 5 shots). `--dry-run` prints the plan
 and exits before building or booting anything.
@@ -95,12 +127,10 @@ On `main`, after the benchmark succeeds, the `history` job:
    line to `history/linux-kvm.jsonl` (`scripts/bench/linux-history.py record`: date, run link, commit,
    runner CPU model, rounds, the median of every measure per arm, and the measures over their noise
    budget, and `summarize.py check`'s verdict as `publishable` and `not_publishable`), and copies
-   the full results to `history/linux-kvm-<date>-<run id>.json` and `history/linux-kvm-stock-<date>-<run id>.json`.
-   The stock arm's medians go in the same line as arms named `stock arm: emu` and
-   `stock arm: SDK emulator`. The stock arm is admitted on the same terms as the main run
-   (`summarize.py check`'s reasons and the load limit below, read from its own host record). When
-   its step left no file, failed, or it wouldn't be admitted on its own, the line has `stock_left_out`
-   with the reason (`no result file` when there is none), and the report says so.
+   the full result to `history/linux-kvm-<date>-<run id>.json`. The arms are `emu-native`, `emu-kvm` and
+   `SDK emulator`. Lines from before 2026-12-26 also hold `stock arm: emu` and `stock arm: SDK emulator`: a
+   separate step then booted the stock emulator against emu's QEMU board with `android-boot.sh`, 3 rounds. Those
+   two series end there and nothing continues them under their names, because the numbers now come from another script.
    **Admission is `summarize.py check`'s verdict with two exemptions.** A hosted runner always gets
    two reasons: the quiet gate didn't run, and some measures are noisy. Noisy measures are left out
    of the comparison one by one. Any other reason keeps the run out: fewer than 3 rounds, `--quick`,
@@ -117,8 +147,9 @@ On `main`, after the benchmark succeeds, the `history` job:
    is nothing to compare and the report says so). A measure regresses when it is worse than that
    median by more than max(20%, twice its noise budget from `noise-budgets.tsv`) and by at least
    0.5 of its unit. A measure that was over its noise budget in the new run, or in a baseline run,
-   is skipped (for a stock-arm measure, by the stock arm's own noisy list); `frames rendered` is a count, not a cost. The pinned SDK emulator is a control: it
-   never regresses, and the report gives its boot time against its own baseline. When both arms
+   is skipped (the stock emulator's noisy measures are listed apart, `control_noisy`, and hide nothing of emu's);
+   `frames rendered` is a count, not a cost, and a rate in MiB/s isn't compared. The pinned SDK emulator is a control: it
+   never regresses, and the report gives its boot time against its own baseline. When every arm
    slowed on the same night, suspect the runner before simee;
 3. opens an issue titled "bench: Linux KVM benchmark regression", labeled `bench-regression`, with
    the table. While the regression lasts it comments only when the regressed measures change or a
@@ -139,7 +170,8 @@ with `--tolerance` in the workflow if the first weeks of nightly data show more 
 
 ## Runs so far (research notes, not publishable)
 
-emu on KVM (`-accel on`, QEMU 11.1 software mode) on a GitHub-hosted `ubuntu-latest` runner: a VM
+emu's QEMU board on KVM (`-accel on`, QEMU 11.1; the default then, not since
+#4826) on a GitHub-hosted `ubuntu-latest` runner: a VM
 with 4 vCPUs of an AMD EPYC 7763 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-11-30,
 simee 20818e3, `Bench Linux KVM` workflow, scheduled run
 [46449233445](https://github.com/auto-mobile-oss/simee/actions/runs/46449233445). API 36 `default` x86_64
@@ -155,7 +187,7 @@ row. The CPU model varies between runs of GitHub's pool.
 scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate
 ```
 
-| Measure | emu |
+| Measure | emu (QEMU board) |
 | --- | --- |
 | cold boot: launch until sys.boot_completed, s | 34.6 (35.7, 35.2, 34.0, 34.5, 34.6) |
 | cold boot: launch until adb lists the device, s | 22.2 (22.2, 22.2, 22.3, 21.6, 22.0) |
@@ -181,7 +213,7 @@ with no GPU (above), so the high janky share is not a display-path number.
 
 ### The stock arm (research notes, not publishable)
 
-emu against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
+emu's QEMU board against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
 on the same `ubuntu-latest` runner in the same job, one after the other: 4 vCPUs of an AMD EPYC 9V45
 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-12-05, simee ec4ae93, scheduled run
 [47478189910](https://github.com/auto-mobile-oss/simee/actions/runs/47478189910). API 36 `default` x86_64,
@@ -190,11 +222,11 @@ to 4.24. `summarize.py check`: not publishable (the quiet gate didn't run; the a
 shell loop measures were noisy, so they're left out here). Boot and memory only.
 
 ```bash
-scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 \
+EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 \
   --port 5720 --rounds 3 --no-quiet-gate   # with ANDROID_HOME at the stock emulator's SDK
 ```
 
-| Measure | emu | stock emulator |
+| Measure | emu (QEMU board) | stock emulator |
 | --- | --- | --- |
 | cold boot: launch until sys.boot_completed, s | 25.1 (25.2, 25.1, 23.8) | 27.7 (29.6, 27.7, 27.7) |
 | cold boot: launch until adb lists the device, s | 15.8 (15.8, 15.8, 15.2) | 18.7 (19.3, 18.7, 18.6) |
@@ -203,6 +235,45 @@ scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --
 | warm boot: launch until adb lists the device, s | 6.3 (6.3, 6.3, 6.6) | 11.3 (11.9, 11.3, 11.3) |
 | warm boot: peak RSS of the process tree, MB | 1832 (1823, 1832, 1867) | 2029 (2035, 1943, 2029) |
 | guest 4x md5 of 64 MiB, s | 0.39 (0.42, 0.35, 0.39) | 0.50 (0.51, 0.43, 0.50) |
+
+### simee's own x86 board (research notes, not publishable)
+
+emu on its own x86_64 board (no QEMU, the default since #4826), emu with the pinned QEMU (11.1.3, simee-2026.12.24.1) on the same KVM, and
+the stock emulator 37.3.10, taking turns on the same runner: two `ubuntu-24.04` runners at simee 0ccc6f4,
+2026-12-25 ([run 51689727635](https://github.com/auto-mobile-oss/simee/actions/runs/51689727635)). API 36
+`default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, a new AVD each round, medians of 5 rounds. The quiet
+gate was off, as in every hosted run, so none of this is publishable.
+
+```bash
+scripts/bench/linux-kvm.sh --arms "native emu stock" --rounds 5 --settle 30 --window 30 --shots 20 --jank 5 --port 5700 --no-quiet-gate
+```
+
+| Measure | EPYC 7763: native | QEMU | stock | EPYC 9V45: native | QEMU | stock |
+| --- | --- | --- | --- | --- | --- | --- |
+| cold boot: launch until sys.boot_completed, s | 21.18 | 32.57 | 33.93 | 11.26 | 18.31 | 23.78 |
+| cold boot: launch until adb lists the device, s | 13.51 | 21.77 | 21.76 | 7.35 | 13.11 | 16.33 |
+| cold boot: peak RSS of the process tree, MB | 2298 | 2394 | 3001 | 2258 | 2388 | 2998 |
+| warm boot: launch until sys.boot_completed, s | 10.61 | 16.29 | 21.2 | 6.18 | 10.21 | 16.42 |
+| warm boot: launch until adb lists the device, s | 5.66 | 8.17 | 11.5 | 3.93 | 5.61 | 10.25 |
+| warm boot: peak RSS of the process tree, MB | 1839 | 1967 | 2004 | 1601 | 1950 | 2070 |
+| memory: RSS of the process tree, MB | 2313 | 2399 | 2643 | 2320 | 2412 | 2649 |
+| memory: PSS of the process tree, MB | 2295 | 2335 | 2637 | 2302 | 2349 | 2643 |
+| idle host CPU over 30 s, % of one core | 6.2 | 8.7 | 8.9 | 3.4 | 4.4 | 5.4 |
+| screenshot via simee: p50, ms | 20 | 20.5 |  | 13 | 14 |  |
+| screenshot via simee: p95, ms | 22.1 | 22.1 |  | 15.2 | 16 |  |
+| screenshot via adb: p50, ms | 521 | 785.5 | 510.5 | 336.5 | 528.5 | 360.5 |
+| screenshot via adb: p95, ms | 527 | 824.5 | 517.1 | 354.7 | 564.1 | 370.6 |
+| janky frames, % | 27.4 | 29.19 | 95.13 | 8.99 | 11.52 | 77.41 |
+| frame time p50, ms | 15 | 15 | 109 | 6 | 7 | 61 |
+| frame time p90, ms | 57 | 57 | 200 | 22 | 25 | 129 |
+| frame time p99, ms | 97 | 101 | 300 | 44 | 53 | 150 |
+| frames rendered | 444 | 442 | 261 | 521 | 512 | 325 |
+
+On both runners the board is ahead of QEMU on boot, memory and idle CPU, and level with it or a little ahead on frame
+pacing, which the guest's software rendering decides. Frame time p50 with QEMU was over its noise
+budget on the 7763. The stock emulator reaches `adb exec-out screencap` 2% sooner than the board on the
+7763 and 7% later on the 9V45. Not measured yet (#4812): 4 devices at once, an Intel runner, disk and
+network throughput, and tap to first changed frame.
 
 ### The history so far
 
@@ -231,7 +302,7 @@ boot (the stock emulator with `-no-snapshot-load`), then the settled measures ab
 the arms alternates from round to round (emu then stock, then stock then emu), so drift on the
 runner falls on both arms alike. Both arms read one image through the stock emulator's SDK, which
 links the provisioned image, platform-tools and renderer. Each arm's result columns are `emu-kvm`
-and `SDK emulator`. `simee screenshot` reads emu's display socket, so it is measured on emu only.
+(emu's QEMU board) and `SDK emulator`; no cell runs simee's own board. `simee screenshot` reads emu's display socket, so it is measured on emu only.
 `adb exec-out screencap -p` is measured on both. The cell table also sets simee's screenshot
 beside stock's adb screencap, since each is that tool's own way to take one.
 
@@ -250,10 +321,10 @@ example `api=35,36 tag=default shape=4x4096 gpu=auto`. More than 20 cells are re
 **Left out, and why:**
 
 - **API 30 and 33.** Google publishes x86_64 `default` and `google_apis` images for both. But emu's
-  software mode, the path that runs on Linux with KVM, gives the guest graphics over virtio-gpu
-  only. The goldfish pipe in `crates/emu-vmm/src/soft.rs` serves no `opengles` channel. API 29 to
+  QEMU board, the arm this matrix runs, gives the guest graphics over virtio-gpu only (so does
+  simee's own board). The goldfish pipe in `crates/emu-vmm/src/soft.rs` serves no `opengles` channel. API 29 to
   33 draw over that channel (`docs/android.md`), so no boot to `sys.boot_completed` is expected.
-  Only API 36 is documented as booting in software mode. `filter` with `api=30` or `api=33` runs
+  Only API 36 was documented as booting there when the matrix was planned. `filter` with `api=30` or `api=33` runs
   them anyway as probes.
 - **`-gpu swiftshader_indirect` beyond one tag and shape.** emu renders on SwiftShader in software
   mode whatever `-gpu` says. An explicit-renderer cell only tests the stock emulator's own choice
@@ -361,14 +432,10 @@ that run. That change is to the protocol (`docs/research/bench-protocol.md`), no
 - **Why reuse `lib.sh`.** Boots, PID tracking (SIGINT first, only PIDs the script started), AVD
   creation and deletion, port checks (`bench_refuse_protected_port`) and the JSON and table are
   already there and already used by `android-boot.sh` and `android-frames.sh`.
-- **The stock arm.** `scripts/bench/android-boot.sh` runs emu and the stock emulator (the release and
-  SHA-256 `software-mode.yml` pins, in an SDK of its own that links this one's image, platform-tools
-  and renderer) on this runner, in this job, after the measures above: 3 rounds, a new AVD each,
-  cold and warm boots to `sys.boot_completed`, adb listing, peak RSS, the order alternating. It
-  covers boot and memory only; the stock emulator has no `simee screenshot` and the frame-pacing
-  script drives emu's launcher swipes. The step is `continue-on-error`: a download or stock-emulator
-  failure is visible in the job and the summary but doesn't discard the run's own numbers, which are
-  the regression signal. Its results are in the artifact's `bench/results-stock/`.
+- **The stock arm.** The stock emulator (the release and SHA-256 `software-mode.yml` pins) is the third arm of
+  `linux-kvm.sh` itself since 2026-12-26: its boots, memory, idle CPU, exits, `adb` screenshots and frame pacing alternate with
+  both of emu's boards, 5 rounds each. A download that fails leaves the run without this arm and says so. An arm that
+  boots in no round fails the run. Before that a separate step ran `android-boot.sh`, 3 rounds, boots only.
 - **Cold means a new AVD.** `-no-golden` keeps `emu -create-avd` from starting the AVD with a settled
   userdata, so the cold boot formats and encrypts `/data` as a user's first boot does.
 
@@ -382,7 +449,4 @@ a run killed between rounds, the round budget and the call timeout).
 The boots, memory, CPU, screenshot and frame-pacing steps run only in the workflow: runs
 [46188558669](https://github.com/auto-mobile-oss/simee/actions/runs/46188558669) (2026-11-28, manual) and
 [46449233445](https://github.com/auto-mobile-oss/simee/actions/runs/46449233445) (2026-11-30, scheduled)
-completed with five rounds each. The stock arm and the history job have run nightly on `main`
-since 2026-12-01 (above). The stock arm entering the history, the `summarize.py check`
-admission and the Publishability summary step haven't run in the workflow yet. Their first run is
-a `workflow_dispatch` of `Bench Linux KVM` on `main` after they merge.
+completed with five rounds each. The history job has run nightly on `main` since 2026-12-01 (above).

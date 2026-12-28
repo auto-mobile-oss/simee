@@ -104,6 +104,48 @@ fn screenshot_native_and_stock_agree_on_android() {
     screenshot_parity(&avd);
 }
 
+/// An overlay display (#4101) shot and tapped both ways: one size, one picture. The overlay setting is
+/// put back as it was found.
+#[test]
+#[ignore = "needs a booted AVD (API 34+) in SIMEE_E2E_AVD"]
+fn an_overlay_displays_screenshot_and_tap_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    const KEY: &str = "overlay_display_devices";
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    let had = call("settings", json!({"device": avd, "action": "get", "namespace": "global", "key": KEY})).expect("get");
+    call("settings", json!({"device": avd, "action": "put", "namespace": "global", "key": KEY, "value": "1280x720/213"})).expect("put");
+    let display = json!({"device": avd, "display": "overlay"});
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while call("screen", display.clone()).is_err() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let checked = std::panic::catch_unwind(|| {
+        // The overlay's launcher draws its first frame after the display is there.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let run = parity("screenshot", &display);
+        assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+        let (native, stock) = (image(&run.native), image(&run.stock));
+        assert_eq!((native.width, native.height), (1280, 720));
+        let differ = sim_core::backend::mean_pixel_difference(&native, &stock).expect("one size");
+        assert!(differ < 4.0, "the two screenshots differ by {differ:.3} per channel on average");
+        eprintln!("overlay display parity on {avd}: mean pixel difference {differ:.3}");
+        let tap = parity("tap", &json!({"device": avd, "display": "overlay", "x": 640, "y": 360}));
+        assert!(tap.diffs.is_empty(), "native and stock disagree: {:?}", tap.diffs);
+    });
+    let back = match had["value"].as_str() {
+        Some(value) => json!({"device": avd, "action": "put", "namespace": "global", "key": KEY, "value": value}),
+        None => json!({"device": avd, "action": "delete", "namespace": "global", "key": KEY}),
+    };
+    call("settings", back).expect("the setting put back");
+    if let Err(panic) = checked {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn screenshot_native_and_stock_agree_on_ios() {
@@ -196,6 +238,76 @@ fn app_info_native_and_stock_agree_on_ios() {
     eprintln!("app_info parity on {udid} for {app}: {}", run.native);
 }
 
+/// Adds a password for `account` to the first access group a program is entitled to.
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ADDER: &str = r#"
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        NSDictionary *item = @{
+            (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrAccount : @(argv[argc - 1]),
+            (__bridge id)kSecAttrService : @"dev.simee.parity",
+            (__bridge id)kSecValueData : [@"secret" dataUsingEncoding:NSUTF8StringEncoding],
+        };
+        return SecItemAdd((__bridge CFDictionaryRef)item, NULL) == errSecSuccess ? 0 : 1;
+    }
+}
+"#;
+
+/// `keychain_items` both ways on an iOS simulator (#2518): CoreSimulator's spawn and `simctl spawn` of
+/// the same tool list an app's items alike, and each deletes the one it is told to. The app is
+/// `SIMEE_E2E_APP`, else Safari; the test's own items go into its first access group and out again.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn keychain_items_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let app = std::env::var("SIMEE_E2E_APP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "com.apple.mobilesafari".to_owned());
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
+    let groups = call("keychain_items", json!({"device": udid, "bundle_id": app}))["groups"].clone();
+    let group = groups[0].as_str().expect("an app with a keychain access group").to_owned();
+    let entitlements = sim_core::keychain::entitlements(std::slice::from_ref(&group));
+    let flags = ["-framework", "Foundation", "-framework", "Security"];
+    let adder =
+        sim_netshape::entitled_tool(sim_netshape::Sdk::Ios, "keychain-parity-adder", KEYCHAIN_ADDER, &entitlements, &flags).expect("adder");
+    let ours = json!({"device": udid, "bundle_id": app, "service": "dev.simee.parity"});
+    let with = |extra: Value| {
+        let mut p = ours.clone();
+        p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        p
+    };
+    call("keychain_items", with(json!({"action": "delete"})));
+    for account in ["native", "stock"] {
+        let ran = call("exec", json!({"device": udid, "program": adder, "args": [account]}));
+        assert_eq!(ran["exit_code"], 0, "{ran}");
+    }
+
+    let run = parity("keychain_items", &json!({"device": udid, "bundle_id": app}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    let run = parity("keychain_items", &ours);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    let items = run.native["items"].as_array().expect("items");
+    assert_eq!(items.iter().map(|i| i["account"].as_str()).collect::<Vec<_>>(), [Some("native"), Some("stock")]);
+    assert!(items.iter().all(|i| i["group"] == group.as_str() && i["class"] == "generic_password"), "{items:?}");
+    assert!(!run.native.to_string().contains("secret"), "no secret is answered: {}", run.native);
+
+    for backend in ["native", "stock"] {
+        let gone = call("keychain_items", with(json!({"action": "delete", "account": backend, "backend": backend})));
+        assert_eq!(gone["backend_used"], backend);
+        assert_eq!(gone["deleted"].as_array().map(Vec::len), Some(1), "{gone}");
+        assert_eq!(gone["deleted"][0]["account"], backend);
+        let again = call("keychain_items", with(json!({"action": "delete", "account": backend, "backend": backend})));
+        assert_eq!(again["deleted"], json!([]), "deleting it again finds nothing");
+    }
+    assert_eq!(call("keychain_items", ours.clone())["items"], json!([]));
+}
+
 /// `app_info` both ways on an AVD simee's emu runs (#2643): simee's own adb client and the `adb`
 /// binary read the same `dumpsys package` and signing block. The app is `SIMEE_E2E_APP`, else
 /// Settings; auto prefers native.
@@ -234,6 +346,28 @@ fn wait_idle_native_and_stock_agree_on_android() {
         let waited = r["waited_ms"].as_u64().expect("waited_ms");
         assert!((300..1000).contains(&waited), "{r}");
     }
+}
+
+/// `wait_idle {criterion: jank}` both ways on a still screen (#4556): the guest agent and adb name
+/// the same app and both call it calm within the hold and a few reads.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn wait_idle_for_jank_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    close_settings(&mut session, &avd);
+    sim_api::call_method(&mut session, "launch", &json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+    sim_api::call_method(&mut session, "wait_idle", &json!({"device": avd, "quiet_ms": 2000, "timeout_ms": 20000})).expect("settled");
+    let run = parity("wait_idle", &json!({"device": avd, "criterion": "jank"}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    for r in [&run.native, &run.stock] {
+        assert_eq!(r["bundle_id"], "com.android.settings", "{r}");
+        assert!(r["polls"].as_u64().is_some_and(|n| n >= 1), "{r}");
+    }
+    eprintln!("jank parity on {avd}: native {}, stock {}", run.native, run.stock);
 }
 
 /// `display_profile` has one path until the guest channel's exists (#2484): `backend: stock` answers,
@@ -427,6 +561,38 @@ fn settings_native_and_stock_agree_on_android() {
     assert_eq!(auto["backend_used"], "native", "auto prefers native from API 30");
 }
 
+/// `screen_awake` both ways (#2463): on, read and off leave the same two settings, `svc power
+/// stayon` run by one path only, and each puts back what it replaced.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn screen_awake_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut awake = |on: Option<bool>, backend: &str| {
+        let r = sim_api::call_method(&mut session, "screen_awake", &json!({"device": avd, "on": on, "backend": backend}))
+            .unwrap_or_else(|e| panic!("screen_awake on {on:?} with {backend}: {e}"));
+        assert_eq!(r["backend_used"], backend, "{r}");
+        r
+    };
+    let state = |r: &Value| (r["on"].clone(), r["stay_on_while_plugged_in"].clone(), r["screen_timeout_ms"].clone());
+    let before = state(&awake(None, "stock"));
+    assert_eq!(state(&awake(None, "native")), before, "both read the same state");
+    let mut held = Vec::new();
+    for (set, other) in [("native", "stock"), ("stock", "native")] {
+        let on = awake(Some(true), set);
+        assert_eq!(on["prior"]["screen_timeout_ms"], before.2, "{on}");
+        assert_eq!(state(&awake(None, other)), state(&on), "{other} reads what {set} set");
+        held.push(state(&on));
+        awake(Some(false), set);
+        let after = state(&awake(None, other));
+        assert_eq!((&after.1, &after.2), (&before.1, &before.2), "{set} put back what it replaced");
+    }
+    assert_eq!(held[0], held[1], "the same stay-on plugs and timeout");
+}
+
 /// `users` and `getprop` both ways (#2474): the same users (a second one created first, so the
 /// list has more than user 0, and removed after) and the same properties, all and by name.
 #[test]
@@ -589,6 +755,46 @@ fn app_ops_and_notification_policy_native_and_stock_agree_on_android() {
     let back = parity("notification_policy", &policy);
     assert!(back.diffs.is_empty(), "{:?}", back.diffs);
     assert_eq!(call("app_ops", &op, json!({})).expect("auto")["backend_used"], "native", "auto prefers native from API 30");
+}
+
+/// `notification_post` by each path and `notifications` read alike by both after each (#2471): a post
+/// replaced under its tag at once, then a channel, its importance and buttons by the agent. The posts
+/// are cleared.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn notification_post_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(avd);
+        sim_api::call_method(&mut session, method, &p)
+    };
+    let shell = json!({"device": avd, "bundle_id": "com.android.shell"});
+    for backend in ["native", "stock"] {
+        for text in ["one", "two", "three"] {
+            let out = call("notification_post", json!({"text": text, "title": "Parity", "tag": "parity", "backend": backend}))
+                .unwrap_or_else(|e| panic!("{backend} {text}: {e}"));
+            assert_eq!((&out["notification"]["text"], &out["notification"]["channel"]), (&json!(text), &json!("shell_cmd")), "{out}");
+        }
+        let run = parity("notifications", &shell);
+        assert!(run.diffs.is_empty(), "after {backend}: {:?}\nnative {}\nstock {}", run.diffs, run.native, run.stock);
+    }
+    let look = json!({"text": "Lunch?", "tag": "parity", "channel": "simee_parity", "importance": "high",
+        "actions": [{"label": "Reply", "intent": {"action": "dev.simee.parity.REPLY", "kind": "broadcast"}},
+            {"label": "Open", "intent": {"data": "https://example.com"}}]});
+    let out = call("notification_post", look.clone()).expect("auto");
+    let n = &out["notification"];
+    assert_eq!((&out["backend_used"], &n["channel"], &n["importance"]), (&json!("native"), &json!("simee_parity"), &json!(4)), "{out}");
+    assert_eq!(n["actions"], json!(["Reply", "Open"]), "{out}");
+    let run = parity("notifications", &shell);
+    assert!(run.diffs.is_empty(), "{:?}\nnative {}\nstock {}", run.diffs, run.native, run.stock);
+    let mut stock = look;
+    stock["backend"] = json!("stock");
+    assert!(call("notification_post", stock).expect_err("no option for them").contains("has no option for a channel"));
+    call("notification", json!({"action": "clear_all", "bundle_id": "com.android.shell"})).expect("cleared");
 }
 
 /// `app_links get` both ways (#2617): `DomainVerificationManager` and `pm get-app-links` read the
@@ -775,6 +981,231 @@ fn lock_screen_disabled(session: &mut sim_api::Session, avd: &str) -> bool {
 
 fn set_lock_screen_disabled(session: &mut sim_api::Session, avd: &str, disabled: bool) {
     locksettings(session, avd, &["set-disabled", if disabled { "true" } else { "false" }]);
+}
+
+/// The clipboard in process and through `simctl` (#2535).
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn clipboard_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    let mut set = |backend: &str, text: &str| {
+        let p = json!({"device": udid, "text": text, "backend": backend});
+        sim_api::call_method(&mut session, "clipboard_set", &p).unwrap_or_else(|e| panic!("{backend}: {e}"));
+    };
+    // What either path sets, both read (#2535).
+    let long = "\u{e9}\u{2713}\n".repeat(100_000);
+    for backend in ["native", "stock"] {
+        for text in ["h\u{e9}llo \u{2713}\nline 2", "", long.as_str()] {
+            set(backend, text);
+            let run = parity("clipboard_get", &json!({"device": udid}));
+            assert!(run.diffs.is_empty() && run.native["text"] == text, "set by {backend}: the two reads disagree");
+        }
+    }
+    // A read right behind a write is answered: `clipboard_set` reads back what it set.
+    for i in 0..100 {
+        set("native", &format!("n{i}"));
+    }
+    assert_eq!(parity("clipboard_get", &json!({"device": udid})).native["text"], "n99");
+}
+
+/// `appearance` and `content_size` set by each path and read by both, and `location` and `push`
+/// answering alike (#2451). The mode and size are put back.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn settings_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(udid);
+        sim_api::call_method(&mut session, method, &p)
+    };
+    let mode = call("appearance", json!({})).expect("mode")["mode"].clone();
+    let size = call("content_size", json!({})).expect("size")["size"].clone();
+    for backend in ["native", "stock"] {
+        for (method, key, values) in
+            [("appearance", "mode", &["dark", "light"][..]), ("content_size", "size", sim_core::debug::CONTENT_SIZES)]
+        {
+            for value in values {
+                call(method, json!({key: value, "backend": backend})).unwrap_or_else(|e| panic!("{backend} {method} {value}: {e}"));
+                let run = parity(method, &json!({"device": udid}));
+                assert!(run.diffs.is_empty() && run.native[key] == *value, "{value} set by {backend}: {} / {}", run.native, run.stock);
+            }
+        }
+        assert_eq!(call("location", json!({"latitude": -33.8568, "longitude": 151.2153, "backend": backend})), Ok(Value::Null));
+        assert_eq!(call("location", json!({"clear": true, "backend": backend})), Ok(Value::Null));
+    }
+    // An app that isn't there is refused in the same words by both.
+    let refused = |backend: &str| json!({"bundle_id": "dev.simee.none", "payload": {"aps": {"alert": "hi"}}, "backend": backend});
+    let (native, stock) = (call("push", refused("native")), call("push", refused("stock")));
+    assert!(native.is_err() && native == stock, "{native:?} / {stock:?}");
+    // `notification_post` is the same push (#2471): the same refusal, and to an app that takes one it says what it was.
+    let post = |app: &str, backend: &str| json!({"bundle_id": app, "title": "simee", "text": "hi", "backend": backend});
+    for backend in ["native", "stock"] {
+        assert_eq!(call("notification_post", post("dev.simee.none", backend)), native, "{backend}");
+        let sent = call("notification_post", post("com.apple.Preferences", backend)).unwrap_or_else(|e| panic!("{backend}: {e}"));
+        assert_eq!((&sent["via"], &sent["backend_used"]), (&json!("push"), &json!(backend)), "{sent}");
+    }
+    call("content_size", json!({"size": size})).expect("size put back");
+    call("appearance", json!({"mode": mode})).expect("mode put back");
+}
+
+/// `status_bar` set by each path and read by both, a half given alone kept over what is held,
+/// `clear_status_bar`, and `open_url` answering alike (#2451). The overrides in place go.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn status_bar_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, backend: &str, mut p: Value| {
+        p["device"] = json!(udid);
+        if !backend.is_empty() {
+            p["backend"] = json!(backend);
+        }
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {backend}: {e}"))
+    };
+    let read = || {
+        let run = parity("status_bar", &json!({"device": udid, "read": true}));
+        assert!(run.diffs.is_empty(), "native and stock disagree: {} / {}", run.native, run.stock);
+        run.native["overrides"].clone()
+    };
+    let all = json!({
+        "time": "9:41", "data_network": "5g-uwb", "wifi_mode": "searching", "wifi_bars": 2, "cellular_mode": "not-supported",
+        "cellular_bars": 3, "operator": "A, B: c", "battery_state": "discharging", "battery_level": 55
+    });
+    for backend in ["native", "stock"] {
+        call("clear_status_bar", backend, json!({}));
+        assert_eq!(read(), json!({}), "{backend} clears");
+        call("status_bar", backend, all.clone());
+        assert_eq!(read(), all, "{backend} sets");
+        call("status_bar", backend, json!({"wifi_bars": 1, "battery_state": "charged"}));
+        let mut next = all.clone();
+        (next["wifi_bars"], next["battery_state"]) = (json!(1), json!("charged"));
+        assert_eq!(read(), next, "{backend} keeps the half not given");
+    }
+    call("clear_status_bar", "native", json!({}));
+    let opened = ["native", "stock"].map(|backend| {
+        let mut r = call("open_url", backend, json!({"url": "calshow:0"}));
+        assert_eq!(r["backend_used"], backend);
+        r["backend_used"].take();
+        r
+    });
+    assert_eq!(opened[0], opened[1]);
+    call("terminate", "", json!({"bundle_id": "com.apple.mobilecal"}));
+}
+
+/// `launch`, `terminate`, `uninstall` and `install` answer alike by both paths (#2451): a running Settings
+/// stopped, one not running already so, an app that isn't there already uninstalled, a system app
+/// kept, and a bundle that doesn't exist refused.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn app_calls_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    const SETTINGS: &str = "com.apple.Preferences";
+    let mut session = sim_api::Session::default();
+    let mut answers = ["native", "stock"].map(|backend| {
+        let mut call = |method: &str, mut p: Value| {
+            p["device"] = json!(udid);
+            sim_api::call_method(&mut session, method, &p)
+        };
+        let launched = call("launch", json!({"bundle_id": SETTINGS, "backend": backend})).expect("launch");
+        assert!(launched["pid"].as_i64().is_some_and(|pid| pid > 0) && launched["backend_used"] == backend, "{launched}");
+        assert!(call("launch", json!({"bundle_id": "dev.simee.none", "backend": backend})).is_err(), "{backend} launches no missing app");
+        let stopped = call("terminate", json!({"bundle_id": SETTINGS, "backend": backend}));
+        assert_eq!(stopped, Ok(Value::Null), "{backend} stops a running app");
+        let again = call("terminate", json!({"bundle_id": SETTINGS, "backend": backend})).expect("again");
+        let gone = call("uninstall", json!({"bundle_id": "dev.simee.none", "backend": backend})).expect("gone");
+        assert_eq!((&again["already"], &gone["already"]), (&json!(true), &json!(true)), "{backend}: {again} {gone}");
+        for (method, p) in [("uninstall", json!({"bundle_id": SETTINGS})), ("install", json!({"path": "/nowhere/None.app"}))] {
+            let mut p = p.clone();
+            p["backend"] = json!(backend);
+            assert!(call(method, p).is_err(), "{backend} {method}");
+        }
+        [again, gone]
+    });
+    for answer in answers.iter_mut().flatten() {
+        answer["backend_used"].take();
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// `shutdown`, `erase` and `delete` by both paths (#2451), each on a simulator this makes and
+/// deletes: the same answers and the same state after each, and the same refusals of a booted one.
+#[test]
+#[ignore = "makes and boots two simulators: set SIMEE_E2E_IOS_TYPE to a device type, such as iPhone 17"]
+fn lifecycle_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(device_type) = std::env::var("SIMEE_E2E_IOS_TYPE").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_IOS_TYPE", "a device type");
+    };
+    fn call(method: &str, p: &Value) -> Result<Value, String> {
+        sim_api::call_method(&mut sim_api::Session::default(), method, p)
+    }
+    /// Deletes the simulator however the test ends.
+    struct Made(String);
+    impl Drop for Made {
+        fn drop(&mut self) {
+            let _ = call("shutdown", &json!({"device": self.0}));
+            let _ = call("delete", &json!({"device": self.0}));
+        }
+    }
+    let answers = ["native", "stock"].map(|backend| {
+        let name = format!("simee-parity-{backend}-{}", std::process::id());
+        let made =
+            call("create", &json!({"platform": "ios", "name": name, "device_type": device_type, "backend": backend})).expect("create");
+        assert_eq!((&made["backend_used"], &made["name"]), (&json!(backend), &json!(name)), "{made}");
+        let made = Made(made["udid"].as_str().expect("udid").to_owned());
+        let on = json!({"device": made.0, "backend": backend});
+        let state = || {
+            let all = call("devices", &json!({"platform": "ios"})).expect("devices");
+            let found = all.as_array().expect("array").iter().find(|d| d["udid"] == made.0.as_str()).map(|d| d["state"].clone());
+            found.unwrap_or(Value::Null)
+        };
+        // A copy of the new simulator: itself, relocated, and shut down.
+        let copy = call("clone", &json!({"device": made.0, "name": format!("{name}-copy"), "backend": backend})).expect("clone");
+        let copied = Made(copy["udid"].as_str().expect("udid").to_owned());
+        assert_ne!(copied.0, made.0);
+        assert_eq!((&copy["backend_used"], copy["relocated"].is_object()), (&json!(backend), true), "{copy}");
+        let copy = [&copy["state"], &copy["runtime_id"], &copy["device_type_id"]].map(Clone::clone);
+        drop(copied);
+        // Either path boots launchd with the environment asked for, and answers the same when the simulator already runs.
+        let boot =
+            json!({"device": made.0, "backend": backend, "env": {"SIMEE_PARITY": "booted here"}, "profile": "slim", "timeout_s": 240});
+        let booted = call("boot", &boot).expect("boot");
+        assert_eq!((&booted["backend_used"], &booted["was_booted"]), (&json!(backend), &json!(false)), "{booted}");
+        assert_eq!(booted["profile"]["failed"], json!([]), "{booted}");
+        // `launchctl getenv` in the device sees only what `setenv` added, not what launchd booted with.
+        let getenv = std::process::Command::new("xcrun").args(["simctl", "getenv", &made.0, "SIMEE_PARITY"]).output().expect("simctl");
+        assert_eq!(String::from_utf8_lossy(&getenv.stdout).trim(), "booted here", "{backend}: {getenv:?}");
+        assert_eq!(call("boot", &boot).expect("boot again")["was_booted"], true);
+        let disabled = booted["profile"]["disabled"].clone();
+        let refused = ["erase", "delete"].map(|m| call(m, &on).is_err());
+        let mut out = vec![json!(refused), json!(copy), disabled, state()];
+        for method in ["shutdown", "shutdown", "erase", "delete"] {
+            let mut answer = call(method, &on).unwrap_or_else(|e| panic!("{backend} {method}: {e}"));
+            if let Some(o) = answer.as_object_mut() {
+                assert_eq!(o.remove("backend_used"), Some(json!(backend)), "{method}");
+            }
+            out.extend([answer, state()]);
+        }
+        out
+    });
+    eprintln!("lifecycle parity: {:?}", answers[0]);
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0][0], json!([true, true]), "a booted simulator is neither erased nor deleted");
+    assert_eq!(answers[0].last(), Some(&Value::Null), "deleted");
 }
 
 /// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,
@@ -1242,10 +1673,16 @@ fn system_alert_native_and_stock_agree_on_android() {
     // Camera asks about photo locations first; its Next raises the prompt.
     let next = "com.android.camera2:id/confirm_button";
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // The dialog slides in: it is read once its box has stopped moving.
+    let mut last = None;
     let native = loop {
         let frame = call("observe", json!({"device": avd, "backend": "native"})).expect("observe");
-        if alert_window(&frame).is_some() {
-            break frame;
+        if let Some(alert) = alert_window(&frame) {
+            if last.replace(alert["bounds"].clone()) == Some(alert["bounds"].clone()) {
+                break frame;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            continue;
         }
         let f = sim_a11y::wire::ObserveFrame::from_value(&frame).expect("frame");
         let found = f.windows.iter().find_map(|w| {
@@ -1414,6 +1851,9 @@ fn signposts_native_and_stock_agree_on_ios() {
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
     call("launch", json!({"device": udid, "bundle_id": "com.apple.Preferences"}));
+    // A launch answers before the app has drawn, and a swipe over its blank first screen scrolls nothing.
+    let drawn = call("wait_for", json!({"device": udid, "selector": {"text": "General"}, "timeout_ms": 30_000}));
+    assert_eq!(drawn["matched"], true, "{drawn}");
     let mut kinds = Vec::new();
     for backend in ["native", "stock"] {
         let started = call(
@@ -1424,12 +1864,15 @@ fn signposts_native_and_stock_agree_on_ios() {
         for (from, to) in [(700, 250), (250, 700), (700, 250), (250, 700)] {
             call("swipe", json!({"device": udid, "x1": 200, "y1": from, "x2": 200, "y2": to, "duration_ms": 300}));
         }
+        // The last swipe's deceleration ends before the collection does.
+        call("wait_for", json!({"device": udid, "for": "stable", "timeout_ms": 10_000}));
         let stopped = call("signposts", json!({"device": udid, "action": "stop"}));
         let names: std::collections::BTreeSet<String> = stopped["kinds"]
             .as_array()
             .expect("kinds")
             .iter()
-            .filter(|k| k["name"] == "UpdateSequence" || k["category"] == "ScrollView")
+            // Not `UpdateCycle.Stalls`: whether an update stalls is the host's load, not the path's.
+            .filter(|k| k["category"] == "UpdateCycle" || k["category"] == "ScrollView")
             .map(|k| format!("{}/{}", k["category"].as_str().unwrap_or(""), k["name"].as_str().unwrap_or("")))
             .collect();
         assert!(names.contains("UpdateCycle/UpdateSequence"), "{backend}: {stopped}");

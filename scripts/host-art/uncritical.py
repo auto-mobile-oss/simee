@@ -3,15 +3,17 @@
 
 layoutlib's host libandroid_runtime builds its graphics natives (hwui's JNI) for HotSpot, which
 ignores @CriticalNative, so those take (JNIEnv*, jclass, ...). ART calls a @CriticalNative
-method without those two arguments, so they arrive shifted and the native crashes. Its core
-natives (Parcel, ...) are real @CriticalNative and must stay so. For each method of a class
-named by a prefix, whose annotation set is exactly {@CriticalNative}, this points the method at
+method without those two arguments, so they arrive shifted and the native crashes. Some core
+classes' natives are built the same way (MotionEvent's, and Parcel's from 16.0.1 on); Parcel's in
+15.0.1 are real @CriticalNative and must stay so. For each method of a class named by a prefix,
+less those in REAL, whose annotation set is exactly {@CriticalNative}, this points the method at
 an existing {@FastNative} set of the same dex: same arguments as plain JNI, so the native gets
 what it expects.
 
     python3 -I uncritical.py <in.jar> <out.jar> <class-prefix>[,<class-prefix>...]
 
-A prefix is a binary class name (android.graphics.Paint); it covers nested classes too. Prints
+A prefix is a binary class name (android.graphics.Paint), which covers nested classes too, or a
+package with everything below it (android.graphics.*). Prints
 "<methods changed> <methods left, no {@FastNative} set in their dex>". The dex checksum and
 SHA-1 signature are recomputed.
 """
@@ -23,6 +25,17 @@ import zlib
 
 CRITICAL = b"Ldalvik/annotation/optimization/CriticalNative;"
 FAST = b"Ldalvik/annotation/optimization/FastNative;"
+
+# Natives written without (JNIEnv*, jclass) on every platform, in classes whose others have them:
+# called as @CriticalNative they get what they expect.
+REAL = {("android.view.MotionEvent", "nativeGetSurfaceRotation")}
+
+
+def named(name, prefix):
+    """Whether class `name` is one `prefix` covers."""
+    if prefix.endswith(".*"):
+        return name.startswith(prefix[:-1])
+    return name == prefix or name.startswith(prefix + "$")
 
 
 def uleb(data, off):
@@ -54,6 +67,9 @@ class Dex:
     def type_name(self, idx):
         return self.string(self.u(self.type_ids_off + 4 * idx))
 
+    def method_name(self, idx):
+        return self.string(self.u(self.method_ids_off + 8 * idx + 4)).decode("utf-8", "replace")
+
     def set_types(self, set_off):
         """The (visibility, type descriptor) of each annotation in the set."""
         n = self.u(set_off)
@@ -78,7 +94,7 @@ def patch(data, prefixes):
         if not ann_dir:
             continue
         name = dex.type_name(dex.u(cdef)).decode("utf-8", "replace")[1:-1].replace("/", ".")
-        wanted = any(name == p or name.startswith(p + "$") for p in prefixes)
+        wanted = any(named(name, p) for p in prefixes)
         fields, methods = dex.u(ann_dir + 4), dex.u(ann_dir + 8)
         base = ann_dir + 16 + 8 * fields
         for m in range(methods):
@@ -87,7 +103,7 @@ def patch(data, prefixes):
             types = dex.set_types(set_off)
             if types == [(0, FAST)] and fast_set is None:
                 fast_set = set_off
-            if wanted and types == [(0, CRITICAL)]:
+            if wanted and types == [(0, CRITICAL)] and (name, dex.method_name(dex.u(entry))) not in REAL:
                 targets.append(entry + 4)
     if not targets:
         return None, 0, 0

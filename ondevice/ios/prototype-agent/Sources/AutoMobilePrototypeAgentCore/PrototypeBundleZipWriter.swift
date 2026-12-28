@@ -3,6 +3,8 @@ import Foundation
 enum PrototypeBundleZipWriter {
     static func write(_ entries: [(String, Data)]) -> Data {
         var locals = Data()
+        // One allocation at the final size, so a large file isn't copied again as the archive grows.
+        locals.reserveCapacity(entries.reduce(22) { $0 + 76 + 2 * $1.0.utf8.count + $1.1.count })
         var directory = Data()
         for (path, bytes) in entries {
             let name = Data(path.utf8)

@@ -108,6 +108,11 @@ impl Ledger {
         taken
     }
 
+    /// The devices holding a prior of any of `settings`, whoever recorded it.
+    pub fn holding(&self, settings: &[Setting]) -> Vec<String> {
+        self.priors.iter().filter(|(_, e)| settings.iter().any(|s| e.contains_key(s))).map(|(d, _)| d.clone()).collect()
+    }
+
     /// Makes `device` follow the host's appearance for as long as `owner` holds its lease.
     pub fn follow(&mut self, device: &str, owner: &str) {
         self.following.retain(|(d, _)| d != device);
@@ -187,6 +192,11 @@ pub fn ios_style(out: &str) -> &'static str {
 pub fn parse_stay_on(value: Option<&str>) -> u32 {
     value.and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
+/// What `svc power stayon true` writes to [`STAY_ON_KEY`] on a guest of `api`: every plug, the
+/// dock (8) among them from API 33. For a path that can't run `svc`.
+pub fn stay_on_mask(api: Option<u32>) -> u32 {
+    if api.is_none_or(|a| a >= 33) { STAY_ON_ALL | 8 } else { STAY_ON_ALL }
+}
 
 /// `svc power stayon true|false`.
 pub fn stayon_args(on: bool) -> Vec<String> {
@@ -198,6 +208,16 @@ mod tests {
     use super::*;
 
     const D: &str = "emulator-5554";
+
+    #[test]
+    fn holding_names_the_devices_with_a_prior_whoever_recorded_it() {
+        let mut l = Ledger::new();
+        l.record(D, Setting::StayOn, None, "0");
+        l.record("leased", Setting::ScreenTimeout, Some("a"), "60000");
+        l.record("dark", Setting::Appearance, Some("a"), "light");
+        assert_eq!(l.holding(&[Setting::StayOn, Setting::ScreenTimeout]), [D, "leased"]);
+        assert_eq!((stay_on_mask(Some(32)), stay_on_mask(Some(33)), stay_on_mask(None)), (7, 15, 15));
+    }
 
     #[test]
     fn ended_where_drains_only_the_devices_it_picks() {

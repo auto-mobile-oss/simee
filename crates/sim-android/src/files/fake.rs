@@ -125,6 +125,7 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
     write_script(&bin.join("chown"), FAKE_CHOWN);
     write_script(&bin.join("restorecon"), FAKE_RESTORECON);
     write_script(&bin.join("chmod"), FAKE_CHMOD);
+    write_script(&bin.join("tar"), FAKE_TAR);
     write_script(&bin.join("cat"), FAKE_CAT);
     write_script(&bin.join("sha256sum"), FAKE_SHA256SUM);
     write_script(&bin.join("mv"), FAKE_MV);
@@ -308,6 +309,18 @@ exit $rc
 "#;
 
 /// The host's `chmod`, after the hostile app's late swap ([`FakeFiles::late_swap_temp_files`]).
+/// The guest's toybox `tar`: an archive of nothing but end blocks is "Not tar" to it (#4523).
+const FAKE_TAR: &str = r#"#!/bin/sh
+case "$1" in
+  -x*)
+    f=${2:-}
+    if [ -f "$f" ] && [ -z "$(PATH=${PATH#*fakebin:} command tr -d '\0' < "$f" | PATH=${PATH#*fakebin:} command head -c 1)" ]; then
+      echo "tar: Not tar" >&2; exit 1
+    fi;;
+esac
+PATH=${PATH#*fakebin:} exec tar "$@"
+"#;
+
 const FAKE_CHMOD: &str = r#"here=$(cd "$(dirname "$0")/.." && pwd)
 if [ -e "$here/attack-late" ]; then
   for f in "$@"; do

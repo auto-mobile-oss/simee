@@ -126,7 +126,7 @@ fn type_into(rt: &mut Runtime<State>, key: &str, text: &str, at: fn(&mut Model) 
     settle(rt);
 }
 
-fn a11y_node(v: &Value, key: &str) -> Option<Value> {
+fn a11y_node(v: &rune::rune_json::Value, key: &str) -> Option<rune::rune_json::Value> {
     if v["key"] == key {
         return Some(v.clone());
     }

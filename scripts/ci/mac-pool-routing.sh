@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Picks a runner for a pull request's one macOS job, `lint-test`: the owner's Mac (runners labeled
+# Picks a runner for the one macOS job, `lint-test`, of a pull request or the nightly run (ci.yml's
+# `mac-route`) or of a push to main (post-merge-mac.yml's `route`, #4220: no MAC_QUEUE_READ_TOKEN, so a
+# push takes a Mac only when one is idle now): the owner's Mac (runners labeled
 # `simee-mac`) or a GitHub-hosted `macos-26`. docs/development.md "Self-hosted
 # macOS runners".
 #

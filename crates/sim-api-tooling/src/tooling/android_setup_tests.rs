@@ -175,6 +175,7 @@ fn an_unaccepted_license_stops_with_needs_license() {
     let r = run(&v, &req, Some(&token)).expect("run");
     assert_eq!(r["status"], "needs_license", "{r}");
     assert!(r["stopped"].as_str().is_some_and(|s| s.contains("accept_android_sdk_license: true")), "{r}");
+    assert!(r["stopped"].as_str().is_some_and(|s| s.contains("`--accept-android-sdk-license`")), "{r}");
     assert_eq!(statuses(&r), pairs(&[("platform-tools", "needs_license"), ("system-image", "not_run")]));
 }
 

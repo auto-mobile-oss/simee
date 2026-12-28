@@ -22,11 +22,21 @@
 //!   line each: `startTime: Dec 10, 2026, 10:56:04 PM, effect: OneShot{mDuration=50,
 //!   mAmplitude=-1}, originalEffect: null, attrs: VibrationAttributes: Usage=TOUCH Flags=1, uid:
 //!   2000, opPkg: com.example.app, reason: ...`. The time is to the second; amplitudes are 1 to 255
-//!   (-1 the default).
+//!   (-1 the default). The date is in the guest's language, so its exact time is read from the
+//!   service's binary dump, which lists the same vibrations in the same order ([`exact_times`]).
+//!
+//! From API 35 the service also collapses a run of the same vibration (one caller, one effect, close
+//! together) that has left the recent list: it prints the run's first, `-> Skipping 98 aggregated
+//! entries, latest:`, and its last. [`Event::collapsed_before`] carries that count.
+//!
+//! From API 35 the service also collapses a run of the same vibration (one caller, one effect, close
+//! together) that has left the recent list: it prints the run's first, `-> Skipping 98 aggregated
+//! entries, latest:`, and its last. [`Event::collapsed_before`] carries that count.
 //!
 //! Times are the guest's local clock. A recording starts at a [`Mark`] (the guest's `date`), and
 //! each event's `at_ms` is its time since then.
 
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 use crate::cert::days_from_civil;
@@ -39,6 +49,9 @@ pub const DATE_FORMAT: &str = "+%Y-%m-%dT%H:%M:%S.%3N%z";
 pub fn command(api: u32) -> [&'static str; 2] {
     if api >= 31 { ["dumpsys", "vibrator_manager"] } else { ["dumpsys", "vibrator"] }
 }
+
+/// What prints API 30's binary dump as text, for [`exact_times`].
+pub const TIMES_SCRIPT: &str = "dumpsys vibrator --proto | base64";
 
 /// What kind of effect a vibration played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +92,8 @@ pub struct Step {
 enum Stamp {
     /// Milliseconds since 1970 of the guest's local time (API 30 prints the year).
     Full(i64),
+    /// The same to the millisecond, from the service's binary dump ([`exact_times`]).
+    Exact(i64),
     /// Month, day and milliseconds into the day (API 31+ prints no year).
     NoYear(u32, u32, i64),
 }
@@ -107,6 +122,9 @@ pub struct Event {
     pub package: Option<String>,
     pub uid: Option<u32>,
     pub reason: Option<String>,
+    /// How many vibrations like this one the service dropped from its history between the event
+    /// printed before it and this one, keeping only their number.
+    pub collapsed_before: u64,
 }
 
 impl Event {
@@ -152,6 +170,9 @@ impl Event {
             if let Some(value) = value {
                 o.insert(key.into(), value);
             }
+        }
+        if self.collapsed_before > 0 {
+            o.insert("collapsed_before".into(), json!(self.collapsed_before));
         }
         v
     }
@@ -209,7 +230,7 @@ impl Mark {
 
     fn resolve(&self, e: &Event, now: &Mark) -> i64 {
         match e.stamp {
-            Stamp::Full(ms) => ms,
+            Stamp::Full(ms) | Stamp::Exact(ms) => ms,
             Stamp::NoYear(month, day, ms) => {
                 let year = crate::cert::civil(now.ms.div_euclid(DAY_MS)).0;
                 let at = |year: i64| days_from_civil(year, i64::from(month), i64::from(day)) * DAY_MS + ms;
@@ -219,7 +240,8 @@ impl Mark {
     }
 
     /// The events since the mark (at or after it, and not after `now`), oldest first, each with
-    /// its `at_ms`. An API 30 time is to the second, so one in the mark's own second counts.
+    /// its `at_ms`. An API 30 time read from the text is to the second, so one in the mark's own
+    /// second counts.
     pub fn since<'a>(&self, events: &'a [Event], now: &Mark) -> Vec<(i64, &'a Event)> {
         let mut out: Vec<(i64, &Event)> = events
             .iter()
@@ -274,6 +296,93 @@ pub fn parse(out: &str) -> Vec<Event> {
     parse_dump(out).events
 }
 
+/// The start times in API 30's binary dump (`VibratorServiceDumpProto`, as [`TIMES_SCRIPT`] prints
+/// it), in milliseconds since 1970 UTC and in the order the text lists its vibrations. `None` for
+/// anything else.
+pub fn exact_times(base64: &str) -> Option<Vec<i64>> {
+    let packed: String = base64.split_whitespace().collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(packed).ok()?;
+    let mut lists: [Vec<i64>; 5] = Default::default();
+    for (field, value) in fields(&bytes)? {
+        // previous_ring_vibrations (9), notification (10), alarm (11), the others (12), external (13).
+        if let (9..=13, Wire::Bytes(vibration)) = (field, value) {
+            let start = fields(vibration)?.into_iter().find_map(|f| match f {
+                (1, Wire::Varint(ms)) => i64::try_from(ms).ok(),
+                _ => None,
+            })?;
+            lists[field as usize - 9].push(start);
+        }
+    }
+    Some(lists.concat())
+}
+
+/// A protobuf field's value.
+enum Wire<'a> {
+    Varint(u64),
+    Bytes(&'a [u8]),
+    Fixed,
+}
+
+/// The fields of a protobuf message, in order; `None` when it is cut short or malformed.
+fn fields(mut b: &[u8]) -> Option<Vec<(u64, Wire<'_>)>> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let tag = varint(&mut b)?;
+        let value = match tag & 7 {
+            0 => Wire::Varint(varint(&mut b)?),
+            2 => {
+                let len = usize::try_from(varint(&mut b)?).ok()?;
+                let (value, rest) = b.split_at_checked(len)?;
+                b = rest;
+                Wire::Bytes(value)
+            }
+            1 | 5 => {
+                b = b.get(if tag & 7 == 1 { 8 } else { 4 }..)?;
+                Wire::Fixed
+            }
+            _ => return None,
+        };
+        out.push((tag >> 3, value));
+    }
+    Some(out)
+}
+
+fn varint(b: &mut &[u8]) -> Option<u64> {
+    let mut v = 0;
+    for shift in (0..64).step_by(7) {
+        let (byte, rest) = b.split_first()?;
+        *b = rest;
+        v |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// [`parse_dump`] of API 30's text with the [`exact_times`] of the same history: each vibration
+/// takes its time from there, so it doesn't matter in which language the text prints its dates.
+/// `now` gives the guest's UTC offset. `None` when the two aren't the same history (one vibrated in
+/// between), as far as their counts and each time's seconds tell.
+pub fn parse_timed(out: &str, times: &[i64], now: &Mark) -> Option<Parsed> {
+    let offset_ms = i64::from(now.offset_min?) * 60_000;
+    let mut at = times.iter();
+    let mut parsed = Parsed::default();
+    for line in out.lines() {
+        let Some(rest) = line.trim().strip_prefix("startTime: ") else { continue };
+        let (time, after) = rest.split_once(", effect: ")?;
+        let ms = at.next()? + offset_ms;
+        let seconds = ms.div_euclid(1000).rem_euclid(60);
+        let mut numbers = time.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<i64>().ok()).peekable();
+        // A language with digits of its own (Arabic) has none to compare.
+        if numbers.peek().is_some() && !numbers.any(|n| n == seconds) {
+            return None;
+        }
+        parsed.events.push(legacy_fields(blank(time, Stamp::Exact(ms)), after));
+    }
+    at.next().is_none().then_some(parsed)
+}
+
 /// Like [`parse`], and counts the history lines it could not read: a line that starts like a
 /// record (`startTime: `, `createTime: `, `MM-dd HH:mm:ss`), or any other line under a
 /// `... vibrations:` header, that no format reads. An empty history has none.
@@ -281,6 +390,8 @@ pub fn parse_dump(out: &str) -> Parsed {
     let mut parsed = Parsed::default();
     // The indent of the `... vibrations:` header whose lines we are under.
     let mut section: Option<usize> = None;
+    // The count of a `-> Skipping` line, for the event printed after it.
+    let mut collapsed = 0;
     for raw in out.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -290,6 +401,10 @@ pub fn parse_dump(out: &str) -> Parsed {
         if section.is_some_and(|h| indent <= h) {
             section = None;
         }
+        if let Some(n) = skipped(line) {
+            collapsed = n;
+            continue;
+        }
         let event = if let Some(rest) = line.strip_prefix("startTime: ") {
             legacy(rest)
         } else if let Some(rest) = line.strip_prefix("createTime: ") {
@@ -297,7 +412,9 @@ pub fn parse_dump(out: &str) -> Parsed {
         } else {
             recent(line)
         };
-        if let Some(e) = event {
+        let collapsed_before = std::mem::take(&mut collapsed);
+        if let Some(mut e) = event {
+            e.collapsed_before = collapsed_before;
             parsed.events.push(e);
             continue;
         }
@@ -316,6 +433,11 @@ pub fn parse_dump(out: &str) -> Parsed {
         }
     }
     parsed
+}
+
+/// The count in `-> Skipping 98 aggregated entries, latest:`.
+fn skipped(line: &str) -> Option<u64> {
+    line.strip_prefix("-> Skipping ")?.split_once(" aggregated entries")?.0.parse().ok()
 }
 
 /// A line that starts the way a vibration record does in some format.
@@ -346,6 +468,7 @@ fn blank(time: &str, stamp: Stamp) -> Event {
         package: None,
         uid: None,
         reason: None,
+        collapsed_before: 0,
     }
 }
 
@@ -513,11 +636,15 @@ fn split_top(s: &str) -> Vec<&str> {
 fn legacy(rest: &str) -> Option<Event> {
     let Some((time, after)) = rest.split_once(", effect: ") else { return startup(rest) };
     let Some(date) = us_date(time) else { return startup(rest) };
+    Some(legacy_fields(blank(time, Stamp::Full(date)), after))
+}
+
+/// `e` with what an API 30 line says after `, effect: `.
+fn legacy_fields(mut e: Event, after: &str) -> Event {
     let (effect, rest) = match after.find("}, ") {
         Some(i) => (&after[..=i], &after[i + 3..]),
         None => (after, ""),
     };
-    let mut e = blank(time, Stamp::Full(date));
     legacy_effect(&mut e, effect);
     for field in split_top(rest) {
         if let Some(v) = field.split_once("Usage=").map(|(_, v)| v) {
@@ -530,7 +657,7 @@ fn legacy(rest: &str) -> Option<Event> {
             e.reason = Some(v.trim().to_owned());
         }
     }
-    Some(e)
+    e
 }
 
 /// An API 31-32 line after `startTime: `: `MM-dd HH:mm:ss.SSS, endTime: ..., status: ..., effect:
@@ -658,8 +785,31 @@ mod tests {
     use super::*;
 
     const API30: &str = include_str!("../testdata/dumpsys-vibrator-api30.txt");
+    /// An API 30 guest in French: its text dump, then [`TIMES_SCRIPT`]'s output and its `date`.
+    const API30_FR: &str = include_str!("../testdata/dumpsys-vibrator-api30-fr.txt");
     const API34: &str = include_str!("../testdata/dumpsys-vibrator-manager-api34.txt");
     const API36: &str = include_str!("../testdata/dumpsys-vibrator-manager-api36.txt");
+    /// 25 vibrations of 25 ms, then 22 of 10 ms, on an API 35 emulator (cut to those).
+    const API35: &str = include_str!("../testdata/dumpsys-vibrator-manager-api35.txt");
+
+    #[test]
+    fn api35_a_collapsed_run_keeps_its_count_on_the_event_that_ends_it() {
+        let parsed = parse_dump(API35);
+        assert_eq!(parsed.unparsed, 0, "{:?}", parsed.unparsed_lines);
+        let run: Vec<&Event> = parsed.events.iter().filter(|e| e.reason.as_deref() == Some("e")).collect();
+        assert_eq!(run.iter().map(|e| e.collapsed_before).collect::<Vec<_>>(), [0, 23], "25 were sent");
+        assert_eq!(run[1].json(0)["collapsed_before"], 23);
+        assert!(run[0].json(0).get("collapsed_before").is_none(), "only where there is one");
+        assert!(parsed.events.iter().filter(|e| e.reason.as_deref() != Some("e")).all(|e| e.collapsed_before == 0));
+    }
+
+    #[test]
+    fn a_count_with_no_event_after_it_is_not_given_to_a_later_one() {
+        let row = "12-25 07:27:16.310 | effect | finished | usage: TOUCH | com.example.app (uid=1, deviceId=0) | played: Step=1ms(amplitude=1.00)";
+        let dump = format!("-> Skipping 7 aggregated entries, latest:\nTOUCH:\n{row}\n");
+        assert_eq!(parse(&dump)[0].collapsed_before, 0);
+        assert_eq!(skipped("-> Skipping many aggregated entries, latest:"), None);
+    }
 
     fn mark(s: &str) -> Mark {
         Mark::parse(s).expect("mark")
@@ -837,6 +987,46 @@ mod tests {
         assert_eq!((e.package.as_deref(), e.uid, e.reason.as_deref()), (Some("com.example.app"), Some(10123), Some("a, b")));
         let e = &parse("01-02 03:04:05.006 | effect | finished | duration: 10ms | played: Primitive=CLICK(scale=1.00, delay=0ms)")[0];
         assert_eq!((e.kind, e.effect.as_deref()), (Kind::Composed, Some("click")));
+    }
+
+    fn french() -> (&'static str, Vec<i64>, Mark) {
+        let (text, rest) = API30_FR.split_once("--proto\n").expect("the binary dump");
+        let (proto, date) = rest.trim_end().rsplit_once('\n').expect("the date");
+        (text, exact_times(proto).expect("times"), Mark::parse(date).expect("mark"))
+    }
+
+    #[test]
+    fn api30_in_another_language_takes_its_times_from_the_binary_dump() {
+        let (text, times, now) = french();
+        assert!(parse_dump(text).events.is_empty(), "the text alone can't be read");
+        let p = parse_timed(text, &times, &now).expect("the same history");
+        let read: Vec<_> = p.events.iter().map(|e| (e.time.as_str(), e.kind, e.package.as_deref())).collect();
+        assert_eq!(
+            read,
+            [
+                ("25 déc. 2026 09 h 27 min 17 s", Kind::Waveform, Some("com.google.android.googlequicksearchbox")),
+                ("25 déc. 2026 09 h 27 min 23 s", Kind::Waveform, Some("com.google.android.googlequicksearchbox")),
+                ("25 déc. 2026 09 h 27 min 55 s", Kind::OneShot, Some("simee-x")),
+            ]
+        );
+        // To the millisecond: a mark half a second into the first one's second leaves it out.
+        let mark = |t: &str| Mark::parse(&format!("2026-12-25T{t}-0600")).expect("mark");
+        assert_eq!(mark("09:27:17.000").since(&p.events, &now)[0].0, times[0] % 1000);
+        assert_eq!(mark("09:27:17.999").since(&p.events, &now).len(), 2);
+    }
+
+    #[test]
+    fn a_history_that_moved_between_the_two_dumps_is_refused() {
+        let (text, times, now) = french();
+        assert!(parse_timed(text, &times[1..], &now).is_none(), "one fewer");
+        assert!(parse_timed(text, &[&times[..], &[0]].concat(), &now).is_none(), "one more");
+        let moved: Vec<i64> = times.iter().map(|t| t + 5000).collect();
+        assert!(parse_timed(text, &moved, &now).is_none(), "other seconds");
+        assert!(parse_timed("", &[], &now).is_some_and(|p| p.events.is_empty()), "an empty history");
+        for bad in ["not base64!", "Yg==", "YgcI4A=="] {
+            assert_eq!(exact_times(bad), None, "{bad}");
+        }
+        assert_eq!(exact_times(""), Some(vec![]));
     }
 
     #[test]

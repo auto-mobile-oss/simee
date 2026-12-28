@@ -125,9 +125,15 @@ private class FakeKeystoreEntries : PrototypeKeystoreEntries {
   val keys = mutableMapOf<String, SecretKey>()
   val corrupt = mutableSetOf<String>()
   val deleted = mutableListOf<String>()
+  /** Reads that fail before the keystore answers again. */
+  var failingReads = 0
   private var generated = 0
 
   override fun get(alias: String): SecretKey? {
+    if (failingReads > 0) {
+      failingReads--
+      throw java.security.UnrecoverableKeyException("entry ${alias}")
+    }
     if (alias in corrupt) throw java.security.UnrecoverableKeyException("entry ${alias}")
     return keys[alias]
   }
@@ -187,6 +193,21 @@ class AndroidPrototypeSecureKeyProviderTest {
       warnings,
     )
     assertFalse(warnings.any { it.contains(alias) || it.contains("private-token") })
+  }
+
+  @Test
+  fun `a key that reads on the second try is kept with its values`() {
+    store().save("vault", values)
+    entries.failingReads = 1
+
+    assertEquals(values, store().load("vault"))
+    assertEquals(emptyList<String>(), entries.deleted)
+    assertEquals(emptyList<String>(), warnings)
+
+    // Two failures in a row are an unrecoverable entry.
+    entries.failingReads = 2
+    assertNull(store().load("vault"))
+    assertEquals(1, entries.deleted.size)
   }
 }
 

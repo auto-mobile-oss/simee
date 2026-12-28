@@ -317,10 +317,10 @@ fn open_lock(state: &Path, name: &str) -> Result<File, String> {
 #[cfg(not(target_family = "wasm"))]
 /// Holds the golden `udid` while it is cloned (shared, so clones of one golden in several
 /// processes overlap); released when dropped.
-pub fn hold_for_clone(state: &Path, udid: &str) -> Result<File, String> {
+pub fn hold_for_clone(state: &Path, udid: &str) -> Result<sim_core::hostfs::Unlocking, String> {
     let f = open_lock(state, &format!("{}.lock", lockable(udid)?))?;
     f.lock_shared().map_err(|e| format!("the clone lock of {udid}: {e}"))?;
-    Ok(f)
+    Ok(sim_core::hostfs::Unlocking(f))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -363,28 +363,33 @@ fn lock_until(f: &File, what: &str, deadline: Instant, canceled: &dyn Fn() -> bo
 #[cfg(not(target_family = "wasm"))]
 /// Holds the build lock: one golden is built at a time on the host, so two `golden_ensure`s of
 /// one key never build two. Waits until `deadline`; released when dropped.
-pub fn hold_build(state: &Path, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
+pub fn hold_build(state: &Path, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<sim_core::hostfs::Unlocking, String> {
     let f = open_lock(state, "build.lock")?;
     lock_until(&f, "the golden build lock (another golden is being built)", deadline, canceled)?;
-    Ok(f)
+    Ok(sim_core::hostfs::Unlocking(f))
 }
 
 #[cfg(not(target_family = "wasm"))]
 /// Holds the golden `udid` exclusively (no clone of it runs) while it is replaced or deleted.
 /// Waits until `deadline`.
-pub fn hold_exclusive(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
+pub fn hold_exclusive(
+    state: &Path,
+    udid: &str,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Result<sim_core::hostfs::Unlocking, String> {
     let f = open_lock(state, &format!("{}.lock", lockable(udid)?))?;
     lock_until(&f, &format!("the clone lock of {udid} (a clone of it is running)"), deadline, canceled)?;
-    Ok(f)
+    Ok(sim_core::hostfs::Unlocking(f))
 }
 
 #[cfg(not(target_family = "wasm"))]
 /// Holds the right to pick clone names for the golden `udid` and make those clones: shared clone
 /// locks overlap, so without this two calls would both pick `clone 1`. Waits until `deadline`.
-pub fn hold_names(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
+pub fn hold_names(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<sim_core::hostfs::Unlocking, String> {
     let f = open_lock(state, &format!("{}.names.lock", lockable(udid)?))?;
     lock_until(&f, &format!("the clone naming lock of {udid} (another call is cloning it)"), deadline, canceled)?;
-    Ok(f)
+    Ok(sim_core::hostfs::Unlocking(f))
 }
 
 #[cfg(test)]
@@ -578,6 +583,16 @@ mod tests {
         let _build = hold_build(&tmp.0, soon(), &|| false).unwrap();
         let _ex = hold_exclusive(&tmp.0, "U-1", soon(), &|| false).unwrap();
         assert!(cloning(&tmp.0, "U-1"), "an exclusive hold blocks too");
+    }
+
+    #[test]
+    fn a_clone_lock_is_free_once_its_guard_drops_though_a_copy_stays_open() {
+        let tmp = Tmp::new("locks-copy");
+        let held = hold_for_clone(&tmp.0, "U-1").unwrap();
+        let copy = held.try_clone().unwrap();
+        drop(held);
+        assert!(!cloning(&tmp.0, "U-1"), "a forked child's copy must not keep the clone lock");
+        drop(copy);
     }
 
     #[test]

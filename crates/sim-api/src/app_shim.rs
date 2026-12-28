@@ -15,9 +15,9 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use sim_audio::mic::{Scope, Source};
+use sim_audio::mic::{Play, Scope, Source};
 
-use crate::params::{need_str, str_param};
+use crate::params::str_param;
 
 /// The shim's C source, compiled on demand.
 pub(crate) const SOURCE: &str = include_str!("../native/app_shim.c");
@@ -42,31 +42,38 @@ pub(crate) fn carried_env<'a>(var: impl Fn(&str) -> Option<&'a str>) -> Vec<(Str
     }
 }
 
-/// `p`'s number `key`, if given (null is not given).
-fn opt_number(p: &Value, key: &str) -> Result<Option<f64>, String> {
-    match p.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_f64().map(Some).ok_or_else(|| format!("`{key}` must be a number")),
-    }
-}
+/// Whose microphone (`None`: the device's), and what it is set to (`None`: a read).
+pub(crate) type MicCall<'a> = (Option<&'a str>, Option<(Source, Play)>);
 
-/// `mic_source`'s parameters: whose microphone (`bundle_id`, else the device's) and its source.
-pub(crate) fn mic_params(p: &Value) -> Result<(Option<&str>, Source), String> {
-    let source = Source::parse(need_str(p, "source")?, opt_number(p, "hz")?, opt_number(p, "gain")?, str_param(p, "path"))?;
+/// `mic_source`'s parameters on iOS: whose microphone (`bundle_id`, else the device's), and its
+/// source and play (`None`: a read).
+pub(crate) fn mic_params(p: &Value) -> Result<MicCall<'_>, String> {
+    let set = crate::mic_source::params(p)?;
     let bundle = str_param(p, "bundle_id");
     if let Some(id) = bundle {
         Scope::App(id).stem()?;
     }
-    Ok((bundle, source))
+    Ok((bundle, set))
+}
+
+/// What `bundle`'s microphone (`None`: the device's) is set to, in [`set_mic`]'s shape.
+pub(crate) fn mic(data_dir: &Path, bundle: Option<&str>) -> Result<Value, String> {
+    let (source, play) = sim_audio::mic::current(&sim_audio::mic::dir(data_dir), bundle.map_or(Scope::Device, Scope::App))?;
+    Ok(mic_reply(bundle, &source, play))
+}
+
+fn mic_reply(bundle: Option<&str>, source: &Source, play: Play) -> Value {
+    let mut reply = crate::mic_source::describe(source, play);
+    reply["bundle_id"] = json!(bundle);
+    reply
 }
 
 /// Sets the source of `bundle`'s microphone (`None`: every app's on the device without its own) on
 /// the device whose data directory is `data_dir`, and answers what was set.
-pub(crate) fn set_mic(data_dir: &Path, bundle: Option<&str>, source: &Source) -> Result<Value, String> {
+pub(crate) fn set_mic(data_dir: &Path, bundle: Option<&str>, source: &Source, play: Play) -> Result<Value, String> {
     let scope = bundle.map_or(Scope::Device, Scope::App);
-    sim_audio::mic::set(&sim_audio::mic::dir(data_dir), scope, source)?;
-    let mut reply = source.describe();
-    reply["bundle_id"] = json!(bundle);
+    sim_audio::mic::set(&sim_audio::mic::dir(data_dir), scope, source, play)?;
+    let mut reply = mic_reply(bundle, source, play);
     let whose = if bundle.is_some() { "this app" } else { "every app on this device without a source of its own" };
     reply["note"] = json!(if *source == Source::Off {
         format!("{whose} has the host's input again (apps launched with a source follow at once)")
@@ -97,9 +104,12 @@ mod tests {
         let data = sim_core::scratch::Scratch::new("simee-app-shim-mic");
         std::fs::create_dir_all(&data).expect("dir");
         let tone = json!({"source": "tone", "hz": 660});
-        let (bundle, source) = mic_params(&tone).expect("params");
+        let (bundle, set) = mic_params(&tone).expect("params");
+        let (source, play) = set.expect("a set");
         assert_eq!((bundle, &source), (None, &Source::Tone { hz: 660.0, gain: 0.5 }));
-        let reply = set_mic(&data, bundle, &source).expect("set");
+        assert_eq!(mic(&data, bundle).expect("read")["source"], "off");
+        let reply = set_mic(&data, bundle, &source, play).expect("set");
+        assert_eq!(mic(&data, bundle).expect("read")["hz"], 660.0);
         assert_eq!(reply["source"], "tone");
         assert_eq!(reply["hz"], 660.0);
         assert_eq!(reply["bundle_id"], Value::Null);
@@ -107,17 +117,16 @@ mod tests {
         assert!(!launch_env(&data, "com.example.any").is_empty());
 
         let silence = json!({"source": "silence", "bundle_id": "com.example.a"});
-        let (bundle, source) = mic_params(&silence).expect("params");
-        assert_eq!(set_mic(&data, bundle, &source).expect("set")["bundle_id"], "com.example.a");
+        let (bundle, set) = mic_params(&silence).expect("params");
+        assert_eq!(set_mic(&data, bundle, &set.expect("a set").0, Play::default()).expect("set")["bundle_id"], "com.example.a");
         let off = json!({"source": "off"});
-        let (bundle, off) = mic_params(&off).expect("params");
-        set_mic(&data, bundle, &off).expect("off");
+        let (bundle, set) = mic_params(&off).expect("params");
+        set_mic(&data, bundle, &set.expect("a set").0, Play::default()).expect("off");
         assert!(launch_env(&data, "com.example.any").is_empty());
         assert!(!launch_env(&data, "com.example.a").is_empty());
 
-        assert!(mic_params(&json!({"source": "tone", "hz": "loud"})).expect_err("refused").contains("`hz` must be a number"));
         assert!(mic_params(&json!({"source": "tone", "bundle_id": "../x"})).expect_err("refused").contains("isn't a bundle id"));
-        assert!(mic_params(&json!({})).is_err());
+        assert_eq!(mic_params(&json!({})), Ok((None, None)), "a read");
     }
 
     #[test]
@@ -126,7 +135,7 @@ mod tests {
         std::fs::create_dir_all(&data).expect("dir");
         assert!(launch_env(&data, "com.example.a").is_empty());
         let mic = sim_audio::mic::dir(&data);
-        sim_audio::mic::set(&mic, sim_audio::mic::Scope::App("com.example.a"), &sim_audio::mic::Source::Silence).expect("set");
+        sim_audio::mic::set(&mic, Scope::App("com.example.a"), &Source::Silence, Play::default()).expect("set");
         let env = launch_env(&data, "com.example.a");
         assert!(env.iter().any(|(k, v)| k == sim_audio::mic::DIR_ENV && Path::new(v) == mic), "{env:?}");
         assert!(launch_env(&data, "com.example.b").is_empty());

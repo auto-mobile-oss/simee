@@ -1,0 +1,102 @@
+# host_app: an app's screen with no emulator (experimental)
+
+`host_app` (#4487) starts an APK's activity on **host ART**, Android's runtime as a process on this host, does a
+list of steps in it, says what each showed, and ends. No device, no emulator, no KVM, and nothing left running.
+
+It is experimental. No Android system runs behind the app: simee answers what the app asks of one, and where it
+only had a default answer it says so. Use it to see a screen quickly; use a device to decide that an app works.
+
+```bash
+simee host-app app-debug.apk --install                      # start the launcher's activity and list its elements
+simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
+simee host-app app-debug.apk --steps-file login.steps --strict
+```
+
+The method is `host_app` (`simee call host_app '{...}'`, and an MCP tool, a task there). It is Android only and
+names no device. It has a native path only: the stock path, the same steps on a booted device, doesn't exist yet (#5583).
+
+## What it needs
+
+An Apple silicon Mac or Linux x86_64, with the runtime, layoutlib and system image that
+[host_test](host-test.md)'s `framework` takes; `--install` fetches the first two, checked against their pins. The
+first run also builds a small C library, which needs a C compiler (`xcode-select --install`, or gcc or clang).
+
+## The sandbox
+
+The app's code is confined before it starts. It can write only in its run's own folder, which is gone afterwards, and
+read that, the runtime, its APK and macOS's own system files. It has no network, can't start or signal another program,
+and gets none of your shell's environment. The answer has `sandboxed: true`.
+
+- **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
+  files and network. Use that only for an app of your own.
+- On a Mac it is `sandbox-exec`, tried before each run. Apple marks that program as deprecated and still ships it (seen in
+  macOS 27.3.1). How it behaves with System Integrity Protection on hasn't been tested.
+- **Linux has no sandbox yet**, so a run there needs `--no-sandbox`.
+- An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
+  `--timeout-s`.
+
+## Steps
+
+| Step | What it does |
+|---|---|
+| `observe` | lists the window's elements (`elements`, as the `observe` method does) |
+| `screenshot [PATH]` | a PNG of the 1080 x 2400 screen, in the answer when there is no path |
+| `tap TEXT`, `tap X,Y` | taps the element whose whole text or description is TEXT, or a point |
+| `hold TEXT`, `hold X,Y` | a long press |
+| `swipe X,Y X,Y [MS]` | a drag from the first point to the second |
+| `text TEXT` | types into the focused field |
+| `back` | the back button |
+
+A step that can't be done ends the run, and the ones after it are not in the answer. Every step says what the
+window's texts are, which activity is on top and whether the app went `home`.
+
+## What stood in for the system
+
+`stood_in` lists what got only a default answer, at the start and then for the step that used it first:
+
+| `kind` | What it is |
+|---|---|
+| `service` | a call to a system service that simee has no answer of its own for |
+| `native` | a framework function in C++ that isn't there |
+| `library` | a native library in the APK: host ART loads none yet (#5573) |
+| `outside` | another app, a dialog, a share sheet, the on-screen keyboard, the network, a broadcast nothing here receives or answers, one the system keeps |
+
+`from` is the app's own line that asked, when there is one. An entry has `harmless`, with the reason, when it is on
+the reviewed list (`sim_core::host_app`): someone read what the framework does with the answer, and it can't
+change what the app does or shows. `exact` is true only when every entry is on that list. **`exact: false` means
+the screen may differ from a device's; `exact: true` doesn't promise that it won't**: the limits below hold either way.
+
+`--strict` ends the run at the first entry that isn't on the list (`status: refused`), and refuses an APK with an
+unreviewed native library before it starts.
+
+The list has 60 entries: all that starting our Playground app uses on Android 15 and 16, and most of what 18 steps through it do. A copy of
+that app without its native library starts under `--strict` with `exact: true`. Expect other apps to reach calls that
+nobody has read yet; `stood_in` names them. A field that brings up the keyboard, a permission dialog, a name looked up
+on the network and an app's own native library always make a run inexact.
+
+## Known limits
+
+- No on-screen keyboard is drawn, and `text` puts its characters straight into the field. A step that would bring one
+  up lists it as `outside`.
+- An app that hides the system bars is laid out as if they were still there, which is listed as `outside`.
+- A window that forbids screenshots (`FLAG_SECURE`) is shown all the same.
+- Pages of a pager that are off the screen are listed as if they were on it.
+- A swipe's fling ends 75 to 143 px further along than on an emulator (three swipes of one list).
+- The phone is one in flight mode, with an app that was installed a moment ago: no network, an empty clipboard, no
+  autofill service, and every system setting unset. An app that asks whether there is a network is told there is none,
+  and that alone doesn't make a run inexact.
+- A permission the user decides on is denied until the app asks for it, and then granted with no dialog shown (listed as
+  `outside`). It is never refused.
+- Other apps don't exist: a share sheet or a browser is listed as `outside` and nothing opens.
+- A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
+  before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
+  for a result, which another app might have changed. Of the system's own
+  broadcasts only the battery's is sent, full and on a charger as on an emulator. Registering for another that a phone
+  answers at once (the ringer mode, the state of Wi-Fi, USB or Bluetooth audio) is listed as `outside`; the rest are not,
+  as if nothing had happened.
+- A `native` entry never has a `from`, and under `--strict` the run ends after the piece of work that called it, not
+  inside it.
+- A native library is listed because the APK has it, whether or not the app loads it.
+- One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
+- `host_app` has been run with one app, our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64
+  (Android 15).

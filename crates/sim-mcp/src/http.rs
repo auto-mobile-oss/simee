@@ -40,6 +40,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
+use crate::keeper::Keeper;
 use crate::rpc::{self, INVALID_REQUEST, Incoming, LEGACY, META_SUBSCRIPTION, MODERN, PARSE_ERROR};
 use crate::safety::Safety;
 use crate::scope::{self, Scope, Scopes, Scoping};
@@ -55,8 +56,10 @@ mod tls;
 use conn::Conn;
 pub use oauth::{METADATA_PREFIX, OAuth};
 
-/// The one path the transport serves.
+/// The path the transport serves MCP at.
 pub const ENDPOINT: &str = "/mcp";
+/// Where a load balancer asks whether this host can take work: no token, no session.
+pub const READY: &str = "/readyz";
 /// Where `simee mcp --http` listens when given no address.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8377";
 /// The token file's name in simee's state directory.
@@ -285,8 +288,7 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
 /// the orphan watchdog start there (`daemon.rs`). Its error ends the server.
 pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnOnce(&Running) -> io::Result<()>) -> io::Result<()> {
     let running = start(backend, config)?;
-    let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
-    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr()));
+    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {}", running.url()));
     match running.tls_fingerprint() {
         Some(fingerprint) => {
             sim_core::serve_log::info(
@@ -336,13 +338,13 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     // `session_open`'s `mcp` mints a scoped token and `session_close` revokes it, in front of the real backend.
     let scopes = Arc::new(Scopes::default());
     let backend: Arc<dyn Backend> = Arc::new(Scoping {
+        keeper: Keeper::new(backend.clone(), config.timing.session),
         inner: backend,
         scopes: scopes.clone(),
         base: Safety::shared(),
         url: format!("{}{ENDPOINT}", stream_origin(addr, tls.is_some())),
         dir: config.scope_dir.clone().or_else(|| state_dir().map(|d| d.join(scope::DIR))),
         authenticated,
-        clock: config.clock.clone(),
     });
     let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone())
         .with_viewer(viewer.clone());
@@ -378,6 +380,12 @@ impl Running {
     /// The address bound (with the port the OS chose for port 0).
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The endpoint at that address, such as `http://127.0.0.1:8379/mcp`: `https` with TLS.
+    pub fn url(&self) -> String {
+        let scheme = if self.shared.tls.is_some() { "https" } else { "http" };
+        format!("{scheme}://{}{ENDPOINT}", self.addr)
     }
 
     /// Blocks while the server accepts connections.
@@ -919,7 +927,9 @@ impl NoteRx {
 fn supersedes(message: &Value) -> Option<String> {
     match message["method"].as_str()? {
         "notifications/resources/updated" => Some(format!("updated {}", message["params"]["uri"].as_str()?)),
-        method @ ("notifications/resources/list_changed" | "notifications/progress") => Some(method.to_owned()),
+        method @ ("notifications/resources/list_changed" | "notifications/tools/list_changed" | "notifications/progress") => {
+            Some(method.to_owned())
+        }
         "notifications/tasks" => Some(format!("task {}", message["params"]["taskId"].as_str()?)),
         _ => None,
     }
@@ -1056,7 +1066,7 @@ impl Session {
 
     /// No request running, and none for `idle`.
     fn expired(&self, idle: Duration) -> bool {
-        if self.scope.as_ref().is_some_and(|s| s.ended(self.clock.now())) {
+        if self.scope.as_ref().is_some_and(|s| s.ended()) {
             return true;
         }
         self.requests.load(Ordering::SeqCst) == 0 && self.clock.now().saturating_duration_since(*lock(&self.last_used)) >= idle
@@ -1122,8 +1132,11 @@ impl Shared {
     /// Who an `Authorization` header names, if it is a token of the file or a valid access token,
     /// or a live scoped token (then with its scope, which is all it may do).
     fn authenticate(&self, authorization: Option<&str>) -> Result<(String, Option<Arc<Scope>>), oauth::Refusal> {
-        if let Some(scope) = self.scopes.check(authorization, self.config.clock.now()) {
+        if let Some(scope) = self.scopes.check(authorization) {
             return Ok((scope.token().to_owned(), Some(scope)));
+        }
+        if let Some(why) = self.scopes.why_ended(authorization) {
+            return Err(oauth::Refusal::Ended(why));
         }
         let by_token = self.tokens.as_ref().and_then(|t| t.check(authorization));
         match (by_token, &self.oauth) {
@@ -1753,7 +1766,7 @@ impl Exchange<'_> {
             return self.video();
         }
         let metadata = self.shared.oauth.as_ref().filter(|o| head.path == o.metadata_path());
-        if head.path != ENDPOINT && metadata.is_none() {
+        if head.path != ENDPOINT && head.path != READY && metadata.is_none() {
             return self.fail(404, INVALID_REQUEST, &format!("the MCP endpoint is {ENDPOINT}"), &[]);
         }
         if self.shared.loopback && head.header("host").is_some_and(|h| !loopback_host(host_of(h))) {
@@ -1761,6 +1774,9 @@ impl Exchange<'_> {
         }
         if head.header("origin").is_some_and(|o| !origin_allowed(o)) {
             return self.fail(403, INVALID_REQUEST, "requests from this origin are refused (only loopback origins are served)", &[]);
+        }
+        if head.path == READY {
+            return self.ready();
         }
         if let Some(oauth) = metadata {
             // Protected resource metadata (RFC 9728): public, so a client can find where to sign in.
@@ -1778,15 +1794,21 @@ impl Exchange<'_> {
                     self.slot.release_peer();
                 }
                 Err(refusal) => {
-                    let challenge = match &self.shared.oauth {
-                        Some(oauth) => refusal.challenge(oauth.metadata_url()),
-                        None => "Bearer realm=\"simee\"".to_owned(),
-                    };
+                    let challenge = refusal.challenge(self.shared.oauth.as_ref().map(oauth::Validator::metadata_url));
+                    let headers = [("WWW-Authenticate", challenge)];
+                    if let oauth::Refusal::Ended(why) = &refusal {
+                        // The client can tell its session's end from a wrong token (#5465).
+                        let detail = sim_core::error_detail::classify(why).to_json(None);
+                        let error = json!({"code": INVALID_REQUEST, "message": why, "data": {"error_detail": detail}});
+                        let body = json!({"jsonrpc": "2.0", "id": null, "error": error}).to_string();
+                        let _ = write_response(self.stream(), refusal.status(), &headers, body.as_bytes(), true);
+                        return false;
+                    }
                     let message = match &self.shared.oauth {
                         Some(_) => refusal.message(),
                         None => "a valid bearer token is required".to_owned(),
                     };
-                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &[("WWW-Authenticate", challenge)]);
+                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &headers);
                 }
             }
         }
@@ -1796,6 +1818,23 @@ impl Exchange<'_> {
             "DELETE" => self.delete(),
             _ => self.fail(405, INVALID_REQUEST, "the MCP endpoint takes POST, GET and DELETE", &[("Allow", "GET, POST, DELETE".into())]),
         }
+    }
+
+    /// `GET /readyz` (#4280): the `ready` method's answer, 200 when the host can take work and 503 when
+    /// it can't, for a load balancer that has no token. It names pools and goldens, no path; an
+    /// error, which might, is only said to be one.
+    fn ready(self) -> bool {
+        if self.head.method != "GET" {
+            return self.fail(405, INVALID_REQUEST, "the readiness check takes GET", &[("Allow", "GET".into())]);
+        }
+        let unready = |why: &str| json!({"ready": false, "reasons": [why]});
+        let answer = if sim_api::shutdown::shutting_down() {
+            unready("the server is shutting down")
+        } else {
+            self.shared.backend.call("ready", &json!({})).unwrap_or_else(|_| unready("the host's state can't be read"))
+        };
+        let status = if answer["ready"] == true { 200 } else { 503 };
+        write_response(self.stream(), status, &[("Cache-Control", "no-store".into())], answer.to_string().as_bytes(), false).is_ok()
     }
 
     /// `GET /stream.avcc?t=<ticket>`: a device's live video for the device view (`crate::viewer`).
@@ -2022,7 +2061,8 @@ impl Exchange<'_> {
                 if let Some(s) = &session {
                     lock(&s.cancels).insert(client_key.clone(), key.clone());
                 }
-                server.handle_line(&json!({"jsonrpc": "2.0", "id": key, "method": method, "params": params}).to_string());
+                let line = json!({"jsonrpc": "2.0", "id": key, "method": method, "params": params}).to_string();
+                server.handle_line_from(&line, principal);
                 let headers: Vec<(&str, String)> = created.into_iter().map(|id| ("Mcp-Session-Id", id)).collect();
                 let keep = self.answer(&rx, &server, &key, &headers, running, modern);
                 self.shared.router.forget(&key);

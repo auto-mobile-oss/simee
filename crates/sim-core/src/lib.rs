@@ -5,14 +5,17 @@
 /// Fake executables for other crates' tests (`write_script`); on with the `testing` feature.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub use emu_proto::script;
-pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, report_console, segment, vhal};
+pub use emu_proto::{adb_wire, disk_wait, frame_trace, grpc, guest_time, memory, report_console, segment, vhal};
 pub use sim_a11y as a11y;
 pub mod a11y_contrast;
 pub mod accessibility;
+pub mod act_retry;
+pub mod act_settle;
 pub mod adb_devices;
 pub mod adb_server;
 pub mod device_proc;
 pub use sim_trace::agtrace;
+pub mod alert_policy;
 pub mod already;
 pub mod android_hw;
 pub mod android_image;
@@ -27,25 +30,39 @@ pub use sim_trace::androidmem;
 pub mod app_links;
 pub mod apple_device_type;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.
+pub mod apk_check;
 pub mod apk_sign;
+pub mod apk_signer;
 pub mod apk_splits;
+// Not on wasm: it packs and unpacks (flate2), and the website stamps nothing.
+#[cfg(not(target_family = "wasm"))]
+pub mod apk_stamp;
+#[cfg(not(target_family = "wasm"))]
+pub mod apk_zip;
+pub mod app_icon;
 #[cfg(not(target_family = "wasm"))]
 pub mod app_usage;
 // Not on wasm (as when its install time came from the HAR writer, now `clock::iso8601`).
 #[cfg(not(target_family = "wasm"))]
 pub mod app_info;
+pub mod app_list;
 pub mod app_ops;
 pub mod app_state;
 pub mod apple_runtime;
 pub use sim_trace::art_trace;
+pub mod arsc_edit;
 pub mod attestation;
 pub mod audio_event;
 pub mod audio_tee;
 pub mod autostart;
 pub mod awake;
+pub mod axml;
+pub mod axml_edit;
 pub mod backend;
 pub mod background_work;
 pub mod backoff;
+pub mod bazel_test;
+pub mod ble_console;
 pub mod ble_peripheral;
 pub mod blob;
 pub mod boot_ready;
@@ -54,15 +71,18 @@ pub mod broker;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
+pub mod build_app;
 pub mod ca_image;
 pub mod ca_trust;
 pub mod car_handshake;
 pub mod car_projection;
 pub mod car_redir;
+pub mod car_rotary;
 pub mod car_state;
 pub mod car_templates;
 pub mod carplay;
 pub mod cert;
+pub mod child_wait;
 pub mod clipboard;
 pub mod clock;
 #[cfg(not(target_family = "wasm"))]
@@ -72,6 +92,8 @@ pub mod codesign;
 pub mod colorvision;
 pub mod compat;
 pub mod compose_inspector;
+pub mod integrity;
+pub mod kill_profile;
 pub mod serve_log;
 pub use sim_trace::compose_trace;
 pub mod connectivity;
@@ -79,8 +101,14 @@ pub mod console;
 pub mod content_provider;
 pub mod content_seed;
 pub mod contrast;
+pub mod coordinate_space;
+#[cfg(not(target_family = "wasm"))]
+pub mod core_data;
 pub mod coresim_leftovers;
+pub mod crop;
 pub mod ctrlproxy;
+#[cfg(not(target_family = "wasm"))]
+pub mod curl_retry;
 pub mod db_stamp;
 pub mod debug;
 pub mod defaults_value;
@@ -107,7 +135,10 @@ pub mod devtools_actions;
 pub mod devtools_elements;
 #[cfg(not(target_family = "wasm"))]
 pub mod devtools_store;
+pub mod dex_classes;
+pub mod dex_critical;
 pub mod diff;
+pub mod dirs;
 pub mod display_inventory;
 pub mod display_profile;
 pub mod dns;
@@ -122,8 +153,13 @@ pub mod emu_flags;
 pub mod emu_help;
 pub mod failure_feed;
 pub mod failure_group;
+pub mod host_app;
+pub mod host_art;
 pub mod host_config;
+pub mod host_ready;
 pub mod host_service;
+pub mod host_test;
+pub mod ips_feed;
 pub mod living_world;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
@@ -131,15 +167,18 @@ pub mod stock_store;
 pub mod entropy;
 pub mod error_detail;
 pub mod exe;
+pub mod explore;
 pub mod fault;
 pub mod ffmpeg;
 pub mod fingerprint_enroll;
 pub mod focus_identity;
 pub mod focus_nav;
+pub mod focus_walk;
 pub mod fold;
 pub mod foreground;
 pub mod form_factor;
 pub mod frame;
+pub mod frame_stamp;
 pub mod framebuffer;
 pub mod gym;
 pub mod metrics;
@@ -154,6 +193,8 @@ pub mod getevent;
 pub mod getevent_pen;
 pub mod getprop;
 pub mod goldfish;
+pub mod gradle_test;
+pub mod guest_flags;
 pub mod hang;
 pub mod haptics;
 pub mod hid;
@@ -165,7 +206,9 @@ pub mod hitches;
 pub mod hostfs;
 pub use sim_trace::hprof;
 pub mod http_body;
+pub mod http_proxy;
 pub mod idle;
+pub mod idle_layers;
 pub mod image_features;
 pub mod indigo;
 pub mod initramfs;
@@ -175,16 +218,20 @@ pub mod input_nodes;
 pub mod inspector;
 pub mod install_identity;
 pub mod intent;
+pub mod intent_query;
 pub mod ios_cover_sheet;
 pub mod ios_display;
 pub mod ios_error_text;
 pub mod ios_memory;
 pub mod ios_screen;
+pub mod ios_status_bar;
 pub mod ivf;
 pub mod journal;
+pub mod junit_xml;
 #[cfg(not(target_family = "wasm"))]
 pub mod kernel;
 pub mod keyboard_layout;
+pub mod keychain;
 pub mod keys;
 pub mod keystore;
 pub mod launch;
@@ -202,20 +249,27 @@ pub mod log_stream;
 pub mod logcat;
 pub mod logline;
 pub mod logview;
+pub mod manufacturer;
 pub mod media;
 pub mod media_session;
 // Not on wasm: it builds on the perf store's records.
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
+pub mod mic;
+pub mod motion_inject;
+#[cfg(not(target_family = "wasm"))]
+pub mod mounts;
 pub mod multitouch;
 pub mod namespace;
 pub mod native_bridge;
 pub mod nav_graph;
 pub mod net;
+pub mod net_fail;
 pub mod netsim;
 pub mod network;
 pub mod node_text;
 pub mod notification_policy;
+pub mod notification_tray;
 pub mod notifications;
 pub mod overlay;
 pub mod pacing;
@@ -223,6 +277,8 @@ pub mod park;
 pub mod park_emu;
 pub mod paste;
 pub mod pasteboard;
+pub mod pcap;
+pub mod pencil;
 // Not on wasm: the store is files on the host.
 pub use sim_trace::choreographer;
 #[cfg(not(target_family = "wasm"))]
@@ -235,8 +291,10 @@ pub mod platform;
 pub mod plist;
 pub mod pointer;
 pub mod pointing;
+pub mod port_probe;
 pub use sim_trace::profile;
 pub mod prototype_agent;
+pub mod prototype_template;
 pub mod r8;
 pub mod redact;
 pub mod redir;
@@ -254,6 +312,7 @@ pub mod safe_area;
 #[cfg(not(target_family = "wasm"))]
 pub mod scratch;
 pub mod screen_events;
+pub mod screen_graph;
 pub mod screen_lock;
 pub mod screen_spec;
 pub mod screenshot;
@@ -274,6 +333,7 @@ pub mod signpost;
 pub mod signposts;
 pub mod simctl_failure;
 pub mod soft_keyboard;
+pub mod stand_ins;
 pub mod startup;
 pub mod state_dir;
 pub mod stopping;
@@ -285,6 +345,8 @@ pub mod support;
 pub mod swc;
 pub mod system_alert;
 pub use sim_trace::swift_symbols;
+#[cfg(not(target_family = "wasm"))]
+pub mod private_file;
 pub mod speech;
 pub mod tasks;
 pub mod tcc_photos;
@@ -299,8 +361,12 @@ pub mod ui_events;
 #[cfg(not(target_family = "wasm"))]
 pub mod uikit_updates;
 pub mod vad;
+pub mod vdex;
 pub mod vendor_fix;
 pub mod vision;
+#[cfg(not(target_family = "wasm"))]
+pub mod visual_baseline;
+pub mod volume;
 pub mod wake_unlock;
 pub mod watch_look;
 pub mod wav;

@@ -1,0 +1,19 @@
+[package]
+name = "simee-emu-erofsmath"
+description = "EROFS editing: the address arithmetic of the superblock, inode slots, inline data, xattrs and directory blocks, proved in Lean with Aeneas."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["erofs", "filesystem", "verification"]
+categories = ["filesystem", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

@@ -7,13 +7,14 @@
 //!   or `bundle_id`'s. A broadcast has no state, so iOS's `state` is refused.
 //! - `biometric`: the fingerprint sensor through the console's `finger touch`: `match` touches an
 //!   enrolled finger (1, or `finger_id`), `nomatch` one that isn't; `enroll` drives Settings' flow
-//!   (`android_fingerprint.rs`, #2473). There is no face sensor and no shell command removes one
-//!   finger, so `unenroll` and `face` are refused with why.
+//!   (`android_fingerprint.rs`, #2473). `status` counts what is enrolled, and
+//!   `unenroll` removes every finger with the screen lock (no shell command removes one). There
+//!   is no face sensor, so `face` is refused with why.
 //!
 //! `reset_keychain` has no Android counterpart; the dispatcher refuses it with
 //! [`UNSUPPORTED_WHY`].
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sim_android::notify::{Extra, FcmMessage, NOMATCH_FINGER};
 use sim_android::{Android, Device};
 
@@ -67,17 +68,37 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                 ),
             };
             match action {
-                "match" => null(d.finger_touch(finger.unwrap_or(1))),
-                "nomatch" => null(d.finger_touch(finger.unwrap_or(NOMATCH_FINGER))),
+                "match" | "nomatch" => {
+                    let finger = finger.unwrap_or(if action == "match" { 1 } else { NOMATCH_FINGER });
+                    d.finger_touch(finger)?;
+                    // The touch is done: a count that can't be read is left out, not an error.
+                    Ok(touched(action, finger, crate::android_fingerprint::enrolled(android, d).ok()))
+                }
                 // Settings' enroll flow driven to one more fingerprint (#2473).
                 "enroll" => crate::android_fingerprint::enroll(android, d, p),
-                "unenroll" => Err("`biometric` `unenroll` is iOS's: Android removes a fingerprint in Settings, and no shell command \
-                                   removes one"
+                // No shell command removes one finger: they all go with the lock (#4785).
+                "unenroll" if finger.is_some() => Err("`unenroll` takes no `finger_id`: no shell command removes one fingerprint, \
+                                                       so it removes them all"
                     .into()),
-                other => Err(format!("unknown action `{other}` (match, nomatch, enroll or unenroll)")),
+                "unenroll" => crate::android_fingerprint::unenroll(android, d, p),
+                "status" => crate::android_fingerprint::status(android, d),
+                other => Err(format!("unknown action `{other}` (match, nomatch, enroll, unenroll or status)")),
             }
         }
     }
+}
+
+/// What `match` and `nomatch` answer (#4207). With nothing enrolled a `match` can't match, which
+/// isn't an error: Settings' enroll screen takes the same touch.
+fn touched(action: &str, finger: u32, enrolled: Option<u64>) -> Value {
+    let mut v = json!({"action": action, "finger_id": finger});
+    if let Some(n) = enrolled {
+        v["enrolled_count"] = json!(n);
+        if n == 0 && action == "match" {
+            v["note"] = json!("no fingerprint is enrolled, so no app or lock screen accepts this touch: `enroll` one first");
+        }
+    }
+    v
 }
 
 /// `push`'s payload as an FCM message: `data` (flat; numbers and booleans become strings, as FCM
@@ -240,6 +261,7 @@ mod tests {
         assert_eq!(
             f.adb.calls(),
             [
+                "shell pm list packages com.example.app",
                 "shell am broadcast -a 'com.example.PING' -p com.example.app --ez 'b' false --ef 'f' 1.5 --ei 'i' 7 --el 'l' 5000000000 --esn 'n' --es 's' 'v'",
                 "shell am broadcast -a 'com.example.PING'",
                 "shell am broadcast -a 'android.intent.action.BOOT_COMPLETED'",
@@ -266,18 +288,24 @@ mod tests {
     #[test]
     fn biometric_touches_the_fingerprint_sensor() {
         let mut f = fixture("finger");
-        assert_eq!(run(&mut f, "biometric", json!({"action": "match"})), Ok(Value::Null));
-        assert_eq!(run(&mut f, "biometric", json!({"action": "match", "finger_id": 3, "face": false})), Ok(Value::Null));
-        assert_eq!(run(&mut f, "biometric", json!({"action": "nomatch"})), Ok(Value::Null));
+        for (p, action, finger) in [
+            (json!({"action": "match"}), "match", 1),
+            (json!({"action": "match", "finger_id": 3, "face": false}), "match", 3),
+            (json!({"action": "nomatch"}), "nomatch", 99),
+        ] {
+            let r = run(&mut f, "biometric", p).expect(action);
+            assert_eq!((&r["action"], &r["finger_id"]), (&json!(action), &json!(finger)));
+        }
         for (p, says) in [
             (json!({}), "missing string parameter `action`"),
             (json!({"action": "match", "face": true}), "no face sensor"),
             (json!({"action": "match", "finger_id": 0}), "finger_id must be an integer, at least 1"),
-            (json!({"action": "match", "finger_id": "1"}), "finger_id must be an integer"),
+            (json!({"action": "match", "finger_id": "1"}), "`finger_id` must be a whole number"),
             // Enrollment confirms the screen lock first: its PIN is required, checked before adb runs.
             (json!({"action": "enroll"}), "`enroll` on Android needs `pin`"),
             (json!({"action": "enroll", "pin": "12"}), "`pin` must be 4 to 64 digits"),
-            (json!({"action": "unenroll"}), "`biometric` `unenroll` is iOS's"),
+            (json!({"action": "unenroll"}), "give `pin`"),
+            (json!({"action": "unenroll", "pin": "1234", "finger_id": 1}), "takes no `finger_id`"),
             (json!({"action": "wave"}), "unknown action `wave`"),
         ] {
             let err = run(&mut f, "biometric", p.clone()).expect_err(&p.to_string());
@@ -287,6 +315,16 @@ mod tests {
             *f.emulator.console.lock().expect("console"),
             ["finger touch 1", "finger remove", "finger touch 3", "finger remove", "finger touch 99", "finger remove"]
         );
+    }
+
+    #[test]
+    fn a_match_with_nothing_enrolled_says_so() {
+        let none = super::touched("match", 1, Some(0));
+        assert_eq!(none["enrolled_count"], json!(0));
+        assert!(none["note"].as_str().expect("note").contains("no fingerprint is enrolled"), "{none}");
+        assert_eq!(super::touched("match", 2, Some(1)), json!({"action": "match", "finger_id": 2, "enrolled_count": 1}));
+        assert_eq!(super::touched("nomatch", 99, Some(0)), json!({"action": "nomatch", "finger_id": 99, "enrolled_count": 0}));
+        assert_eq!(super::touched("match", 1, None), json!({"action": "match", "finger_id": 1}), "a count that can't be read");
     }
 
     #[test]

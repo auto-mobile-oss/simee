@@ -724,6 +724,51 @@ impl TrackReader {
     }
 }
 
+/// Rows that aren't a track file of their own (an attached capture's), read as a [`TrackReader`] reads one.
+#[derive(Debug, Default)]
+pub struct MemoryTrack {
+    rows: Vec<Row>,
+}
+
+impl MemoryTrack {
+    /// The rows in time order; those of one time keep the order they came in.
+    pub fn new(rows: impl IntoIterator<Item = (i64, Vec<u8>)>) -> MemoryTrack {
+        let mut rows: Vec<Row> = rows.into_iter().map(|(t_ns, line)| Row { t_ns, cursor: Cursor { t_ns, line: 0 }, line }).collect();
+        rows.sort_by_key(|r| r.t_ns);
+        for i in 1..rows.len() {
+            if rows[i].t_ns == rows[i - 1].t_ns {
+                rows[i].cursor.line = rows[i - 1].cursor.line + 1;
+            }
+        }
+        MemoryTrack { rows }
+    }
+
+    /// The rows of `from_ns <= t < to_ns`.
+    fn within(&self, from_ns: i64, to_ns: i64) -> &[Row] {
+        let from = self.rows.partition_point(|r| r.t_ns < from_ns);
+        let to = self.rows.partition_point(|r| r.t_ns < to_ns);
+        &self.rows[from.min(to)..to]
+    }
+
+    /// As [`TrackReader::range`].
+    pub fn range(&self, from_ns: i64, to_ns: i64, limit: usize, cursor: Option<Cursor>) -> Page {
+        let rows = self.within(from_ns, to_ns);
+        let rows = &rows[cursor.map_or(0, |c| rows.partition_point(|r| r.cursor <= c))..];
+        let page = &rows[..rows.len().min(limit)];
+        let next = (rows.len() > limit).then(|| page.last().map(|r| r.cursor)).flatten();
+        Page { rows: page.to_vec(), next }
+    }
+
+    /// As [`TrackReader::range_rev`].
+    pub fn range_rev(&self, from_ns: i64, to_ns: i64, limit: usize, cursor: Option<Cursor>) -> Page {
+        let rows = self.within(from_ns, to_ns);
+        let rows = &rows[..cursor.map_or(rows.len(), |c| rows.partition_point(|r| r.cursor < c))];
+        let page = &rows[rows.len().saturating_sub(limit)..];
+        let next = (rows.len() > limit).then(|| page.first().map(|r| r.cursor)).flatten();
+        Page { rows: page.to_vec(), next }
+    }
+}
+
 /// Rewrite a track's index from its data by one scan (atomically). Marks are not recoverable:
 /// the index a scan makes is the one the writer makes without them. Don't run this on a track a
 /// writer has open.
@@ -746,6 +791,77 @@ mod tests {
 
     use super::*;
     use crate::recording::events::{LogLine, Sample};
+
+    /// `SIMEE_TEST_FULL_DISK`: a directory on a small file system of its own, which this fills (#5615).
+    #[test]
+    #[ignore = "fills the file system it is given: scripts/check-volumes.sh"]
+    fn a_really_full_disk_ends_a_track_at_a_whole_line() {
+        let full = std::path::PathBuf::from(std::env::var_os("SIMEE_TEST_FULL_DISK").unwrap());
+        let path = full.join("events.jsonl");
+        let line = |i: i64| format!("{{\"t\":{i},\"text\":\"{}\"}}", "x".repeat(1000)).into_bytes();
+        let mut sink = DiskSink::open(&path).unwrap();
+        for i in 0..100 {
+            sink.append(i, &line(i));
+        }
+        sink.flush();
+        assert!(sink.error().is_none());
+        let ballast = sim_core::scratch::Ballast::fill(&full, 1 << 20);
+        let mut tried = 100;
+        while sink.error().is_none() && tried < 100_000 {
+            sink.append(tried, &line(tried));
+            sink.flush();
+            tried += 1;
+        }
+        assert_eq!(sink.error().map(io::Error::kind), Some(io::ErrorKind::StorageFull));
+        drop(sink);
+
+        // Read as it is on the full disk, and again once there is space.
+        let whole = |rows: &[Row]| rows.iter().zip(0..).all(|(r, i)| r.t_ns == i && r.line == line(i));
+        let read = || {
+            let page = TrackReader::open(&path).unwrap().range(0, i64::MAX, 100_000, None).unwrap();
+            assert!(page.next.is_none(), "one page has them all");
+            page.rows
+        };
+        let rows = read();
+        assert!(rows.len() >= 100 && whole(&rows), "{} rows", rows.len());
+        drop(ballast);
+        let mut again = TrackWriter::open(&path).unwrap();
+        let next = again.lines() as i64;
+        again.append(next, &line(next)).unwrap();
+        again.flush().unwrap();
+        let rows = read();
+        assert!(rows.len() as i64 == next + 1 && whole(&rows), "{} rows, {next} before", rows.len());
+        for f in [&path, &index_path(&path)] {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+
+    /// The two readers page the same rows alike, both ways, from any cursor and range.
+    #[test]
+    fn rows_in_memory_page_as_a_file_does() {
+        let tmp = Tmp::new("memory");
+        let times = [5i64, 5, 5, 7, 9, 9, 12, 30, 30, 31];
+        let line = |i: usize, t: i64| format!("{{\"t\":{t},\"n\":{i}}}").into_bytes();
+        let path = tmp.0.join("a.jsonl");
+        let mut w = TrackWriter::open(&path).unwrap();
+        for (i, &t) in times.iter().enumerate() {
+            w.append(t, &line(i, t)).unwrap();
+        }
+        w.flush().unwrap();
+        let mut file = TrackReader::open(&path).unwrap();
+        let memory = MemoryTrack::new(times.iter().enumerate().map(|(i, &t)| (t, line(i, t))));
+        let cursors = [None, Some((5, 0)), Some((5, 2)), Some((8, 0)), Some((9, 1)), Some((31, 0)), Some((99, 0))];
+        for (from, to) in [(0, i64::MAX), (5, 30), (6, 31), (9, 9), (40, 3)] {
+            for limit in [1, 3, 20] {
+                for at in cursors.map(|c| c.map(|(t_ns, line)| Cursor { t_ns, line })) {
+                    let (a, b) = (file.range(from, to, limit, at).unwrap(), memory.range(from, to, limit, at));
+                    assert_eq!((a.rows, a.next), (b.rows, b.next), "{from}..{to} {limit} {at:?}");
+                    let (a, b) = (file.range_rev(from, to, limit, at).unwrap(), memory.range_rev(from, to, limit, at));
+                    assert_eq!((a.rows, a.next), (b.rows, b.next), "back {from}..{to} {limit} {at:?}");
+                }
+            }
+        }
+    }
 
     struct Tmp(PathBuf);
 

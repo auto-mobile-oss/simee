@@ -23,7 +23,12 @@ use sim_core::stylus::{PenPhase, PenSample};
 
 use super::mmio::F_RING_EVENT_IDX;
 use super::queue::{Chain, Queue};
-use super::{Activation, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Interrupt, VirtioDevice, queue_bit};
+use crate::clock::{GuestClock, Unread};
+
+/// The device's queues: events to the guest, status (LEDs) back.
+const EVENTQ: usize = 0;
+const STATUSQ: usize = 1;
 
 pub const ID_INPUT: u32 = 18;
 
@@ -530,12 +535,29 @@ pub fn touches_events(kind: Kind, points: &[(i32, i32)], phase: sim_core::gestur
 pub struct InputHandle {
     tx: Sender<Msg>,
     pub kind: Kind,
+    /// Input wakes a guest that sleeps ([`InputHandle::waking`]).
+    clock: Option<Arc<GuestClock>>,
+    unread: Arc<Unread>,
 }
 
 impl InputHandle {
+    /// This handle, whose input wakes `clock`'s guest when that sleeps. The guest reads it once its driver is back.
+    pub fn waking(self, clock: &Arc<GuestClock>) -> InputHandle {
+        clock.wake_for(&self.unread);
+        InputHandle { clock: Some(clock.clone()), ..self }
+    }
+
+    fn queue(&self, msg: Msg) {
+        let _ = self.tx.send(msg);
+        self.unread.queued();
+        if let Some(clock) = &self.clock {
+            clock.rouse();
+        }
+    }
+
     /// Queues a batch (callers end batches with [`InputEvent::syn`]).
     pub fn send(&self, events: Vec<InputEvent>) {
-        let _ = self.tx.send(Msg::Events(events));
+        self.queue(Msg::Events(events));
     }
 
     /// Single-finger touch at device pixels; `down=false` lifts the finger. With the finger
@@ -543,7 +565,7 @@ impl InputHandle {
     /// move the guest hasn't started taking yet (downs, ups and keys are never dropped).
     pub fn touch(&self, x: i32, y: i32, down: bool) {
         let (x, y) = self.kind.axis(x, y);
-        let _ = self.tx.send(Msg::Touch { x, y, down });
+        self.queue(Msg::Touch { x, y, down });
     }
 
     /// Several fingers at once at device pixels (a pinch, a multi-finger swipe; #1176): finger
@@ -559,7 +581,7 @@ impl InputHandle {
     /// One stylus sample at device pixels (a touch screen; see `PenState`).
     pub fn pen(&self, sample: PenSample) {
         let (x, y) = self.kind.axis(sample.x, sample.y);
-        let _ = self.tx.send(Msg::Pen(PenSample { x, y, ..sample }));
+        self.queue(Msg::Pen(PenSample { x, y, ..sample }));
     }
 
     /// Press and release a key (Linux keycode).
@@ -586,13 +608,15 @@ pub struct Input {
     tx: Sender<Msg>,
     rx: Option<Receiver<Msg>>,
     worker: Option<JoinHandle<Receiver<Msg>>>,
+    unread: Arc<Unread>,
 }
 
 impl Input {
     pub fn new(kind: Kind, name: &str) -> (Input, InputHandle) {
         let (tx, rx) = channel();
-        let handle = InputHandle { tx: tx.clone(), kind };
-        (Input { kind, name: name.to_string(), select: (0, 0), tx, rx: Some(rx), worker: None }, handle)
+        let unread = Arc::new(Unread::default());
+        let handle = InputHandle { tx: tx.clone(), kind, clock: None, unread: unread.clone() };
+        (Input { kind, name: name.to_string(), select: (0, 0), tx, rx: Some(rx), worker: None, unread }, handle)
     }
 
     /// Takes the event batches queued while no guest driver has the device (before activation),
@@ -778,10 +802,11 @@ impl VirtioDevice for Input {
         }
     }
     fn activate(&mut self, act: Activation) -> Result<(), String> {
-        let eventq = act.queues.first().copied().flatten().ok_or("input event queue not enabled")?;
-        let statusq = act.queues.get(1).copied().flatten();
+        let eventq = act.queues.get(EVENTQ).copied().flatten().ok_or("input event queue not enabled")?;
+        let statusq = act.queues.get(STATUSQ).copied().flatten();
         self.stop_worker();
         let rx = self.rx.take().ok_or("input worker receiver missing")?;
+        self.unread.driver_back();
         let event_idx = act.features & F_RING_EVENT_IDX != 0;
         let w = Worker::new(act.mem, act.irq, Queue::new(eventq, event_idx), statusq.map(|q| Queue::new(q, event_idx)), self.kind);
         let h = std::thread::Builder::new()
@@ -799,6 +824,14 @@ impl VirtioDevice for Input {
     }
     fn reset(&mut self) {
         self.stop_worker();
+    }
+    /// What comes from now on waits for the driver that comes back: in this queue nobody would read it, and it is what wakes a
+    /// sleeping guest.
+    fn taken_down(&mut self, queue: usize) {
+        if queue == EVENTQ {
+            self.unread.driver_gone();
+            self.stop_worker();
+        }
     }
 }
 
@@ -916,7 +949,7 @@ impl Worker {
             used = true;
         }
         if used && q.should_notify(&self.mem) {
-            self.irq.raise(INT_USED_RING);
+            self.irq.raise_queues(queue_bit(STATUSQ));
         }
     }
 
@@ -941,7 +974,7 @@ impl Worker {
         // A driver that turned callbacks off (NO_INTERRUPT, or a `used_event` not yet
         // reached) gets no interrupt.
         if used && self.eventq.should_notify(&self.mem) {
-            self.irq.raise(INT_USED_RING);
+            self.irq.raise_queues(queue_bit(EVENTQ));
         }
     }
 }
@@ -968,6 +1001,7 @@ pub struct Inputs {
 mod tests {
     use super::*;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
     fn cfg(dev: &mut Input, sel: u8, sub: u8) -> Vec<u8> {
@@ -1411,6 +1445,66 @@ mod tests {
     }
 
     #[test]
+    fn events_for_a_suspended_driver_wait_until_it_is_back() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let (mut dev, keys) = Input::new(Kind::Keyboard, KEYBOARD_NAME);
+        let mut drv = Driver::new(8);
+        for i in 0..4 {
+            drv.push(&mem, &[(RAM_BASE + 0x20000 + i * 8, 8, true)]);
+        }
+        let up = |dev: &mut Input| {
+            let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+            dev.activate(Activation { mem: mem.clone(), irq, features: 0, queues: vec![Some(drv.cfg), None] }).expect("activated");
+        };
+        up(&mut dev);
+        dev.taken_down(STATUSQ);
+        assert!(dev.worker.is_some());
+        dev.taken_down(EVENTQ);
+        keys.tap_key(116);
+        assert_eq!(dev.take_queued().len(), 1, "nothing took it");
+        keys.tap_key(116);
+        dev.reset();
+        up(&mut dev);
+        let start = std::time::Instant::now();
+        while drv.used_idx(&mem) < 4 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(30), "the new driver got no events");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_key_for_a_suspended_driver_wakes_the_guest_however_slowly_it_falls_asleep() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let clock = Arc::new(GuestClock::new());
+        clock.allow_sleep();
+        let (mut dev, keys) = Input::new(Kind::Keyboard, KEYBOARD_NAME);
+        let keys = keys.waking(&clock);
+        let drv = Driver::new(8);
+        let up = |dev: &mut Input| {
+            let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+            dev.activate(Activation { mem: mem.clone(), irq, features: 0, queues: vec![Some(drv.cfg), None] }).expect("activated");
+        };
+        let slowly_asleep = || {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            clock.fell_asleep();
+            let wakes = clock.take_rouse();
+            clock.woke();
+            wakes
+        };
+        up(&mut dev);
+        keys.tap_key(116);
+        assert!(!slowly_asleep(), "the guest had that key before it went to sleep");
+        dev.taken_down(EVENTQ);
+        keys.tap_key(116);
+        assert!(slowly_asleep(), "nobody has read it");
+        assert!(!slowly_asleep(), "a driver that never comes back doesn't keep the guest awake");
+        keys.tap_key(116);
+        dev.reset();
+        up(&mut dev);
+        assert!(!slowly_asleep(), "the driver came back and has it");
+    }
+
+    #[test]
     fn events_flow_into_guest_buffers() {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
         let line = Arc::new(TestLine::default());
@@ -1503,7 +1597,7 @@ mod tests {
                 out.push(InputEvent::new(typ, code, self.mem.read_u32(at + 4).expect("value") as i32));
                 self.read = self.read.wrapping_add(1);
             }
-            self.irq.ack(INT_USED_RING);
+            self.irq.ack(crate::virtio::INT_USED_RING);
             // As Linux's `virtqueue_get_buf`: interrupt at the next used entry.
             self.drv.enable_cb(&self.mem, self.read, self.event_idx);
             out
@@ -1519,6 +1613,14 @@ mod tests {
         fn raised(&self) -> usize {
             self.raises.0.load(std::sync::atomic::Ordering::SeqCst)
         }
+    }
+
+    #[test]
+    fn events_are_reported_before_their_used_entries() {
+        let mut rig = Rig::new(8);
+        let reports = Reports::watch(&rig.mem, &[rig.drv.used_idx_at()]);
+        rig.send([Msg::Events(vec![InputEvent::new(EV_KEY, 100, 1), InputEvent::new(EV_KEY, 101, 1)])]);
+        reports.completed(2, &[BUFS, BUFS + 8]);
     }
 
     /// The guest refills the event queue after every interrupt, as Linux's driver does. With
@@ -1876,7 +1978,7 @@ mod tests {
                 drv.push(&mem, &[(BUFS + (posted % 64) * 8, 8, true)]);
                 posted += 1;
             }
-            irq.ack(INT_USED_RING);
+            irq.ack(crate::virtio::INT_USED_RING);
             dev.lock().expect("dev").notify(0);
             let keys = got.iter().filter(|e| e.typ == EV_KEY && (100..100 + THREADS).contains(&e.code)).count();
             // The last touch is in once its x is and its batch has ended (events land one buffer

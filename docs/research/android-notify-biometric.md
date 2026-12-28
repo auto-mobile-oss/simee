@@ -93,7 +93,8 @@ differences between the two:
   ([runtime-registered receivers][a14-receivers]), and one registered with
   `RECEIVER_NOT_EXPORTED` doesn't hear it either. In both cases `am` still prints
   `Broadcast completed`, so `notify` succeeds with nothing received: simee can't tell the two
-  apart from the host.
+  apart from the host. A package that isn't installed, and a receiver named by an `intent` that
+  doesn't exist, print the same; those simee looks up first and answers as errors (#5133).
 - The shell user may not send protected system broadcasts (`BOOT_COMPLETED`, battery and so on).
   The activity manager refuses them with a `SecurityException`, and that error is returned.
 
@@ -164,8 +165,10 @@ store.
   That is one app's keys, not a device-wide store. Deleting keystore2's database rows from the
   host, as root, would corrupt the daemon's state. It is not an operation the platform offers.
 - **`cmd keystore`.** There is no such shell command: keystore2 registers none. The only command
-  line client is `keystore_cli_v2` ([search][ks-cli]), on userdebug images, and its `delete-all`
-  deletes the caller's own namespace (the shell's or root's), not every app's.
+  line client is `keystore_cli_v2` ([search][ks-cli]), and its `delete-all`
+  deletes the caller's own namespace (the shell's or root's), not every app's. Run as one app's uid it
+  reads and deletes that app's keys: `keystore` (#2517). It is in `/system/bin` of the emulator's Play
+  images too (API 36 `google_apis_playstore`, read from its `system.img`), not only userdebug ones.
 - **`locksettings clear --old <credential>`.** This removes the screen lock, and it needs the
   current credential. Since Android 14, LockSettingsService then calls keystore2's
   `onUserLskfRemoved`, which deletes the user's auth-bound keys

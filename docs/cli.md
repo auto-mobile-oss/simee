@@ -13,7 +13,12 @@ simee devices                                # the same command: `devices` is th
 simee form-factors
 simee doctor                                 # this host's setup: features on or off and why, each finding with a fix (--json)
 simee doctor --fix [--yes]                   # run the fixes that need no sudo or Apple ID (Android installs), after one confirmation, then check again
+simee doctor --check [--json]                # for a script: exit 0 ready, 1 not ready (a finding is `fail`), 2 or more the check couldn't run
 ```
+
+Without `--check`, `doctor` exits 0 whatever it finds; a warning never changes the status. `--json` has the same
+verdict as `summary.ready`. With `--check`, 2 is any error before there was a verdict (no server where one is
+required, a refused socket, a bad flag), and a crash is 101.
 
 `doctor` is the API method of the same name (so MCP and the desktop run it too); the CLI renders
 it. It reads this host, nothing else, and changes nothing. On a Mac it checks the chip, macOS, Xcode
@@ -45,11 +50,12 @@ simee rotary Watch 3                         # the Digital Crown (--delta for ra
 simee watch-gesture Watch double-tap         # or wrist-flick
 simee button TV select                       # the Siri Remote: select, menu, home, play-pause, arrows
 simee remote-swipe TV left                   # its touch surface
+simee focus-navigate TV --label Settings --select   # arrow presses until Settings has focus, then select (Android TV too)
 simee swipe iPad 1032 2748 1032 1600 --duration 150 --edge bottom   # home (slower: the app switcher)
 simee swipe iPad 1960 4 1960 1200 --edge top # Control Center (top right), Notification Center (top left)
 simee pointer iPad 500 520                   # the iPad's pointer: hover there (pixels)
 simee pointer iPad 500 520 click             # or click; --to X2 Y2 drags
-simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|down|move|up])
+simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|hover|down|move|up|leave]; --pressure 1-255, --tilt)
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
 simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
 simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
@@ -79,13 +85,18 @@ simee --set ~/farm/sims list
 simee --set ~/farm/sims shutdown farm-1 && simee --set ~/farm/sims delete farm-1
 ```
 
-**Journal (`journal`).** `simee journal <device>` lists what a lease changed on an Android device (`--reveal` shows the values); `--revert [--to-seq N]` puts it back. Both need `simee serve`: the journal lives in the server.
+**Journal (`journal`).** `simee journal <device>` lists what a lease changed on a device: `rotate` on both platforms, `settings` and `ime` on Android (`--reveal` shows the values); `--revert [--to-seq N]` puts it back. Both need `simee serve`: the journal lives in the server.
 
 **Leasing a device (`device-lease`).** `simee --owner ci device-lease <device> acquire --ttl 300` gives the owner
 `ci` the device for 5 minutes (`renew`, `release`, `force` and `status` are the other actions; every action but `status` needs `simee serve` and fails without it,
 as a lease lives in the server). While it is held, other owners' mutating commands fail with `device_owned_by_other`
 naming the holder, and reads still work. A command acts as the holder with `--owner ci` (or `SIMEE_LEASE_OWNER=ci`).
 See docs/api.md "Device leases and ordering".
+
+**A broker session (`session-open`, `session-close`, `sessions`).** `simee session-open '{"platform":"android"}'` gives a ready
+device and prints its `session` and `owner`; run the commands that use it with `--owner session:<id>`. The session is
+released, and its device reset, 2 minutes after the last of them ends, never during one. `--idle-s 1800` waits longer,
+60 minutes at most. `session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
 
 ## Android
 
@@ -124,7 +135,8 @@ simee frames Pixel --watch                   # fps, long frames and p95 each sec
 simee ui-updates Pixel com.example.app       # which composables re-ran over 5 s (--source trace, --duration, --top)
 adb -s emulator-5554 shell                    # it is an ordinary emulator to every tool
 simee fold Fold fold                         # the outer screen; `unfold`, a posture or an angle
-simee rotary Wear 3                          # the rotary input (watches only)
+simee rotary Wear 3                          # a watch's rotary input
+simee rotary Car 2                           # a car's rotary controller; --press up nudges it, --press select clicks
 simee xr XR recenter                         # Android XR head pose, options, pointer
 simee vehicle Car gear drive                 # a vehicle HAL property (Automotive only)
 simee console Pixel sensor get acceleration  # anything the emulator console speaks
@@ -139,6 +151,31 @@ simee link-status --device Wear              # probe the pair; a lost bridge is 
 simee unlink --device Wear                   # take the bridge down and remove the pair from both AVDs
 simee boot Pixel --camera-back pattern:testcard --camera-front image:face.png
 simee shutdown Pixel
+```
+
+JUnit tests with no emulator and no KVM ([host-test.md](host-test.md)): on host ART, which
+runs a Gradle module's tests as dex on a Linux x86_64 host, or through the project's own Gradle task. It prints each test that didn't pass and `am instrument`'s summary line, and exits
+non-zero unless every test ran and passed.
+
+```bash
+simee host-test --install --project ondevice/android --module :playground:demos   # host ART, else the project's build tool and why
+simee host-test --tests t.jar --classpath c.jar --framework --filter 'dev.x.*Test#parses*' --jobs 2
+simee host-test --project ondevice/android --module :protoviewer --jobs 2   # Robolectric tests, through Bazel
+```
+
+Experimental: an APK's activity with no emulator, some steps in it and what each showed ([host-app.md](host-app.md)). It lists
+what only got a default answer in place of a system, and exits non-zero unless every step was done.
+
+```bash
+simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
+```
+
+A prototype spec as an installable app of its own, made with no Android SDK or JDK
+([prototype.md](prototype.md#as-an-android-app-of-its-own)). It prints the package, permissions and link scheme:
+
+```bash
+simee prototype-stamp spec.json -o news.apk --label "News" --icon logo --asset logo=logo.png
+simee install <device> news.apk
 ```
 
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
@@ -223,6 +260,8 @@ simee thumbnail <device> thumb.png [--refresh]  # its last kept frame, at most 2
                                               # a device that is off shows what it last looked like
 simee tap <device> 600 1300                  # pixels from the top-left of the screen
 simee swipe <device> 600 2000 600 900 --duration 300 [--settle]
+simee tap <device> --on "Save"               # an element instead: its text, or a selector as JSON (docs/api.md)
+simee swipe <device> --direction up --look-for "About phone"   # swipe until it shows
 simee scroll <device> 540 1200 --dy 300 [--dx N]  # scroll what is at (540, 1200) down 300 px; prints the strokes,
                                               # or on an iPad "scrolled as a trackpad" (the pointer moves there first)
 # tap, swipe, scroll, pinch, multi-touch, drag-path and drag-and-drop take --display outer|inner (an iPhone Duo's screen);
@@ -295,10 +334,23 @@ changes says so on stderr. `--json` prints each answer as the method gives it, a
 `--follow` one change per line.
 
 
+## Traces
+
+```bash
+simee trace record booted --seconds 5 --template cpu --app com.example.app --open
+simee trace start booted [--template system] [--max-seconds 30]   # in the running `simee serve`
+simee trace list [device]
+simee trace stop <trace_id> [--open]
+```
+
+A system trace, kept in the performance store: Android's Perfetto, an iOS simulator's Instruments
+([api.md](api.md#system-traces-trace-trace_start-trace_stop-traces) has the templates and limits).
+`record` runs in this process, and a Ctrl-C discards the trace; the others need a running server.
+
 ## Streams
 
 ```bash
-simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
+simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--allow-plaintext] [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
 simee stream status <stream_id>     # state, stage timeline, stats; renews the lease
 simee stream list [device]          # the server's streams, without renewing anything
 simee stream watch <stream_id>      # renews the lease every third of it; Enter stops the stream
@@ -316,7 +368,7 @@ command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
 ## Recordings
 
 ```bash
-simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--audio] [--no-keep]   # records here until Ctrl-C, then stops and prints the id
+simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--quality low|medium|high] [--max-duration S] [--audio] [--no-keep]   # records here until Ctrl-C (or S seconds), then stops and prints the id
 simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
 simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
 simee record status --device booted            # every recording running on the device (in the process asked)
@@ -325,11 +377,11 @@ simee record stop <id>                         # seals the last segment, complet
 simee recordings [device] [--limit N] [--cursor C]   # newest first
 simee recording show <id>                      # the manifest, as JSON
 simee recording keep <id> [--unpin]            # pin against pruning, or not
-simee recording events <id> --track events|logs|network|perf [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
+simee recording events <id> --track events|logs|network|perf|signposts [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
                                                   # a page of rows, one JSON object a line, then `more: --cursor C`; redacted unless --reveal
 simee recording frame <id> <t_ns> [-o out.png] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
-simee recording export <id> --format har|perfetto|automobile_plan|webm|bundle [-o out] [--from-ns N] [--to-ns N] [--reveal]
-                                                  # the flows as HAR, the timeline as a Perfetto trace for ui.perfetto.dev, the input as an AutoMobile plan, the video as a WebM (a range is a keyframe-aligned copy; never redacted), or a bundle: a tar of the manifest, the tracks and the video, attachments only with --reveal; redacted unless --reveal; a recording still running is refused
+simee recording export <id> --format har|perfetto|automobile_plan|webm|mp4|bundle [-o out] [--from-ns N] [--to-ns N] [--reveal]
+                                                  # the flows as HAR, the timeline as a Perfetto trace for ui.perfetto.dev, the input as an AutoMobile plan, the video as a WebM (a range is a keyframe-aligned copy; never redacted) or as one H.264 MP4 any player opens, or a bundle: a tar of the manifest, the tracks and the video, attachments only with --reveal; redacted unless --reveal; a recording still running is refused
 simee recording rm <id>                        # delete (a running one is refused)
 ```
 
@@ -357,6 +409,14 @@ and the desktop window call the same table.
 
 ```bash
 simee serve                                   # $SIMEE_SOCKET, else $SIMEE_STATE_DIR/simee.sock, else $TMPDIR/simee.sock (Windows: \\.\pipe\simee-<sid>)
+simee serve --state-dir DIR                   # DIR/simee.sock; `simee --state-dir DIR <command>` reaches it (SIMEE_STATE_DIR as a flag, any command)
+simee serve --pid-file PATH                   # {pid, version, build, socket, state_dir} while it runs; --launcher-pid PID ends it once that process is gone
+simee serve --cache-dir DIR --download-dir DIR --run-dir DIR   # where else simee writes (docs/api.md "Directories"); any command
+simee relocate phone /Volumes/Fast/avd       # plan moving an AVD to another AVD directory; --run moves it
+simee serve --avd-dir DIR --android-sdk-dir DIR --ios-device-set DIR --xcode-dir DIR   # where devices, images and SDKs are; any command
+simee serve --config /etc/simee/host.toml     # a host's pools, ceilings and settings from one file (docs/farm.md "A host service")
+simee config check|apply [PATH]               # what is wrong with that file; make its pools and ceilings the host's
+simee service install --launchd|--systemd     # run it at boot and again when it dies (--dry-run prints the unit); uninstall removes it
 simee call help                               # every method, with the platforms it supports
 simee call devices '{"platform":"android"}'
 simee call fold '{"device":"Fold","posture":"half-opened"}'
@@ -370,12 +430,14 @@ not given.
 
 A method with no subcommand of its own runs by its hyphenated name, its parameters as flags typed by the
 schema: `simee status-bar --device booted --time 9:41` is `status_bar`. A first bare word is the `device`,
-and `simee status-bar --help` lists the flags. Global flags (`--in-process`, `--verbose`, `--set`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
+and `simee status-bar --help` lists the flags. Six take their main parameters as bare words after it:
+`simee kill <device> <pid|bundle-id> [signal]`, `write <device> <path> <text>`, `rm <device> <path>`, `clear-container <device> <path|bundle-id>` (a bundle id on iOS only),
+`ca-debug <device> <option> <on|off>` and `select <device> [extent] [count]`. Global flags (`--in-process`, `--verbose`, `--set`, `--state-dir`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
 (`booted <device>`, `erased <device>`, `wrote <path>`, `no devices`).
 
 A command forwards to a matching `simee serve` on that socket when one listens. With
 `SIMEE_AUTOSTART=1` (or `--autostart`), the first command that finds none starts one (detached,
-its PID in `<state dir>/serve/autostart.pid`, its log in `serve.log` beside it, or in `$SIMEE_LOG_DIR` when set), so a script of
+its PID in `<state dir>/serve/autostart.pid`, its log in `serve.log` beside it, or in `--log-dir DIR` (before the command) or `$SIMEE_LOG_DIR` when set), so a script of
 repeated commands connects to the simulator service once instead of on every command. It runs
 until stopped: `kill -INT <pid>`. A server of an older build is left alone, and the command says
 how to stop it
@@ -396,5 +458,6 @@ Claude Code, Cursor, VS Code and others: see [MCP clients](mcp-clients.md).
 Destructive tools ask a person first, boots go through the host's admission check, and every call is
 logged. `--read-only`, `--allow-device PATTERN`, `--created-devices-only`, `--policy FILE`,
 `--admission ignore` and `--audit-log PATH` (or `--no-audit-log`) set what a client may do;
+`--session ID` serves one open broker session: its device and owner are every call's default, and any other is refused.
 `simee mcp-audit` reads the log back (`--tool`, `--client`, `--status`, `--limit`, `--json`). See
 [MCP safety](mcp-safety.md).

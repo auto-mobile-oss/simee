@@ -57,9 +57,21 @@ struct Pipe {
     handler: Option<Box<dyn PipeHandler>>,
     inbound: VecDeque<u8>,
     wants_read: bool,
+    /// The guest has polled this pipe. Linux's driver answers `poll` and `epoll` with `CMD_POLL`
+    /// alone and then sleeps, never asking with `CMD_WAKE_ON_READ`, so from the first poll on
+    /// every arrival wakes it (an edge-triggered `epoll` polls once and never again).
+    polled: bool,
     /// Asked to be woken when its handler, full, can take guest bytes again.
     wants_write: bool,
     closed_by_host: bool,
+}
+
+impl Pipe {
+    /// Whether bytes that just arrived wake the guest: it asked to be woken, or it polls.
+    fn wake_for_read(&mut self) -> bool {
+        let asked = std::mem::take(&mut self.wants_read);
+        !self.inbound.is_empty() && (asked || self.polled)
+    }
 }
 
 #[derive(Default)]
@@ -175,6 +187,7 @@ impl GoldfishPipe {
                         handler: None,
                         inbound: VecDeque::new(),
                         wants_read: false,
+                        polled: false,
                         wants_write: false,
                         closed_by_host: false,
                     },
@@ -190,8 +203,9 @@ impl GoldfishPipe {
                 s.signaled.retain(|(i, _)| *i != id);
                 (0, 0)
             }
-            CMD_POLL => match s.pipes.get(&id) {
+            CMD_POLL => match s.pipes.get_mut(&id) {
                 Some(p) => {
+                    p.polled = true;
                     let mut st = POLL_OUT;
                     if !p.inbound.is_empty() {
                         st |= POLL_IN;
@@ -248,6 +262,7 @@ impl GoldfishPipe {
             return (ERR_IO, 0);
         }
         let mut rest: &[u8] = &data;
+        let mut arrived = false;
         if let Some(name) = p.name.as_mut() {
             match rest.iter().position(|&b| b == 0) {
                 None => {
@@ -281,13 +296,13 @@ impl GoldfishPipe {
             }
             let mut out = Vec::new();
             let keep = h.guest_data(rest, &mut out);
+            arrived = !out.is_empty();
             p.inbound.extend(out);
             if !keep {
                 p.closed_by_host = true;
             }
         }
-        if !p.inbound.is_empty() && p.wants_read {
-            p.wants_read = false;
+        if arrived && p.wake_for_read() {
             self.signal(s, id, WAKE_READ);
         }
         (total, total)
@@ -347,14 +362,14 @@ fn host_loop(dev: &std::sync::Weak<GoldfishPipe>, rx: &Receiver<WorkerEvent>) {
         };
         let mut out = Vec::new();
         let keep = h.host_msg(msg, &mut out);
+        let arrived = !out.is_empty();
         p.inbound.extend(out);
         let mut flags = 0;
         if !keep {
             p.closed_by_host = true;
             flags |= WAKE_CLOSED;
         }
-        if !p.inbound.is_empty() && p.wants_read {
-            p.wants_read = false;
+        if arrived && p.wake_for_read() {
             flags |= WAKE_READ;
         }
         if flags != 0 {
@@ -528,6 +543,7 @@ impl Drop for ProcessPipe {
 mod tests {
     use super::*;
     use crate::irq::{CountLine, TestLine};
+    use crate::ram_reports::Reports;
 
     const RAM: u64 = 0x4000_0000;
 
@@ -577,6 +593,7 @@ mod tests {
         mem.write(open_buf, &cb.to_le_bytes()).expect("w");
         assert_eq!(run(&d, &mem, 3, cb, CMD_OPEN, None).0, 0);
 
+        let reports = Reports::watch(&mem, &[cb + CB_STATUS]);
         let data = RAM + 0x8000;
         mem.write(data, b"pipe:GLProcessPipe\0").expect("w");
         assert_eq!(run(&d, &mem, 3, cb, CMD_WRITE, Some((data, 19))), (19, 19));
@@ -586,14 +603,55 @@ mod tests {
         assert_eq!(run(&d, &mem, 3, cb, CMD_WRITE, Some((data, 4))), (4, 4));
         assert!(line.level(), "reader woken");
         assert_eq!(rd(&d, REG_GET_SIGNALLED), 1);
+        reports.wrote(&[sig_buf]);
         assert_eq!(mem.read_u32(sig_buf).expect("id"), 3);
         assert_eq!(mem.read_u32(sig_buf + 4).expect("flags"), WAKE_READ);
         assert!(!line.level(), "drained");
         assert_eq!(run(&d, &mem, 3, cb, CMD_READ, Some((data + 0x100, 8))), (8, 8));
         assert_eq!(mem.read_u64(data + 0x100).expect("puid"), 1);
+        reports.completed(5, &[data + 0x100, cb + CB_STATUS]);
         assert_eq!(run(&d, &mem, 3, cb, CMD_POLL, None).0, POLL_OUT);
         assert_eq!(run(&d, &mem, 3, cb, CMD_CLOSE, None).0, 0);
         assert_eq!(run(&d, &mem, 3, cb, CMD_POLL, None).0, ERR_INVAL, "closed");
+    }
+
+    /// Linux's `poll` and `epoll` send `CMD_POLL` and sleep; nothing asks for a wake. The answer to
+    /// a write and bytes from a host thread both wake such a pipe, each time, and a pipe that
+    /// never polled is still woken only when it asks.
+    #[test]
+    fn a_polled_pipe_is_woken_by_every_arrival() {
+        let mut reg = PipeRegistry::default();
+        reg.register("GLProcessPipe", Box::new(GlProcess::default()));
+        let gps = Arc::new(crate::pipe::gps::Gps::default());
+        reg.register("qemud:gps", Box::new(crate::pipe::gps::GpsService::new(gps.clone())));
+        let (mem, line, d) = device(reg);
+        let data = RAM + 0x8000;
+        let flags = |n: u32| {
+            assert_eq!(rd(&d, REG_GET_SIGNALLED), n);
+            (mem.read_u32(RAM + 0x2000).expect("id"), mem.read_u32(RAM + 0x2000 + 4).expect("flags"))
+        };
+        for (id, cb, polls) in [(3, RAM + 0x3000, true), (4, RAM + 0x4000, false)] {
+            assert_eq!(open_named(&d, &mem, id, cb, b"pipe:GLProcessPipe\0"), (19, 19));
+            if polls {
+                assert_eq!(run(&d, &mem, id, cb, CMD_POLL, None).0, POLL_OUT);
+            }
+            mem.write(data, &100u32.to_le_bytes()).expect("w");
+            assert_eq!(run(&d, &mem, id, cb, CMD_WRITE, Some((data, 4))), (4, 4));
+            assert_eq!(line.level(), polls, "pipe {id}");
+            if polls {
+                assert_eq!(flags(1), (id, WAKE_READ));
+            }
+        }
+        // The GNSS HAL's way: open, poll once, sleep; positions come from a host thread.
+        let cb = RAM + 0x5000;
+        assert_eq!(open_named(&d, &mem, 5, cb, b"pipe:qemud:gps\0"), (15, 15));
+        assert_eq!(run(&d, &mem, 5, cb, CMD_POLL, None).0, POLL_OUT);
+        for latitude in [1.0, 2.0] {
+            gps.set_fix(crate::pipe::gps::Fix { latitude, longitude: 2.0, altitude: 0.0, satellites: 8, speed_knots: 0.0, course: 0.0 });
+            wait_for_line(&line);
+            assert_eq!(flags(1), (5, WAKE_READ), "fix {latitude}");
+            assert!(run(&d, &mem, 5, cb, CMD_READ, Some((data, 512))).0 > 0);
+        }
     }
 
     /// Two pipes woken before the driver drains them, then a drain with nothing left: the

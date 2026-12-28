@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Instant;
 
 fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("sim-bundle-{tag}-{}", std::process::id()));
@@ -463,6 +464,62 @@ fn deltas_store_only_what_differs_from_the_base_and_extract_byte_identical() {
 }
 
 #[test]
+fn a_bundle_is_the_same_on_any_number_of_threads() {
+    let tmp = scratch("threads");
+    let (disk, data) = sample_disk(&tmp);
+    // Files of every size around a chunk's, as an iOS data directory holds, one of them empty.
+    let mut contents = Contents { disks: vec![("a/disk.img".into(), disk)], files: vec![("b".into(), patterned(3, 5000))] };
+    let mut want = vec![data];
+    for (i, len) in [0, 1, 1024, 1025, CHUNK_SIZE as usize, CHUNK_SIZE as usize + 1, 3 * CHUNK_SIZE as usize].into_iter().enumerate() {
+        let (file, bytes) = (tmp.join(format!("f{i}")), patterned(i as u8 + 20, len));
+        fs::write(&file, &bytes).expect("file");
+        contents.disks.push((format!("a/f{i}"), file));
+        want.push(bytes);
+    }
+    let of = |threads: usize| {
+        let to = tmp.join(format!("{threads}.tar"));
+        let (m, _) = export(header(), &contents, &to, &Options { threads, ..Options::default() }).expect("export");
+        for (d, want) in m.disks.iter().zip(&want) {
+            assert_eq!(d.blake3, hash(want), "{} on {threads} threads", d.path);
+        }
+        fs::read(&to).expect("bundle")
+    };
+    let one = of(1);
+    for threads in [2, 7, 16] {
+        assert!(of(threads) == one, "{threads} threads write the bundle one does");
+    }
+    let out = tmp.join("out");
+    fs::create_dir_all(&out).expect("out");
+    Reader::open(&tmp.join("7.tar")).and_then(|r| r.extract(&out)).expect("extract");
+    for ((path, _), want) in contents.disks.iter().zip(&want) {
+        assert!(fs::read(out.join(path)).expect("disk") == *want, "{path}");
+    }
+    let _ = fs::remove_dir_all(tmp);
+}
+
+/// Times an export, an import and a hash of a file: `SIMEE_BENCH_DISK=<file> cargo test --release
+/// -p simee-bundle bundle_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "a benchmark: needs SIMEE_BENCH_DISK, a disk image"]
+fn bundle_costs() {
+    let disk = PathBuf::from(std::env::var_os("SIMEE_BENCH_DISK").expect("SIMEE_BENCH_DISK"));
+    let tmp = scratch("costs");
+    let start = Instant::now();
+    hash_file(&disk).expect("hash");
+    let hashed = start.elapsed();
+    let contents = Contents { disks: vec![("simee/userdata.img".into(), disk)], files: Vec::new() };
+    let (tar, out) = (tmp.join("b.tar"), tmp.join("out"));
+    let start = Instant::now();
+    export(header(), &contents, &tar, &Options::default()).expect("export");
+    let exported = start.elapsed();
+    fs::create_dir_all(&out).expect("out");
+    let start = Instant::now();
+    Reader::open(&tar).and_then(|r| r.extract(&out)).expect("extract");
+    println!("hash {hashed:.2?} export {exported:.2?} import {:.2?}", start.elapsed());
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn holes_are_zeros_found_without_reading() {
     let tmp = scratch("holes");
     // A small chunk keeps the file small; a multiple of 64 KiB so holes still show on 4 KiB blocks.
@@ -478,20 +535,20 @@ fn holes_are_zeros_found_without_reading() {
             assert!(ranges.iter().any(|&(rs, re)| rs <= s && e <= re), "region {s}..{e} in {ranges:?}");
         }
     }
-    let d = crate::store::plan_disk_against("simee/userdata.img", &path, None, c).expect("plan");
+    let d =
+        &crate::store::plan_disks(&[crate::store::ToPlan { path: "simee/userdata.img", file: &path, base: None }], c, 2).expect("plan")[0];
     let shape: Vec<(u64, u64, bool)> = d.extents.iter().map(|e| (e.offset / c, e.len / c, e.zero)).collect();
     assert_eq!(shape, [(0, 1, true), (1, 1, false), (2, 28, true), (30, 1, false), (31, 9, true)]);
     assert_eq!(d.blake3, hash(&bytes));
 
-    // The cursor over reported ranges, as offsets only grow.
-    let mut h = crate::store::Holes { data: Some(vec![(4096, 8192), (20_000, 30_000)]), at: 0 };
+    let h = crate::store::Holes(Some(vec![(4096, 8192), (20_000, 30_000)]));
     assert!(h.is_hole(0, 4096));
     assert!(!h.is_hole(0, 4097));
     assert!(!h.is_hole(8191, 1));
     assert!(h.is_hole(8192, 11_808));
     assert!(!h.is_hole(8192, 11_809));
     assert!(h.is_hole(30_000, 1 << 20));
-    let mut unknown = crate::store::Holes { data: None, at: 0 };
+    let unknown = crate::store::Holes(None);
     assert!(!unknown.is_hole(0, 1), "a host that can't say reads everything");
     let _ = fs::remove_dir_all(tmp);
 }

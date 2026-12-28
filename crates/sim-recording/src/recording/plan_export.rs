@@ -10,7 +10,7 @@
 //! | `tap` | `tapAt {x, y}`; held 500 ms or more, `action: longPress` with `durationMs` |
 //! | `swipe` | `swipeAt {from, to, durationMs}`, the duration from `duration_ms`, else the event's span, 1 to 3000 |
 //! | `type` | `sendKeys` with one `type` command |
-//! | `key` | `sendKeys` with one `key` command, for the keys it names (letters, Enter, Tab, Escape, Backspace, Delete, arrows) |
+//! | `key` | `sendKeys` with one `key` command, for the keys it names (letters, digits, Space, Enter, Tab, Escape, Backspace, Delete, arrows) |
 //! | `button` | `pressButton` |
 //! | `launch` (app track) | `launchApp {appId}`; `coldBoot: true` unless the call had `restart: false` (`launch` restarts by default) |
 //! | `terminate` (app track) | `terminateApp {appId}` |
@@ -231,7 +231,9 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
                 (format!("${{KEY_{n}}}"), Some(format!("key withheld: set KEY_{n} to the key pressed before running")))
             } else {
                 let Some(usage) = a.get("usage").and_then(Value::as_u64) else { return Err("key:no usage".into()) };
-                let Some(name) = key_name(usage) else { return Err("key:no sendKeys name".into()) };
+                let Some(name) = u32::try_from(usage).ok().and_then(sim_core::keys::plan_key) else {
+                    return Err("key:no sendKeys name".into());
+                };
                 (name, None)
             };
             let command = format!("{{action: key, key: {}}}", quote(&key));
@@ -269,26 +271,6 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
 /// An app-track event the plan has a step for.
 fn is_app_step(e: &Event) -> bool {
     e.track == "app" && matches!(e.kind.as_str(), "launch" | "terminate")
-}
-
-/// `sendKeys`' name for a HID keyboard usage (page 0x07), for the keys it takes.
-fn key_name(usage: u64) -> Option<String> {
-    Some(
-        match usage {
-            0x04..=0x1d => return char::from_u32(u32::try_from(usage).ok()? - 0x04 + u32::from(b'a')).map(String::from),
-            0x28 => "enter",
-            0x29 => "escape",
-            0x2a => "backspace",
-            0x2b => "tab",
-            0x4c => "delete",
-            0x4f => "arrow_right",
-            0x50 => "arrow_left",
-            0x51 => "arrow_down",
-            0x52 => "arrow_up",
-            _ => return None,
-        }
-        .to_owned(),
-    )
 }
 
 /// `pressButton`'s name for one of simee's buttons.

@@ -25,6 +25,27 @@ use crate::{devices, pipe, vfio_user, vhost_user, virtio};
 /// docs/benchmarks.md).
 pub const CPU: &str = "max,-erms,-fsrm,-fzrm,-fsrs,-fsrc";
 
+/// Whether this host's time stamp counter runs at one rate whatever the CPU does, from
+/// `/proc/cpuinfo`: what a guest needs to keep time with it. TCG's RDTSC is the host's counter.
+pub fn steady_tsc(cpuinfo: &str) -> bool {
+    let flags = cpuinfo.lines().find(|l| l.starts_with("flags")).unwrap_or_default();
+    ["constant_tsc", "nonstop_tsc"].iter().all(|want| flags.split_ascii_whitespace().any(|f| f == *want))
+}
+
+/// `cmdline` with the guest's clock on the time stamp counter. The images ask for `clocksource=pit`,
+/// which these kernels lack, so they settle on the HPET: under TCG every clock read is then a device
+/// read, slower than a system call. `tsc=reliable` keeps the kernel's watchdog, which would compare
+/// it with a device the host may schedule away from, from giving it up. A clock source somebody else
+/// chose stays; `tsc=noirqtime` isn't one (it is about counting interrupt time).
+fn tsc_cmdline(cmdline: &str) -> String {
+    let mut words: Vec<&str> = cmdline.split(' ').filter(|w| *w != "clocksource=pit").collect();
+    if !words.iter().any(|w| w.starts_with("clocksource=") || (w.starts_with("tsc=") && *w != "tsc=noirqtime")) {
+        words.extend(["tsc=reliable", "clocksource=tsc"]);
+        return words.join(" ");
+    }
+    cmdline.to_string()
+}
+
 /// What runs the guest's CPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accel {
@@ -101,6 +122,8 @@ pub struct Board<'a> {
     /// The goldfish pipe's SSDT, with graphics.
     pub acpi_table: Option<&'a Path>,
     pub accel: Accel,
+    /// The host's time stamp counter is steady ([`steady_tsc`]), so a TCG guest may keep time with it.
+    pub steady_tsc: bool,
     /// QEMU's data directory (`-L`: the BIOS and option ROMs), for a QEMU emu provisioned
     /// ([`provisioned_data_dir`]); `None` leaves QEMU's own relocatable default.
     pub data_dir: Option<&'a Path>,
@@ -120,14 +143,37 @@ pub fn provisioned_data_dir(qemu: &Path) -> Option<PathBuf> {
     data.is_dir().then_some(data)
 }
 
+/// The overlay file in `dir` that carries `disk`'s patch ([`crate::qcow2`]); `None` when it has none.
+/// Only an ephemeral disk takes one: what a persistent disk's guest writes has to reach its file.
+fn overlay_of(dir: &Path, disk: &DiskSpec) -> Option<PathBuf> {
+    let patched = disk.mode == DiskMode::Ephemeral && disk.patch.as_ref().is_some_and(|p| !p.is_empty());
+    patched.then(|| dir.join(format!("{}.qcow2", disk.serial)))
+}
+
+/// Writes the overlays of the patched disks.
+fn write_overlays(dir: &Path, disks: &[DiskSpec]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    for d in disks {
+        let (Some(path), Some(patch)) = (overlay_of(dir, d), &d.patch) else { continue };
+        // Absolute: QEMU takes a relative backing file from the overlay's directory.
+        let base = std::path::absolute(&d.path)?;
+        let made = std::fs::File::open(&base).and_then(|mut f| crate::qcow2::overlay(&mut f, &base, patch));
+        std::fs::write(&path, made.with_context(|| format!("laying the fixes over {}", base.display()))?)
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// QEMU's command line (after the binary) for `board`.
 pub fn qemu_args(b: &Board) -> Vec<String> {
+    let tsc = b.accel == Accel::Tcg && b.steady_tsc;
     let (accel, cpu) = match b.accel {
-        Accel::Tcg => ("tcg,thread=multi", CPU),
-        Accel::Kvm => ("kvm", "host"),
+        Accel::Tcg if tsc => ("tcg,thread=multi", format!("{CPU},+invtsc")),
+        Accel::Tcg => ("tcg,thread=multi", CPU.to_string()),
+        Accel::Kvm => ("kvm", "host".to_string()),
     };
     let mut a: Vec<String> =
-        ["-nodefaults", "-no-user-config", "-display", "none", "-M", "pc,memory-backend=mem", "-accel", accel, "-cpu", cpu]
+        ["-nodefaults", "-no-user-config", "-display", "none", "-M", "pc,memory-backend=mem", "-accel", accel, "-cpu", &cpu]
             .map(String::from)
             .to_vec();
     if let Some(d) = b.data_dir {
@@ -137,16 +183,21 @@ pub fn qemu_args(b: &Board) -> Vec<String> {
     // Shared, so emu maps the same pages (vhost-user's memory table, vfio-user's DMA).
     a.extend(["-object".into(), format!("memory-backend-memfd,id=mem,size={}M,share=on", b.ram_mb)]);
     a.extend(["-kernel".into(), b.kernel.display().to_string(), "-initrd".into(), b.initrd.display().to_string()]);
-    a.extend(["-append".into(), b.cmdline.to_string()]);
+    a.extend(["-append".into(), if tsc { tsc_cmdline(b.cmdline) } else { b.cmdline.to_string() }]);
     // The kernel console on QEMU's stdout, which emu copies where the console log goes.
     a.extend(["-chardev".into(), "stdio,id=ser,signal=off".into(), "-serial".into(), "chardev:ser".into()]);
     for d in b.disks {
         let Some(slot) = disk_slot(&d.serial) else { continue };
         let cache = if b.disk_fsync { "writeback" } else { "unsafe" };
         let snapshot = if d.mode == DiskMode::Ephemeral { ",snapshot=on" } else { "" };
+        // A patched disk is its overlay, which reads the rest from the image.
+        let (path, format) = match overlay_of(b.dir, d) {
+            Some(overlay) => (overlay, "qcow2"),
+            None => (d.path.clone(), "raw"),
+        };
         a.extend([
             "-drive".into(),
-            format!("file={},if=none,id={},format=raw,cache={cache},aio=threads{snapshot}", d.path.display(), d.serial),
+            format!("file={},if=none,id={},format={format},cache={cache},aio=threads{snapshot}", path.display(), d.serial),
             "-device".into(),
             format!("virtio-blk-pci,drive={},addr={slot}", d.serial),
         ]);
@@ -203,6 +254,12 @@ pub struct Gpu {
     pub width: u32,
     pub height: u32,
     pub display: Arc<crate::display::FrameStore>,
+    /// Renderer features the image's own list asks for, as `machine::GpuSpec::image_features`.
+    pub image_features: Vec<&'static str>,
+    /// Renderer features the image's list leaves out, as `machine::GpuSpec::features_off`.
+    pub features_off: Vec<&'static str>,
+    /// The pages the guest maps the renderer's memory in.
+    pub pages: emu_gfxstream::capset::GuestPages,
     pub verbose: bool,
 }
 
@@ -323,6 +380,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
     std::fs::create_dir_all(&cfg.dir).with_context(|| format!("creating {}", cfg.dir.display()))?;
     let initrd = cfg.dir.join("initrd");
     std::fs::write(&initrd, &cfg.initrd).context("writing the initrd")?;
+    write_overlays(&cfg.dir, &cfg.disks)?;
     let mut served = Vec::new();
 
     // The goldfish address space and the renderer first: `refcount` frees color buffers in the
@@ -379,6 +437,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
     // Shared by every QEMU this run starts (a TCG retry after KVM fails).
     let console = Arc::new(Mutex::new(cfg.console));
     let mut accel = cfg.accel;
+    let steady_tsc = std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|c| steady_tsc(&c));
     loop {
         let args = qemu_args(&Board {
             cpus: cfg.cpus,
@@ -392,6 +451,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
             served: &served,
             acpi_table: acpi_table.as_deref(),
             accel,
+            steady_tsc,
             data_dir: data_dir.as_deref(),
         });
         if cfg.verbose {
@@ -636,13 +696,24 @@ struct GpuParts {
     renderer: Arc<emu_gfxstream::Renderer>,
 }
 
-/// The renderer features software mode turns on, the guest's Vulkan capped at stock's 1.3.0, then
-/// `extra` (`EMU_RENDERER_FEATURES`) last so its entries override, as `machine.rs` does.
-fn software_features(extra: Option<&str>) -> String {
+/// The renderer features software mode turns on, the guest's Vulkan capped at stock's 1.3.0, each of
+/// `image`'s ([`Gpu::image_features`]: without `YuvCache` the guest's video decoder aborts on its
+/// first frame), without those in `off` ([`Gpu::features_off`]), then `extra` (`EMU_RENDERER_FEATURES`) last so its entries override, as `machine.rs` does.
+fn software_features(image: &[&str], off: &[&str], extra: Option<&str>) -> String {
     let mut features = format!(
         "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled,{}",
         emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION
     );
+    for name in image {
+        features.push(',');
+        features.push_str(name);
+        features.push_str(":enabled");
+    }
+    for name in off {
+        features.push(',');
+        features.push_str(name);
+        features.push_str(":disabled");
+    }
     if let Some(extra) = extra.filter(|e| !e.is_empty()) {
         features.push(',');
         features.push_str(extra);
@@ -670,7 +741,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         spec.display.clone(),
         spec.width,
         spec.height,
-        Duration::from_millis(16),
+        crate::display::frame_interval(spec.display.vsync_hz()),
         Duration::from_millis(50),
     );
     let fences = fence_handler();
@@ -678,14 +749,11 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         fences(f);
         ticker.poke();
     });
-    let features = software_features(std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
+    let features = software_features(&spec.image_features, &spec.features_off, std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
     let features = features.as_str();
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(spec.width, spec.height, rflags, Some(features), spec.verbose, on_fence)?;
-    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
-        let hit = |h: &vfio_user::AreaHandle| h.get().and_then(|m| m.host_range(gpa, 1));
-        hit(&ram).or_else(|| hit(&area)).map_or(std::ptr::null_mut(), |h| h.as_ptr())
-    });
+    let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| devices::goldfish_as::dma_addr(ram.get(), area.get(), gpa));
     r.set_dma_translator(Some(translate))?;
     let reader = r.clone();
     spec.display.set_readback(Box::new(move |w, h, buf| reader.read_last_posted_to(w, h, buf).is_ok()));
@@ -697,6 +765,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         renderer: r.clone(),
         shm: (0, 8 << 30),
         window,
+        pages: spec.pages,
         display: spec.display.clone(),
         verbose: spec.verbose,
     });
@@ -709,11 +778,14 @@ mod tests {
 
     #[test]
     fn software_features_cap_vulkan_and_take_overrides_last() {
-        let base = software_features(None);
+        let base = software_features(&[], &[], None);
         assert!(base.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{base}");
-        assert_eq!(software_features(Some("")), base);
-        let lifted = software_features(Some("GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"));
+        assert_eq!(software_features(&[], &[], Some("")), base);
+        let lifted = software_features(&[], &[], Some("GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"));
         assert!(lifted.starts_with(&base) && lifted.ends_with(",GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"), "{lifted}");
+        assert!(!base.contains("YuvCache"), "not asked for: the renderer's default");
+        let video = software_features(&["YuvCache"], &[], Some("YuvCache:disabled"));
+        assert!(video.ends_with(",YuvCache:enabled,YuvCache:disabled"), "the image's, then the override: {video}");
     }
 
     fn disks() -> Vec<DiskSpec> {
@@ -728,6 +800,50 @@ mod tests {
                 patch: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_patched_image_is_opened_through_its_overlay_and_a_persistent_disk_never_is() {
+        let dir = sim_core::scratch::Scratch::new("emu-soft-overlay");
+        let mut disks = disks();
+        for d in &mut disks {
+            d.path = dir.join(format!("{}.img", d.serial));
+            std::fs::write(&d.path, vec![0; 1 << 20]).expect("image");
+        }
+        let overlays =
+            |disks: &[DiskSpec]| disks.iter().filter(|d| overlay_of(&dir, d).is_some()).map(|d| d.serial.clone()).collect::<Vec<_>>();
+        assert!(overlays(&disks).is_empty(), "no patch: QEMU opens the images");
+        disks[4].patch = Some(Arc::new(Vec::new()));
+        for i in [0, 2] {
+            disks[i].patch = Some(Arc::new(vec![(4096, vec![1, 2, 3])]));
+        }
+        assert_eq!(overlays(&disks), ["system"], "not an empty patch, nor userdata, which keeps its writes");
+        write_overlays(&dir, &disks).expect("written");
+        let line = joined(&qemu_args(&Board {
+            cpus: 4,
+            ram_mb: 2048,
+            kernel: Path::new("/i/kernel-ranchu"),
+            initrd: Path::new("/r/initrd"),
+            cmdline: "console=ttyS0",
+            disks: &disks,
+            disk_fsync: false,
+            dir: &dir,
+            served: &[],
+            acpi_table: None,
+            accel: Accel::Tcg,
+            steady_tsc: false,
+            data_dir: None,
+        }));
+        let at = |f: &str| dir.join(f).display().to_string();
+        let system = format!("file={},if=none,id=system,format=qcow2,cache=unsafe,aio=threads,snapshot=on", at("system.qcow2"));
+        assert!(line.contains(&system), "{line}");
+        for raw in ["userdata", "vendor"] {
+            assert!(line.contains(&format!("file={},if=none,id={raw},format=raw", at(&format!("{raw}.img")))), "{raw}: {line}");
+        }
+        assert!(std::fs::read(dir.join("system.qcow2")).expect("overlay").starts_with(b"QFI\xfb"));
+        assert_eq!(std::fs::read(dir.join("system.img")).expect("image"), vec![0; 1 << 20], "the image is only read");
+        disks[0].patch = Some(Arc::new(vec![(1 << 20, vec![1])]));
+        assert!(write_overlays(&dir, &disks).is_err(), "past the end");
     }
 
     #[test]
@@ -776,6 +892,7 @@ mod tests {
             served: &[],
             acpi_table: None,
             accel: Accel::Tcg,
+            steady_tsc: false,
             data_dir: None,
         });
         let line = joined(&args);
@@ -798,6 +915,49 @@ mod tests {
     }
 
     #[test]
+    fn a_tcg_guest_keeps_time_with_a_steady_counter() {
+        let line = |accel, steady_tsc, cmdline| {
+            joined(&qemu_args(&Board {
+                cpus: 2,
+                ram_mb: 1024,
+                kernel: Path::new("/k"),
+                initrd: Path::new("/r/initrd"),
+                cmdline,
+                disks: &[],
+                disk_fsync: false,
+                dir: Path::new("/r"),
+                served: &[],
+                acpi_table: None,
+                accel,
+                steady_tsc,
+                data_dir: None,
+            }))
+        };
+        let images = "a=1 clocksource=pit b";
+        let tsc = line(Accel::Tcg, true, images);
+        assert!(tsc.contains(&format!("-cpu {CPU},+invtsc ")), "{tsc}");
+        assert!(tsc.contains("-append a=1 b tsc=reliable clocksource=tsc "), "{tsc}");
+        let counted = line(Accel::Tcg, true, "tsc=noirqtime clocksource=pit");
+        assert!(counted.contains("-append tsc=noirqtime tsc=reliable clocksource=tsc "), "no choice of clock: {counted}");
+        for (accel, steady) in [(Accel::Tcg, false), (Accel::Kvm, true)] {
+            let same = line(accel, steady, images);
+            assert!(same.contains("-append a=1 clocksource=pit b ") && !same.contains("invtsc"), "{same}");
+        }
+        for chosen in ["clocksource=pit clocksource=hpet", "tsc=unstable"] {
+            assert!(line(Accel::Tcg, true, chosen).contains(&format!("-append {chosen} ")), "{chosen} is somebody's choice");
+        }
+    }
+
+    #[test]
+    fn a_steady_counter_needs_both_flags() {
+        let cpuinfo = |flags: &str| format!("processor\t: 0\nflags\t\t: fpu {flags} sse\nbugs\t\t: x\n");
+        assert!(steady_tsc(&cpuinfo("constant_tsc nonstop_tsc")));
+        assert!(!steady_tsc(&cpuinfo("constant_tsc")), "it stops in deep sleep");
+        assert!(!steady_tsc(&cpuinfo("tsc")));
+        assert!(!steady_tsc(""));
+    }
+
+    #[test]
     fn a_provisioned_qemu_gets_its_firmware_directory_with_dash_l() {
         let disks = disks();
         let board = |data_dir| Board {
@@ -812,6 +972,7 @@ mod tests {
             served: &[],
             acpi_table: None,
             accel: Accel::Tcg,
+            steady_tsc: false,
             data_dir,
         };
         let with = joined(&qemu_args(&board(Some(Path::new("/sdk/simee/qemu/t/share/qemu")))));
@@ -823,7 +984,7 @@ mod tests {
     fn only_a_qemu_under_the_sdks_simee_qemu_directory_is_provisioned() {
         let tmp = std::env::temp_dir().join(format!("emu-prov-data-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        let prefix = tmp.join("sdk/simee/qemu/simee-2026.12.19");
+        let prefix = tmp.join("sdk/simee/qemu/simee-2026.12.24.1");
         std::fs::create_dir_all(prefix.join("bin")).expect("bin");
         let bin = prefix.join("bin/qemu-system-x86_64");
         assert_eq!(provisioned_data_dir(&bin), None, "no share/qemu yet");
@@ -854,6 +1015,7 @@ mod tests {
             served: &served,
             acpi_table: Some(Path::new("/r/goldfish-pipe.aml")),
             accel: Accel::Kvm,
+            steady_tsc: false,
             data_dir: None,
         }));
         assert!(line.contains("-chardev socket,id=vsock,path=/r/vsock.sock -device vhost-user-vsock-pci,chardev=vsock"));

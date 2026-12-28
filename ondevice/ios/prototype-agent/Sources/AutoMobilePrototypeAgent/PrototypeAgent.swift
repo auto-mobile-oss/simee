@@ -153,7 +153,13 @@ final class PrototypeAgent: NSObject {
     private static var instance: PrototypeAgent?
     static var shared: PrototypeAgent {
         if let instance { return instance }
-        let agent = PrototypeAgent(mode: .session, registry: .feedbackModules(includePermissions: false))
+        // The one runtime a host hands media files to (#4055): the viewers don't get the store, so they
+        // advertise and answer none of it.
+        let deviceMedia = PrototypeDeviceMedia(directory: PrototypeDeviceMedia.appDirectory)
+        let agent = PrototypeAgent(
+            mode: .session, registry: .feedbackModules(includePermissions: false, deviceMedia: deviceMedia)
+        )
+        agent.model.deviceMedia = deviceMedia
         instance = agent
         return agent
     }
@@ -222,6 +228,7 @@ final class PrototypeAgent: NSObject {
         agent.server = server
         agent.installRequestDriver()
         PrototypeURLDelivery.inbox.attach(model)
+        agent.dropEarlierMedia()
         server.start()
     }
 
@@ -236,6 +243,8 @@ final class PrototypeAgent: NSObject {
 
     let model: PrototypeModel
     private var outbox: PrototypeEventOutbox<[String: Any]>
+    /// The channels a prototype opens through the host; linked to the server once it runs.
+    private let hostChannels = PrototypeHostChannelTransport()
 
     init(
         mode: PrototypeLifecycleMode = .session,
@@ -249,7 +258,11 @@ final class PrototypeAgent: NSObject {
             mode: mode,
             runtime: runtime,
             storage: PrototypeStorageCoordinator.fileBacked(secure: registry.secureStorage),
-            registry: registry.withTestHooks(environment: environment)
+            registry: registry.withTestHooks(environment: environment),
+            realtime: .init(host: hostChannels, device: PrototypeDeviceChannelTransport(
+                dial: PrototypePinnedHttpClient().dial, clock: SystemPrototypeClock(),
+                transportSecurity: PrototypeTransportSecurity.ofTheApp
+            ))
         )
         outbox = PrototypeEventOutbox(mode: mode)
         super.init()
@@ -283,6 +296,12 @@ final class PrototypeAgent: NSObject {
     private var appliedAccessibility = PrototypeHostAccessibility.hidden
 
     private let testHooksEnabled: Bool
+    /// Video, audio and captions (#4053), in files; images stay in the model.
+    private let media = PrototypeMediaUploadReceiver(directory: PrototypeMediaUploadReceiver.appDirectory)
+    /// The prototype whose device media items the model holds.
+    private var mediaPrototype: String?
+    /// The last media request: the next one waits for it, so they run in the order they came.
+    private var mediaWork: Task<Void, Never>?
     /// Authenticated host connections, as last reported by the server on the main queue.
     private var connectedClients = 0
     /// Hide-for-screenshot hold (#9305); the prototype window stays hidden while it is active.
@@ -317,7 +336,8 @@ final class PrototypeAgent: NSObject {
             configuration: configuration,
             capabilities: model.mode.advertising(PrototypeTestHooks.capabilities(
                 enabled: testHooksEnabled,
-                registryCapabilities: model.platformRegistry.capabilities + PrototypeURLDelivery.capabilities
+                registryCapabilities: model.platformRegistry.capabilities + PrototypeURLDelivery.capabilities +
+                    model.realtimeCapabilities
             ))
         ) { [weak self] message, reply in
             self?.handle(message, reply: reply)
@@ -329,7 +349,10 @@ final class PrototypeAgent: NSObject {
             }
         }
         server.onClientCountChanged = { [weak self] count in self?.clientCountChanged(count) }
-        model.onVisibilityChange = { [weak self] visible in self?.setVisible(visible) }
+        model.onVisibilityChange = { [weak self] visible in
+            self?.dropDepartedMediaItems()
+            self?.setVisible(visible)
+        }
         model.onEndEditing = { [weak self] in _ = self?.window?.endEditing(true) }
         // Session changes deliver the new value before storage and transition side effects,
         // so a dialog opening or closing re-applies the flags at the same point.
@@ -337,10 +360,15 @@ final class PrototypeAgent: NSObject {
             self?.updateAccessibility(session: session)
             self?.applyInterfaceStyle(session: session)
         }
+        model.onSignInChooserChange = { [weak self] in
+            guard let self else { return }
+            updateAccessibility(session: self.model.session)
+        }
         model.onSessionChange?(model.session)
         observeKeyboard()
         observeAssistiveEscape()
         observeStorageFlush()
+        dropEarlierMedia()
         server.start()
         self.server = server
         installRequestDriver()
@@ -360,10 +388,22 @@ final class PrototypeAgent: NSObject {
             return true
         }
         driver.onHostCancel = { [weak self] frame in
-            self?.server?.cancelHostRequest(frame, requestId: frame["requestId"] as? String ?? "")
+            self?.server?.sendToOwner(frame, requestId: frame["requestId"] as? String ?? "")
         }
         driver.onHostSettled = { [weak self] requestId in self?.server?.hostRequestFinished(requestId) }
-        server?.onHostRequestsLost = { [weak driver] ids in driver?.hostRequestsLost(ids) }
+        server?.onHostRequestsLost = { [weak driver, weak hostChannels] ids in
+            driver?.hostRequestsLost(ids)
+            hostChannels?.hostLost(ids)
+        }
+        hostChannels.link = .init(
+            open: { [weak self] frame, id in
+                guard let self, connectedClients > 0, let server else { return false }
+                server.sendToHost(frame, requestId: id)
+                return true
+            },
+            send: { [weak self] frame, id in self?.server?.sendToOwner(frame, requestId: id) },
+            forget: { [weak self] id in self?.server?.hostRequestFinished(id) }
+        )
         driver.onComplete = { [weak model] requestId, response in
             model?.completeRequest(requestId, response)
         }
@@ -514,7 +554,9 @@ final class PrototypeAgent: NSObject {
     /// prototype. An open dialog also hides the prototype's own page (#10899) with the UIKit flags the
     /// XCUITest snapshot honours; SwiftUI's `accessibilityHidden` inside one hosting view is not.
     private func updateAccessibility(session: PrototypeSession, force: Bool = false) {
-        let flags = PrototypeHostAccessibility(session: session, windowShown: window?.isHidden == false)
+        let flags = PrototypeHostAccessibility(
+            session: session, windowShown: window?.isHidden == false, signInOpen: model.signInChooser != nil
+        )
         guard force || flags != appliedAccessibility else { return }
         appliedAccessibility = flags
         layers?.apply(flags)
@@ -619,6 +661,8 @@ final class PrototypeAgent: NSObject {
             model.requestDriver?.receiveHostResponse(message)
             return
         }
+        // Nor is a frame of a channel the host relays.
+        if hostChannels.receive(message) { return }
         if let rejection = PrototypeTestHooks.rejection(requestType: type, enabled: testHooksEnabled) {
             return result(false, rejection)
         }
@@ -676,6 +720,9 @@ final class PrototypeAgent: NSObject {
         guard let id = message["id"] as? String, !id.isEmpty, let ops = message["ops"] else {
             return result(false, "patch_prototype needs an id and ops")
         }
+        if let ops = PrototypeRequestWire.json(ops), PrototypeCameraPreview.added(by: ops) {
+            return result(false, PrototypeCameraPreview.unsupported)
+        }
         let reply = try model.patch(
             id: id,
             baseRevision: (message["baseRevision"] as? NSNumber)?.intValue,
@@ -685,7 +732,8 @@ final class PrototypeAgent: NSObject {
     }
 
     private func clearStorage(_ message: [String: Any], result: ProtocolResult) {
-        // Wipes the stored values of an id (#12526); the shown prototype is left as it is.
+        // Wipes the stored values of an id (#12526); the shown prototype keeps its values, but a fake
+        // sign-in ends with its stored session (#4094).
         guard let id = message["id"] as? String, !id.isEmpty else {
             return result(false, "clear_prototype_storage needs an id")
         }
@@ -724,6 +772,11 @@ final class PrototypeAgent: NSObject {
     private func showPrototype(_ message: [String: Any], result: ProtocolResult) throws {
         let spec = try decode(PrototypeSpec.self, message["spec"])
         if let refusal = model.platformRegistry.notificationRefusal(for: spec) { return result(false, refusal) }
+        // The camera module here only takes a host's answer to `camera.capture`.
+        if !PrototypeCameraPreview.ids(spec.authoredRoot).isEmpty {
+            return result(false, PrototypeCameraPreview.unsupported)
+        }
+        if let refusal = model.platformRegistry.authRefusal(for: spec) { return result(false, refusal) }
         // The host resolves element anchors to bounds (#9316); drawing one that it did not
         // would silently misplace the node, so the show is refused and nothing changes.
         if let path = spec.root.unresolvedAnchorPath() {
@@ -771,6 +824,10 @@ final class PrototypeAgent: NSObject {
         switch type {
         case "put_prototype_asset":
             putAsset(message, result: result)
+        case _ where PrototypeMediaUploadRequest.types.contains(type):
+            putMedia(type, message: message, result: result)
+        case _ where model.deviceMedia != nil && PrototypeMediaItemRequest.types.contains(type):
+            answerMediaItems(type, message: message, result: result)
         case "remove_prototype_asset":
             if let id = message["id"] as? String { model.removeAsset(id) }
             result(true)
@@ -819,6 +876,120 @@ final class PrototypeAgent: NSObject {
         result(true)
     }
 
+    private func putMedia(_ type: String, message: [String: Any], result: ProtocolResult) {
+        guard let request = PrototypeMediaUploadRequest(type: type, message: message) else {
+            return result(false, "\(type) has a missing or malformed field")
+        }
+        afterMediaWork { [media] in
+            let refused = await media.answer(request)
+            if refused == nil, case let .commit(id, _) = request {
+                await PrototypeMediaLibrary.shared.put(id, media.file(id))
+            }
+            result(refused == nil, refused?.message, extra: refused.map { ["mediaCode": $0.code.rawValue] } ?? [:])
+        }
+    }
+
+    /// In the queue of the uploads, since a put takes the upload before it.
+    private func answerMediaItems(_ type: String, message: [String: Any], result: ProtocolResult) {
+        guard let request = PrototypeMediaItemRequest(type: type, message: message) else {
+            return result(false, "\(type) has a missing or malformed field")
+        }
+        afterMediaWork { [weak self] in
+            guard let self, let items = model.deviceMedia else { return result(false, "The agent is gone") }
+            do {
+                try await result(true, extra: answer(request, items))
+            } catch {
+                let refusal = error as? PrototypeMediaItemRefusal
+                result(
+                    false, refusal?.message ?? "The device media request failed",
+                    extra: refusal.map { ["mediaCode": $0.code] } ?? [:]
+                )
+            }
+        }
+    }
+
+    private func answer(_ request: PrototypeMediaItemRequest, _ items: PrototypeDeviceMedia) async throws
+        -> [String: Any]
+    {
+        // An upload that can't become an item is dropped, whatever stopped it.
+        var taken: URL?
+        defer { taken.map { try? FileManager.default.removeItem(at: $0) } }
+        switch request {
+        case let .put(prototype, upload, name):
+            guard let (info, file) = await media.take(upload) else {
+                throw PrototypeMediaItemRefusal(
+                    code: "unknown_upload", message: "No committed media upload '\(upload)'."
+                )
+            }
+            taken = file
+            // The file moves: no player may look for it under the upload's id.
+            PrototypeMediaLibrary.shared.put(upload, nil)
+            guard let facts = await PrototypeMediaProbe.read(file, mimeType: info.mimeType) else {
+                throw PrototypeMediaItemRefusal(
+                    code: "content_mismatch", message: "This device can't decode the image."
+                )
+            }
+            // The prototype can have gone while the file was read.
+            try requireShown(prototype)
+            let item = try items.add(
+                file, mimeType: info.mimeType, byteCount: info.byteCount, name: name, facts: facts
+            )
+            return ["mediaItems": [item.json.foundationObject]]
+        case let .list(prototype):
+            try requireShown(prototype)
+            return ["mediaItems": items.items.map(\.json.foundationObject)]
+        case let .read(prototype, item, offset):
+            try requireShown(prototype)
+            guard let file = items.file(item) else {
+                throw PrototypeMediaItemRefusal(
+                    code: "unknown_item", message: "The prototype has no media item \(item)."
+                )
+            }
+            let limit = PrototypeMediaUploadLimits().chunkBytes
+            let (data, size) = try await Task.detached {
+                let chunk = try PrototypeDeviceMedia.chunk(file, at: offset, limit: limit)
+                return (chunk.bytes.base64EncodedString(), chunk.size)
+            }.value
+            return ["mediaData": data, "mediaSize": size]
+        case let .remove(prototype, ids):
+            // One that left took its items along.
+            if model.session.isShown, model.spec?.id == prototype { items.remove(ids) }
+            return [:]
+        }
+    }
+
+    private func requireShown(_ prototype: String) throws {
+        guard model.session.isShown, model.spec?.id == prototype else {
+            throw PrototypeMediaItemRefusal(
+                code: "unknown_prototype", message: "Unknown or inactive prototype id: \(prototype)"
+            )
+        }
+    }
+
+    /// Items go with the prototype they were given to; a show of the same id in place keeps them.
+    private func dropDepartedMediaItems() {
+        let shown = model.session.isShown ? model.spec?.id : nil
+        if shown == nil || shown != mediaPrototype { model.deviceMedia?.clear() }
+        mediaPrototype = shown
+    }
+
+    /// The files an earlier run of the app left belong to no host.
+    private func dropEarlierMedia() {
+        model.deviceMedia?.clear()
+        afterMediaWork { [media] in
+            PrototypeMediaLibrary.shared.clear()
+            await media.clear()
+        }
+    }
+
+    private func afterMediaWork(_ work: @escaping @MainActor () async -> Void) {
+        let earlier = mediaWork
+        mediaWork = Task {
+            await earlier?.value
+            await work()
+        }
+    }
+
     private func reportStatus(includeLocation: Bool, result: ProtocolResult) {
         for pending in outbox.drainForInspect() {
             server?.broadcast(pending)
@@ -848,6 +1019,13 @@ final class PrototypeAgent: NSObject {
         connectedClients = count
         if count < 1 {
             model.hostDisconnected()
+            let endsWithHost = model.mode.endsWithHost
+            afterMediaWork { [media] in
+                if endsWithHost {
+                    PrototypeMediaLibrary.shared.clear()
+                    await media.clear()
+                } else { await media.abortAll() }
+            }
             // Calls still waiting on the host (a persistent prototype outlives it) cannot be answered.
             model.requestDriver?.hostDisconnected()
         }

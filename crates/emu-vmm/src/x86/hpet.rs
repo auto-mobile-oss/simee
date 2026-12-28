@@ -24,7 +24,7 @@ use crate::irq::IrqLine;
 pub const HPET_SIZE: u64 = 0x400;
 /// The counter's tick, in femtoseconds: 10 ns, 100 MHz (QEMU's).
 pub const PERIOD_FS: u64 = 10_000_000;
-const FS_PER_NS: u128 = 1_000_000;
+const _: () = assert!(PERIOD_FS == emu_ticks::HPET_TICK_NS * 1_000_000);
 const VENDOR: u64 = 0x8086;
 const REVISION: u64 = 1;
 /// The IOAPIC inputs a timer may be routed to: 2, 8 and 16–23 (QEMU's `pc` board).
@@ -82,8 +82,14 @@ struct Timer {
 }
 
 impl Timer {
-    fn mask(&self) -> u64 {
-        if self.config & TN_32BIT != 0 { u32::MAX.into() } else { u64::MAX }
+    /// Whether it compares 32 bits, not 64.
+    fn narrow(&self) -> bool {
+        self.config & TN_32BIT != 0
+    }
+
+    /// Its period, 0 while it is one-shot.
+    fn repeats(&self) -> u64 {
+        if self.config & TN_PERIODIC != 0 { emu_ticks::hpet_width(self.period, self.narrow()) } else { 0 }
     }
 }
 
@@ -117,8 +123,7 @@ impl State {
         if !self.enabled() {
             return self.counter;
         }
-        let ticks = u128::from(now.saturating_sub(self.enabled_at)) * FS_PER_NS / u128::from(PERIOD_FS);
-        self.counter.wrapping_add(ticks as u64)
+        emu_ticks::hpet_counter(self.counter, now.saturating_sub(self.enabled_at))
     }
 
     fn route(&self, n: usize) -> usize {
@@ -134,10 +139,7 @@ impl State {
         let c = self.counter(now);
         for n in 0..N {
             let t = self.timers[n];
-            let mask = t.mask();
-            let to_cmp = t.cmp.wrapping_sub(t.from) & mask;
-            let to_now = c.wrapping_sub(t.from) & mask;
-            if self.enabled() && t.config & TN_INT_ENB != 0 && to_cmp != 0 && to_cmp <= to_now {
+            if self.enabled() && t.config & TN_INT_ENB != 0 && emu_ticks::hpet_passed(t.cmp, t.from, c, t.narrow()) {
                 self.fire(n, c, out);
             }
             self.timers[n].from = c;
@@ -146,13 +148,7 @@ impl State {
 
     fn fire(&mut self, n: usize, c: u64, out: &mut Vec<Action>) {
         let t = &mut self.timers[n];
-        let mask = t.mask();
-        if t.config & TN_PERIODIC != 0 && t.period & mask != 0 {
-            // Skip ahead past the counter, firing once for any periods missed.
-            let period = t.period & mask;
-            let late = c.wrapping_sub(t.cmp) & mask;
-            t.cmp = t.cmp.wrapping_add((late / period + 1).wrapping_mul(period)) & mask;
-        }
+        t.cmp = emu_ticks::hpet_next(t.cmp, t.repeats(), c, t.narrow());
         if t.config & TN_INT_LEVEL != 0 {
             self.isr |= 1 << n;
         } else {
@@ -186,22 +182,11 @@ impl State {
             return None;
         }
         let c = self.counter(now);
-        let ns_per_tick = u128::from(PERIOD_FS) / FS_PER_NS;
+        let ran = now.saturating_sub(self.enabled_at);
         self.timers
             .iter()
             .filter(|t| t.config & TN_INT_ENB != 0)
-            .map(|t| {
-                let mask = t.mask();
-                let ticks = match t.cmp.wrapping_sub(c) & mask {
-                    // Just matched: next at the wrap.
-                    0 => u128::from(mask) + 1,
-                    d => u128::from(d),
-                };
-                // The counter reaches the comparator at the start of that tick.
-                let into_tick = u128::from(now.saturating_sub(self.enabled_at)) % ns_per_tick;
-                let ns = ticks * ns_per_tick - into_tick;
-                now.saturating_add(u64::try_from(ns).unwrap_or(u64::MAX))
-            })
+            .map(|t| emu_ticks::hpet_deadline(now, ran, t.cmp, c, t.repeats(), t.narrow()))
             .min()
     }
 
@@ -256,11 +241,11 @@ impl State {
                         }
                     }
                     TN_CMP => {
-                        let width = t.mask();
+                        let narrow = t.narrow();
                         if t.config & TN_PERIODIC == 0 || t.config & TN_VAL_SET != 0 {
-                            t.cmp = merge(t.cmp) & width;
+                            t.cmp = emu_ticks::hpet_width(merge(t.cmp), narrow);
                         }
-                        t.period = merge(t.period) & width;
+                        t.period = emu_ticks::hpet_width(merge(t.period), narrow);
                         t.config &= !TN_VAL_SET;
                     }
                     _ => {}
@@ -523,24 +508,24 @@ mod tests {
         // Linux's periodic setup: comparator with VAL_SET, then the period.
         w64(&r.hpet, conf(0), TN_INT_ENB | TN_PERIODIC | TN_VAL_SET | TN_32BIT | 2 << TN_ROUTE_SHIFT);
         let now = r32(&r.hpet, MAIN_COUNTER);
-        w32(&r.hpet, cmp(0), now + 100);
-        w32(&r.hpet, cmp(0), 100);
+        w32(&r.hpet, cmp(0), now + 100_000);
+        w32(&r.hpet, cmp(0), 100_000);
         assert_eq!(r64(&r.hpet, conf(0)) & TN_VAL_SET, 0, "VAL_SET clears on the write");
         for _ in 0..3 {
-            r.clock.advance(1_000);
+            r.clock.advance(1_000_000);
             r.hpet.poll();
             assert_eq!(r.rec.take(), vec![0x30 + 2]);
         }
-        assert_eq!(r32(&r.hpet, cmp(0)), now + 400);
+        assert_eq!(r32(&r.hpet, cmp(0)), now + 400_000);
         // 3.5 periods late: one interrupt, the comparator past the counter.
-        r.clock.advance(3_500);
+        r.clock.advance(3_500_000);
         let next = r.hpet.poll().expect("a timer is armed");
         assert_eq!(r.rec.take(), vec![0x30 + 2]);
-        assert_eq!(r32(&r.hpet, cmp(0)), now + 700);
-        assert_eq!(next - r.clock.now_ns(), 500);
+        assert_eq!(r32(&r.hpet, cmp(0)), now + 700_000);
+        assert_eq!(next - r.clock.now_ns(), 500_000);
         // Disabling the interrupt stops it.
         w64(&r.hpet, conf(0), TN_PERIODIC | TN_32BIT);
-        r.clock.advance(10_000);
+        r.clock.advance(10_000_000);
         assert!(r.hpet.poll().is_none());
         assert!(r.rec.take().is_empty());
     }
@@ -583,6 +568,20 @@ mod tests {
         r.clock.advance(1_000);
         r.hpet.poll();
         assert_eq!(r.rec.take(), vec![0x30 + 2, 0x30 + 8]);
+    }
+
+    /// A period of one tick, 10 ns, must not keep the thread that polls busy.
+    #[test]
+    fn a_period_shorter_than_the_host_can_serve_is_polled_at_a_bounded_rate() {
+        let r = rig(&[]);
+        w64(&r.hpet, conf(0), TN_INT_ENB | TN_PERIODIC | TN_VAL_SET | 8 << TN_ROUTE_SHIFT);
+        w64(&r.hpet, cmp(0), 1);
+        w64(&r.hpet, GEN_CONF, ENABLE_CNF);
+        for _ in 0..3 {
+            let now = r.clock.now_ns();
+            assert_eq!(r.hpet.poll(), Some(now + emu_ticks::MIN_PERIOD_NS));
+            r.clock.advance(emu_ticks::MIN_PERIOD_NS);
+        }
     }
 
     #[test]

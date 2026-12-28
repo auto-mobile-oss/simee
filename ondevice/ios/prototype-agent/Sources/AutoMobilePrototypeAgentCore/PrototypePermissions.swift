@@ -188,7 +188,8 @@ final class PrototypePermissionsModule: PrototypePlatformModule {
             guard session == generation else { return }
             if !initial, Task.isCancelled { return }
             guard sequence == permissionSequences[name, default: 0] else { continue }
-            if initial {
+            // A request can set the baseline before this first pass reads it: what differs now changed.
+            if initial, values[name] == nil {
                 initialize(name, state)
             } else {
                 publish(name, state)

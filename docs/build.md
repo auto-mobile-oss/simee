@@ -93,6 +93,47 @@ and `lint-test`, are longer). `desktop-linux` took 257-336 s, `kvm-arm64-smoke` 
 So about 210 s of the job builds and links test binaries, about 190 s runs tests and about 160 s
 merges coverage. In `desktop-linux`, `cargo test` was 217 s, 55 s of it building and linking.
 
+## `kvm-arm64-smoke`: clippy, QEMU and the smoke run side by side (#3309, 2026-12-20)
+
+The job ran its steps one after the other: apt (QEMU and the cross linker), clippy for
+`aarch64-unknown-linux-gnu`, then `scripts/kvm-smoke.sh` (a release build of `boot_kernel`, then two
+nested boots under QEMU TCG). Measured on hosted runners (`ubuntu-24.04`, 4 vCPUs), dispatched with
+`ci-dispatch.yml` and `jobs=kvm-arm64-smoke`; job and step seconds from
+`gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs`:
+
+| Variant | Runs | Job | Step: clippy | Step: smoke (build + boot) |
+|---|---|---|---|---|
+| Before (main) | 50620654447, 50620656898, 50620659352 | 257, 255, 253 s | 70, 62, 71 s | 140, 133, 138 s |
+| Clippy and smoke at once, shared `target`, release build | 50621045247, 50621048161, 50621050551 | 202, 229, 246 s | one step: 168, 193, 204 s | |
+| Same, `boot_kernel` in the `ci` profile | 50621563333, 50621567934, 50621567170 | 224, 171, 186 s | one step: 180, 133, 141 s | |
+| Smoke build in `target/kvm-smoke`, warmed | 50628889150, 50628895780, 50628901994 | 245, 269, 198 s | one step: 149, 167, 100 s | |
+| Final structure (QEMU installed beside the build), deps cold | 50629847742, 50629854041, 50629859543 | 205, 209, 233 s | one step: 173, 185, 207 s | |
+
+What the numbers showed:
+
+- **One target directory is one build lock.** With both cargos in `target`, the smoke build logged
+  "Blocking waiting for file lock on build directory" for 56 s (run 50628136820): the first
+  "side by side" runs were sequential. The smoke build now has its own `CARGO_TARGET_DIR`,
+  `target/kvm-smoke`, which the cache saves with `target` and the Trim step prunes.
+- **The release build was the slowest part of the smoke step**: 90 s of 133-140 s hosted (the
+  Namespace run 50619757090: 37 s of 61 s). `boot_kernel` runs inside an emulated machine where the
+  VMM's own speed hardly matters, so it is built in the `ci` profile (about 50 s uncontended and cold, run
+  50622034091's warm-up step). The guest booted in 15-17 s of guest uptime in both profiles.
+- **Quiet kernels were not adopted**: guest uptime was 15.3 s without `quiet` (run 50621567934) and 16.5-17.4 s
+  with it (50628136820, 50628148711); no difference beyond the runner noise, and a boot log is what
+  diagnoses a hang.
+- The apt index is stale on both runner kinds, so the first install attempt always failed and updated it
+  (12 s hosted). It is refreshed in the background during the cache restore; the cross packages
+  install first, and QEMU installs while the build runs (the smoke run waits for it).
+- Hosted runners vary by 1.5x between runs of the same commit (clippy 60-119 s), which is larger than most
+  of the differences above.
+
+Not measured: a Namespace run of the new structure (the pool routes by load and no run of this branch
+landed there; before: 117-140 s), a run whose `ci`-profile dependencies come from main's cache (the cache
+saves only on main, and only when the key changes), and the Trim step's smoke prune on main. The 150 s
+(hosted) and 90 s (Namespace) targets are therefore not shown to be met: the best hosted run was 198 s.
+The work left is `sim-core` (104k lines), which clippy and the build each compile once.
+
 ## Splitting `linux` (2026-12-08)
 
 `linux` was the job every change waited for: 689-781 s on main's three green pushes before this
@@ -173,14 +214,17 @@ the nine runs that were not the Windows-gated one): median 29.8 [27.6-33.1].
 | 50104873834 | 6m22s | linux-coverage |
 
 After, this pull request's run 50129178342 (one run, and a change to `ci.yml` reaches every job, so
-it is not a typical pull request; the ten-run after table is the open follow-up, which needs ten
-runs of main's workflow): `linux` 3.1 min, `linux-lint` 4.0 min, `linux-coverage` 5.8 min, so
+it is not a typical pull request; ten typical ones are below): `linux` 3.1 min, `linux-lint` 4.0 min, `linux-coverage` 5.8 min, so
 `linux` is no longer the last Linux job and coverage is. Wall time to `ci-ok` was 15m54s, set by
 `windows` (11.3 min, starting after `linux-lint` and `linux`); the one comparable earlier run that
 reached Windows, 50115828184, took 20m31s. Runner-minutes without the two Windows jobs: 35.1
 against a median of 29.8 before, about 5 more, the lint job's checkout, toolchain restore and
 cold dependency build (its cache entry is first saved by main). The floor is now `linux-coverage`, whose time is the
 instrumented build, and sharding it did not help (follow-up: a faster coverage build).
+
+Ten typical runs since (#4342; the latest ten successful ones on 2026-12-24 up to 23:10Z, 51670684851 to 51676617391, two of which reached
+Windows or the Mac's tests): median wall time 5m04s against 7m20s, and 22.3 runner-minutes against 29.8. That is every change since, not
+this split alone.
 
 ## Install, a third Linux job and hosted macOS threads (2026-12-08)
 
@@ -271,12 +315,197 @@ version), and after checkout:
   `src/bin/`, `tests/`, `examples/`, `benches/`), whose stale binary `cargo llvm-cov report` would
   still read as an object. `desktop/`, `website/` and `tear/` changes don't count.
 
-Limits: rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
+Limits (until 2026-12-23, see the next section): rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
 manifests, `Cargo.lock`) changes, about 38 of main's 630 commits in the week to 2026-12-08, so the
 recorded commit is a few hours behind main and a pull request also rebuilds what changed on main
 since. A root `Cargo.toml` change that leaves the key alone (one that week) keeps every run on the
 fallback until the key next changes. `cargo doc` still documents every crate: cargo checks that its
-HTML exists, and rust-cache deletes it.
+HTML exists. rust-cache deleted it when it saved; `ci-setup` saves all of `target`, so the doc
+directory comes back on every restore, which costs minutes (next section, #3309).
+
+## Wall time before and after (2026-12-24)
+
+GitHub and Namespace runners, not quiet-host. Wall time runs from a run's first job to `ci-ok`; successful runs only.
+Before is 2026-12-20 05:25Z to 2026-12-24 02:45Z. After is 2026-12-24 only, up to about 23:10Z: from 12:53Z for main and from
+13:45Z for pull requests, when the last of the changes had landed. One day is a small sample for the rows with 5 to 7 runs.
+
+| | before: runs | median | p90 | after: runs | median | p90 |
+|---|---|---|---|---|---|---|
+| Pushes to main | 47 | 17m03s | 20m44s | 41 | 9m41s | 10m58s |
+| Pull requests reaching Windows | 3 | 14m25s | 16m48s | 7 | 11m13s | 12m42s |
+| Pull requests reaching the Mac | 50 | 5m08s | 9m20s | 7 | 3m53s | 9m24s |
+| Pull requests with Rust, Linux jobs only | 43 | 4m09s | 7m11s | 42 | 4m00s | 5m09s |
+| Pull requests with scripts and docs only | 6 | 2m00s | 2m48s | 5 | 1m55s | 1m58s |
+| All pull requests | 102 | 4m39s | 9m37s | 61 | 3m57s | 9m24s |
+
+Main's gain is far outside the runs' spread. An ordinary Rust pull request's median did not move (4m09s, 4m00s); its slow runs got
+faster (p90 7m11s, 5m09s). On main `windows (rest)` was the last job in 29 of the 41 runs (median 8m50s), before `linux-coverage`
+(7m28s) and `windows-openh264` (7m23s). On a pull request `linux` (2m43s) and `linux-lint` (2m43s) are last most often.
+What one change costs is clearer, with one comment line added to one crate (#4863):
+
+| crate changed | run | wall | `linux` | runners |
+|---|---|---|---|---|
+| `apps/simee` | 51590330429 | 2m24s | 93 s | Namespace |
+| `crates/sim-api` | 51589510382 | 2m57s | 136 s | Namespace |
+| `crates/sim-core` | 51588302950 | 6m00s | 318 s | GitHub's (Namespace's four places were taken) |
+
+What changed: the Windows jobs start beside Linux's (#4761) and test in two halves (#4789), main saves fresh entries
+(#4787, #4869), the Mac's lints and browser tests moved (#4764), 16 test threads and one more place on Namespace
+(#4762, #4765), and entries that pushed others out of the cache are gone (#4760, #4848, #4872).
+No check was removed or made optional. The price is main's `linux`, which now builds the whole workspace: a median of 466 s
+where it was 216 s. It runs beside the longer Windows jobs.
+
+```sh
+python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z   # main, before
+python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-24T12:53:00Z --until 2026-12-24T23:10:00Z   # main, after
+python3 -I scripts/ci/pr-wall-time.py --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z                # pull requests, before
+python3 -I scripts/ci/pr-wall-time.py --since 2026-12-24T13:45:00Z --until 2026-12-24T23:10:00Z                # pull requests, after
+```
+
+A re-run (`gh run rerun --failed`) reads too short: only its last attempt's jobs are counted.
+
+## A fresh entry on every push to main (2026-12-23)
+
+A pull request that changed no Rust still compiled the whole workspace in `linux`, and 31 to 80 workspace
+crates in `linux-tls-off`, `linux-lint` and `mac-cross-lint` (PR #4765, run 51500778375, whose entries were
+one commit old). Two causes:
+
+- **Main built something else.** Main's `linux` built six packages, and a `-p` selection resolves its own
+  features, so the pull request's `--workspace` build found nearly nothing it could use. Main now builds the pull
+  request's command and runs the same six packages' tests from it (`-E 'package(=…)'`).
+  `linux-tls-off` restored that entry too, although it builds with `tls` off; it now has its own.
+- **An entry was saved only when a manifest or the lockfile changed**, so it fell behind main, and one change to
+  `sim-core` rebuilds about half the workspace. `ci-setup-save` now takes `commit`, and saves on every push to
+  main that runs the job, under a key that ends in that commit. ci-setup asks for the exact key, finds none, and takes
+  the newest entry with the same `Cargo.lock` (`partial`). `cache-prune.sh` keeps the newest of each family.
+
+`linux`'s test build on a hosted runner, after an entry built by main's old command and by the pull request's
+(run 51501057879, one runner each, one comment line appended to the named file):
+
+| change | old entry | new entry |
+|---|---|---|
+| none | 167 s, 53 crates | 1 s, 0 crates |
+| `apps/simee/src/main.rs` | 171 s, 53 | 19 s, 1 |
+| `crates/sim-api/src/lib.rs` | 163 s, 53 | 71 s, 4 |
+| `crates/sim-android/src/lib.rs` | 186 s, 54 | 96 s, 11 |
+| `crates/sim-core/src/lib.rs` | 197 s, 55 | 186 s, 28 |
+
+The entry grows from 697 to 887 MB (zstd). The price is on main: these jobs build every workspace crate and
+save on each push, beside the longer `windows` and `linux-coverage`. Main runs one at a time and each prunes
+what it replaced. The entries add up to 7.6 GB (2026-12-24, after a run), and about 2.2 GB more while a run on main
+saves: a new entry of more than a few hundred MB needs room made for it (below, "The Lean proofs' entry"). Two that didn't
+earn theirs went that day: a second copy of the Windows desktop's build (1.2 GB, `demo-render.yml`), and the Lean
+proofs' packages (2.9 GB), which `verify.yml`'s nightly run saved every night and never found the next (5 of 5
+runs, 2026-12-20 to 2026-12-24). The nightly now downloads everything, which is what it is there to check, pull
+requests only restore that entry, and only a push to main that touches the proofs saves it.
+
+**The Lean proofs' entry (2026-12-25, #1977).** That entry put the repository at 10.54 GB, and the same
+evening it, the Linux desktop's and macOS's were gone. A desktop job without its entry takes 941 to 1,248 s on Linux
+(305 to 584 s with it) and about 2,100 to 2,240 s on Windows (731 to 1,146 s). The proofs' entry held all of
+Mathlib's prebuilt files, though Aeneas's library imports a sixth of them, and Charon's nightly compiler:
+
+| in the entry | before | after |
+|---|---|---|
+| Mathlib's prebuilt files | 9,117 | 1,504 (`scripts/verify.sh` asks for the imported modules) |
+| Charon's nightly compiler | 458 MB | none (rustup installs it in about 20 s) |
+| whole entry | 2,870 MB | about 720 MB (compressed with `zstd -3` in run 51697003220) |
+
+This does not get the repository under the cap. The other entries, one of each, add up to 9.7 GB (2026-12-25 01:50Z; the
+three desktop entries are 3.7 GB of it), and main's jobs save about 2.4 GB of new ones beside the old before
+`cache-usage` prunes, so GitHub still evicts. `cache-prune-early` shortens that overlap: it prunes once before `linux`
+saves the largest, when the shorter jobs have saved theirs (1.4 GB).
+
+The smaller entry, saved at 02:21Z, was gone again by 03:40Z, with the Linux and macOS desktops' (2026-12-25).
+`bench-host-art.yml` had saved 1.46 GB of downloads on a pull request, which no other branch can restore, so it no
+longer caches them. Save a large entry only from main.
+
+`mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
+desktop's crates never replaces one that has them.
+
+## The on-device repository cache (2026-12-23)
+
+`ondevice-android` kept what Bazel downloads (the Android SDK, Maven jars, Kotlin, the JDK) in an
+Actions cache entry, `ondevice-bazel-repo-<hash>`. It was 5.8 GB of the 10 GB the whole repository gets.
+The job no longer saves or restores it, for two reasons.
+
+**It was slower than no cache.** 78 successful jobs of 2026-12-20 to 2026-12-24 (UTC), split by whether
+the restore step found the entry (GitHub-hosted runners; step times from `gh api .../runs/<id>/jobs`):
+
+| | restore | build and test | both, median (range) |
+|---|---|---|---|
+| entry found (59 jobs) | 65 s | 77 s | 142 s (108 to 331) |
+| no entry (19 jobs) | 0 s | 92 s | 92 s (77 to 228) |
+
+A run with grotz's remote cache downloads only the few files its actions need, so most of what the
+restore unpacked was never read. A push that saved the entry also spent a median of 40 s on it.
+
+**It evicted everyone else's entries.** With it, `cache-usage` reported 9.4 to 12.9 GB; without it, 5.7
+to 6.7 GB. Over the cap GitHub deletes other entries, the Windows sysroot of
+`windows-cross-lint` (`xwin-sysroot-0.25.0`, 142 MB) among them. `cargo xwin` then downloads the sysroot
+from Microsoft, which took 7 and 10 minutes in the two logs read (jobs 158841207092 and
+159137187752). In 157 runs of that job the clippy step took a median of 58 s, and 513 to 1,076 s in 8 of
+them; three of those ended the pull request's run, at 10.4, 12.1 and 14.1 minutes.
+
+## rustdoc's restored output (#3309)
+
+`linux-lint` and `mac-cross-lint` spent 171-225 s of each 4.5-5.5 min job in `cargo doc` (pull
+request runs 50548053044 to 50567347646, 2026-12-19 and 20, 8-CPU Namespace runners), against
+22 s in `linux` on 2026-12-05 and 55-58 s under #4291. The step is a constant: the same on every
+pull request, whatever it touches. Nothing in cargo's cache logic explains it, so the step was
+measured, on the `-lint-` entry that main had saved (a scratch workflow on a branch, runs
+50569778277, 50570947246 and 50570967500, 2026-12-20, `cargo doc --locked --workspace --no-deps
+--profile ci`, the same 55 `Documenting` lines in every variant):
+
+| Variant | 8-CPU Namespace | 4-CPU `ubuntu-latest` |
+|---|---|---|
+| After clippy, restored `target/doc` (what the jobs ran) | 230 s | 158 s |
+| Without clippy first | 233 s | 272 s (one run each; the 4-CPU runner varies by 70%) |
+| `-j1`, restored `target/doc` | 243 s | 355 s |
+| `rm -rf target/doc` first | 23 s | 39 s |
+| `rm -rf target/doc` first, `-j1` | n/a | 89 s |
+
+- **Cause.** The saved entry carries `target/doc`: 358 MB, 16,857 files, `search.index` 42 MB,
+  `trait.impl` 24 MB, `src` 81 MB. rustdoc merges every crate it documents into those cross-crate
+  files, and with them present each invocation waits for the others: a wrapper around rustdoc
+  logged 31 s of wall time and 3 s of CPU for each of the 55 crates, tiny ones such as
+  `simee-emu-gpumath` included, starting one every 4 s (8 CPUs) with the rest queued. That is
+  also why more CPUs didn't help (`-j1` was not slower than the default on 8) and why doc alone
+  costs what doc after clippy costs: clippy's metadata saves nothing, since the only shared work
+  is the 12-20 s of `Checking`. On an empty directory the same invocations took 0.1-3 s each.
+- **Fix.** Both jobs run `rm -rf target/doc` (and `target/aarch64-apple-darwin/doc`) before
+  `cargo doc`, and main deletes the same directories before it saves an entry, so a pull request
+  restores 358 MB less. Cargo documents all 55 crates again whether or not the directory is there
+  (it checks that the HTML exists), so every pull request, push and merge group still documents
+  the whole workspace for both targets with `-D warnings`: only the merge is gone, not a crate.
+  The self-hosted Macs already do this for the same reason (#1507).
+- **Result.** Job and `cargo doc` step times from `gh api repos/<repo>/actions/runs/<id>/jobs`
+  (`started_at` and `completed_at` of the job and the step), 2026-12-19 and 20. Before: the 19
+  pull request runs from 50543099422 to 50567347646 that ran the jobs, all on 8-CPU Namespace
+  runners; and the 10 pushes to main from 50544193442 to 50567780564, on 4-CPU `ubuntu-latest`
+  (a push also saves the cache entry, so those carry the trim step). After: this change's pull
+  request runs 50571797054 (Namespace) and 50572876403 (`ubuntu-latest`: the pool was full).
+
+  | Job (step) | Before, Namespace, median [range] | After, Namespace | Before, `ubuntu-latest` (main), median [range] | After, `ubuntu-latest` |
+  |---|---|---|---|---|
+  | `linux-lint` | 297 s [267-314] | 121 s | 516 s [278-571] | 205 s |
+  | its `cargo doc` | 209 s [191-225] | 24 s | 380 s [162-433] | 48 s |
+  | `mac-cross-lint` | 286 s [261-373] | 114 s | 438 s [351-591] | 157 s |
+  | its `cargo doc` | 192 s [171-233] | 22 s | 295 s [233-477] | 34 s |
+
+  Clippy and the rest of each job did not move on the same runner type (Namespace: 47 s and 25 s,
+  43 s and 30 s; `ubuntu-latest` is slower for all of them, clippy 83 s and 62 s). `linux`'s test
+  step (216-231 s on Namespace) is now the longest of the required jobs a pull request waits for.
+- **Guard.** `scripts/check-rustdoc-fresh.py` (the `checks` job; `scripts/test-check-rustdoc-fresh.sh`)
+  fails a job that uses `ci-setup` and runs `cargo doc` without a removal before the first one and
+  after the last. It fails the old `ci.yml` for both jobs.
+- **Not done, and why.** Documenting only the crates a pull request changes and their dependents
+  would re-document at most 55 crates in 23 s, and cargo's own freshness check already does it when
+  the saved entry is recent (it is not: the entry is saved once per key, 11 commits old in these
+  runs, so a change under `simee-core` dirties everything). A parallel doc job would have moved a
+  200 s step to another runner, two more jobs for scope, plan and pool routing, to leave a 23 s
+  step. Documenting by `-p` shard changes
+  which features cargo unifies (`-p` selections resolve their own, see
+  `check-feature-unification.py`), so a shard could skip the docs of a feature another crate turns on.
 
 ## ci-setup in the Linux jobs (#4251)
 
@@ -294,17 +523,17 @@ Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, wi
 - **Saving.** ci-setup only restores. The `ci-setup-save` action is each job's last step, on main,
   and saves the toolchain (`linux` and `mac-cross-lint`, which own an entry) and the dependencies
   under the keys ci-setup reported, unless they were an exact hit. Main only, and only after the job
-  finished, as with rust-cache.
+  finished, as with rust-cache. Since 2026-12-23 every push to main saves the entries that hold workspace
+  crates ("A fresh entry on every push to main").
 - **Key.** `deps-<OS>-<arch>-<name>-<hash of every Cargo.toml, Cargo.lock, .cargo/config.toml and
-  rust-toolchain.toml>`: `<name>` is `linux` for `linux` and `linux-tls-off`, which share an entry
-  (the same `deps-path`, stamp directory included), `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
+  rust-toolchain.toml>`: `<name>` is `linux`, `linux-tls-off` (which shared `linux`'s until 2026-12-23), `lint`, `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
   also hashed `CARGO_*` variables and `RUSTFLAGS`; ci-setup's does not, so a change to the job's
   linker or flags goes in the `name`. A restore from another key is `partial`: main then saves a
   new entry, which `cache-prune.sh` (families in `cache-prefix.jq`) later reduces to the newest.
 - **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that the job's scope step
   checked out as ci-setup's `sha`, which takes only a full commit id, and save nothing.
 - **Workspace crates** work as before: `cache-mtimes.sh` runs right after the setup step, and its
-  save mode is main with `deps != 'hit'`.
+  save mode is every push to main (until 2026-12-23, only with `deps != 'hit'`).
 - **Trim.** Before the save, `ci-setup prune` deletes what the job's cargo commands, run again as
   JSON (everything is fresh, nothing builds), no longer use: an entry saved after a partial restore
   would keep the crates of the lockfile and features before.
@@ -334,7 +563,7 @@ workspace crates among them. A pull request "touches" a crate when `compare/main
 names a file under its `crates/` or `apps/` directory.
 
 | Runs | `linux` | Compiling (lines / workspace crates) | `mediamtx` | Compiling (lines / workspace crates) |
-|---|---|---|---|---|
+  |---|---|---|---|---|
 | Before, touches `sim-core` | 297 s [255-365] (17) | 35 / 24 | 156 s [135-181] (16) | 129 / 20 |
 | Before, leaves `sim-core` alone (none touched one crate only) | 272 s [260-335] (5) | 35 / 24 | 167 s [146-221] (5) | 129 / 20 |
 | Before, all | 289 s [255-365] (22) | 35 / 24 | 157 s [135-221] (21) | 129 / 20 |
@@ -412,7 +641,7 @@ Now each scoped Linux job (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm6
 `plan` did and prints `run=true|false` by the rules the job's `if` carried; every later step has
 `if: steps.scope.outputs.run == 'true'`. A job that has nothing to do ends after those two steps.
 `lint-test` stays behind a job, `runner-scope` (the old `plan`), because a skipped job must not take a
-Mac runner: a step-level skip would still wait for one. Nothing else needs it, and `lint-test`
+Mac runner (since #4220 a pull request skips it unless it carries `ci:mac` or changes macOS-only code, `pr_mac`; the Mac runs after the merge in `post-merge-mac.yml`): a step-level skip would still wait for one. Nothing else needs it, and `lint-test`
 already waited for `mac-route` beside it. `lint-intel` and `emu-release` (nightly and manual runs
 only, which scope everything) no longer read the scopes. `scripts/ci/test-job-scope.sh` checks the
 decisions against the old conditions for a table of changed-file lists, the fail-safe (anything it
@@ -429,6 +658,87 @@ Measured with `gh run view <run> --json jobs,createdAt` (docs/build.md "Comparin
 
 So every Linux job now starts about 20 s earlier on every pull request. The wall time to `ci-ok` is
 set by the slowest chain: the Mac queue (`lint-test`), and `windows` behind `linux`.
+
+## Windows beside the Linux jobs (2026-12-23)
+
+`windows` and `windows-openh264` waited for `checks`, `linux-lint` and `linux` to pass (#2789), so that a
+failed core never started a Windows runner. They now start when `runner-scope` has the change's scope.
+
+`windows` is the longest job of a push to main (median 787 s), so the wait was all critical path. Measured
+from `runner-scope`'s end to `windows` being created, over `ci.yml` runs of 2026-12-20 to 2026-12-24 (UTC):
+
+| | runs | wait, median (range) |
+|---|---|---|
+| push to main | 38 | 222 s (163 to 356) |
+| pull request that starts Windows | 3 | 207 s (198 to 410) |
+
+What the gate saved: one of `checks`, `linux-lint` and `linux` failed in 2 of 40 finished runs on main, so
+it avoided starting Windows about once in 20 runs. The runners are GitHub's hosted ones, which cost nothing for a
+public repository, and both jobs waited a median of 2 s for one. Both still have to pass for `ci-ok`.
+
+## Windows in two halves (2026-12-24)
+
+`windows` was the longest job of a push to main: the workspace's clippy (89 to 130 s), then the workspace's test build and
+tests. `windows-openh264` ran that clippy on pull requests (#3981). The job is now a matrix of two, beside each other:
+
+- `big` tests `simee-core`, `simee-prototype` and `simee-body`, whose test builds take the longest (145, 82 and 82 s in
+  cargo's timings, run 51503450167), then runs the workspace's clippy.
+- `rest` does everything else `cargo xtask check` did, and alone saves the cache entry. It runs the clippy too in the
+  run of main that saves, because the entry's check builds come from it.
+
+Both read the job's `BIG`: `big` as `-p`, `rest` through `SIMEE_CHECK_TESTS_ELSEWHERE` as `--exclude`, so a package is in
+exactly one, and a name that is no package fails `big`. The same tests run: 4,625 in `big` and 6,682 in `rest`, against
+11,307 in one whole job of the same tree (runs 51506562182 and 51506552964).
+
+Later the same day `rest` was still the last job of 29 of main's 41 runs (8m50s, against 5m43s for `big`), for two reasons
+that were not tests. `cargo xtask check` asked `ci-scope.py` what the change reaches before it started any step,
+32 to 43 s, although it gates nothing on Windows; now only a gated step asks. And it checked tear's
+lockfile (18 to 22 s) while clippy and the tests waited, which `checks` does too. `big` also took five more packages, whose
+dependencies it builds anyway: `simee-emu-vmm`, `simee-recording`, `simee-plan`, `simee-a11y` and `simee-trace`.
+
+Dispatched twice on main and twice on the branch at the same time (2026-12-24 23:56Z, GitHub's runners; #4942):
+
+| | `rest` | `big` | tests, `rest` + `big` |
+|---|---|---|---|
+| main, 51689804984 and 51689808885 | 548 s, 560 s | 320 s, 362 s | 7,002 + 4,670 = 11,672 |
+| branch, 51689796531 and 51689800798 | 457 s, 334 s | 470 s, 381 s | 4,915 + 6,757 = 11,672 |
+
+The longer half went from 548 and 560 s to 470 and 381 s. `windows-openh264` took 391 to 490 s in the same four runs, so it is now
+about as long.
+
+### Lints beside the tests on Windows
+
+`windows-openh264` ran `cargo check --workspace`, clippy and the tests one after another (a median of 69, 100 and 218 s in
+16 runs of main, 2026-12-24 and 2026-12-25). Each is mostly a chain of a few long crates that leaves CPUs idle, but cargo locks a target directory
+for a whole build, so they can't share one. `scripts/ci/lint-beside-tests.sh` copies the restored target directory (1.1 GB,
+2 to 3 s) and runs the lints in the copy while the tests build and run. Dispatched twice on main and twice on the branch
+(2026-12-25 01:10Z), the same 1,609 tests:
+
+| | main, 51699546871 and 51699556620 | branch, 51699542130 and 51699551631 |
+|---|---|---|
+| `windows-openh264` | 527 s, 479 s | 369 s, 388 s |
+
+Tried and not adopted:
+
+- The same for `windows (big)`: 482 and 332 s, against 434 and 497 s on main. It builds many crates that don't wait for each
+  other, so its CPUs are already busy; two runs each don't show a gain.
+- `rust-lld` instead of MSVC's linker for `windows-openh264`: 483 s in its one run, against 355 s for a run without it.
+- `--test-threads 16` for `linux-coverage`: 190 s for the tests in its one run, inside the 163 to 226 s of seven runs at 8.
+- `--tests` for `linux-coverage`, as `linux` has: 418 and 559 s, against 528 and 482 s on main. No gain shown, and the job is the only
+  one that links the 36 examples on Linux.
+
+Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
+build with no dependency cache, then its tests):
+
+| | build | `cargo test` | nextest, 4 threads | nextest, 8 threads |
+|---|---|---|---|---|
+| as it is | 357 s, 585 s | 131 s, 152 s | 152 s, 169 s | 92 s, 132 s |
+| rust-lld | 423 s, 554 s | 157 s, 165 s | 152 s, 173 s | 119 s, 137 s |
+| Defender exclusions | 414 s, 550 s | 151 s, 182 s | 155 s, 176 s | 122 s, 132 s |
+| both | 414 s, 547 s | 157 s, 193 s | 153 s, 175 s | 119 s, 136 s |
+
+The runner decides the build time (357 to 585 s for the same work), not the linker or Defender. Nextest at
+eight threads saves about 30 s, part of it from running last on a warm disk.
 
 ## Folding the small jobs into `plan` (#2790)
 
@@ -486,6 +796,353 @@ is created (run 48403569226: 20:58:09 created, watchdog 20:58:11, polling to 20:
 "No self-hosted job of this run is queued" because `simee-mac-1` was idle and `lint-test` started in
 a second; a queued Mac was not seen in this run.
 
+## `ci-ok` and the Bazel pilot after the last job (#3309, 2026-12-20)
+
+Two things ran after the jobs that gate a merge. `ci-ok` took 79 to 89 s from its start to its end
+on five pull-request runs of 2026-12-20, 63 to 64 s of it one step: `scripts/ci/mek-check.sh
+lockRules` polling for a `mek / lockRules` check. mek stopped posting per-job checks (one `mek`
+check per commit, tinkworks/mek#349, once its whole pipeline is done, 23 to 24 min on #4567 and
+#4570), so the loop always ran out its 60 s and `ci-ok` then ran lock-rules itself, on every pull
+request. Now `ci-ok` reads once, and runs lock-rules only when the pull request changes a `Cargo.lock`.
+The Bazel pilot (`bazel.yml`) ran `cargo test` on the same crates after `bazel test` on every pull
+request; it now runs on main and on a manual run (docs/bazel.md).
+
+Measured with `gh run view <run> --json jobs` (a step's `completedAt` minus `startedAt`; GitHub's
+hosted runners, not quiet-host):
+
+| | before (5 runs, 2026-12-20) | after |
+|---|---|---|
+| `ci-ok`, job | 79 to 89 s (median 83 s) | 7 s and 9 s (runs 50570027288, 50572358719, both with a red macOS `lint-test` from #4592, which ends the verdict step early) |
+| `ci-ok`, the `mek-check.sh lockRules` step | 63 to 64 s | skipped (no lock file changed); `lock-files` 0 s, the sparse checkout 1 to 2 s. A pull request that changes a lock file (a probe, run 50574842055): 2 s here, then lock-rules itself, 15 s in all (the sparse checkout turned off 7 s, ci-setup 1 s) |
+| `bazel`, job on a pull request | 390 to 670 s (median 580 s): `bazel test` up to 234 s, then `cargo test` 297 to 411 s | 163 s and 114 s (runs 50570027263, 50572358670): `bazel test` 129 s and 73 s, no `cargo test` |
+
+Before runs (ci.yml / bazel.yml): 50566909390 / 50566909392, 50567347646 / 50567347575,
+50563650517 / 50563650454, 50561252419 / 50561252408, 50560900428 / 50560900509.
+
+## The `checks` job in lanes, and the script tests as their own job (#3309, 2026-12-20)
+
+`checks` ran 19 steps one after another on one runner: median 165 s over the 39 successful pull
+request runs before this change (min 133, p90 197, max 203; runs 50541854436 to 50586570904). One
+step in it, the script tests, was 72 s (median; 57 to 92), `scripts/lint.sh` 32 s (26 to 45), and
+the rest, one step at a time: checkout 5, toolchain 9, `ci-scope.py check` 4, `test-repo-rules.sh` 4,
+`cargo fmt --all --check` 7, `cargo metadata --locked` over `desktop/` 13 to 15 (it fetches a git
+dependency), `tear/` 3.
+
+**Where the script tests' time goes** (70 tests, one run; `scripts/script-tests.sh` prints each time):
+`test-ci-scope.sh` 42 s, `ci/test-job-scope.sh` 37 s, `bench/test-quiet.sh` 24 s (issue 4358 is on its
+flakiness; not touched here), `bench/test-ios-slim.sh` 14 s, `bench/test-renderers.sh` 11 s, and no
+other test over 10 s. The runner script already ran four at once, but in file order, so the 42 s
+and 37 s tests started after the sleeping ones had taken the slots. Two of them are CPU, not waiting:
+`test-ci-scope.sh` is one process, 13 scopings of the whole tree (profile: `Crate.deps()` called
+415,000 times and `gated_spans()` 12,000 times on the same inputs; issue 4604), and `test-job-scope.sh`
+ran `ci-scope.py changes --base HEAD` six times at once, each unpacking a second copy of the tree
+(14 s of one core each against 6 s without the base).
+
+**What was kept**, each measured:
+
+| change | measured |
+|---|---|
+| The slowest script tests start first (`scripts/script-tests-slow.txt`, read by `script-tests.sh`) | the whole script-test run on a 4-CPU VM, 106 s to 70 s |
+| `test-job-scope.sh` scopes five of its six rows without `--base` (the first keeps it, as the jobs run it); identical output on all six rows (compared with and without `--base`) | that test's user CPU 82 s to 47 s, 31 s to 22 s of wall time |
+| The checks run as lanes at once (`scripts/ci/checks.sh`): `lint`, `repo`, `fmt`, `locks`; each lane's log is its own group and a failed step is named | three lanes in one job, 98 to 134 s for the job (3 runs): the runner's four CPUs are the limit, not the order |
+| The script tests are their own job, `script-tests`, so they have four CPUs to themselves | below |
+| `tinkworks/ci-setup` (`skip: deps`) restores the toolchain, in place of the rustup install | toolchain 9 s to 2 to 3 s |
+| The linters' installs are one action (`.github/actions/lint-tools`) both jobs use | no change in time |
+
+**What was tried and dropped:** moving `test-ci-scope.sh` (the longest test, 50 s of one core) into a
+lane of the `checks` job to even the two jobs. The `checks` job went to 76 s and 93 s (two runs) while
+`script-tests` only fell to 46 and 48 s: the bound is CPU, so a move shifts work, it does not remove it.
+Reverted. A single job with the three lanes (`repo`, `lint`, `script`) is above: the two jobs' CPU does not fit
+four cores in 75 s.
+
+**The result** (GitHub-hosted `ubuntu-latest`, 4 CPUs, not a quiet host; a job is its started-to-completed
+time, from `gh api repos/<repo>/actions/runs/<id>/jobs`):
+
+| | before (39 runs) | after (5 runs, same code) |
+|---|---|---|
+| `checks` job | median 165 s, p90 197 s | 49, 51, 58, 62, 64 s: median 58 s |
+| `script-tests` job (new) | (a step of `checks`: median 72 s) | 62, 66, 66, 69, 71 s: median 66 s |
+| the longer of the two (what a pull request waits for) | 165 s | 62 to 71 s, median 66 s |
+
+After runs: 50588191590, 50589046714, 50589283059, 50589479219, 50589651006. The runner-to-runner spread
+is 15 to 20 s on the same commit; the `script-tests` step is 50 to 58 s of its job and is the long pole.
+
+**Every check still runs, on every pull request it ran on.** `scripts/ci/test-checks.sh` compares
+`checks.sh --list` with the 19 commands the job ran before (none missing, none added) and checks that
+ci.yml runs each lane once between the two jobs and has no check step of its own. The list:
+
+| lane (job) | steps |
+|---|---|
+| `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160), the Python client's `unittest` |
+| `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
+| `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
+| `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |
+
+The lychee step still ends `checks`. `script-tests` is in `ci-ok`'s `needs`, in `ci-plan.sh`'s plan
+(`checks` is named by a dispatch or by `MEK_JOBS` for it too, as it was a step of that job), in
+`dispatch-verdict.sh`'s known ids and in `scripts/ci/dispatch.sh`'s help; `test-ci-plan.sh` and
+`test-dispatch.sh` check each. `scripts/check.sh` and `cargo xtask check` already ran their own lanes and
+the same `script-tests.sh`; the steps they run are unchanged.
+
+**A failure still fails the job, named** (scratch commit, run 50589843041, removed afterwards): a
+`test-pr-wall-time.sh` that exits 1 made `script-tests` red with `FAIL scripts/test-pr-wall-time.sh` and
+the test's own `! FAIL` line; a script with an unquoted `rm -rf $1/*` made `checks` red with
+`checks: FAILED: lint: lint.sh`, the SC2086 finding in the lane's log group, and an error annotation per
+failed step.
+
+**What is left to reach 75 s with room:** the job is CPU-bound, and `ci-scope.py` is the CPU (about
+half of the script tests' and all of `ci-scope.py check`). Caching `Crate.deps()` and `gated_spans()`
+there takes `test-ci-scope.sh` from about 53 s to 30 s with the same output (a scratch patch; the file
+was being edited elsewhere, so issue 4604 has the sketch).
+
+## The `linux` job on Fly: test threads and incremental compilation (#3309, 2026-12-20)
+
+`linux` on a pull request ran 171 to 273 s (median 254 s over the 14 green pull-request runs of
+2026-12-20 before this change, all on Fly runners): about 130 s of build and 94 s of tests. Runners
+are `performance-8x` machines (8 CPUs, AMD EPYC) that keep `target` on a volume. Two changes, each
+kept because a measurement supports it:
+
+- **Test threads, 8 to 16.** Run on one runner after one build, on the same 13,041 tests (PR #4598,
+  run 50584953674): 8 threads 92.3 s, 16 threads 58.1 s and 58.0 s, 32 threads 51.6 s and 52.1 s,
+  48 threads 52.1 s. Most tests wait rather than compute (the `compute` test group keeps one per
+  CPU). 16 is two per CPU, the ratio the file's comment already described for four CPUs; going to 32
+  saves 6 s more and raises the chance a timing-sensitive test flakes. Namespace's
+  8-vCPU runners got sixteen on 2026-12-23: 42.8 s and 60.6 s for 13,592 tests (run 51500272956,
+  both attempts) against 81.7 s and 78.4 s at eight (runs 51476867535 and 51478265294), with no
+  retry. Hosted runs keep eight, which was not measured at more there.
+- **Incremental compilation on the Fly runners.** Nearly every run recompiled 27 to 29 of the 55
+  workspace crates (`Compiling simee-*` in the log): each job checks out another pull request's
+  merge commit onto the volume, so cargo rebuilds the crates either side touched and everything
+  above them. `CARGO_INCREMENTAL: 0` (workflow-wide, and `[profile.ci] incremental = false`) is right
+  for a runner that restores a cache. With `CARGO_INCREMENTAL=1` set on the test step on a Fly
+  runner (the environment variable overrides the profile) rustc reuses what in those crates did not
+  change. The first job on a runner after the switch builds everything once, and its `target`
+  grows by about 8.6 GB; the next job grows it by about 3 GB, and the one after that does not (the
+  one runner followed through three jobs: 19.3, 27.9, 31.1, 31.0 GB). rustc keeps one session per crate and collects
+  the older one, so it is bounded; `ci/fly-runner/job-started.sh` still removes the least recently
+  used `target` at 80% of a 150 GB volume.
+
+Each "after" run below changed `sim-core` (a new `pub fn` appended to `lib.rs`, the change that
+rebuilds the most), on PR #4598, `linux` job, build and test seconds from the log
+(`Compiling` line of the step to `Starting N tests`, and nextest's `Summary`):
+
+| | job | build | tests | crates compiled | `target` before | run |
+|---|---|---|---|---|---|---|
+| before, median of 14 | 254 s (171 to 273) | 130 s (53 to 141) | 93.5 s (89 to 105) | 28 (2 in one run) | n/a | e.g. 50583248486, 50581464132 |
+| after, warm | 148 s | 58 s | 61 s | 27 | 27.9 GB | 50586804656 |
+| after, warm | 159 s | 68 s | 61 s | 27 | 31.1 GB | 50587652724 |
+| after, warm | 172 s | 81 s | 63 s | 28 | 38.3 GB | 50588418954 |
+| after, first job on a runner | 246 s | 154 s | 61 s | 54 | 19.3 GB | 50586159383 |
+| after, first job on a runner | 257 s | 163 s | 66 s | 54 | 29.7 GB | 50587150200 |
+| after, first job on a runner | 240 s | 152 s | 60 s | 54 | 28.0 GB | 50587975821 |
+
+Warm runs are the second and later job on a runner after the switch, cold ones the first (`target`
+rebuilt with incremental state). Three warm runs have a median of 159 s, against 254 s. That is
+less than the 150 s aimed for, and it is measured with a deliberately wide change in a quiet pool: a real
+pull request alternates with others' on a runner, so the median needs to be read from `pr-wall-time.py`
+again after a week of merges. A cold first job costs what a job cost before.
+
+**Run only the tests a change reaches (not done).** `ci-scope.py changes --base <parent>` over the
+last 50 commits of main (2026-12-20): `tests=all` for 32, and a subset for 18, of which 2 touch no
+crate (documents) and 9 name 4 to 11 crates; the other 7 name 29 to 30 of the 55. So about one pull
+request in five could skip much of the 94 s, and the ones that could are mostly the cheap ones.
+A gate would also have to be right about feature unification (`-p` selections build dependencies
+with other features than `--workspace`). Not done; main still runs every test after the merge.
+
+**Not measured.** Thread counts between 16 and 32.
+
+### The build step: what the timings show (#3309, 2026-12-20)
+
+Measured on a Hive worker VM (Intel Xeon 2.2 GHz, **4 CPUs**, 3.8 GB, mold, rustc 1.99.1), not a Fly
+runner: the absolute seconds are about twice a Fly runner's, so read the ratios. The command is the
+`linux` job's (`cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1
+--cargo-profile ci --no-run`) with `CARGO_INCREMENTAL=1`, warm, after a one-line change appended to
+`crates/sim-core/src/lib.rs` or `crates/sim-api/src/lib.rs`. The linker was wrapped to log each link's
+wall time.
+
+- **Linking is about a third of the CPU, and not on the wall clock's critical path.** In a warm
+  `sim-core` change the 96 links took 54 to 58 s (summed wall time of each link; mold is
+  multi-threaded, so it overlaps compile work), and the whole build used 121 s of CPU (`user` 90 s +
+  `sys` 32 s, with `--tests`, whose links took 43 s). Each link is 0.5 to 2.8 s (the largest, `simee`'s
+  `e2e` and `e2e_android`). Debuginfo is already off (`[profile.ci] debug = false`) and mold is already
+  the linker (`.github/actions/mold`), so there is no faster linker or split debuginfo to switch on.
+- **The critical path** (`--timings`, `sim-core` change, 63 s on 4 CPUs): `sim-core` lib (12 s) then
+  `sim-api` lib (8 s), then `simee-api`'s unit-test build (26 s, the longest unit after
+  `simee-core`'s own test build at 31 s), then the `simee` test binaries. On 4 CPUs the units queue
+  behind each other, so this path is not purely a dependency chain.
+- **Kept: `--tests`.** `cargo nextest run` without a target selection also builds every example
+  (28 of the workspace's 96 links; none is run by a test, and `linux-lint`'s `clippy --all-targets`
+  still compiles them). `--tests` builds the libraries, binaries and integration tests, the targets with
+  `test = true`. `cargo nextest list` gives the same 13,265 tests with and without it (diff of both
+  sorted lists empty).
+
+  | change | before (all targets) | after (`--tests`) | links before / after |
+  |---|---|---|---|
+  | `sim-core`, warm, 3 to 4 runs | 64, 67, 66 s (median 66) | 59, 60, 64, 59 s (median 59.5) | 96 / 68 |
+  | `sim-api`, warm, 2 to 3 runs | 37, 33 s | 31, 31, 28 s | 25 / 23 |
+
+  About 6 s, 9%, on 4 CPUs.
+- **Dropped: one test binary for `apps/simee`'s ten non-device test files** (`tests/cli/main.rs` with a
+  `mod` each; `e2e`, `e2e_android` and `parity_backend` stay apart because `.config/nextest.toml`'s
+  `device` group names them). The test list stays at 13,265 (names gain a module prefix; the one
+  override that named `cli_android` needed its filter changed). With `--tests`, `sim-core` change:
+  57, 60, 56, 58 s (median 57.5) against 59.5; `sim-api` change 33, 25, 33 against 31, 31, 28, so it
+  is inside the noise. Links went 68 to 59 and the dropped examples already took the cheap ones. Not
+  worth the renamed test ids and the conflicts with other lanes editing these crates. (`sim-prototype`'s
+  28 files are #4595's.)
+- **Dropped: `[profile.ci] codegen-units`** 16 and 64 against the default 256 under incremental
+  compilation: `sim-core` change 67 to 69 s and 65 to 69 s against 64 to 67 s; `sim-api` change 33 to
+  37 s and 27 to 38 s against 33 to 37 s. No gain.
+- **Why crates a pull request didn't touch rebuild (measured, #4677).** The cause is real source
+  differences between the merge commits a runner builds one after another, not stale mtimes, a
+  deleted file or an environment difference. Measured on 2026-12-20 on a scratch pull request (#4682,
+  closed) whose `linux` job, on Fly runners, ran the job's own build (`cargo test --no-run --locked
+  --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci -v`,
+  `CARGO_INCREMENTAL=1`) and printed cargo's `Dirty <crate>: <reason>` lines, with `git reflog`
+  naming the checkout before it. Each row is one `linux` job (`gh api .../jobs/<id>/logs`):
+
+  | job | the runner's previous checkout | crates dirty | reason cargo printed |
+  |---|---|---|---|
+  | 156249873299 (run 50637028832) | another pull request's | 27 | `simee-core`: `crates/sim-core/src/lib.rs` has changed (newer than the artifact); 26 more because `simee-core` was rebuilt |
+  | 156251628705 (run 50638010459) | pull request 4667's merge commit | 27 | the same; `git diff` of the two merge commits shows that one line of `sim-core/src/lib.rs` was removed (39 files differ) |
+  | 156252707843 (run 50638365647) | the same tree, a different (empty) commit | **0** | none |
+  | 156253938933 (run 50638750894) | one commit earlier, 16 files differing, all in `sim-api` and docs | 4 | `simee-api`: `sim-api/src/methods.rs` has changed; `simee-mcp`, `simee-whep-tests` and `simee` rebuilt above it |
+  | 156255209728 (run 50639095606) | one earlier, one line added to `sim-whep-tests/src/lib.rs` | 2 | `simee-whep-tests`: that file has changed; `simee-api` (which dev-depends on it) rebuilt |
+
+  Every crate cargo marked dirty is one the previous checkout's diff reaches: a file it reads
+  differs, or a crate below it was rebuilt. An unchanged tree rebuilds nothing, and a one-line change in a leaf crate
+  rebuilds that crate and what depends on it, so `actions/checkout` (`clean: false`, then
+  `git clean -ffdx -e /target`) rewrites exactly the files that differ and cargo's mtime check is right. The
+  27 to 29 rebuilds per run follow from each runner alternating between pull requests' merge commits,
+  whose base `main` also moves: a one-line change in `sim-core` reaches 26 crates. `scripts/ci/cache-mtimes.sh`
+  has nothing to fix here: it dates the files of a cache restore, and a Fly runner restores none. Dating files
+  by content would not help either, since a crate whose sources differ must rebuild; incremental compilation
+  (above) already reuses what in it did not change.
+
+  The observation in #4677 (29 `Checking` lines on an empty commit) was `linux-lint`, not `linux`: its
+  `target` lived outside the checkout, so it is a different cause, in a job that no longer runs on Fly (#4658).
+- **Where the rest is.** The Fly warm runs above were 148 to 172 s, of which about 60 s is tests and
+  the rest of the step. The target of 150 s is not reached by
+  build changes alone; the numbers say the build is already near what incremental compilation and mold
+  give, and the larger lever left is the tests ("Run only the tests a change reaches", above).
+
+## Namespace places: which lint jobs overflow to hosted runners (#3309, 2026-12-20)
+
+`linux-pool-routing.sh` sends `kvm-arm64-smoke`, `mac-cross-lint`, `linux-tls-off` and `linux-lint`
+to Namespace while fewer than `SIMEE_NS_POOL_SLOTS` (4) of its jobs are queued or running, and to a
+hosted runner otherwise. A hosted runner takes about twice as long. Measured on the last 50
+`ci.yml` pull-request runs (2026-12-20 06:01 to 12:20 UTC, all the owner's; `gh api` for the runs and
+each run's jobs; the routing step's own log lines say "Namespace 4 busy of 4" on the runs that
+overflowed):
+
+| job | Namespace, median (range) | hosted, median (range) | lost hosted |
+|---|---|---|---|
+| `kvm-arm64-smoke` | 129 s (117 to 147) | 308 s (186 to 340) | 179 s |
+| `mac-cross-lint` | 110 s (81 to 133) | 207 s (147 to 218) | 97 s |
+| `linux-tls-off` | 112 s (105 to 128) | 194 s (154 to 217) | 82 s |
+| `linux-lint` | 106 s (69 to 130) | 175 s (132 to 201) | 69 s |
+
+(Successful runs over a minute; 26 to 31 on Namespace and 9 to 13 hosted per job.) 53 of the 200 lint jobs, in 17 of the 50 runs, ran hosted. `linux` on Fly took a median of 251 s in
+the same runs (86 s to 89 s on the two warmest), so a hosted `kvm-arm64-smoke` (308 s) is what ends
+the slowest pull requests.
+
+What the numbers show, for each way of cutting the overflow that was considered:
+
+- **Which job goes hosted first (done).** The order was `mac-cross-lint`, `linux-lint`,
+  `kvm-arm64-smoke`, `linux-tls-off`; it is now the table's order, most lost hosted first. Replayed
+  (below) it moves the count of hosted jobs by nothing, since most overflows find all four places
+  busy, and the seconds the lint jobs take by 0.7%. It is kept because it costs nothing and puts the
+  one job that outlasts `linux` on Namespace first.
+- **Counting a place busy longer than it is (done).** A job's place is counted busy from creation
+  until it completes. Of the 16,115 place-seconds in the 147 Namespace jobs of those runs, 1,407
+  (9%) are the wait for the machine to start and 2,553 (16%) belong to runs that were then cancelled
+  by a newer push. A run routes about 7 s after it starts, creates its lint jobs 14 s later and they
+  start 9 s after that, so a place whose job ends within 25 s is free by then. The
+  script now counts a running Namespace job as free when its usual time (the table's medians) ends
+  within 25 s of the routing, or ended up to 25 s ago and it is still finishing. A job that has run
+  far past its usual time, a queued one and one with no usual time (`linux`, `windows-cross-lint`)
+  stay busy.
+- **`linux` waits for a place when it is next (2026-12-23).** With the Fly runners off, `linux` needs a
+  Namespace place too, and it loses the most hosted: a median of 377 s (4 runs) against 202 s (15 runs)
+  between 2026-12-23 18:58 and 2026-12-24 02:45 UTC. It went hosted in the 3 pull requests that started
+  while another held all four places (runs 51446828904, 51476883860 and 51476905647), and in each a
+  place came free 30, 80 and 70 s later. So when every place is taken and no job waits for one, the script now
+  sends `linux` to Namespace, where it gets the next place. If a job already waits, `linux` goes hosted as before.
+- **Lint jobs on a Fly runner (measured 2026-12-20, no).** `linux-lint` and `linux-tls-off` ran on the
+  Fly runners from a scratch pull request (a `runs-on` change and the Fly steps of `linux`, not merged),
+  each with its own `CARGO_TARGET_DIR` on the volume (`/work/_work/simee/<job>/target`) so it cannot
+  touch `linux`'s build. Six runs each over an hour, empty commits and a touched `sim-core` and `simee`
+  source among them, with `linux` and `linux-coverage` running beside them:
+
+  | job | Fly (wall, each run) | Fly median | Namespace median | hosted median |
+  |---|---|---|---|---|
+  | `linux-lint` | 213 (cold), 203, 207, 217, 189, 191 s | 205 s | 106 s | 175 s |
+  | `linux-tls-off` | 158 (cold), 151, 154, 155, 168, 54 s | 155 s | 112 s | 194 s |
+
+  Per step, `linux-lint` on Fly took 74 to 86 s for the first clippy, 45 to 67 s for `cargo doc` and
+  46 s for the second clippy; on Namespace they take about 42, 21 and 22 s, and hosted 75, 43 and 41 s (the last eight pull-request runs). A Fly
+  runner has 8 CPUs and 16 GB (about 15 GB available and a load under 1 when a job starts), so memory
+  and cores were free: the job is simply no faster there than on a hosted runner's four CPUs. Warm is no better than cold: the second clippy run on an unchanged
+  commit rechecked every workspace crate (29 `Checking` lines) and took 74 s against 86 s cold. One
+  `linux-tls-off` took 54 s (nothing to build); the same runner and an equal tree took 151 s the next
+  time, unexplained.
+  Sizes: `linux-lint`'s `target` is 0.77 GB and `linux-tls-off`'s 1.46 GB, against `linux`'s 32 GB
+  growing to 48 GB over the hour (incremental state), on a 147 GB volume that was at 25% and then 36%;
+  the two add 2.2 GB, so the 80% rule in `job-started.sh` is not what limits this.
+  What it costs is the place: a runner takes one job, so a lint job in front of `linux` makes it wait.
+  Replayed with `linux-pool-sim.py --fly-lint linux-lint=205,linux-tls-off=155` over the same 50
+  runs, with a lint job allowed on Fly only while more than `--fly-keep` runners stay free after
+  `linux` is placed (2026-12-20):
+
+  | rules | lint jobs hosted, of 200 | lint job seconds | `linux` wait before it starts |
+  |---|---|---|---|
+  | now (`order+soon`) | 41 | 26,064 | 50 s |
+  | both on Fly after Namespace, 1 runner kept | 34 | 25,870 | 58 s |
+  | both on Fly before Namespace, 1 kept | 37 | 29,010 | 145 s |
+  | `linux-tls-off` only, after Namespace, 1 kept | 35 | 25,841 | 58 s |
+  | both, after Namespace, 2 kept | 40 | 26,093 | 50 s |
+
+  The best of them cuts 6 or 7 hosted jobs and 0.7 to 0.9% of the lint seconds, makes `linux` wait
+  longer, and changes neither the median nor the longest pull request (`linux` still ends them).
+  Fly first is worse: the job takes 40% to 90% longer there than on Namespace. `linux-lint` is slower
+  on Fly (205 s) than hosted (175 s), so there it would lose even when Namespace is full;
+  `linux-tls-off` gains 39 s over hosted (155 against 194 s) in the jobs that overflow. That is not
+  enough to add a third route to the routing script and a Fly variant of each job's steps (every
+  guard `linux` has would need the same test again). Not done; the Fly runners stay `linux` and `linux-coverage`. Reopen if a Fly runner gets faster cores
+  or if Namespace's places shrink.
+- **Folding a small job into another (not done).** `linux-lint` and `linux-tls-off` share a toolchain
+  and a cache, but a job's own setup (checkout, scope, `ci-setup`, apt) is 15 to 25 s of 104 to 112 s,
+  so folding the two saves at most that much place time and makes one job of about 190 s, longer than
+  either, while the longest job today is `linux` at 251 s and `kvm-arm64-smoke` at 128 s. Not worth
+  it on these numbers; every check stays a separate job.
+- **More places (not on this plan).** Namespace caps Linux at 32 vCPU at once on the Developer plan the
+  trial runs on, which is four of these 8 vCPU runners, and at 64 vCPU (eight) on the Team plan
+  ([its limits](https://namespace.so/docs/architecture/compute/resource-limits), read 2026-12-20). The jobs
+  agree: in the last 60 pull-request runs (2026-12-20, 07:55 to 14:44 UTC, 170 Namespace jobs) at most 4 ran
+  at once. A fifth place would only move the wait from a hosted runner to Namespace's queue, so the
+  variable stays at 4 on this plan. On a larger one, the replay below with more places: 5 places
+  48 jobs hosted, 6 places 36, 7 places 26, 8 places 17 (current rules, same 200 jobs). Raising the
+  variable is the owner's call (#4583).
+
+`scripts/ci/linux-pool-sim.py --from DIR` replays the saved runs through the routing rules (each job
+keeps its creation offset, scaled by the pool's median ratio when its pool changes; Namespace and Fly
+hold at most their slot counts at once and queue the rest). Its `current` row reproduces the actual
+count within 4% (55 jobs hosted, 53 actually):
+
+| rules | lint jobs hosted, of 200 | lint job seconds, created to completed |
+|---|---|---|
+| before | 55 | 27,136 |
+| most lost first | 55 | 26,954 |
+| most lost first, places ending within 25 s free (now) | 41 | 26,044 |
+
+That is 14 fewer hosted jobs (25%), all in 7 of the 50 runs (each saw one to four Namespace jobs within
+25 s of their usual end), and 1,092 s fewer in the lint jobs over 6 hours; the median and
+longest pull request are unchanged because `linux` ends them. With 5 places the same rules give 40;
+with 8, 13. The routing script is the base branch's copy, so a pull request's own run still uses the
+old rules until it merges: the effect shows on the `linux pools:` line of `mac-route` (and its
+job summary) on the runs after the merge.
+
 ## Comparing a CI change
 
 GitHub runner, not quiet-host: these numbers never enter [benchmarks.md](benchmarks.md). For a
@@ -499,9 +1156,8 @@ change to CI's build:
    prints each run's wall time, the job that finished last, and every job's queue wait and run time
    with the median and p90. It uses the definitions above: wall time runs from the run's first job
    created to `ci-ok` completed, skipped jobs are left out, and `plan`, `mac-route`, `checks`,
-   `mac-runner-*` and `ci-ok` are never named last or longest. It reads `pull_request` runs only: for
-   a main `push` run, `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives each job's
-   `startedAt` and `completedAt`. Per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs`
+   `mac-runner-*` and `ci-ok` are never named last or longest. `--event push` reads main's runs instead.
+   Per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs`
    gives `started_at` and `completed_at`, and `gh run view --job <job id> --log | grep 'Finished'`
    splits a step into compiling and running.
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
@@ -956,7 +1612,7 @@ or in a caller changed. What reached back up became a seam:
   connection opener. The crate takes the set and the opener (`Session::backend_in_set`);
   `sim-api`'s `SessionExt::backend_on` reads them off its iOS session. `PerSet`, `MAX_SETS` and
   `Opener` moved with it.
-- Tests that call the method table (`help`, `defaults_read`'s deprecation warning, the schemas, a
+- Tests that call the method table (`help`, the deprecation warning's wire reply, the schemas, a
   session with the fake backend) stay in `sim-api` (`prefs_tests.rs`, `links.rs`'s two registry
   tests); the fake backend reaches them through the crate's `testing` feature. The rest moved with
   their modules.
@@ -1085,3 +1741,27 @@ Both features are now named on `simee-core`'s normal dependencies (root `Cargo.t
 and the same step re-checks 8 (369 s, 42 units). `scripts/check-feature-unification.py` compares the
 commands' unit graphs and fails on a new case; CI's `checks` job runs it. `ci` does not force a second
 build in any job. The follow-ups are filed under #3309.
+
+## One test binary per crate (#1656)
+
+Every `tests/*.rs` file is a crate of its own: compiled alone, linked alone, with its own copy of the
+test harness and of whatever it pulls from the crate. A Linux profile of a `sim-core` edit
+(nightly `-Zself-profile`, 4 vCPUs, rust-build#315) shows linking at 36% of the CPU time of the
+rebuild (96 links, median 0.7 s each), against 3% of a clean build. `simee-prototype` has 28 test
+files; as one binary (`tests/it/main.rs`, a `mod` line per file, the files moved into `tests/it/`;
+a new file there needs a `mod` line, and a new `tests/*.rs` would still be a binary of its own):
+
+| `cargo nextest run -p simee-prototype --no-run`, 3 rounds alternated | 28 binaries | 1 binary |
+|---|---|---|
+| clean | 69.0 s (68.7–70.7) | 58.6 s (58.4–60.5) |
+| after a one-line edit in `src/lib.rs` | 4.95 s (4.8–5.1, 6 runs) | 3.65 s (3.4–3.9, 6 runs) |
+| `target/debug` | 1,436 MB | 697 MB |
+
+The test run is unchanged (nextest runs a process per test): 388 tests before and after. The names
+change: `embed_export::every_valid_spec_...` in binary `it`, which `.config/nextest.toml`'s override
+for the two corpus tests now says. The published row, taken through the quiet-host gate on the whole
+workspace's test build, is [Build times](benchmarks.md#one-integration-test-binary-for-simee-prototype-1656).
+
+Not done: the other crates with several test files (`apps/simee` 13, `sim-rtc` 5, `apps/emu` 5,
+`sim-encode` 4, `sim-coresim` 4). `apps/simee`'s e2e files serialize on statics and a nextest test
+group (`binary(e2e)`, `.config/nextest.toml`), so they need care; the rest is mechanical.

@@ -82,8 +82,11 @@ pub const FPS: &str = "frames.fps";
 pub const INTERVAL_P95_MS: &str = "frames.interval_p95_ms";
 pub const LONG: &str = "frames.long";
 pub const IDLE_S: &str = "frames.idle_s";
+/// 1 when nothing moved in the last second ([`Rollup::idle`]), so its [`FPS`] says nothing of how
+/// smoothly the device draws; else 0.
+pub const STILL: &str = "frames.still";
 /// Every metric [`Rollup::samples`] gives, in its order.
-pub const METRICS: [&str; 4] = [FPS, INTERVAL_P95_MS, LONG, IDLE_S];
+pub const METRICS: [&str; 5] = [FPS, INTERVAL_P95_MS, LONG, IDLE_S, STILL];
 
 const NS_PER_S: f64 = 1e9;
 const NS_PER_MS: f64 = 1e6;
@@ -404,8 +407,14 @@ impl Rollup {
     }
 
     /// The store's samples of this rollup, named by [`METRICS`]. A missing p95 is 0.
-    pub fn samples(&self) -> [(&'static str, f64); 4] {
-        [(FPS, self.fps), (INTERVAL_P95_MS, self.interval_p95_ms.unwrap_or(0.0)), (LONG, f64::from(self.long)), (IDLE_S, self.idle_s)]
+    pub fn samples(&self) -> [(&'static str, f64); 5] {
+        [
+            (FPS, self.fps),
+            (INTERVAL_P95_MS, self.interval_p95_ms.unwrap_or(0.0)),
+            (LONG, f64::from(self.long)),
+            (IDLE_S, self.idle_s),
+            (STILL, f64::from(u8::from(self.idle))),
+        ]
     }
 
     /// One `key=value` line, as emu's `frames stats` answers: `fps`, `frames`, `window_s`,
@@ -481,6 +490,80 @@ pub struct AppFrameStats {
     pub deadline_missed: u64,
 }
 
+/// A gap between two of an app's frames this long is an idle app, not a slow frame: both platforms' `frame_stats` count it
+/// and leave it out.
+pub const IDLE_GAP_NS: u64 = 250_000_000;
+
+/// How often an app drew while something moved: the idle time between its animations left out ([`IDLE_GAP_NS`]).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Moving {
+    /// Frames a second over `moving_s`; `None` when no two frames came within [`IDLE_GAP_NS`].
+    pub fps_moving: Option<f64>,
+    /// The time those frames took, seconds.
+    pub moving_s: f64,
+    /// Gaps of [`IDLE_GAP_NS`] or more, left out.
+    pub idle_gaps: u64,
+}
+
+impl Moving {
+    /// Of frames that ended at `ends` (ns, ascending).
+    pub fn of(ends: &[u64]) -> Moving {
+        let (mut frames, mut ns, mut idle_gaps) = (0u64, 0u64, 0);
+        for w in ends.windows(2) {
+            match w[1].saturating_sub(w[0]) {
+                gap if gap >= IDLE_GAP_NS => idle_gaps += 1,
+                gap => {
+                    frames += 1;
+                    ns += gap;
+                }
+            }
+        }
+        let round = |v: f64, k: f64| (v * k).round() / k;
+        let moving_s = ns as f64 / NS_PER_S;
+        Moving { fps_moving: (ns > 0).then(|| round(frames as f64 / moving_s, 10.0)), moving_s: round(moving_s, 1000.0), idle_gaps }
+    }
+
+    /// Of `dumpsys gfxinfo <package> framestats`: each of the app's windows lists its last 120 frames since the reset, and the
+    /// window that drew the most is the one read (two windows often draw for the same refresh). `None` when no window lists a frame.
+    pub fn parse_framestats(out: &str) -> Option<Moving> {
+        /// `FrameInfoFlags::SkippedFrame`: nothing was drawn.
+        const SKIPPED: u64 = 1 << 3;
+        // Each table stands between two marker lines.
+        let windows = out.split("---PROFILEDATA---").skip(1).step_by(2);
+        let ends = windows.filter_map(|table| {
+            let mut rows = table.trim().lines().map(|l| l.trim().split(',').collect::<Vec<_>>());
+            let header = rows.next()?;
+            let column = |name: &str| header.iter().position(|c| *c == name);
+            let (flags, done) = (column("Flags")?, column("FrameCompleted")?);
+            let number = |row: &[&str], at: usize| row.get(at).and_then(|v| v.parse::<u64>().ok());
+            let mut ends: Vec<u64> = rows
+                .filter(|r| number(r, flags).is_some_and(|f| f & SKIPPED == 0))
+                .filter_map(|r| number(&r, done).filter(|&t| t > 0))
+                .collect();
+            ends.sort_unstable();
+            Some(ends)
+        });
+        ends.max_by_key(Vec::len).filter(|e| !e.is_empty()).map(|e| Moving::of(&e))
+    }
+}
+
+/// An Android app's frame report and how often it drew while something moved.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AppFrames {
+    #[serde(flatten)]
+    pub stats: AppFrameStats,
+    #[serde(flatten)]
+    pub moving: Moving,
+}
+
+impl AppFrames {
+    /// Parses `dumpsys gfxinfo <package> framestats`, whose first part is the plain report's.
+    pub fn parse(package: &str, out: &str) -> Option<AppFrames> {
+        let stats = AppFrameStats::parse_gfxinfo(package, out)?;
+        Some(AppFrames { stats, moving: Moving::parse_framestats(out).unwrap_or_default() })
+    }
+}
+
 impl AppFrameStats {
     /// Parses `dumpsys gfxinfo <package>`'s summary (the first process's, when it lists more).
     /// `None` when it has no `Total frames rendered:` line (the app isn't running or never drew).
@@ -516,6 +599,54 @@ impl AppFrameStats {
             slow_draw_commands: count("Number Slow issue draw commands:"),
             deadline_missed: count("Number Frame deadline missed:"),
         })
+    }
+}
+
+/// `wait_idle`'s jank criterion (`criterion: jank`, #4477): AutoMobile's reading of when an app's
+/// screen has settled, from successive `dumpsys gfxinfo` reports. A report is calm when, since the
+/// one before it, missed vsyncs, slow UI thread and missed deadlines did not move, and the
+/// percentiles are under [`CALM_P50_MS`], [`CALM_P90_MS`] and [`CALM_P95_MS`]. Percentiles count
+/// only once the app has drawn [`CALM_MIN_FRAMES`] frames and drew new ones since the last report:
+/// the histogram keeps old frames until a reset, so a quiet app is not held to a past hitch.
+#[derive(Clone, Debug, Default)]
+pub struct JankCriterion {
+    prev: Option<AppFrameStats>,
+}
+
+/// The 50th percentile frame time a calm report stays under, in ms.
+pub const CALM_P50_MS: f64 = 100.0;
+/// The 90th percentile frame time a calm report stays under, in ms.
+pub const CALM_P90_MS: f64 = 100.0;
+/// The 95th percentile frame time a calm report stays under, in ms.
+pub const CALM_P95_MS: f64 = 200.0;
+/// Frames an app has drawn before its percentiles are read.
+pub const CALM_MIN_FRAMES: u64 = 5;
+
+impl JankCriterion {
+    /// Whether `now` is calm against the report before it. The first report has nothing before
+    /// it and is only the baseline: its deltas are zero (its percentiles still count).
+    pub fn calm(&mut self, now: &AppFrameStats) -> bool {
+        let prev = self.prev.replace(now.clone());
+        // A counter that went down was reset between the reads: its new value is the delta.
+        let delta = |a: u64, b: u64| a.checked_sub(b).unwrap_or(a);
+        let (missed, slow, deadline, frames) = match &prev {
+            Some(p) => (
+                delta(now.missed_vsync, p.missed_vsync),
+                delta(now.slow_ui_thread, p.slow_ui_thread),
+                delta(now.deadline_missed, p.deadline_missed),
+                Some(delta(now.total_frames, p.total_frames)),
+            ),
+            None => (0, 0, 0, None),
+        };
+        // Floored to whole ms, as AutoMobile reads them; a missing percentile is 0.
+        let under = |v: Option<f64>, limit: f64| v.unwrap_or(0.0).floor() < limit;
+        let read_percentiles = match frames {
+            None => true,
+            Some(n) => n > 0 && now.total_frames >= CALM_MIN_FRAMES,
+        };
+        let percentiles_ok =
+            !read_percentiles || (under(now.p50_ms, CALM_P50_MS) && under(now.p90_ms, CALM_P90_MS) && under(now.p95_ms, CALM_P95_MS));
+        missed == 0 && slow == 0 && deadline == 0 && percentiles_ok
     }
 }
 
@@ -850,6 +981,88 @@ mod tests {
         assert_eq!(AppFrameStats::parse_gfxinfo("com.android.settings", &two).expect("first").total_frames, 1270);
     }
 
+    fn settings() -> AppFrameStats {
+        AppFrameStats::parse_gfxinfo("com.android.settings", include_str!("../testdata/gfxinfo-settings.txt")).expect("a summary")
+    }
+
+    #[test]
+    fn a_report_that_repeats_with_no_new_jank_is_calm() {
+        let mut c = JankCriterion::default();
+        let s = settings();
+        assert!(c.calm(&s), "the baseline: percentiles 6/9/12 ms");
+        assert!(c.calm(&s), "the same report again: every delta is zero");
+        let more = AppFrameStats { total_frames: s.total_frames + 20, ..s };
+        assert!(c.calm(&more), "new frames, none late");
+    }
+
+    #[test]
+    fn a_new_missed_vsync_slow_ui_thread_or_deadline_is_not_calm() {
+        let s = settings();
+        for bump in [
+            AppFrameStats { missed_vsync: s.missed_vsync + 1, ..s.clone() },
+            AppFrameStats { slow_ui_thread: s.slow_ui_thread + 1, ..s.clone() },
+            AppFrameStats { deadline_missed: s.deadline_missed + 1, ..s.clone() },
+        ] {
+            let mut c = JankCriterion::default();
+            assert!(c.calm(&s));
+            assert!(!c.calm(&bump), "{bump:?}");
+            assert!(c.calm(&bump), "and calm again once it stops moving");
+        }
+        // A reset between reads: the new counts are the delta.
+        let mut c = JankCriterion::default();
+        assert!(c.calm(&s));
+        assert!(!c.calm(&AppFrameStats { missed_vsync: 2, total_frames: 3, ..s }));
+    }
+
+    #[test]
+    fn slow_percentiles_count_only_with_new_frames_and_enough_of_them() {
+        let s = settings();
+        let slow = |p50, p90, p95, extra| AppFrameStats {
+            p50_ms: Some(p50),
+            p90_ms: Some(p90),
+            p95_ms: Some(p95),
+            total_frames: s.total_frames + extra,
+            ..s.clone()
+        };
+        // 100 ms is not under 100; 199.9 floors to 199, under 200.
+        for (bad, calm) in
+            [((100.0, 50.0, 50.0), false), ((50.0, 100.0, 50.0), false), ((50.0, 50.0, 200.0), false), ((99.9, 99.9, 199.9), true)]
+        {
+            let mut c = JankCriterion::default();
+            assert!(c.calm(&s));
+            assert_eq!(c.calm(&slow(bad.0, bad.1, bad.2, 5)), calm, "{bad:?}");
+        }
+        // The same slow histogram with no new frame is a quiet app.
+        let mut c = JankCriterion::default();
+        assert!(c.calm(&s));
+        assert!(c.calm(&slow(150.0, 150.0, 300.0, 0)));
+        // And an app that has drawn under CALM_MIN_FRAMES isn't judged on its percentiles.
+        let few = AppFrameStats { total_frames: 3, p95_ms: Some(300.0), ..s.clone() };
+        let mut c = JankCriterion::default();
+        assert!(c.calm(&AppFrameStats { total_frames: 1, p95_ms: Some(10.0), ..s }));
+        assert!(c.calm(&few));
+    }
+
+    #[test]
+    fn a_real_api_36_capture_is_calm_when_it_repeats_and_not_when_a_deadline_is_missed() {
+        let out = include_str!("../testdata/gfxinfo-settings-api36.txt");
+        let s = AppFrameStats::parse_gfxinfo("com.android.settings", out).expect("a capture");
+        assert!(s.total_frames >= CALM_MIN_FRAMES);
+        let mut c = JankCriterion::default();
+        assert!(c.calm(&s), "5/17/18 ms percentiles");
+        assert!(c.calm(&s), "the same capture again has no new counts");
+        let late = AppFrameStats { deadline_missed: s.deadline_missed + 1, ..s };
+        assert!(!c.calm(&late));
+    }
+
+    #[test]
+    fn an_app_with_no_frames_since_a_reset_is_calm() {
+        let out = include_str!("../testdata/gfxinfo-empty.txt");
+        let s = AppFrameStats::parse_gfxinfo("com.android.settings", out).expect("a summary");
+        let mut c = JankCriterion::default();
+        assert!(c.calm(&s) && c.calm(&s));
+    }
+
     #[test]
     fn an_empty_histogram_has_no_percentiles() {
         let out = include_str!("../testdata/gfxinfo-empty.txt");
@@ -895,6 +1108,38 @@ mod tests {
         }
         let rollup = start.elapsed().as_nanos() as f64 / 1000.0;
         println!("record: {per:.2} ns per frame; rollup (5 s at 60 fps): {:.1} µs ({sink})", rollup / 1000.0);
+    }
+
+    #[test]
+    fn the_moving_frame_rate_leaves_idle_time_out() {
+        let ms = |v: &[u64]| v.iter().map(|t| t * 1_000_000).collect::<Vec<_>>();
+        // Two bursts at 8 ms with a pause between them.
+        let m = Moving::of(&ms(&[0, 8, 16, 24, 1000, 1008, 1016]));
+        assert_eq!((m.fps_moving, m.moving_s, m.idle_gaps), (Some(125.0), 0.04, 1));
+        assert_eq!(Moving::of(&ms(&[0, 249])).idle_gaps, 0);
+        assert_eq!(Moving::of(&ms(&[0, 250])), Moving { fps_moving: None, moving_s: 0.0, idle_gaps: 1 });
+        assert_eq!((Moving::of(&[]), Moving::of(&[5])), (Moving::default(), Moving::default()));
+    }
+
+    /// A recording from an API 36 image at 120 Hz while `drag_path` moved once every 50 ms: 93 rows, of which some are skipped frames.
+    #[test]
+    fn a_recorded_framestats_dump_reads_its_frame_rate_while_moving() {
+        let m = Moving::parse_framestats(include_str!("../testdata/gfxinfo-framestats-120hz-api36.txt")).expect("frames");
+        assert_eq!((m.fps_moving, m.moving_s, m.idle_gaps), (Some(23.4), 3.895, 0));
+    }
+
+    #[test]
+    fn framestats_read_the_window_that_drew_the_most_without_its_skipped_frames() {
+        let table = |rows: &str| {
+            format!("---PROFILEDATA---\nFlags,FrameTimelineVsyncId,FrameCompleted,\n{rows}---PROFILEDATA---\n\nView hierarchy:\n")
+        };
+        let still = table("0,1,5000000,\n");
+        // A skipped frame (8), one of the render thread's own animation (2) and one that never finished (0).
+        let moved = table("0,1,16000000,\n8,2,17000000,\n2,3,32000000,\n0,4,48000000,\n0,5,0,\n");
+        let m = Moving::parse_framestats(&format!("{still}{moved}")).expect("two windows");
+        assert_eq!((m.fps_moving, m.moving_s, m.idle_gaps), (Some(62.5), 0.032, 0));
+        assert_eq!(Moving::parse_framestats("Total frames rendered: 3\n"), None);
+        assert_eq!(Moving::parse_framestats(&table("")), None, "a window that drew nothing");
     }
 
     #[test]

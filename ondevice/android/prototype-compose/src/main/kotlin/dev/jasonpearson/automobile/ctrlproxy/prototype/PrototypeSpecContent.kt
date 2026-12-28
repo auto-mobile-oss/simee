@@ -213,6 +213,7 @@ fun PrototypeRuntimeContent(
           runtime.renderModel(snapshot).root,
           snapshot.spec.theme,
           deadTaps = snapshot.spec.window.deadTaps == true,
+          signIn = runtime.signInChooser?.collectAsState()?.value,
           interact = send,
         )
         if (traceEnabled) traceSink.end()
@@ -233,11 +234,12 @@ private fun PrototypeExpandedSelect(
   val select = expanded?.let { identity ->
     visiblePrototypeSelect(root, identity)?.takeIf {
       // A newly opened modal closes a dropdown on the page behind it.
-      modals.none { modal -> modal.role == "dialog" || modal.role == "menu" } ||
+      modals.none { modal -> modal.role in setOf("dialog", "menu", "popover") } ||
         modals.any { modal -> visiblePrototypeSelect(modal, identity) != null }
     }
   }
-  if (select != null) RenderPrototypeSelectOptions(select, interact)
+  if (select?.role == "contextMenu") RenderPrototypeContextMenuItems(select, interact)
+  else if (select != null) RenderPrototypeSelectOptions(select, interact)
   else if (expanded != null) SideEffect { menuLayers.expandedSelect = null }
 }
 
@@ -274,6 +276,7 @@ fun PrototypeSpecContent(
   root: PrototypeRenderNode,
   theme: PrototypeSpecTheme? = null,
   deadTaps: Boolean = false,
+  signIn: PrototypeSignInChooser? = null,
   interact: (PrototypeInteraction) -> Unit = {},
 ) {
   PrototypeTheme(root, theme) {
@@ -306,21 +309,33 @@ fun PrototypeSpecContent(
         ) {
           if (glassLayers != null) Box(Modifier.matchParentSize().prototypeGlassBaseSource())
           val modals = prototypeModalLayers(root)
-          PrototypeModalPage(modals) {
+          PrototypeModalPage(modals, covered = signIn != null) {
             RenderPrototypeNode(root, interact, windowRoot = true)
             PrototypeAnchorLayer(remember(root) { layeredPrototypeAnchors(root) }, interact)
           }
           modals.forEach { node ->
             key(node.identity) {
               PrototypeModalMotion(node, interact) { modalInteract ->
+                val parent = menuParents[node.identity]
+                val anchor = parent?.let { menuLayers.bounds[it] } ?: menuLayers.windowBounds
                 if (node.role == "menu") {
-                  val parent = menuParents[node.identity]
                   RenderPrototypeMenu(
                     node,
                     Modifier.prototypeShader(node).then(prototypeNodeModifier(node, modalInteract)),
-                    parent?.let { menuLayers.bounds[it] } ?: menuLayers.windowBounds,
+                    anchor,
                     modalInteract,
                   )
+                } else if (node.role == "popover") {
+                  RenderPrototypePopover(
+                    node,
+                    Modifier.prototypeShader(node).then(prototypeNodeModifier(node, modalInteract)),
+                    anchor,
+                    modalInteract,
+                  ) {
+                    node.children.forEach {
+                      key(it.identity) { RenderPrototypeNode(it, modalInteract) }
+                    }
+                  }
                 } else RenderPrototypeModal(node, modalInteract)
                 PrototypeAnchorLayer(
                   remember(node) { layeredPrototypeAnchorsIn(node.children) },
@@ -330,6 +345,7 @@ fun PrototypeSpecContent(
             }
           }
           PrototypeExpandedSelect(root, modals, menuLayers, interact)
+          signIn?.let { PrototypeSignInSheet(it) }
         }
       }
     }
@@ -953,19 +969,19 @@ private fun RenderPrototypeNodeContent(
           scrollModifier
             .then(viewport)
             .boundedScrollViewport(vertical = false)
-            .prototypeFadeEdges(scroll, true, source.fadeEdges)
+            .prototypeFadeEdges(scroll, true, source.drawnFadeEdges())
             .horizontalScroll(scroll)
         else if (refresh != null)
           scrollModifier
             .then(viewport)
             .boundedScrollViewport(vertical = true)
-            .prototypeFadeEdges(scroll, false, source.fadeEdges, reverse)
+            .prototypeFadeEdges(scroll, false, source.drawnFadeEdges(), reverse)
             .verticalScroll(scroll, reverseScrolling = reverse)
         else
           scrollModifier
             .then(viewport)
             .boundedScrollViewport(vertical = true)
-            .prototypeFadeEdges(scroll, false, source?.fadeEdges, reverse)
+            .prototypeFadeEdges(scroll, false, source?.drawnFadeEdges(), reverse)
             .verticalScroll(scroll, reverseScrolling = reverse)
       if (chat != null) PrototypeChatScrollEffects(chat, scroll, anchors, interact)
       val content: @Composable BoxScope.() -> Unit = {
@@ -991,6 +1007,7 @@ private fun RenderPrototypeNodeContent(
     "drawer",
     "dialog",
     "menu",
+    "popover",
     "snackbar" -> Unit // Modal content is hoisted above the whole author tree, within this window.
     "iconButton" -> RenderPrototypeIconButton(node, modifier, controlInteract)
     "fab" -> RenderPrototypeFab(node, modifier, controlInteract)
@@ -1004,6 +1021,8 @@ private fun RenderPrototypeNodeContent(
       RenderPrototypeLazyList(node, modifier, interact) { RenderPrototypeNode(it, interact) }
     "chart" -> RenderPrototypeChart(node, modifier)
     "webView" -> RenderPrototypeWebView(node, modifier, interact)
+    "map" -> RenderPrototypeMap(node, modifier, interact)
+    "videoPlayer" -> RenderPrototypeVideoPlayer(node, modifier, interact)
     "timePicker" ->
       PrototypeCheckedControl(node, parentModifier) {
         RenderPrototypeTimePicker(node, modifier, controlInteract)
@@ -1038,6 +1057,10 @@ private fun RenderPrototypeNodeContent(
         RenderPrototypeRadioGroup(node, modifier, controlInteract)
       }
     "select" -> RenderPrototypeSelect(node, modifier)
+    "contextMenu" ->
+      RenderPrototypeContextMenu(node, modifier) {
+        node.children.forEach { key(it.identity) { RenderPrototypeNode(it, interact) } }
+      }
     "listItem" -> RenderPrototypeListItem(node, modifier, controlInteract)
     "slider" ->
       PrototypeCheckedControl(node, parentModifier) {

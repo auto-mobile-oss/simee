@@ -307,11 +307,13 @@ fn bad_calls_say_what_is_wrong() {
     let (id, _) = events_fixture(&rig);
     let err = |p: Value| rig.call("recording_events", p).unwrap_err();
     assert!(err(json!({"id": id})).contains("track"));
-    assert!(err(json!({"id": id, "track": "video"})).contains("events, logs, network or perf"));
+    assert!(err(json!({"id": id, "track": "video"})).contains("events, logs, network, perf or signposts"));
     assert!(err(json!({"id": id, "track": "events", "limit": 0})).contains("at least 1"));
     assert!(err(json!({"id": id, "track": "events", "cursor": "x"})).contains("<t_ns>:<line>"));
     assert!(err(json!({"id": id, "track": "network"})).contains("no network track"));
     assert!(err(json!({"id": id, "track": "logs"})).contains("no logs track"));
+    assert!(err(json!({"id": id, "track": "signposts"})).contains("`signposts {action: stop}` while it records"));
+    assert!(err(json!({"id": id, "track": "signposts", "source": "x"})).contains("`logs` track only"));
     assert!(err(json!({"id": "rec-20260101T000000-abcd", "track": "events"})).contains("no recording"));
     assert!(err(json!({"id": "../x", "track": "events"})).contains("isn't a recording id"));
     // A limit over the most is the most, not an error.

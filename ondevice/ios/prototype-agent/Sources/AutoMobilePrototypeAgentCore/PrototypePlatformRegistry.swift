@@ -163,6 +163,12 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        // A simulated reading shows in one presentation; the source under it is shared.
+        for module in modules.values where module is PrototypeDeviceStatusModule || module is PrototypeConnectivityModule {
+            let session = PrototypeStatusSession(module)
+            scoped[session.name] = session
+            owned.append(session)
+        }
         if modules["webview"] is PrototypeWebViewModule {
             let module = PrototypeWebViewModule()
             scoped[module.name] = module
@@ -174,6 +180,31 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        if let auth = modules["auth"] as? PrototypeAuthModule {
+            let module = auth.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
+        if let share = modules["share"] as? PrototypeShareModule {
+            let module = share.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
+        if let media = modules["media"] as? PrototypeFakeMediaModule {
+            let module = media.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
+        if let media = modules["media"] as? PrototypeMediaModule {
+            let module = media.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
+        if let ble = modules["ble"] as? PrototypeBleModule {
+            let module = ble.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
         return PrototypePlatformRegistry(modules: scoped, parent: self, presentationModules: owned)
     }
 
@@ -181,6 +212,11 @@ public final class PrototypePlatformRegistry {
         modules = acceptedModules
         parent = nil
         presentationModules = nil
+    }
+
+    /// Back to the device's own readings, for another show.
+    func clearSimulation() {
+        modules.values.forEach { ($0 as? any PrototypeSimulatedModule)?.clearSimulation() }
     }
 
     public func configure(locationBlock: JSONValue?) {
@@ -202,6 +238,31 @@ public final class PrototypePlatformRegistry {
             .configure(prototypeId: spec?.id, block: spec?.notificationsBlock)
     }
 
+    /// Give the media players what the spec declares; `fresh` is a show, not a change of what is shown.
+    /// Returns whether `/platform/media` changed.
+    @discardableResult
+    func configureMedia(for spec: PrototypeSpec?, fresh: Bool = true) -> Bool {
+        if let media = modules["media"] as? PrototypeMediaModule { return media.configure(spec, fresh: fresh) }
+        return (modules["media"] as? PrototypeFakeMediaModule)?
+            .configure(prototypeId: spec?.id, media: spec?.media, data: spec?.data) ?? false
+    }
+
+    /// Restores the shown spec's fake sign-in, before its first draw.
+    func configureAuth(for spec: PrototypeSpec?) {
+        (modules["auth"] as? PrototypeAuthModule)?.configure(for: spec)
+    }
+
+    /// Why a spec that signs in can't show here; nil when it can or doesn't.
+    func authRefusal(for spec: PrototypeSpec) -> String? {
+        guard spec.declaredPlatform.contains("auth"), modules["auth"] == nil else { return nil }
+        return "The auth platform module keeps its session in the Keychain, which this app can't use. Launch the agent in an app that is signed with an application identifier."
+    }
+
+    /// Where `share.open` reads the presented prototype's images and files.
+    func useShareAssets(_ assets: @escaping () -> (any PrototypeUploadAssetSource)?) {
+        (modules["share"] as? PrototypeShareModule)?.assets = assets
+    }
+
     func notificationRefusal(for spec: PrototypeSpec) -> String? {
         guard spec.requiresNotifications, modules["notifications"] == nil else { return nil }
         return "The notifications platform module requires the standalone iOS Prototype Viewer. Use prototype save with an icon to install the per-prototype Viewer app."
@@ -209,16 +270,26 @@ public final class PrototypePlatformRegistry {
 
     public var supportsSimulation: Bool { modules.values.contains { $0.supportsSimulation } }
 
+    /// What an agent with a module that can be simulated advertises.
+    static let simulationCapabilities = [
+        PrototypeAgentProtocol.platformSimulationCapability,
+        PrototypeAgentProtocol.simulatePlatformRequest,
+        PrototypeAgentProtocol.platformOutcomesCapability,
+        PrototypeAgentProtocol.queueCallOutcomeRequest,
+    ]
+
+    /// `realtime`'s capabilities, when the presentation keeps that module: it isn't registered here, and
+    /// its frames can be simulated.
+    func realtimeCapabilities() -> [String] {
+        PrototypeRealtimeConfig.capabilities + (supportsSimulation ? [] : Self.simulationCapabilities)
+    }
+
     public var capabilities: [String] {
-        let simulation = supportsSimulation ? [
-            PrototypeAgentProtocol.platformSimulationCapability,
-            PrototypeAgentProtocol.simulatePlatformRequest,
-            PrototypeAgentProtocol.platformOutcomesCapability,
-            PrototypeAgentProtocol.queueCallOutcomeRequest,
-        ] : []
+        let simulation = supportsSimulation ? Self.simulationCapabilities : []
         let moduleCapabilities = modules.values.flatMap { module in
             (module as? PrototypeNotificationsModule)?.capabilities ?? [module.capability]
-        }
+        } + modules.values.flatMap { ($0 as? PrototypeInjectedMediaModule)?.otherCapabilities ?? [] }
+            + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])
         return Set(moduleCapabilities + simulation).sorted()
     }
 
@@ -244,7 +315,11 @@ public final class PrototypePlatformRegistry {
         permissions: (any PrototypeNotificationAuthorizationSource)? = nil,
         permissionAuthorities: [String: any PrototypePermissionAuthority] = [:],
         biometric: (any PrototypeBiometricSource)? = nil,
-        secureStorage: (any PrototypeSecureValueStore)? = nil
+        secureStorage: (any PrototypeSecureValueStore)? = nil,
+        auth: (any PrototypeAuthSessionStore)? = nil,
+        share: (any PrototypeShareSheet)? = nil,
+        media: PrototypeMediaModule? = nil,
+        deviceMedia: PrototypeDeviceMedia? = nil
     )
         -> PrototypePlatformRegistry
     {
@@ -254,11 +329,16 @@ public final class PrototypePlatformRegistry {
             PrototypeConnectivityModule(source: connectivity),
             PrototypeLinksModule(opener: links),
             PrototypeSettingsModule(opener: settings),
+            PrototypeBleModule(),
         ] + deviceStatus
+        if let media { modules.append(media) }
+        if let deviceMedia { modules += PrototypeInjectedMediaModule.all(deviceMedia) }
+        if let auth { modules.append(PrototypeAuthModule(store: auth)) }
         if let location { modules.append(PrototypeLocationModule(source: location, bundle: bundle)) }
         if let biometric { modules.append(PrototypeBiometricModule(source: biometric, bundle: bundle)) }
         if let sensors { modules.append(PrototypeSensorsModule(source: sensors, bundle: bundle)) }
         if let secureStorage { modules.append(PrototypeSecureStorageModule(store: secureStorage)) }
+        if let share { modules.append(PrototypeShareModule(sheet: share)) }
         if let permissions {
             modules.append(PrototypePermissionsModule(
                 source: permissions,
@@ -282,6 +362,7 @@ public final class PrototypePlatformRegistry {
         permissionAuthorities: [String: any PrototypePermissionAuthority] = [:],
         biometric: (any PrototypeBiometricSource)? = nil,
         secureStorage: (any PrototypeSecureValueStore)? = nil,
+        share: (any PrototypeShareSheet)? = nil,
         notifications: (any NotificationCenterClient)? = nil,
         webView: PrototypeWebViewModule? = nil
     )
@@ -297,6 +378,7 @@ public final class PrototypePlatformRegistry {
         if let biometric { modules.append(PrototypeBiometricModule(source: biometric, bundle: bundle)) }
         if let sensors { modules.append(PrototypeSensorsModule(source: sensors, bundle: bundle)) }
         if let secureStorage { modules.append(PrototypeSecureStorageModule(store: secureStorage)) }
+        if let share { modules.append(PrototypeShareModule(sheet: share)) }
         if let permissions {
             modules.append(PrototypePermissionsModule(
                 source: permissions,
@@ -344,6 +426,8 @@ public final class PrototypePlatformRegistry {
 struct PrototypePlatformJob: Sendable {
     let call: PlatformCall
     let timeoutMs: Int
+    /// Whether the call may wait for the user without a deadline; see `runPlatform`.
+    var waitsForUser = false
 }
 
 enum PrototypePlatformCommand {
@@ -357,4 +441,6 @@ struct PrototypeInFlightPlatformCall {
     let eventData: JSONValue?
     /// The node whose action made the call, when one node owns it (the feedback log's `nodeId`).
     var nodeId: String?
+    /// The host chose the result, by queuing it or by setting what the module answers (#4049).
+    var simulated = false
 }

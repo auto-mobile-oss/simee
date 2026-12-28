@@ -8,6 +8,8 @@
 //! gRPC (`sendPen`/`streamInputEvent`'s `pen_event`); simee adds the console command, whose words
 //! [`PenSample::parse`] reads and [`PenSample::console`] writes.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 /// What the pen does at a sample.
@@ -66,6 +68,15 @@ pub struct PenSample {
     pub eraser: bool,
 }
 
+/// A tilt in radians from upright, checked: 0 to a quarter turn.
+pub fn tilt(radians: f64) -> Result<f64, String> {
+    use std::f64::consts::FRAC_PI_2;
+    if (0.0..=FRAC_PI_2).contains(&radians) {
+        return Ok(radians);
+    }
+    Err(format!("`tilt` must be from 0 (upright) to {FRAC_PI_2:.4} radians (flat), not {radians}"))
+}
+
 /// The console command's syntax.
 pub const USAGE: &str = "pen <x> <y> [hover|down|move|up|leave] [pressure <1-255>] [button] [eraser]";
 
@@ -118,16 +129,46 @@ impl PenSample {
     }
 }
 
-/// A stroke from `from` to `to`: the pen comes into range and touches down at `from`, moves in
-/// `steps` steps, lifts at `to` and leaves.
-pub fn stroke(from: (i32, i32), to: (i32, i32), steps: u32, button: bool, eraser: bool) -> Vec<PenSample> {
+/// The points a stroke may go through.
+pub const STROKE_POINTS: std::ops::RangeInclusive<usize> = 2..=100;
+
+/// One stroke through `points` in order: the pen comes into range and touches down at the first,
+/// moves in `steps` steps to each next one, lifts at the last and leaves. No points, no samples.
+pub fn polyline(points: &[(i32, i32)], steps: u32, button: bool, eraser: bool) -> Vec<PenSample> {
     let steps = steps.max(1);
     let lerp = |a: i32, b: i32, i: u32| (f64::from(a) + f64::from(b - a) * f64::from(i) / f64::from(steps)).round() as i32;
     let at = |x, y, phase| PenSample { x, y, phase, pressure: None, button, eraser };
-    let mut out = vec![at(from.0, from.1, PenPhase::Down)];
-    out.extend((1..=steps).map(|i| at(lerp(from.0, to.0, i), lerp(from.1, to.1, i), PenPhase::Move)));
-    out.push(at(to.0, to.1, PenPhase::Up));
-    out.push(at(to.0, to.1, PenPhase::Leave));
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return Vec::new() };
+    let mut out = vec![at(first.0, first.1, PenPhase::Down)];
+    for pair in points.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        out.extend((1..=steps).map(|i| at(lerp(from.0, to.0, i), lerp(from.1, to.1, i), PenPhase::Move)));
+    }
+    out.push(at(last.0, last.1, PenPhase::Up));
+    out.push(at(last.0, last.1, PenPhase::Leave));
+    out
+}
+
+/// `samples`, spread evenly over `duration`, with the moves between them that keep the pen moving at least every `step`.
+pub fn finer(samples: &[PenSample], duration: Duration, step: Duration) -> Vec<PenSample> {
+    let moves = samples.iter().filter(|s| s.phase == PenPhase::Move).count();
+    if step.is_zero() || moves == 0 {
+        return samples.to_vec();
+    }
+    // The downs, ups and leaves take a share of the time too.
+    let wanted = duration.as_nanos().div_ceil(step.as_nanos()).saturating_sub((samples.len() - moves) as u128);
+    let n = u32::try_from(wanted.div_ceil(moves as u128)).unwrap_or(1).max(1);
+    let mut out: Vec<PenSample> = Vec::with_capacity(samples.len());
+    for s in samples {
+        match out.last().map(|l| (l.x, l.y)) {
+            Some((x, y)) if s.phase == PenPhase::Move => {
+                let lerp =
+                    |a: i32, b: i32, i: u32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(i) / f64::from(n)).round() as i32;
+                out.extend((1..=n).map(|i| PenSample { x: lerp(x, s.x, i), y: lerp(y, s.y, i), ..*s }));
+            }
+            _ => out.push(*s),
+        }
+    }
     out
 }
 
@@ -156,6 +197,18 @@ pub fn enqueue(queue: &mut Vec<PenSample>, sample: PenSample) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stroke_moves_at_least_every_step() {
+        let plan = polyline(&[(0, 0), (120, 0)], 10, false, false);
+        let ms = Duration::from_millis;
+        assert_eq!(finer(&plan, ms(60), ms(8)), plan, "often enough already");
+        assert_eq!(finer(&plan, ms(3000), ms(17)).len(), 1 + 10 * 18 + 2, "a slow stroke at 60 Hz");
+        let fast = finer(&plan, ms(300), ms(8));
+        assert_eq!(fast.len(), 1 + 10 * 4 + 2);
+        assert_eq!((fast[0], fast[4], fast[40]), (plan[0], plan[1], plan[10]));
+        assert!(ms(300) / fast.len() as u32 <= ms(8) && fast.windows(2).all(|w| w[1].x >= w[0].x));
+    }
 
     #[test]
     fn queued_moves_coalesce_and_downs_ups_and_leaves_stay() {
@@ -221,13 +274,17 @@ mod tests {
 
     #[test]
     fn strokes_touch_down_move_lift_and_leave() {
-        let s = stroke((0, 0), (100, 50), 4, false, true);
+        let s = polyline(&[(0, 0), (100, 50)], 4, false, true);
         let phases: Vec<PenPhase> = s.iter().map(|p| p.phase).collect();
         use PenPhase::*;
         assert_eq!(phases, [Down, Move, Move, Move, Move, Up, Leave]);
         assert_eq!((s[2].x, s[2].y), (50, 25));
         assert_eq!((s[5].x, s[5].y), (100, 50));
         assert!(s.iter().all(|p| p.eraser && !p.button));
+        // Through a corner: one touch, no lift there.
+        let bent: Vec<_> = polyline(&[(0, 0), (10, 0), (10, 10)], 1, false, false).iter().map(|p| (p.x, p.y, p.phase)).collect();
+        assert_eq!(bent, [(0, 0, Down), (10, 0, Move), (10, 10, Move), (10, 10, Up), (10, 10, Leave)]);
+        assert!(polyline(&[], 4, false, false).is_empty());
         assert_eq!(tap(5, 6, true, false).iter().map(|p| p.phase).collect::<Vec<_>>(), [Down, Up, Leave]);
     }
 }

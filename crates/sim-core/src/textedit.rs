@@ -47,15 +47,15 @@ impl TypeMode {
             "keys" => Ok(Self::Keys),
             "paste" => Ok(Self::Paste),
             "auto" => Ok(Self::Auto),
-            other => Err(format!("`mode` is keys, paste or auto, not {other:?}")),
+            other => Err(format!("`mode` is keys, paste or auto (Android: ime or ime_keys too), not {other:?}")),
         }
     }
 
     /// Whether `text` can be entered this way at all: `keys` needs a US key for every character.
     /// Callers check before an action that must not run when the text then fails (a clear).
     pub fn check(self, text: &str) -> Result<(), String> {
-        match (self, text.chars().find(|&c| crate::hid::keystroke(c).is_none())) {
-            (Self::Keys, Some(c)) => Err(format!("no key for {c:?} on the US layout")),
+        match (self, text.chars().position(|c| crate::hid::keystroke(c).is_none())) {
+            (Self::Keys, Some(i)) => Err(crate::hid::no_key_message(i + 1)),
             _ => Ok(()),
         }
     }
@@ -321,6 +321,22 @@ pub fn focused_text(answer: &str) -> Result<String, String> {
     focused_text_with_hint(dump, ime_hint(ime).as_deref())
 }
 
+/// The focused field's text in an observe frame of Android's reader, for [`clear_rest`]: `None` with no
+/// focused node in it. An empty field showing its hint is empty; a password field is an error, as
+/// in [`focused_text_with_hint`].
+pub fn focused_text_in(frame: &crate::a11y::wire::ObserveFrame) -> Option<Result<String, String>> {
+    let focus = frame.focus.as_ref()?;
+    let root = frame.windows.iter().find(|w| w.id == focus.window)?.root.as_ref()?;
+    let node = root.walk().into_iter().find(|n| n.key == focus.node)?;
+    let flagged = |name: &str| node.native.get("flags").and_then(|f| f.as_array()).is_some_and(|f| f.iter().any(|f| f == name));
+    if flagged("password") {
+        return Some(Err("the focused field is a password field, whose text reads masked".into()));
+    }
+    let text = node.native.get("text").and_then(|t| t.as_str()).unwrap_or_default();
+    let hint = flagged("showing_hint") || node.hint.as_deref().is_some_and(|h| !h.is_empty() && h == text);
+    Some(Ok(if hint { String::new() } else { text.to_owned() }))
+}
+
 /// The served field's hint in `dumpsys input_method` (its `mCurrentTextBoxAttribute`'s
 /// `hintText`), `None` with no served field or no hint.
 pub fn ime_hint(ime: &str) -> Option<String> {
@@ -485,11 +501,37 @@ pub fn ios_select_events(extent: Extent, count: u32) -> Vec<KeyEvent> {
     out
 }
 
-/// Empties the focused field on an iOS device (#2435): Cmd+A, then Backspace. An empty field
-/// selects nothing and Backspace deletes nothing.
-pub fn ios_clear_events() -> Vec<KeyEvent> {
-    let mut out = ios_select_events(Extent::All, 1);
-    tap(&mut out, KEY_BACKSPACE);
+/// Selects all of the focused field on an iOS device: Cmd+A, or where `a_types_a` says the keyboard
+/// has another letter on the US layout's A key (#4851: Cmd+A is Cmd+Q on a French one, which closes
+/// the app), Cmd+Down to the end, then Cmd+Shift+Up to the start. The arrows are where they are on
+/// every layout. The chords go [`IOS_CHORD_GAP`] apart.
+pub fn ios_select_all(a_types_a: bool) -> Vec<Vec<KeyEvent>> {
+    if a_types_a {
+        return vec![ios_select_events(Extent::All, 1)];
+    }
+    [(&[KEY_LEFT_GUI][..], KEY_DOWN), (&[KEY_LEFT_GUI, KEY_LEFT_SHIFT][..], KEY_UP)]
+        .into_iter()
+        .map(|(mods, key)| {
+            let mut chord: Vec<KeyEvent> = mods.iter().map(|&usage| KeyEvent { usage, direction: Direction::Down }).collect();
+            tap(&mut chord, key);
+            chord.extend(mods.iter().rev().map(|&usage| KeyEvent { usage, direction: Direction::Up }));
+            chord
+        })
+        .collect()
+}
+
+/// The wait between two of [`ios_select_all`]'s chords: sent at once, a page just loaded in Safari
+/// moved to the end and dropped the selection back to the start (1 of 3, iOS 27.2, #4851).
+pub const IOS_CHORD_GAP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What deletes the text [`ios_select_all`] selected, before `text` is entered: a Backspace, or
+/// nothing where `text` starts with a character that takes the selection's place itself (#4851).
+/// An empty field selects nothing and Backspace deletes nothing.
+pub fn ios_delete_selected(text: &str) -> Vec<KeyEvent> {
+    let mut out = Vec::new();
+    if text.chars().next().is_none_or(char::is_control) {
+        tap(&mut out, KEY_BACKSPACE);
+    }
     out
 }
 
@@ -535,9 +577,19 @@ mod tests {
     }
 
     #[test]
+    fn a_character_with_no_key_is_named_by_position_never_by_value() {
+        // A made-up password with one character the US layout lacks.
+        let err = TypeMode::Keys.check("hunter2\u{fc}-SECRET").expect_err("no key");
+        assert_eq!(err, "character 8 has no key on the US layout");
+        for leak in ["\u{fc}", "fc", "252", "U+", "SECRET", "hunter"] {
+            assert!(!err.contains(leak), "the error repeats typed text");
+        }
+    }
+
+    #[test]
     fn keys_mode_checks_for_a_key_per_character() {
         assert_eq!(TypeMode::Keys.check("Hi!\n"), Ok(()));
-        assert!(TypeMode::Keys.check("a\u{e9}").expect_err("no key").contains("no key for"));
+        assert!(TypeMode::Keys.check("a\u{e9}").expect_err("no key").contains("has no key on the US layout"));
         assert_eq!(TypeMode::Paste.check("a\u{e9}"), Ok(()));
         assert_eq!(TypeMode::Auto.check("a\u{e9}"), Ok(()));
     }
@@ -943,6 +995,30 @@ mod tests {
         assert_eq!(focused_text(&dump(&[nested.to_owned()])), Ok("inner".into()));
     }
 
+    /// The reader's own frame says what the focused field holds (#4865).
+    #[test]
+    fn the_focused_field_is_read_from_the_readers_frame() {
+        use crate::a11y::wire::ObserveFrame;
+        let frame = |text: &str, hint: Option<&str>, flags: &[&str]| {
+            let field = serde_json::json!({"key": "f", "role": "text_field", "hint": hint, "native": {"text": text, "flags": flags}});
+            ObserveFrame::from_value(&serde_json::json!({
+                "wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e", "seq": 1, "captured_ns": 0,
+                "device_uptime_ms": 0, "source": "uiautomation", "read_ms": 0, "displays": [], "focus": {"window": 3, "node": "f"},
+                "windows": [{"id": 3, "kind": "app", "pid": 1, "app": "a", "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "display": 0,
+                    "layer": 1, "active": true, "focused": true, "title": null, "pip": false, "hash": "0",
+                    "root": {"key": "r", "role": "group", "children": [field]}}]
+            }))
+            .expect("frame")
+        };
+        assert_eq!(focused_text_in(&frame("hello", Some("Email"), &["editable"])), Some(Ok("hello".into())));
+        assert_eq!(focused_text_in(&frame("Email", Some("Email"), &[])), Some(Ok(String::new())));
+        assert_eq!(focused_text_in(&frame("Your email", None, &["showing_hint"])), Some(Ok(String::new())));
+        assert!(focused_text_in(&frame("•••", None, &["password"])).expect("a field").is_err());
+        let mut none = frame("x", None, &[]);
+        none.focus = None;
+        assert_eq!(focused_text_in(&none), None);
+    }
+
     #[test]
     fn with_no_hint_from_the_input_method_the_dumps_hint_attribute_counts() {
         let shows_hint = format!("{}\n{IME_MARK}\n", dump(&[node("To", true, r#" hint="To""#)]));
@@ -1017,11 +1093,16 @@ mod tests {
     }
 
     #[test]
-    fn ios_clears_with_cmd_a_then_backspace() {
-        assert_eq!(
-            shape(&ios_clear_events()),
-            [(KEY_LEFT_GUI, true), (KEY_A, true), (KEY_A, false), (KEY_LEFT_GUI, false), (KEY_BACKSPACE, true), (KEY_BACKSPACE, false)]
-        );
-        assert_eq!(ios_clear_events(), crate::node_text::select_all_delete(), "the same chord act's clear_text sends");
+    fn ios_selects_all_with_cmd_a_or_the_arrows_then_deletes_unless_the_text_replaces_it() {
+        assert_eq!(ios_select_all(true), [ios_select_events(Extent::All, 1)]);
+        assert_eq!(shape(&ios_select_all(true).concat()), [(KEY_LEFT_GUI, true), (KEY_A, true), (KEY_A, false), (KEY_LEFT_GUI, false)]);
+        assert_eq!(ios_select_all(false).len(), 2, "two chords, a gap apart");
+        let by_arrows = shape(&ios_select_all(false).concat());
+        let pressed: Vec<u32> = by_arrows.iter().filter(|&&(_, down)| down).map(|&(usage, _)| usage).collect();
+        assert_eq!(pressed, [KEY_LEFT_GUI, KEY_DOWN, KEY_LEFT_GUI, KEY_LEFT_SHIFT, KEY_UP], "no letter");
+        assert_eq!(pressed.len() * 2, by_arrows.len(), "every key is released");
+        for (text, deletes) in [("", true), ("\n", true), ("\u{8}a", true), ("a\n", false), ("\u{e9}", false)] {
+            assert_eq!(shape(&ios_delete_selected(text)).contains(&(KEY_BACKSPACE, true)), deletes, "{text:?}");
+        }
     }
 }

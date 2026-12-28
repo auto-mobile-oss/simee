@@ -31,7 +31,8 @@ impl Bounds {
 pub struct Activity {
     /// `com.example.app/.MainActivity`, as `dumpsys` prints it.
     pub component: String,
-    /// Its place in the task's stack: 0 is the root, the highest is the top.
+    /// Its place in the task's stack: 0 is the root, the highest is the top. `dumpsys` counts from 0 in
+    /// each half of a split task; here the halves are one stack (#5137).
     pub index: u32,
 }
 
@@ -131,7 +132,32 @@ struct Evidence {
     user: Option<u32>,
     affinity: Option<String>,
     component: Option<String>,
-    activities: Vec<Activity>,
+    activities: Vec<Seen>,
+}
+
+/// An activity record as the dump lists it, topmost first.
+struct Seen {
+    /// The record's identity: a later section lists the same one again.
+    record: String,
+    component: String,
+    index: u32,
+    /// `rootOfTask=true`.
+    root: bool,
+}
+
+/// A task's activities, bottom to top. Two records with one index are of different task fragments
+/// (a split or embedded task), and there the dump's own order is all that says which is above.
+fn stack(mut seen: Vec<Seen>) -> Vec<Activity> {
+    let mut indexes: Vec<u32> = seen.iter().map(|a| a.index).collect();
+    indexes.sort_unstable();
+    if indexes.windows(2).all(|w| w[0] != w[1]) {
+        seen.sort_by_key(|a| a.index);
+        return seen.into_iter().map(|a| Activity { component: a.component, index: a.index }).collect();
+    }
+    seen.reverse();
+    // `sort_by_key` keeps the order of the others.
+    seen.sort_by_key(|a| !a.root);
+    seen.into_iter().zip(0..).map(|(a, index)| Activity { component: a.component, index }).collect()
 }
 
 #[derive(Default)]
@@ -160,7 +186,8 @@ static CONFIG_MODE: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*CurrentConfigura
 static CHILD_BULLET: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*\*\s"));
 // `Hist  #0: ActivityRecord{2b2ce0f u0 com.example/.Main t61}`; API 33 closes the component's
 // brace before the task id: `ActivityRecord{a9cf40f u0 com.example/.Main} t8}`.
-static HIST: LazyLock<Regex> = LazyLock::new(|| re(r"Hist\s+#(\d+):\s+ActivityRecord\{\S+\s+u\d+\s+([^\s}]+)([^\n]*\})"));
+static HIST: LazyLock<Regex> = LazyLock::new(|| re(r"Hist\s+#(\d+):\s+ActivityRecord\{(\S+)\s+u\d+\s+([^\s}]+)([^\n]*\})"));
+static ROOT_OF_TASK: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*rootOfTask=true\b"));
 static TASK_TOKEN: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|[\s}])t(\d+)(?:[\s}]|$)"));
 static RESUMED: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?:topResumedActivity|mResumedActivity|ResumedActivity)[=:]\s*(?:ActivityRecord)?\{\S+\s+u\d+\s+([^\s}]+)([^\n]*)")
@@ -193,11 +220,13 @@ pub fn parse(dump: &str) -> Tasks {
     let mut evidence: HashMap<u32, Evidence> = HashMap::new();
     let (mut root, mut current, mut own_fields) = (None::<RootTask>, None::<u32>, false);
     let mut resumed: Option<(String, Option<u32>)> = None;
+    // The record whose fields the lines are.
+    let mut listed: Option<(u32, String)> = None;
 
     for line in dump.lines() {
         if line.starts_with(|c: char| !c.is_whitespace()) {
             // A top-level section ends every scope.
-            (root, current) = (None, None);
+            (root, current, listed) = (None, None, None);
             continue;
         }
         if resumed.is_none()
@@ -228,17 +257,25 @@ pub fn parse(dump: &str) -> Tasks {
             continue;
         }
         if let Some(c) = HIST.captures(line) {
-            let owner = TASK_TOKEN.captures(&c[3]).and_then(|t| t[1].parse().ok()).or(current);
+            let owner = TASK_TOKEN.captures(&c[4]).and_then(|t| t[1].parse().ok()).or(current);
             if let (Some(owner), Ok(index)) = (owner, c[1].parse::<u32>()) {
                 if !evidence.contains_key(&owner) {
                     order.push(owner);
                 }
                 let e = evidence.entry(owner).or_default();
-                if !e.activities.iter().any(|a| a.index == index) {
-                    e.activities.push(Activity { component: c[2].to_owned(), index });
+                if !e.activities.iter().any(|a| a.record == c[2]) {
+                    e.activities.push(Seen { record: c[2].to_owned(), component: c[3].to_owned(), index, root: false });
                 }
+                listed = Some((owner, c[2].to_owned()));
             }
             own_fields = false;
+            continue;
+        }
+        if ROOT_OF_TASK.is_match(line)
+            && let Some((owner, record)) = &listed
+            && let Some(a) = evidence.get_mut(owner).and_then(|e| e.activities.iter_mut().find(|a| a.record == *record))
+        {
+            a.root = true;
             continue;
         }
         if CHILD_BULLET.is_match(line) {
@@ -269,13 +306,12 @@ pub fn parse(dump: &str) -> Tasks {
     }
 
     let resumed_task = resumed.as_ref().and_then(|(component, id)| {
-        id.or_else(|| order.iter().copied().find(|t| evidence[t].activities.last().is_some_and(|a| &a.component == component)))
+        id.or_else(|| order.iter().copied().find(|t| evidence[t].activities.iter().any(|a| &a.component == component)))
     });
     let tasks = order
         .into_iter()
         .filter_map(|id| {
-            let mut e = evidence.remove(&id)?;
-            e.activities.sort_by_key(|a| a.index);
+            let e = evidence.remove(&id)?;
             Some(Task {
                 id,
                 user: e.user,
@@ -283,7 +319,7 @@ pub fn parse(dump: &str) -> Tasks {
                 root_activity: e.component,
                 mode: e.header_mode.or(e.root_task_mode).or(e.activity_mode),
                 bounds: e.resolved.or(e.override_bounds).or(e.root_task_bounds).or(e.activity_bounds),
-                activities: e.activities,
+                activities: stack(e.activities),
                 resumed: resumed_task == Some(id),
             })
         })
@@ -415,6 +451,23 @@ Display #0 (activities from top to bottom):
         assert_eq!(ids, [10, 9, 8, 6], "{tasks:?}");
         assert_eq!(tasks.get(6).and_then(Task::package), Some("com.google.android.apps.nexuslauncher"));
         assert!(tasks.tasks.iter().all(|t| !t.activities.is_empty()));
+    }
+
+    #[test]
+    fn both_halves_of_a_split_task_are_listed_over_its_root() {
+        // #5137: task 9 holds two task fragments, each with a `Hist #0`.
+        let tasks = parse(include_str!("../testdata/foreground/activities-api34.txt"));
+        let t = tasks.get(9).expect("the settings task");
+        let stack: Vec<(&str, u32)> = t.activities.iter().map(|a| (a.component.as_str(), a.index)).collect();
+        assert_eq!(
+            stack,
+            [("com.android.settings/.homepage.DeepLinkHomepageActivity", 0), ("com.android.settings/.Settings$WifiSettingsActivity", 1)]
+        );
+        assert_eq!(t.start_component(), Some("com.android.settings/.homepage.DeepLinkHomepageActivity"));
+        assert!(tasks.tasks.iter().filter(|t| t.id != 9).all(|t| t.activities.iter().zip(0..).all(|(a, i)| a.index == i)));
+        // A root listed above the other half is still the root.
+        let dump = "Display #0 (activities from top to bottom):\n  * Task{a #5 type=standard A=1:x U=0 mode=fullscreen sz=2}\n    * Hist  #0: ActivityRecord{1 u0 x/.Root t5}\n        rootOfTask=true task=Task{a #5}\n    * Hist  #0: ActivityRecord{2 u0 x/.Side t5}\n        rootOfTask=false task=Task{a #5}\n";
+        assert_eq!(parse(dump).get(5).and_then(Task::start_component), Some("x/.Root"));
     }
 
     #[test]

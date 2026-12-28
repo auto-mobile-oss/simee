@@ -1,6 +1,7 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_app_module(
     package = "dev.jasonpearson.automobile.ctrlproxy",
     application_id = "dev.jasonpearson.automobile.ctrlproxy",
@@ -8,16 +9,15 @@ android_app_module(
     serialization = True,
     build_config = True,
     opt_ins = ["dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi"],
-    # Tests that read other modules' sources, found by walking up to settings.gradle.kts.
+    # Tests that read other modules' sources.
     test_data = [
-        "//ondevice/android:settings.gradle.kts",
         "//ondevice/android/auto-mobile-sdk:main_files",
         "//ondevice/android/protocol:main_files",
         "//ondevice/android/prototype-compose:main_files",
         "//ondevice/android/prototype-saved:main_files",
     ],
     robolectric_sdks = [24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35],
-    # Gradle's friend paths: the tests see the prototype modules' internals.
+    # The tests see the prototype modules' internals.
     test_associates = [
         "//ondevice/android/prototype-compose",
         "//ondevice/android/prototype-saved",
@@ -29,6 +29,7 @@ android_app_module(
         "//ondevice/android/prototype-compose",
         "//ondevice/android/prototype-saved",
         "@maven//:androidx_compose_ui_ui_test_junit4",
+        "@maven//:com_google_guava_guava",
         "@maven//:com_squareup_okhttp3_mockwebserver3",
         "@maven//:io_ktor_ktor_client_cio",
         "@maven//:io_ktor_ktor_client_content_negotiation",
@@ -45,6 +46,7 @@ android_app_module(
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
         "//ondevice/android/prototype-saved",
+        "//ondevice/android/prototype-video-media3",
         "@maven//:androidx_activity_activity_compose",
         "@maven//:androidx_compose_foundation_foundation",
         "@maven//:androidx_compose_material3_material3",
@@ -71,5 +73,19 @@ android_app_module(
         "@maven//:io_ktor_ktor_server_websockets",
         "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+# The accessibility service never carries a map renderer or its native library (#4098).
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":lib",
+    forbidden_groups = ["org.maplibre.gl"],
+    modules = [
+        "//ondevice/android/auto-mobile-sdk",
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-saved",
+        "//ondevice/android/prototype-video-media3",
     ],
 )
