@@ -31,6 +31,7 @@ on:
       - "crates/emu-sparse/**"
       - "crates/sim-android/**"
       - "crates/sim-api/**"
+      - "crates/sim-api-record/**"
       - "crates/sim-api-core/**"
       - "crates/sim-prefs-links/**"
       - "crates/sim-api-camera/**"

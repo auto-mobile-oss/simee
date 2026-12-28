@@ -22,14 +22,50 @@ use sha2::Digest as _;
 /// The SHA-256 of `parts`, each its name and bytes with their lengths before them (so moving bytes
 /// between parts changes it), as lowercase hex.
 pub fn digest(parts: &[(&str, &[u8])]) -> String {
-    let mut h = sha2::Sha256::new();
+    let mut h = Hasher::default();
     for (name, bytes) in parts {
-        h.update((name.len() as u64).to_le_bytes());
-        h.update(name.as_bytes());
-        h.update((bytes.len() as u64).to_le_bytes());
-        h.update(bytes);
+        h.part(name, bytes);
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    h.finish()
+}
+
+/// How much of a file [`Hasher::part_from`] holds at a time.
+const CHUNK: usize = 1 << 20;
+
+/// [`digest`] a part at a time, for a part too large to hold (an app's executable, #5636).
+#[derive(Default)]
+pub struct Hasher(sha2::Sha256);
+
+impl Hasher {
+    fn head(&mut self, name: &str, len: u64) {
+        self.0.update((name.len() as u64).to_le_bytes());
+        self.0.update(name.as_bytes());
+        self.0.update(len.to_le_bytes());
+    }
+
+    pub fn part(&mut self, name: &str, bytes: &[u8]) {
+        self.head(name, bytes.len() as u64);
+        self.0.update(bytes);
+    }
+
+    /// The part `name` with the `len` bytes `from` gives, a megabyte in memory at a time. An error
+    /// when it gives fewer: a file cut short meanwhile has no digest.
+    pub fn part_from(&mut self, name: &str, len: u64, from: &mut impl std::io::Read) -> std::io::Result<()> {
+        self.head(name, len);
+        let mut chunk = vec![0; CHUNK.min(usize::try_from(len).unwrap_or(CHUNK))];
+        let mut left = len;
+        while left > 0 {
+            let n = chunk.len().min(usize::try_from(left).unwrap_or(CHUNK));
+            from.read_exact(&mut chunk[..n])?;
+            self.0.update(&chunk[..n]);
+            left -= n as u64;
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> String {
+        self.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 /// What simee installed of one app on one device.
@@ -312,6 +348,38 @@ mod tests {
     use super::*;
 
     const STRINGS: &[&str] = &["versionCode", "android", "manifest", "package", "com.example.app"];
+
+    /// Gives `left` bytes and keeps the largest read asked of it.
+    struct Counted {
+        left: usize,
+        largest: usize,
+    }
+
+    impl std::io::Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.largest = self.largest.max(buf.len());
+            // Fewer than asked for, as a file may.
+            let n = buf.len().min(self.left).min(300_000);
+            buf[..n].fill(7);
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_part_read_in_pieces_has_the_digest_of_the_whole() {
+        for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 5] {
+            let mut from = Counted { left: len, largest: 0 };
+            let mut h = Hasher::default();
+            h.part("a", b"x");
+            h.part_from("exe", len as u64, &mut from).expect("read");
+            h.part("b", b"y");
+            assert_eq!(h.finish(), digest(&[("a", b"x"), ("exe", &vec![7; len]), ("b", b"y")]), "{len} bytes");
+            assert!(from.largest <= CHUNK, "{len} bytes: {} at once", from.largest);
+        }
+        let mut short = Counted { left: 5, largest: 0 };
+        assert!(Hasher::default().part_from("exe", 6, &mut short).is_err(), "a file cut short");
+    }
 
     #[test]
     fn the_manifest_package_in_utf8_and_utf16_pools() {

@@ -84,8 +84,16 @@ use queue::{Halt, Turn};
 use request::{Request, Underway};
 pub(crate) use state::goldens;
 
-pub(crate) const METHODS: &[&str] =
-    &["requirement_resolve", "session_open", "session_close", "session_heartbeat", "session_status", "session_watch", "sessions"];
+pub(crate) const METHODS: &[&str] = &[
+    "requirement_resolve",
+    "session_open",
+    "session_close",
+    "session_heartbeat",
+    "session_token",
+    "session_status",
+    "session_watch",
+    "sessions",
+];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -211,6 +219,12 @@ fn note_lost(store: &Store, r: &Record, now_ms: u64) {
     if let Err(e) = crate::device_incidents::session_lost(&dir, &r.device, snapshot, opened, now_ms) {
         sim_core::serve_log::warn("sim_api", &format!("simee: the incident of session {} can't be written: {e}", r.session));
     }
+}
+
+/// The devices open sessions have, each with its session.
+pub(crate) fn open_devices(state: &Path) -> Result<Vec<(String, String)>, String> {
+    let open = Store::new(state).read()?.into_iter().filter(|r| r.state == State::Open);
+    Ok(open.map(|r| (r.device, r.session)).collect())
 }
 
 /// How many sessions the store in `state` has on record in each state.
@@ -616,7 +630,7 @@ fn open_session(
     if p.get("mcp").is_some_and(|m| !m.is_null()) {
         return Err(refuse(
             Code::InvalidRequirement,
-            "`mcp` asks for a session-scoped MCP endpoint, which only `simee mcp --http` serves: open the session through its tool",
+            "`mcp` asks for a session-scoped MCP endpoint, which this server has no listener for: open the session through `simee serve --mcp-http ADDR` or `simee mcp --http`",
         ));
     }
     let wire = p
@@ -1345,6 +1359,24 @@ pub(crate) fn enter(method: &str, p: &Value) -> Result<Option<InCall<'static>>, 
     Ok(call)
 }
 
+/// After a call that failed: when it carried a session's `owner` and says its device isn't there, the
+/// open sessions' devices are looked at, so a lost one ends its session (and the session's token) now
+/// and not when its idle window is over, which a client that tries again would keep moving.
+pub(crate) fn after_failed(t: &mut dyn Methods, p: &Value, error: &str) {
+    if p.get("owner").and_then(Value::as_str).is_some_and(|o| o.starts_with(OWNER))
+        && let Some(state) = crate::state_dir()
+    {
+        look_after(t, &Store::new(&state), error);
+    }
+}
+
+fn look_after(t: &mut dyn Methods, store: &Store, error: &str) {
+    let code = sim_core::error_detail::classify(error).code;
+    if matches!(code, "device_lost" | "device_not_booted" | "device_not_found") {
+        feed::look(t, store);
+    }
+}
+
 /// Releases sessions on time in this process from now on (a server's; [`watch`]).
 pub(crate) fn watch_sessions() {
     watch::start();
@@ -1622,6 +1654,14 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "session_close" => close(s, &state, p, unix_now_ms()),
         "session_heartbeat" => heartbeat(&state, p, unix_now_ms()),
+        // The front with the MCP listener answers it (`crate::mcp_front`): here there is none.
+        "session_token" if str_param(p, "session").is_none() => {
+            Err("missing `session`: session_token needs the session the token is for".into())
+        }
+        "session_token" => Err(refuse(
+            Code::InvalidRequirement,
+            "`session_token` is answered by the server whose MCP listener serves the session: `simee serve --mcp-http ADDR` or `simee mcp --http`",
+        )),
         "session_status" => status(s, &state, p, unix_now_ms()),
         "session_watch" => feed::call(s, &Store::new(&state), p),
         "sessions" => list(s, &state, p, unix_now_ms()),

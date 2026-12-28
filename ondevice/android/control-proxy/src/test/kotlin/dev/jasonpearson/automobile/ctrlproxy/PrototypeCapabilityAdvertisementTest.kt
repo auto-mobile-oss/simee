@@ -101,6 +101,7 @@ class PrototypeCapabilityAdvertisementTest {
         "prototype_platform_auth_v1",
         "prototype_platform_battery_v1",
         "prototype_platform_ble_v1",
+        "prototype_platform_commerce_v1",
         "prototype_platform_connectivity_v1",
         "prototype_platform_haptics_v1",
         "prototype_platform_links_v1",
@@ -129,6 +130,8 @@ class PrototypeCapabilityAdvertisementTest {
       ),
       commands(answered) - commands(overlay),
     )
+    // So is the voice note recorder (#4055), and only there.
+    assertFalse("prototype_platform_audioRecorder_v1" in commands(answered))
     assertFalse("prototype_platform_permissions_v1" in commands(overlay))
     // The overlay posts as CtrlProxy.
     assertTrue("prototype_platform_notifications_v1" in commands(overlay))

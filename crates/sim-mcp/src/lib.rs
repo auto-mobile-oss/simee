@@ -41,6 +41,7 @@ mod keeper;
 pub mod outputs;
 pub mod policy;
 pub mod prompts;
+pub mod prototype_exports;
 pub mod prototype_guide;
 pub mod resources;
 pub mod rpc;

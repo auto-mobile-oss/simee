@@ -12,6 +12,8 @@ pub const MAX_MEDIA_BYTES: u64 = 67_108_864;
 pub const MAX_CAPTION_BYTES: u64 = 262_144;
 /// The most bytes of an image that becomes a device media item ([`Outgoing::begin_item`]).
 pub const MAX_ITEM_IMAGE_BYTES: u64 = 33_554_432;
+/// The most bytes of a voice note, or of audio a host puts on a device as an item.
+pub const MAX_ITEM_AUDIO_BYTES: u64 = 33_554_432;
 /// The most media files a device holds, sent and on their way, and their bytes together.
 pub const MAX_COUNT: usize = 16;
 pub const MAX_TOTAL_BYTES: u64 = 134_217_728;
@@ -113,11 +115,12 @@ fn max_bytes(mime: &str) -> Option<u64> {
     }
 }
 
-/// [`max_bytes`] of a file that becomes a device media item: a picture or a video.
+/// [`max_bytes`] of a file that becomes a device media item: a picture, a video or a voice note.
 fn max_item_bytes(mime: &str) -> Option<u64> {
     match mime {
         "image/png" | "image/jpeg" | "image/webp" => Some(MAX_ITEM_IMAGE_BYTES),
         "video/mp4" | "video/webm" => Some(MAX_MEDIA_BYTES),
+        "audio/mp4" | "audio/mpeg" | "audio/ogg" => Some(MAX_ITEM_AUDIO_BYTES),
         _ => None,
     }
 }

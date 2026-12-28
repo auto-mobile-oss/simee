@@ -32,11 +32,12 @@ pub(crate) fn image_references(spec: &Value) -> Vec<String> {
     References::of(spec).images
 }
 
-/// The images and fonts `spec` names.
+/// The images, fonts and media files `spec` names.
 pub(crate) fn asset_references(spec: &Value) -> Vec<String> {
     let references = References::of(spec);
     let mut all = references.images;
     all.extend(references.fonts);
+    all.extend(references.media);
     dedupe(&mut all);
     all
 }

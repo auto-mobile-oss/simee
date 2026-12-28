@@ -254,7 +254,7 @@ removes again, and names what is missing. Its `volumes` rows (in `--json`) have 
 
 | Missing there | What happens |
 |---|---|
-| Clones | A device made from another copies its disks: slower, and it takes the space |
+| Clones | A device made from another copies its disks: slower, and it takes the space. `doctor` gives the size of the largest device there and about how long a copy of it takes |
 | Holes (exFAT, HFS+) | Every disk takes its full size at once |
 | Giving space back | Works; what a device frees stays taken |
 | File locks | `emu` starts no device there, because two emulators could corrupt its disks |
@@ -272,6 +272,8 @@ Which file systems have what, tested by `scripts/check-volumes.sh`:
 | exFAT | no | no | yes | no | no |
 
 Run the devices of a network drive from one machine only.
+
+`scripts/ci/storage-boot.sh` boots a device on ext4, then moves it with `simee relocate` to XFS and to exFAT and boots it there.
 
 ## A volume that moves to another host
 
@@ -337,7 +339,8 @@ time was small or none. Boot one at a time on such a disk (`--concurrency 1`), a
 neither were iOS simulators on a slow disk.
 
 By default a guest's `fsync` doesn't wait for the drive, so a slow disk costs it nothing. With `emu -disk-cache fsync` it does:
-boots take about as long, but an app that syncs many small files waits for the disk each time.
+boots take about as long, but an app that syncs many small files waits for the disk each time. The default has a price when the
+host dies: [farm.md](farm.md#with-no-notice).
 
 To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
 

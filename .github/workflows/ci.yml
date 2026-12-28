@@ -594,7 +594,7 @@ jobs:
         run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads "$TEST_THREADS"
       # The pull request's build (same packages, targets and features), so the entry this job saves
       # holds what pull requests build (docs/build.md "A fresh entry on every push to main").
-      - run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8 -E 'package(=simee-encode) + package(=simee-camera) + package(=simee-netshape) + package(=simee-mcp) + package(=simee-api) + package(=simee)'
+      - run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8 -E 'package(=simee-encode) + package(=simee-camera) + package(=simee-netshape) + package(=simee-mcp) + package(=simee-api) + package(=simee-api-record) + package(=simee)'
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
@@ -765,7 +765,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
         if: steps.scope.outputs.run == 'true'
-      - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api -p simee-api-stream -p simee-camera --cargo-profile ci --hide-progress-bar --test-threads 8
+      - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api -p simee-api-record -p simee-api-stream -p simee-camera --cargo-profile ci --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
@@ -776,7 +776,7 @@ jobs:
         run: |
           m="$RUNNER_TEMP/prune"
           du -sm target | sed 's/^/target before the trim, MB: /'
-          cargo test --no-run --locked -p simee-netshape -p simee-mcp -p simee-api -p simee-api-stream -p simee-camera --profile ci --message-format=json > "$m.1.json"
+          cargo test --no-run --locked -p simee-netshape -p simee-mcp -p simee-api -p simee-api-record -p simee-api-stream -p simee-camera --profile ci --message-format=json > "$m.1.json"
           ci-setup prune --profile-dir target/ci "$m.1.json"
           du -sm target | sed 's/^/target after the trim, MB: /'
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
@@ -1228,8 +1228,8 @@ jobs:
         run: >-
           scripts/ci/lint-beside-tests.sh
           'cargo check --workspace --locked'
-          'cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings'
-          -- cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
+          'cargo clippy --locked -p simee-encode -p simee-api -p simee-api-record --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings'
+          -- cargo test --locked -p simee-encode -p simee-api -p simee-api-record --features simee-encode/openh264,simee-api/openh264
         env:
           CARGO_PROFILE_DEV_DEBUG: false
 
@@ -1719,7 +1719,7 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.152
-      - run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
+      - run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api -p simee-api-record --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() }}
         run: scripts/ci/flaky-report.sh
       # The desktop (its own workspace) builds for Intel too; `lint-test` builds it on Apple silicon.

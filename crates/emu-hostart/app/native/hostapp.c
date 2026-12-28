@@ -7,8 +7,19 @@
 //
 // No jni.h, which would take a JDK: the few functions used are named by their place in JNI's function table, which
 // the JNI specification fixes.
+#include <dlfcn.h>
 #include <stdint.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#endif
 
 typedef void *object;
 typedef struct { const char *name, *signature; void *function; } method;
@@ -35,43 +46,30 @@ static uint8_t answer(env e, object owner, const method *m, int32_t n) {
 
 static void nothing(void) {}
 
-// One function for each stub, so that it can count its calls: an app told that something worked when nothing
-// happened is this approach's main risk, and the counts say where. A stub's number is its place here.
-#define STUBS 8192
-static unsigned calls[STUBS];
-#define HIT(n) __atomic_fetch_add(&calls[n], 1, __ATOMIC_RELAXED)
-#define ONE(n) \
-  static int64_t z##n(void) { HIT(0##n); return 0; } \
-  static int64_t p##n(void) { HIT(0##n); return (int64_t)(uintptr_t)nothing; } \
-  static double d##n(void) { HIT(0##n); return 0; }
-#define NAMES(n) {(void *)z##n, (void *)p##n, (void *)d##n},
-// Octal digits, so that a stub's name is also its number.
-#define O1(m, a) m(a##0) m(a##1) m(a##2) m(a##3) m(a##4) m(a##5) m(a##6) m(a##7)
-#define O2(m, a) O1(m, a##0) O1(m, a##1) O1(m, a##2) O1(m, a##3) O1(m, a##4) O1(m, a##5) O1(m, a##6) O1(m, a##7)
-#define O3(m, a) O2(m, a##0) O2(m, a##1) O2(m, a##2) O2(m, a##3) O2(m, a##4) O2(m, a##5) O2(m, a##6) O2(m, a##7)
-#define O4(m, a) O3(m, a##0) O3(m, a##1) O3(m, a##2) O3(m, a##3) O3(m, a##4) O3(m, a##5) O3(m, a##6) O3(m, a##7)
-#define ALL(m) O4(m, 0) O4(m, 1)
-ALL(ONE)
-static void *const stubs[STUBS][3] = {ALL(NAMES)};
+// The library of the framework's missing natives (src/stubs.rs), which ART finds by their names: how often each was
+// called. An app told that something worked when nothing happened is this approach's main risk, and the counts say where.
+static const int32_t *calls;
+static int32_t stubs;
 
 // ArtMethod::data_, a native method's function: 16 bytes in on a 64-bit ART 15 and 16.
 EXPORT int64_t Java_simee_host_Natives_entry(env e, object c, int64_t art_method) { return *(int64_t *)(art_method + 16); }
 
-EXPORT uint8_t Java_simee_host_Natives_stub(env e, object c, object owner, object name, object signature, int32_t number, uint8_t pointer) {
-  if (number < 0 || number >= STUBS) return 0;
-  const char *n = GET_CHARS(e)(e, name, 0), *s = GET_CHARS(e)(e, signature, 0), *ret = s;
-  while (*ret != ')') ret++;
-  // A float's zero is a double's: the same register.
-  method m = {n, s, stubs[number][ret[1] == 'J' && pointer ? 1 : ret[1] == 'F' || ret[1] == 'D' ? 2 : 0]};
-  uint8_t took = answer(e, owner, &m, 1);
-  RELEASE_CHARS(e)(e, name, n);
-  RELEASE_CHARS(e)(e, signature, s);
-  return took;
+// Has the library at path, which ART has loaded, answer pointers with nothing.
+EXPORT uint8_t Java_simee_host_Natives_count(env e, object c, object path, int32_t n) {
+  const char *p = GET_CHARS(e)(e, path, 0);
+  void *library = dlopen(p, RTLD_NOW);
+  RELEASE_CHARS(e)(e, path, p);
+  void **pointer = library ? dlsym(library, "simee_nothing") : 0;
+  calls = library ? dlsym(library, "simee_calls") : 0;
+  if (!pointer || !calls) return 0;
+  *pointer = (void *)nothing;
+  stubs = n;
+  return 1;
 }
 
 EXPORT object Java_simee_host_Natives_calls(env e, object c) {
-  object a = NEW_INTS(e)(e, STUBS);
-  if (a) SET_INTS(e)(e, a, 0, STUBS, (const int32_t *)calls);
+  object a = NEW_INTS(e)(e, stubs);
+  if (a) SET_INTS(e)(e, a, 0, stubs, calls);
   return a;
 }
 
@@ -86,6 +84,53 @@ static int64_t now_ms(void) { return now_ns() / 1000000; }
 EXPORT uint8_t Java_simee_host_Natives_oneClock(env e, object c, object clock) {
   method m[] = {{"uptimeMillis", "()J", (void *)now_ms}, {"uptimeNanos", "()J", (void *)now_ns}, {"elapsedRealtime", "()J", (void *)now_ms}, {"elapsedRealtimeNanos", "()J", (void *)now_ns}};
   return answer(e, clock, m, 4);
+}
+
+// How long this process's other threads have run, together, in ms. Called on the main thread.
+EXPORT int64_t Java_simee_host_Natives_othersRan(env e, object c) {
+  struct timespec all, own;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &all);
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &own);
+  return (all.tv_sec - own.tv_sec) * 1000 + (all.tv_nsec - own.tv_nsec) / 1000000;
+}
+
+// Whether another thread of this process runs now or waits for a core to run on: on a busy host one with work to do may
+// get no time for a while, and othersRan doesn't move. Called on the main thread.
+EXPORT uint8_t Java_simee_host_Natives_othersReady(env e, object c) {
+  uint8_t ready = 0;
+#if defined(__APPLE__)
+  thread_act_array_t threads;
+  mach_msg_type_number_t n = 0;
+  if (task_threads(mach_task_self(), &threads, &n) != KERN_SUCCESS) return 0;
+  mach_port_t own = mach_thread_self();
+  for (mach_msg_type_number_t i = 0; i < n; i++) {
+    struct thread_basic_info info;
+    mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
+    if (!ready && threads[i] != own && thread_info(threads[i], THREAD_BASIC_INFO, (thread_info_t)&info, &size) == KERN_SUCCESS)
+      ready = info.run_state == TH_STATE_RUNNING;
+    mach_port_deallocate(mach_task_self(), threads[i]);
+  }
+  mach_port_deallocate(mach_task_self(), own);
+  vm_deallocate(mach_task_self(), (vm_address_t)threads, n * sizeof *threads);
+#else
+  // The main thread's id is the process's. A thread's state follows its name, which may hold a bracket itself.
+  DIR *threads = opendir("/proc/self/task");
+  if (!threads) return 0;
+  for (struct dirent *t; !ready && (t = readdir(threads));) {
+    char path[300], line[256];
+    if (t->d_name[0] == '.' || atoi(t->d_name) == getpid()) continue;
+    snprintf(path, sizeof path, "/proc/self/task/%s/stat", t->d_name);
+    int f = open(path, O_RDONLY | O_CLOEXEC);
+    if (f < 0) continue;
+    ssize_t got = read(f, line, sizeof line - 1);
+    close(f);
+    line[got > 0 ? got : 0] = 0;
+    const char *name = strrchr(line, ')');
+    ready = name && name[1] && name[2] == 'R';
+  }
+  closedir(threads);
+#endif
+  return ready;
 }
 
 static int64_t no_handle(env e, object c, object name) { return 0; }

@@ -31,7 +31,8 @@
 #            the newest Xcode*.app); one not in XCODE_SUPPORTED gives way to an installed supported
 #            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
 #            with each variant's simulator platform installed, and xcodegen only. With --test,
-#            also runs control-proxy's, sdk-wire's and prototype-agent's SwiftPM unit tests on the Mac.
+#            also runs control-proxy's, sdk-wire's and prototype-agent's SwiftPM unit tests on the Mac, and
+#            compiles the whole prototype agent for the simulator.
 #            --bazel builds and tests with Bazel instead (docs/bazel.md "On-device iOS"): the same
 #            apps and UI-test bundles (`ios:<variant>,...` narrows them; the prototype agent still
 #            builds as above), the SwiftPM tests as `swift_test` targets, Swift compiled
@@ -94,7 +95,7 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
 # The modules whose unit tests --test runs.
-ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-map-maplibre prototype-video-media3 prototype-saved prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
+ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-map-maplibre prototype-video-media3 prototype-saved prototype-app-shell prototype-app-shell/map protoviewer auto-mobile-sdk control-proxy"
 
 # A release signing value: the environment's $1, else the one in the user's gradle.properties, where
 # Android projects keep it.
@@ -184,7 +185,7 @@ build_android() {
     module=${apk#bazel-out/*/bin/ondevice/android/}
     module=${module%/*}
     case $module in
-      prototype-app-shell) name=prototype-app-shell-base-debug.apk ;; # its one flavor, `base`
+      prototype-app-shell) name=prototype-app-shell-base-debug.apk ;; # the template `base`; `map` is in map/
       *) name=${module//\//-}-debug.apk ;;
     esac
     cp "$root/$apk" "$out/android/$name"
@@ -231,6 +232,31 @@ write_prototype_contract() {
     "$schemas/prototype-spec-contract.json" "$schemas/prototype-platform-permissions.json"
 }
 
+# The prototype agent's Swift sources, its UIKit-free core and the UIKit half, each ended by a NUL.
+prototype_agent_swift() {
+  local src="$root/ondevice/ios/prototype-agent/Sources"
+  find "$src/AutoMobilePrototypeAgentCore" "$src/AutoMobilePrototypeAgent" -name '*.swift' -print0 | sort -z
+}
+
+# Compiles the agent for the simulator, unoptimized and unlinked, with an empty stand-in for the
+# effects: the Mac tests never see its UIKit half, and this needs no Metal Toolchain. Its contract
+# must be written.
+check_prototype_agent() {
+  local dir sdk swift=() f
+  mkdir -p "$1"
+  dir=$(cd "$1" && pwd)
+  sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+  echo 'enum PrototypeEffectsMetallib { static let base64 = "" }' >"$dir/PrototypeEffectsMetallib.swift"
+  while IFS= read -r -d '' f; do swift+=("$f"); done < <(prototype_agent_swift)
+  # Files in batches, one a core, each to an object in the directory it runs in.
+  (
+    cd "$dir"
+    xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$sdk" -swift-version 6 \
+      -warnings-as-errors -Onone -enable-batch-mode -j "$(getconf _NPROCESSORS_ONLN)" -module-name AutoMobilePrototypeAgent \
+      -parse-as-library -c "${swift[@]}" "$dir/PrototypeEffectsMetallib.swift"
+  ) >&2
+}
+
 # The prototype agent (ondevice/ios/prototype-agent, #2528), as upstream's
 # scripts/ios/prototype-agent-build.sh builds it: Loader.c and every Swift source of the agent and
 # its UIKit-free core in one module, plus the effect presets compiled to a metallib and embedded as
@@ -262,8 +288,7 @@ build_prototype_agent() {
   xcrun --sdk iphonesimulator clang -target "$target" -isysroot "$sdk" \
     -c "$src/Sources/AutoMobilePrototypeAgent/Loader.c" -o "$dir/Loader.o" >&2
   local swift=()
-  while IFS= read -r -d '' f; do swift+=("$f"); done < <(find "$src/Sources/AutoMobilePrototypeAgentCore" \
-    "$src/Sources/AutoMobilePrototypeAgent" -name '*.swift' -print0 | sort -z)
+  while IFS= read -r -d '' f; do swift+=("$f"); done < <(prototype_agent_swift)
   xcrun --sdk iphonesimulator swiftc -target "$target" -sdk "$sdk" -swift-version 6 -warnings-as-errors -O \
     -module-name AutoMobilePrototypeAgent -emit-library \
     -Xlinker -install_name -Xlinker @rpath/AutoMobilePrototypeAgent.dylib \
@@ -393,6 +418,7 @@ build_ios() {
     for pkg in sdk-wire control-proxy prototype-agent; do
       swift test --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
     done
+    check_prototype_agent "$out/ios/prototype-agent-check"
   fi
 }
 
@@ -421,6 +447,10 @@ build_ios_bazel() {
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} --xcode_version="$xcode" \
     --test_tag_filters=-simulator "${targets[@]}") >&2
+  if ((run_tests)); then
+    write_prototype_contract
+    check_prototype_agent "$out/ios/prototype-agent-check"
+  fi
   local f
   # shellcheck disable=SC2086 # BAZEL_FLAGS is a list of flags
   while IFS= read -r f; do

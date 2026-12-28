@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 use sim_core::backend::{Declared, Requested, Support};
 use sim_core::platform::Platform;
 
-use crate::params::str_param;
-
 /// (method, platform, native path, stock path). A method listed here takes
 /// `backend?(auto|native|stock)` in [`METHODS`](crate::METHODS) (a test checks both ways) and
 /// calls [`run`] on each platform listed (a dispatch test checks every result says which path
@@ -420,6 +418,11 @@ pub fn declared(method: &str, platform: Platform) -> Option<Declared> {
     })
 }
 
+/// The paths `method` runs by on `platform`: the declared ones, else native only.
+pub(crate) fn paths(method: &str, platform: Platform) -> Declared {
+    declared(method, platform).unwrap_or(Declared { native: Support::All, stock: Support::Missing, mutating: mutating(method) })
+}
+
 /// Whether `method` takes `backend` on any platform.
 pub fn is_declared(method: &str) -> bool {
     DECLARED.iter().any(|(m, _, _, _)| *m == method)
@@ -476,14 +479,7 @@ pub fn run<C, N, S>(
     native: (impl FnOnce(&mut C) -> Result<N, String>, impl FnOnce(&mut C, N) -> Result<Value, String>),
     stock: (impl FnOnce(&mut C) -> Result<S, String>, impl FnOnce(&mut C, S) -> Result<Value, String>),
 ) -> Result<Value, String> {
-    let requested = Requested::parse(str_param(p, "backend"))?;
-    let declared =
-        declared(method, platform).unwrap_or(Declared { native: Support::All, stock: Support::Missing, mutating: mutating(method) });
-    let needs_os = matches!(declared.native, Support::Since(_)) || matches!(declared.stock, Support::Since(_));
-    let version = if needs_os { os(ctx) } else { None };
-    let plan = sim_core::backend::plan(requested, &declared, version).map_err(|e| format!("{method} on {}: {e}", platform.as_str()))?;
-    let (value, report) = sim_core::backend::run(&plan, declared.mutating, ctx, native, stock)?;
-    Ok(report.stamp(value))
+    sim_api_core::backend::run(method, platform, &paths(method, platform), p, ctx, os, native, stock)
 }
 
 /// The fields of `method`'s result that legitimately differ between its two paths, which the
@@ -551,9 +547,20 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "system_alert" => &["via", "window", "key"],
         // Frame times are each encoder's own: the bytes, segments and the span differ between the paths, and so do the
         // ids, the directory and what only the native path has (a lease and a shared encoder).
-        "record_start" => {
-            &["id", "dir", "lease_token", "lease_s", "shared_encoder", "fps", "max_size", "size", "segment_s", "screen_note", "reason"]
-        }
+        "record_start" => &[
+            "id",
+            "dir",
+            "lease_token",
+            "lease_s",
+            "shared_encoder",
+            "fps",
+            "max_size",
+            "bitrate",
+            "size",
+            "segment_s",
+            "screen_note",
+            "reason",
+        ],
         "record_stop" => {
             &["id", "dir", "bytes", "span", "video", "clock", "tracks", "warnings", "origin", "created", "updated", "keep", "markers"]
         }
@@ -652,8 +659,7 @@ mod tests {
                         include_str!("host_app.rs"),
                         include_str!("host_test.rs"),
                         include_str!("android_car_prepare.rs"),
-                        include_str!("system_alert.rs"),
-                        include_str!("record/mod.rs")
+                        include_str!("system_alert.rs")
                     )
                 }
             };
@@ -664,6 +670,10 @@ mod tests {
                     Platform::Android => include_str!("android_app_state.rs"),
                 };
                 assert!(module.contains("crate::backend::run(\n        method,"), "{m} on {} doesn't call backend::run", platform.as_str());
+                continue;
+            }
+            // They run in `simee-api-record`, whose own test reads its source.
+            if matches!(*m, "record_start" | "record_stop") {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).

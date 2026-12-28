@@ -128,7 +128,7 @@ filter = '''
   | (binary_id(=simee-api) & test(=android::tests::users_and_getprop_run_stock_and_read_the_output))
   | (binary_id(=simee-api) & test(=android::tests::foreground_reads_the_resumed_activity_and_keyguard_over_adb))
   | (binary_id(=simee-api) & test(=methods::tests::the_schema_requires_what_the_dispatchers_require))
-  | (binary_id(=simee-api) & test(=record::tests::real_encoder::five_seconds_of_the_display_record_to_decodable_segments_within_a_frame_of_the_wall_time))
+  | (binary_id(=simee-api-record) & test(=tests::real_encoder::five_seconds_of_the_display_record_to_decodable_segments_within_a_frame_of_the_wall_time))
 '''
 priority = 100
 
@@ -141,7 +141,7 @@ filter = '''
   | (binary_id(=simee-encode::openh264) & test(=a_stream_and_a_recorder_share_one_real_encoder_and_both_decode_from_an_idr))
   | (binary_id(=simee::bin/simee) & test(=tests::a_screenshot_to_stdout_is_the_png_here_and_on_a_server))
   | (binary_id(=simee-api) & test(=methods::tests::results_fit_their_output_schemas))
-  | (binary_id(=simee-api) & test(=record::tests::real_encoder::a_stream_and_a_recording_on_one_device_make_one_connection_and_one_encode))
+  | (binary_id(=simee-api-record) & test(=tests::real_encoder::a_stream_and_a_recording_on_one_device_make_one_connection_and_one_encode))
   | (binary_id(=simee::cli_android) & test(=devices_are_created_listed_driven_and_deleted))
   | (binary_id(=simee-api) & test(=android_hang::tests::a_frozen_app_makes_no_stall_event_and_a_thawed_one_does))
 '''

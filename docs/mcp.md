@@ -199,7 +199,7 @@ crate:
   `exec`, `launch`, `prototype_launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `integrity`, `manufacturer_profile`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
-  `delete`, `erase`, `reset`, `device_snapshot`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
+  `delete`, `erase`, `reset`, `device_snapshot`, `shutdown`, `shutdown_all`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
   `reset_keychain`, `keychain_items` (`action: list`, its default, only reads), `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_app`, `host_test`, `build_app`, `sdk_request`,
   `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_drain`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_images` (it installs or removes system images), `relocate` (the original goes once its copy is checked), `tooling_setup`, `tooling_xcode` (`action: remove` moves an Xcode to the Trash; a pin, a list and a dry run don't), `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
@@ -515,6 +515,10 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://prototype/guide` | What a prototype spec can say: fields, nodes, actions, events, platform modules with the runtimes that serve each, limits; printed from the validator's contract, so a test fails when it drifts (`prototype`) |
 | `simee://prototype/starters/{chat,ride,band}` | Valid starter specs (a messaging app, ride-hailing, a fitness-band companion) to show with `prototype` and edit (#4062) |
 | `simee://prototype/icons{?query}` | The icon names a spec can use that contain `query`, at most 100, with how many there are in all; also read as `automobile:prototype/icons?query=…`, which the validator's unknown icon error names (`prototype`) |
+| `simee://prototype/{id}/web{?device,frame,revision}` | A prototype shown from this server, as one HTML page in a device frame (`text/html`): `frame` a frame's id (default `pixel-9`, or `iphone-16` for one shown on iOS), `revision` a kept revision (default the latest), `device` the one meant when it was shown on several (`prototype_export`, #2533) |
+| `simee://prototype/{id}/embed{?device,revision}` | The same prototype as the JSON envelope AutoMobile's web library mounts (`application/json`) |
+| `simee://prototype/{id}/compose{?device,revision}` | The same as one Kotlin file with Jetpack Compose (`text/x-kotlin`) |
+| `simee://prototype/{id}/swiftui{?device,revision}` | The same as one Swift file with SwiftUI (`text/x-swift`) |
 | `simee://devices/{device}/links` | The links the device is in (`links` with `device`); a subscription says when one goes `active`, `pending` or `broken` |
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |
@@ -551,7 +555,7 @@ not a space. `simee://device/{device}…` is read as
 A resource is served only when the server serves the tool it reads through (`processes` is the
 `debug` toolset's, `prefs_read` the `prefs` toolset's, `runtimes`, `device_types` and
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
-toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
+toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide, starters and exports the `debug` toolset's, since `prototype` and `prototype_export` are there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `simee://outputs/{id}` is served by every server, to the client that made the call.
 `resources/list` includes each device's resources that apply to it (screens for a booted device,
@@ -867,6 +871,19 @@ on http://127.0.0.1:8379/mcp` (`https://` with TLS), so several private servers 
 CI job) need no agreed ports. The TLS and non-loopback rules apply to every port in the range.
 `simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
 the server printed.
+
+### One process for the socket and MCP
+
+`simee serve --mcp-http ADDR` serves the [JSON socket](api.md) and this transport from one process: `ADDR` and every flag of
+`simee mcp --http` for the bind, TLS, tokens, OAuth, policy, audit log and tools mean the same, with the same refusals (the
+flags that limit clients limit MCP's, not the socket's, and are refused without `--mcp-http`). With no `ADDR` it is the host config's
+`mcp.http`, else 127.0.0.1:8377. `session_open {mcp: {}}` on the socket then answers a session's own
+endpoint ([mcp-safety.md](mcp-safety.md) "A token for one session's device"), and `session_close` on either front ends it.
+A session that another process ends loses its token within 2 seconds. A SIGTERM waits for the calls of both. `--pid-file`,
+`--launcher-pid` and `--orphan-idle` are `simee serve`'s own ([api.md](api.md) "Private server"): the file names the socket, the log
+names the MCP address, and an open MCP session keeps an orphaned server up as a connection does.
+
+### Readiness
 
 `GET /readyz` says whether this host can take work: 200 or 503, with `ready`'s answer (`{ready, reasons,
 capacity: {ios: {free, max}, android: {free, max}}}`) as JSON. It needs no token, so a load balancer can poll it

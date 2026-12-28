@@ -638,14 +638,17 @@ impl Sdk {
             let _ = std::fs::remove_file(part);
         }
         let at = stage::unix_secs(SystemTime::now());
-        self.record(&stage::HistoryEntry {
-            action: stage::Action::Apply,
-            package: HISTORY_PACKAGE.to_owned(),
-            from,
-            to: Some(pin.release.clone()),
-            at,
-            who: "install".to_owned(),
-        });
+        // An update of lavapipe alone keeps the renderer: no entry from a release to itself.
+        if from.as_ref() != Some(&pin.release) {
+            self.record(&stage::HistoryEntry {
+                action: stage::Action::Apply,
+                package: HISTORY_PACKAGE.to_owned(),
+                from,
+                to: Some(pin.release.clone()),
+                at,
+                who: "install".to_owned(),
+            });
+        }
         if let (true, Some((release, ..))) = (lvp_fetched, lvp) {
             let from = have.iter().find_map(|i| i.marker.lavapipe.as_ref().map(|l| l.release.clone()));
             self.record(&stage::HistoryEntry {
@@ -1001,6 +1004,8 @@ mod tests {
                 lvp_history,
                 [(None, Some("lavapipe-1".to_owned())), (Some("lavapipe-1".to_owned()), Some("lavapipe-2".to_owned()))]
             );
+            let n = sdk.history_entries().iter().filter(|h| h.package == HISTORY_PACKAGE).count();
+            assert_eq!(n, 1, "a kept renderer is not a new install");
 
             // The renderer alone: lavapipe-2's release is gone from the server.
             let (three, base) = release(&work, ("simee-2027.01.05", b"backend two"), ("lavapipe-2", b"lavapipe two"));
@@ -1039,7 +1044,17 @@ mod tests {
             assert!(!sdk.downloads().join(&good.assets[0].file).with_extension("gz.part").exists());
             assert!(sdk.history_entries().iter().all(|h| h.package != LAVAPIPE_HISTORY_PACKAGE));
             // The good pin installs from the same server.
-            sdk.install_renderer_fork(&p.pin, Some((&good, &base)), LINUX_X64, &base).expect("install");
+            let inst = sdk.install_renderer_fork(&p.pin, Some((&good, &base)), LINUX_X64, &base).expect("install");
+
+            // An update that differs from its pin leaves the installed one as it was.
+            let history = sdk.history_entries().len();
+            let (mut two, base) = release(&work, ("simee-2026.12.29", b"fork backend"), ("lavapipe-2", b"lavapipe two"));
+            two.lvp.assets[0].sha256 = "00".repeat(32);
+            let err = sdk.install_renderer_fork(&two.pin, Some((&two.lvp, &base)), LINUX_X64, &base).expect_err("sha256");
+            assert!(matches!(err, Error::Verify { what: "sha256", .. }), "{err}");
+            assert_eq!(read(inst.lib64().join(LVP_LIBRARY)), b"lavapipe one");
+            assert_eq!(installed(sdk.root()), [inst]);
+            assert_eq!(sdk.history_entries().len(), history);
             let _ = std::fs::remove_dir_all(work);
         }
 

@@ -1832,6 +1832,7 @@ class DisplayProfileResultPrevious(TypedDict):
 class DoctorResult(TypedDict):
     arch: str
     chip: Dict[str, Any]
+    directories: List[DoctorResultDirectoriesItem]
     encoder: DoctorResultEncoder
     features: List[DoctorResultFeaturesItem]
     findings: List[DoctorResultFindingsItem]
@@ -1843,6 +1844,12 @@ class DoctorResult(TypedDict):
     summary: DoctorResultSummary
     volumes: List[DoctorResultVolumesItem]
     xcode: Dict[str, Any]
+
+
+class DoctorResultDirectoriesItem(TypedDict):
+    name: str
+    path: Optional[str]
+    set_by: str
 
 
 class DoctorResultEncoder(TypedDict):
@@ -1899,6 +1906,7 @@ class DoctorResultVolumesItem(TypedDict):
     fsync: Optional[bool]
     holes: Optional[bool]
     kind: Optional[str]
+    largest_device: Optional[DoctorResultVolumesItemLargestDevice]
     locks: Optional[Union[Literal["work"], Literal["refused"], Literal["shared"]]]
     modes: Optional[bool]
     network: Optional[bool]
@@ -1908,6 +1916,12 @@ class DoctorResultVolumesItem(TypedDict):
     rename: Optional[bool]
     sockets: Optional[bool]
     uses: List[Literal["avd", "sdk", "state", "cache"]]
+    write_bytes_per_s: Optional[float]
+
+
+class DoctorResultVolumesItemLargestDevice(TypedDict):
+    bytes: float
+    name: str
 
 
 class _DragAndDropResult(TypedDict):
@@ -2053,6 +2067,7 @@ class _FailuresWatchResult(TypedDict):
 class FailuresWatchResult(_FailuresWatchResult, total=False):
     incomplete: str
     missed_possible: bool
+    rebooted: bool
 
 
 class _FailuresWatchResultFailuresItem(TypedDict):
@@ -2943,10 +2958,17 @@ class HostTestResultRuntime(TypedDict):
 class IdentityResult(TypedDict):
     app: str
     build: str
+    directories: List[IdentityResultDirectoriesItem]
     env: str
     exe: Optional[str]
     state_dir: Optional[str]
     version: str
+
+
+class IdentityResultDirectoriesItem(TypedDict):
+    name: str
+    path: Optional[str]
+    set_by: str
 
 
 class _ImeActionResult(TypedDict):
@@ -3519,6 +3541,7 @@ class _LogsWatchResult(TypedDict):
 class LogsWatchResult(_LogsWatchResult, total=False):
     missed: bool
     more: bool
+    rebooted: bool
 
 
 class LsResultItem(TypedDict):
@@ -4269,19 +4292,28 @@ class NotificationPostResult2(_NotificationPostResult2, total=False):
 
 class NotificationPostResultNotification(TypedDict):
     actions: List[str]
+    big_text: Optional[str]
     bundle_id: str
     channel: Optional[str]
     clearable: bool
+    conversation_title: Optional[str]
+    entries: List[NotificationPostResultNotificationEntriesItem]
     group_summary: bool
     id: float
     importance: Optional[float]
     key: str
+    lines: List[str]
     ongoing: bool
     picture: bool
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+
+
+class NotificationPostResultNotificationEntriesItem(TypedDict):
+    sender: Optional[str]
+    text: Optional[str]
 
 
 class _NotificationResult(TypedDict):
@@ -4329,19 +4361,28 @@ class NotificationsResult2NotificationsItem(TypedDict):
 
 class NotificationsResultNotificationsItem(TypedDict):
     actions: List[str]
+    big_text: Optional[str]
     bundle_id: str
     channel: Optional[str]
     clearable: bool
+    conversation_title: Optional[str]
+    entries: List[NotificationsResultNotificationsItemEntriesItem]
     group_summary: bool
     id: float
     importance: Optional[float]
     key: str
+    lines: List[str]
     ongoing: bool
     picture: bool
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+
+
+class NotificationsResultNotificationsItemEntriesItem(TypedDict):
+    sender: Optional[str]
+    text: Optional[str]
 
 
 class NotifyResult(TypedDict):
@@ -5480,6 +5521,8 @@ class _PrototypeExportResult(TypedDict):
 
 
 class PrototypeExportResult(_PrototypeExportResult, total=False):
+    device: str
+    device_revision: float
     frame: str
     icons_missing: List[str]
     images_missing: List[str]
@@ -5487,6 +5530,8 @@ class PrototypeExportResult(_PrototypeExportResult, total=False):
     package: str
     path: str
     requires: List[str]
+    revision: float
+    revisions: List[float]
     source: str
 
 
@@ -5829,6 +5874,8 @@ class _RecordStartResult(TypedDict):
 
 
 class RecordStartResult(_RecordStartResult, total=False):
+    bitrate: float
+    bitrate_note: str
     reason: str
     screen_note: str
 
@@ -6916,6 +6963,27 @@ class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
     owner_gone_s: float
 
 
+class _SessionTokenResult(TypedDict):
+    device: str
+    dropped: List[str]
+    mcp: SessionTokenResultMcp
+    session: str
+    tools: List[str]
+
+
+class SessionTokenResult(_SessionTokenResult, total=False):
+    ttl_s: float
+
+
+class _SessionTokenResultMcp(TypedDict):
+    token_file: str
+    url: str
+
+
+class SessionTokenResultMcp(_SessionTokenResultMcp, total=False):
+    token: str
+
+
 class _SessionWatchResult(TypedDict):
     cursor: str
     events: List[SessionWatchResultEventsItem]
@@ -7109,6 +7177,32 @@ class ShareSheetResultTargetsItem(_ShareSheetResultTargetsItem, total=False):
     app_id: str
     position: Dict[str, Any]
     suggested: bool
+
+
+class ShutdownAllResult(TypedDict):
+    devices: List[ShutdownAllResultDevicesItem]
+    failed: float
+    left: float
+    ok: bool
+    stopped: float
+    stopping: float
+    within_s: float
+
+
+class _ShutdownAllResultDevicesItem(TypedDict):
+    name: str
+    platform: Literal["android", "ios"]
+    state: Literal["stopped", "left", "stopping", "failed"]
+    udid: str
+
+
+class ShutdownAllResultDevicesItem(_ShutdownAllResultDevicesItem, total=False):
+    error: str
+    ms: float
+    reason: str
+    sync_error: str
+    synced: bool
+    writing: bool
 
 
 class ShutdownResult(TypedDict, total=False):
@@ -7325,15 +7419,23 @@ class Store(TypedDict):
 
 
 class _StreamStartResult(TypedDict):
+    bitrate: float
     device: str
+    fps: float
     lease_ttl_s: float
+    max_size: Optional[float]
+    shared: bool
     stream_id: str
     whip_resource: str
 
 
 class StreamStartResult(_StreamStartResult, total=False):
+    bitrate_note: str
     input: bool
     input_note: str
+    reason: str
+    screen_note: str
+    whep_url: str
 
 
 class _StreamStatusResult(TypedDict):

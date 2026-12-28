@@ -1,4 +1,4 @@
-//! Device media items (#4055): the files a host may turn into one, what a simulated pick or capture names,
+//! Device media items (#4055): the files a host may turn into one, what a simulated pick, capture or voice note names,
 //! and the rule that a spec names no item itself. The device mints `media:` ids as it takes files, so one
 //! written in a spec can only be stale or made up; `{data: "/pointer"}` on an image is how a spec shows one.
 
@@ -18,10 +18,23 @@ pub const REFUSALS: [&str; 3] = ["media_limit", "unknown_item", "unknown_prototy
 pub fn most_files(call: &str) -> Option<usize> {
     match call {
         "mediaLibrary.pick" => Some(MAX_ITEMS),
-        "camera.capture" => Some(1),
+        "camera.capture" | VOICE_NOTE => Some(1),
         _ => None,
     }
 }
+
+/// The call that hands over a voice note, the only one answered with audio.
+const VOICE_NOTE: &str = "audioRecorder.stop";
+
+/// The files `call` can be answered with, as a message names them.
+fn takes(call: &str) -> &'static str {
+    if call == VOICE_NOTE { AUDIO } else { PICTURES }
+}
+
+const PICTURES: &str = ".png, .jpg, .jpeg, .webp, .mp4 or .webm";
+const AUDIO: &str = ".m4a, .mp3 or .ogg";
+/// Every file an item can be made of.
+pub const ANY: &str = ".png, .jpg, .jpeg, .webp, .mp4, .webm, .m4a, .mp3 or .ogg";
 
 /// The media type the name of `path` gives it, for the types an item may have.
 pub fn mime(path: &str) -> Option<&'static str> {
@@ -32,6 +45,9 @@ pub fn mime(path: &str) -> Option<&'static str> {
         "webp" => "image/webp",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
+        "m4a" => "audio/mp4",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
         _ => return None,
     })
 }
@@ -41,12 +57,13 @@ pub fn result_files(call: &str, result: &Value) -> Result<Vec<String>, String> {
     let most = most_files(call).ok_or_else(|| format!("{call} takes no files"))?;
     let shape = || {
         let count = if most == 1 { "exactly one absolute path".to_owned() } else { format!("1 to {most} absolute paths") };
-        format!(
-            "A {call} result is {{files: [...]}} with {count} to .png, .jpg, .jpeg, .webp, .mp4 or .webm files. To simulate a cancel, use {{error: {{code: \"cancelled\"}}}}."
-        )
+        // Nobody cancels a stop.
+        let cancel = if call == VOICE_NOTE { "" } else { " To simulate a cancel, use {error: {code: \"cancelled\"}}." };
+        format!("A {call} result is {{files: [...]}} with {count} to {} files.{cancel}", takes(call))
     };
     let files = result.as_object().filter(|r| r.len() == 1).and_then(|r| r.get("files")).ok_or_else(shape)?;
-    paths(files, most).ok_or_else(shape)
+    let audio = |p: &String| mime(p).is_some_and(|m| m.starts_with("audio/"));
+    paths(files, most).filter(|all| all.iter().all(|p| audio(p) == (call == VOICE_NOTE))).ok_or_else(shape)
 }
 
 /// 1 to `most` absolute paths of files an item can be made of.
@@ -129,6 +146,9 @@ mod tests {
             ("mediaLibrary.pick", json!({"files": [at("a.PNG")]})),
             ("mediaLibrary.pick", json!({"files": many[..64]})),
             ("camera.capture", json!({"files": [at("clip.webm")]})),
+            ("audioRecorder.stop", json!({"files": [at("note.m4a")]})),
+            ("audioRecorder.stop", json!({"files": [at("note.MP3")]})),
+            ("audioRecorder.stop", json!({"files": [at("note.ogg")]})),
         ] {
             assert_eq!(result_files(call, &result).unwrap().len(), result["files"].as_array().unwrap().len());
         }
@@ -141,10 +161,17 @@ mod tests {
             ("mediaLibrary.pick", json!([at("a.png")]), "is {files: [...]}"),
             ("mediaLibrary.pick", json!({"media": ["media:1"]}), "is {files: [...]}"),
             ("camera.capture", json!({"files": [at("a.png"), at("b.png")]}), "exactly one absolute path"),
+            ("mediaLibrary.pick", json!({"files": [at("note.m4a")]}), ".webm files"),
+            ("camera.capture", json!({"files": [at("note.mp3")]}), ".webm files"),
         ] {
             let e = result_files(call, &result).unwrap_err();
             assert!(e.contains(want) && e.contains("cancelled"), "{e}");
         }
+        for files in [json!([]), json!([at("clip.mp4")]), json!([at("a.m4a"), at("b.m4a")]), json!(["note.m4a"])] {
+            let e = result_files("audioRecorder.stop", &json!({"files": files})).unwrap_err();
+            assert!(e.ends_with("exactly one absolute path to .m4a, .mp3 or .ogg files."), "{e}");
+        }
+        assert_eq!(result_files("audioRecorder.start", &json!({})).unwrap_err(), "audioRecorder.start takes no files");
     }
 
     #[test]

@@ -43,6 +43,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthSessions
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBase64Decoder
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeChannelHostLink
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeDeviceMedia
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeFontCache
@@ -55,6 +56,8 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImeWindow
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaAssetSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaItemController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUploadController
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePurchases
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRecordingFiles
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRefreshCoalescer
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureValueStores
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeStoragePersistence
@@ -245,7 +248,7 @@ class CtrlProxy : AccessibilityService() {
 
   // Kept as a Lazy so teardown closes the service-owned modules only if they were ever created.
   private val prototypePlatformDelegate = lazy {
-    withInjectedMedia(
+    withDeviceMedia(
       dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeRuntimePlatform(
         this,
         dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard(
@@ -518,11 +521,13 @@ class CtrlProxy : AccessibilityService() {
   }
 
   // Overlay shows only reconcile plain values. Secure storage belongs to Activity hosts and is
-  // touched here solely by explicit reset/removal, which also ends a fake sign-in (#4094).
+  // touched here solely by explicit reset/removal, which also ends a fake sign-in and what the fake
+  // store sold (#4094).
   internal suspend fun purgePrototypeSecureStorage(id: String): Int =
     kotlinx.coroutines.withContext(Dispatchers.IO) {
       PrototypeSecureValueStores.inDirectory(prototypeStorageRoot(filesDir)).delete(id) +
-        PrototypeAuthSessions.clear(id, PrototypeAuthModule.store(this@CtrlProxy))
+        PrototypeAuthSessions.clear(id, PrototypeAuthModule.store(this@CtrlProxy)) +
+        PrototypePurchases.clear(id, PrototypeCommerceModule.store(this@CtrlProxy))
     }
 
   internal val savedPrototypeController by lazy {
@@ -567,6 +572,9 @@ class CtrlProxy : AccessibilityService() {
     PrototypeDeviceMedia(prototypeMediaItems, AndroidPrototypeMediaProbe()) {
       prototypeImages.invalidate(it)
     }
+  }
+  internal val prototypeRecordingFiles by lazy {
+    PrototypeRecordingFiles(File(cacheDir, "prototype-recordings"))
   }
   internal val prototypeMediaItemController by lazy {
     PrototypeMediaItemController(
@@ -1087,6 +1095,7 @@ class CtrlProxy : AccessibilityService() {
         // Service start: drop anything a previous process left in the cache directory.
         prototypeAssets.purgeLeftovers()
         prototypeDeviceMedia.purgeLeftovers()
+        prototypeRecordingFiles.purgeLeftovers()
       }
       overlayManager.setPrototypeAttached(prototypeController.isShowing)
 

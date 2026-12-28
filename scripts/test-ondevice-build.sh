@@ -36,7 +36,7 @@ case " $* " in
     done
     ;;
   *" cquery "*)
-    for m in control-proxy playground/app prototype-app-shell wear-fixture; do
+    for m in control-proxy playground/app prototype-app-shell prototype-app-shell/map wear-fixture; do
       mkdir -p "bazel-out/x/bin/ondevice/android/$m"
       : >"bazel-out/x/bin/ondevice/android/$m/${m##*/}.apk"
       echo "bazel-out/x/bin/ondevice/android/$m/${m##*/}_unsigned.apk"
@@ -49,7 +49,20 @@ STUB
 # The iOS half asks which host and which Xcode it is on; no xcodegen is on this PATH's front.
 printf '#!/bin/sh\necho Darwin\n' >"$work/bin/uname"
 printf '#!/bin/sh\necho "Xcode 27.2"\n' >"$work/bin/xcodebuild"
-chmod +x "$work/bin/bazel" "$work/bin/uname" "$work/bin/xcodebuild"
+# The prototype agent's compile: its sources, its contract's writer and a compiler that notes its files.
+agent="$work/ondevice/ios/prototype-agent"
+mkdir -p "$agent/Sources/AutoMobilePrototypeAgentCore" "$agent/Sources/AutoMobilePrototypeAgent"
+: >"$agent/Sources/AutoMobilePrototypeAgentCore/Core.swift"
+: >"$agent/Sources/AutoMobilePrototypeAgent/Sheet.swift"
+cat >"$agent/contract-swift.sh" <<'STUB'
+#!/bin/sh
+: >"$1"
+STUB
+cat >"$work/bin/xcrun" <<'STUB'
+#!/bin/sh
+echo "xcrun $*" >>"$FAKE_BAZEL_LOG"
+STUB
+chmod +x "$work/bin/bazel" "$work/bin/uname" "$work/bin/xcodebuild" "$work/bin/xcrun" "$agent/contract-swift.sh"
 
 # run [NAME=VALUE...] -- ARGS: runs the script with those in its environment.
 run() {
@@ -68,7 +81,7 @@ run() {
 run -- android
 check "builds the APKs with Bazel" "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && echo ok)"
 check "prints each APK under its module's path, the unsigned ones left out" "$([ "$(sed "s,$work/out/android/,," "$work/stdout" | tr '\n' ' ')" = \
-  'android-apk control-proxy-debug.apk android-apk playground-app-debug.apk android-apk prototype-app-shell-base-debug.apk android-apk wear-fixture-debug.apk ' ] && echo ok)"
+  'android-apk control-proxy-debug.apk android-apk playground-app-debug.apk android-apk prototype-app-shell-map-debug.apk android-apk prototype-app-shell-base-debug.apk android-apk wear-fixture-debug.apk ' ] && echo ok)"
 check "no release key: nothing is signed" "$(grep -q ' sign ' "$work/log" || echo ok)"
 
 run BAZEL_FLAGS=--config=cache -- --bazel --test android
@@ -157,6 +170,8 @@ check "a fixture app replaces the last build's, writable" \
 run DEVELOPER_DIR=/none -- --bazel --test ios
 check "the whole iOS build with Bazel copies the fixture apps too" \
   "$(grep -q '^test .*//ondevice/ios/\.\.\.' "$work/log" && grep -q '^ios-fixture .*/Playground.app$' "$work/stdout" && echo ok)"
+check "and --test compiles both halves of the prototype agent for the simulator" \
+  "$(grep -q '^xcrun --sdk iphonesimulator swiftc .*ios17.0-simulator.*/Sheet.swift.*/Core.swift.*/PrototypeContractData.swift' "$work/log" && echo ok)"
 
 chmod -R u+w "$work"
 exit $((fails > 0))

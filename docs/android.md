@@ -670,8 +670,13 @@ SDK has).
 A manifest named `lvp_icd*.json` keeps `ANDROID_EMU_VK_ICD=lavapipe`, because gfxstream special-cases
 lavapipe (and then loads the renderer's own `lib64/vulkan/lvp_icd.json`, not the named file).
 `ANDROID_EMU_VK_SELECT_GPU` passes through to gfxstream, which picks a device by index or name.
-Not done yet (#4031): the one-line "rendering on ..." report, and boots on a KVM runner that
-check each driver.
+
+Each boot on Linux prints the device that draws and how its memory reaches the guest, for example
+`emu: rendering on llvmpipe (LLVM 22.1.8, 256 bits), memory shared as OpaqueFd`. The renderer asks
+for opaque file descriptors, which simee's lavapipe and SwiftShader both offer.
+`EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf` asks for dma-bufs instead. On lavapipe they need a
+`/dev/udmabuf` that `emu` may open (the `kvm` group's on Ubuntu); without it the renderer aborts. A driver that
+doesn't offer what is asked stops the boot with the reason (#4159): Android would boot to a black screen.
 
 ### Which images get the Vulkan-only renderer
 
@@ -1318,7 +1323,7 @@ twice in a row on one AVD, and `emu` refuses 3. First boots took 43 to 250 secon
 | API 36 extension 19 `google_apis`, `google_apis_playstore`; API 36 `google_apis_playstore_ps16k` | yes | none |
 | API 36.1 `google_apis`, `google_apis_playstore`, `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes | none |
 | API 37.0 `google_apis`, `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes | none |
-| API 37.0 `google_apis_playstore` | yes | the launcher in 1 of 2 boots ("synchronization barrier token has not been posted"); not explained, not compared with KVM |
+| API 37.0 `google_apis_playstore` | yes | the launcher in 1 of 2 boots ("synchronization barrier token has not been posted"): a race in Android's own code, on KVM too when System UI is slow to start ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). It starts again by itself |
 | API 37.1 `google_apis_ps16k`, `google_apis_playstore_ps16k` | yes (black at first, below) | none |
 | API 37.1 `android-desktop` | yes | Google Play services in 1 of 2 boots: a time limit of its own ran out |
 | API 37.2 `google_apis_playstore_ps16k` | yes | none |

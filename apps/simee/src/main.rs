@@ -744,10 +744,27 @@ enum Cmd {
         #[arg(long, env = "SIMEE_CREATED_BY")]
         created_by: Option<String>,
     },
-    /// Shut a device down.
+    /// Shut a device down, or with --all every running device of this host.
+    ///
+    /// --all exits with an error when a device isn't down within the limit; that one goes on stopping by
+    /// itself. A server's pools boot their warm devices again: stop the server first.
     Shutdown {
-        device: String,
-        /// iOS: for a device stuck in Creating, Shutting Down or Unknown: ask the service whatever
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        device: Option<String>,
+        /// Every running device but those a session or a lease holds and those the stock emulator runs,
+        /// which are named (--force stops them too).
+        #[arg(long)]
+        all: bool,
+        /// With --all: how many seconds the devices get, 10 to 3600 (default 90).
+        #[arg(long, value_name = "SECONDS", conflicts_with = "device")]
+        within: Option<u64>,
+        /// With --all: only this platform's devices (`ios` or `android`).
+        #[arg(long, conflicts_with = "device")]
+        platform: Option<String>,
+        /// With --all: print the result as JSON.
+        #[arg(long, conflicts_with = "device")]
+        json: bool,
+        /// With --all: the devices others hold too. With one device, iOS: for a device stuck in Creating, Shutting Down or Unknown: ask the service whatever
         /// the state, then stop the device's own launchd_sim and its process tree (no other device's).
         #[arg(long)]
         force: bool,
@@ -1530,6 +1547,23 @@ enum Cmd {
         /// A random UUID (version 4) of yours: the same command run again returns the session it opened instead of a second one.
         #[arg(long)]
         request_id: Option<String>,
+    },
+    /// Another MCP token for a session opened with `mcp` (over `simee serve --mcp-http`), as JSON: its first token's rules or
+    /// narrower, on the session's device, until the session ends.
+    SessionToken {
+        session: String,
+        /// The toolsets it may use, within the first token's (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        toolsets: Option<Vec<String>>,
+        /// Tools it is refused (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        tools_disabled: Option<Vec<String>>,
+        /// End it after this many seconds, if the session lasts that long.
+        #[arg(long)]
+        ttl_s: Option<u64>,
+        /// Tools the session was opened with preauthorized that this token keeps (comma-separated; default: none).
+        #[arg(long, value_delimiter = ',')]
+        preauthorized: Option<Vec<String>>,
     },
     /// Reset a broker session's device and release its lease; of a session that ended, say how it ended.
     SessionClose { session: String },
@@ -2359,7 +2393,7 @@ enum Cmd {
         title: Option<String>,
         #[arg(long)]
         text: Option<String>,
-        /// Part of its title or text.
+        /// Part of its title or text; on Android also of what its style draws (a big text, a line, a message or its sender).
         #[arg(long)]
         contains: Option<String>,
         /// The label of the action button to press (tap, reply).
@@ -2814,7 +2848,7 @@ enum Cmd {
         /// compose, swiftui, embed or web (one HTML file to open in a browser).
         #[arg(long, default_value = "compose")]
         format: String,
-        /// The file to write, which web needs; without it the code is printed.
+        /// The file to write; without it the code is printed (a web page is over 200 KB).
         #[arg(long, short)]
         output: Option<std::path::PathBuf>,
         /// compose: the Kotlin package.
@@ -2837,7 +2871,7 @@ enum Cmd {
         /// The APK to write.
         #[arg(long, short)]
         output: std::path::PathBuf,
-        /// The template APK (default: the one beside simee, or in the checkout's ondevice/out/android).
+        /// The template APK (default: the one the spec needs, `base` or `map`, beside simee or in the checkout's ondevice/out/android).
         #[arg(long)]
         template: Option<std::path::PathBuf>,
         /// The app's name (default: the spec's id in words).
@@ -2932,6 +2966,8 @@ enum Cmd {
         /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
         metrics: Option<String>,
+        #[command(flatten)]
+        mcp: Box<ServeMcp>,
         #[command(flatten)]
         daemon: Box<ServeDaemon>,
     },
@@ -3205,6 +3241,64 @@ struct InstallAndroid {
     allow_destructive_recovery: bool,
 }
 
+/// `simee serve --mcp-http` (#5460): MCP over HTTP in the socket server's process, with the flags, rules
+/// and defaults `simee mcp --http` has.
+#[derive(clap::Args, Debug, Default)]
+struct ServeMcp {
+    /// Also serve MCP's Streamable HTTP transport on ADDR, as `simee mcp --http ADDR` does (bare: the host config's `mcp.http`, else
+    /// 127.0.0.1:8377), so that `session_open {mcp}` on the socket answers an MCP endpoint for the session's device.
+    // Its id is `http`: the flags below require it as they do `simee mcp`'s.
+    #[arg(id = "http", long = "mcp-http", value_name = "ADDR", num_args = 0..=1)]
+    http: Option<Option<String>>,
+    /// The MCP listener's bearer tokens, one per line (default: `mcp-token` in simee's state directory, created if missing).
+    #[arg(long, value_name = "PATH", requires = "http")]
+    token_file: Option<std::path::PathBuf>,
+    /// Serve MCP without a token, on a loopback ADDR only.
+    #[arg(long, requires = "http", conflicts_with = "token_file")]
+    no_auth: bool,
+    /// Serve MCP on a non-loopback ADDR over plain HTTP: the token crosses the network in the clear.
+    #[arg(long, alias = "insecure", requires = "http")]
+    insecure_remote: bool,
+    #[command(flatten)]
+    safety: mcp_safety::McpSafety,
+    #[command(flatten)]
+    tls: McpTls,
+    #[command(flatten)]
+    oauth: McpOauth,
+    #[command(flatten)]
+    tools: McpTools,
+}
+
+impl ServeMcp {
+    /// Starts the listener and makes it the socket's MCP front; `None` without `--mcp-http`.
+    fn start(&self, host: Option<&sim_core::host_config::HostConfig>) -> Result<Option<sim_mcp::http::Running>> {
+        let Some(addr) = self.addr(host)? else { return Ok(None) };
+        self.safety.install()?;
+        let mut config = mcp_http_config(&addr, self.token_file.clone(), self.no_auth, self.insecure_remote, &self.tls)?;
+        config.oauth = self.oauth.config();
+        config.toolsets = self.tools.toolsets()?;
+        let running = sim_mcp::http::start(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config)?;
+        sim_mcp::http::announce(&running);
+        sim_api::set_mcp_front(running.front());
+        Ok(Some(running))
+    }
+
+    /// Where to listen, if anywhere. The flags that limit MCP clients are refused without a listener:
+    /// they limit nothing on the socket, and an operator could think they did.
+    fn addr(&self, host: Option<&sim_core::host_config::HostConfig>) -> Result<Option<String>> {
+        match &self.http {
+            Some(addr) => {
+                let addr = addr.clone().or_else(|| host.and_then(|h| h.mcp.http.clone()));
+                Ok(Some(addr.unwrap_or_else(|| sim_mcp::http::DEFAULT_ADDR.to_owned())))
+            }
+            None if self.safety != Default::default() || self.tools != Default::default() => {
+                anyhow::bail!("the MCP flags of `simee serve` (policy, audit log, tools) need --mcp-http: they don't limit the socket")
+            }
+            None => Ok(None),
+        }
+    }
+}
+
 /// `simee mcp --http`'s TLS flags. They need a build with the `tls` feature (on by default; `cargo build -p simee
 /// --features tls` after `--no-default-features`); without it the server says so and doesn't start.
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
@@ -3251,7 +3345,7 @@ struct ServeDaemon {
     /// Removing the file makes the server drain and exit.
     #[arg(long, value_name = "PATH")]
     pid_file: Option<std::path::PathBuf>,
-    /// The process that launched this server: once it is gone and no connection has been open for
+    /// The process that launched this server: once it is gone and no connection or MCP session has been open for
     /// `--orphan-idle`, drain and exit as SIGTERM does (Unix only).
     #[arg(long, value_name = "PID")]
     launcher_pid: Option<u32>,
@@ -3274,20 +3368,21 @@ fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io:
 }
 
 /// [`daemon_start`] for `simee serve` on `socket`: it counts connections, those that came and went
-/// between two looks too.
-fn serve_daemon_start(d: &ServeDaemon, socket: &std::path::Path) -> std::io::Result<()> {
+/// between two looks too, and the sessions of its MCP listener.
+fn serve_daemon_start(d: &ServeDaemon, socket: &std::path::Path, mcp: Option<&sim_mcp::http::Running>) -> std::io::Result<()> {
     // A Windows pipe's name is absolute as it is.
     let bound = if cfg!(unix) { std::path::absolute(socket)? } else { socket.to_owned() };
     let seen = std::cell::Cell::new(0);
-    let connections = move || {
+    let mcp_sessions = mcp.map(sim_mcp::http::Running::session_counter);
+    let clients = move || {
         let (open, made) = sim_api::connections();
-        open + (made - seen.replace(made))
+        open + (made - seen.replace(made)) + mcp_sessions.as_ref().map_or(0, |count| count())
     };
     let flags = (d.pid_file.as_deref(), d.launcher_pid, d.orphan_idle);
     daemon_start(
         flags,
         || sim_mcp::daemon::Record::of_socket(&bound),
-        Box::new(connections),
+        Box::new(clients),
         |reason| {
             sim_core::serve_log::info("simee", &format!("simee serve: {reason}: shutting down"));
             sim_mcp::daemon::remove_registered();
@@ -3455,6 +3550,25 @@ fn help_for_method<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<s
     vec![args[0].clone(), generic_cli::cli_name(method).into(), "--help".into()]
 }
 
+/// `shutdown --all`'s lines: one per device, then nothing (or that there was none).
+fn shutdown_all_lines(r: &Value) -> Vec<String> {
+    let line = |d: &Value| {
+        let name = text(&d["name"]);
+        match d["state"].as_str() {
+            Some("stopped") if d["synced"] == false => {
+                format!("{name}: stopped, but its last files may be lost: {}", text(&d["sync_error"]))
+            }
+            Some("stopped") => format!("{name}: stopped after {:.1} s", d["ms"].as_f64().unwrap_or(0.0) / 1000.0),
+            Some("left") => format!("{name}: left running: {}", text(&d["reason"])),
+            Some("stopping") if d["writing"] == true => format!("{name}: still writing its disks"),
+            Some("stopping") => format!("{name}: still stopping"),
+            _ => format!("{name}: {}", text(&d["error"])),
+        }
+    };
+    let lines: Vec<String> = items(&r["devices"]).iter().map(line).collect();
+    if lines.is_empty() { vec!["no device is running".to_owned()] } else { lines }
+}
+
 /// `exec`'s exit code for the CLI: the program's, 128 plus the signal that ended it, or `None` when it
 /// succeeded or the device didn't report how it ended.
 fn exec_exit_code(result: &Value) -> Option<i32> {
@@ -3493,7 +3607,32 @@ mod help_for_method_tests {
 #[cfg(test)]
 mod exec_exit_tests {
     use super::exec_exit_code;
+    use super::shutdown_all_lines;
     use serde_json::json;
+
+    #[test]
+    fn a_shutdown_of_everything_says_what_became_of_each_device() {
+        let r = json!({"devices": [
+            {"name": "a", "state": "stopped", "ms": 1840},
+            {"name": "b", "state": "stopped", "ms": 6000, "synced": false, "sync_error": "adb is gone"},
+            {"name": "c", "state": "stopping", "writing": true},
+            {"name": "d", "state": "stopping", "writing": false},
+            {"name": "e", "state": "failed", "error": "no"},
+            {"name": "f", "state": "left", "reason": "leased by ci"},
+        ]});
+        assert_eq!(
+            shutdown_all_lines(&r),
+            [
+                "a: stopped after 1.8 s",
+                "b: stopped, but its last files may be lost: adb is gone",
+                "c: still writing its disks",
+                "d: still stopping",
+                "e: no",
+                "f: left running: leased by ci"
+            ]
+        );
+        assert_eq!(shutdown_all_lines(&json!({"devices": []})), ["no device is running"]);
+    }
 
     #[test]
     fn the_programs_failure_is_the_commands() {
@@ -3626,12 +3765,18 @@ fn real_main() -> Result<()> {
     if !matches!(cli.command, Cmd::Doctor { .. }) {
         sim_core::mounts::refuse(sim_core::mounts::OWN).map_err(anyhow::Error::msg)?;
     }
+    if let (Cmd::Serve { mcp, .. }, Some((_, config))) = (&mut cli.command, &host)
+        && mcp.http.is_some()
+        && config.mcp.read_only
+    {
+        mcp.safety.set_read_only();
+    }
     let log_file = host.as_ref().and_then(|(_, c)| c.log_file.as_deref());
     let keep_applied = |name| host.as_ref().map_or(Ok(()), |(path, config)| host_cli::keep_applied(name, path, config));
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket, log, metrics, daemon, .. } => {
+        Cmd::Serve { socket, log, metrics, mcp, daemon, .. } => {
             log.install("serve", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
@@ -3642,8 +3787,10 @@ fn real_main() -> Result<()> {
             }
             sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
             keep_applied("serve")?;
+            // The MCP front first: a `session_open {mcp}` on the socket needs its listener.
+            let mcp = mcp.start(host.as_ref().map(|(_, config)| config))?;
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
-            let served = sim_api::serve(&path, || serve_daemon_start(daemon, &path));
+            let served = sim_api::serve(&path, || serve_daemon_start(daemon, &path, mcp.as_ref()));
             sim_mcp::daemon::remove_registered();
             std::process::exit(served?);
         }
@@ -4879,7 +5026,31 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: {line}")?;
             }
         }
-        Cmd::Shutdown { device, force, no_sync } => {
+        Cmd::Shutdown { device: None, all: _, within, platform, json, force, no_sync } => {
+            let mut p = json!({});
+            for (key, v) in [
+                ("within_s", within.map(Value::from)),
+                ("platform", platform.map(Value::from)),
+                ("force", force.then_some(json!(true))),
+                ("sync", no_sync.then_some(json!(false))),
+            ] {
+                if let Some(v) = v {
+                    p[key] = v;
+                }
+            }
+            let r = call("shutdown_all", p)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                for line in shutdown_all_lines(&r) {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            if r["ok"] != true {
+                anyhow::bail!("not every device is down (within {} s)", r["within_s"]);
+            }
+        }
+        Cmd::Shutdown { device: Some(device), force, no_sync, .. } => {
             let mut p = json!({"device": device});
             if force {
                 p["force"] = json!(true);
@@ -5449,6 +5620,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     )
                 )?)?
             )?
+        }
+        Cmd::SessionToken { session, toolsets, tools_disabled, ttl_s, preauthorized } => {
+            let params = json!({"session": session, "toolsets": toolsets, "tools_disabled": tools_disabled, "ttl_s": ttl_s,
+                "preauthorized": preauthorized});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("session_token", params)?)?)?
         }
         Cmd::SessionClose { session } => {
             writeln!(out, "{}", serde_json::to_string_pretty(&call("session_close", json!({"session": session}))?)?)?
@@ -9692,6 +9868,55 @@ mod tests {
     }
 
     #[test]
+    fn serve_takes_mcps_http_flags_under_mcp_http() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(["simee", "serve"].iter().chain(args)).map(|c| c.command) {
+            Ok(Cmd::Serve { mcp, .. }) => Ok(mcp),
+            Ok(_) => panic!("serve"),
+            Err(e) => Err(e.to_string()),
+        };
+        let mut host = sim_core::host_config::HostConfig::default();
+        let addr = |args: &[&str], host: Option<&_>| parse(args).expect("parses").addr(host).expect("an address");
+        assert_eq!(addr(&[], Some(&host)), None);
+        assert_eq!(addr(&["--mcp-http"], Some(&host)).as_deref(), Some(sim_mcp::http::DEFAULT_ADDR));
+        host.mcp.http = Some("127.0.0.1:9100".into());
+        assert_eq!(addr(&[], Some(&host)), None, "the file's address is `simee mcp`'s until the flag asks for it");
+        assert_eq!(addr(&["--mcp-http"], Some(&host)).as_deref(), Some("127.0.0.1:9100"));
+        assert_eq!(addr(&["--mcp-http", "127.0.0.1:0"], Some(&host)).as_deref(), Some("127.0.0.1:0"));
+        // The rules of `simee mcp --http`: each flag needs the listener, and they exclude the same ones.
+        for args in [
+            &["--no-auth"][..],
+            &["--token-file", "t"],
+            &["--insecure-remote"],
+            &["--tls-self-signed"],
+            &["--tls-cert", "c", "--tls-key", "k"],
+            &["--oauth-resource", "u", "--oauth-issuer", "i", "--oauth-jwks", "j"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?} without --mcp-http");
+            assert!(parse(&[&["--mcp-http", "127.0.0.1:0"], args].concat()).is_ok(), "{args:?}");
+        }
+        assert!(parse(&["--mcp-http", "127.0.0.1:0", "--no-auth", "--token-file", "t"]).is_err());
+        for args in [&["--read-only"][..], &["--allow-device", "x"], &["--no-audit-log"], &["--tools", "exec"]] {
+            let refused = parse(args).expect("parses").addr(None).expect_err("refused").to_string();
+            assert!(refused.contains("--mcp-http"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn serve_refuses_an_mcp_bind_that_simee_mcp_would_refuse() {
+        for args in [&["--mcp-http", "0.0.0.0:0"][..], &["--mcp-http", "0.0.0.0:0", "--no-auth", "--insecure-remote"]] {
+            let Cmd::Serve { mcp, .. } =
+                Cli::try_parse_from(["simee", "serve", "--no-audit-log"].iter().chain(args)).expect("parses").command
+            else {
+                panic!("serve")
+            };
+            let mut config = mcp_http_config(args[1], None, mcp.no_auth, mcp.insecure_remote, &mcp.tls).expect("config");
+            config.oauth = mcp.oauth.config();
+            let refused = sim_mcp::http::start(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config).err().expect("refused");
+            assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{refused}");
+        }
+    }
+
+    #[test]
     fn mcp_binds_a_stdio_server_to_a_session() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         assert!(matches!(parse(&["mcp", "--session", "s-1"]), Ok(Cmd::Mcp { http: None, session: Some(s), .. }) if s == "s-1"));
@@ -9926,6 +10151,14 @@ mod tests {
     fn boot_many_sends_only_what_was_asked() {
         // `--settle` is the default now (kept for scripts); `--no-settle` turns it off.
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(
+            parse(&["shutdown", "--all", "--within", "60", "--platform", "android", "--force"]),
+            Ok(Cmd::Shutdown { device: None, all: true, within: Some(60), force: true, .. })
+        ));
+        assert!(matches!(parse(&["shutdown", "a", "--no-sync"]), Ok(Cmd::Shutdown { device: Some(_), all: false, no_sync: true, .. })));
+        for bad in [&["shutdown"][..], &["shutdown", "a", "--all"], &["shutdown", "a", "--within", "60"]] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
         assert!(matches!(parse(&["boot-many", "a", "--settle"]), Ok(Cmd::BootMany { no_settle: false, .. })));
         assert!(matches!(parse(&["boot-many", "a", "--no-settle"]), Ok(Cmd::BootMany { no_settle: true, .. })));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { settle_cpu: None, .. })), "the API's default");

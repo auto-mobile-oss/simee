@@ -1,4 +1,4 @@
-//! A prototype's own Android app (#4050), made from the template app `ondevice/android/prototype-app-shell`
+//! A prototype's own Android app (#4050), made from a template app `ondevice/android/prototype-app-shell`
 //! builds: its package, provider authorities, label, link scheme, permissions, icon and splash color
 //! changed in the compiled manifest and resource table, and the spec and its files added. No Android SDK
 //! tool runs. [`crate::apk_signer`] signs what this writes; `sim_prototype::stamp` decides what goes in.
@@ -41,8 +41,8 @@ pub struct Stamp<'a> {
     pub icon: Option<&'a Layers>,
     /// `spec.json`.
     pub spec: &'a str,
-    /// The spec's images and fonts, by id.
-    pub assets: &'a [(&'a str, &'a [u8])],
+    /// The spec's files, by id, and whether to pack each: a player seeks in one that isn't.
+    pub assets: &'a [(&'a str, &'a [u8], bool)],
 }
 
 /// The template app, read and checked.
@@ -65,10 +65,10 @@ impl<'a> Template<'a> {
         // Which template it is comes first: what else it must hold depends on it.
         let listed = archive.get("assets/capabilities.json", 1 << 20)?;
         let listed: Json = serde_json::from_slice(&listed).map_err(|e| format!("its capabilities.json: {e}"))?;
-        let (kind, app) = prototype_template::named(listed["template"].as_str().ok_or("its capabilities.json names no template")?)?;
+        let kind = prototype_template::named(listed["template"].as_str().ok_or("its capabilities.json names no template")?)?;
         let capabilities = listed["capabilities"].as_array().ok_or("its capabilities.json lists no capabilities")?;
         let capabilities = capabilities.iter().filter_map(Json::as_str).map(str::to_owned).collect();
-        let points = &app.points;
+        let points = &kind.points;
         let mut manifest = axml::read(&archive.get(MANIFEST, axml::MAX_DOCUMENT)?).map_err(|e| format!("its manifest: {e}"))?;
         let package =
             manifest.iter_mut().find_map(|n| n.start("manifest")).and_then(|a| attr(a, false, "package")?.text().map(str::to_owned));
@@ -106,8 +106,8 @@ impl<'a> Template<'a> {
         // Android 11 and later map the table from the file, so it is never packed.
         out.put(RESOURCES, table.into_bytes(), false)?;
         out.put(&format!("{PAYLOAD}spec.json"), s.spec.as_bytes().to_vec(), true)?;
-        for (id, bytes) in s.assets {
-            out.put(&format!("{PAYLOAD}assets/{id}"), bytes.to_vec(), true)?;
+        for (id, bytes, pack) in s.assets {
+            out.put(&format!("{PAYLOAD}assets/{id}"), bytes.to_vec(), *pack)?;
         }
         out.write()
     }
@@ -190,6 +190,35 @@ pub mod testing {
         crate::apk_zip::Archive::read(TEMPLATE).and_then(|a| a.get(name, 1 << 20)).unwrap_or_else(|e| panic!("the fixture: {e}"))
     }
 
+    /// The fixture as the `map` template: that one's name, package and map capabilities.
+    pub fn map_template() -> Vec<u8> {
+        use crate::axml_edit::{self as axml, attr};
+        let edit = || -> Result<Vec<u8>, String> {
+            let kind = crate::prototype_template::named("map")?;
+            let mut apk = crate::apk_zip::Archive::read(TEMPLATE)?;
+            let mut listed: serde_json::Value =
+                serde_json::from_slice(&template_file("assets/capabilities.json")).map_err(|e| e.to_string())?;
+            listed["template"] = kind.name.into();
+            if let Some(all) = listed["capabilities"].as_array_mut() {
+                all.extend(kind.capabilities.iter().map(|c| (*c).into()));
+            }
+            apk.put("assets/capabilities.json", listed.to_string().into_bytes(), true)?;
+            let base = crate::prototype_template::named("base")?.points.package;
+            let mut manifest = axml::read(&template_manifest())?;
+            for node in &mut manifest {
+                for (element, android, name) in [("manifest", false, "package"), ("provider", true, "authorities")] {
+                    if let Some(a) = node.start(element).and_then(|a| attr(a, android, name)) {
+                        let text = a.text().unwrap_or_default().replace(base, kind.points.package);
+                        a.set_text(&text);
+                    }
+                }
+            }
+            apk.put("AndroidManifest.xml", axml::write(&manifest), true)?;
+            apk.write()
+        };
+        edit().unwrap_or_else(|e| panic!("the map fixture: {e}"))
+    }
+
     pub fn template_manifest() -> Vec<u8> {
         template_file("AndroidManifest.xml")
     }
@@ -205,7 +234,7 @@ mod tests {
     const PNG: &[u8] = b"a drawing";
 
     fn points() -> &'static Points {
-        &prototype_template::named("base").unwrap().1.points
+        &prototype_template::named("base").unwrap().points
     }
 
     fn stamp<'a>(permissions: &'a [String], icon: Option<&'a Layers>) -> Stamp<'a> {
@@ -218,7 +247,7 @@ mod tests {
             splash: Some(0xff44_5566),
             icon,
             spec: r#"{"id":"news-reader"}"#,
-            assets: &[("logo.png", PNG)],
+            assets: &[("logo.png", PNG, true)],
         }
     }
 
@@ -306,9 +335,22 @@ mod tests {
         }
         // One that says it is a template simee can't stamp, whatever it holds.
         let mut other = Archive::read(TEMPLATE).unwrap();
+        other.put("assets/capabilities.json", br#"{"template": "wear", "capabilities": []}"#.to_vec(), true).unwrap();
+        assert!(refused(&other.write().unwrap()).contains("the `wear` template"));
+        // One that says it is another template than its package does.
         other.put("assets/capabilities.json", br#"{"template": "map", "capabilities": []}"#.to_vec(), true).unwrap();
-        assert!(refused(&other.write().unwrap()).contains("the `map` template"));
+        assert!(refused(&other.write().unwrap()).contains("not the template dev.jasonpearson.automobile.app.template.map"));
         assert!(refused(b"PK").contains("isn't a ZIP"));
+    }
+
+    #[test]
+    fn the_map_template_is_stamped_at_its_own_places() {
+        let apk = map_template();
+        let template = Template::read(&apk).unwrap();
+        assert_eq!(template.kind.name, "map");
+        let out = manifest(&template.stamp(&stamp(&[], None)).unwrap());
+        assert!(out.contains("dev.jasonpearson.automobile.app.news_reader_9486cbbc.androidx-startup"), "{out}");
+        assert!(!out.contains("automobile.app.template") && !out.contains("amp-template"), "{out}");
     }
 
     #[test]

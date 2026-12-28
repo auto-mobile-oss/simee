@@ -7,8 +7,10 @@ newer. Not on PyPI yet: the registry name waits on #3893. Use it from a checkout
 PYTHONPATH=clients/python/src python3 your_script.py
 ```
 
-Start a server with `simee serve`, or pass `start=True` to have the client run `simee --autostart` when none
-answers (`start="/path/to/simee"` for one that is not on `PATH`; not on Windows). The client finds the server the way the CLI does: `$SIMEE_SOCKET`,
+Start a server with `simee serve`, or pass `start=True` to have the client find simee and run `simee --autostart` when
+none answers (`start="/path/to/simee"` names one; not on Windows). With `install=True` too it installs a missing simee
+first, and `install_dir`, `state_dir`, `cache_dir` and others say where everything goes: [docs/clients.md](../../docs/clients.md#find-install-and-start-simee)
+has the options and errors. Installing works from the release after v0.5.1 on. The client finds the server the way the CLI does: `$SIMEE_SOCKET`,
 else `$SIMEE_STATE_DIR/simee.sock` when that is set, else `$TMPDIR/simee.sock`. Pass `simee.Client("/path/to.sock")` for another one.
 
 ```python
@@ -68,4 +70,5 @@ language: [docs/clients.md](../../docs/clients.md)) are generated from the API's
 cd clients/python && python3 -I -m unittest discover -s tests
 ```
 
-They run against a fake server on a unix socket and need no device.
+They run against a fake server on a unix socket, and a local file server with a fake `simee` for installs, and need no device.
+`SIMEE_E2E_BIN=/path/to/simee` adds one that starts that simee's server with every directory redirected.

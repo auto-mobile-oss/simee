@@ -24,6 +24,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Windows.kt"),
     include_str!("../app/keep.txt"),
     include_str!("../app/fixture/Broadcasts.kt"),
+    include_str!("../app/fixture/Loading.kt"),
 ];
 
 #[test]
@@ -52,7 +53,8 @@ fn every_native_the_program_declares_is_in_the_c_file() {
     for name in declared {
         // The two that stay unregistered show what an unregistered native looks like.
         let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
-        assert_eq!(here, !name.starts_with("missing"), "{name}");
+        // The loader's is `emu-elfload`'s.
+        assert_eq!(here, !name.starts_with("missing") && name != "loader", "{name}");
     }
 }
 
@@ -77,9 +79,10 @@ fn an_apks_libraries_are_listed_once_whatever_the_abi() {
         zip.write_all(b"x").expect("bytes");
     }
     zip.finish().expect("zip");
-    assert_eq!(libraries(&apk).expect("reads"), ["liba.so", "libz.so"]);
+    assert_eq!(not_loaded_with(false, &apk).expect("reads"), ["liba.so", "libz.so"]);
+    assert_eq!(not_loaded_with(true, &apk).expect("reads"), ["liba.so"], "there is an arm64 libz.so");
     std::fs::write(&apk, "no zip").expect("file");
-    assert!(libraries(&apk).expect_err("not a zip").to_string().contains("not an APK"));
+    assert!(not_loaded(&apk).expect_err("not a zip").to_string().contains("not an APK"));
 }
 
 #[cfg(unix)]
@@ -105,6 +108,7 @@ mod on_unix {
         for name in LOADED_BY_NAME {
             assert!(made.dir.join(format!("lib{name}.{EXTENSION}")).is_file(), "{name}");
         }
+        assert_eq!(std::fs::read(made.dir.join(LOADER_FILE)).ok().as_deref(), LOADER);
     }
 
     /// The real source with this host's compiler, when it has one.
@@ -138,7 +142,7 @@ R=$2
 while [ "$1" != --main ]; do shift; done
 printf '%s\n' "$@" > args
 cp "$8" given-steps
-cp "$9" given-reviewed
+cp "${10}" given-reviewed
 echo '{"event":"started","package":"a.b","activity":"a.b.Main","ms":3,"stood_in":[]}' >> "$R"
 echo '{"event":"step","ok":true}' >> "$R"
 echo '{"event":"done"}' >> "$R"
@@ -148,20 +152,21 @@ echo '{"event":"done"}' >> "$R"
         assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err());
         let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
         let out = run(&Request {
-            runtime: &runtime,
-            framework: &framework(),
-            resources: Path::new("/fw/framework-res.apk"),
-            native: &native,
+            host: Host {
+                runtime: &runtime,
+                framework: &framework(),
+                resources: Path::new("/fw/framework-res.apk"),
+                native: &native,
+                sandbox: None,
+                canceled: &|| false,
+            },
+            stubs: Path::new("/x/missing.so"),
             work: &work,
             apk: Path::new("/x/app.apk"),
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             strict: Some("service a.B.c\n"),
-            sandbox: None,
-            timeout: Duration::from_secs(20),
-            output_limit: 1024,
-            on_start: &|_| {},
-            canceled: &|| false,
+            limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
         .expect("runs");
         assert_eq!(host_app::parse(&out.results).status(&out.ending, 1), "done", "{}", String::from_utf8_lossy(&out.output));
@@ -170,6 +175,7 @@ echo '{"event":"done"}' >> "$R"
         let args: Vec<&str> = args.lines().collect();
         assert_eq!(args[..5], ["--main", MAIN, native.library.to_str().expect("utf8"), "/fw/framework-res.apk", "/x/app.apk"]);
         assert_eq!(args[5], "", "the launcher's activity");
+        assert_eq!(args[8], "/x/missing.so");
         assert!(read("given-steps").contains(&*screenshot(&work, 0).to_string_lossy()), "its picture stays in the run's folder");
         assert_eq!(read("given-reviewed"), "service a.B.c\n");
     }

@@ -65,10 +65,12 @@ fn which_tools_name_which_devices() {
     // links by id or by a device and whose members `linked_members` finds, the performance
     // store's and the tooling's, which are the host's and not a device's, and `recording_delete`,
     // which names a recording by its id (the guard reads the device from its manifest), and
-    // `pool_drain` and `pool_delete`, which name a pool whose members are the runner's to shut down.
+    // `pool_drain` and `pool_delete`, which name a pool whose members are the runner's to shut down,
+    // and `shutdown_all`, which is every device's.
     for tool in CONFIRM.iter().filter(|t| {
         **t != "unlink"
             && **t != "recording_delete"
+            && **t != "shutdown_all"
             && !t.starts_with("pool_")
             && !t.starts_with("perf_")
             && !t.starts_with("mem_artifact")
@@ -1320,6 +1322,98 @@ fn the_cache_has_a_cap() {
         guarded.call("tap", &json!({"device": format!("d{i}")})).expect("tap");
     }
     assert!(safety.resolutions().entries.len() <= RESOLUTION_CAP);
+}
+
+/// #5506: a token reaches its session's device, so a client may only ask for one on a device it may touch.
+#[test]
+fn a_session_token_is_judged_by_its_sessions_device() {
+    struct Sessions(std::sync::atomic::AtomicUsize);
+    impl Backend for Sessions {
+        fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+            match method {
+                "sessions" => Ok(json!({"sessions": [{"session": "a", "device": "ci-1"}, {"session": "b", "device": "prod-1"}]})),
+                "info" => Ok(json!({"device": {"udid": params["device"], "name": params["device"], "state": "Booted"}})),
+                "session_token" => {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+                other => Err(format!("unexpected {other}")),
+            }
+        }
+    }
+    let guarded = |policy: &str| {
+        let backend = Arc::new(Sessions(Default::default()));
+        (Arc::new(Safety::new(Policy::parse(policy).expect("policy"), None)).guard(backend.clone(), "agent"), backend)
+    };
+    let (limited, backend) = guarded(r#"{"default": {"devices": ["ci-*"]}}"#);
+    for session in ["b", "gone", ""] {
+        let refused = limited.call("session_token", &json!({"session": session})).expect_err(session);
+        assert!(refused.starts_with(REFUSED), "{refused}");
+    }
+    assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(limited.call("session_token", &json!({"session": "a"})).is_ok());
+    let (read_only, _) = guarded(r#"{"default": {"read_only": true}}"#);
+    assert!(read_only.call("session_token", &json!({"session": "a"})).expect_err("a token acts").starts_with(REFUSED));
+}
+
+/// #5506: the grant is for the session's device as written and as resolved, and gives way to the server's policy.
+#[test]
+fn a_preauthorized_call_is_on_the_sessions_very_device() {
+    /// `Pixel` is an AVD, and also the name of a simulator.
+    struct Twins;
+    impl Backend for Twins {
+        fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+            let ios = params["platform"] == "ios";
+            match (method, params["device"].as_str()) {
+                ("info", Some("Pixel")) if ios => Ok(json!({"device": {"udid": "U-SIM", "name": "Pixel", "state": "Booted"}})),
+                ("info", Some("Pixel" | "emulator-5554" | "booted")) => {
+                    Ok(json!({"device": {"udid": "Pixel", "name": "Pixel", "state": "Booted"}}))
+                }
+                ("info", _) => Err("no device matches".into()),
+                other => Err(format!("unexpected {other:?}")),
+            }
+        }
+    }
+    let with = |change: fn(&mut ClientPolicy)| {
+        Safety::default().scoped(|p| {
+            crate::scope::confine(p, "Pixel", "session:s-1");
+            p.preauthorized = Some(crate::policy::Grant {
+                session: "s-1".into(),
+                tools: ["clear_container".to_owned(), "network_replay".to_owned()].into(),
+            });
+            change(p);
+        })
+    };
+    let safety = with(|_| ());
+    let check = |safety: &Safety, tool: &str, args: Value| safety.check(&Twins, "agent", tool, &args);
+    match check(&safety, "clear_container", json!({"device": "Pixel", "bundle_id": "a", "confirm": true})) {
+        Verdict::Go(prepared) => {
+            assert_eq!(prepared.preauthorized.as_deref(), Some("s-1"));
+            assert_eq!(prepared.args, Some(json!({"device": "Pixel", "bundle_id": "a"})), "the client's `confirm` never counts");
+        }
+        _ => panic!("preauthorized"),
+    }
+    for args in [
+        json!({"device": "Pixel", "platform": "ios"}),
+        json!({"device": "emulator-5554"}),
+        json!({"device": "booted"}),
+        json!({}),
+        json!({"device": "Pixel", "set": "/other"}),
+        json!({"device": ["Pixel"]}),
+    ] {
+        assert!(!matches!(check(&safety, "clear_container", args.clone()), Verdict::Go(_)), "{args}");
+    }
+    assert!(matches!(check(&safety, "uninstall", json!({"device": "Pixel"})), Verdict::Confirm(..)), "not named");
+    // The server's own rules come first.
+    let asks = with(|p| {
+        let _ = p.confirm_also.insert("clear_container".into());
+    });
+    assert!(matches!(check(&asks, "clear_container", json!({"device": "Pixel"})), Verdict::Confirm(..)));
+    let reads = with(|p| p.read_only = true);
+    assert!(matches!(check(&reads, "clear_container", json!({"device": "Pixel"})), Verdict::Refuse(_)));
+    // A grant with no session device behind it is none.
+    let loose = with(|p| p.default_device = None);
+    assert!(!matches!(check(&loose, "clear_container", json!({"device": "Pixel"})), Verdict::Go(_)));
 }
 
 /// `s1` on `U-A` (also named `phone`) and `s2` on `U-B`, each with an app it installed; the value is what

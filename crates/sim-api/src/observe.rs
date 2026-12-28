@@ -28,7 +28,7 @@
 //!   `sim_core::ui_events`), oldest first, of the kinds `kinds?` names (all when left out); a join
 //!   answers none. An event takes a cursor position as a diff does and wakes a waiting caller (one of a
 //!   kind it filtered out doesn't), but changes no frame and outlives a reset; the repeats of one appearance are dropped, and a caller
-//!   behind the last [`MAX_EVENTS`] kept is told (`events_dropped: true`). Android's reader sends
+//!   behind the last [`MAX_EVENTS`] kept, or behind a feed that ended, is told (`events_dropped: true`). Android's reader sends
 //!   toasts, snackbars, live regions, announcements and notifications; iOS's helper sends
 //!   announcements (`UIAccessibility.post(notification: .announcement)`, with VoiceOver off).
 //!
@@ -1191,9 +1191,12 @@ fn call_with(
             let view = view_args(p, platform, "watch")?;
             let feed_id = args.cursor.as_deref().and_then(parse_cursor).map(|(id, _)| id);
             let key = FeedKey { platform, device: device.to_owned(), view: view.view };
-            let ended = |error: Option<String>| {
+            let ended = |end: End| {
                 let mut out = json!({"cursor": args.cursor, "frames": [], "events": [], "ended": true});
-                if let Some(e) = error {
+                if end.lost_events(args.cursor.as_deref()) {
+                    out["events_dropped"] = true.into();
+                }
+                if let Some(e) = end.error {
                     out["error"] = e.into();
                 }
                 out
@@ -1201,13 +1204,16 @@ fn call_with(
             if args.stop {
                 let mut out = json!({"cursor": args.cursor, "frames": [], "events": []});
                 match with_feeds(feeds, |f| f.stop(&key, feed_id)) {
-                    Stop::Stopped => {
+                    Stop::Stopped(end) => {
                         out["stopped"] = true.into();
                         out["ended"] = true.into();
+                        if end.lost_events(args.cursor.as_deref()) {
+                            out["events_dropped"] = true.into();
+                        }
                     }
-                    Stop::Ended(error) => {
+                    Stop::Ended(end) => {
                         out["stopped"] = false.into();
-                        let why = error.map_or_else(String::new, |e| format!(" ({e})"));
+                        let why = end.error.map_or_else(String::new, |e| format!(" ({e})"));
                         out["note"] = format!("nothing was stopped: this cursor's feed had already ended{why}").into();
                     }
                     Stop::Unknown => {
@@ -1241,7 +1247,7 @@ fn call_with(
             }
             match found {
                 Found::Feed(feed) => Ok(feed.poll(args.cursor.as_deref(), args.wait, &kinds)),
-                Found::Ended(error) => Ok(ended(error)),
+                Found::Ended(end) => Ok(ended(end)),
                 Found::Start => Err("a watch feed was neither found nor started".into()),
             }
         }
@@ -1396,18 +1402,34 @@ fn feed_for(
 enum Found {
     /// The device's running feed.
     Feed(Arc<Feed>),
-    /// The caller's cursor names a feed that ended, with why when the reader failed.
-    Ended(Option<String>),
+    /// The caller's cursor names a feed that ended.
+    Ended(End),
     /// No feed: start one.
     Start,
+}
+
+/// What is remembered of a feed that ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct End {
+    /// Why, when the reader failed.
+    error: Option<String>,
+    /// The position of its last UI event: the events went with the feed.
+    events: u64,
+}
+
+impl End {
+    /// Whether the feed ended with events after `cursor`, one of its own, unread.
+    fn lost_events(&self, cursor: Option<&str>) -> bool {
+        cursor.and_then(parse_cursor).is_some_and(|(_, at)| at < self.events)
+    }
 }
 
 /// What [`Feeds::stop`] did.
 #[derive(Debug, PartialEq, Eq)]
 enum Stop {
-    Stopped,
-    /// The cursor's feed had already ended, with why when the reader failed.
-    Ended(Option<String>),
+    Stopped(End),
+    /// The cursor's feed had already ended.
+    Ended(End),
     /// The cursor names no feed of the device this process ran.
     Unknown,
 }
@@ -1433,8 +1455,8 @@ impl FeedKey {
 /// ended.
 struct Feeds {
     feeds: HashMap<FeedKey, Arc<Feed>>,
-    /// Each ended feed's device, id and why it ended when the reader failed, oldest first.
-    ended: VecDeque<(FeedKey, u64, Option<String>)>,
+    /// Each ended feed's device, id and end, oldest first.
+    ended: VecDeque<(FeedKey, u64, End)>,
     capacity: usize,
     idle: Duration,
     most: usize,
@@ -1451,26 +1473,26 @@ impl Feeds {
         self.feeds.retain(|key, feed| {
             let state = feed.state();
             if state.ended {
-                gone.push((key.clone(), feed.id, state.error.clone()));
+                gone.push((key.clone(), feed.id, state.end()));
             }
             !state.ended
         });
-        for (key, id, error) in gone {
-            self.bury(key, id, error);
+        for (key, id, end) in gone {
+            self.bury(key, id, end);
         }
     }
 
-    fn bury(&mut self, key: FeedKey, id: u64, error: Option<String>) {
-        self.ended.push_back((key, id, error));
+    fn bury(&mut self, key: FeedKey, id: u64, end: End) {
+        self.ended.push_back((key, id, end));
         while self.ended.len() > TOMBSTONES {
             self.ended.pop_front();
         }
     }
 
-    /// Why feed `id` of `key` ended, when it is one that did.
-    fn tombstone(&self, key: &FeedKey, id: Option<u64>) -> Option<Option<String>> {
+    /// The end of feed `id` of `key`, when it is one that ended.
+    fn tombstone(&self, key: &FeedKey, id: Option<u64>) -> Option<End> {
         let id = id?;
-        self.ended.iter().rev().find(|(k, i, _)| k.same_device(key) && *i == id).map(|(.., error)| error.clone())
+        self.ended.iter().rev().find(|(k, i, _)| k.same_device(key) && *i == id).map(|(.., end)| end.clone())
     }
 
     /// What a caller with feed `id`'s cursor (or none) gets for `key`: the running feed, or that
@@ -1485,8 +1507,8 @@ impl Feeds {
             feed.state().used = Instant::now();
             return Ok(Found::Feed(feed.clone()));
         }
-        if let Some(error) = self.tombstone(key, id) {
-            return Ok(Found::Ended(error));
+        if let Some(end) = self.tombstone(key, id) {
+            return Ok(Found::Ended(end));
         }
         let running = self.feeds.len();
         if running >= self.most {
@@ -1505,12 +1527,12 @@ impl Feeds {
         if let Some(running) = running
             && let Some(feed) = self.feeds.remove(&running)
         {
-            feed.end(None);
-            self.bury(running, feed.id, None);
-            return Stop::Stopped;
+            let end = feed.end(None);
+            self.bury(running, feed.id, end.clone());
+            return Stop::Stopped(end);
         }
         match self.tombstone(key, id) {
-            Some(error) => Stop::Ended(error),
+            Some(end) => Stop::Ended(end),
             None => Stop::Unknown,
         }
     }
@@ -1523,8 +1545,8 @@ impl Feeds {
         let mut ended = Vec::new();
         for k in running {
             if let Some(feed) = self.feeds.remove(&k) {
-                feed.end(None);
-                self.bury(k, feed.id, None);
+                let end = feed.end(None);
+                self.bury(k, feed.id, end);
                 ended.push(feed);
             }
         }
@@ -1580,7 +1602,7 @@ struct FeedState {
     dropped: u64,
     /// Each kept transient UI event with its position, oldest first, at most [`MAX_EVENTS`].
     events: VecDeque<(u64, UiEvent)>,
-    /// The position of the last event dropped for the count.
+    /// The position of the last event dropped: for the count, or with the feed when it ended.
     events_dropped: u64,
     /// The repeats of one appearance, dropped before they take a position.
     dedupe: Dedupe,
@@ -1648,6 +1670,20 @@ impl FeedState {
             }
         }
         true
+    }
+
+    /// The feed is over: what it kept goes, and its unread events count as dropped.
+    fn finish(&mut self) {
+        self.ended = true;
+        self.events_dropped = self.events.back().map_or(self.events_dropped, |(seq, _)| *seq);
+        self.diffs.clear();
+        self.events.clear();
+        self.bytes = 0;
+    }
+
+    /// What is remembered of the feed once it has ended.
+    fn end(&self) -> End {
+        End { error: self.error.clone(), events: self.events_dropped }
     }
 
     fn reset(&mut self, frame: Frame) {
@@ -1730,18 +1766,17 @@ impl Feed {
     }
 
     /// Ends the feed: kept diffs go, waiting callers get `ended` (with `error` when given).
-    fn end(&self, error: Option<String>) {
+    fn end(&self, error: Option<String>) -> End {
         if let Some(flag) = &self.end_flag {
             flag.store(true, Ordering::SeqCst);
         }
         let mut state = self.state();
-        state.ended = true;
+        state.finish();
         state.error = state.error.take().or(error);
-        state.diffs.clear();
-        state.events.clear();
-        state.bytes = 0;
+        let end = state.end();
         drop(state);
         self.changed.notify_all();
+        end
     }
 
     /// The feed's thread: takes each change from the stream, and ends the feed when the stream
@@ -1766,18 +1801,12 @@ impl Feed {
                 Ok(Some((Change::Event(event), _))) => wake = state.event(*event),
                 Ok(None) => wake = false,
                 Err(e) => {
-                    state.ended = true;
+                    state.finish();
                     state.error = Some(e);
-                    state.diffs.clear();
-                    state.events.clear();
-                    state.bytes = 0;
                 }
             }
             if !state.ended && state.waiting == 0 && state.used.elapsed() >= idle {
-                state.ended = true;
-                state.diffs.clear();
-                state.events.clear();
-                state.bytes = 0;
+                state.finish();
                 wake = true;
             }
             let ended = state.ended;
