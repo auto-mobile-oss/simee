@@ -9,6 +9,9 @@
 #            downloads the Android SDK, JDK and Kotlin it pins. With --test, also runs the modules'
 #            unit tests; Bazel's cache skips the ones no change reached. BAZEL_FLAGS and
 #            BAZEL_STARTUP_FLAGS add flags to every bazel command (`--config=cache`: the remote cache).
+#            Compiles and tests run on grotz when its address and key are in ~/.config/simee/grotz.bazelrc or
+#            user.bazelrc (docs/bazel.md "Using grotz") and BAZEL_FLAGS has no --config=cache or rbe of its own, and here
+#            when they aren't, when grotz doesn't answer, or with SIMEE_GROTZ=off.
 #            APKs carry Bazel's debug key, the same on every machine. With a release keystore
 #            configured (RELEASE_KEYSTORE_PATH, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS and
 #            RELEASE_KEY_PASSWORD, in the environment or ~/.gradle/gradle.properties), CtrlProxy and the
@@ -124,6 +127,19 @@ release_sign() {
   done
 }
 
+# Where grotz's address and key are, if they are: this checkout's user.bazelrc (which .bazelrc imports), else one
+# file for every checkout.
+grotz_rc() {
+  local f
+  [[ ${SIMEE_GROTZ:-} != off && ! " ${BAZEL_FLAGS:-}" =~ " --config="(cache|rbe) ]] || return 0
+  for f in "$root/user.bazelrc" "$HOME/.config/simee/grotz.bazelrc"; do
+    if [[ -f $f ]] && grep -q '^build:rbe --remote_executor=' "$f"; then
+      echo "$f"
+      return
+    fi
+  done
+}
+
 # The APKs and tests. Each APK is copied under the name the Android Gradle plugin would give it.
 build_android() {
   command -v bazel >/dev/null || {
@@ -139,8 +155,24 @@ build_android() {
   mkdir -p "$out/android"
   started="$out/android/.started"
   : >"$started"
+  # The rc file is a word of its own (a home directory may have a space in it); --config=android is there to
+  # keep the list from being empty, which bash 3.2 calls unset.
+  local rc startup=() flags=(--config=android)
+  rc=$(grotz_rc)
+  if [[ -n $rc ]]; then
+    [[ $rc == "$root/user.bazelrc" ]] || startup=("--bazelrc=$rc")
+    flags+=(--config=rbe-android)
+    echo "android: building on grotz (SIMEE_GROTZ=off builds here)" >&2
+  fi
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
-  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" --config=android ${BAZEL_FLAGS:-} "${targets[@]}") >&2 || status=$?
+  (cd "$root" && bazel ${startup[@]+"${startup[@]}"} ${BAZEL_STARTUP_FLAGS:-} "$cmd" "${flags[@]}" ${BAZEL_FLAGS:-} "${targets[@]}") >&2 || status=$?
+  # Bazel's exit codes for a remote service that failed or can't be reached, or lost a file: 32, 34, 39.
+  if [[ -n $rc && $status =~ ^(32|34|39)$ ]]; then
+    echo "android: grotz failed (Bazel's exit code $status); building here instead" >&2
+    startup=() flags=(--config=android) status=0
+    # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
+    (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" "${flags[@]}" ${BAZEL_FLAGS:-} "${targets[@]}") >&2 || status=$?
+  fi
   # Bazel leaves out the log of a failed target past 1 MB: say which tests failed again, from their reports (#5027).
   if ((status)) && ((run_tests)) && [ -d "$root/bazel-testlogs/ondevice/android" ]; then
     python3 "$root/scripts/ondevice-test-failures.py" "$root/bazel-testlogs/ondevice/android" "$started" >&2 || true
@@ -148,6 +180,7 @@ build_android() {
   rm -f "$started"
   ((status == 0)) || return "$status"
   local apk module name
+  # A --profile in BAZEL_FLAGS is the build's: this listing would write over it.
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   while IFS= read -r apk; do
     module=${apk#bazel-out/*/bin/ondevice/android/}
@@ -159,7 +192,7 @@ build_android() {
     cp "$root/$apk" "$out/android/$name"
     chmod u+w "$out/android/$name"
     echo "android-apk $out/android/$name"
-  done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery --config=android ${BAZEL_FLAGS:-} --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
+  done < <(cd "$root" && bazel ${startup[@]+"${startup[@]}"} ${BAZEL_STARTUP_FLAGS:-} cquery "${flags[@]}" ${BAZEL_FLAGS:-} --profile=/dev/null --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
   release_sign "$out/android/control-proxy-debug.apk" "$out/android/playground-app-debug.apk"
 }
 
