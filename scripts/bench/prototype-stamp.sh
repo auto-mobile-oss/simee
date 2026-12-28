@@ -66,7 +66,7 @@ if requires:
 print(json.dumps({"spec": spec, "template": template, "path": f"{out}/{name}.apk", "overwrite": True}, separators=(",", ":")))
 ' "$1" "$2" "$3" "$4" "$BENCH_WORK" >"$BENCH_WORK/$1.params"
 }
-median_ms() { python3 -I -c 'import json, sys; print(f"{json.load(open(sys.argv[1]))["results"][0]["median"] * 1000:.1f}")' "$BENCH_WORK/$1.json"; }
+median_ms() { python3 -I -c 'import json, sys; print("%.1f" % (json.load(open(sys.argv[1]))["results"][0]["median"] * 1000))' "$BENCH_WORK/$1.json"; }
 # time_one NAME ARGS...: hyperfine over `simee call ARGS`, its median.
 time_one() {
   local name=$1 cmd
@@ -94,7 +94,7 @@ done
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   bench_sample floor "simee call, median ms" "$(time_one help help)"
   for arm in "${arms[@]}"; do
-      bench_sample "$arm" "prototype_stamp, median ms" "$(time_one "$arm" prototype_stamp "$(cat "$BENCH_WORK/$arm.params")")"
+    bench_sample "$arm" "prototype_stamp, median ms" "$(time_one "$arm" prototype_stamp "$(cat "$BENCH_WORK/$arm.params")")"
   done
 done
 bench_finish "base,map,floor" "hyperfine -N, $runs runs after 3 warm-ups per command per round, through simee serve; the app is written over the last one."
