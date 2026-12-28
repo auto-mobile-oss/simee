@@ -146,6 +146,7 @@ the JSON-lines unix socket API:
 - `share_sheet.rs`, `share_sheet_tests.rs` (`share_sheet`, #4100: an open share sheet's targets listed, one tapped by label or package after its whole list was looked through, or the sheet closed, over `by_selector`'s seam)
 - `shrink.rs` (a screenshot shrunk to cost an agent a few hundred tokens (MCP's `screen` resource), leaving the method's own answer full size)
 - `shutdown.rs` (shutting down on SIGINT and SIGTERM (#388): `sim-api-core`'s handler plus the setup step this crate owns, stopped by a second signal's hard exit)
+- `sleep_hold.rs` (#5563: the thread of each long-lived process that counts the devices in use for `sim_host::sleep_hold`, which keeps the host awake, and `farm_status`'s `sleep_hold`)
 - `startup.rs` (`startup_time` (#166): the parameters and answer both platforms share, over `sim_core::startup`, with the Android starts from `sim-android` and the iOS ones from `ios.rs`)
 - `swipe_edge.rs` (`swipe {edge}` with no points, #4781: the screen's size read, then the swipe in pixels)
 - `system_alert.rs` (`system_alert` on Android, #3433: reads the alert on top through the UI reader (native) or `uiautomator dump` (stock) and presses the button `sim_core::system_alert::pick` chooses, with `act click` or `input tap`; a press is refused before anything is sent when there is no alert or no such button)
