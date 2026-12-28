@@ -142,8 +142,12 @@ impl Blocks for Found<'_, '_> {
         self.code.translator.cache.block_at(self.inside, host)
     }
 
-    /// `No` when the access is the interpreter's: it faults, or reaches a device or code, or no entry could allow it.
+    /// `No` when the access is the interpreter's: it faults, or reaches a device or code, or no entry could allow it. And when somebody wants
+    /// this vCPU: a page of code has room for 4,096 accesses that all miss, a millisecond's worth, and no poll (#4837).
     fn fill(&self, area: &mut Area, host: u32, va: u64, access: Access, len: Option<u16>) -> Filled {
+        if area.has_requests() {
+            return Filled::No;
+        }
         let mut bus = self.bus.borrow_mut();
         bus.walk_stored = false;
         let s = area.registers();
@@ -1135,6 +1139,32 @@ mod tests {
         // repe cmpsb, repne scasb, rep movsb and rep stosb, which leaves no zeros
         let left = checked_strings([&[0xf3, 0xa6], &[0xf2, 0xae], &[0xf3, 0xa4], &[0xf3, 0xaa]], (1 << 20) - 16);
         assert!(left.iter().all(|&n| n < 85), "{left:?}");
+    }
+
+    /// Four loads, each from a page that the vCPU hasn't used. With a request it does the one that misses, and comes out.
+    #[test]
+    fn a_miss_lets_a_request_in() {
+        const AT: u64 = 0x8_0000;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        // mov rax, [rbx + 0x1000 * n], and hlt, which is the interpreter's
+        let loads = (0..4u8).flat_map(|n| [0x48, 0x8b, 0x83, 0, n << 4, 0, 0]);
+        assert!(r.inner.memory.write(AT, &loads.chain([0xf4]).collect::<Vec<_>>()));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let code = r.inner.code().expect("a translator");
+        let mut run = |data: u64, request: bool| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[3], s.gpr[4]) = (AT, data, 0x9_0800);
+            if request {
+                r.inner.mail[0].bell.request(request::POKE);
+            }
+            assert!(cpu.translated(code).is_ok());
+            cpu.regs.get().rip - AT
+        };
+        assert!((0..100).any(|_| run(0x9_1000, false) >= 28), "the block is made");
+        assert!(run(0xa_0000, false) >= 28, "without a request it goes on");
+        assert_eq!(run(0xb_0000, true), 7);
     }
 
     /// It would count among those that are worth a stop of every CPU.
