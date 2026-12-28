@@ -42,6 +42,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
+  # A git fetch that gets under 1,000 bytes a second for 60 s gives up, and actions/checkout tries it again. Without this
+  # 4 of 877 checkouts on 2026-12-28 hung for 11 to 19 minutes.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
   RUST_BACKTRACE: short
   RUSTUP_MAX_RETRIES: 10
   # Every nextest run here uses .config/nextest.toml's `ci` profile: one retry, no fail-fast
