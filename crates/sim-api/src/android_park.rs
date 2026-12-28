@@ -853,7 +853,8 @@ mod tests {
         assert_eq!(crate::methods::resolve(&mut s, &p), Ok((Platform::Android, first.to_owned())));
         // A second device the call looks up isn't the one it is on.
         assert_eq!(crate::methods::resolve(&mut s, &json!({"device": second})), Ok((Platform::Android, second.to_owned())));
-        let _two = fake_emulator(&android, second);
+        // Advertised under a process of its own: two fakes under this one's would share a file.
+        let _two = sim_android::testing::fake_exiting_emulator(&android, second);
         assert!(android.device("booted").is_err(), "`booted` names neither now");
         let park = |avd: &str| park_in(&records, &android, &android.device(avd)?, &json!({"force": true}), unsettled);
         let busy = park(first).expect_err("its call would freeze");
