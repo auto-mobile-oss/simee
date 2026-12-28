@@ -2274,3 +2274,38 @@ fn concurrent_installs_on_two_hosts_share_one_cache_entry() {
         assert_eq!(adb_of(sdk), "adb 37.0.3\n");
     }
 }
+
+/// `SIMEE_TEST_FULL_DISK`: a directory on a small file system of its own, which this fills after the
+/// check for space has passed (#5615).
+#[test]
+#[ignore = "fills the file system it is given: scripts/check-volumes.sh"]
+fn a_disk_that_fills_during_a_download_says_so_and_the_next_run_resumes() {
+    let full = PathBuf::from(std::env::var_os("SIMEE_TEST_FULL_DISK").expect("SIMEE_TEST_FULL_DISK"));
+    let work = scratch("full-disk");
+    let archive = work.join("image.zip");
+    let bytes: Vec<u8> = (0..8u32 << 20).map(|i| (i ^ (i >> 9)) as u8).collect();
+    std::fs::write(&archive, &bytes).expect("archive");
+    let mut sdk = Sdk::new(full.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    let d = Download {
+        path: "platform-tools".into(),
+        revision: Revision { major: 1, minor: 0, micro: 0, preview: None },
+        api_level: None,
+        tags: Vec::new(),
+        channel: "stable".into(),
+        url: format!("file://{}", archive.display()),
+        size: bytes.len() as u64,
+        sha1: sha1_hex(&bytes),
+    };
+    std::fs::create_dir_all(sdk.downloads()).expect("downloads");
+    let part = sdk.downloads().join("image.zip.part");
+    let ballast = sim_core::scratch::Ballast::fill(&full, 2 << 20);
+    let err = sdk.fetch_archive(&d, &part).expect_err("the disk is full").to_string();
+    assert!(err.contains("the disk is full") && err.contains("free on"), "{err}");
+    let have = std::fs::metadata(&part).expect("what arrived is kept").len();
+    assert!(have > 0 && have < d.size, "{have}");
+    drop(ballast);
+    sdk.fetch_archive(&d, &part).expect("there is space again");
+    assert_eq!(sha1_file(&part).expect("sha1"), d.sha1, "the resumed file is whole");
+    std::fs::remove_dir_all(full.join("sdk")).expect("clean");
+}
