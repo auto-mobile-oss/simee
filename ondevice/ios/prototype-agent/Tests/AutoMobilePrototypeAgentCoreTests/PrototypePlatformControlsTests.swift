@@ -80,4 +80,20 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertNil(spec.root.selectedOption(state: ["size": .string("xl")]))
         XCTAssertNil(spec.root.selectedOption(state: [:]))
     }
+
+    func testAMenusDividersMakeSectionsAndEntriesKeepTheirIndex() throws {
+        func sections(_ items: String) throws -> [[String]] {
+            try decodeSpec("""
+            {"id":"menu","window":{"placement":{"type":"fullscreen"}},"state":{"open":true},
+             "root":{"type":"menu","openWhen":{"key":"open","equals":true},"items":[\(items)]}}
+            """).root.menuSections.map { $0.map { "\($0.index) \($0.entry.label)" } }
+        }
+        let divider = "{\"type\":\"divider\"}"
+        func item(_ label: String) -> String { "{\"label\":\"\(label)\"}" }
+        XCTAssertEqual(try sections([item("Cut"), item("Copy")].joined(separator: ",")), [["0 Cut", "1 Copy"]])
+        XCTAssertEqual(
+            try sections([divider, item("Cut"), divider, divider, item("Copy"), divider].joined(separator: ",")),
+            [["1 Cut"], ["4 Copy"]]
+        )
+    }
 }
