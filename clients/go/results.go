@@ -2721,6 +2721,7 @@ type HostAppResult struct {
 	Pid             float64               `json:"pid"`
 	Refused         *HostAppResultRefused `json:"refused,omitzero"`
 	Runtime         HostAppResultRuntime  `json:"runtime"`
+	Sandboxed       bool                  `json:"sandboxed"`
 	Screen          HostAppResultScreen   `json:"screen"`
 	Stack           *string               `json:"stack,omitzero"`
 	StartMs         *float64              `json:"start_ms,omitzero"`
