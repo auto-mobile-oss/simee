@@ -105,11 +105,11 @@ journal entries for boot-volatile state carry the boot id they were made under.
 ### Requirement
 
 What a client needs, never which device: `{platform, form_factor?, sub_platform?, hardware?, os?,
-apps?, state?}`. `hardware` is `{exact: <device type or AVD profile>}`, `{archetype: phone |
+apps?, state?}`. `hardware` is `{exact: <device type or AVD profile>}`, `{family: "iPad mini"}`, `{archetype: phone |
 tablet | foldable | duo | watch | tv | ...}` (simee's form factors, validated with `Kind::new`) or
-omitted; `os` is `{exact | major | minimum: "<dotted version>"}` or omitted, compared
-numerically as AutoMobile does (`27.0` equals `27.0.0`; API levels and QPR labels are not
-versions). `apps` are installed after acquisition, `state` names a baseline (a golden or
+omitted; `os` is `{exact | major | minimum: "<dotted version>"}`, on Android `{api_level |
+api_level_min: 34}`, or omitted. Versions are compared numerically as AutoMobile does (`27.0` equals
+`27.0.0`; QPR labels are not versions). `apps` are installed after acquisition, `state` names a baseline (a golden or
 snapshot). Host defaults fill omitted fields (`broker_config`'s `defaults`: omitted hardware to an
 archetype to an exact model; omitted OS to a predicate), never "the newest installed".
 
@@ -130,8 +130,16 @@ As built (#3325, `sim_core::broker::requirement`):
 - The digest is SHA-256 of the canonical JSON (sorted keys) of platform, form factor, sub-platform,
   hardware, OS and `state`. Provenance is not in it (two spellings of one requirement share a pool),
   and neither are `apps`, which are installed after acquisition and must not split a pool.
-- `from_automobile_v1` refuses what simee has no spelling for instead of dropping it: `model-type`
-  hardware (`unsupported_hardware`; name the device type or an archetype), `watchos` specs, and
+- **Families** (#5566, `requirement/family.rs`) are read from a device type's identifier or a Pixel's profile
+  id, so a device row alone says which it is in, and a generation Xcode adds needs no table here. An iPad whose
+  type names its screen is in two: `iPad Pro 13-inch` and `iPad Pro`. `device_types` lists each type's
+  `families`. A new device is the newest of the family (by product model) that an installed runtime runs, before
+  the newest runtime.
+- **API levels** (#5466) are compared with the image's, never turned into a release: 31 and 32 are both Android
+  12. iOS refuses them (`invalid_requirement`). `api_level_min` creates the lowest installed image that
+  satisfies it, the one a `minSdk` test wants, where `minimum` creates the newest.
+- `from_automobile_v1` reads a `model-type` as a family (`iphone` `pro` is `iPhone Pro`), and refuses what simee
+  has no spelling for instead of dropping it: `watchos` specs and
   `deviceProfile` (a simulated OEM effect that never selects a device). AutoMobile's `duo`
   archetype is the foldable form factor. Per-profile `memoryMb` is not carried yet.
 - Refusals are `invalid_requirement`, `unsupported_hardware`, `missing_runtime` and
@@ -568,6 +576,9 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 - **`hardware.exact`** is compared to a device's type (`device_type_id`: the simulator device type, or the AVD's
   `hw.device.name`), never to its name or UDID (#5567): a simulator somebody named `iPhone 16` isn't one for
   that. A product model or display name is turned into the type first (`find_type`).
+- **`requirement_resolve`** (#5466) answers what an open would do, through the open's own `look`, `order` and
+  `prepare::plan`, and does none of it. It doesn't release sessions whose time is up first, as an open does.
+  `requirement::resolve`, which needs a defaults source, is still unused by both.
 - **A namespace's first open** makes the namespace's iOS device set, `<state dir>/ios-set` (#5505). A set named
   any other way must exist, as for every method but `create`.
 - **Baseline** (#5570): a device with no `reset` record has one captured after the boot (and `state`) and before
