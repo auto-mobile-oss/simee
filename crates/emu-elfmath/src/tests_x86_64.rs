@@ -34,13 +34,13 @@ fn only_the_machine_asked_for_is_accepted() {
 fn the_relocations_of_an_android_library_are_named_and_the_rest_refused() {
     let named: Vec<u32> = (0..64).filter(|&t| kind(t).is_some()).collect();
     assert_eq!(named, [0, 1, 2, 6, 7, 8, 16, 17, 18, 37]);
-    assert_eq!(kind(8), Some(Kind::Relative));
-    assert_eq!(kind(37), Some(Kind::Irelative));
+    assert_eq!(kind(8), Some(RelocKind::Relative));
+    assert_eq!(kind(37), Some(RelocKind::Irelative));
     // COPY, R_X86_64_32, _32S, GOTPCREL, TLSDESC: not in a library, or not taken by bionic on x86-64.
     assert!([5, 10, 11, 9, 36].iter().all(|&t| kind(t).is_none()));
     assert!(kind(u32::MAX).is_none());
-    assert!([Kind::Abs64, Kind::GlobDat, Kind::JumpSlot, Kind::DtpMod64, Kind::DtpOff64, Kind::TpOff64, Kind::Pc32].into_iter().all(uses_symbol));
-    assert!(![Kind::None, Kind::Relative, Kind::Irelative].into_iter().any(uses_symbol));
+    assert!([RelocKind::Abs64, RelocKind::GlobDat, RelocKind::JumpSlot, RelocKind::DtpMod64, RelocKind::DtpOff64, RelocKind::TpOff64, RelocKind::Pc32].into_iter().all(uses_symbol));
+    assert!(![RelocKind::None, RelocKind::Relative, RelocKind::Irelative].into_iter().any(uses_symbol));
 }
 
 #[test]

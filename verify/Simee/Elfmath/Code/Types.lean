@@ -163,4 +163,40 @@ structure relocate.RelrWalk where
   «at» : Std.U64
   bits : Std.U64
 
+/-- [simee_emu_elfmath::x86_64::Machine]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 24:0-27:1
+    Visibility: public -/
+@[discriminant isize]
+inductive x86_64.Machine where
+| Arm64 : x86_64.Machine
+| X86_64 : x86_64.Machine
+
+/-- [simee_emu_elfmath::x86_64::RelocKind]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 57:0-78:1
+    Visibility: public -/
+@[discriminant isize]
+inductive x86_64.RelocKind where
+| None : x86_64.RelocKind
+| Abs64 : x86_64.RelocKind
+| Pc32 : x86_64.RelocKind
+| GlobDat : x86_64.RelocKind
+| JumpSlot : x86_64.RelocKind
+| Relative : x86_64.RelocKind
+| DtpMod64 : x86_64.RelocKind
+| DtpOff64 : x86_64.RelocKind
+| TpOff64 : x86_64.RelocKind
+| Irelative : x86_64.RelocKind
+
+/-- [simee_emu_elfmath::x86_64::Slot32]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 186:0-188:1
+    Visibility: public -/
+structure x86_64.Slot32 where
+  «at» : Std.U64
+
+/-- [simee_emu_elfmath::x86_64::Entry]
+    Source: 'crates/emu-elfmath/src/x86_64.rs', lines 211:0-213:1
+    Visibility: public -/
+structure x86_64.Entry where
+  «at» : Std.U64
+
 end simee.elfmath

@@ -18,8 +18,9 @@ pub const EM_AARCH64: u16 = 183;
 /// A 32-bit signed distance reaches this far forward, plus one: 2 GB.
 const FORWARD: u64 = 0x8000_0000;
 
-/// The CPU whose libraries a caller loads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The CPU whose libraries a caller loads. (`Debug` only in tests: Aeneas has no model of the code it derives for an enum.)
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub enum Machine {
     Arm64,
     X86_64,
@@ -51,8 +52,9 @@ pub fn header_ok(wanted: Machine, class: u8, data: u8, version: u8, e_type: u16,
 }
 
 /// A relocation of an x86-64 library, by its type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum RelocKind {
     /// `R_X86_64_NONE` (0): nothing.
     None,
     /// `R_X86_64_64` (1): `S + A`, a pointer to a symbol.
@@ -78,27 +80,27 @@ pub enum Kind {
 /// The kind of relocation type `r_type`, or `None` for one a library of Android's shouldn't hold or bionic
 /// doesn't take: `COPY` (executables only), `R_X86_64_32` and `_32S` (a 64-bit library has no use for them),
 /// `TLSDESC` (bionic has it for no x86), `GOTPCREL` and the rest.
-pub fn kind(r_type: u32) -> Option<Kind> {
+pub fn kind(r_type: u32) -> Option<RelocKind> {
     match r_type {
-        0 => Some(Kind::None),
-        1 => Some(Kind::Abs64),
-        2 => Some(Kind::Pc32),
-        6 => Some(Kind::GlobDat),
-        7 => Some(Kind::JumpSlot),
-        8 => Some(Kind::Relative),
-        16 => Some(Kind::DtpMod64),
-        17 => Some(Kind::DtpOff64),
-        18 => Some(Kind::TpOff64),
-        37 => Some(Kind::Irelative),
+        0 => Some(RelocKind::None),
+        1 => Some(RelocKind::Abs64),
+        2 => Some(RelocKind::Pc32),
+        6 => Some(RelocKind::GlobDat),
+        7 => Some(RelocKind::JumpSlot),
+        8 => Some(RelocKind::Relative),
+        16 => Some(RelocKind::DtpMod64),
+        17 => Some(RelocKind::DtpOff64),
+        18 => Some(RelocKind::TpOff64),
+        37 => Some(RelocKind::Irelative),
         _ => None,
     }
 }
 
 /// Whether a relocation of this kind names a symbol (its `r_info`'s upper half), as opposed to the image or nothing.
 /// `DtpMod64` names one too, but 0 there means the library's own module.
-pub fn uses_symbol(k: Kind) -> bool {
+pub fn uses_symbol(k: RelocKind) -> bool {
     match k {
-        Kind::None | Kind::Relative | Kind::Irelative => false,
+        RelocKind::None | RelocKind::Relative | RelocKind::Irelative => false,
         _ => true,
     }
 }

@@ -28,8 +28,8 @@
 #![no_std]
 // Aeneas has no model of `is_multiple_of` or `div_ceil`.
 #![allow(clippy::manual_is_multiple_of, clippy::manual_div_ceil)]
-// Nor of `?` and `map` on `Option`.
-#![allow(clippy::question_mark, clippy::manual_map)]
+// Nor of `?`, `map` and `filter` on `Option`, or of `matches!`.
+#![allow(clippy::question_mark, clippy::manual_map, clippy::manual_filter, clippy::match_like_matches_macro)]
 
 mod arm64;
 mod bytes;
@@ -46,7 +46,7 @@ pub use jni::{Arguments, MOST_ARGUMENTS, Reader, arguments, in_registers, packed
 pub use layout::{Array, Fill, Function, Item, LARGEST, Layout, Pages, Part, REACH, Room, Site, Slot, Template, Words};
 pub use relocate::RelrWalk;
 pub use x86_64::{
-    EM_AARCH64, EM_X86_64, Entry, Kind, Machine, Slot32, dtpoff, entry, header_ok, info_symbol, info_type, kind, machine_code, machine_of,
+    EM_AARCH64, EM_X86_64, Entry, RelocKind, Machine, Slot32, dtpoff, entry, header_ok, info_symbol, info_type, kind, machine_code, machine_of,
     mapped_entry, pc32, plus, slot32, tpoff, uses_symbol,
 };
 
