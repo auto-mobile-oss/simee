@@ -28,8 +28,9 @@ for answer, err := range session.FollowLogsWatch(ctx, simee.LogsWatchParams{}) {
 ```
 
 - `Connect` finds the server the way the CLI does: `$SIMEE_SOCKET`, else `$SIMEE_STATE_DIR/simee.sock` when
-  that is set, else `$TMPDIR/simee.sock`; `Options.Endpoint` names another. With `Options.Start` (the `simee`
-  executable) it runs `simee --autostart` when none answers (not on Windows).
+  that is set, else `$TMPDIR/simee.sock`; `Options.Endpoint` names another. With `Options.Start` it starts a
+  server when none answers (`simee --autostart`, not on Windows): `"simee"` with the simee it finds, a path with that one
+  ("Find, install and start" below).
 - Every API method is a method of `Client` that takes a params struct. Required parameters are plain fields,
   optional ones pointers (`simee.Ptr(600.0)`), slices or maps that are not sent when nil, and `Extra` carries any other
   by its wire name. `client.Call(ctx, name, params, &result)` calls any method by name.
@@ -45,6 +46,49 @@ for answer, err := range session.FollowLogsWatch(ctx, simee.LogsWatchParams{}) {
   and `SameDevice` ([api.md](../../docs/api.md) "Typed errors"; `simee.ErrorCodes` is the table). A missing server or a
   broken connection is a `*simee.ConnectError`, a reply that is not a response a `*simee.ProtocolError`.
 - Canceling a call's context returns at once and drops the connection; the next call connects again.
+
+## Find, install and start
+
+On macOS and Linux (arm64, x86_64) the client can install simee, and name every directory it uses:
+
+```go
+client, err := simee.Connect(ctx, simee.Options{
+	Start:      "simee",
+	Install:    true, // Without it nothing is ever downloaded.
+	InstallDir: "/data/simee/bin",
+	StateDir:   "/data/simee/state",
+	CacheDir:   "/data/simee/cache",
+})
+```
+
+This works from the first release after v0.5.1 on: v0.5.1 has none of the directory options, so naming one with it is a
+`*simee.SimeeTooOldError`. The version installed is the one this client was made for, `simee.Version`.
+
+- `simee.Find(ctx, options)` looks in `Options.Executable`, `Options.InstallDir`, `$SIMEE_INSTALL_DIR`, `PATH`, then
+  `~/.simee/bin`, and says the path, the version and which of them it was (`By`). One you named that doesn't run is an
+  error; elsewhere it is passed over. With `Options.Version` set, a simee of another version is an error.
+- `simee.Install(ctx, options)` puts `Options.Version` (default `simee.Version`) in `Options.InstallDir`, else
+  `$SIMEE_INSTALL_DIR`, else `~/.simee/bin`. It does nothing when that version is there, and replaces another one only
+  with `Options.Replace`. It doesn't change `PATH` or run `simee setup`.
+- `Connect` with `Options.Install` installs only when no server answers. With `InstallDir` named, that directory must hold
+  the version wanted; with none named, any simee it finds is used, and it installs when there is none.
+- The archive and its `.sha256` are kept in `simee/` of `Options.DownloadDir` (else `$SIMEE_DOWNLOAD_DIR`) and used from
+  there, so a filled directory needs no network; with neither, nothing is kept. The checksum is checked every time,
+  before anything is unpacked. `Options.ReleaseURL` names a mirror's directory with the two files: https, or http to a loopback address.
+- `StateDir`, `CacheDir`, `DownloadDir`, `RunDir`, `AVDDir`, `AndroidSDKDir`, `IOSDeviceSet` and `XcodeDir` are the
+  directories of the simee it starts ([api.md](../../docs/api.md) "Directories" says what is in each, and the defaults of those left empty).
+  With `StateDir` set, the default endpoint is the socket in it. They are compared with those of a server that runs already.
+
+| Error | When |
+| --- | --- |
+| `*NotInstalledError` | no simee runs in any of the places, or the one you named doesn't run (`Path`) |
+| `*UnsupportedHostError` | there is no build for this host (Windows, Linux without glibc, another CPU) |
+| `*DownloadFailedError` | a file couldn't be downloaded; `Retryable` says whether trying again can help |
+| `*ChecksumMismatchError` | the archive isn't what its `.sha256` says |
+| `*OtherVersionInstalledError` | another version is there, or in `Install` one that doesn't run |
+| `*InstallError` | anything else that stopped an install: an unsafe archive, a directory that can't be written |
+| `*SimeeTooOldError` | the simee or the running server doesn't know a directory option you used |
+| `*DirectoriesDifferError` | a server runs already with other directories; `Directories` lists them |
 
 ## Not yet
 
@@ -64,3 +108,5 @@ scripts/go-client.sh
 ```
 
 It checks `gofmt` and `go vet` and runs the tests against a fake server on a unix socket; they need no device.
+Installs are tested against a local file server with a fake `simee`. `SIMEE_GO_E2E=/path/to/simee` adds a test that starts
+that simee, one with the directory options, with every directory and `HOME` redirected, and stops it again.
