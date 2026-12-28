@@ -7,7 +7,7 @@ time, as the library ART's process loads, and `lib.rs` embeds it. `emu-elfmath` 
 which library comes next, and this crate maps, writes and calls.
 
 - `android.rs` (the end of a process that calls what the host doesn't have, with the names)
-- `bionic/` (Android's C library over the Mac's: `mod.rs` the table by name, `files.rs`, `print.rs` the printf family with Android's `long double`, `streams.rs` `FILE`s, `text.rs` characters and locales, `threads.rs` mutexes, keys and a thread's exit)
+- `bionic/` (Android's C library over the Mac's: `mod.rs` the table by name, `checked.rs` the fortified functions, `files.rs`, `maps.rs` memory, locks and `poll`, `print.rs` the printf family with Android's `long double`, `streams.rs` `FILE`s, `text.rs` characters and locales, `threads.rs` mutexes, keys and a thread's exit)
 - `calls.rs` (arguments Android and Apple pass differently: variable ones, and those on the stack)
 - `dl.rs` (`dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr`, `dl_iterate_phdr`)
 - `errno.rs` (error numbers and their texts, as Android has them)
