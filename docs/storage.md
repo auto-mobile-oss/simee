@@ -273,6 +273,8 @@ Which file systems have what, tested by `scripts/check-volumes.sh`:
 
 Run the devices of a network drive from one machine only.
 
+`scripts/ci/storage-boot.sh` boots a device on ext4, then moves it with `simee relocate` to XFS and to exFAT and boots it there.
+
 ## A volume that moves to another host
 
 Put what must outlive a machine on the volume, and what can be made again on the machine's own disk:
