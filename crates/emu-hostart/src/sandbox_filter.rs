@@ -1,8 +1,10 @@
 //! The system calls a confined app's process may not make (#5573), as the classic BPF program seccomp runs on every
 //! call. Landlock stops files, and on an old kernel nothing else: this stops the network, other processes, namespaces
 //! and mounts, and what reaches a file or a process behind Landlock's back (a file handle, io_uring). x86-64 only: a
-//! call under another architecture's numbers, or x32's, is killed. A list of what is denied, not of what is allowed:
-//! ART and glibc add calls with each release, and a missing one would end the app.
+//! call under another architecture's numbers, or x32's, is killed. A list of what is denied, not of what is allowed,
+//! with two exceptions: a number the kernel's table doesn't have answers `ENOSYS`, as on a kernel too old to know it,
+//! and `ioctl` is allowed for the few commands a run needs and answers `ENOTTY` for the rest, which every caller of an
+//! `ioctl` has to expect.
 //!
 //! No `unsafe` here and nothing the kernel is asked for: the program is data, and the tests below run it.
 
@@ -38,6 +40,12 @@ const fn errno(e: u32) -> u32 {
 }
 const EPERM: u32 = 1;
 const ENOSYS: u32 = 38;
+const ENOTTY: u32 = 25;
+
+/// The highest call of the kernel's table (`sandbox_syscalls_x86_64.tbl`), and the numbers between its calls that it
+/// doesn't give out. A number outside the table is a call this filter hasn't been read against: it answers `ENOSYS`.
+const LAST_CALL: u32 = 472;
+const UNASSIGNED: (u32, u32) = (337, 423);
 
 /// What is put where the process's own PID goes; [`Filter::pid_slots`] says where, since the PID isn't known until
 /// the process exists.
@@ -48,24 +56,44 @@ const AF_UNIX: u32 = 1;
 const SOCK_STREAM: u32 = 1;
 const SOCK_SEQPACKET: u32 = 5;
 const SOCK_TYPE_MASK: u32 = 0xF;
-/// `fcntl` commands that make the kernel signal a process the descriptor names: `F_SETOWN` and `F_SETOWN_EX`.
+/// `fcntl` commands that make the kernel signal a process the descriptor names (`F_SETOWN`, `F_SETOWN_EX`), hold up
+/// whoever opens a file the app may only read (`F_SETLEASE`), watch a folder (`F_NOTIFY`, dnotify) and set a file's
+/// write hint (`F_SET_RW_HINT`).
 const F_SETOWN: u32 = 8;
 const F_SETOWN_EX: u32 = 15;
-/// `ioctl` commands: the same for a descriptor (`FIOSETOWN`, `SIOCSPGRP`), typing into a terminal (`TIOCSTI`), and a
-/// file's flags and extended attributes (`FS_IOC_SETFLAGS`, `FS_IOC_FSSETXATTR`).
-const FIOSETOWN: u32 = 0x8901;
-const SIOCSPGRP: u32 = 0x8902;
-const TIOCSTI: u32 = 0x5412;
-const FS_IOC_SETFLAGS: u32 = 0x4008_6602;
-const FS_IOC_FSSETXATTR: u32 = 0x401C_5820;
-const IOCTL_DENIED: &[u32] = &[FIOSETOWN, SIOCSPGRP, TIOCSTI, FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR];
-const FCNTL_DENIED: &[u32] = &[F_SETOWN, F_SETOWN_EX];
+const F_SETLEASE: u32 = 1024;
+const F_NOTIFY: u32 = 1026;
+const F_SET_RW_HINT: u32 = 1036;
+const FCNTL_DENIED: &[u32] = &[F_SETOWN, F_SETOWN_EX, F_SETLEASE, F_NOTIFY, F_SET_RW_HINT];
+/// The `ioctl` commands a run needs, each with its reason. Every other one answers `ENOTTY`: a command that changes a
+/// file or a folder through a descriptor opened for reading (fs-verity, a file's version, flags and attributes, an
+/// encryption policy, a subvolume) is no check of Landlock's, and a list of those would never be complete.
+const IOCTL_ALLOWED: &[u32] = &[
+    // `isatty`, `tcgetattr` and `tcgetwinsize` on the standard descriptors: how the C library and the runtime decide to
+    // buffer their output.
+    0x5401, // TCGETS
+    0x5413, // TIOCGWINSZ
+    // How much a pipe, a socket pair or a file has to read (`available()`), and the descriptor flags the C library sets.
+    0x541B, // FIONREAD
+    0x5421, // FIONBIO
+    0x5451, // FIOCLEX
+    0x5450, // FIONCLEX
+];
 /// `clone`'s flags that make a namespace: mount, cgroup, UTS, IPC, user, PID and network.
 const CLONE_NEW: u32 = 0x0002_0000 | 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
 
 /// x86-64 system call numbers, by what is denied for what.
 mod nr {
     pub const IOCTL: u32 = 16;
+    pub const MQ_OPEN: u32 = 240;
+    pub const MQ_UNLINK: u32 = 241;
+    pub const MQ_TIMEDSEND: u32 = 242;
+    pub const MQ_TIMEDRECEIVE: u32 = 243;
+    pub const MQ_NOTIFY: u32 = 244;
+    pub const MQ_GETSETATTR: u32 = 245;
+    pub const QUOTACTL_FD: u32 = 443;
+    pub const OPEN_TREE_ATTR: u32 = 467;
+    pub const FCHROOT: u32 = 472;
     pub const FCNTL: u32 = 72;
     pub const SHMGET: u32 = 29;
     pub const SHMAT: u32 = 30;
@@ -215,7 +243,9 @@ const DENIED: &[u32] = &[
     nr::UMOUNT2,
     nr::PIVOT_ROOT,
     nr::CHROOT,
+    nr::FCHROOT,
     nr::OPEN_TREE,
+    nr::OPEN_TREE_ATTR,
     nr::MOVE_MOUNT,
     nr::FSOPEN,
     nr::FSCONFIG,
@@ -232,6 +262,7 @@ const DENIED: &[u32] = &[
     nr::SWAPOFF,
     nr::ACCT,
     nr::QUOTACTL,
+    nr::QUOTACTL_FD,
     nr::SYSLOG,
     nr::IOPL,
     nr::IOPERM,
@@ -285,6 +316,13 @@ const DENIED: &[u32] = &[
     nr::MSGSND,
     nr::MSGRCV,
     nr::MSGCTL,
+    // POSIX message queues are the machine's as well.
+    nr::MQ_OPEN,
+    nr::MQ_UNLINK,
+    nr::MQ_TIMEDSEND,
+    nr::MQ_TIMEDRECEIVE,
+    nr::MQ_NOTIFY,
+    nr::MQ_GETSETATTR,
     // Watching a folder: Landlock has no right for it, and it tells of names as they appear.
     nr::INOTIFY_INIT,
     nr::INOTIFY_INIT1,
@@ -333,6 +371,18 @@ fn deny_if_in(i: u32, values: &[u32]) -> Vec<Insn> {
     body
 }
 
+/// A rule's body that allows the call when argument `i` is any of `values` and fails with `error` otherwise.
+fn allow_only(i: u32, values: &[u32], error: u32) -> Vec<Insn> {
+    let mut body = vec![stmt(LD_W_ABS, arg(i))];
+    for (at, &v) in values.iter().enumerate() {
+        // The values after this one and the failure stand between it and the allow.
+        body.push(jump(JEQ_K, v, u8::try_from(values.len() - at).expect("a short list"), 0));
+    }
+    body.push(stmt(RET_K, errno(error)));
+    body.push(stmt(RET_K, ALLOW));
+    body
+}
+
 impl Filter {
     pub fn build() -> Filter {
         let mut p = vec![
@@ -343,6 +393,12 @@ impl Filter {
             // x32 numbers are x86-64's with a bit set, and a second set of every call.
             jump(JGE_K, X32_BIT, 0, 1),
             stmt(RET_K, KILL_PROCESS),
+            // What the kernel's table doesn't have: above its last call, and in the gap it leaves.
+            jump(JGE_K, LAST_CALL + 1, 0, 1),
+            stmt(RET_K, errno(ENOSYS)),
+            jump(JGE_K, UNASSIGNED.0, 0, 2),
+            jump(JGE_K, UNASSIGNED.1 + 1, 1, 0),
+            stmt(RET_K, errno(ENOSYS)),
         ];
         let mut pid_slots = Vec::new();
         let rule = |p: &mut Vec<Insn>, call: u32, body: Vec<Insn>| {
@@ -373,7 +429,7 @@ impl Filter {
                 stmt(RET_K, ALLOW),
             ],
         );
-        rule(&mut p, nr::IOCTL, deny_if_in(1, IOCTL_DENIED));
+        rule(&mut p, nr::IOCTL, allow_only(1, IOCTL_ALLOWED, ENOTTY));
         rule(&mut p, nr::FCNTL, deny_if_in(1, FCNTL_DENIED));
         // Another process's limits: only the process itself, and the caller's own with 0.
         pid_slots.push(p.len() + 3);
@@ -476,7 +532,6 @@ mod tests {
             assert_eq!(call(&f, nr::CLONE, [flag | 0x11, 0]), errno(EPERM), "flag {flag:#x}");
         }
         assert_eq!(call(&f, nr::SOCKETPAIR, [2, SOCK_STREAM]), errno(EPERM), "another domain");
-        assert_eq!(call(&f, nr::IOCTL, [0, 0x5401]), ALLOW);
         assert_eq!(call(&f, nr::FCNTL, [0, 1]), ALLOW, "F_GETFD");
     }
 
@@ -496,18 +551,75 @@ mod tests {
     #[test]
     fn a_descriptor_that_signals_a_process_or_changes_a_file_is_refused() {
         let f = of(1);
-        for cmd in IOCTL_DENIED {
-            assert_eq!(call(&f, nr::IOCTL, [0, *cmd]), errno(EPERM), "ioctl {cmd:#x}");
-        }
         for cmd in FCNTL_DENIED {
             assert_eq!(call(&f, nr::FCNTL, [0, *cmd]), errno(EPERM), "fcntl {cmd}");
         }
-        // The neighbors: `F_SETFL`, `F_GETOWN`, `F_GETFL`, the terminal's size.
-        for cmd in [4, 9, 3, 0x5413] {
+        // The neighbors: `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL`, `F_GETOWN`, `F_SETSIG`, `F_GETLEASE`, `F_SETPIPE_SZ`,
+        // `F_ADD_SEALS`, `F_GET_RW_HINT`.
+        for cmd in [1, 2, 3, 4, 9, 10, 1025, 1031, 1033, 1035] {
             assert_eq!(call(&f, nr::FCNTL, [0, cmd]), ALLOW, "fcntl {cmd}");
         }
-        assert_eq!(call(&f, nr::IOCTL, [0, 0x5413]), ALLOW);
-        assert_eq!(call(&f, nr::IOCTL, [0, 0x8008_6601]), ALLOW, "FS_IOC_GETFLAGS");
+    }
+
+    #[test]
+    fn an_ioctl_is_answered_for_the_few_a_run_needs() {
+        let f = of(1);
+        for cmd in IOCTL_ALLOWED {
+            assert_eq!(call(&f, nr::IOCTL, [0, *cmd]), ALLOW, "ioctl {cmd:#x}");
+        }
+        // Signals and typing (FIOSETOWN, SIOCSPGRP, TIOCSTI, TIOCLINUX), a file's flags, version and attributes (set and
+        // read), fs-verity, an encryption policy, ext4's and btrfs's own, a clone, the terminal's modes, a block
+        // device's read-only flag.
+        for cmd in [
+            0x8901,
+            0x8902,
+            0x5412,
+            0x541C,
+            0x4008_6602,
+            0x8008_6601,
+            0x401C_5820,
+            0x801C_581F,
+            0x4008_7602,
+            0x4008_6604,
+            0x4080_6685,
+            0x800C_6613,
+            0x5000_9401,
+            0x4004_9409,
+            0x5402,
+            0x5403,
+            0x540E,
+            0x5414,
+            0x125D,
+            0x0000_0002,
+            0,
+        ] {
+            assert_eq!(call(&f, nr::IOCTL, [0, cmd]), errno(ENOTTY), "ioctl {cmd:#x}");
+        }
+        // No other command in the low numbers (terminals, descriptors, sockets, blocks) is let through.
+        for cmd in 0..0x9000 {
+            let want = if IOCTL_ALLOWED.contains(&cmd) { ALLOW } else { errno(ENOTTY) };
+            assert_eq!(call(&f, nr::IOCTL, [0, cmd]), want, "ioctl {cmd:#x}");
+        }
+        // The command is an `unsigned int`: the argument's upper half is not part of it.
+        assert_eq!(run(&f, AUDIT_ARCH_X86_64, nr::IOCTL, [0, (7 << 32) | 0x541B]), ALLOW);
+        assert_eq!(run(&f, AUDIT_ARCH_X86_64, nr::IOCTL, [0, (7 << 32) | 0x5412]), errno(ENOTTY));
+    }
+
+    #[test]
+    fn a_number_the_table_lacks_is_not_implemented() {
+        let f = of(1);
+        let numbers: Vec<u32> = table().iter().map(|t| t.0).collect();
+        assert_eq!(numbers.iter().max(), Some(&LAST_CALL), "LAST_CALL is the table's last number");
+        let missing: Vec<u32> = (0..=LAST_CALL).filter(|n| !numbers.contains(n)).collect();
+        assert_eq!(missing, (UNASSIGNED.0..=UNASSIGNED.1).collect::<Vec<_>>(), "the one gap of the table");
+        // The last call of the table is the filter's own answer; the one after it, and every number up to x32's, isn't.
+        assert_ne!(call(&f, LAST_CALL, [0, 0]), errno(ENOSYS));
+        for n in [LAST_CALL + 1, LAST_CALL + 2, 500, 511, 512, 1000, 0x3FFF_FFFF, UNASSIGNED.0, UNASSIGNED.0 + 1, UNASSIGNED.1] {
+            assert_eq!(call(&f, n, [0, 0]), errno(ENOSYS), "call {n}");
+        }
+        assert_ne!(call(&f, UNASSIGNED.0 - 1, [0, 0]), errno(ENOSYS));
+        assert_ne!(call(&f, UNASSIGNED.1 + 1, [0, 0]), errno(ENOSYS));
+        assert_eq!(call(&f, X32_BIT, [0, 0]), KILL_PROCESS, "x32's numbers are still not answered");
     }
 
     #[test]

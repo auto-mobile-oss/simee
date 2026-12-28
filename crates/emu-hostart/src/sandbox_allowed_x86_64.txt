@@ -189,12 +189,6 @@ allowed vserver
 allowed mbind
 allowed set_mempolicy
 allowed get_mempolicy
-allowed mq_open
-allowed mq_unlink
-allowed mq_timedsend
-allowed mq_timedreceive
-allowed mq_notify
-allowed mq_getsetattr
 allowed waitid
 allowed ioprio_set
 allowed ioprio_get
@@ -260,7 +254,6 @@ allowed openat2
 allowed faccessat2
 allowed process_madvise
 allowed epoll_pwait2
-allowed quotactl_fd
 allowed landlock_create_ruleset
 allowed landlock_add_rule
 allowed landlock_restrict_self
@@ -280,8 +273,6 @@ allowed lsm_list_modules
 allowed mseal
 allowed getxattrat
 allowed listxattrat
-allowed open_tree_attr
 allowed file_getattr
 allowed listns
 allowed rseq_slice_yield
-allowed fchroot
