@@ -10,6 +10,7 @@ use std::process::{Command, Output};
 
 // Tests run in parallel threads against one device. These take `front_app()` because they launch an
 // app, press home or keys, or read what is in front, so they would race on the one screen:
+// `a_host_screenshot_shows_the_app_that_was_opened`,
 // `foreground_names_the_resumed_activity`, `launch_starts_a_named_activity_with_extras_and_waits_for_it`,
 // `input_commands_succeed`, `wait_idle_returns_on_a_still_screen_and_waits_out_a_fling`,
 // `intents_and_app_links_reach_the_guest`, `tasks_list_two_apps_back_stacks_and_window_modes` and
@@ -76,6 +77,49 @@ fn a_raw_screenshot_has_the_pixels_of_the_png() {
     });
     std::fs::remove_dir_all(dir).ok();
     assert!(same, "the two paths never gave the same pixels");
+}
+
+/// #4714: what emu shows follows the app in front. With a renderer that doesn't say which buffer it
+/// posted last, the host's screenshot stays on an old frame while Android's own shows the new app.
+#[test]
+fn a_host_screenshot_shows_the_app_that_was_opened() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let dir = std::env::temp_dir().join(format!("simee-e2e-android-host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("tmp");
+    let shot = |backend: &str| {
+        let path = dir.join(format!("{backend}.png"));
+        ok(&["screenshot", &avd, path.to_str().expect("utf8"), "--backend", backend]);
+        sim_core::frame::decode_png(&std::fs::read(&path).expect("png")).expect("decodes")
+    };
+    // The share of pixels that differ by more than 8 in some color.
+    let differ = |a: &sim_core::frame::Frame, b: &sim_core::frame::Frame| {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        let far = |(x, y): &(&[u8], &[u8])| x[..3].iter().zip(&y[..3]).any(|(x, y)| x.abs_diff(*y) > 8);
+        a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)).filter(far).count() as f64 / (a.rgba.len() / 4) as f64
+    };
+    // Tried again while the screen moves; a clock or a status icon may change in between.
+    let settled = |what: &str| {
+        let mut last = 1.0;
+        for _ in 0..20 {
+            let (host, guest) = (shot("native"), shot("stock"));
+            last = differ(&host, &guest);
+            if last <= 0.01 {
+                return host;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        panic!("{what}: {:.1}% of the host's screenshot differs from Android's", last * 100.0);
+    };
+    ok(&["button", &avd, "home"]);
+    let home = settled("home");
+    ok(&["launch", &avd, "com.android.settings"]);
+    let settings = settled("Settings");
+    ok(&["button", &avd, "home"]);
+    settled("home again");
+    std::fs::remove_dir_all(&dir).ok();
+    let changed = differ(&home, &settings);
+    assert!(changed > 0.1, "Settings opened, and only {:.1}% of the screen changed", changed * 100.0);
 }
 
 /// `foreground` (#2447): Settings launched is in front, its process and task named, the screen on
