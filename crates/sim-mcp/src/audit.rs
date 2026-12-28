@@ -54,6 +54,8 @@ pub struct Entry {
     pub detail: Option<String>,
     /// The host-health verdict a boot came back with (`admit`, `hold`, `backoff`).
     pub admission: Option<String>,
+    /// The session whose opener preauthorized the call, which ran without a confirmation (#5506).
+    pub preauthorized: Option<String>,
 }
 
 /// How long a `detail` is kept.
@@ -68,6 +70,9 @@ impl Entry {
         }
         if let Some(verdict) = &self.admission {
             line["admission"] = verdict.clone().into();
+        }
+        if let Some(session) = &self.preauthorized {
+            line["preauthorized"] = json!({"session": session, "tool": self.tool});
         }
         line
     }

@@ -105,6 +105,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_token",
     "session_status",
     "session_watch",
     "device_incidents",

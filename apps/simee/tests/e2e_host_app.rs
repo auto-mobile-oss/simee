@@ -179,7 +179,8 @@ fn a_start_is_exact() {
     assert_eq!((v["status"].as_str(), v["exact"].as_bool()), (Some("done"), Some(true)));
 }
 
-/// What another thread is still making is waited for, and a spinner that never stops isn't.
+/// What another thread is still making is waited for, and a spinner that never stops isn't. The thread also collects
+/// garbage, which the app outlives.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
 fn a_screen_is_looked_at_once_it_has_loaded() {
