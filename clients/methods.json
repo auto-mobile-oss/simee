@@ -2717,7 +2717,7 @@
     },
     {
       "deprecated": null,
-      "description": "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window) and state_dir. The CLI forwards a command to a server only when they all match its own",
+      "description": "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when they all match its own",
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -2730,6 +2730,31 @@
           },
           "build": {
             "type": "string"
+          },
+          "directories": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "set_by": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "path",
+                "set_by"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "env": {
             "type": "string"
@@ -2756,7 +2781,8 @@
           "exe",
           "env",
           "app",
-          "state_dir"
+          "state_dir",
+          "directories"
         ],
         "type": "object"
       },
@@ -3060,6 +3086,31 @@
           },
           "chip": {
             "type": "object"
+          },
+          "directories": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "set_by": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "path",
+                "set_by"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "encoder": {
             "properties": {
@@ -3427,6 +3478,7 @@
           "features",
           "floors",
           "findings",
+          "directories",
           "volumes",
           "summary"
         ],

@@ -49,7 +49,8 @@ python3 scripts/release-changelog.py "$new" "$(date +%Y-%m-%d)"
 
 git commit -qam "release: v$new"
 git push -q -u origin "$branch"
-notes="$(awk -v v="$new" 'index($0, "## [" v "]") == 1 { on = 1; next } on && /^## \[/ { exit } on { print }' CHANGELOG.md)"
+# GitHub refuses a pull request body over 65,536 characters.
+notes="$(python3 scripts/release-changelog.py notes "$new" 60000)"
 gh pr create --base main --head "$branch" --title "release: v$new" \
   --body "Bumps the workspace to $new. Merging publishes the crates to crates.io and creates the v$new tag and GitHub release.
 

@@ -1,0 +1,61 @@
+[package]
+name = "simee-api-record"
+description = "simee's recording methods: record_start, record_stop, recordings and the rest, their exports and the background transcode, below the API's method table."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "automation"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[features]
+# The Linux H.264 encoder and decoder (`simee-encode`'s `openh264`: OpenH264 built from its C++ source,
+# which needs a C++ compiler). Off by default; macOS has VideoToolbox without it.
+openh264 = ["sim-encode/openh264", "sim-api-stream/openh264"]
+# The network track's tap on a device's capture proxy, for a build whose proxies inspect HTTPS.
+inspect = []
+# The transcode queue with its job replaced by a function, for the Tear models (`tear/`).
+tear = []
+# A test's own recorders for the calls `simee-api`'s dispatcher runs (`src/testing.rs`).
+testing = []
+
+[dependencies]
+# What an export bundles is opened without following links.
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sim-a11y.workspace = true
+sim-core.workspace = true
+# The seam to the method table, the argument helpers, call progress, the transport and the backend runner.
+sim-api-core.workspace = true
+# A recording shares the device's encoder with its streams.
+sim-api-stream.workspace = true
+sim-android.workspace = true
+sim-audio.workspace = true
+# Who macOS asks for the audio permission.
+sim-camera.workspace = true
+sim-encode.workspace = true
+sim-hostclock.workspace = true
+sim-netshape.workspace = true
+sim-recording.workspace = true
+sim-trace.workspace = true
+emu-avd.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# An iOS device's logs and audio.
+sim-coresim.workspace = true
+
+[dev-dependencies]
+sim-android = { workspace = true, features = ["synthetic-display", "testing"] }
+# The WHIP publisher types of a stream that shares a recording's encoder.
+sim-rtc.workspace = true
+
+[lints]
+workspace = true

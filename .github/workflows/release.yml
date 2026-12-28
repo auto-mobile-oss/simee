@@ -815,12 +815,9 @@ jobs:
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
             exit 0
           fi
-          # Notes: this version's CHANGELOG.md section, else GitHub's generated notes.
-          awk -v v="$VERSION" '
-            index($0, "## [" v "]") == 1 { on = 1; next }
-            on && /^## \[/ { exit }
-            on { print }
-          ' CHANGELOG.md > notes.md
+          # Notes: this version's CHANGELOG.md section, shortened when GitHub would refuse it (a release
+          # body has at most 125,000 characters), else GitHub's generated notes.
+          python3 -I scripts/release-changelog.py notes "$VERSION" 120000 > notes.md
           if grep -q '[^[:space:]]' notes.md; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
           prerelease=()
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)

@@ -30,7 +30,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "identity",
         "",
         "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment \
-         (hashed), app (`simee`, or `simee-desktop` for the window) and state_dir. The CLI forwards a command to a server only when \
+         (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path \
+         (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when \
          they all match its own",
     ),
     (
@@ -5114,6 +5115,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 }
 
 fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let result = call_in_session(s, method, p);
+    // The call is over for its session, so the session can end.
+    if let Err(e) = &result {
+        crate::session_broker::after_failed(s, p, e);
+    }
+    result
+}
+
+fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();
