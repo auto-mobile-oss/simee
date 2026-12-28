@@ -30,8 +30,10 @@ test_suite(
     name = "dependency_boundaries",
     tests = [
         "//ondevice/android/control-proxy:dependency_boundary",
+        "//ondevice/android/prototype-app-shell:attach_entry",
         "//ondevice/android/prototype-app-shell:dependency_boundary",
         "//ondevice/android/prototype-app-shell:shrunk_icons",
+        "//ondevice/android/prototype-app-shell/map:attach_entry",
         "//ondevice/android/prototype-app-shell/map:dependency_boundary",
         "//ondevice/android/prototype-app-shell/map:shrunk_icons",
         "//ondevice/android/prototype-compose:dependency_boundary",

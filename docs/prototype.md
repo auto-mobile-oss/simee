@@ -568,7 +568,7 @@ store's look and asks for no payment details. The buttons carry the ids `__purch
   purchase, the call fails with `platform_error` and nothing is bought.
 - **What can't be bought** fails with `platform_error` before any sheet opens: a product the catalog
   doesn't list, or one already held ("pro is already owned"). A second purchase while the sheet is open is
-  `too_many_in_flight`.
+  `too_many_in_flight`, unless its `into` is the first one's ("A second call into the same place" below).
 - **Subscriptions end** after the trial and one `period`, with `change: "expire"`; they don't renew by
   themselves. A day is 24 hours, a month 30 days and a year 365. One without a `period` doesn't end by itself. The
   time counts while the prototype is away, and what ended then is reported at the next show.
@@ -597,6 +597,15 @@ carry it, and a failed write is reported by the error's type alone.
 shell and the iOS prototype agent (Keychain service `dev.automobile.prototype.commerce#<id>`, with the same
 limits), not ProtoViewer or an embedded prototype view. Google Play Billing and StoreKit are not planned
 here.
+
+## A second call into the same place
+
+A platform call whose `into` equals, contains or sits inside that of a call still open ends the older one, as a
+newer `request` does, on both platforms (#5642). The older call's `prototype_platform` event says `cancelled`;
+it writes nothing to `into`, `<into>__meta` or `statusKey`, and neither `onSuccess` nor `onError` runs. An
+open sheet closes and the newer call shows its own. This holds even when the newer call then can't start, for
+example with `invalid_args`. Calls without an `into`, or into separate places, leave each other alone, so a
+second sign-in without one is still `too_many_in_flight`.
 
 ## Input and errors
 

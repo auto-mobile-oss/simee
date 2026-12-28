@@ -561,6 +561,7 @@ class PrototypeRuntime(
       newRequestId,
       clock,
       ::finishPlatformCall,
+      ::supersedePlatformCall,
       ::deliverPlatformEvent,
       ::publishModuleState,
       ::warn,
@@ -2041,6 +2042,20 @@ class PrototypeRuntime(
         }
       }
     }
+  }
+
+  /** Reports a call a newer one to the same place ended: its event, and no write or follow-up. */
+  private suspend fun supersedePlatformCall(
+    call: PrototypePlatformDispatcher.Pending,
+    error: PlatformError,
+  ) {
+    stagedModule(call.action.call)?.discard(call.id)
+    val duration = (clock() - call.startedAt).coerceAtLeast(0)
+    emit(
+      PrototypeEventKind.EMIT,
+      PrototypePlatform.CALL_EVENT_NAME,
+      platformOutcomePayload(call, error, duration),
+    )
   }
 
   private suspend fun finishPlatformCall(
