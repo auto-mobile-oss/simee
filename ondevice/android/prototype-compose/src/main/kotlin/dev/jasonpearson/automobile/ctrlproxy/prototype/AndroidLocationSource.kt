@@ -17,6 +17,7 @@ import android.os.CancellationSignal
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import java.util.concurrent.Executor
@@ -115,6 +116,12 @@ class AndroidLocationSource(
     )
   }
 
+  @RequiresApi(Build.VERSION_CODES.S)
+  private fun quality(accuracy: PrototypeLocationAccuracy): Int =
+    if (accuracy == PrototypeLocationAccuracy.PRECISE && grant == PrototypeLocationGrant.PRECISE)
+      LocationRequest.QUALITY_HIGH_ACCURACY
+    else LocationRequest.QUALITY_BALANCED_POWER_ACCURACY
+
   @SuppressLint("MissingPermission") // The module checks grants; revocation propagates as denial.
   override suspend fun current(accuracy: PrototypeLocationAccuracy, maxAgeMs: Long): LocationFix? {
     check(!closed) { "Location source closed" }
@@ -144,7 +151,9 @@ class AndroidLocationSource(
         synchronized(cancellations) { cancellations -= cancel }
       }
       try {
-        manager.getCurrentLocation(provider, signal, Executor { it.run() }) { location ->
+        // Without a quality the platform takes a balanced one, which never starts GPS.
+        val request = LocationRequest.Builder(0).setQuality(quality(accuracy)).build()
+        manager.getCurrentLocation(provider, request, signal, Executor { it.run() }) { location ->
           synchronized(cancellations) { cancellations -= cancel }
           if (continuation.isActive) continuation.resume(location?.let(::reading))
         }
@@ -210,14 +219,7 @@ class AndroidLocationSource(
         LocationRequest.Builder(minIntervalMs)
           .setMinUpdateIntervalMillis(minIntervalMs)
           .setMinUpdateDistanceMeters(minDistanceM.toFloat())
-          .setQuality(
-            if (
-              accuracy == PrototypeLocationAccuracy.PRECISE &&
-                grant == PrototypeLocationGrant.PRECISE
-            )
-              LocationRequest.QUALITY_HIGH_ACCURACY
-            else LocationRequest.QUALITY_BALANCED_POWER_ACCURACY,
-          )
+          .setQuality(quality(accuracy))
           .build()
       manager.requestLocationUpdates(provider, request, Executor { it.run() }, listener)
     } else {
