@@ -39,8 +39,7 @@ instance first prepare "ssd=$ssd" "nvme=$nvme"
 instance first measure nvme 2 1
 "$SIMEE_EC2_ROOT/nvme/sdk/platform-tools/adb" kill-server || true
 sudo umount "$SIMEE_EC2_ROOT/nvme"
-sudo losetup -d "$nvme"
-rm "$work/nvme.img"
+sudo wipefs -aq "$nvme"
 python3 -I scripts/ci/spot-metadata.py "$work/notice" 2>"$out/metadata.log" &
 metadata=$!
 sudo mkdir -p /etc/systemd/system/simee-spot.service.d
@@ -65,6 +64,6 @@ grep -q ' 0 devices run' "$out/watch.log" || fail "the watch didn't see them sto
 # Its server holds the volume, and the first home's key.
 "$SIMEE_EC2_ROOT/ssd/sdk/platform-tools/adb" kill-server || true
 sudo umount "$SIMEE_EC2_ROOT/ssd"
-instance second prepare "ssd=$ssd"
+instance second prepare "ssd=$ssd" "nvme=$nvme"
 instance second takeover 2
 echo "Two devices moved to the next instance with what was written before the notice." | tee "$out/table-ec2.md"

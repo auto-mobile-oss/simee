@@ -45,7 +45,11 @@ serial() {
 mount_at() {
   local kind
   kind=$(sudo blkid -p -s TYPE -o value "$2") || [ $? = 2 ] || fail "can't read what is on $2"
-  if [ -z "$kind" ]; then sudo mkfs.ext4 -q -E nodiscard "$2"; fi
+  case $kind in
+    "") sudo mkfs.ext4 -q -E nodiscard "$2" ;;
+    ext4) ;;
+    *) fail "$2 holds $kind, which isn't this script's" ;;
+  esac
   sudo mkdir -p "$root/$1"
   sudo mount -o noatime "$2" "$root/$1"
   sudo chown "$(id -u):$(id -g)" "$root/$1"
@@ -71,9 +75,13 @@ case ${1:?what to do} in
       [ -e "$device" ] || fail "${v%%=*}: no $device"
       mount_at "${v%%=*}" "$device"
     done
-    # The instance's own drive, which is empty each time; the first one where there are several.
-    own=$(find /dev/disk/by-id -name 'nvme-Amazon_EC2_NVMe_Instance_Storage_*' ! -name '*-part*' ! -name '*_1' 2>/dev/null | sort | head -1) || own=
-    [ -z "$own" ] || mount_at nvme "$own"
+    # The instance's own drive, which is empty each time; the first one where there are several. Not where the
+    # caller gave another: a GitHub runner can be an EC2 instance too, with its own use for the drive.
+    if ! mountpoint -q "$root/nvme"; then
+      own=$(find /dev/disk/by-id -name 'nvme-Amazon_EC2_NVMe_Instance_Storage_*' ! -name '*-part*' ! -name '*_1' | sort | head -1)
+      [ -n "$own" ] || fail "this instance has no drive of its own"
+      mount_at nvme "$own"
+    fi
     {
       uname -a
       lscpu
