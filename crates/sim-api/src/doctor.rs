@@ -201,7 +201,7 @@ fn jdk() -> core::JdkReport {
     let places = sim_android::jdk::Places::from_env();
     let survey = places.survey();
     core::JdkReport {
-        other_on_path: survey.used.as_ref().and_then(|j| places.other_on_path(j)).map(|(p, v)| (p.display().to_string(), v)),
+        other_on_path: survey.used.as_ref().and_then(|j| places.other_on_path(j)),
         used: survey.used.as_ref().map(sim_android::jdk::Jdk::describe),
         rejected: survey.rejected.into_iter().map(|r| (r.from.to_owned(), r.problem)).collect(),
     }

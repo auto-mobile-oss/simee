@@ -118,16 +118,18 @@ impl Places {
         Survey { used: None, rejected }
     }
 
-    /// The `java` a shell finds when that isn't the JDK in use, with its version: other tools run it.
-    pub fn other_on_path(&self, used: &Jdk) -> Option<(PathBuf, String)> {
+    /// The `java` a shell finds when that isn't the JDK in use, and what it is or what is wrong with it: other tools run it.
+    pub fn other_on_path(&self, used: &Jdk) -> Option<String> {
         let java = self.path.0.clone()?;
         // macOS's own /usr/bin/java runs the JDK JAVA_HOME names.
         if used.from == "PATH" || java == used.java || (cfg!(target_os = "macos") && java == Path::new("/usr/bin/java")) {
             return None;
         }
         let c = Candidate { from: "PATH", java: java.clone(), javac: None, home: None };
-        let version = c.version().ok()?;
-        (version != used.version).then_some((java, version))
+        match c.version() {
+            Ok(version) => (version != used.version).then(|| format!("Java {version} at {}", java.display())),
+            Err(problem) => Some(problem),
+        }
     }
 }
 
@@ -286,7 +288,13 @@ mod tests {
             let s = good.survey();
             let used = s.used.clone().expect("JAVA_HOME's");
             assert_eq!((used.from, used.version.as_str(), s.rejected.len()), ("JAVA_HOME", "21.0.1", 0));
-            assert_eq!(good.other_on_path(&used), Some((old.join("bin/java"), "1.8.0_392".into())), "a shell runs another");
+            assert_eq!(
+                good.other_on_path(&used),
+                Some(format!("Java 1.8.0_392 at {}", old.join("bin/java").display())),
+                "a shell runs another"
+            );
+            let beside = Places { path: on_path(&silent), ..good };
+            assert!(beside.other_on_path(&used).is_some_and(|p| p.contains("printed nothing")), "a placeholder on the PATH is said");
 
             // A stale JAVA_HOME doesn't stop a build another JDK can do.
             let stale = Places { java_home: Some(gone.clone()), path: on_path(&silent), studio: vec![new.clone()], ..Places::default() };

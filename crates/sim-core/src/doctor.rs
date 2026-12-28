@@ -130,8 +130,8 @@ pub struct JdkReport {
     pub used: Option<String>,
     /// What is wrong with those tried before it: what named each, and the problem.
     pub rejected: Vec<(String, String)>,
-    /// The `java` a shell runs instead, and its version.
-    pub other_on_path: Option<(String, String)>,
+    /// The `java` a shell runs instead: its version and path, or what is wrong with it.
+    pub other_on_path: Option<String>,
 }
 
 /// Xcode's first-run state.
@@ -308,8 +308,8 @@ fn jdk(j: &JdkReport, os: HostOs, out: &mut Vec<Finding>) {
             command("export JAVA_HOME=<a JDK>   # 11 or later, in your shell's profile"),
         ));
     }
-    if let Some((java, version)) = &j.other_on_path {
-        let finding = format!("a shell runs another java, {version} at {java}: tools that ignore JAVA_HOME use that one");
+    if let Some(other) = &j.other_on_path {
+        let finding = format!("a shell runs another java ({other}): tools that ignore JAVA_HOME use that one");
         out.push(row("android", "jdk_path", Level::Info, finding, None));
     }
 }

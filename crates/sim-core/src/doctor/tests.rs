@@ -410,8 +410,7 @@ fn the_jdk_row_says_which_is_used_and_what_was_skipped() {
     let used = Some("Java 21.0.13 at /jdk/bin/java, from PATH".to_owned());
     let stale = vec![("JAVA_HOME".to_owned(), "there is no /gone/bin/java".to_owned())];
 
-    let all =
-        with(JdkReport { used: used.clone(), other_on_path: Some(("/usr/bin/java".into(), "1.8.0_392".into())), ..JdkReport::default() });
+    let all = with(JdkReport { used: used.clone(), other_on_path: Some("Java 1.8.0_392 at /usr/bin/java".into()), ..JdkReport::default() });
     assert_eq!((find(&all, "jdk").status, find(&all, "jdk_path").status), (Level::Ok, Level::Info));
     let all = with(JdkReport { used, rejected: stale.clone(), ..JdkReport::default() });
     let row = find(&all, "jdk_skipped");
