@@ -27,7 +27,18 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - run: cargo test --locked --release -p simee-emu-x86soft --test delay --no-run
+      - name: Delays
+        run: |
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          bad=0
+          for i in 1 2 3; do
+            echo "run $i"
+            cargo test --locked --release -p simee-emu-x86soft --test delay -- --ignored --nocapture || bad=1
+          done
+          exit $bad
+      # Last: a restored file keeps its time, and cargo would go on with the library that has the mistake.
       - name: The new unit test, and that it finds the mistake
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail; t=tests::a_miss_lets_a_request_in f=crates/emu-x86soft/src/translate.rs
           cargo test --locked --release -p simee-emu-x86soft --lib "$t" 2>&1 | tee unit.log
@@ -38,12 +49,3 @@ jobs:
           if cargo test --locked --release -p simee-emu-x86soft --lib "$t" > planted.log 2>&1; then echo "error: the mistake isn't found"; exit 1; fi
           grep -E 'left|right|test result' planted.log
           mv kept.rs "$f"
-      - name: Delays
-        run: |
-          grep -m1 'model name' /proc/cpuinfo; nproc
-          bad=0
-          for i in 1 2 3; do
-            echo "run $i"
-            cargo test --locked --release -p simee-emu-x86soft --test delay -- --ignored --nocapture || bad=1
-          done
-          exit $bad
