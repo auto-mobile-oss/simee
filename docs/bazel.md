@@ -54,7 +54,7 @@ six or more `ondevice-android` jobs overlapped. Every job stopped in the same mi
 took 24 to 42 minutes instead of 2 to 15. The machine was idle: no CPU, disk or network traffic, and about 160 calls
 open. It answered again when Bazel gave up on those calls, after the 10 minutes `.bazelrc` allowed. More or bigger
 machines don't help with that. `--config=cache` now allows a cache call 60 s, Bazel's default, so the same stop should cost
-about a minute; `--config=rbe` keeps 10 minutes, for actions that run on grotz. Bazel fails a build whose first call, for
+about a minute; that holds for `--config=rbe` too, since the limit doesn't count the time an action runs. Bazel fails a build whose first call, for
 the server's capabilities, is never answered.
 
 ## What it covers
