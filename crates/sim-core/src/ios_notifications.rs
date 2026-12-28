@@ -131,6 +131,8 @@ pub struct Listed<'a> {
     pub app: Option<&'a str>,
     pub title: Option<&'a str>,
     pub text: Option<&'a str>,
+    /// Seconds since it was posted.
+    pub age: Option<i64>,
 }
 
 impl Listed<'_> {
@@ -141,7 +143,17 @@ impl Listed<'_> {
             (Some(_), None) => false,
             (None, _) => true,
         };
-        self.of(row, list) && agree(self.title, &row.title) && agree(self.text, &row.text)
+        self.of(row, list) && agree(self.title, &row.title) && agree(self.text, &row.text) && self.aged_as(row)
+    }
+
+    /// Whether its age may be what the row says: the minutes, rounded down, in the device's language,
+    /// and up to one behind. Only for those of the last hour; what a row says later isn't known here.
+    fn aged_as(&self, row: &TrayRow) -> bool {
+        let numbers = |s: &str| s.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<i64>().ok()).collect::<Vec<_>>();
+        match (self.age, row.time.as_deref().map(numbers).as_deref()) {
+            (Some(age), Some([minutes])) if age < 58 * 60 => age + 10 >= minutes * 60 && age < (minutes + 2) * 60,
+            _ => true,
+        }
     }
 
     /// Whether its app may be the row's. A name that is no listed app's is drawn in the device's
@@ -156,28 +168,23 @@ impl Listed<'_> {
 /// stack's are all it holds. More than one for a row that isn't a stack means that they read the
 /// same and nothing tells them apart; none, that no notification reads like the row.
 ///
-/// Notification Center draws a stack per app and thread, newest first, and draws those that came
-/// since the device was last unlocked above the older ones, in stacks of their own. When that was
-/// isn't known, so every answer that draws exactly these rows counts.
-/// With `top`, the first row is the first of all.
-pub fn place(rows: &[TrayRow], list: &[Listed<'_>], top: bool) -> Vec<BTreeSet<usize>> {
+/// Notification Center draws a stack per app and thread, and draws those that came since the device
+/// was last unlocked above the older ones, in a section and in stacks of their own. When that was
+/// isn't known, so every answer that draws exactly these rows counts. The order of the stacks says
+/// nothing: one keeps its place when its newest is dismissed. The time a row shows does.
+/// With `ends.0` the first row is the first of all, with `ends.1` the last is the last. The `fresh` newest of the list may not be drawn yet.
+pub fn place(rows: &[TrayRow], list: &[Listed<'_>], ends: (bool, bool), fresh: usize) -> Vec<BTreeSet<usize>> {
     let mut can = vec![BTreeSet::new(); rows.len()];
-    let headed = headed(rows);
-    let mut tried: Vec<Vec<Vec<usize>>> = Vec::new();
-    for unlocked in 0..=list.len() {
-        let mut stacks = stacks(list, 0..unlocked);
-        stacks.extend(self::stacks(list, unlocked..list.len()));
-        if tried.contains(&stacks) {
-            continue;
-        }
-        for (s, stack) in stacks.iter().enumerate().take(if top { 1 } else { usize::MAX }) {
-            for first in 0..if top { 1 } else { stack.len() } {
-                if let Some(held) = walk(rows, &headed, list, &stacks[s..], first) {
-                    can.iter_mut().zip(held).for_each(|(can, held)| can.extend(held));
+    if let Some(groups) = groups(rows, ends) {
+        let mut tried = BTreeSet::new();
+        for from in 0..=fresh.min(list.len()) {
+            for unlocked in from..=list.len() {
+                let sections = [stacks(list, from..unlocked), stacks(list, unlocked..list.len())];
+                if tried.insert(sections.clone()) {
+                    fit(rows, &groups, list, &sections, ends, &mut can);
                 }
             }
         }
-        tried.push(stacks);
     }
     if can.iter().any(BTreeSet::is_empty) {
         // Drawn another way (grouped by app, or not at all; still moving): by what they read alone.
@@ -187,6 +194,113 @@ pub fn place(rows: &[TrayRow], list: &[Listed<'_>], top: bool) -> Vec<BTreeSet<u
         }
     }
     can
+}
+
+/// Rows of one stack: a closed one's, or those drawn of one that is opened or holds a single notification.
+struct Group {
+    rows: std::ops::Range<usize>,
+    /// The first section drawn, or the second.
+    section: usize,
+    /// Whether the stack's first and last notifications are among them.
+    first: bool,
+    last: bool,
+}
+
+/// iOS keeps each stack's rows in a container of their own, and each section's stacks in another.
+/// `None` where the rows' keys don't say so.
+fn groups(rows: &[TrayRow], ends: (bool, bool)) -> Option<Vec<Group>> {
+    let mut out: Vec<Group> = Vec::new();
+    let mut sections: Vec<&str> = Vec::new();
+    let mut stack = None;
+    for (i, row) in rows.iter().enumerate() {
+        let within = if row.stacked { row.key.as_str() } else { row.key.rsplit_once('/').filter(|(_, own)| own.starts_with("button"))?.0 };
+        if stack == Some(within) && !row.stacked {
+            out.last_mut()?.rows.end = i + 1;
+            continue;
+        }
+        stack = Some(within);
+        let section = within.rsplit_once('/')?.0;
+        if sections.last() != Some(&section) {
+            sections.push(section);
+        }
+        out.push(Group { rows: i..i + 1, section: sections.len() - 1, first: ends.0 || i > 0, last: true });
+    }
+    // More of it may be below the screen.
+    out.last_mut()?.last = ends.1;
+    (sections.len() <= 2).then_some(out)
+}
+
+/// Adds what each row holds in every way to give each group a stack of its own.
+fn fit(
+    rows: &[TrayRow],
+    groups: &[Group],
+    list: &[Listed<'_>],
+    sections: &[Vec<Vec<usize>>; 2],
+    ends: (bool, bool),
+    can: &mut [BTreeSet<usize>],
+) {
+    let [new, old] = sections;
+    let both = groups.last().is_some_and(|g| g.section == 1);
+    let ways: &[usize] = if both || ends.0 { &[0] } else { &[0, 1] };
+    for first in ways {
+        // A section whose ends are both on the screen is drawn whole.
+        let whole = |s: usize| (s > *first || ends.0) && (s < first + usize::from(both) || ends.1);
+        let drawn = |s: usize| groups.iter().filter(|g| g.section + first == s).count();
+        if (both && old.is_empty()) || [new, old].iter().enumerate().any(|(s, all)| whole(s) && drawn(s) != all.len()) {
+            continue;
+        }
+        let stacks: Vec<(usize, &Vec<usize>)> =
+            sections.iter().enumerate().flat_map(|(s, all)| all.iter().map(move |one| (s, one))).collect();
+        // Where in each stack a group's rows can begin.
+        let begins = |g: &Group, (s, stack): (usize, &Vec<usize>)| -> Vec<usize> {
+            let (len, row) = (g.rows.len(), &rows[g.rows.start]);
+            if s != g.section + first || len > stack.len() {
+                return Vec::new();
+            }
+            if row.stacked {
+                return if stack.len() > 1 && list[stack[0]].reads_as(row, list) { vec![0] } else { Vec::new() };
+            }
+            let reads = |at: usize| rows[g.rows.clone()].iter().zip(&stack[at..]).all(|(row, i)| list[*i].reads_as(row, list));
+            let ends = 0..=stack.len() - len;
+            ends.filter(|at| (!g.first || *at == 0) && (!g.last || at + len == stack.len()) && reads(*at)).collect()
+        };
+        let begins: Vec<Vec<Vec<usize>>> = groups.iter().map(|g| stacks.iter().map(|s| begins(g, *s)).collect()).collect();
+        let may: Vec<Vec<usize>> = begins.iter().map(|of| (0..of.len()).filter(|s| !of[*s].is_empty()).collect()).collect();
+        for (g, group) in groups.iter().enumerate() {
+            for s in &may[g] {
+                let mut only = may.clone();
+                only[g] = vec![*s];
+                if !each_its_own(&only, stacks.len()) {
+                    continue;
+                }
+                let stack = stacks[*s].1;
+                for at in &begins[g][*s] {
+                    for (n, row) in group.rows.clone().enumerate() {
+                        let end = if rows[row].stacked { stack.len() } else { at + n + 1 };
+                        can[row].extend(&stack[at + n..end]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether every group can have a stack, of those it `may` be, that no other has.
+fn each_its_own(may: &[Vec<usize>], stacks: usize) -> bool {
+    fn give(g: usize, may: &[Vec<usize>], seen: &mut [bool], held: &mut [Option<usize>]) -> bool {
+        may[g].iter().any(|s| {
+            if std::mem::replace(&mut seen[*s], true) {
+                return false;
+            }
+            let free = held[*s].is_none_or(|other| give(other, may, seen, held));
+            if free {
+                held[*s] = Some(g);
+            }
+            free
+        })
+    }
+    let mut held = vec![None; stacks];
+    (0..may.len()).all(|g| give(g, may, &mut vec![false; stacks], &mut held))
 }
 
 /// `range` of the list as stacks, in the order of their newest.
@@ -200,42 +314,6 @@ fn stacks(list: &[Listed<'_>], range: std::ops::Range<usize>) -> Vec<Vec<usize>>
         }
     }
     out
-}
-
-/// Whether each row has room for a header above it, as the first of an opened stack has (its app's
-/// name and `Show less`) and the first of the older ones; `None` where that can't be told: for the
-/// first row and the last, and in the pile at the bottom edge, where rows cover each other.
-fn headed(rows: &[TrayRow]) -> Vec<Option<bool>> {
-    let gap = |i: usize| Some(rows.get(i)?.bounds.y - rows[i.checked_sub(1)?].bounds.y - rows[i - 1].bounds.height);
-    let told = |i: usize| {
-        let (above, below) = (gap(i)?, gap(i + 1)?);
-        (above >= 0 && below >= 0).then(|| above > rows[i].bounds.height.min(rows[i - 1].bounds.height) / 2)
-    };
-    (0..rows.len()).map(told).collect()
-}
-
-/// What each row holds if the first is the `at`th of the first stack; `None` when they don't fit.
-fn walk(rows: &[TrayRow], headed: &[Option<bool>], list: &[Listed<'_>], stacks: &[Vec<usize>], mut at: usize) -> Option<Vec<Vec<usize>>> {
-    let mut left = stacks.iter();
-    let mut stack = left.next()?;
-    let mut held = Vec::with_capacity(rows.len());
-    for (row, headed) in rows.iter().zip(headed) {
-        if at == stack.len() {
-            (stack, at) = (left.next()?, 0);
-        }
-        if !list[stack[at]].reads_as(row, list) || (row.stacked && (at > 0 || stack.len() == 1)) {
-            return None;
-        }
-        // A header is above an opened stack, and never within one.
-        let opened = at == 0 && stack.len() > 1 && !row.stacked;
-        if headed.is_some_and(|h| if h { at > 0 } else { opened }) {
-            return None;
-        }
-        let end = if row.stacked { stack.len() } else { at + 1 };
-        held.push(stack[at..end].to_vec());
-        at = end;
-    }
-    Some(held)
 }
 
 #[cfg(test)]

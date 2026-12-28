@@ -22,6 +22,7 @@ use sim_core::ios_notifications::{self, Listed};
 use sim_core::notification_feed::Cursor;
 use sim_core::notification_tray::{self as tray, Item, TrayRow, Wanted};
 use sim_core::platform::Platform;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::by_selector::{Io, parsed};
 use crate::params::{app_param, opt_bool, opt_u64, str_param};
@@ -38,6 +39,8 @@ const STEP_MS: u64 = 3_000;
 /// How long the shade has to go by the reader's action before `cmd statusbar` closes it.
 const CLOSE_MS: u64 = 1_000;
 const POLL_MS: u64 = 150;
+/// How long iOS may list a notification before Notification Center draws it; over 20 s were seen on a busy Mac.
+const DRAWN_LATE_S: i64 = 60;
 /// How long an iOS row has to open or go: a swipe or a tap that did nothing is made again every [`STEP_MS`].
 const SETTLE_MS: u64 = 12_000;
 /// How many times a tray is scrolled, or a group in it opened, for one row.
@@ -384,6 +387,15 @@ impl<'a> Tray<'a> {
         if self.open()? {
             return work(self);
         }
+        self.pull_down()?;
+        let done = work(self);
+        if let Err(e) = self.close() {
+            self.warning = Some(format!("the notifications are still open: {e}"));
+        }
+        done
+    }
+
+    fn pull_down(&mut self) -> Result<(), String> {
         let mut opened = None;
         for tries in 0..if self.platform == Platform::Ios { OPENS } else { 1 } {
             if tries > 1 {
@@ -399,12 +411,7 @@ impl<'a> Tray<'a> {
                 break;
             }
         }
-        opened.ok_or("the notifications were asked for, but the screen doesn't show them")?;
-        let done = work(self);
-        if let Err(e) = self.close() {
-            self.warning = Some(format!("the notifications are still open: {e}"));
-        }
-        done
+        opened.ok_or_else(|| "the notifications were asked for, but the screen doesn't show them".to_owned())
     }
 
     /// Flicks away the banners that take the swipe Notification Center opens with, until none has
@@ -805,13 +812,14 @@ impl<'a> Tray<'a> {
     /// list scrolled to it and its stack opened. Answers the keys the row holds.
     fn aim(&mut self, keys: &[String], whole: bool) -> Result<(TrayRow, Vec<String>), String> {
         let (mut refused, mut unfolds) = (0, 0);
-        let (mut last, mut same, mut turned, mut unsure, mut back) = (Vec::new(), 0, false, false, false);
+        let (mut last, mut same, mut turns, mut unsure, mut back) = (Vec::new(), 0, 0, false, false);
         for _ in 0..MAX_MOVES {
             // Read before the screen: a row drawn since then only fits no notification.
             let list = self.listed()?;
             let frame = self.read()?;
             let height = frame.displays.first().ok_or("the screen has no size")?.height;
             let rows = tray::laid_rows(&frame);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
             let shown: Vec<Listed<'_>> = list
                 .iter()
                 .map(|n| Listed {
@@ -820,14 +828,19 @@ impl<'a> Tray<'a> {
                     app: text(n, "app"),
                     title: text(n, "title"),
                     text: text(n, "text"),
+                    age: n["posted_ms"].as_i64().map(|at| (now - at) / 1000),
                 })
                 .collect();
+            // A busy device draws one long after it lists it.
+            let fresh = shown.iter().take_while(|n| n.age.is_some_and(|age| age < DRAWN_LATE_S)).count();
             // Rows are laid out a little above the screen too, so with none there the first is the list's.
             let top = rows.first().is_some_and(|r| r.bounds.y > height / 10);
-            let places = ios_notifications::place(&rows, &shown, top);
+            // The next row would show above the pile at the bottom edge.
+            let end = rows.last().is_some_and(|r| r.bounds.y + r.bounds.height < height * 3 / 4);
+            let places = ios_notifications::place(&rows, &shown, (top, end), fresh);
             // Newer than all that is drawn: above, where the list was open and scrolled.
             let newest = places.iter().flatten().min();
-            if !turned
+            if turns == 0
                 && newest.is_some_and(|top| !list[*top..].iter().any(|n| text(n, "key").is_some_and(|k| keys.iter().any(|w| w == k))))
             {
                 back = true;
@@ -837,7 +850,7 @@ impl<'a> Tray<'a> {
             // Pulled to its top the list folds up into the newest row low on the screen. A tap there
             // only unfolds it, and a whole scroll runs past the newest ones: a short one unfolds it.
             let shows = holds.iter().flatten().collect::<std::collections::BTreeSet<_>>().len();
-            if unfolds < 2 && rows.first().is_some_and(|r| r.bounds.y > height * 3 / 5) && shows < list.len() {
+            if unfolds < 4 && rows.first().is_some_and(|r| r.bounds.y > height * 3 / 5) && shows < list.len() {
                 unfolds += 1;
                 self.scroll(&frame, false, height / 5)?;
                 last.clear();
@@ -880,11 +893,19 @@ impl<'a> Tray<'a> {
             // Down from the clock to the first row there is nothing more, and pulling there opens Search.
             let room = height / 4 - rows.first().map_or(height, |r| r.bounds.y);
             if same == 2 || (back && room < height / 20) {
-                if turned {
+                // One end reached: on to the other. One that came just before the list was opened may
+                // have no row until it is opened again.
+                if turns >= if unsure { 1 } else { 3 } {
                     break;
                 }
-                // One end reached: on to the other.
-                (turned, same, back) = (true, 0, !back);
+                if turns == 1 {
+                    self.close()?;
+                    self.pull_down()?;
+                    (turns, same, back) = (2, 0, false);
+                    last.clear();
+                    continue;
+                }
+                (turns, same, back) = (turns + 1, 0, !back);
                 last.clear();
                 continue;
             }
@@ -892,7 +913,7 @@ impl<'a> Tray<'a> {
             last = rows;
         }
         Err(if unsure {
-            "another notification reads the same, and Notification Center doesn't show which is which: dismiss that one first".into()
+            "another notification reads the same, and Notification Center doesn't show which is which: clear them all, or dismiss one by hand".into()
         } else {
             "the device lists the notification, but Notification Center shows no row for it".into()
         })

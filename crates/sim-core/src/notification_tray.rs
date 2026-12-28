@@ -358,12 +358,16 @@ pub fn reply_field(frame: &ObserveFrame) -> Option<(i64, &Node, &Node)> {
     })
 }
 
-/// The buttons an opened notification shows, without those of its row in the list.
+/// The buttons an opened notification shows, without those of its row in the list and of the headers
+/// there (`Clear`, and `Show less` beside it).
 pub fn own_buttons(frame: &ObserveFrame) -> Vec<(i64, &Node)> {
     const ROWS: [&str; 3] = ["ListCell", "ShortLook.Platter.Content.Seamless", "swipe-action-button-identifier"];
     let windows = frame.windows.iter().filter(|w| w.kind != "keyboard");
     let nodes = windows.flat_map(|w| w.root.iter().flat_map(Node::walk).map(move |n| (w.id, n)));
-    nodes.filter(|(_, n)| n.role == Role::Button && !ROWS.iter().any(|id| has_id(n, id))).collect()
+    let buttons: Vec<_> = nodes.filter(|(_, n)| n.role == Role::Button && !ROWS.iter().any(|id| has_id(n, id))).collect();
+    let within = |n: &Node| n.key.rsplit_once('/').map(|(container, _)| container.to_owned());
+    let headers: Vec<_> = buttons.iter().filter(|(_, n)| has_id(n, "clear-button")).map(|(w, n)| (*w, within(n))).collect();
+    buttons.into_iter().filter(|(w, n)| !has_id(n, "clear-button") && !headers.contains(&(*w, within(n)))).collect()
 }
 
 /// `page`'s rows after `seen`'s, whose last ones a scroll left on screen.

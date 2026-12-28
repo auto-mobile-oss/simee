@@ -257,3 +257,18 @@ fn a_row_in_the_pile_at_the_bottom_or_under_the_status_bar_is_out_of_reach() {
     let reach: Vec<bool> = (0..rows.len()).map(|i| in_reach(&rows, i, 2622)).collect();
     assert_eq!(reach, [false, true, false, false, false, false]);
 }
+
+#[test]
+fn the_buttons_of_the_lists_headers_are_no_notifications_own() {
+    let button = |key: &str, id: &str, label: &str| json!({"key": key, "role": "button", "label": label, "identifier": id, "actions": ["click"], "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "children": []});
+    // iOS 27.2: over an opened stack, and over the older ones.
+    let headers = vec![
+        button("list/0/button[0]", "", "Confirm Show less"),
+        button("list/0/button#clear-button", "clear-button", "Clear"),
+        button("list/1/button#clear-button", "clear-button", "Clear"),
+    ];
+    assert!(own_buttons(&frame("ios", "", true, headers.clone())).is_empty());
+    let all = [headers, vec![button("opened/button", "", "Reply")]].concat();
+    let own: Vec<_> = own_buttons(&frame("ios", "", true, all)).iter().map(|(_, n)| n.label.clone()).collect();
+    assert_eq!(own, [Some("Reply".to_owned())]);
+}
