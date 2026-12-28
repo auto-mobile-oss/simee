@@ -101,16 +101,28 @@ fn set(path: &str, value: &Value, base: u64) -> Value {
     json!({"action": "patch", "id": "host-art-e2e", "base_revision": base, "patch": [{"op": "replace", "path": path, "value": value}]})
 }
 
+/// The same prototype in another window, which only a new app has.
+fn other_window() -> Value {
+    let mut spec = spec();
+    spec["window"]["placement"]["scrim"] = json!("#80000000");
+    spec
+}
+
+/// The patches that land come first, then the refused ones, then a new start and a patch to it.
 fn calls() -> Vec<Value> {
+    let node = json!({"type": "text", "id": "title", "text": "Now {data:/title}"});
     vec![
         json!({"action": "show", "spec": spec()}),
         set("/state/count", &json!(7), 1),
         set("/data/title", &json!("Second title"), 2),
+        json!({"action": "patch", "id": "host-art-e2e", "base_revision": 3, "patch": [{"op": "replaceNode", "id": "title", "node": node}]}),
         // Built on a revision that is gone, about what changed since.
         set("/data/title", &json!("Late title"), 2),
-        // Only a new app has another window.
         json!({"action": "patch", "id": "host-art-e2e", "patch": [{"op": "replace", "path": "/window/placement/type", "value": "sheet"}]}),
         json!({"action": "patch", "id": "host-art-e2e", "patch": [{"op": "replace", "path": "/data/nothing", "value": 1}]}),
+        json!({"action": "show", "spec": other_window()}),
+        // The revisions go on, so that a late patch for the app before can't land on this one.
+        set("/data/title", &json!("Third title"), 5),
     ]
 }
 
@@ -154,17 +166,23 @@ fn a_running_app_takes_patches_and_answers_as_an_emulator_does() {
     let here = on("host-art", &mut serve);
     let shown = here[0].as_ref().expect("shown");
     assert_eq!((&shown["via"], &shown["restarted"], &shown["revision"]), (&json!("host_art"), &json!(false), &json!(1)), "{shown:#}");
-    for (i, text) in [(1, "Count 7"), (2, "Second title")] {
+    // Each says what it changed and, but for the first, the state the app had: a new start goes back to the spec's.
+    for (i, texts) in [
+        (1, ["First title", "Count 7"]),
+        (2, ["Second title", "Count 7"]),
+        (3, ["Now Second title", "Count 7"]),
+        (8, ["Third title", "Count 1"]),
+    ] {
         let patched = here[i].as_ref().expect("patched");
         let screen = &patched["screen"];
-        assert!(screen["texts"].as_array().is_some_and(|t| t.iter().any(|t| t == text)), "{text:?}: {patched:#}");
+        assert_eq!(screen["texts"], json!(texts), "{patched:#}");
         assert!(screen["drawn"] == true && screen["first_frame_ms"].as_f64() <= screen["last_frame_ms"].as_f64(), "{patched:#}");
     }
-    let kept = here[2].as_ref().expect("patched");
-    assert!(kept["screen"]["texts"].as_array().is_some_and(|t| t.iter().any(|t| t == "Count 7")), "its state stays: {kept:#}");
-    for refused in &here[4..] {
+    for refused in &here[5..7] {
         assert!(refused.is_err(), "{refused:?}");
     }
+    let again = here[7].as_ref().expect("shown again");
+    assert_eq!((&again["restarted"], &again["revision"]), (&json!(true), &json!(5)), "{again:#}");
     assert!(running(&dir).is_empty(), "a dismissed app is gone when the answer comes");
 
     let Ok(avd) = std::env::var("SIMEE_E2E_AVD") else { return eprintln!("not compared: SIMEE_E2E_AVD isn't set") };

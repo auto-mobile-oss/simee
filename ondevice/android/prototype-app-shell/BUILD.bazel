@@ -88,6 +88,7 @@ dependency_boundary_test(
     modules = [
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-recorder",
         "//ondevice/android/prototype-video-media3",
     ],
 )
