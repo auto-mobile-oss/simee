@@ -72,10 +72,12 @@ has() {
 tools() {
   local manager=$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager home=$work/tools-home
   mkdir "$home"
+  # Java's performance file would be in /tmp, whatever TMPDIR says.
+  local theirs=(env HOME="$home" ANDROID_AVD_HOME="$SIMEE_AVD_DIR" JAVA_TOOL_OPTIONS=-XX:-UsePerfData "$manager")
   has "adb devices" "$(serial)" "$adb" devices
-  has "avdmanager list avd" "Name: one" env HOME="$home" ANDROID_AVD_HOME="$SIMEE_AVD_DIR" "$manager" list avd
-  has "avdmanager list avd" "$SIMEE_AVD_DIR/one.avd" env HOME="$home" ANDROID_AVD_HOME="$SIMEE_AVD_DIR" "$manager" list avd
-  env HOME="$home" ANDROID_AVD_HOME="$SIMEE_AVD_DIR" "$manager" create avd -n theirs \
+  has "avdmanager list avd" "Name: one" "${theirs[@]}" list avd
+  has "avdmanager list avd" "$SIMEE_AVD_DIR/one.avd" "${theirs[@]}" list avd
+  "${theirs[@]}" create avd -n theirs \
     -k "system-images;android-36;google_apis;x86_64" -d pixel_7 </dev/null
   has "simee list" theirs "$simee" list
   has "emu -list-avds" theirs "$(dirname "$simee")/emu" -list-avds
