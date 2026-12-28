@@ -57,8 +57,11 @@ pub enum VulkanMaps {
     Blobs,
     /// A block when the renderer offers `GlDirectMem`, else blobs: API 34.
     BlocksOrBlobs,
-    /// Blocks: API 33 and older. API 33 knows blobs too, but asks the renderer for their size, which
-    /// 37.3.10 and simee's fork leave at 0, so its `vkAllocateMemory` aborts the app (#5317).
+    /// A block when the renderer offers `GlDirectMem`, else a blob whose size the guest asks the
+    /// renderer for: API 33. Google's 37.3.10 and older fork releases leave that size at 0, and the
+    /// guest's `vkAllocateMemory` then aborts the app (#5317), so with them it stays with blocks.
+    BlocksOrSizedBlobs,
+    /// Blocks: API 32 and older.
     Blocks,
 }
 
@@ -66,7 +69,8 @@ impl VulkanMaps {
     /// Of an image's API level; one that says none is taken as new.
     pub fn of_api(api: Option<u32>) -> VulkanMaps {
         match api {
-            Some(..=33) => VulkanMaps::Blocks,
+            Some(..=32) => VulkanMaps::Blocks,
+            Some(33) => VulkanMaps::BlocksOrSizedBlobs,
             Some(34) => VulkanMaps::BlocksOrBlobs,
             _ => VulkanMaps::Blobs,
         }

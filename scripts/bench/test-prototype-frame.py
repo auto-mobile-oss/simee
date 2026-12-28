@@ -4,6 +4,7 @@
     python3 -I scripts/bench/test-prototype-frame.py
 """
 import importlib.util
+import json
 import os
 import unittest
 
@@ -43,6 +44,35 @@ class Partition(unittest.TestCase):
 
     def test_a_span_over_an_edge_counts_inside_it(self):
         self.assertEqual(bench.partition([span('spawn', 0, 10)], 4 * MS, 6 * MS), {bench.HOST['spawn']: 2 * MS})
+
+
+class Patch(unittest.TestCase):
+    def test_its_frames_count_from_the_requests_arrival(self):
+        spans = [span('request', 10, 200), span('patch.check', 12, 15), span('patch.app', 16, 18), span('patch.app', 20, 50)]
+        answer = {'screen': {'drawn': True, 'first_frame_ms': 7.5, 'last_frame_ms': 90}}
+        got = dict(bench.patched(answer, spans))
+        self.assertEqual((got['first frame with the change'], got['last frame with the change']), (17.5, 100))
+        self.assertEqual((got['simee: patch checked'], got['app: answer'], got['whole call, the screen at rest']), (3, 30, 190))
+        with self.assertRaises(SystemExit):
+            bench.patched({'screen': None}, spans)
+
+    def test_a_change_is_to_what_is_there(self):
+        self.assertEqual(bench.change({'data': {'a': [{'b': 'Hello'}]}}, '/data/a/0/b', 4),
+                         ([{'op': 'replace', 'path': '/data/a/0/b', 'value': 'Hello 4'}], 'Hello 4'))
+        self.assertEqual(bench.change({'state': {'minutes': 3}}, '/state/minutes', 1)[1], '21')
+
+    def test_every_spec_has_what_its_patch_changes(self):
+        for name, where in bench.CHANGED.items():
+            with open(os.path.join(bench.SPECS, name + '.json')) as f:
+                bench.change(json.load(f), where, 1)
+
+    def test_a_patch_has_a_column_of_its_own(self):
+        spans = [span('request', 0, 200), span('patch.check', 1, 2), span('patch.app', 3, 50)]
+        answer = {'screen': {'drawn': True, 'first_frame_ms': 7, 'last_frame_ms': 9}}
+        samples, arms, _ = bench.report([{'round': 1, 'arm': 's r patch', 'answer': answer, 'patch': spans}])
+        self.assertEqual((arms, samples[0]['arm'], samples[0]['value']), (['s r patch'], 's r patch', 10))
+        other = {'round': 1, 'arm': 's r new', 'metric': 'render', 'value': 1}
+        self.assertNotIn('render', bench.table([*samples, other], arms), 'no row for what this case has nothing of')
 
 
 class Analyze(unittest.TestCase):

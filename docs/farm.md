@@ -1106,7 +1106,8 @@ A device that must run elsewhere afterwards needs its AVD directory on a volume 
 | `emu` alone (a crash, `SIGKILL`) | Files the guest had synced are kept | The same |
 | The host (a power cut, an instance taken away) | Files the guest had synced are kept | **Anything written since the device booted can be lost or damaged**, older settings included |
 
-In both cases the device boots again (tested by `scripts/ci/hard-kill.sh`). A device whose first boot hadn't finished when the host went starts it over.
+By default the device boots again in both cases (tested by `scripts/ci/hard-kill.sh`). With `unsafe`, a device can be too damaged to
+boot after the host went: 1 of 15 cuts did that in one test. A device whose first boot hadn't finished when the host went starts it over.
 With `unsafe` a guest's `fsync` ends in the host's memory and the disks reach the drive when the device stops, which suits devices
 you throw away on a host with a slow disk: start `emu` with `-disk-cache unsafe`, or set `SIMEE_DISK_CACHE=unsafe` for the devices
 simee boots.
