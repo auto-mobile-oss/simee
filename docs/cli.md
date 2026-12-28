@@ -350,7 +350,7 @@ A system trace, kept in the performance store: Android's Perfetto, an iOS simula
 ## Streams
 
 ```bash
-simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
+simee stream start booted --whip-url http://127.0.0.1:8889/phone/whip --token-file ~/.mtx-token [--allow-plaintext] [--fps 30] [--max-size 1280] [--bitrate 2500000] [--input]
 simee stream status <stream_id>     # state, stage timeline, stats; renews the lease
 simee stream list [device]          # the server's streams, without renewing anything
 simee stream watch <stream_id>      # renews the lease every third of it; Enter stops the stream

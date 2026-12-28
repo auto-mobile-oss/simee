@@ -167,6 +167,11 @@ struct Plan {
     media: Option<media::Ask>,
 }
 
+/// How often a connection that shows a prototype is read between calls, and for how long. CtrlProxy pings
+/// every 15 s, closes a connection that answered none for 60 s, and dismisses what it showed.
+const KEEP_EVERY: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(5) };
+const KEEP_WAIT: Duration = Duration::from_millis(20);
+
 /// How long a kept connection is read for what came since the last call, and how many frames of it.
 const PENDING_WAIT: Duration = Duration::from_millis(1);
 const PENDING_FRAMES: usize = 256;
@@ -195,6 +200,8 @@ pub(crate) struct State {
     hosted: BTreeSet<String>,
     /// What is done for them, on the open connection.
     host: Option<Host>,
+    /// Whether [`keep`] runs for the device.
+    kept: bool,
     /// The mock backends their requests and channels may name.
     mocks: Mocks,
     /// The images last sent to the device, for the web preview.
@@ -203,6 +210,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Whether `device` shows a prototype over an open connection.
+    fn shows(&self, device: &str) -> bool {
+        self.clients.contains_key(device) && self.shown.get(device).is_some_and(|ids| !ids.is_empty())
+    }
+
     /// Whether a prototype shown on `device` may ask the host for something.
     fn wants_host(&self, device: &str) -> bool {
         self.shown.get(device).is_some_and(|ids| ids.iter().any(|id| self.hosted.contains(id)))
@@ -618,6 +630,11 @@ fn run_shared(shared: &Arc<Mutex<State>>, device: &str, plan: &Plan, connect: im
             let (shared, device, serial) = (shared.clone(), device.to_owned(), host.serial);
             std::thread::spawn(move || pump(&shared, &device, serial));
         }
+        if !state.kept && state.shows(device) {
+            state.kept = true;
+            let (shared, device) = (shared.clone(), device.to_owned());
+            std::thread::spawn(move || keep(&shared, &device));
+        }
         return answer;
     }
     let started = Instant::now();
@@ -630,6 +647,23 @@ fn run_shared(shared: &Arc<Mutex<State>>, device: &str, plan: &Plan, connect: im
             return Ok(answer);
         }
         std::thread::sleep(AWAIT_YIELD);
+    }
+}
+
+/// Reads `device`'s connection between calls for as long as it shows a prototype. That answers the device's
+/// pings, without which it closes the connection and takes the prototype off the screen. [`pump`] does it
+/// more often while a prototype asks for the host.
+fn keep(shared: &Mutex<State>, device: &str) {
+    loop {
+        std::thread::sleep(KEEP_EVERY);
+        let mut state = lock(shared);
+        if !state.shows(device) {
+            state.kept = false;
+            return;
+        }
+        if state.host.is_none() {
+            serve(&mut state, device, KEEP_WAIT);
+        }
     }
 }
 

@@ -418,7 +418,8 @@ impl std::fmt::Debug for Publisher {
 }
 
 /// The host candidate's address: configured, loopback for a loopback endpoint, else the source
-/// address the system routes to the endpoint from (a connected UDP socket sends nothing).
+/// address the system routes to the endpoint from (a connected UDP socket sends nothing), by the
+/// first of the host's addresses it has a route to (a name with an IPv6 address on an IPv4 network).
 fn local_ip(endpoint: &Url, configured: Option<IpAddr>) -> Result<IpAddr> {
     if let Some(ip) = configured {
         return Ok(ip);
@@ -426,10 +427,17 @@ fn local_ip(endpoint: &Url, configured: Option<IpAddr>) -> Result<IpAddr> {
     if let Some(ip) = endpoint.loopback_ip() {
         return Ok(ip);
     }
-    let target = (endpoint.host(), endpoint.port())
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| Error::InvalidInput(format!("{endpoint}: the host resolves to no address")))?;
+    let mut failed = Error::InvalidInput(format!("{endpoint}: the host resolves to no address"));
+    for target in (endpoint.host(), endpoint.port()).to_socket_addrs()? {
+        match routed_from(target) {
+            Ok(ip) => return Ok(ip),
+            Err(e) => failed = e.into(),
+        }
+    }
+    Err(failed)
+}
+
+fn routed_from(target: SocketAddr) -> std::io::Result<IpAddr> {
     let any = match target {
         SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
@@ -731,8 +739,11 @@ mod tests {
     fn refuses_before_any_traffic() {
         let insecure = PublisherConfig::new("http://192.0.2.1:8889/x/whip");
         assert!(matches!(Publisher::connect(insecure, |_| {}), Err(Error::Insecure(_))));
-        let tls = PublisherConfig::new("https://127.0.0.1:8889/x/whip");
-        assert!(matches!(Publisher::connect(tls, |_| {}), Err(Error::Unsupported(_))));
+        #[cfg(not(feature = "tls"))]
+        {
+            let tls = PublisherConfig::new("https://127.0.0.1:8889/x/whip");
+            assert!(matches!(Publisher::connect(tls, |_| {}), Err(Error::Unsupported(_))));
+        }
         let mtu = PublisherConfig { mtu: 2, ..PublisherConfig::new("http://127.0.0.1:9/x") };
         assert!(matches!(Publisher::connect(mtu, |_| {}), Err(Error::InvalidInput(_))));
     }
