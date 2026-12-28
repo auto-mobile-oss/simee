@@ -3,6 +3,8 @@
 ondevice/android/junit-runner/src/test/resources/test-plans/
 # AutoMobile plans copied verbatim as sim-plan's plan corpus (crates/sim-plan/tests/plan_corpus/README.md).
 crates/sim-plan/tests/plan_corpus/
+# What `scripts/verify.sh` downloads: other projects' files.
+verify/.lake/
 # CtrlProxy's xcodegen spec, imported from AutoMobile as it is (#2455; ondevice/ios/UPSTREAM.md):
 # xcodegen's YES/NO build settings are Xcode's values, not YAML booleans.
 ondevice/ios/control-proxy/project.yml
