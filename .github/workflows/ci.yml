@@ -105,6 +105,7 @@ jobs:
       windows: ${{ steps.windows.outputs.windows }}
       pr_mac: ${{ steps.mac-pr.outputs.pr_mac }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
+      host_app: ${{ steps.scope.outputs.host_app }}
       linux: ${{ steps.scope.outputs.linux }}
       tests: ${{ steps.scope.outputs.tests }}
       # What `ci-ok` expects of every job it needs (scripts/ci/ci-plan.sh, #4116).
@@ -952,6 +953,29 @@ jobs:
       # own timeout leaves time to upload the profile and the test logs.
       # --jobs=64: a warm run is about 5,600 remote cache lookups, and at one per core (4) they took
       # 3.5 minutes; each waits on the network, not the runner.
+      # `host_app`'s tests need simee and what it installs: both are made beside the Bazel build, which waits on the
+      # network. `linux`'s dependency cache, restored and never saved here.
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
+      - run: scripts/ci/apt-install.sh nasm mold
+        timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
+      - uses: ./.github/actions/mold
+        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
+      - name: Compile host_app's tests in the background
+        run: |
+          scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if false target
+          scripts/ci/host-app.sh start
+        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
       # Bazel's output base, the SDK and the Maven jars need more room than the image leaves free:
       # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB. Beside the build, which
       # fills the disk over minutes: the deletion took 21 s (median of 21 runs, 2026-12-24) in front of it.
@@ -988,6 +1012,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
         if: steps.scope.outputs.run == 'true'
+      # The Playground just built, on host ART, end to end (#4487). It doesn't test the sandbox: Linux has none yet, so
+      # the app runs as this runner's user. So it is the last step, only ever starts the APK this job built, has no
+      # secret in its environment, and starts nothing before Bazel and each file with grotz's key are gone.
+      - name: host_app's end-to-end tests (not its sandbox)
+        timeout-minutes: 3
+        run: |
+          scripts/ci/host-app.sh forget-key
+          scripts/ci/host-app.sh wait
+          scripts/ci/host-app.sh run "$RUNNER_TEMP/ondevice/android/playground-app-debug.apk"
+        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
 
   # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
