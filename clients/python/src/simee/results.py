@@ -4283,19 +4283,28 @@ class NotificationPostResult2(_NotificationPostResult2, total=False):
 
 class NotificationPostResultNotification(TypedDict):
     actions: List[str]
+    big_text: Optional[str]
     bundle_id: str
     channel: Optional[str]
     clearable: bool
+    conversation_title: Optional[str]
+    entries: List[NotificationPostResultNotificationEntriesItem]
     group_summary: bool
     id: float
     importance: Optional[float]
     key: str
+    lines: List[str]
     ongoing: bool
     picture: bool
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+
+
+class NotificationPostResultNotificationEntriesItem(TypedDict):
+    sender: Optional[str]
+    text: Optional[str]
 
 
 class _NotificationResult(TypedDict):
@@ -4343,19 +4352,28 @@ class NotificationsResult2NotificationsItem(TypedDict):
 
 class NotificationsResultNotificationsItem(TypedDict):
     actions: List[str]
+    big_text: Optional[str]
     bundle_id: str
     channel: Optional[str]
     clearable: bool
+    conversation_title: Optional[str]
+    entries: List[NotificationsResultNotificationsItemEntriesItem]
     group_summary: bool
     id: float
     importance: Optional[float]
     key: str
+    lines: List[str]
     ongoing: bool
     picture: bool
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+
+
+class NotificationsResultNotificationsItemEntriesItem(TypedDict):
+    sender: Optional[str]
+    text: Optional[str]
 
 
 class NotifyResult(TypedDict):
