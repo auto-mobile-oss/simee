@@ -27,6 +27,8 @@ tear = []
 testing = []
 
 [dependencies]
+# What an export bundles is opened without following links.
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sim-a11y.workspace = true

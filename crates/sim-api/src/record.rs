@@ -18,9 +18,11 @@ use crate::stream::Target;
 #[cfg(all(test, unix))]
 pub(crate) use sim_api_record::hold_live_for_test;
 pub use sim_api_record::{Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec};
+#[cfg(test)]
+pub(crate) use sim_api_record::{FEED, options};
 pub(crate) use sim_api_record::{
-    FEED, METHODS, OWNER_ROUTED, audio, auto_attach, has_live_owner, host_usage, is_method, options, ring_usage, run_transcode_worker,
-    running, spawn_transcode_worker, startup_scan, stop_all,
+    OWNER_ROUTED, audio, auto_attach, has_live_owner, host_usage, is_method, ring_usage, run_transcode_worker, running,
+    spawn_transcode_worker, startup_scan, stop_all,
 };
 
 /// This process, as the recordings see it.

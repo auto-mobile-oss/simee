@@ -1842,6 +1842,7 @@ dependencies = [
 name = "simee-api-record"
 version = "0.5.1"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
  "simee-a11y",

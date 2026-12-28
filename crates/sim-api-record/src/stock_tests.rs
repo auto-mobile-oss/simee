@@ -17,7 +17,7 @@ use sim_recording::recording::Manifest;
 use super::*;
 use crate::stream::{Clock, Media};
 
-const CLIP: &[u8] = include_bytes!("../../../sim-camera/fixtures/clip-x264-64x48.mp4");
+const CLIP: &[u8] = include_bytes!("../../sim-camera/fixtures/clip-x264-64x48.mp4");
 
 struct FakeClock(Mutex<Instant>);
 

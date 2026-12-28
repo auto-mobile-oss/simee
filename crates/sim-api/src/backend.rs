@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 use sim_core::backend::{Declared, Requested, Support};
 use sim_core::platform::Platform;
 
-use crate::params::str_param;
-
 /// (method, platform, native path, stock path). A method listed here takes
 /// `backend?(auto|native|stock)` in [`METHODS`](crate::METHODS) (a test checks both ways) and
 /// calls [`run`] on each platform listed (a dispatch test checks every result says which path

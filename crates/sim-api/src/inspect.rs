@@ -712,9 +712,7 @@ pub(crate) fn restore_record(key: &str, prior: Option<&Record>) {
     }
 }
 
-pub(crate) use sim_api_core::owner_files::{
-    publish, refuse_existing, temp_beside, write_bytes_owner_only, write_file_owner_only, write_owner_only,
-};
+use sim_api_core::owner_files::write_owner_only;
 pub(crate) use sim_api_core::process::alive;
 
 /// When process `pid` started, as `ps -o lstart=` prints it (the C locale, so it reads the same

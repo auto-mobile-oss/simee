@@ -25,4 +25,7 @@ simee_library(
     dev_deps = [
         "//crates/sim-rtc:simee-rtc",
     ],
+    test_data = [
+        "//crates/sim-camera:testdata",
+    ],
 )
