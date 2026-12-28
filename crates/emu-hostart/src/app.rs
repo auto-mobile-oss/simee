@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use sim_core::host_app::Step;
 use sim_core::host_art::Framework;
 use sim_core::host_test::Ending;
+use sim_core::spans;
 
 use crate::launch::{self, Leftovers};
 use crate::runtime::Runtime;
@@ -129,7 +130,7 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
     let list = work.join("missing.txt");
     let text = |p: &Path| p.display().to_string();
     let args = [text(&host.native.library), text(host.resources), "--missing-natives".into(), text(&list)];
-    let out = start(host, work, &args, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
+    let out = start(host, work, &args, None, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
     let failed = |why: &str| {
         let said = String::from_utf8_lossy(&out.output);
         Error::Setup(format!("host_app couldn't list the framework's missing natives: {why}: {}{}", out.results.trim(), said.trim()))
@@ -211,7 +212,18 @@ pub struct Request<'a> {
     pub steps: &'a [Step],
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
+    /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
+    pub live: Option<Live<'a>>,
     pub limits: Limits<'a>,
+}
+
+/// The way to an app that stays.
+#[derive(Clone, Copy)]
+pub struct Live<'a> {
+    /// One end of a pair of connected sockets, which the process gets as its standard input.
+    pub socket: &'a std::fs::File,
+    /// What the other end greets the app's agent with.
+    pub token: &'a str,
 }
 
 /// How long a run may take and how much it may say.
@@ -270,11 +282,40 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     if let Some(reviewed) = req.strict {
         args.push(text(&put("reviewed.txt", reviewed.as_bytes())?));
     }
-    start(&req.host, req.work, &args, Some(req.apk), &req.limits)
+    if let Some(live) = &req.live {
+        if req.strict.is_none() {
+            args.push(String::new());
+        }
+        args.push(live.token.to_owned());
+    }
+    if spans::on() {
+        put(SPANS_ASKED, std::env::var(SPANS_TEXT).unwrap_or_default().as_bytes())?;
+    }
+    let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits)?;
+    if spans::on() {
+        spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
+    }
+    Ok(out)
 }
 
+/// In a run's folder, has the program write where its time goes (`app/src/Spans.kt`) to [`SPANS_TAKEN`]. It holds texts
+/// of the app's, a line each, and the program notes and renders the first frame that shows one; empty for none.
+const SPANS_ASKED: &str = "spans.txt";
+const SPANS_TAKEN: &str = "spans.jsonl";
+/// The most of it that is read: the app's process writes it.
+const MAX_SPANS: u64 = 64 << 20;
+/// The variable the texts are taken from.
+const SPANS_TEXT: &str = "SIMEE_CALL_SPANS_TEXT";
+
 /// Starts the program in `work`, over the runner.
-fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limits: &Limits<'_>) -> Result<launch::Outcome> {
+fn start(
+    host: &Host<'_>,
+    work: &Path,
+    args: &[String],
+    apk: Option<&Path>,
+    stdin: Option<&std::fs::File>,
+    limits: &Limits<'_>,
+) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
     let args = [&["--main".to_owned(), MAIN.to_owned()], args].concat();
@@ -291,6 +332,7 @@ fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limi
         libraries: Some(&host.native.dir),
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
+        stdin,
         timeout: limits.timeout,
         output_limit: limits.output,
         on_start: limits.on_start,

@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::ffi::{c_int, c_long, c_void};
+use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -268,6 +269,30 @@ fn meaning(mac: c_int, code: c_int, syndrome: u32) -> (usize, c_int) {
     }
 }
 
+/// Says where a library's code faulted, for the first few faults: what comes after it, a library's own handler or ART's,
+/// knows nothing of these libraries. Takes no memory and no lock.
+fn tell(number: usize, code: c_int, pc: u64, back: u64, at: u64) {
+    static TOLD: AtomicU64 = AtomicU64::new(0);
+    if TOLD.fetch_add(1, Ordering::Relaxed) >= 8 {
+        return;
+    }
+    let mut line = std::io::Cursor::new([0u8; 512]);
+    // A line that is too long is cut.
+    let _ = write!(line, "loader: signal {number}, code {code}, address {at:#x}");
+    for (what, address) in [("at", pc), ("called from", back)] {
+        let _ = match crate::loads::owner_if_free(address) {
+            Some(l) => {
+                let name = l.library.path.to_bytes().rsplit(|b| *b == b'/').next().and_then(|n| std::str::from_utf8(n).ok());
+                write!(line, ", {what} {}+{:#x}", name.unwrap_or("?"), address - l.library.exports.base)
+            }
+            None => write!(line, ", {what} {address:#x}"),
+        };
+    }
+    let _ = writeln!(line);
+    // SAFETY: the bytes just written.
+    unsafe { sys::write(2, line.get_ref().as_ptr().cast(), line.position() as usize) };
+}
+
 /// The handler the Mac calls.
 unsafe extern "C" fn came(n: c_int, info: *mut SignalInfo, context: *mut SignalContext) {
     let kept = errno();
@@ -279,6 +304,9 @@ unsafe extern "C" fn came(n: c_int, info: *mut SignalInfo, context: *mut SignalC
     let before = &BEFORE[n as usize];
     let first = before.handler.load(Ordering::Relaxed);
     let sent = code == 0;
+    if !sent && (in_code(machine.pc) || in_code(machine.registers[30])) {
+        tell(number, code, machine.pc, machine.registers[30], seen.at);
+    }
     let ours = handler > 1 && (first <= 1 || sent || in_code(machine.pc) || in_code(machine.registers[30]));
     if !ours {
         if handler == 1 && sent {

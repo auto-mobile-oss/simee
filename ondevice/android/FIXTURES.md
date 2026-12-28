@@ -28,12 +28,38 @@ playground README's screenshots) are AutoMobile's.
 
 ## What changed from upstream
 
-Nothing in the sources, resources, manifests, or unit tests; Bazel builds them in place of
+Nothing in the sources, resources, manifests, or unit tests but the screens below; Bazel builds them in place of
 upstream's Gradle files (#4732). The
 playground's `demos` module also compiles AutoMobile's prototype-embedding sample (Android half only,
 at `ondevice/samples/prototype-embedding/`, the path upstream's build file reads).
 `scripts/ondevice-build.sh` names a nested module's APK for its path (`playground-app-debug.apk`),
 because `app-debug.apk` would collide.
+
+simee added the Playground's Accessibility Fields screen (#4466) and its Notifications screen (#2471).
+
+## Notifications
+
+The Playground's Notifications screen (`NotificationsActivity`) opens with `automobile://notifications`, with no login: a host of
+its own, since every `automobile://playground` link is `MainActivity`'s. The first post asks for the notification permission
+(API 33 and later). Its ids are the app's (`dev.jasonpearson.automobile.playground:id/...`):
+
+| Id | What it does or shows |
+| --- | --- |
+| `notifications_post_plain` | Posts `Build finished`, `All checks passed` |
+| `notifications_post_message` | Posts a conversation from `Ada`, `Lunch at noon?`: `MessagingStyle`, a long-lived shortcut, an avatar and a Reply action |
+| `notifications_post_group` | Posts a group conversation titled `Lunch club`, whose last message is Grace's `Booked a table`. Android lists its title as `Lunch club: Grace`; its row in the shade says `Lunch club` |
+| `notifications_post_bubble` | Posts a conversation from `Grace`, `Pop this open`, with a bubble |
+| `notifications_clear` | Takes them all back, their shortcuts too, and forgets what came of them |
+| `notifications_posted` | `Posted: plain`, `message`, `group`, `bubble` or `not allowed` |
+| `notifications_reply` | `Reply: <the last text a Reply sent>` |
+| `notifications_opened` | `Opened: <the last one tapped>` |
+
+A bubble floats only where bubbles are allowed for the app: `adb shell cmd notification set_bubbles
+dev.jasonpearson.automobile.playground 1`, and `0` to put it back. That the conversations are in the shade's Conversations
+section (Android 11 and later) and that the bubble floats is for a person to look at.
+
+`playground_notifications_are_found_opened_answered_and_cleared` and `a_playground_conversation_is_answered_through_stock` in
+`apps/simee/tests/e2e_android.rs` drive it.
 
 ## Building
 

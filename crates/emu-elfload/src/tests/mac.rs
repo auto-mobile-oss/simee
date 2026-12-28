@@ -157,6 +157,15 @@ fn supervisor_call() {
     }
 }
 
+/// A Mac ends a process that reads the size of its caches' lines, as every library that changes code does.
+#[test]
+fn the_size_of_a_cache_line() {
+    let mut m = Made::new();
+    // mrs x0, CTR_EL0; mrs x9, CTR_EL0; sub x9, x9, x0; add x0, x0, x9; ret
+    m.code(&[0xd53b_0020, 0xd53b_0029, 0xcb00_0129, 0x8b09_0000, 0xd65f_03c0]);
+    assert_eq!(on_load(&load(&m).unwrap()), 0x4_0004);
+}
+
 #[test]
 fn missing_data() {
     let mut m = Made::new();

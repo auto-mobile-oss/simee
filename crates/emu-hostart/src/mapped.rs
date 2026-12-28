@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use sim_core::spans::span;
 use sim_core::vdex::{self, Dex};
 
 use crate::{Error, Result, lock};
@@ -263,12 +264,12 @@ pub fn apks(app: &Path) -> Result<Vec<PathBuf>> {
 /// other entries stay as they are, compressed ones too.
 fn one(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
     let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", apk.display()));
-    let bytes = std::fs::read(apk).map_err(Error::io(apk))?;
+    let bytes = span("copy.read", || std::fs::read(apk)).map_err(Error::io(apk))?;
     let mut from = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(bad)?;
     if mappable(&mut from) {
         return Ok(apk.to_owned());
     }
-    let sha: String = Sha256::digest(&bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let sha: String = span("copy.hash", || Sha256::digest(&bytes)).iter().take(16).map(|b| format!("{b:02x}")).collect();
     let out = dir.join(format!("{sha}-2.apk"));
     if out.is_file() {
         return Ok(out);

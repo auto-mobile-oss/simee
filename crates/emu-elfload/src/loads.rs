@@ -421,6 +421,13 @@ pub fn owner(address: u64) -> Option<&'static Loaded> {
     with(|l| l.libraries.linker().owner(address).and_then(|o| l.loaded.get(&o).copied()))
 }
 
+/// As `owner`, for a handler of signals: none when a thread is at work here, which may be the very one it interrupted.
+pub fn owner_if_free(address: u64) -> Option<&'static Loaded> {
+    let l = LOADS.try_lock().ok()?;
+    let l = l.as_ref()?;
+    l.libraries.linker().owner(address).and_then(|o| l.loaded.get(&o).copied())
+}
+
 /// Every library, in the order they were loaded, and how many there ever were.
 pub fn every() -> (Vec<&'static Loaded>, u64) {
     with(|l| (l.libraries.linker().each().filter_map(|(id, ..)| l.loaded.get(&id).copied()).collect(), l.libraries.linker().adds()))

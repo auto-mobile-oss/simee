@@ -359,6 +359,11 @@ impl WorkDir {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(WorkDir(dir))
     }
+
+    /// Whether `dir` is named as one that the process `pid` made.
+    pub(crate) fn is_of(dir: &Path, pid: u32) -> bool {
+        dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("simee-host-test-{pid}-")))
+    }
 }
 
 impl Drop for WorkDir {

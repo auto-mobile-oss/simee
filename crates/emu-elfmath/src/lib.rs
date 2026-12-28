@@ -35,7 +35,7 @@ mod jni;
 mod layout;
 mod relocate;
 
-pub use arm64::{Foreign, branch, branch_target, foreign, thread_pointer_read};
+pub use arm64::{Foreign, branch, branch_target, cache_type_read, foreign, thread_pointer_read};
 pub use bytes::{gnu_symbols, hash_symbols, strings_end, u32_at, u64_at};
 pub use image::{MAX_IMAGE, PAGE, Segment, SegmentKind, code, fits, kind_at, page_down, page_up, plan, segment_kind};
 pub use jni::{Arguments, MOST_ARGUMENTS, Reader, arguments, in_registers, packed};

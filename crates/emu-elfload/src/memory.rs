@@ -206,6 +206,7 @@ impl<'a> Image<'a> {
             let (from, to) = (base + site.at(), base + room + 4 * place as u64);
             let code = match what {
                 Foreign::Read(n) => thunk::read(n, key, slow, to, from),
+                Foreign::Caches(n) => thunk::caches(n, to, from),
                 Foreign::Call => thunk::kernel(crate::bionic::kernel::entry as *const () as u64, to, from),
                 Foreign::Write => Some(stop()),
             };

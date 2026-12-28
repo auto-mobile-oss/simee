@@ -33,20 +33,24 @@ namespace simee.elfmath
     Source: 'crates/emu-elfmath/src/arm64.rs', lines 8:0-8:30 -/
 @[global_simps, irreducible] def arm64.READ : Std.U32 := 3577466944#u32
 
+/-- [simee_emu_elfmath::arm64::CACHES]
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 10:0-10:32 -/
+@[global_simps, irreducible] def arm64.CACHES : Std.U32 := 3577413664#u32
+
 /-- [simee_emu_elfmath::arm64::WRITE]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 10:0-10:31 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 12:0-12:31 -/
 @[global_simps, irreducible] def arm64.WRITE : Std.U32 := 3575369792#u32
 
 /-- [simee_emu_elfmath::arm64::CALL]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 12:0-12:30 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 14:0-14:30 -/
 @[global_simps, irreducible] def arm64.CALL : Std.U32 := 3556769793#u32
 
 /-- [simee_emu_elfmath::arm64::HALF]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 14:0-14:29 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 16:0-16:29 -/
 @[global_simps, irreducible] def arm64.HALF : Std.U64 := 33554432#u64
 
 /-- [simee_emu_elfmath::arm64::branch]:
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 18:0-29:1
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 20:0-31:1
     Visibility: public -/
 def arm64.branch
   («from» : Std.U64) («to» : Std.U64) : Result (Option Std.U32) := do
@@ -81,7 +85,7 @@ def arm64.branch
           ok (some i6)
 
 /-- [simee_emu_elfmath::arm64::branch_target]:
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 33:0-45:1
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 35:0-47:1
     Visibility: public -/
 def arm64.branch_target
   («from» : Std.U64) (word : Std.U32) : Result (Option Std.U64) := do
@@ -109,7 +113,7 @@ def arm64.branch_target
            ok (some i4)
 
 /-- [simee_emu_elfmath::arm64::thread_pointer_read]:
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 50:0-52:1
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 52:0-54:1
     Visibility: public -/
 def arm64.thread_pointer_read (word : Std.U32) : Result (Option Std.U32) := do
   if word < arm64.READ
@@ -119,29 +123,41 @@ def arm64.thread_pointer_read (word : Std.U32) : Result (Option Std.U32) := do
        then ok none
        else ok (some i)
 
+/-- [simee_emu_elfmath::arm64::cache_type_read]:
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 58:0-60:1
+    Visibility: public -/
+def arm64.cache_type_read (word : Std.U32) : Result (Option Std.U32) := do
+  if word < arm64.CACHES
+  then ok none
+  else
+    let i ← word - arm64.CACHES
+    if i >= 31#u32
+    then ok none
+    else ok (some i)
+
 /-- [simee_emu_elfmath::arm64::{impl core::clone::Clone for simee_emu_elfmath::arm64::Foreign}::clone]:
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:9-55:14
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:9-63:14
     Visibility: public -/
 def arm64.Foreign.Insts.CoreCloneClone.clone
   (self : arm64.Foreign) : Result arm64.Foreign := do
   ok self
 
 /-- Trait implementation: [simee_emu_elfmath::arm64::{impl core::clone::Clone for simee_emu_elfmath::arm64::Foreign}]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:9-55:14 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:9-63:14 -/
 @[reducible]
 def arm64.Foreign.Insts.CoreCloneClone : core.clone.Clone arm64.Foreign := {
   clone := arm64.Foreign.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_elfmath::arm64::{impl core::marker::Copy for simee_emu_elfmath::arm64::Foreign}]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:16-55:20 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:16-63:20 -/
 @[reducible]
 def arm64.Foreign.Insts.CoreMarkerCopy : core.marker.Copy arm64.Foreign := {
   cloneInst := arm64.Foreign.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_elfmath::arm64::{impl core::fmt::Debug for simee_emu_elfmath::arm64::Foreign}::fmt]:
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:22-55:27
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:22-63:27
     Visibility: public -/
 def arm64.Foreign.Insts.CoreFmtDebug.fmt
   (self : arm64.Foreign) (f : core.fmt.Formatter) :
@@ -151,18 +167,21 @@ def arm64.Foreign.Insts.CoreFmtDebug.fmt
   | arm64.Foreign.Read __self_0 =>
     let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
     core.fmt.Formatter.debug_struct_field1_finish f (toStr "Read") __self_01
+  | arm64.Foreign.Caches __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "Caches") __self_01
   | arm64.Foreign.Write => core.fmt.Formatter.write_str f (toStr "Write")
   | arm64.Foreign.Call => core.fmt.Formatter.write_str f (toStr "Call")
 
 /-- Trait implementation: [simee_emu_elfmath::arm64::{impl core::fmt::Debug for simee_emu_elfmath::arm64::Foreign}]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:22-55:27 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:22-63:27 -/
 @[reducible]
 def arm64.Foreign.Insts.CoreFmtDebug : core.fmt.Debug arm64.Foreign := {
   fmt := arm64.Foreign.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_elfmath::arm64::{impl core::cmp::PartialEq<simee_emu_elfmath::arm64::Foreign> for simee_emu_elfmath::arm64::Foreign}::eq]:
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:29-55:38
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:29-63:38
     Visibility: public -/
 def arm64.Foreign.Insts.CoreCmpPartialEqForeign.eq
   (self : arm64.Foreign) (other : arm64.Foreign) : Result Bool := do
@@ -175,6 +194,14 @@ def arm64.Foreign.Insts.CoreCmpPartialEqForeign.eq
       match other with
       | arm64.Foreign.Read __arg1_0 =>
         lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | arm64.Foreign.Caches _ => ok true
+      | arm64.Foreign.Write => ok true
+      | arm64.Foreign.Call => ok true
+    | arm64.Foreign.Caches __self_0 =>
+      match other with
+      | arm64.Foreign.Read _ => ok true
+      | arm64.Foreign.Caches __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
       | arm64.Foreign.Write => ok true
       | arm64.Foreign.Call => ok true
     | arm64.Foreign.Write => ok true
@@ -182,7 +209,7 @@ def arm64.Foreign.Insts.CoreCmpPartialEqForeign.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_elfmath::arm64::{impl core::cmp::PartialEq<simee_emu_elfmath::arm64::Foreign> for simee_emu_elfmath::arm64::Foreign}]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:29-55:38 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:29-63:38 -/
 @[reducible]
 def arm64.Foreign.Insts.CoreCmpPartialEqForeign : core.cmp.PartialEq
   arm64.Foreign arm64.Foreign := {
@@ -190,21 +217,21 @@ def arm64.Foreign.Insts.CoreCmpPartialEqForeign : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [simee_emu_elfmath::arm64::{impl core::marker::StructuralPartialEq for simee_emu_elfmath::arm64::Foreign}]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:29-55:38 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:29-63:38 -/
 @[reducible]
 def arm64.Foreign.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq arm64.Foreign := {
 }
 
 /-- [simee_emu_elfmath::arm64::{impl core::cmp::Eq for simee_emu_elfmath::arm64::Foreign}::assert_fields_are_eq]:
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:40-55:42
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:40-63:42
     Visibility: public -/
 def arm64.Foreign.Insts.CoreCmpEq.assert_fields_are_eq
   (self : arm64.Foreign) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_elfmath::arm64::{impl core::cmp::Eq for simee_emu_elfmath::arm64::Foreign}]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 55:40-55:42 -/
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 63:40-63:42 -/
 @[reducible]
 def arm64.Foreign.Insts.CoreCmpEq : core.cmp.Eq arm64.Foreign := {
   partialEqInst := arm64.Foreign.Insts.CoreCmpPartialEqForeign
@@ -212,7 +239,7 @@ def arm64.Foreign.Insts.CoreCmpEq : core.cmp.Eq arm64.Foreign := {
 }
 
 /-- [simee_emu_elfmath::arm64::foreign]:
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 66:0-77:1
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 76:0-90:1
     Visibility: public -/
 def arm64.foreign (word : Std.U32) : Result (Option arm64.Foreign) := do
   if word >= arm64.WRITE
@@ -231,12 +258,20 @@ def arm64.foreign (word : Std.U32) : Result (Option arm64.Foreign) := do
         else
           let o ← arm64.thread_pointer_read word
           match o with
-          | none => ok none
+          | none =>
+            let o1 ← arm64.cache_type_read word
+            match o1 with
+            | none => ok none
+            | some n => ok (some (arm64.Foreign.Caches n))
           | some n => ok (some (arm64.Foreign.Read n))
       else
         let o ← arm64.thread_pointer_read word
         match o with
-        | none => ok none
+        | none =>
+          let o1 ← arm64.cache_type_read word
+          match o1 with
+          | none => ok none
+          | some n => ok (some (arm64.Foreign.Caches n))
         | some n => ok (some (arm64.Foreign.Read n))
   else
     let i ← word / 2097152#u32
@@ -249,12 +284,20 @@ def arm64.foreign (word : Std.U32) : Result (Option arm64.Foreign) := do
       else
         let o ← arm64.thread_pointer_read word
         match o with
-        | none => ok none
+        | none =>
+          let o1 ← arm64.cache_type_read word
+          match o1 with
+          | none => ok none
+          | some n => ok (some (arm64.Foreign.Caches n))
         | some n => ok (some (arm64.Foreign.Read n))
     else
       let o ← arm64.thread_pointer_read word
       match o with
-      | none => ok none
+      | none =>
+        let o1 ← arm64.cache_type_read word
+        match o1 with
+        | none => ok none
+        | some n => ok (some (arm64.Foreign.Caches n))
       | some n => ok (some (arm64.Foreign.Read n))
 
 /-- [simee_emu_elfmath::image::fits]:

@@ -183,6 +183,9 @@ fn window_kinds_follow_the_native_rules_where_a_dump_can() {
     let v = frame_of(&dump("com.android.systemui", "x:id/y"));
     let active: Vec<bool> = v["windows"].as_array().expect("w").iter().map(|w| w["active"].as_bool().expect("bool")).collect();
     assert_eq!(active, [false, true], "no focus: the first app window is the active one");
+    let shade = "<hierarchy rotation=\"0\"><node class=\"android.widget.FrameLayout\" package=\"com.android.systemui\" bounds=\"[0,0][100,100]\"/></hierarchy>";
+    let only = &frame_of(shade)["windows"][0];
+    assert_eq!((&only["kind"], &only["active"], &only["focused"]), (&json!("system"), &json!(true), &json!(true)), "the open shade");
     assert_eq!((v["windows"][0]["layer"].as_i64(), v["windows"][1]["layer"].as_i64()), (Some(2), Some(1)), "first listed on top");
     assert!(dialog_id("com.example:id/alertTitle") && !dialog_id("com.example:id/button1") && !dialog_id("button1"));
 }

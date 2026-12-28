@@ -218,8 +218,12 @@ fn instructions_that_are_not_the_hosts_are_named() {
     assert_eq!(foreign(0xd53b_d053), Some(Foreign::Read(19)));
     assert_eq!((foreign(0xd51b_d040), foreign(0xd51b_d05f)), (Some(Foreign::Write), Some(Foreign::Write)));
     assert_eq!((foreign(0xd400_0001), foreign(0xd41f_ffe1)), (Some(Foreign::Call), Some(Foreign::Call)));
-    // hvc, brk, mrs xzr, msr TPIDRRO_EL0, ret.
-    assert!([0xd400_0002, 0xd420_0000, 0xd53b_d05f, 0xd51b_d060, 0xd65f_03c0].iter().all(|&w| foreign(w).is_none()));
+    // mrs x9, CTR_EL0 and mrs x30, CTR_EL0.
+    assert_eq!((foreign(0xd53b_0029), foreign(0xd53b_003e)), (Some(Foreign::Caches(9)), Some(Foreign::Caches(30))));
+    // hvc, brk, mrs xzr, msr TPIDRRO_EL0, ret, mrs x31, CTR_EL0, mrs x0, DCZID_EL0.
+    assert!(
+        [0xd53b_003f, 0xd53b_00e0, 0xd400_0002, 0xd420_0000, 0xd53b_d05f, 0xd51b_d060, 0xd65f_03c0].iter().all(|&w| foreign(w).is_none())
+    );
 }
 
 #[test]

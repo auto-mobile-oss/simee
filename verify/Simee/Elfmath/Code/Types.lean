@@ -21,11 +21,12 @@ set_option maxRecDepth 2048
 namespace simee.elfmath
 
 /-- [simee_emu_elfmath::arm64::Foreign]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 56:0-63:1
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 64:0-73:1
     Visibility: public -/
 @[discriminant isize]
 inductive arm64.Foreign where
 | Read : Std.U32 → arm64.Foreign
+| Caches : Std.U32 → arm64.Foreign
 | Write : arm64.Foreign
 | Call : arm64.Foreign
 

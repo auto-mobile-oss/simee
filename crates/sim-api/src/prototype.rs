@@ -24,6 +24,9 @@
 //!
 //! `serve` and `stop` (#2533) run a web page of the device's prototypes that follows them ([`preview`]).
 //!
+//! `device: host-art` (#5769) shows it as an app of its own on this host's ART instead ([`host_art`]): the same
+//! requests and answers over the socket its process was started with.
+//!
 //! There is one path per platform (native: the socket). `adb` and `simctl` have no command that shows or
 //! patches a prototype, so `backend: stock` answers unsupported.
 
@@ -37,6 +40,7 @@ use sim_android::ctrlproxy::{Client, Reply, Timeouts};
 use sim_android::{Android, Device};
 use sim_core::ctrlproxy::{Incoming, Request};
 use sim_core::platform::Platform;
+use sim_core::spans::span;
 use sim_prototype::conflict::parse_patch_reply;
 use sim_prototype::events::{EventFilter, EventKey, PrototypeEvent};
 use sim_prototype::media_item;
@@ -50,6 +54,7 @@ use crate::params::{need_str, str_param};
 
 mod assets;
 mod host;
+pub(crate) mod host_art;
 mod kept;
 mod link;
 mod media;
@@ -339,7 +344,7 @@ fn connect_agent(udid: &str) -> Result<Link, String> {
             app.bundle
         )
     })?;
-    Ok(Link::Agent(agent.in_container(app.container.as_deref())))
+    Ok(Link::Agent(Box::new(agent.in_container(app.container.as_deref()))))
 }
 
 fn parse(p: &Value) -> Result<Plan, String> {
@@ -770,6 +775,12 @@ fn run(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce() -> Re
             mocked(&state.mocks, plan).map_err(|e| format!("prototype: {e}"))
         }
     };
+    let answer = answer.map(|mut answer| {
+        if recorded && let Some(link) = state.clients.get(device) {
+            answer["via"] = json!(link.via());
+        }
+        answer
+    });
     // `media {op: inject, into}` patches the spec, and then answers its revision.
     let patched = media && answer.as_ref().is_ok_and(|a| a.get("revision").is_some());
     if let Some(preview) = state.preview.as_ref().filter(|_| recorded || patched) {
@@ -996,10 +1007,13 @@ fn patch(
         ));
     }
     // Checked here, so a patch the device would refuse never leaves the host.
-    let patched = apply_patch(&latest.spec, &ops, PatchOptions { skip_state_tests: true })
-        .map_err(|e| format!("prototype: the patch fails at {}: {}", e.path, e.message))?;
-    validate_value(&patched, &ValidationOptions::default())
-        .map_err(|e| format!("prototype: the patched spec is invalid at {}: {}", e.path, e.message))?;
+    let patched = span("patch.check", || {
+        let patched = apply_patch(&latest.spec, &ops, PatchOptions { skip_state_tests: true })
+            .map_err(|e| format!("prototype: the patch fails at {}: {}{}", e.path, e.message, needs_show(&ops)))?;
+        validate_value(&patched, &ValidationOptions::default())
+            .map_err(|e| format!("prototype: the patched spec is invalid at {}: {}", e.path, e.message))?;
+        Ok::<_, String>(patched)
+    })?;
     let request = |base: Option<u64>| {
         let mut fields = json!({"id": id, "ops": ops});
         if let Some(base) = base {
@@ -1016,7 +1030,8 @@ fn patch(
     let mut asked_again = false;
     let landed = loop {
         let base = plan.base_revision.map(|_| known.unwrap_or(0));
-        let reply = answer(state, device, &mut open_once, request(base)?)?;
+        let request = request(base)?;
+        let reply = span("patch.app", || answer(state, device, &mut open_once, request))?;
         let fields = parse_patch_reply(&Value::Object(reply.body.clone()));
         let Some(why) = reply.refusal() else { break fields.revision };
         let Some(conflict) = fields.conflict.filter(|c| c.data.is_none()) else {
@@ -1059,6 +1074,18 @@ fn patch(
     state.note_host(device, &id, &patched);
     let revision = state.revisions.revision(&key, None, None).map_err(|e| e.to_string())?.revision;
     Ok(json!({"id": id, "revision": revision, "device_revision": landed}))
+}
+
+/// What to do about a patch of a part that only a new showing can change; nothing for one of the others.
+fn needs_show(ops: &Value) -> &'static str {
+    let live =
+        |path: &str| ["/data", "/state"].iter().any(|p| path.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
+    let all = ops.as_array().into_iter().flatten().filter_map(|op| op["path"].as_str());
+    if all.into_iter().all(live) {
+        ""
+    } else {
+        ". Only /data, /state and whole nodes (replaceNode) change while a prototype is shown: `show` the changed spec, which starts it again with its spec's state"
+    }
 }
 
 /// The state `device` holds for prototype `id`, without the secure keys (it never says those);

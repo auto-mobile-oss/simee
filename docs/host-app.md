@@ -2,6 +2,7 @@
 
 `host_app` (#4487) starts an APK's activity on **host ART**, Android's runtime as a process on this host, does a
 list of steps in it, says what each showed, and ends. No device, no emulator, no KVM, and nothing left running.
+[`prototype` with `device: host-art`](prototype.md#with-no-device-host-art) is the one caller that keeps its app running, to patch it.
 
 It is experimental. No Android system runs behind the app: simee answers what the app asks of one, and where it
 only had a default answer it says so. Use it to see a screen quickly; use a device to decide that an app works.
@@ -36,7 +37,9 @@ and gets none of your shell's environment. The answer has `sandboxed: true`.
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
   files and network. Use that only for an app of your own.
 - On a Mac it is `sandbox-exec`, tried before each run. Apple marks that program as deprecated and still ships it (seen in
-  macOS 27.3.1). How it behaves with System Integrity Protection on hasn't been tested.
+  macOS 27.3.1).
+- **`host_app` hasn't been tested on a Mac with System Integrity Protection on**, which is how macOS ships. The runs so far
+  were on Macs with it off.
 - **Linux has no sandbox yet**, so a run there needs `--no-sandbox`.
 - An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
   `--timeout-s`.

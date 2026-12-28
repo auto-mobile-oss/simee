@@ -107,6 +107,13 @@ pub fn read(register: u32, key: u64, slow: u64, at: u64, site: u64) -> Option<Ve
     Some(code)
 }
 
+/// What takes the place of `mrs xN, CTR_EL0` at `site`, written at `at`: both caches' lines have 64 bytes, as on every Mac
+/// with an arm64 processor, and code that was changed has to be cleaned from both.
+pub fn caches(register: u32, at: u64, site: u64) -> Option<Vec<u32>> {
+    // mov wN, #0x40004: IminLine and DminLine are 4, 16 words
+    Some(vec![0x320e_83e0 | register, branch(at + 4, site + 4)?])
+}
+
 /// What takes the place of `svc` at `site`, written at `at`: `entry` does what the kernel would, and changes x0 alone.
 pub fn kernel(entry: u64, at: u64, site: u64) -> Option<Vec<u32>> {
     let mut code = vec![0xf81f_0ffe]; // str x30, [sp, #-16]!
