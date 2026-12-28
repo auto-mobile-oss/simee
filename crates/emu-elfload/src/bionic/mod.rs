@@ -16,7 +16,9 @@ use std::sync::Mutex;
 
 use crate::sys;
 
+mod checked;
 mod files;
+mod maps;
 mod print;
 mod streams;
 mod text;
@@ -111,7 +113,7 @@ pub fn find(name: &CStr) -> Option<u64> {
             match name.to_bytes() { $($name => $what as *const () as u64,)* _ => return None }
         };
     }
-    use {crate::dl as d, files as f, streams as s, text as t, threads as p};
+    use {checked as c, crate::dl as d, files as f, maps as m, streams as s, text as t, threads as p};
     Some(names! {
         // The same arguments, results, errno values and meaning.
         b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => sys::close, b"free" => sys::free, b"getenv" => sys::getenv,
@@ -128,11 +130,45 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"log1p" => sys::log1p, b"pow" => sys::pow, b"sin" => sys::sin, b"sinh" => sys::sinh, b"strstr" => sys::strstr,
         b"tan" => sys::tan, b"tgamma" => sys::tgamma, b"time" => sys::time, b"usleep" => sys::usleep,
 
+        // What apps' libraries ask for besides: numbers, text, and who and when.
+        b"acos" => sys::acos, b"acosh" => sys::acosh, b"asin" => sys::asin, b"asinh" => sys::asinh, b"atan" => sys::atan,
+        b"atanh" => sys::atanh, b"ceil" => sys::ceil, b"cosh" => sys::cosh, b"erfc" => sys::erfc, b"exp2" => sys::exp2,
+        b"expm1" => sys::expm1, b"fabs" => sys::fabs, b"floor" => sys::floor, b"lgamma" => sys::lgamma, b"log10" => sys::log10,
+        b"log2" => sys::log2, b"rint" => sys::rint, b"round" => sys::round, b"sqrt" => sys::sqrt, b"tanh" => sys::tanh,
+        b"trunc" => sys::trunc, b"acosf" => sys::acosf, b"asinf" => sys::asinf, b"atanf" => sys::atanf, b"ceilf" => sys::ceilf,
+        b"cosf" => sys::cosf, b"exp2f" => sys::exp2f, b"expf" => sys::expf, b"expm1f" => sys::expm1f, b"fabsf" => sys::fabsf,
+        b"floorf" => sys::floorf, b"log10f" => sys::log10f, b"log2f" => sys::log2f, b"logf" => sys::logf,
+        b"roundf" => sys::roundf, b"sinf" => sys::sinf, b"sqrtf" => sys::sqrtf, b"tanf" => sys::tanf, b"truncf" => sys::truncf,
+        b"atan2f" => sys::atan2f, b"fmodf" => sys::fmodf, b"hypotf" => sys::hypotf, b"powf" => sys::powf,
+        b"bsearch" => sys::bsearch, b"qsort" => sys::qsort, b"strcasecmp" => sys::strcasecmp, b"strcat" => sys::strcat,
+        b"strchr" => sys::strchr, b"strcpy" => sys::strcpy, b"strcspn" => sys::strcspn, b"strncasecmp" => sys::strncasecmp,
+        b"strncat" => sys::strncat, b"strncpy" => sys::strncpy, b"strnlen" => sys::strnlen, b"strpbrk" => sys::strpbrk,
+        b"strrchr" => sys::strrchr, b"strspn" => sys::strspn, b"strtok_r" => sys::strtok_r, b"strdup" => sys::strdup,
+        b"strndup" => sys::strndup, b"memmem" => sys::memmem,
+        b"getpid" => sys::getpid, b"getppid" => sys::getppid, b"geteuid" => sys::geteuid, b"getgid" => sys::getgid,
+        b"getegid" => sys::getegid, b"sched_yield" => sys::sched_yield, b"mktime" => sys::mktime, b"timegm" => sys::timegm,
+        b"localtime" => sys::localtime, b"localtime_r" => sys::localtime_r, b"gmtime_r" => sys::gmtime_r,
+        b"tzset" => sys::tzset, b"difftime" => sys::difftime,
+        b"isalnum" => t::isalnum, b"isalpha" => t::isalpha, b"isdigit" => t::isdigit, b"islower" => t::islower,
+        b"isprint" => t::isprint, b"ispunct" => t::ispunct, b"isspace" => t::isspace, b"isupper" => t::isupper,
+        b"isxdigit" => t::isxdigit, b"tolower" => t::lower, b"toupper" => t::upper,
+        // The same, told how large a buffer is.
+        b"__memcpy_chk" => c::memcpy, b"__memmove_chk" => c::memmove, b"__memset_chk" => c::memset, b"__read_chk" => c::read,
+        b"__readlink_chk" => c::readlink, b"__strcat_chk" => c::strcat, b"__strchr_chk" => c::strchr,
+        b"__strcpy_chk" => c::strcpy, b"__strlcpy_chk" => c::strlcpy, b"__strlen_chk" => c::strlen,
+        b"__strncpy_chk" => c::strncpy, b"__strrchr_chk" => c::strrchr, b"__vsnprintf_chk" => c::vsnprintf,
+        b"__strncpy_chk2" => c::strncpy2, b"__open_2" => c::open, b"__assert2" => c::assert2,
+        // Memory and a file's locks and settings.
+        b"dup" => m::dup, b"dup2" => m::dup2, b"fcntl" => m::fcntl, b"fsync" => m::fsync, b"getpagesize" => m::getpagesize,
+        b"madvise" => m::madvise, b"mmap" => m::mmap, b"mprotect" => m::mprotect, b"mremap" => m::mremap,
+        b"munmap" => m::munmap, b"poll" => m::poll, b"pread" => m::pread, b"pwrite" => m::pwrite, b"rand" => m::rand,
+        b"fdatasync" => m::fsync, b"mmap64" => m::mmap, b"pread64" => m::pread, b"pwrite64" => m::pwrite,
+
         // The C++ runtime's and the process's own.
         b"__cxa_atexit" => cxa_atexit, b"__cxa_finalize" => cxa_finalize, b"__cxa_thread_atexit_impl" => p::thread_atexit,
         b"__errno" => sys::__error, b"__register_atfork" => register_atfork, b"__stack_chk_fail" => stack_chk_fail,
         b"__system_property_get" => system_property_get, b"abort" => abort, b"android_set_abort_message" => set_abort_message,
-        b"exit" => exit, b"getauxval" => getauxval, b"ioctl" => f::ioctl, b"realloc" => realloc, b"syscall" => p::syscall,
+        b"exit" => exit, b"_exit" => exit, b"_Exit" => exit, b"getauxval" => getauxval, b"ioctl" => f::ioctl, b"realloc" => realloc, b"syscall" => p::syscall,
         b"sysconf" => sysconf, b"clock_gettime" => p::clock_gettime, b"clock_getres" => p::clock_getres, b"gettid" => p::gettid,
         // The log.
         b"__android_log_print" => s::log_print, b"__android_log_vprint" => s::log_vprint, b"__android_log_write" => s::log_write,
@@ -164,6 +200,10 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"pipe2" => f::pipe2, b"read" => f::read, b"readdir" => f::readdir, b"readlink" => f::readlink, b"realpath" => f::realpath,
         b"remove" => f::remove, b"rename" => f::rename, b"rmdir" => f::rmdir, b"sendfile" => f::sendfile, b"stat" => f::stat,
         b"statvfs" => f::statvfs, b"symlink" => f::symlink, b"truncate" => f::truncate, b"umask" => f::umask,
+        b"access" => f::access, b"fchown" => f::fchown, b"fstat64" => f::fstat, b"ftruncate64" => f::ftruncate,
+        b"gettimeofday" => f::gettimeofday, b"lseek64" => f::lseek, b"lstat64" => f::lstat, b"open64" => f::open,
+        b"openat64" => f::openat, b"pipe" => f::pipe, b"readdir64" => f::readdir, b"stat64" => f::stat, b"unlink" => f::unlink,
+        b"utimes" => f::utimes,
         b"unlinkat" => f::unlinkat, b"utimensat" => f::utimensat, b"write" => f::write,
         // Streams, which may be one of __sF's.
         b"__sF" => &raw const s::FIRST, b"stderr" => &raw const s::STDERR, b"stdin" => &raw const s::STDIN, b"stdout" => &raw const s::STDOUT,

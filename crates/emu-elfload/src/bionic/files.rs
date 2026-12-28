@@ -20,6 +20,9 @@ same_but_errno! {
     read(file: c_int, to: *mut c_void, size: usize) -> isize;
     write(file: c_int, from: *const c_void, size: usize) -> isize;
     readlink(path: Path, to: *mut c_char, size: usize) -> i64;
+    access(path: Path, mode: c_int) -> c_int;
+    unlink(path: Path) -> c_int;
+    fchown(file: c_int, user: c_uint, group: c_uint) -> c_int;
 }
 
 fn open_flags(flags: c_int) -> c_int {
@@ -371,4 +374,36 @@ pub unsafe extern "C" fn realpath(path: Path, to: *mut c_char) -> *mut c_char {
         return std::ptr::null_mut();
     }
     to
+}
+
+/// No flags is `pipe`.
+pub unsafe extern "C" fn pipe(files: *mut [c_int; 2]) -> c_int {
+    unsafe { pipe2(files, 0) }
+}
+
+/// Seconds and microseconds, a `struct timeval` whose second number is a `long` on Android and an `int` here.
+pub unsafe extern "C" fn gettimeofday(to: *mut [i64; 2], zone: *mut [c_int; 2]) -> c_int {
+    let mut now = TimeSpec { seconds: 0, nanoseconds: 0 };
+    let r = put(unsafe { sys::clock_gettime(0, &mut now) });
+    if r == 0 && !to.is_null() {
+        unsafe { *to = [now.seconds, now.nanoseconds / 1000] };
+    }
+    if r == 0 && !zone.is_null() {
+        // Linux's own, which nothing sets.
+        unsafe { *zone = [0, 0] };
+    }
+    r
+}
+
+pub unsafe extern "C" fn utimes(path: Path, times: *const [[i64; 2]; 2]) -> c_int {
+    if times.is_null() {
+        return put(unsafe { sys::utimensat(-2, path, std::ptr::null(), 0) });
+    }
+    let times = unsafe { *times };
+    if times.iter().any(|t| !(0..1_000_000).contains(&t[1])) {
+        set_errno(22);
+        return -1;
+    }
+    let times = times.map(|t| TimeSpec { seconds: t[0], nanoseconds: t[1] * 1000 });
+    put(unsafe { sys::utimensat(-2, path, &times, 0) })
 }
