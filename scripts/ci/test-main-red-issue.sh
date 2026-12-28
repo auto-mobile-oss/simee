@@ -142,6 +142,15 @@ J
 run MAIN_RED_DRY_RUN=1 FAKE_RUNS="$work/runs-red.json"
 check "red after red: says main was already red" "$(is grep -qF 'Main was already red' <<<"$out")"
 check "…and keeps the range from the last green run" "$(is grep -qF 'aaaaaaaa11111111...dddddddd44444444' <<<"$out")"
+cat >"$work/runs-skipped.json" <<'J'
+{"workflow_runs":[
+ {"id":41,"event":"push","conclusion":"success","head_sha":"c1","html_url":"u41"},
+ {"id":40,"event":"push","conclusion":"failure","head_sha":"c1","html_url":"u40"},
+ {"id":39,"event":"push","conclusion":"success","head_sha":"aaaaaaaa11111111","html_url":"https://github.com/o/r/actions/runs/39"}]}
+J
+run MAIN_RED_DRY_RUN=1 FAKE_RUNS="$work/runs-skipped.json"
+check "a run that skipped a red commit isn't the last green one" "$(is grep -qF 'aaaaaaaa11111111...dddddddd44444444' <<<"$out")"
+check "...and main was already red" "$(is grep -qF 'Main was already red' <<<"$out")"
 cat >"$work/runs-sched.json" <<'J'
 {"workflow_runs":[
  {"id":41,"event":"push","conclusion":"success","head_sha":"pushgreen","html_url":"u41"},
