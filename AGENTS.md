@@ -133,6 +133,10 @@ cargo xtask check            # scripts/check.sh's steps, on any host (the Window
 cd desktop && cargo test     # Rune headless view tests
 ```
 
+After a Rust change, before pushing: `scripts/rust-grotz-test.sh` runs the full unit tests on grotz, simee's x86_64 Linux build
+machine, or here when grotz fails. It says which of the two ran and names the packages it doesn't cover (the emulator's, mostly):
+test those here with `cargo t -p <crate>`. While you work, compile and test here; small builds are faster (docs/bazel.md "Rust tests from a Mac").
+
 After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/check.sh` (CI's
 checks, fastest first: the script and docs linters (`scripts/lint.sh`, docs/development.md
 "Linters"), fmt, sim-core for the website's wasm target, clippy for this host and for the other
