@@ -151,7 +151,11 @@ pub fn pc32(target: u64, addend: i64, place: u64) -> Option<u32> {
 pub fn dtpoff(value: u64, addend: i64, size: u64) -> Option<u64> {
     match plus(value, addend) {
         Some(at) => {
-            if at <= size { Some(at) } else { None }
+            if at <= size {
+                Some(at)
+            } else {
+                None
+            }
         }
         None => None,
     }
@@ -200,7 +204,11 @@ pub fn slot32(segments: &[Segment], at: u64) -> Option<Slot32> {
     }
     match holder(segments, at, 4, false) {
         Some(i) => {
-            if matches!(segments[i].kind, SegmentKind::Variable) { Some(Slot32 { at }) } else { None }
+            if matches!(segments[i].kind, SegmentKind::Variable) {
+                Some(Slot32 { at })
+            } else {
+                None
+            }
         }
         None => None,
     }
@@ -222,7 +230,11 @@ impl Entry {
 pub fn entry(segments: &[Segment], at: u64) -> Option<Entry> {
     match holder(segments, at, 1, true) {
         Some(i) => {
-            if matches!(segments[i].kind, SegmentKind::Code) { Some(Entry { at }) } else { None }
+            if matches!(segments[i].kind, SegmentKind::Code) {
+                Some(Entry { at })
+            } else {
+                None
+            }
         }
         None => None,
     }

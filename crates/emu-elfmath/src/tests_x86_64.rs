@@ -39,7 +39,19 @@ fn the_relocations_of_an_android_library_are_named_and_the_rest_refused() {
     // COPY, R_X86_64_32, _32S, GOTPCREL, TLSDESC: not in a library, or not taken by bionic on x86-64.
     assert!([5, 10, 11, 9, 36].iter().all(|&t| kind(t).is_none()));
     assert!(kind(u32::MAX).is_none());
-    assert!([RelocKind::Abs64, RelocKind::GlobDat, RelocKind::JumpSlot, RelocKind::DtpMod64, RelocKind::DtpOff64, RelocKind::TpOff64, RelocKind::Pc32].into_iter().all(uses_symbol));
+    assert!(
+        [
+            RelocKind::Abs64,
+            RelocKind::GlobDat,
+            RelocKind::JumpSlot,
+            RelocKind::DtpMod64,
+            RelocKind::DtpOff64,
+            RelocKind::TpOff64,
+            RelocKind::Pc32
+        ]
+        .into_iter()
+        .all(uses_symbol)
+    );
     assert!(![RelocKind::None, RelocKind::Relative, RelocKind::Irelative].into_iter().any(uses_symbol));
 }
 

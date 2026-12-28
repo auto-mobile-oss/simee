@@ -46,8 +46,8 @@ pub use jni::{Arguments, MOST_ARGUMENTS, Reader, arguments, in_registers, packed
 pub use layout::{Array, Fill, Function, Item, LARGEST, Layout, Pages, Part, REACH, Room, Site, Slot, Template, Words};
 pub use relocate::RelrWalk;
 pub use x86_64::{
-    EM_AARCH64, EM_X86_64, Entry, RelocKind, Machine, Slot32, dtpoff, entry, header_ok, info_symbol, info_type, kind, machine_code, machine_of,
-    mapped_entry, pc32, plus, slot32, tpoff, uses_symbol,
+    EM_AARCH64, EM_X86_64, Entry, Machine, RelocKind, Slot32, dtpoff, entry, header_ok, info_symbol, info_type, kind, machine_code,
+    machine_of, mapped_entry, pc32, plus, slot32, tpoff, uses_symbol,
 };
 
 /// This crate's files, by name in `src/`.
