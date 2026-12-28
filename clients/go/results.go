@@ -1834,9 +1834,10 @@ type DoctorResult struct {
 	Hypervisor map[string]any             `json:"hypervisor"`
 	Macos      map[string]any             `json:"macos"`
 	// One of "mac_os", "linux", "windows".
-	Os      string              `json:"os"`
-	Summary DoctorResultSummary `json:"summary"`
-	Xcode   map[string]any      `json:"xcode"`
+	Os      string                    `json:"os"`
+	Summary DoctorResultSummary       `json:"summary"`
+	Volumes []DoctorResultVolumesItem `json:"volumes"`
+	Xcode   map[string]any            `json:"xcode"`
 }
 
 // DoctorResultEncoder is part of a result.
@@ -1894,6 +1895,27 @@ type DoctorResultSummary struct {
 	Ok    float64 `json:"ok"`
 	Ready bool    `json:"ready"`
 	Warn  float64 `json:"warn"`
+}
+
+// DoctorResultVolumesItem is part of a result.
+type DoctorResultVolumesItem struct {
+	CaseSensitive *bool    `json:"case_sensitive"`
+	Clones        *bool    `json:"clones"`
+	Exec          *bool    `json:"exec"`
+	FreeBytes     *float64 `json:"free_bytes"`
+	Fsync         *bool    `json:"fsync"`
+	Holes         *bool    `json:"holes"`
+	Kind          *string  `json:"kind"`
+	// One of "work".One of "refused".One of "shared".
+	Locks   *string  `json:"locks"`
+	Modes   *bool    `json:"modes"`
+	Network *bool    `json:"network"`
+	Path    string   `json:"path"`
+	Problem *string  `json:"problem"`
+	Punch   *bool    `json:"punch"`
+	Rename  *bool    `json:"rename"`
+	Sockets *bool    `json:"sockets"`
+	Uses    []string `json:"uses"`
 }
 
 // DragAndDropResult is part of a result.

@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Mounts file systems and runs emu-avd's `every_mounted_file_system` test on them (#5614): the
+# probe's answers, and a device's disk cloned, written, moved and read back.
+#
+# Linux: images on loop devices, with sudo: ext4, XFS with and without reflinks, Btrfs, exFAT,
+# tmpfs, overlayfs, and NFS from this machine to itself. macOS: disk images (no sudo): APFS,
+# case-sensitive APFS, exFAT.
+#
+#   scripts/check-volumes.sh [cargo nextest options, as --cargo-profile ci]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# A short path: sockets are made below it.
+work=$(mktemp -d /tmp/simee-vol.XXXXXX)
+work=$(cd "$work" && pwd -P)
+mounted=()
+exported=
+volumes=
+
+# Only what this run mounted and made. A mount that won't go keeps its directory.
+# shellcheck disable=SC2329 # the trap calls it
+cleanup() {
+  local i left=0
+  for ((i = ${#mounted[@]} - 1; i >= 0; i--)); do
+    if [ "$(uname)" = Darwin ]; then
+      hdiutil detach -quiet -force "${mounted[$i]}" || left=1
+    else
+      sudo umount "${mounted[$i]}" || left=1
+      if [ "${mounted[$i]}" = "$work/nfs" ]; then sudo exportfs -u "$exported" || true; fi
+    fi
+  done
+  if [ "$left" = 1 ]; then
+    echo "check-volumes: $work has something mounted that wouldn't unmount" >&2
+  elif [ "$(uname)" = Darwin ]; then
+    rm -rf "$work"
+  else
+    sudo rm -rf --one-file-system "$work"
+  fi
+}
+trap cleanup EXIT
+
+# add NAME: $work/NAME is ready to test.
+add() { volumes+="$1=$work/$1"$'\n'; }
+
+# image NAME SIZE_MB MOUNT_OPTIONS MKFS...: an image with a file system of its own, on a loop device.
+image() {
+  local name=$1 size=$2 options=$3
+  shift 3
+  truncate -s "${size}M" "$work/$name.img"
+  "$@" "$work/$name.img" >/dev/null
+  mkdir "$work/$name"
+  sudo mount -o "loop$options" "$work/$name.img" "$work/$name"
+  mounted+=("$work/$name")
+  # exFAT has no owners: its mount options give it to this user.
+  [ "$name" = exfat ] || sudo chown "$(id -u):$(id -g)" "$work/$name"
+  add "$name"
+}
+
+if [ "$(uname)" = Darwin ]; then
+  for spec in "apfs=APFS" "apfs-case=Case-sensitive APFS" "exfat=ExFAT"; do
+    name=${spec%%=*}
+    mkdir "$work/$name"
+    hdiutil create -quiet -size 200m -fs "${spec#*=}" -volname "simee-$name" "$work/$name.dmg"
+    hdiutil attach -quiet -nobrowse -owners on -mountpoint "$work/$name" "$work/$name.dmg"
+    mounted+=("$work/$name")
+    add "$name"
+  done
+else
+  image ext4 200 "" mkfs.ext4 -q
+  image xfs 320 "" mkfs.xfs -q -m reflink=1
+  image xfs-plain 320 "" mkfs.xfs -q -m reflink=0
+  image btrfs 256 "" mkfs.btrfs -q
+  image exfat 200 ",uid=$(id -u),gid=$(id -g)" mkfs.exfat
+
+  mkdir "$work/tmpfs"
+  sudo mount -t tmpfs -o "size=200m,uid=$(id -u),gid=$(id -g)" tmpfs "$work/tmpfs"
+  mounted+=("$work/tmpfs")
+  add tmpfs
+
+  mkdir "$work/overlay" "$work/ext4/lower" "$work/ext4/upper" "$work/ext4/work"
+  sudo mount -t overlay -o "lowerdir=$work/ext4/lower,upperdir=$work/ext4/upper,workdir=$work/ext4/work" overlay "$work/overlay"
+  mounted+=("$work/overlay")
+  add overlay
+
+  mkdir "$work/ext4/shared" "$work/nfs"
+  sudo systemctl start nfs-kernel-server
+  exported="127.0.0.1:$work/ext4/shared"
+  sudo exportfs -o rw,sync,no_subtree_check,insecure "$exported"
+  sudo mount -t nfs -o vers=4.2,soft,timeo=50 "$exported" "$work/nfs"
+  mounted+=("$work/nfs")
+  add nfs
+fi
+
+SIMEE_TEST_VOLUMES=$volumes cargo nextest run -p simee-emu-avd --run-ignored only --no-capture "$@" \
+  -E 'test(=volume::tests::every_mounted_file_system)'
