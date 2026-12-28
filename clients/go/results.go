@@ -1825,20 +1825,28 @@ type DisplayProfileResultPrevious struct {
 
 // DoctorResult is part of a result.
 type DoctorResult struct {
-	Arch       string                     `json:"arch"`
-	Chip       map[string]any             `json:"chip"`
-	Encoder    DoctorResultEncoder        `json:"encoder"`
-	Features   []DoctorResultFeaturesItem `json:"features"`
-	Findings   []DoctorResultFindingsItem `json:"findings"`
-	Floors     []map[string]any           `json:"floors"`
-	Health     map[string]any             `json:"health"`
-	Hypervisor map[string]any             `json:"hypervisor"`
-	Macos      map[string]any             `json:"macos"`
+	Arch        string                        `json:"arch"`
+	Chip        map[string]any                `json:"chip"`
+	Directories []DoctorResultDirectoriesItem `json:"directories"`
+	Encoder     DoctorResultEncoder           `json:"encoder"`
+	Features    []DoctorResultFeaturesItem    `json:"features"`
+	Findings    []DoctorResultFindingsItem    `json:"findings"`
+	Floors      []map[string]any              `json:"floors"`
+	Health      map[string]any                `json:"health"`
+	Hypervisor  map[string]any                `json:"hypervisor"`
+	Macos       map[string]any                `json:"macos"`
 	// One of "mac_os", "linux", "windows".
 	Os      string                    `json:"os"`
 	Summary DoctorResultSummary       `json:"summary"`
 	Volumes []DoctorResultVolumesItem `json:"volumes"`
 	Xcode   map[string]any            `json:"xcode"`
+}
+
+// DoctorResultDirectoriesItem is part of a result.
+type DoctorResultDirectoriesItem struct {
+	Name  string  `json:"name"`
+	Path  *string `json:"path"`
+	SetBy string  `json:"set_by"`
 }
 
 // DoctorResultEncoder is part of a result.
@@ -2919,12 +2927,20 @@ type HostTestResultRuntime struct {
 
 // IdentityResult is part of a result.
 type IdentityResult struct {
-	App      string  `json:"app"`
-	Build    string  `json:"build"`
-	Env      string  `json:"env"`
-	Exe      *string `json:"exe"`
-	StateDir *string `json:"state_dir"`
-	Version  string  `json:"version"`
+	App         string                          `json:"app"`
+	Build       string                          `json:"build"`
+	Directories []IdentityResultDirectoriesItem `json:"directories"`
+	Env         string                          `json:"env"`
+	Exe         *string                         `json:"exe"`
+	StateDir    *string                         `json:"state_dir"`
+	Version     string                          `json:"version"`
+}
+
+// IdentityResultDirectoriesItem is part of a result.
+type IdentityResultDirectoriesItem struct {
+	Name  string  `json:"name"`
+	Path  *string `json:"path"`
+	SetBy string  `json:"set_by"`
 }
 
 // ImeActionResult is part of a result.
