@@ -6982,6 +6982,8 @@ class ShutdownResult(TypedDict, total=False):
     fallback_reason: str
     killed: float
     swept: float
+    sync_error: str
+    synced: bool
 
 
 class _SignpostsResult(TypedDict):
