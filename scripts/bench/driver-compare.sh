@@ -115,6 +115,8 @@ while IFS=$'\t' read -r label renderer driver release; do
   sha256sum "$lib64/libgfxstream_backend.so" "$lib64/vulkan/$so" | sed "s|^|$label |" >>"$evidence/facts.txt"
   labels+=("$label") libs+=("$lib64") gpus+=("$driver")
 done <<<"$plan"
+# emu inherits the environment, and a core dump holds it: the downloads' token goes before the first boot.
+unset GH_TOKEN GITHUB_TOKEN
 
 # --- one boot ----------------------------------------------------------------------------------
 all_cpu() { sed 's/^.*) //' "/proc/$BOOT_PID/stat" 2>/dev/null | awk -v t="$(getconf CLK_TCK)" '{ printf "%.2f", ($12 + $13) / t }'; }
@@ -130,7 +132,8 @@ loaded() {
   fi
 }
 app=com.android.settings
-# scroll NAME HWUI: Settings, restarted on that HWUI pipeline, scrolled through the display socket.
+alive() { kill -0 "$BOOT_PID" 2>/dev/null || { problem "emu died in: $1" && false; }; }
+# scroll NAME HWUI: Settings, restarted on that HWUI pipeline, scrolled through the display socket. Fails when emu dies.
 scroll() {
   local name=$1 a0 v0 t0 a v t stats frames pipe p i
   sh_ setprop debug.hwui.renderer "$2"
@@ -140,11 +143,13 @@ scroll() {
   sh_ dumpsys gfxinfo $app reset >/dev/null
   a0=$(all_cpu) v0=$(vcpu_cpu) t0=$(now)
   for i in 1 2 3 4 5 6 7 8 9 10; do
+    alive "$name" || return 1
     with_timeout "$BENCH_SIMEE" swipe "$avd" 360 1000 360 300 >/dev/null 2>&1 || problem "$name: swipe $i failed"
     sleep 0.7
     with_timeout "$BENCH_SIMEE" swipe "$avd" 360 300 360 1000 >/dev/null 2>&1 || problem "$name: swipe $i back failed"
     sleep 0.7
   done
+  alive "$name" || return 1
   a=$(all_cpu) v=$(vcpu_cpu) t=$(now)
   stats=$(sh_ dumpsys gfxinfo $app)
   printf '%s\n' "$stats" >"$evidence/$shot-${name// /-}-gfxinfo.txt"
@@ -165,17 +170,34 @@ scroll() {
     bench_sample "$ARM" "$name: frame time p$p, ms" "${v:-failed}"
   done
 }
-# cores: a backtrace of each new core dump. A core is kept beside it when it packs to 200 MB or less.
+# force_stops: a Vulkan app killed while it starts (#3878), then Android's crash log. Fails when emu dies.
+force_stops() {
+  local i
+  for i in 1 2 3 4 5 6; do
+    sh_ am start -n $app/.Settings >/dev/null
+    sleep 0.6
+    sh_ am force-stop $app
+  done
+  sleep 2
+  alive "quick force-stops" || return 1
+  [ "$(sh_ getprop sys.boot_completed)" = 1 ] || problem "Android stopped answering"
+  sh_ logcat -d -b crash >"$evidence/$shot-crash.txt"
+  bench_sample "$ARM" "guest crashes logged" "$(grep -cE 'FATAL EXCEPTION|Fatal signal' "$evidence/$shot-crash.txt")"
+}
+# cores: a backtrace of each new core dump, the crashed thread first. The core is kept beside it when it packs to 1 GB or
+# less (it holds the guest's RAM).
 cores() {
   local c out
   for c in "${DRIVER_COMPARE_CORES:-/nonexistent}"/*; do
     [ -f "$c" ] || continue
     out="$evidence/$shot-$(basename "$c")"
     problem "core dump $(basename "$c")"
-    timeout 300 gdb -batch -ex bt -ex 'info sharedlibrary' "$BENCH_EMU" "$c" >"$out.gdb.txt" 2>&1 || true
+    timeout 300 gdb -batch -ex bt -ex 'thread apply all bt 20' -ex 'info sharedlibrary' "$BENCH_EMU" "$c" >"$out.gdb.txt" 2>&1 || true
     grep -E '^#|SIG' "$out.gdb.txt" | head -20 >&2
-    gzip -1 <"$c" | head -c 200000001 >"$out.core.gz"
-    [ "$(stat -c %s "$out.core.gz")" -le 200000000 ] || rm -f "$out.core.gz"
+    if ! zstd -q -T0 -f "$c" -o "$out.core.zst" || [ "$(stat -c %s "$out.core.zst")" -gt 1000000000 ]; then
+      echo "$(basename "$c"): not kept" >&2
+      rm -f "$out.core.zst"
+    fi
     rm -f "$c"
   done
 }
@@ -202,7 +224,7 @@ finish_boot() {
   bench_sample "$ARM" problems "$problems"
 }
 measure() {
-  local lib64=$2 gpu=$3 log so i crashes
+  local lib64=$2 gpu=$3 log so
   ARM=$1 problems=0
   shot="$BENCH_ROUND-${1%%:*}" avd="bench-drivers-$$-$BENCH_ROUND-${1%%:*}"
   log="$evidence/$shot-emu.log"
@@ -221,19 +243,7 @@ measure() {
   sleep "$settle"
   with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$shot-launcher.png" >/dev/null 2>&1 || problem "screenshot failed"
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
-  scroll "GL scroll" skiagl
-  scroll "Vulkan scroll" skiavk
-  # A Vulkan app killed while it starts (#3878).
-  for i in 1 2 3 4 5 6; do
-    sh_ am start -n $app/.Settings >/dev/null
-    sleep 0.6
-    sh_ am force-stop $app
-  done
-  sleep 2
-  [ "$(sh_ getprop sys.boot_completed)" = 1 ] || problem "Android stopped answering"
-  sh_ logcat -d -b crash >"$evidence/$shot-crash.txt"
-  crashes=$(grep -cE 'FATAL EXCEPTION|Fatal signal' "$evidence/$shot-crash.txt")
-  bench_sample "$ARM" "guest crashes logged" "$crashes"
+  scroll "GL scroll" skiagl && scroll "Vulkan scroll" skiavk && force_stops
   finish_boot
 }
 column() { (

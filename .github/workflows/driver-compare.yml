@@ -113,7 +113,7 @@ jobs:
       # What the renderer and lavapipe link (docs/android.md), and gdb for the backtraces.
       - name: Packages
         run: |
-          scripts/ci/apt-install.sh gdb libglib2.0-0t64 libgl1 libpulse0 libasound2t64 libx11-6 libx11-xcb1 libxcb1 libxext6 \
+          scripts/ci/apt-install.sh gdb zstd libglib2.0-0t64 libgl1 libpulse0 libasound2t64 libx11-6 libx11-xcb1 libxcb1 libxext6 \
             libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1
       - name: Provision
         run: |
@@ -135,7 +135,7 @@ jobs:
         run: |
           sudo sysctl -q -w "kernel.core_pattern=$RUNNER_TEMP/cores/%e.%p"
           ulimit -c unlimited
-          echo 0x31 > /proc/self/coredump_filter # private memory only: the guest's RAM is shared
+          echo 0x31 > /proc/self/coredump_filter # private memory: the guest's RAM too, not the files mapped
           export BENCH_DEADLINE=$(($(date +%s) + 170 * 60))
           scripts/bench/driver-compare.sh --arms "$ARMS" --api "${IMAGE%%-*}" --tag "${IMAGE#*-}" --rounds "$ROUNDS" \
             --offset "$OFFSET" --no-quiet-gate --out bench/results
