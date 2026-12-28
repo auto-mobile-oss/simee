@@ -40,12 +40,12 @@ mod layout;
 mod relocate;
 mod x86_64;
 
-pub use arm64::{Foreign, branch, branch_target, foreign, thread_pointer_read};
+pub use arm64::{Foreign, branch, branch_target, cache_type_read, foreign, thread_pointer_read};
 pub use bytes::{gnu_symbols, hash_symbols, strings_end, u32_at, u64_at};
 pub use image::{MAX_IMAGE, PAGE, Segment, SegmentKind, code, fits, kind_at, page_down, page_up, plan, segment_kind};
 pub use jni::{Arguments, MOST_ARGUMENTS, Reader, arguments, in_registers, packed};
 pub use layout::{Array, Fill, Function, Item, LARGEST, Layout, Pages, Part, REACH, Room, Site, Slot, Template, Words};
-pub use relocate::RelrWalk;
+pub use relocate::{PackedWalk, RelrWalk, Unpacked};
 pub use x86_64::{
     EM_AARCH64, EM_X86_64, Entry, Machine, RelocKind, Slot32, dtpoff, entry, header_ok, info_symbol, info_type, kind, machine_code,
     machine_of, mapped_entry, pc32, plus, slot32, tpoff, uses_symbol,

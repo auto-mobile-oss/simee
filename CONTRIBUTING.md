@@ -11,8 +11,9 @@ Report a security problem [privately](SECURITY.md), never as an issue.
 
 ## Before you file
 
-- Search open and closed issues. If one matches, add to it only what is new: a different version, a
-  shorter reproduction, a cause. A maintainer reads comments too, and agents don't.
+- Search open and closed issues. If an open one matches, comment on it with only what is new: a different
+  version, a shorter reproduction, a cause. A maintainer reads comments too, and agents don't.
+- Closed issues are locked. If one matches and the problem is still there, open a new issue that links to it.
 - Check that it still happens on `main` or the latest release.
 - File one problem per issue.
 

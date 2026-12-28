@@ -119,13 +119,63 @@ impl Env {
     pub fn register(self, class: Object, methods: &[Method]) -> i32 {
         call!(self, 215, fn(Object, *const Method, i32) -> i32, class, methods.as_ptr(), methods.len() as i32)
     }
-    fn vm(self) -> *const c_void {
+    pub fn drop_global(self, object: Object) {
+        call!(self, 22, fn(Object) -> (), object);
+    }
+    pub fn call_object(self, object: Object, method: Id, arguments: &[Object]) -> Object {
+        call!(self, 36, fn(Object, Id, *const Object) -> Object, object, method, arguments.as_ptr())
+    }
+    pub fn call_int(self, object: Object, method: Id) -> i32 {
+        call!(self, 51, fn(Object, Id, *const Object) -> i32, object, method, std::ptr::null())
+    }
+    /// A method that takes and answers nothing.
+    pub fn call_void(self, object: Object, method: Id) {
+        call!(self, 63, fn(Object, Id, *const Object) -> (), object, method, std::ptr::null());
+    }
+    /// A method that takes objects and answers nothing.
+    pub fn call_void_with(self, object: Object, method: Id, arguments: &[Object]) {
+        call!(self, 63, fn(Object, Id, *const Object) -> (), object, method, arguments.as_ptr());
+    }
+    /// A direct ByteBuffer around that memory.
+    pub fn buffer(self, at: *mut c_void, size: i64) -> Object {
+        call!(self, 229, fn(*mut c_void, i64) -> Object, at, size)
+    }
+    pub fn call_long(self, object: Object, method: Id) -> i64 {
+        call!(self, 54, fn(Object, Id, *const Object) -> i64, object, method, std::ptr::null())
+    }
+    /// What is in a Java array of bytes.
+    pub fn bytes(self, array: Object) -> Vec<u8> {
+        let mut to = vec![0; call!(self, 171, fn(Object) -> i32, array) as usize];
+        call!(self, 200, fn(Object, i32, i32, *mut u8) -> (), array, 0, to.len() as i32, to.as_mut_ptr());
+        to
+    }
+    pub fn vm(self) -> *const c_void {
         let mut vm = std::ptr::null();
         call!(self, 219, fn(*mut *const c_void) -> i32, &mut vm);
         vm
     }
     pub fn thrown(self) -> bool {
         call!(self, 228, fn() -> u8,) != 0
+    }
+}
+
+/// Runs `f` with this thread's environment, which a thread that has none gets for that long.
+pub fn here<T>(vm: *const c_void, f: impl FnOnce(Env) -> T) -> Option<T> {
+    // SAFETY: ART's JavaVM, whose table has these three at 5, 6 and 7 with these arguments.
+    unsafe {
+        let table = *vm.cast::<*const usize>();
+        let get = std::mem::transmute::<usize, unsafe extern "C" fn(*const c_void, *mut Env, i32) -> i32>(*table.add(6));
+        let mut env = Env(std::ptr::null());
+        if get(vm, &mut env, 0x1_0006) == 0 {
+            return Some(f(env));
+        }
+        let attach = std::mem::transmute::<usize, unsafe extern "C" fn(*const c_void, *mut Env, *const c_void) -> i32>(*table.add(7));
+        if attach(vm, &mut env, std::ptr::null()) != 0 {
+            return None;
+        }
+        let answer = f(env);
+        std::mem::transmute::<usize, unsafe extern "C" fn(*const c_void) -> i32>(*table.add(5))(vm);
+        Some(answer)
     }
 }
 

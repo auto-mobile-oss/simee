@@ -8,10 +8,9 @@ use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{error, set_errno, unsupported, variadic};
+use super::{error, set_errno, unsupported};
 use emu_libset::{Destructor, Key};
 
-use crate::calls::Registers;
 use crate::sys::{self, TimeSpec};
 use crate::thread;
 
@@ -114,6 +113,10 @@ pub unsafe extern "C" fn mutexattr_settype(a: *mut c_long, kind: c_int) -> c_int
     }
     unsafe { *a = *a & !15 | c_long::from(kind) };
     0
+}
+/// Shared by processes or not: the app is one process here, so either is the same.
+pub unsafe extern "C" fn mutexattr_setpshared(_a: *mut c_long, shared: c_int) -> c_int {
+    if (0..=1).contains(&shared) { 0 } else { 22 }
 }
 pub unsafe extern "C" fn condattr_setclock(a: *mut c_long, clock: c_int) -> c_int {
     if !(0..=1).contains(&clock) {
@@ -307,6 +310,38 @@ pub unsafe extern "C" fn attr_setstacksize(a: *mut Attributes, size: usize) -> c
     unsafe { (*a).stack_size = size };
     0
 }
+/// Another thread's isn't known, as `setname` says.
+pub unsafe extern "C" fn gettid_of(thread: *mut c_void) -> c_int {
+    if thread == unsafe { sys::pthread_self() } { gettid() } else { -1 }
+}
+pub unsafe extern "C" fn attr_getguardsize(a: &Attributes, to: *mut usize) -> c_int {
+    unsafe { to.write(a.guard_size) };
+    0
+}
+/// PTHREAD_PRIO_NONE, or PTHREAD_PRIO_INHERIT, a wish: every thread has the same priority here.
+pub extern "C" fn mutexattr_setprotocol(_a: *mut c_long, protocol: c_int) -> c_int {
+    if (0..=1).contains(&protocol) { 0 } else { 22 }
+}
+pub unsafe extern "C" fn attr_getstacksize(a: &Attributes, to: *mut usize) -> c_int {
+    unsafe { to.write(a.stack_size) };
+    0
+}
+pub unsafe extern "C" fn attr_getstack(a: &Attributes, to: *mut *mut c_void, size: *mut usize) -> c_int {
+    unsafe {
+        to.write(a.stack);
+        size.write(a.stack_size);
+    }
+    0
+}
+/// What a running thread has. Its stack is the Mac's, which says where it ends.
+pub unsafe extern "C" fn getattr(thread: *mut c_void, to: *mut Attributes) -> c_int {
+    unsafe {
+        let size = sys::pthread_get_stacksize_np(thread);
+        let stack = sys::pthread_get_stackaddr_np(thread).byte_sub(size);
+        to.write(Attributes { stack, stack_size: size, ..ATTRIBUTES });
+    }
+    0
+}
 pub unsafe extern "C" fn create(
     to: *mut *mut c_void,
     given: *const Attributes,
@@ -344,17 +379,45 @@ pub extern "C" fn thread_atexit(f: unsafe extern "C" fn(*mut c_void), argument: 
     thread::with(|t, _| t.at_exit(Destructor(f as usize as u64), argument as u64));
     0
 }
-pub extern "C" fn gettid() -> c_int {
+pub extern "C" fn equal(a: *mut c_void, b: *mut c_void) -> c_int {
+    c_int::from(a == b)
+}
+/// The thread of the app's main Looper, as the Mac numbers it.
+static MAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn mac_id() -> u64 {
     let mut id = 0;
     // SAFETY: this thread's own, and a place for one.
     unsafe { sys::pthread_threadid_np(std::ptr::null_mut(), &mut id) };
-    id as c_int
+    id
+}
+pub(crate) fn this_is_main() {
+    MAIN.store(mac_id(), Ordering::Relaxed);
+}
+/// The main thread's is the process's, and every one is below Linux's 2^22, as apps rely on; a Mac's grow without end.
+/// Two alike would take 4 million threads between them.
+pub extern "C" fn gettid() -> c_int {
+    let id = mac_id();
+    // SAFETY: takes nothing.
+    let process = unsafe { sys::getpid() };
+    if id == MAIN.load(Ordering::Relaxed) {
+        return process;
+    }
+    let short = (id & 0x3f_ffff) as c_int;
+    if short == 0 || short == process { 1 } else { short }
+}
+/// For `android.os.Process.myTid`.
+#[cfg_attr(in_process, unsafe(no_mangle))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_simee_host_Natives_threadId(_e: crate::jni::Env, _class: crate::jni::Object) -> c_int {
+    gettid()
 }
 
-/// Who sleeps on a futex: a word's address, a number for the sleeper, and whether it was woken.
+/// Who sleeps on a futex: a word's address, a number for the sleeper, the bits it is woken for, and whether it was.
 struct Sleeper {
     word: usize,
     id: u64,
+    mask: u32,
     woken: bool,
 }
 #[derive(Default)]
@@ -366,24 +429,31 @@ struct Sleepers {
 struct Bed(Mutex<Sleepers>, Condvar);
 static BEDS: [Bed; 64] = [const { Bed(Mutex::new(Sleepers { all: Vec::new(), next: 0 }), Condvar::new()) }; 64];
 
-/// Linux's futex: waiting while a word has a value, and waking who waits.
-fn futex(word: &AtomicU32, operation: c_int, value: u32, left: Option<TimeSpec>, mask: u32) -> i64 {
+/// Linux's futex: waiting while a word has a value, and waking who waits. A wait with bits (9) lasts until a time, which
+/// is of the clock since the start or, with the operation's 256, of the wall's; the plain one (0) for a time.
+pub(super) fn futex(word: &AtomicU32, operation: c_int, value: u32, left: Option<TimeSpec>, mask: u32) -> i64 {
     let at = std::ptr::from_ref(word) as usize;
     let Bed(sleepers, changed) = &BEDS[at >> 2 & 63];
-    let kind = operation & 127;
+    let kind = operation & !(128 | 256);
+    // Only 9 may name the wall's clock here.
+    if !(matches!(kind, 0 | 1) && operation & 256 == 0 || matches!(kind, 9 | 10)) {
+        unsupported("futex", "the operation", i64::from(operation));
+    }
+    let mask = if kind >= 9 { mask } else { u32::MAX };
+    if mask == 0 {
+        set_errno(22);
+        return -1;
+    }
     let mut held = sleepers.lock().unwrap_or_else(PoisonError::into_inner);
-    if kind == 1 {
+    if matches!(kind, 1 | 10) {
         let most = usize::try_from(value as i32).unwrap_or(0);
         let mut woken = 0;
-        for s in held.all.iter_mut().filter(|s| s.word == at && !s.woken).take(most) {
+        for s in held.all.iter_mut().filter(|s| s.word == at && s.mask & mask != 0 && !s.woken).take(most) {
             s.woken = true;
             woken += 1;
         }
         changed.notify_all();
         return woken;
-    }
-    if kind != 0 && !(kind == 9 && mask == u32::MAX && left.is_none()) {
-        unsupported("futex", "the operation", i64::from(operation));
     }
     // Seen with the list held: who changes the word and then wakes finds this thread there.
     if word.load(Ordering::SeqCst) != value {
@@ -397,10 +467,20 @@ fn futex(word: &AtomicU32, operation: c_int, value: u32, left: Option<TimeSpec>,
         }
         left => left.flatten(),
     };
+    let left = match left {
+        Some(at) if kind == 9 => {
+            let mut now = TimeSpec::default();
+            // SAFETY: a place for one. Android's CLOCK_REALTIME is 0, and its CLOCK_MONOTONIC 1.
+            unsafe { clock_gettime(c_int::from(operation & 256 == 0), &mut now) };
+            let now = Duration::new(now.seconds.unsigned_abs(), u32::try_from(now.nanoseconds).unwrap_or(0));
+            Some(at.saturating_sub(now))
+        }
+        left => left,
+    };
     let until = left.and_then(|wait| Instant::now().checked_add(wait));
     let id = held.next;
     held.next += 1;
-    held.all.push(Sleeper { word: at, id, woken: false });
+    held.all.push(Sleeper { word: at, id, mask, woken: false });
     loop {
         let woken = held.all.iter().any(|s| s.id == id && s.woken);
         let rest = until.map(|u| u.saturating_duration_since(Instant::now()));
@@ -420,31 +500,78 @@ fn futex(word: &AtomicU32, operation: c_int, value: u32, left: Option<TimeSpec>,
     }
 }
 
-variadic! {
-    syscall, syscall_with;
+/// The most a semaphore counts to.
+const COUNT: u32 = 0x3fff_ffff;
+
+/// Android's `sem_t` is 16 bytes, of which the count is the first four.
+pub unsafe extern "C" fn sem_init(s: *mut AtomicU32, shared: c_int, count: u32) -> c_int {
+    if shared != 0 {
+        unsupported("sem_init", "one shared by processes,", i64::from(shared));
+    }
+    if count > COUNT {
+        set_errno(22);
+        return -1;
+    }
+    unsafe { s.cast::<[u32; 4]>().write([count, 0, 0, 0]) };
+    0
 }
-unsafe extern "C" fn syscall_with(r: &mut Registers, _stack: *const u8) {
-    let [number, a, b, c, d, _, f] = r.first();
-    let answer = match number {
-        98 => {
-            let left = unsafe { (d as *const TimeSpec).as_ref() }.copied();
-            futex(unsafe { &*(a as *const AtomicU32) }, b as c_int, c as u32, left, f as u32)
+pub unsafe extern "C" fn sem_destroy(_s: *mut AtomicU32) -> c_int {
+    0
+}
+pub unsafe extern "C" fn sem_getvalue(s: *const AtomicU32, to: *mut c_int) -> c_int {
+    unsafe { to.write((*s).load(Ordering::SeqCst) as c_int) };
+    0
+}
+pub unsafe extern "C" fn sem_post(s: *const AtomicU32) -> c_int {
+    let s = unsafe { &*s };
+    if s.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < COUNT).then_some(n + 1)).is_err() {
+        set_errno(75);
+        return -1;
+    }
+    futex(s, 1, 1, None, 0);
+    0
+}
+fn take(s: &AtomicU32) -> bool {
+    s.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+}
+pub unsafe extern "C" fn sem_trywait(s: *const AtomicU32) -> c_int {
+    if take(unsafe { &*s }) {
+        return 0;
+    }
+    set_errno(11);
+    -1
+}
+pub unsafe extern "C" fn sem_wait(s: *const AtomicU32) -> c_int {
+    let s = unsafe { &*s };
+    while !take(s) {
+        futex(s, 0, 0, None, 0);
+    }
+    0
+}
+/// Until a time of the wall clock.
+pub unsafe extern "C" fn sem_timedwait(s: *const AtomicU32, until: *const TimeSpec) -> c_int {
+    let (s, until) = unsafe { (&*s, *until) };
+    while !take(s) {
+        if !(0..1_000_000_000).contains(&until.nanoseconds) {
+            set_errno(22);
+            return -1;
         }
-        // rt_sigprocmask, but only as the C++ unwinder uses it: an impossible `how` asks whether an address can be read.
-        135 => {
-            if a as c_int != -1 || c != 0 {
-                unsupported("rt_sigprocmask", "how", i64::from(a as c_int));
-            }
-            set_errno(if sys::readable(b) { 22 } else { 14 });
-            -1
+        let mut now = TimeSpec::default();
+        unsafe { sys::clock_gettime(0, &mut now) };
+        let mut left = TimeSpec { seconds: until.seconds.saturating_sub(now.seconds), nanoseconds: until.nanoseconds - now.nanoseconds };
+        if left.nanoseconds < 0 {
+            left = TimeSpec { seconds: left.seconds.saturating_sub(1), nanoseconds: left.nanoseconds + 1_000_000_000 };
         }
-        178 => i64::from(gettid()),
-        // getrandom
-        278 => {
-            unsafe { sys::arc4random_buf(a as *mut c_void, b as usize) };
-            b as i64
+        if left.seconds < 0 {
+            set_errno(110);
+            return -1;
         }
-        _ => unsupported("syscall", "the number", number as i64),
-    };
-    r.answer(answer);
+        futex(s, 0, 0, Some(left), 0);
+    }
+    0
+}
+
+/// No setting of one is known here, so there is nothing to fill in.
+pub extern "C" fn rwlockattr_init(_a: *mut c_long) -> c_int {
+    0
 }

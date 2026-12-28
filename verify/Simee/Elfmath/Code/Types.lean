@@ -21,11 +21,12 @@ set_option maxRecDepth 2048
 namespace simee.elfmath
 
 /-- [simee_emu_elfmath::arm64::Foreign]
-    Source: 'crates/emu-elfmath/src/arm64.rs', lines 56:0-63:1
+    Source: 'crates/emu-elfmath/src/arm64.rs', lines 64:0-73:1
     Visibility: public -/
 @[discriminant isize]
 inductive arm64.Foreign where
 | Read : Std.U32 → arm64.Foreign
+| Caches : Std.U32 → arm64.Foreign
 | Write : arm64.Foreign
 | Call : arm64.Foreign
 
@@ -162,6 +163,25 @@ structure relocate.RelrWalk where
   next : Std.U64
   «at» : Std.U64
   bits : Std.U64
+
+/-- [simee_emu_elfmath::relocate::Unpacked]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 85:0-89:1
+    Visibility: public -/
+structure relocate.Unpacked where
+  «at» : Std.U64
+  info : Std.U64
+  addend : Std.U64
+
+/-- [simee_emu_elfmath::relocate::PackedWalk]
+    Source: 'crates/emu-elfmath/src/relocate.rs', lines 95:0-103:1
+    Visibility: public -/
+structure relocate.PackedWalk where
+  place : Std.U64
+  left : Std.U64
+  group : Std.U64
+  flags : Std.U64
+  step : Std.U64
+  now : relocate.Unpacked
 
 /-- [simee_emu_elfmath::x86_64::Machine]
     Source: 'crates/emu-elfmath/src/x86_64.rs', lines 24:0-27:1
