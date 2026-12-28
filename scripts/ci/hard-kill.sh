@@ -17,6 +17,7 @@ mkdir -p "$out"
 out=$(realpath "$out")
 adb_bin=${ANDROID_HOME:?}/platform-tools/adb
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/hard.XXXXXX")
+export ADB_TRACE=transport,sockets
 export SIMEE_STATE_DIR=$work/state ANDROID_AVD_HOME=$work/disk/avd
 table=$out/table.md failed=0 loop="" serial=""
 
@@ -69,12 +70,30 @@ sudo chown "$(id -u):$(id -g)" "$work/disk"
 mkdir "$ANDROID_AVD_HOME"
 "$simee" create hard --platform android --system-image 36 --ram-mb 2048
 
+# What the adb server and the kernel hold when a device doesn't come up, and whether adb finds it when told to.
+adb_side() {
+  {
+    "$adb_bin" devices -l
+    ss -tanp | grep -E ':(5037|555[0-9])' || true
+    timeout 10 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>&1 || true
+    timeout 10 "$adb_bin" reconnect offline 2>&1 || true
+    sleep 5
+    echo "after 'adb reconnect offline':"
+    "$adb_bin" devices -l
+  } >"$out/$1.adb.txt" </dev/null
+  cat "$out/$1.adb.txt"
+  cp "/tmp/adb.$(id -u).log" "$out/adb-server.log" || true
+}
 # boot LOG: sets `ms` and `serial`; fails when the device doesn't come up.
 boot() {
   local start
   start=$(now)
-  "$simee" boot hard >"$out/$1.log" 2>&1 </dev/null || {
-    tail -5 "$out/$1.log"
+  # Only the first boot sets the device up; the others take seconds.
+  local limit=60
+  [ "$1" != first ] || limit=300
+  "$simee" boot hard --timeout "$limit" >"$out/$1.log" 2>&1 </dev/null || {
+    cat "$out/$1.log"
+    adb_side "$1"
     cp "$ANDROID_AVD_HOME/hard.avd/simee/emu.log" "$out/$1.emu.log" || true
     cp "$ANDROID_AVD_HOME/hard.avd/simee/console.log" "$out/$1.console.log" || true
     return 1
