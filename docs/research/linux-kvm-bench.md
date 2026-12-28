@@ -296,13 +296,15 @@ pull request. It writes no history and opens no issues: the nightly workflow abo
 history. Every number it prints is labeled "GitHub runner, nested KVM, x86_64, not publishable".
 
 **One job per cell, both arms in it.** Each cell is one configuration. Its job runs
-`scripts/bench/linux-kvm.sh --arms "emu stock"` with `--api`, `--tag`, `--cores`, `--ram` and,
+`scripts/bench/linux-kvm.sh --arms "native stock"` with `--api`, `--tag`, `--cores`, `--ram` and,
 in the renderer cells, `--gpu`. Every round gives each arm a new AVD of its own: cold boot, warm
 boot (the stock emulator with `-no-snapshot-load`), then the settled measures above. The order of
 the arms alternates from round to round (emu then stock, then stock then emu), so drift on the
 runner falls on both arms alike. Both arms read one image through the stock emulator's SDK, which
-links the provisioned image, platform-tools and renderer. Each arm's result columns are `emu-kvm`
-(emu's QEMU board) and `SDK emulator`; no cell runs simee's own board. `simee screenshot` reads emu's display socket, so it is measured on emu only.
+links the provisioned image, platform-tools and renderer. Each arm's result columns are
+`emu-native` (simee's own x86 board, with no QEMU) and `SDK emulator`. Until 2026-12-28 the matrix ran
+emu with QEMU (`emu-kvm`), which can't draw with 4096 MB ([#4967](https://github.com/auto-mobile-oss/simee/issues/4967)),
+so none of its 4 x 4096 cells booted. `simee screenshot` reads emu's display socket, so it is measured on emu only.
 `adb exec-out screencap -p` is measured on both. The cell table also sets simee's screenshot
 beside stock's adb screencap, since each is that tool's own way to take one.
 
@@ -320,25 +322,15 @@ example `api=35,36 tag=default shape=4x4096 gpu=auto`. More than 20 cells are re
 
 **Left out, and why:**
 
-- **API 30 and 33.** Google publishes x86_64 `default` and `google_apis` images for both. But emu's
-  QEMU board, the arm this matrix runs, gives the guest graphics over virtio-gpu only (so does
-  simee's own board). The goldfish pipe in `crates/emu-vmm/src/soft.rs` serves no `opengles` channel. API 29 to
-  33 draw over that channel (`docs/android.md`), so no boot to `sys.boot_completed` is expected.
-  Only API 36 was documented as booting there when the matrix was planned. `filter` with `api=30` or `api=33` runs
-  them anyway as probes.
-- **`-gpu swiftshader_indirect` beyond one tag and shape.** emu renders on SwiftShader in software
-  mode whatever `-gpu` says. An explicit-renderer cell only tests the stock emulator's own choice
-  against `swiftshader_indirect`, so one tag and shape per API is enough.
+- **API 30 and 33.** Leaving them out keeps the matrix at 15 cells. `filter` with `api=30` or `api=33` runs them.
+- **`-gpu swiftshader_indirect` beyond one tag and shape.** It puts both tools on SwiftShader, where emu's own
+  default on Linux is lavapipe. One tag and shape per API is enough for that comparison.
 - **No image cache.** Ten images are 10 to 15 GB. That is past the repository's cache budget
   ([#1977](https://github.com/auto-mobile-oss/simee/issues/1977); CI's `cache-usage` warns past 8 GB), so
-  each job provisions its one image with `emu -provision <api> -tag <tag> -abi x86_64`. The
-  workflow only restores QEMU's entry (`actions/cache/restore`); the build job hands QEMU to the
-  cells as an artifact.
+  each job provisions its one image with `emu -provision <api> -tag <tag> -abi x86_64`.
 
-**Cost.** A `build` job builds emu and simee once and uploads them. It builds or restores QEMU
-under `bench-linux.yml`'s cache key. Each cell job then:
+**Cost.** A `build` job builds emu and simee once and uploads them. Each cell job then:
 
-- downloads that QEMU;
 - downloads the binaries;
 - provisions its image and the renderer;
 - installs the stock emulator;
@@ -442,7 +434,7 @@ that run. That change is to the protocol (`docs/research/bench-protocol.md`), no
 ## Verification
 
 On a host without `/dev/kvm`: `shellcheck` and `shfmt` over `scripts/bench/linux-kvm.sh`,
-`scripts/bench/linux-kvm.sh --dry-run` (the plan, the port refusals; with `--arms "emu stock" --api 35 --tag google_apis` for a matrix cell),
+`scripts/bench/linux-kvm.sh --dry-run` (the plan, the port refusals; with `--arms "native stock" --api 35 --tag google_apis` for a matrix cell),
 `python3 -I scripts/bench/linux-matrix.py test` (the plan, the filter and the cell and aggregate tables on fixtures), the runner-profile and summary
 steps run on their own, the percentile helper against `seq`, `scripts/bench/test-linux-history.sh`, and `scripts/bench/test-checkpoint.sh` (the partial result of
 a run killed between rounds, the round budget and the call timeout).

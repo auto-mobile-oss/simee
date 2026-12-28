@@ -1544,8 +1544,7 @@ dependencies (#1768). The rules:
   recently created entry. Golden images prune themselves and are left alone. The family is the key
   without what changes with its inputs, so images with a different tag or ABI never delete each
   other (two that differ only by API level are one family: the newer replaces the older). The
-  workflows that save QEMU (`software-mode.yml`, `bench-linux.yml`; `bench-linux-matrix.yml` only
-  restores) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
+  workflows that save QEMU (`software-mode.yml`, `bench-linux.yml`) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
