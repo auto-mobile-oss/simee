@@ -2825,7 +2825,7 @@ enum Cmd {
         /// The APK to write.
         #[arg(long, short)]
         output: std::path::PathBuf,
-        /// The template APK (default: the one beside simee, or in the checkout's ondevice/out/android).
+        /// The template APK (default: the one the spec needs, `base` or `map`, beside simee or in the checkout's ondevice/out/android).
         #[arg(long)]
         template: Option<std::path::PathBuf>,
         /// The app's name (default: the spec's id in words).

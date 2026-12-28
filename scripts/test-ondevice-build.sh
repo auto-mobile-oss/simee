@@ -35,7 +35,7 @@ case " $* " in
     done
     ;;
   *" cquery "*)
-    for m in control-proxy playground/app prototype-app-shell wear-fixture; do
+    for m in control-proxy playground/app prototype-app-shell prototype-app-shell/map wear-fixture; do
       mkdir -p "bazel-out/x/bin/ondevice/android/$m"
       : >"bazel-out/x/bin/ondevice/android/$m/${m##*/}.apk"
       echo "bazel-out/x/bin/ondevice/android/$m/${m##*/}_unsigned.apk"
@@ -67,7 +67,7 @@ run() {
 run -- android
 check "builds the APKs with Bazel" "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && echo ok)"
 check "prints each APK under its module's path, the unsigned ones left out" "$([ "$(sed "s,$work/out/android/,," "$work/stdout" | tr '\n' ' ')" = \
-  'android-apk control-proxy-debug.apk android-apk playground-app-debug.apk android-apk prototype-app-shell-base-debug.apk android-apk wear-fixture-debug.apk ' ] && echo ok)"
+  'android-apk control-proxy-debug.apk android-apk playground-app-debug.apk android-apk prototype-app-shell-map-debug.apk android-apk prototype-app-shell-base-debug.apk android-apk wear-fixture-debug.apk ' ] && echo ok)"
 check "no release key: nothing is signed" "$(grep -q ' sign ' "$work/log" || echo ok)"
 
 run BAZEL_FLAGS=--config=cache -- --bazel --test android

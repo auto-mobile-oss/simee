@@ -71,12 +71,13 @@ const COMMITTED_SWIFT: &str =
 
 const COMMITTED_CAPABILITIES: &str = include_str!("../../../crates/sim-prototype/contract/prototype-capabilities.json");
 /// In the order `capabilities::render` writes them.
-const COMMITTED_LISTS: [&str; 3] = [
+const COMMITTED_LISTS: [&str; 4] = [
     include_str!(
         "../../../ondevice/android/protocol/src/main/kotlin/dev/jasonpearson/automobile/protocol/PrototypeCapabilityLists.generated.kt"
     ),
     include_str!("../../../ondevice/ios/prototype-agent/Sources/AutoMobilePrototypeAgentCore/PrototypeCapabilityLists.generated.swift"),
     include_str!("../../../ondevice/android/prototype-app-shell/src/base/assets/capabilities.json"),
+    include_str!("../../../ondevice/android/prototype-app-shell/map/src/main/assets/capabilities.json"),
 ];
 
 #[test]

@@ -1,5 +1,5 @@
 {
-  "about": "What each prototype renderer advertises, one capability to a line. `spec` says a spec can need it; `on` names who always has it: ctrlproxy (CtrlProxy's overlay), renderer (the embedded Android renderer), app_shell (the stamped app's template), ios (the prototype agent). One that depends on the device's API level or on a registered platform module is added in code and has no renderer here. `cargo xtask prototype-models` writes the lists the renderers compile.",
+  "about": "What each prototype renderer advertises, one capability to a line. `spec` says a spec can need it; `on` names who always has it: ctrlproxy (CtrlProxy's overlay), renderer (the embedded Android renderer), app_shell (the templates of stamped apps), app_shell_map (their `map` template, beside those), ios (the prototype agent). One that depends on the device's API level or on a registered platform module is added in code and has no renderer here. `cargo xtask prototype-models` writes the lists the renderers compile.",
   "capabilities": [
     {"name": "prototype_adaptive_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"]},
     {"name": "prototype_anchor_v1", "spec": false, "on": ["ctrlproxy", "ios"], "about": "Nodes with a bounds anchor are laid out at those screen dp bounds, relative to the window's own origin. An older renderer decodes anchors and ignores them."},
@@ -77,8 +77,8 @@
     {"name": "prototype_platform_links_v1", "spec": true, "on": []},
     {"name": "prototype_platform_location_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_map_google_v1", "spec": true, "on": []},
-    {"name": "prototype_platform_map_maplibre_v1", "spec": true, "on": []},
-    {"name": "prototype_platform_map_v1", "spec": true, "on": ["ios"]},
+    {"name": "prototype_platform_map_maplibre_v1", "spec": true, "on": ["app_shell_map"]},
+    {"name": "prototype_platform_map_v1", "spec": true, "on": ["app_shell_map", "ios"]},
     {"name": "prototype_platform_mediaLibrary_query_v1", "spec": true, "on": []},
     {"name": "prototype_platform_mediaLibrary_save_v1", "spec": true, "on": []},
     {"name": "prototype_platform_mediaLibrary_v1", "spec": true, "on": []},

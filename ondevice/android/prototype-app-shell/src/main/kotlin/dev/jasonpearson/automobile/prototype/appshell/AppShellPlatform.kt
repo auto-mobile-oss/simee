@@ -20,7 +20,7 @@ import dev.jasonpearson.automobile.prototype.PrototypePlatform
 import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
 
 /**
- * The platform modules the disposable shell registers (#14184). The caller owns the result and
+ * The platform modules the disposable shell registers (#14184), and its template's own. The caller owns the result and
  * closes its modules once the renderer detaches. Biometric prompts and permission requests need the
  * hosting activity.
  */
@@ -36,13 +36,14 @@ fun appShellPlatform(activity: ComponentActivity): PrototypePlatform =
       PrototypeSecureStorageModule.fileBacked(activity),
       PrototypeMediaModule(Media3PrototypeVideoEngine(activity), apkMediaFiles(activity.assets)),
       PrototypeShareModule(AndroidShareSheet(activity)),
-    ),
+    ) + templateModules(),
   )
 
 /**
  * Renderer capabilities the shell does not wire: it passes the renderer no `PrototypeNetwork`
- * transport (it links no HTTP stack; see `verifyAppShellDependencies`), so a request would fail and
- * a remote image would have no loader and render only its error placeholder.
+ * transport (nothing of the shell's makes HTTP requests; see each template's
+ * `:dependency_boundary`), so a request would fail and a remote image would have no loader and
+ * render only its error placeholder.
  */
 val APP_SHELL_UNWIRED_CAPABILITIES: Set<String> =
   setOf(
