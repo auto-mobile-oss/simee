@@ -1,0 +1,37 @@
+name: clone sync checks
+
+# One-off, not for merging (#3273): a golden's clone that reaches the drive while the device runs. Power cuts right after it is made, with the
+# golden deleted or replaced, and with eight devices at once, and what it costs.
+on:
+  push:
+    branches: ["bench/clone-sync"]
+    paths: [.github/workflows/clone-sync-checks.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+
+jobs:
+  check:
+    name: ${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {what: clippy, run: "cargo clippy --locked -p simee-emu -p simee-emu-vmm -p simee-emu-hvf -p simee-emu-avd -p simee-android -p simee-api --all-targets -- -D warnings"}
+          # The license tests check what happens without it.
+          - {what: tests, run: "env -u SIMEE_ACCEPT_ANDROID_SDK_LICENSE cargo test --locked --no-fail-fast -p simee-emu -p simee-emu-vmm -p simee-emu-hvf -p simee-emu-avd -p simee-android"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: work/3273-clone-background-sync
+      - uses: ./.github/actions/rust-toolchain
+      - run: ${{ matrix.run }}
