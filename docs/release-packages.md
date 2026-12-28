@@ -78,6 +78,7 @@ the environment, rerun `client-python`, then remove the tag from the environment
 No job of the main release needs a client job: when one fails, the crates, the GitHub release and the image stay as they are, and
 "Re-run failed jobs" repeats it alone. Both jobs can be repeated after they went through. Both clients have the release's version.
 Neither registry lets a version be replaced: a mistake needs a new release.
+A pre-release goes out without the clients: Python writes 0.7.0-rc.1 as 0.7.0rc1, which `clients.sh` refuses.
 
 ## Signing
 

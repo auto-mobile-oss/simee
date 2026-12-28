@@ -4,7 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "simee"
-dynamic = ["version"]
+# The simee release it installs by default (simee.VERSION); scripts/release.sh changes both.
+version = "0.6.0"
 description = "Client for simee's JSON-lines API (iOS simulators and Android emulators)."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -16,10 +17,6 @@ dependencies = []
 Documentation = "https://github.com/auto-mobile-oss/simee/blob/main/docs/clients.md"
 Source = "https://github.com/auto-mobile-oss/simee/tree/main/clients/python"
 Changelog = "https://github.com/auto-mobile-oss/simee/blob/main/CHANGELOG.md"
-
-# The simee release it installs by default is its own version too, so scripts/release.sh has one place to change.
-[tool.setuptools.dynamic]
-version = { attr = "simee.install.VERSION" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

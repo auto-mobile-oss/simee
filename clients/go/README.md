@@ -67,8 +67,7 @@ client, err := simee.Connect(ctx, simee.Options{
 })
 ```
 
-This works from the first release after v0.5.1 on: v0.5.1 has none of the directory options, so naming one with it is a
-`*simee.SimeeTooOldError`. The version installed is the one this client was made for, `simee.Version`.
+A simee older than v0.6.0 has none of the directory options, so naming one with it is a `*simee.SimeeTooOldError`. The version installed is the one this client was made for, `simee.Version`.
 
 - `simee.Find(ctx, options)` looks in `Options.Executable`, `Options.InstallDir`, `$SIMEE_INSTALL_DIR`, `PATH`, then
   `~/.simee/bin`, and says the path, the version and which of them it was (`By`). One you named that doesn't run is an

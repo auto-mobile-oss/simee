@@ -13,7 +13,7 @@ The first version on PyPI is 0.7.0. Its version is the simee release it was made
 Start a server with `simee serve`, or pass `start=True` to have the client find simee and run `simee --autostart` when
 none answers (`start="/path/to/simee"` names one; not on Windows). With `install=True` too it installs a missing simee
 first, and `install_dir`, `state_dir`, `cache_dir` and others say where everything goes: [docs/clients.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/clients.md#find-install-and-start-simee)
-has the options and errors. Installing works from the release after v0.5.1 on. The client finds the server the way the CLI does: `$SIMEE_SOCKET`,
+has the options and errors. The client finds the server the way the CLI does: `$SIMEE_SOCKET`,
 else `$SIMEE_STATE_DIR/simee.sock` when that is set, else `$TMPDIR/simee.sock`. Pass `simee.Client("/path/to.sock")` for another one.
 
 ```python
