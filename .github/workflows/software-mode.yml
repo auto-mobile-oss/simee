@@ -69,6 +69,7 @@ on:
       - "crates/sim-prefs-links/**"
       - "crates/sim-api-camera/**"
       - "crates/sim-api-tooling/**"
+      - "crates/sim-api-record/**"
       - "crates/sim-api-stream/**"
       - "crates/sim-apple-tooling/**"
       - "crates/sim-audio/**"

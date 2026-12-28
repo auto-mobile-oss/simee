@@ -167,6 +167,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-api-core]
 opt-level = 0
+[profile.ci.package.simee-api-record]
+opt-level = 0
 [profile.ci.package.simee-api-stream]
 opt-level = 0
 [profile.ci.package.simee-api-tooling]

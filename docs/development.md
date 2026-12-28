@@ -68,7 +68,7 @@ CI runs all three in the `mac-cross-lint` job on `ubuntu-latest` (#2858), whenev
 rustdoc link shows there with no macOS queue, and a pull request's `lint-test` runs no rustdoc
 (main's and the nightly run's still do, on the build with aws-lc's C and CryptoKit). The job is in
 `ci-ok`. What it can't see is the Mac's: `--no-default-features` leaves out `tls` and `inspect`
-(three files combine them with a macOS cfg: sim-api's `inspect.rs` and `record/mod.rs`,
+(three files combine them with a macOS cfg: sim-api's `inspect.rs` and sim-api-record's `lib.rs`,
 sim-netshape's `mock.rs`), so `lint-test`'s native clippy stays. Its rust-cache entry is
 `mac-cross`, saved only by main.
 
@@ -1544,8 +1544,7 @@ dependencies (#1768). The rules:
   recently created entry. Golden images prune themselves and are left alone. The family is the key
   without what changes with its inputs, so images with a different tag or ABI never delete each
   other (two that differ only by API level are one family: the newer replaces the older). The
-  workflows that save QEMU (`software-mode.yml`, `bench-linux.yml`; `bench-linux-matrix.yml` only
-  restores) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
+  workflows that save QEMU (`software-mode.yml`, `bench-linux.yml`) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and

@@ -11,6 +11,9 @@ on:
     paths:
       - "scripts/ci/shutdown-time.sh"
       - "scripts/ci/shutdown-all.sh"
+      - "scripts/ci/spot-metadata.py"
+      - "scripts/ci/ec2-rehearsal.sh"
+      - "scripts/ec2/**"
       - "packaging/systemd/**"
       - ".github/workflows/shutdown-time.yml"
 
@@ -77,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: ["times 1 5", "times 4 5", "times 8 2", "units"]
+        what: ["times 1 5", "times 4 5", "times 8 2", "units", "ec2"]
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -106,6 +109,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
       - name: Set up
+        if: ${{ matrix.what != 'ec2' }}
         timeout-minutes: 20
         run: |
           target/release/simee tooling setup --platform android --plan --json > plan.json
@@ -121,7 +125,20 @@ jobs:
           sudo mkswap "$(cat zram)"
           sudo swapon -p 100 "$(cat zram)"
       - name: Shut everything down
+        if: ${{ matrix.what != 'ec2' }}
         run: scripts/ci/shutdown-all.sh target/release/simee all ${{ matrix.what }}
+      # What scripts/ec2/session.py runs on an instance, with loop devices for its volumes (#5619).
+      - name: Rehearse the EC2 session
+        if: ${{ matrix.what == 'ec2' }}
+        run: scripts/ci/ec2-rehearsal.sh target/release all
+      - name: The programs an EC2 session would run
+        if: ${{ matrix.what == 'ec2' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simee-linux-x86_64
+          path: |
+            target/release/simee
+            target/release/emu
       - name: Summary
         if: ${{ always() }}
         run: cat all/table-*.md >> "$GITHUB_STEP_SUMMARY" || echo "Nothing was measured." >> "$GITHUB_STEP_SUMMARY"

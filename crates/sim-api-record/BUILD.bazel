@@ -1,0 +1,31 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-api-record",
+    crate_name = "sim_api_record",
+    crate_features = ["inspect", "testing"],
+    deps = [
+        "//crates/emu-avd:simee-emu-avd",
+        "//crates/sim-a11y:simee-a11y",
+        "//crates/sim-android:simee-android",
+        "//crates/sim-api-core:simee-api-core",
+        "//crates/sim-api-stream:simee-api-stream",
+        "//crates/sim-audio:simee-audio",
+        "//crates/sim-camera:simee-camera",
+        "//crates/sim-core:simee-core",
+        "//crates/sim-encode:simee-encode",
+        "//crates/sim-hostclock:simee-hostclock",
+        "//crates/sim-netshape:simee-netshape",
+        "//crates/sim-recording:simee-recording",
+        "//crates/sim-trace:simee-trace",
+    ],
+    dev_deps = [
+        "//crates/sim-rtc:simee-rtc",
+    ],
+    test_data = [
+        "//crates/sim-camera:testdata",
+    ],
+)
