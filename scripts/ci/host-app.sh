@@ -85,7 +85,9 @@ install() {
 log=${RUNNER_TEMP:-/tmp}/host-app-prepare.log
 
 start() {
-  rm -f "$log" "$log.rc"
+  rm -f "$log.rc"
+  # Made here, not by the shell below: `wait` takes a missing file for no start at all, and may come first.
+  : >"$log"
   nohup bash -c '"$0" prepare >"$1" 2>&1; echo $? >"$1.rc"' "scripts/ci/host-app.sh" "$log" >/dev/null 2>&1 </dev/null &
 }
 
