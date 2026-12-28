@@ -162,7 +162,6 @@ of `prototype-template/` beside simee or one directory up and the checkout's `on
 It is refused, with nothing written, when:
 
 - the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders);
-- the spec records: an app doesn't have `audioRecorder` yet, and the error names `prototype_platform_audioRecorder_v1`;
 - `requires.background` names work that needs a foreground service;
 - an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
@@ -319,8 +318,8 @@ also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, nam
 the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
 An image or a recording is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
 full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM or Ogg: such an
-item has no size, duration or thumbnail there. No node plays a video item yet: a
-`videoPlayer` whose source names one stops with `source_not_found`.
+item has no size, duration or thumbnail there. CtrlProxy and the iOS agent don't play an item yet: a player
+whose source names one stops with `source_not_found`.
 
 Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
 left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
@@ -353,6 +352,18 @@ writes the recording there as a device media item (mono AAC, `audio/mp4`, `sourc
   Android's dialog from an overlay: grant it with `adb shell pm grant dev.jasonpearson.automobile.ctrlproxy
   android.permission.RECORD_AUDIO`. iOS doesn't record yet.
 
+In an app made with `prototype_stamp` (#5704) the same calls work, with these differences:
+
+- The first `start` asks for the microphone with Android's own dialog, and records once the user allows it.
+  "Don't allow" is `permission_denied`; after two refusals Android shows no dialog any more. Where the
+  app can't ask, for one because the device has no microphone, `start` is `unavailable`.
+- The app declares `RECORD_AUDIO` only when the spec has `microphone` in `requires.permissions`, which the
+  validator demands of a spec with an `audioRecorder` call.
+- The app can play the recording: a player whose source is `{"data": "/data/note"}` loads it as soon as `stop` has
+  written it there, and loads again for the next one.
+- Recordings are in the app's cache and no host can pull them. They are deleted when the activity is closed or
+  made again, as after a rotation, and what a killed process left goes at the next start.
+
 To do without a microphone, answer the calls:
 
 ```json
@@ -364,8 +375,9 @@ The first shows `recording` and opens no microphone. The second takes exactly on
 recording if one runs. The level can't be simulated. On simee's own Android emulator `mic_source {source:
 "tone"}` gives the guest a sound to record.
 
-CtrlProxy advertises `prototype_platform_audioRecorder_v1`. The iOS agent, ProtoViewer, the iOS Viewer, saved
-prototypes and stamped apps don't record.
+CtrlProxy and the stamped app shell advertise `prototype_platform_audioRecorder_v1`, and are the only ones that link
+`ondevice/android/prototype-recorder`, where the recorder is. The iOS agent, ProtoViewer, the iOS Viewer and saved
+prototypes don't record.
 
 ## Bluetooth Low Energy
 
@@ -737,8 +749,9 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
   `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
   it, by a slider for one, seeks once it has rested for 250 ms.
-- **What it plays.** Uploads, and the media saved with a prototype that CtrlProxy opens from its shortcut: a source
-  is `{asset}`, or `{data}` that names one. A URL is refused with
+- **What it plays.** Uploads, the media saved with a prototype that CtrlProxy opens from its shortcut and, in a
+  stamped app, its voice notes: a source is `{asset}`, or `{data}` that names one, on Android loaded again when
+  a write to `/data` names another. A URL is refused with
   `blocked_egress` before any player exists, because playing one through the network switch and the egress
   policy isn't written yet. Media3 is linked without an HTTP client and gets files and packaged assets only.
   iOS refuses WebM and Ogg with `unsupported_format` and says why: AVFoundation can't open them.

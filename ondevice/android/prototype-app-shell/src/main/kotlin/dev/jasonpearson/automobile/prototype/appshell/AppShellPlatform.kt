@@ -5,8 +5,10 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationPrompt
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeMicrophone
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidShareSheet
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAudioRecorderModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
@@ -15,6 +17,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePromptSlot
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntimePermission
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.androidPrototypePermissionSources
@@ -25,12 +28,16 @@ import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEn
 /**
  * The platform modules the disposable shell registers (#14184). The caller owns the result and
  * closes its modules once the renderer detaches. Biometric prompts and permission requests need the
- * hosting activity.
+ * hosting activity. What `audioRecorder` records goes into [media], and `media` plays it from there.
  */
 @OptIn(InternalAutoMobilePrototypeApi::class)
-fun appShellPlatform(activity: ComponentActivity): PrototypePlatform {
+internal fun appShellPlatform(
+  activity: ComponentActivity,
+  media: AppShellMedia = AppShellMedia.of(activity),
+): PrototypePlatform {
   // An Activity shows one permission dialog at a time, whichever module asks.
   val prompts = PrototypePromptSlot()
+  val permissions = androidPrototypePermissionSources(activity, prompts)
   return PrototypePlatform(
     listOf(
       PrototypeAuthModule.keystoreBacked(activity),
@@ -38,9 +45,19 @@ fun appShellPlatform(activity: ComponentActivity): PrototypePlatform {
       PrototypeLocationModule(AndroidLocationSource(activity, AndroidLocationPrompt(activity, prompts))),
       PrototypeBiometricModule(AndroidBiometricSource(activity)),
       PrototypeNotificationsModule(AndroidNotificationSource(activity)),
-      PrototypePermissionsModule(androidPrototypePermissionSources(activity, prompts)),
+      PrototypePermissionsModule(permissions),
       PrototypeSecureStorageModule.fileBacked(activity),
-      PrototypeMediaModule(Media3PrototypeVideoEngine(activity), apkMediaFiles(activity.assets)),
+      PrototypeMediaModule(
+        Media3PrototypeVideoEngine(activity),
+        appShellMediaFiles(activity.assets, media),
+      ),
+      PrototypeAudioRecorderModule(
+        AndroidPrototypeMicrophone(activity.applicationContext),
+        media.recordings,
+        { file, durationMs, id, wanted -> media.keep(file, durationMs, id, wanted) },
+        media::lookup,
+        permission = permissions.getValue(PrototypeRuntimePermission.MICROPHONE),
+      ),
       PrototypeShareModule(AndroidShareSheet(activity)),
     ),
   )

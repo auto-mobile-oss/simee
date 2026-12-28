@@ -4,7 +4,7 @@ import java.io.File
 import java.io.IOException
 
 /**
- * [PrototypeAssetFiles] backed by one directory (the CtrlProxy cache). Names are store-generated
+ * [PrototypeAssetFiles] backed by one directory of an app's cache. Names are store-generated
  * tokens; anything else is refused so no caller-influenced string can reach the file system. Writes
  * go to a temporary name first so a failed write never leaves a half-written asset.
  */

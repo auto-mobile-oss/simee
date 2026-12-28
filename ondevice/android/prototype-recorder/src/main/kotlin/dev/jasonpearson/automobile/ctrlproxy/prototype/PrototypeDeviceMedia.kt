@@ -6,6 +6,15 @@ import dev.jasonpearson.automobile.protocol.PrototypeTakenMedia
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** What a device reads from a media file: sizes as drawn, after EXIF or track rotation. */
 class PrototypeMediaFacts(
@@ -24,11 +33,25 @@ fun interface PrototypeMediaProbe {
 /** A refused media item request; [code] is the reply's `mediaCode`. */
 class PrototypeMediaItemException(val code: String, message: String) : Exception(message)
 
+/** Runs [block] while the prototype [id] is on the device, or returns false. */
+fun interface PrototypeShownGate {
+  suspend fun whileShown(id: String, block: () -> Unit): Boolean
+}
+
+/** The device media items a queued `{media: [ids]}` names; null when [result] is anything else. */
+fun scriptedMediaIds(result: JsonElement): List<String>? {
+  val list = (result as? JsonObject)?.takeIf { it.size == 1 }?.get("media") as? JsonArray
+  return list
+    ?.map { (it as? JsonPrimitive)?.takeIf { id -> id.isString }?.content }
+    ?.takeIf { ids -> ids.all { it != null && PrototypeAssetContract.isMediaId(it) } }
+    ?.filterNotNull()
+}
+
 /** One chunk of an item's bytes, and how long the whole file is. */
 class PrototypeMediaChunk(val bytes: ByteArray, val size: Long)
 
 /**
- * The device media items (#4055) of the prototypes CtrlProxy shows: what an answered pick or
+ * The device media items (#4055) of the prototypes a host shows: what an answered pick or
  * capture, a voice note, or a host's injection put in [store], and which prototype each belongs to.
  *
  * Items are not uploads. An upload becomes an item by leaving the upload receiver ([add]), so the
@@ -212,3 +235,16 @@ class PrototypeMediaAssetSource(
   override fun read(id: String): ByteArray? =
     if (PrototypeAssetContract.isMediaId(id)) items.read(id) else assets.read(id)
 }
+
+/** Items kept in [directory], which must be the store's alone. */
+fun prototypeMediaItemStore(directory: File): PrototypeMediaStore =
+  DefaultPrototypeMediaStore(
+    PrototypeAssetDirectory(directory),
+    newId = { UUID.randomUUID().toString() },
+    // java.time needs API 26.
+    clock = {
+      SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT)
+        .apply { timeZone = TimeZone.getTimeZone("UTC") }
+        .format(Date())
+    },
+  )

@@ -57,7 +57,7 @@
     {"name": "prototype_pager_state_key_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"]},
     {"name": "prototype_patch_v1", "spec": false, "on": ["ctrlproxy", "ios"], "about": "Atomic in-place patches of data, state and nodes, which report revisions and state conflicts."},
     {"name": "prototype_persistence_replay_v1", "spec": false, "on": ["ctrlproxy"], "about": "A device-persistent prototype keeps its events while no host is connected and replays them, and inspect_prototypes says what it is showing."},
-    {"name": "prototype_platform_audioRecorder_v1", "spec": true, "on": []},
+    {"name": "prototype_platform_audioRecorder_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_audio_v1", "spec": true, "on": []},
     {"name": "prototype_platform_auth_v1", "spec": true, "on": ["app_shell"], "about": "The built-in fake identity provider: an account chooser and a stored session. CtrlProxy and the iOS agent add it from their modules."},
     {"name": "prototype_platform_battery_v1", "spec": true, "on": []},
