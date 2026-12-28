@@ -1,5 +1,5 @@
 //! Device media items (#4055): host files put on the device for a shown prototype, as `media` asks or as a
-//! simulated `mediaLibrary.pick` or `camera.capture` names them, and an item's bytes read back. A file goes
+//! simulated `mediaLibrary.pick`, `camera.capture` or `audioRecorder.stop` names them, and an item's bytes read back. A file goes
 //! there as any media upload does ([`mod@super::assets`]), then becomes an item of the prototype's. Neither a
 //! file's name nor its bytes are logged.
 
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sim_core::desktop_fetch::sha256_hex;
-use sim_prototype::media_item::{MAX_ITEMS, MAX_TOTAL_BYTES, mime, paths};
+use sim_prototype::media_item::{ANY, MAX_ITEMS, MAX_TOTAL_BYTES, mime, paths};
 use sim_prototype::media_upload::{HEAD_BYTES, Outgoing, signature_matches};
 
 use super::assets::send_media;
@@ -72,9 +72,10 @@ pub(super) fn ask(p: &Value) -> Result<Ask, String> {
             Ask::Pull { item: item()?, path: path.ok_or("prototype: `op: pull` needs `path`, the absolute path of the file to write")? }
         }
         _ => {
-            let files = p.get("files").and_then(|v| paths(v, MAX_ITEMS)).ok_or_else(|| {
-                format!("prototype: `op: inject` needs `files`: 1 to {MAX_ITEMS} absolute paths to .png, .jpg, .jpeg, .webp, .mp4 or .webm files")
-            })?;
+            let files = p
+                .get("files")
+                .and_then(|v| paths(v, MAX_ITEMS))
+                .ok_or_else(|| format!("prototype: `op: inject` needs `files`: 1 to {MAX_ITEMS} absolute paths to {ANY} files"))?;
             let into = str_param(p, "into").map(str::to_owned);
             if into.as_ref().is_some_and(|i| !i.starts_with("/data/")) {
                 return Err("prototype: `into` is a pointer into the prototype's data, such as /data/photo".into());
@@ -89,7 +90,7 @@ pub(super) fn read(paths: &[String]) -> Result<Vec<HostFile>, String> {
     let mut out = Vec::new();
     for path in paths {
         let unreadable = |e: std::io::Error| format!("prototype: can't read {path}: {e}");
-        let mime = mime(path).ok_or_else(|| format!("prototype: {path} is no picture or video a device takes"))?;
+        let mime = mime(path).ok_or_else(|| format!("prototype: {path} is no picture, video or audio a device takes"))?;
         let mut file = File::open(path).map_err(unreadable)?;
         let about = file.metadata().map_err(unreadable)?;
         if !about.is_file() {

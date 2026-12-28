@@ -202,6 +202,18 @@ mod tests {
         plan(spec, &template(), Options::default()).unwrap()
     }
 
+    /// CtrlProxy records voice notes; an app of its own doesn't (#4055).
+    #[test]
+    fn a_spec_that_records_is_refused_by_name() {
+        let all: Value = serde_json::from_str(include_str!("../contract/prototype-capabilities.json")).unwrap();
+        let on_shell = |c: &&Value| c["on"].as_array().unwrap().contains(&json!("app_shell"));
+        let shell: Vec<String> =
+            all["capabilities"].as_array().unwrap().iter().filter(on_shell).map(|c| c["name"].as_str().unwrap().to_owned()).collect();
+        let recording = spec("a", json!({"requires": {"platform": ["audioRecorder"]}}));
+        let e = plan(&recording, &shell, Options::default()).unwrap_err();
+        assert!(e.contains("it lacks prototype_platform_audioRecorder_v1. Nothing was written"), "{e}");
+    }
+
     #[test]
     fn two_specs_are_two_apps() {
         let (a, b) = (app(&spec("news-reader", json!({}))), app(&spec("todo", json!({}))));
