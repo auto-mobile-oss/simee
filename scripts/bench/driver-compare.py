@@ -82,6 +82,8 @@ def tables(results):
         lines += ['', f'### {name} ({len(paths)} runner{"s" if len(paths) > 1 else ""})', '']
         if len(paths) == 1:
             lines += ['One runner: the intervals are over its rounds alone, and another runner may differ by more.', '']
+        elif len(paths) == 2:
+            lines += ['Two runners: two values say little about how runners differ, so the intervals are wide.', '']
         with_marks = any(k[0] in paths for a in labels for k in marked[a])
         head = [f'{o} against {first} (95% interval)' + extra for o in others for extra in (['', ', rounds without a crash'] if with_marks else [''])]
         lines += ['| ' + ' | '.join(['Measure', *(f'{a} (median)' for a in labels), *head, 'Pairs']) + ' |', '| --- |' + ' --- |' * (len(labels) + len(head) + 1)]
