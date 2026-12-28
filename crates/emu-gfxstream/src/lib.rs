@@ -534,6 +534,8 @@ pub struct Renderer {
     /// The renderer package's revision, from the properties file beside its `lib64`
     /// ([`package_revision`]); `None` when neither file names one.
     revision: Option<String>,
+    /// The release of simee's fork it was installed from ([`fork_release`]); `None` for others.
+    fork_release: Option<String>,
 }
 
 impl Drop for Renderer {
@@ -656,7 +658,14 @@ impl Renderer {
             metal: OnceLock::new(),
             post: metal::LastPost::default(),
             revision: package_revision(lib64),
+            fork_release: fork_release(lib64),
         })
+    }
+
+    /// Whether the renderer tells an API 33 guest how large a blob of Vulkan memory is, which that
+    /// guest creates it with. The fork does since [`TELLS_BLOB_SIZE`]; Google's builds leave it at 0.
+    pub fn tells_blob_size(&self) -> bool {
+        self.fork_release.as_deref().is_some_and(|r| r.starts_with("simee-") && r >= TELLS_BLOB_SIZE)
     }
 
     /// Initializes the renderer for a `width`×`height` primary display. `on_fence` runs on a
@@ -2151,10 +2160,25 @@ fn package_revision(lib64: &Path) -> Option<String> {
     ["renderer.properties", "source.properties"].iter().find_map(|f| pkg_revision(&std::fs::read_to_string(dir.join(f)).ok()?))
 }
 
+/// The first release of simee's fork that fills in the size `vkGetMemoryHostAddressInfoGOOGLE` asks
+/// for (auto-mobile-oss/gfxstream#31). Releases are named by date, so their names sort by age.
+const TELLS_BLOB_SIZE: &str = "simee-2026.12.30";
+
+/// The release of simee's fork in `lib64`'s parent: `Fork.Release` in the `fork.properties` that
+/// `emu-sdk` writes when it installs one.
+fn fork_release(lib64: &Path) -> Option<String> {
+    property(&std::fs::read_to_string(lib64.parent()?.join("fork.properties")).ok()?, "Fork.Release")
+}
+
 /// `Pkg.Revision`'s value in a properties file's text.
 fn pkg_revision(text: &str) -> Option<String> {
+    property(text, "Pkg.Revision")
+}
+
+/// `key`'s value in a properties file's text.
+fn property(text: &str, key: &str) -> Option<String> {
     text.lines()
-        .find_map(|l| l.trim().strip_prefix("Pkg.Revision")?.trim_start().strip_prefix('='))
+        .find_map(|l| l.trim().strip_prefix(key)?.trim_start().strip_prefix('='))
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
 }
@@ -2267,6 +2291,27 @@ mod tests {
         // simee's own marker wins: it names the renderer that was provisioned.
         std::fs::write(dir.join("renderer.properties"), "Pkg.Revision=37.3.10\n").expect("renderer.properties");
         assert_eq!(package_revision(&lib64).as_deref(), Some("37.3.10"));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn only_fork_releases_with_the_fix_tell_a_blobs_size() {
+        let dir = std::env::temp_dir().join(format!("gfxstream-fork-{}", std::process::id()));
+        let lib64 = dir.join("lib64");
+        std::fs::create_dir_all(&lib64).expect("lib64");
+        let mut r = fake::renderer();
+        let mut tells = |release: Option<&str>| {
+            if let Some(release) = release {
+                std::fs::write(dir.join("fork.properties"), format!("# simee's\nFork.Release={release}\nBase=none\n")).expect("marker");
+            }
+            r.fork_release = fork_release(&lib64);
+            assert_eq!(r.fork_release.as_deref(), release);
+            r.tells_blob_size()
+        };
+        assert!(!tells(None), "no marker: Google's");
+        assert!(!tells(Some("simee-2026.12.29")));
+        assert!(tells(Some(TELLS_BLOB_SIZE)) && tells(Some("simee-2026.12.30.1")) && tells(Some("simee-2027.01.02")));
+        assert!(!tells(Some("trial")), "not a release's name");
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
