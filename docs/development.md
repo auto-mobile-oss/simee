@@ -1118,8 +1118,11 @@ finding them: `is:open label:external`. Nothing decides by the label.
 **Locked conversations.** Only collaborators can open pull requests, and only they can comment on a pull
 request or a closed issue: `.github/workflows/lock-conversations.yml` locks a pull request when it is
 opened and an issue when it is closed, and unlocks an issue that is reopened. Older ones were locked from
-2026-12-28 on. GitHub starts no workflow for what another workflow does with its own token, so an
-issue that one closes stays unlocked until somebody locks it: `is:closed is:unlocked` finds those.
+2026-12-28 on. GitHub starts no workflow for what another workflow does with its own token, so a daily run
+locks what that left open, at most 50 a day. GitHub also refuses a workflow's own comments on a locked
+conversation (403, 2026-12-28), whatever its permissions; collaborators' comments pass. So
+`scripts/ci/stale_base.py` unlocks a pull request, comments and locks it again, and a new workflow that
+comments on a pull request or a closed issue must do the same.
 
 `scripts/test-issue-gate.sh` runs the reader and the hook on planted hostile issues.
 

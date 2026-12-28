@@ -2,6 +2,8 @@ name: Lock conversations
 
 # Locks a pull request when it is opened and an issue when it is closed, and unlocks an issue that is
 # reopened, so that only collaborators can comment there (docs/development.md "Issues from outside").
+# GitHub starts no workflow for what another one does with its own token, so a daily run locks what that
+# left open, at most 50 a day.
 #
 # It checks nothing out and uses only the number, as an environment variable, never a title or body. An
 # issue's state is read when the job runs: closing and reopening one quickly ends in the right state
@@ -11,11 +13,14 @@ on:
     types: [closed, reopened]
   pull_request:
     types: [opened]
+  schedule:
+    - cron: "41 9 * * *"
+  workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: lock-conversations-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: lock-conversations-${{ github.event.issue.number || github.event.pull_request.number || 'daily' }}
   cancel-in-progress: false
 
 jobs:
@@ -51,3 +56,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           THREAD: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}
         run: gh api -X PUT "$THREAD/lock" --silent
+
+  daily:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write # locks closed issues
+      pull-requests: write # locks pull requests
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          set -euo pipefail
+          numbers=$(for kind in "is:pr is:open" "is:closed"; do
+            gh api -X GET search/issues -f q="repo:$REPO $kind is:unlocked" -f per_page=50 --jq '.items[].number'
+          done)
+          for number in $(head -n 50 <<<"$numbers"); do
+            gh api -X PUT "repos/$REPO/issues/$number/lock" --silent
+            echo "#$number: locked"
+            sleep 1
+          done
