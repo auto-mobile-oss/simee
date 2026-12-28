@@ -208,6 +208,8 @@ launcher_scene() { record launcher bench_jank "$evidence/$BENCH_ROUND-$ARM-jank.
 arm_flags() {
   local i
   want=libvulkan_lvp flags=(-accel on -gpu lavapipe)
+  # A TV's home streams trailers and tips once it has a network, other ones in every boot. An address nobody answers keeps it plain.
+  [ $kind != tv ] || flags+=(-dns-server 192.0.2.1)
   for i in "${!names[@]}"; do [ "${names[i]}" != "$1" ] || mode="emu:SIMEE_RENDERER=${dirs[i]}"; done
   for i in "${envs[@]}"; do [ "${i%%=*}" != "$1" ] || mode="$mode,${i#*=}"; done
   [ "$profile" = 0 ] || mode="$mode,SIMEE_JITLOG=$jitlog"
