@@ -33,7 +33,8 @@ pub fn made_at(disk: &Path) -> PathBuf {
 
 /// Which start of the host this is, on Linux. Elsewhere a clone waits for the drive, which is quick on a Mac's own.
 fn host_boot() -> Option<String> {
-    if cfg!(target_os = "linux") { emu_hvf::host::host_boot() } else { None }
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_owned()).filter(|id| !id.is_empty())
 }
 
 /// What a start finds of a golden's clone that never got its names.
