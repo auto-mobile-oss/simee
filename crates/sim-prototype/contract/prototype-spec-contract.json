@@ -28087,8 +28087,9 @@
       "android": "material"
     },
     "bottomSheet": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "A presented system sheet would cover a dialog opened from it and the host's dismiss control. The node is drawn like one."
     },
     "searchBar": {
       "ios": "material",
