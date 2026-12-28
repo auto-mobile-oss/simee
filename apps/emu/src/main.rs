@@ -177,6 +177,8 @@ fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held
 #[cfg(boots)]
 fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: impl Fn(String) -> String + Send + Sync + 'static) {
     let held = held.clone();
+    // Whoever asked for the stop waits as long as the disks take (`Running::writing_out`).
+    emu_vmm::on_disk_release(emu_avd::mark_writing_out);
     emu_vmm::on_teardown_overrun(move |reason| {
         let why = match reason {
             emu_vmm::StopReason::Fault(msg) => Some(format!("guest fault: {}", fault(msg.clone()))),
@@ -717,7 +719,8 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let avd = opts.load(env, name)?;
     instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
-    let mut plan = instance::BootPlan::new(&avd, opts, renderer);
+    #[cfg_attr(not(soft), allow(unused_mut))]
+    let mut plan = instance::BootPlan::new(&avd, opts, renderer.clone());
     // Which board the boot would run on; where it would refuse (`-accel on` without KVM), so does this.
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut no_board = None::<String>;
@@ -728,6 +731,15 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
                 *board = picked;
                 if let Some(needs) = needs {
                     eprintln!("emu: note: this AVD can't boot here yet: {needs}");
+                }
+                // The boot keeps such a guest awake, or refuses the flag.
+                match instance::kept_awake(&avd, opts, !matches!(picked, instance::X86Board::Qemu { .. })) {
+                    Ok(None) => {}
+                    Ok(Some(awake)) => {
+                        plan = instance::BootPlan::new(&awake, opts, renderer);
+                        plan.x86_board = Some(picked);
+                    }
+                    Err(why) => no_board = Some(why),
                 }
             }
             Err(why) => no_board = Some(why),
@@ -920,7 +932,7 @@ fn boot(
                 }
                 emu_vmm::request_stop(&stop);
             };
-            let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping) else { return };
+            let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping, emu_vmm::writing_disks) else { return };
             if forced != on_signal::Forced::Overrun {
                 eprintln!("emu: a second signal: exiting without finishing the shutdown");
                 exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
@@ -937,6 +949,7 @@ fn boot(
 
     let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
+    instance::ensure_adb_key();
     let inst = instance::Instance::prepare(&avd, opts, false)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
     if let Some(spool) = &inst.logcat {

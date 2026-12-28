@@ -274,3 +274,48 @@ fn an_inline_token_is_in_the_reply_alone() {
     assert_eq!(log.lines().filter(|l| l.contains("session_open")).count(), 3, "{log}");
     assert!(!log.contains(&first) && !log.contains(&second), "{log}");
 }
+
+/// A token starts from the rules of the client that opened the session, not from the server's default.
+#[test]
+fn a_token_has_the_rules_of_the_client_that_asked_for_it() {
+    let policy = r#"{"default": {"devices": ["desk"]}, "clients": {
+        "ci": {"devices": ["ci-*"], "toolsets": ["core"], "confirm": ["tap"], "admission": "ignore"},
+        "farm": {"devices": ["@created"]},
+        "ops": {"devices": ["*"]}
+    }}"#;
+    let safety = Arc::new(Safety::new(crate::policy::Policy::parse(policy).expect("policy"), None));
+    let open = |client: &str, device: &str, created: bool| {
+        let scratch = Scratch::new("client-rules");
+        let fake = Arc::new(Fake::default());
+        let name = if device == "U-1" { "ci-1" } else { "desk" };
+        fake.answer("devices", Ok(json!([{"udid": device, "name": name}])));
+        fake.answer("info", Ok(json!({"device": {"udid": device, "name": name, "state": "Booted"}})));
+        fake.answer("session_open", Ok(json!({"session": "s-1", "device": device, "owner": "session:s-1", "created": created})));
+        let scopes = Arc::new(Scopes::default());
+        let scoping = Scoping {
+            inner: fake.clone(),
+            scopes: scopes.clone(),
+            base: safety.clone(),
+            url: "http://127.0.0.1:1/mcp".into(),
+            dir: Some(scratch.0.join("tokens")),
+            authenticated: true,
+            keeper: Keeper::new(fake.clone(), Duration::from_secs(60)),
+        };
+        let ask = json!({"requirements": {"platform": "ios"}, "mcp": {"toolsets": ["core", "debug"]}});
+        let opened = safety.guard(Arc::new(scoping), client).call("session_open", &ask);
+        let rules = lock(&scopes.entries).first().map(|s| s.safety().default_policy());
+        assert_eq!(opened.is_ok(), rules.is_some(), "{client} {device}: {opened:?}");
+        assert_eq!(fake.called("session_close").len(), usize::from(opened.is_err()), "no session is left without its token");
+        rules
+    };
+    let ci = open("ci", "U-1", false).expect("its device, by name");
+    assert!(ci.toolsets.as_ref().is_some_and(|t| t.contains("tap") && !t.contains("exec")), "no toolset it doesn't have itself");
+    assert!(ci.confirm_also.contains("tap") && ci.admission == crate::policy::AdmissionMode::Ignore);
+    assert_eq!(ci.devices, Some(vec!["U-1".to_owned()]), "and the session's device alone");
+    assert!(open("ci", "U-2", false).is_none(), "the default's device isn't its own");
+    assert!(open("farm", "U-1", false).is_none(), "one it didn't make");
+    assert!(open("farm", "U-1", true).is_some(), "one the session made for it");
+    assert!(open("ops", "U-1", false).is_some(), "no limit, though the default has one");
+    assert!(open("someone", "U-1", false).is_none(), "the default's rules");
+    assert!(open("someone", "desk", false).is_some());
+}

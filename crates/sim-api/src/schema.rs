@@ -172,6 +172,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "icon" | "icon_background" | "template" if method == "prototype_stamp" => Str,
         "data" | "outcome" if method == "prototype" => Obj,
         "assets" if matches!(method, "prototype" | "prototype_export" | "prototype_stamp") => Objects,
+        // Its device media items (#4055): what to do, host files, a `/data` pointer.
+        "files" if method == "prototype" => Strings,
+        "into" if method == "prototype" => Str,
         "pin" if method == "prototype" => Bool,
         // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
         "mock_backends" => Obj,
@@ -1005,7 +1008,9 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("button", &["display"]),
     ("mem_meminfo", &["app"]),
     ("prefs_read", &["app"]),
-    ("session_open", &["ttl_s"]),
+    ("session_open", &["ttl_s", crate::WITHIN]),
+    ("plan_runs", &[crate::WITHIN]),
+    ("farm_status", &[crate::WITHIN]),
 ];
 
 /// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
@@ -1539,6 +1544,7 @@ mod tests {
             (Platform::Android, "boot") => text(crate::android::boot_options(p, false)),
             (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS, false)),
             (Platform::Android, "import") => text(crate::android::import_allows_mismatch(p)),
+            (Platform::Android, "relocate") => text(Ok(crate::relocate::executes(p))),
             (Platform::Android, "logs") => text(crate::android_logs::options(p)),
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),

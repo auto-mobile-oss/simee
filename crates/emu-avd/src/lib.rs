@@ -22,6 +22,7 @@ mod ini;
 pub mod init_wait;
 pub mod private;
 pub mod ramdisk_props;
+pub mod relocate;
 pub mod sdk_device;
 pub mod slow_guest;
 pub mod stock_scan;
@@ -31,6 +32,7 @@ pub mod system_ca;
 pub mod testing;
 pub mod unmodified;
 pub mod vendor_fix;
+pub mod volume;
 pub mod watch_adb;
 
 use std::collections::BTreeMap;
@@ -97,6 +99,8 @@ pub fn default_sdk(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os) -
 /// Which setting chose the SDK root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SdkSource {
+    /// simee's own `SIMEE_ANDROID_SDK_DIR` (#5612), over the platform's variables.
+    Simee,
     AndroidHome,
     AndroidSdkRoot,
     /// An [`Env`] built with an explicit root, not read from the variables.
@@ -114,6 +118,7 @@ impl SdkSource {
     /// What chose the root, as `doctor` and `tooling_sdk` name it.
     pub fn label(self) -> &'static str {
         match self {
+            SdkSource::Simee => sim_core::dirs::SDK_ENV,
             SdkSource::AndroidHome => "ANDROID_HOME",
             SdkSource::AndroidSdkRoot => "ANDROID_SDK_ROOT",
             SdkSource::Given => "an explicit root",
@@ -159,6 +164,10 @@ impl SdkChoice {
         is_dir: &dyn Fn(&Path) -> bool,
         setting: &SdkSetting,
     ) -> SdkChoice {
+        if let Some(p) = named(var, sim_core::dirs::SDK_ENV) {
+            let missing = (!is_dir(&p)).then(|| format!("{} is {}, which isn't a directory", sim_core::dirs::SDK_ENV, p.display()));
+            return SdkChoice { root: Some(p), source: SdkSource::Simee, warnings: missing.into_iter().collect() };
+        }
         let set: Vec<(&'static str, SdkSource, PathBuf)> =
             [("ANDROID_HOME", SdkSource::AndroidHome), ("ANDROID_SDK_ROOT", SdkSource::AndroidSdkRoot)]
                 .into_iter()
@@ -203,6 +212,7 @@ impl SdkChoice {
     /// nothing did.
     pub fn describe(&self) -> String {
         match (&self.root, self.source) {
+            (Some(r), SdkSource::Simee) => format!("SDK root {} (from {})", r.display(), sim_core::dirs::SDK_ENV),
             (Some(r), SdkSource::AndroidHome) => format!("SDK root {} (from ANDROID_HOME)", r.display()),
             (Some(r), SdkSource::AndroidSdkRoot) => format!("SDK root {} (from ANDROID_SDK_ROOT)", r.display()),
             (Some(r), SdkSource::Given) => format!("SDK root {} (given)", r.display()),
@@ -211,6 +221,23 @@ impl SdkChoice {
             (None, _) => "no SDK root (ANDROID_HOME and ANDROID_SDK_ROOT are unset, no SDK location is saved and the default location isn't installed)".to_owned(),
         }
     }
+}
+
+/// The variables that place the AVDs, the one that wins first.
+const AVD_HOMES: [&str; 4] = [sim_core::dirs::AVD_ENV, "ANDROID_AVD_HOME", "ANDROID_EMULATOR_HOME", "ANDROID_USER_HOME"];
+
+/// The AVD home variable `key` of [`AVD_HOMES`] names, if it is set.
+fn avd_home_by(var: &dyn Fn(&str) -> Option<PathBuf>, key: &str) -> Option<PathBuf> {
+    match key {
+        sim_core::dirs::AVD_ENV => named(var, key),
+        "ANDROID_AVD_HOME" => var(key),
+        _ => var(key).map(|p| p.join("avd")),
+    }
+}
+
+/// One of simee's own directory variables, made absolute against the working directory.
+fn named(var: &dyn Fn(&str) -> Option<PathBuf>, key: &str) -> Option<PathBuf> {
+    var(key).map(|p| std::path::absolute(&p).unwrap_or(p))
 }
 
 /// The message for an AVD whose system image `config.ini` names but the SDK doesn't have:
@@ -240,8 +267,8 @@ fn missing_image_message(name: &str, wanted: &[&str], choice: &SdkChoice, elsewh
 }
 
 impl Env {
-    /// `ANDROID_HOME` / `ANDROID_SDK_ROOT` (then the platform default) for the SDK ([`SdkChoice`]);
-    /// `ANDROID_AVD_HOME`, then `ANDROID_EMULATOR_HOME/avd`, then `ANDROID_USER_HOME/avd`,
+    /// `SIMEE_ANDROID_SDK_DIR`, `ANDROID_HOME` / `ANDROID_SDK_ROOT` (then the platform default) for the SDK ([`SdkChoice`]);
+    /// `SIMEE_AVD_DIR`, then `ANDROID_AVD_HOME`, then `ANDROID_EMULATOR_HOME/avd`, then `ANDROID_USER_HOME/avd`,
     /// then `~/.android/avd` for AVDs. The home is [`home_dir`]'s, else the account's home as
     /// the OS reports it; only a host that has neither falls back to the current directory.
     pub fn from_env() -> Env {
@@ -260,11 +287,22 @@ impl Env {
     ) -> Env {
         let home = home_dir(var, os).or(fallback_home).unwrap_or_else(|| PathBuf::from("."));
         let sdk_root = SdkChoice::resolve(var, &home, os, is_dir, setting).root;
-        let avd_home = var("ANDROID_AVD_HOME")
-            .or_else(|| var("ANDROID_EMULATOR_HOME").map(|p| p.join("avd")))
-            .or_else(|| var("ANDROID_USER_HOME").map(|p| p.join("avd")))
-            .unwrap_or_else(|| home.join(".android").join("avd"));
+        let avd_home = AVD_HOMES.iter().find_map(|k| avd_home_by(var, k)).unwrap_or_else(|| home.join(".android").join("avd"));
         Env { sdk_root, avd_home }
+    }
+
+    /// The variable that chose this process's AVD home; `None` when it is the default.
+    pub fn avd_home_set_by() -> Option<&'static str> {
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        AVD_HOMES.into_iter().find(|k| var(k).is_some())
+    }
+
+    /// Where the AVDs would be had nobody named a directory for them (`SIMEE_AVD_DIR` and
+    /// `ANDROID_AVD_HOME` unset): where the ones made before are.
+    pub fn usual_avd_home() -> PathBuf {
+        let named = [sim_core::dirs::AVD_ENV, "ANDROID_AVD_HOME"];
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty() && !named.contains(&k)).map(PathBuf::from);
+        Env::resolve(&var, Os::HOST, std::env::home_dir(), &|_| false, &SdkSetting::Unset).avd_home
     }
 
     /// Where the SDK is, or where it would be installed: the resolved root, else the platform
@@ -1470,7 +1508,31 @@ pub struct Running {
     pub simee: bool,
 }
 
+/// Where emu process `pid` says that it is writing its disks out: beside its advertisement, whose
+/// readers look at `pid_*.ini` only.
+fn writing_mark(dir: &Path, pid: i32) -> PathBuf {
+    dir.join(format!("pid_{pid}.writing"))
+}
+
+/// Says that this emu, whose machine has stopped, is writing its disks out, or that it is done (#5616). Best
+/// effort: without the mark a client waits its usual time.
+pub fn mark_writing_out(writing: bool) {
+    if let (Some(dir), Ok(pid)) = (running_dir(), i32::try_from(std::process::id())) {
+        set_writing_out(&dir, pid, writing);
+    }
+}
+
+fn set_writing_out(dir: &Path, pid: i32, writing: bool) {
+    let mark = writing_mark(dir, pid);
+    let _ = if writing { std::fs::write(mark, "") } else { std::fs::remove_file(mark) };
+}
+
 impl Running {
+    /// Whether it has stopped and is writing its disks out, which a slow drive may take minutes for.
+    pub fn writing_out(&self) -> bool {
+        self.simee && self.alive() && running_dir().is_some_and(|dir| writing_mark(&dir, self.pid).exists())
+    }
+
     /// Which emulator runs it: `simee` or `stock`.
     pub fn emulator(&self) -> &'static str {
         if self.simee { "simee" } else { "stock" }
@@ -1774,6 +1836,18 @@ mod tests {
     }
 
     #[test]
+    fn an_emu_that_writes_its_disks_out_says_so_beside_its_advertisement() {
+        let dir = std::env::temp_dir().join(format!("emu-avd-writing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        set_writing_out(&dir, 7, true);
+        assert!(writing_mark(&dir, 7).exists());
+        assert!(Running::parse("pid_7.writing", "").is_none(), "not an advertisement");
+        set_writing_out(&dir, 7, false);
+        assert!(!writing_mark(&dir, 7).exists());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
     fn an_unlocking_guard_frees_the_lock_though_a_forked_copy_of_the_descriptor_lives() {
         let path = std::env::temp_dir().join(format!("emu-avd-unlocking-{}.lock", std::process::id()));
         let guard = Unlocking(std::fs::File::create(&path).expect("create"));
@@ -1969,6 +2043,23 @@ mod tests {
         assert_eq!(home_dir(&git_bash, Os::Windows), Some(PathBuf::from("/c/Users/u")), "HOME when USERPROFILE is unset");
         assert_eq!(home_dir(&vars(&[("USERPROFILE", "p"), ("HOME", "h")]), Os::Windows), Some(PathBuf::from("p")));
         assert_eq!(home_dir(&vars(&[("USERPROFILE", "p")]), Os::Unix), None, "unix reads HOME only");
+    }
+
+    /// #5612: simee's own variables win over the platform's.
+    #[cfg(unix)]
+    #[test]
+    fn simees_variables_place_the_avds_and_the_sdk() {
+        let platform = [("ANDROID_AVD_HOME", "/a"), ("ANDROID_HOME", "/s"), ("ANDROID_SDK_ROOT", "/s"), ("HOME", "/h")];
+        let ours = [("SIMEE_AVD_DIR", "/ours/avd"), ("SIMEE_ANDROID_SDK_DIR", "/ours/sdk")];
+        let all: Vec<_> = platform.into_iter().chain(ours).collect();
+        let env = Env::resolve(&vars(&all), Os::Unix, None, &|_| true, &SdkSetting::Unset);
+        assert_eq!((env.avd_home, env.sdk_root), ("/ours/avd".into(), Some("/ours/sdk".into())));
+        // One that isn't there yet is where the SDK will be installed, not a reason to use another.
+        let c = choice(&all, &["/s"]);
+        assert_eq!((c.root, c.source), (Some("/ours/sdk".into()), SdkSource::Simee));
+        assert!(c.warnings[0].contains("SIMEE_ANDROID_SDK_DIR is /ours/sdk"), "{:?}", c.warnings);
+        let env = Env::resolve(&vars(&platform), Os::Unix, None, &|_| true, &SdkSetting::Unset);
+        assert_eq!(env.avd_home, PathBuf::from("/a"));
     }
 
     #[test]

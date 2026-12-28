@@ -54,6 +54,10 @@ fn checked(text: &str) -> Result<HostConfig, String> {
         ("cache_dir", &c.cache_dir),
         ("download_dir", &c.download_dir),
         ("run_dir", &c.run_dir),
+        ("avd_dir", &c.avd_dir),
+        ("android_sdk_dir", &c.android_sdk_dir),
+        ("ios_device_set", &c.ios_device_set),
+        ("xcode_dir", &c.xcode_dir),
         ("socket", &c.socket),
         ("logging.file", &c.log_file),
     ] {

@@ -107,6 +107,8 @@ pub mod core_data;
 pub mod coresim_leftovers;
 pub mod crop;
 pub mod ctrlproxy;
+#[cfg(not(target_family = "wasm"))]
+pub mod curl_retry;
 pub mod db_stamp;
 pub mod debug;
 pub mod defaults_value;
@@ -362,6 +364,7 @@ pub mod vendor_fix;
 pub mod vision;
 #[cfg(not(target_family = "wasm"))]
 pub mod visual_baseline;
+pub mod volume;
 pub mod wake_unlock;
 pub mod watch_look;
 pub mod wav;

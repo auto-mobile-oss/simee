@@ -44,6 +44,8 @@ impl Root {
         }
         c.env("ANDROID_HOME", self.at("sdk")).env("ANDROID_AVD_HOME", self.at("avd")).env("ANDROID_USER_HOME", self.at("android"));
         c.env_remove("ANDROID_SDK_ROOT");
+        // No `adb`: it makes an empty `$HOME/.android` whatever `ANDROID_USER_HOME` says.
+        c.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
         c
     }
 
@@ -104,6 +106,33 @@ fn without_options_nothing_has_moved() {
     assert_eq!(row(&id, "cache"), (&json!(old), &json!("default")));
     assert_eq!(row(&id, "run"), (&json!(old), &json!("default")));
     assert_eq!(row(&id, "downloads"), (&Value::Null, &json!("default")));
+}
+
+/// #5612: simee's own variables and flags win over the platform's, and the devices in the named
+/// directory are the ones simee has.
+#[test]
+fn devices_and_the_sdk_are_where_simees_options_say() {
+    let root = Root::new("devices");
+    let (avds, sdk) = (root.at("my avds"), root.at("my-sdk"));
+    std::fs::create_dir_all(root.0.join("my avds/box.avd")).unwrap();
+    std::fs::write(root.0.join("my avds/box.ini"), format!("path={avds}/box.avd\npath.rel=avd/box.avd\ntarget=android-36\n")).unwrap();
+    std::fs::write(root.0.join("my avds/box.avd/config.ini"), "AvdId=box\nabi.type=arm64-v8a\n").unwrap();
+    let listed = |c: &mut Command| root.json(c).to_string().contains("box");
+    let list = ["--in-process", "call", "devices", r#"{"platform": "android"}"#];
+    assert!(!listed(&mut root.simee(&list)), "not in the platform's own AVD home");
+    assert!(listed(root.simee(&list).env("SIMEE_AVD_DIR", &avds)));
+    assert!(listed(&mut root.simee(&[&["--avd-dir", &avds][..], &list].concat())));
+
+    let id = root.json(root.simee(&["--android-sdk-dir", &sdk, "--in-process", "call", "identity"]).env("SIMEE_AVD_DIR", &avds));
+    assert_eq!(row(&id, "avd"), (&json!(avds), &json!("SIMEE_AVD_DIR")));
+    assert_eq!(row(&id, "android_sdk"), (&json!(sdk), &json!("SIMEE_ANDROID_SDK_DIR")));
+    let id = root.json(&mut root.simee(&["--in-process", "call", "identity"]));
+    assert_eq!(row(&id, "avd"), (&json!(root.at("avd")), &json!("ANDROID_AVD_HOME")));
+
+    // What another shell needs to see them.
+    let out = root.simee(&["--in-process", "--avd-dir", &avds, "doctor"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(&format!("other tools: export ANDROID_AVD_HOME='{avds}'\n")), "{text}");
 }
 
 /// A server and its clients with every directory redirected: what they write is under those

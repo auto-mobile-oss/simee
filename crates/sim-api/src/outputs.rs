@@ -254,6 +254,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
             findings: [{area: string, id: string, status: "ok"|"info"|"warn"|"fail", finding: string,
                 fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null}],
+            volumes: [{uses: ["avd"|"sdk"|"state"|"cache"], path: string, kind: string|null, network: boolean|null, free_bytes: number|null,
+                clones: boolean|null, holes: boolean|null, punch: boolean|null, locks: "work"|"refused"|"shared"|null, sockets: boolean|null,
+                exec: boolean|null, modes: boolean|null, case_sensitive: boolean|null, rename: boolean|null, fsync: boolean|null,
+                problem: string|null}],
             summary: {ok: number, info: number, warn: number, fail: number, ready: boolean}}"#,
     ),
     (
@@ -531,6 +535,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "app_import",
         "{device: string, bundle_id: string, from: string, applied: [string], skipped: [string], installed: boolean, uid?: number,
             exported_from: string, version?: string|null, build?: string|null}",
+    ),
+    (
+        "relocate",
+        "{device: string, from: string, to: string, files: number, bytes: number, needs_bytes: number, free_bytes?: number, clones: boolean,
+            keeps_holes: boolean, resumes: boolean, plan_token: string, dry_run: boolean, executed: boolean, blocked?: string, next?: string,
+            copied?: \"reflink\"|\"sparse copy\"|\"copy\", note?: string}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
     ("shutdown", "null | {already?: boolean, swept?: number, killed?: number, backend_used?: string, fallback_reason?: string}"),
@@ -981,7 +991,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "prototype",
         r#"{id?: string, revision?: number, uploaded?: [string], saved?: object|[object]|null, pin?: object|null, pin_error?: string, deleted?: boolean, cleared?: number,
-            advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, device?: object, device_revision?: number|null, dismissed?: [string],
+            advanced_ms?: number, fired?: number|null, delivered?: string, queued?: string, simulated?: boolean, items?: [object], media_sent?: string, item?: string, path?: string, bytes?: number, sha256?: string,
+            into?: string, removed?: [string], device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
             connected?: boolean, supported_commands?: [string]|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",

@@ -17,6 +17,7 @@ doctest = false
 
 [dependencies]
 emu-ext4.workspace = true
+emu-sparse.workspace = true
 lz4_flex.workspace = true
 # `adbkey` and `app_key`: the host's adb key and the key prototype apps are signed with.
 rsa.workspace = true

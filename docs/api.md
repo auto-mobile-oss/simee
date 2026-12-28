@@ -95,8 +95,29 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
   open one `-data` file. That is why the locks don't follow `--cache-dir`.
 - A run directory of more than 58 bytes is too deep for a socket: those sockets then stay in `/tmp/simee-<uid>`.
 - An SDK package is unpacked, and its unfinished download kept, inside the SDK (`<sdk>/.downloads`), so that installing it is a rename.
-- AVDs, the SDK and simulators are elsewhere: `ANDROID_AVD_HOME`, `ANDROID_HOME` and `SIMEE_IOS_DEVICE_SET`. adb's key, the
-  emulator's console token and its running-emulator files stay where Android's own tools look for them.
+- adb's key, the emulator's console token and its running-emulator files stay where Android's own tools look for them.
+
+**Where devices, images and SDKs are** (#5612). These set what the platform's own tools read, so `adb`, `avdmanager` and
+`simctl` can see the same devices:
+
+| What | Flag | Variable | `host.toml` | What tools simee runs get |
+| --- | --- | --- | --- | --- |
+| Android virtual devices | `--avd-dir` | `SIMEE_AVD_DIR` | `avd_dir` | `ANDROID_AVD_HOME` |
+| Android SDK, its system images, simee's renderer | `--android-sdk-dir` | `SIMEE_ANDROID_SDK_DIR` | `android_sdk_dir` | `ANDROID_HOME`, `ANDROID_SDK_ROOT` |
+| Simulators (a device set) | `--ios-device-set`, or `--set` for one command | `SIMEE_IOS_DEVICE_SET` | `ios_device_set` | `simctl --set` |
+| Xcodes simee installs, and one more place it looks for them | `--xcode-dir` | `SIMEE_XCODE_DIR` | `xcode_dir` | `xcodes --directory` |
+
+- **Order, the first that is set:** the flag, simee's variable, the platform's variables (`ANDROID_AVD_HOME`,
+  `ANDROID_EMULATOR_HOME`, `ANDROID_USER_HOME`; `ANDROID_HOME`, `ANDROID_SDK_ROOT`), `host.toml`, the saved SDK location
+  (`tooling_sdk`), the platform's default.
+- **Changing one moves nothing.** `doctor` says when the usual AVD directory still has devices.
+  `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`; Android only so far).
+- For other tools in your own shell, `doctor` prints the `export` line. `emu` reads simee's variables itself.
+- An SDK directory that doesn't exist yet is where installs go.
+- `identity` and `doctor` list these too: `avd`, `android_sdk` and, on a Mac, `ios_device_set` (`path` is null for the
+  default set) and `xcode`. `identity` has them as they were when the server first answered.
+- **Installed iOS runtimes can't be moved.** macOS keeps them in `/System/Library/AssetsV2`, and `simctl runtime add` takes
+  no other place, so they stay on the startup disk. Only the downloaded images can go elsewhere (`--download-dir`).
 
 **Per-call overhead** (#202). Measured with `cargo run --release -p simee-api --example api_overhead --
 before=<old simee> after=target/release/simee`: a private `simee serve` and `simee mcp` per binary,
@@ -1078,9 +1099,9 @@ says what an agent needs to choose and call it. The rest is here.
   (`automobile`: what AutoMobile turns off in every simulator it creates).
 - `boot` on Android starts `emu` and waits for `sys.boot_completed`; it is silent unless `audio`. Once booted it looks
   once for an "Application Not Responding" dialog in the window list, shown or about to show (System UI's, after a first
-  boot on a CPU-starved host, #2403, is often listed before it takes the focus), which takes every tap and key: it waits up to 60 s (at most what is left of `timeout_s`) for the dialog to clear
+  boot on a host with a starved CPU or a slow disk, #2403, #5616, is often listed before it takes the focus), which takes every tap and key: it waits up to 60 s (at most what is left of `timeout_s`) for the dialog to clear
   and then says so in `note` ("System UI ANR after boot: waited it out; ..."), or fails with "System UI ANR after boot:
-  host was CPU-starved; ..." while the device keeps running. Nothing dismisses the dialog. `boot_many` puts the same
+  the host's CPU or disk was too slow for it; ..." while the device keeps running. Nothing dismisses the dialog. `boot_many` puts the same
   `note` in a device's entry and the same error in its `error`. `camera_back` and
   `camera_front` link a camera source as `camera_link` does, saved for later boots too. The device's console port is the
   lowest free pair of `SIMEE_EMU_PORTS`, else of 5554-5682 ([Android console ports](#android-console-ports)).

@@ -412,6 +412,8 @@ simee serve                                   # $SIMEE_SOCKET, else $SIMEE_STATE
 simee serve --state-dir DIR                   # DIR/simee.sock; `simee --state-dir DIR <command>` reaches it (SIMEE_STATE_DIR as a flag, any command)
 simee serve --pid-file PATH                   # {pid, version, build, socket, state_dir} while it runs; --launcher-pid PID ends it once that process is gone
 simee serve --cache-dir DIR --download-dir DIR --run-dir DIR   # where else simee writes (docs/api.md "Directories"); any command
+simee relocate phone /Volumes/Fast/avd       # plan moving an AVD to another AVD directory; --run moves it
+simee serve --avd-dir DIR --android-sdk-dir DIR --ios-device-set DIR --xcode-dir DIR   # where devices, images and SDKs are; any command
 simee serve --config /etc/simee/host.toml     # a host's pools, ceilings and settings from one file (docs/farm.md "A host service")
 simee config check|apply [PATH]               # what is wrong with that file; make its pools and ceilings the host's
 simee service install --launchd|--systemd     # run it at boot and again when it dies (--dry-run prints the unit); uninstall removes it

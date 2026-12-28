@@ -602,6 +602,12 @@ jobs:
         if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
       - if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')) && (!cancelled())
         run: scripts/ci/flaky-report.sh
+      # A device's disks on ext4, XFS, Btrfs, exFAT, tmpfs, overlayfs and NFS (#5614).
+      - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
+        timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true'
+      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+        if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-report.sh
@@ -683,6 +689,12 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
+      # A device's disks on ext4, XFS, Btrfs, exFAT, tmpfs, overlayfs and NFS (#5614).
+      - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
+        timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true'
+      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+        if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-report.sh
@@ -1674,7 +1686,9 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
-          sparse-checkout: scripts/ci/nightly-red-issue.sh
+          sparse-checkout: |
+            scripts/ci/nightly-red-issue.sh
+            scripts/ci/first-failing-step.sh
           sparse-checkout-cone-mode: false
       - run: bash scripts/ci/nightly-red-issue.sh
         env:
