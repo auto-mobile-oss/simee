@@ -6,9 +6,6 @@ desktop window for every host it supports. Every file has a `.sha256` beside it
 
 ## The install line
 
-Not yet available: v0.5.1, the latest release, carries no install scripts, so these URLs answer
-404 until the next release. Until then, use [the packages and downloads](#packages-and-downloads).
-
 One command per host installs the command line (`simee`, `emu`) for your user, with no sudo,
 administrator, Gatekeeper or SmartScreen step:
 
