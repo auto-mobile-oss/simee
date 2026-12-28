@@ -1479,7 +1479,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a \
          browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it \
          needs path, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB) and also returns frame, \
-         icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. Not yet: a live preview",
+         icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. `prototype {action: serve}` is a page that follows a shown prototype",
     ),
     (
         "prototype_stamp",
@@ -2365,7 +2365,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish|media), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, mock_backends?, backend_id?, definition?, since?, room?, frame?, op?(list|pull|inject|remove), files?, into?, item?, path?, backend?(auto|native|stock); iOS: set?",
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish|media|serve|stop), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, mock_backends?, backend_id?, definition?, since?, room?, frame?, op?(list|pull|inject|remove), files?, into?, item?, path?, backend?(auto|native|stock); iOS: set?",
         "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket \
          (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent \
          in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file \
@@ -2399,7 +2399,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          {backend_id: definition}, defined first. backend_log (backend_id, since?): {backend_log}, the requests and room frames seen, the latest 200. publish (backend_id, room, frame) \
          speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. media (#4055): op on the device media items of the shown prototype id (what an answered pick or capture gave it; each has a media: id the device mints, and \
          goes with the prototype). list: {items}. pull: item (its id, or its thumbnail id) and path, written byte for byte: {bytes, sha256}. inject: files (as for a pick), and into, a /data pointer the one item, or the list, is written \
-         to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. serve (id?): a web page of the device's prototypes in this process, on 127.0.0.1 behind a random token in its address, \
+         that a browser reloads by itself on each show and patch: {preview: {running, url (the list), page_url (id's), port}}; add &frame=<a prototype_export frame> to page_url for another \
+         device frame. It ends on stop, with this process, or after 30 minutes with no page open. One connection per device, kept between calls; a broken one is reported and dropped, never \
          replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
          have no command for a prototype. Returns {backend_used}",
     ),
