@@ -2939,7 +2939,7 @@ fn software_vendor_fixed(plan: &BootPlan) -> bool {
 }
 
 /// Whether the guest's writes to the system disk are discarded: only then does this
-/// boot's fix count as one ([`software_vendor_fixed`], [`video_gap`]).
+/// boot's fix count as one ([`software_vendor_fixed`], `video_gap`).
 fn system_is_ephemeral(plan: &BootPlan) -> bool {
     plan.disks.iter().any(|d| d.serial == "system" && d.mode == DiskMode::Ephemeral)
 }

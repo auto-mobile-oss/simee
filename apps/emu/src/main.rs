@@ -515,7 +515,6 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
 
 fn real_main() -> Result<ExitCode> {
     let launched = std::time::Instant::now();
-    let raw: Vec<String> = std::env::args().collect();
     // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
     emu_proto::frame_trace::enable_from_env("emu", sim_hostclock::mono_ns);
     // First, before any thread exists.
@@ -524,7 +523,7 @@ fn real_main() -> Result<ExitCode> {
     raise_nofile();
     // Internal: `emu -probe-load <lib64>` (see renderer_check.rs).
     #[cfg(boots)]
-    if let [_, flag, lib64] = raw.as_slice()
+    if let [_, flag, lib64] = std::env::args().collect::<Vec<_>>().as_slice()
         && flag == renderer_check::FLAG
     {
         renderer_check::child(std::path::Path::new(lib64));
