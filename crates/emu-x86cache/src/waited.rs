@@ -93,7 +93,7 @@ mod tests {
     use emu_x86gen::Key;
 
     use super::*;
-    use crate::{BlockId, Cache, Grace, Host, Patch, Polled};
+    use crate::{Cache, Grace, Host, NewCode, Patch, Polled};
 
     const HELD: Duration = Duration::from_millis(200);
     const NOBODY: &dyn Fn(usize) = &|c| panic!("vCPU {c} was poked");
@@ -168,7 +168,7 @@ mod tests {
     struct Slow(mpsc::Sender<()>);
 
     impl Host for Slow {
-        fn write(&self, _: BlockId, _: u32, _: &[u8]) {}
+        fn write(&self, _: NewCode<'_>) {}
         fn read(&self, _: u32, _: &mut [u8]) {}
         fn patch(&self, _: Patch) {}
         fn serialize(&self) {}

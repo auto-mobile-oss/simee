@@ -25,8 +25,8 @@ use emu_x86gen::{Key, Point};
 use emu_x86math::{BLOCK_ALIGN, REGIONS, Regions, find_point};
 
 use crate::books::unpack;
-use crate::table::Packed;
-use crate::{Block, BlockId, PageId};
+use crate::table::{Packed, Placed};
+use crate::{BlockId, PageId};
 
 /// How many bytes of code share a number in [`Region::starts`]: about a block, and 1/64 of the code's size for the numbers.
 const PIECE: u32 = 256;
@@ -296,7 +296,7 @@ impl Index {
     }
 
     /// The record of a block, as long as its region isn't emptied.
-    pub fn of(&self, block: Block) -> Option<Found<'_>> {
+    pub fn of(&self, block: Placed) -> Option<Found<'_>> {
         let r = (block.entry / self.size) as usize;
         let first = self.regions.get(r)?.first.load(Relaxed);
         self.get(r, block.id.0.wrapping_sub(first) as usize).filter(|b| b.entry() == block.entry)
@@ -375,9 +375,9 @@ mod tests {
             assert!(at <= SIZE);
             assert!([SIZE, SIZE * 16, !0].iter().all(|&host| index.at_host(host).is_none()));
             for &(entry, len, n) in &all {
-                let b = index.of(Block { id: BlockId(n), entry }).expect("it is there");
+                let b = index.of(Placed { id: BlockId(n), entry }).expect("it is there");
                 assert_eq!((b.id().0, b.len()), (n, len));
-                assert!(index.of(Block { id: BlockId(n + 1), entry }).is_none(), "another block's number");
+                assert!(index.of(Placed { id: BlockId(n + 1), entry }).is_none(), "another block's number");
             }
             index.clear(0);
             assert!((0..SIZE).all(|host| index.at_host(host).is_none()));
