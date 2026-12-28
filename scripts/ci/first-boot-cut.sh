@@ -8,6 +8,7 @@
 # what had reached the disk. It must boot; a device that is there must be whole, and hold what was synced.
 #
 # KIND=clone: instead, each round makes a device from the image's golden and cuts the power 0 to 30 s later, before its first start.
+# KIND=fresh: each round makes a device without a golden, starts it at once and cuts the power 0 to 12 s later.
 set -euo pipefail
 kind=${KIND:-first}
 emu=$(realpath "$1") out=$2 label=$3 mode=$4 minutes=$5
@@ -91,7 +92,7 @@ if [ "$kind" = clone ]; then
   "$emu" -create-avd first "${create[@]}" -require-golden
   "$emu" -delete-avd first
   sync
-else
+elif [ "$kind" = first ]; then
   "$emu" -create-avd cut "${create[@]}" -no-golden
 fi
 detach
@@ -111,6 +112,10 @@ while [ "$SECONDS" -lt "$until" ]; do
   if [ "$kind" = clone ]; then
     "$emu" -create-avd cut "${create[@]}" >"$out/$label-$r-create.log" 2>&1
     round=clone
+  elif [ "$kind" = fresh ]; then
+    "$emu" -create-avd cut "${create[@]}" -no-golden >"$out/$label-$r-create.log" 2>&1
+    start "$out/$label-$r-first.log"
+    round=1
   else
     start "$out/$label-$r-first.log"
     round=$((r % 3))
