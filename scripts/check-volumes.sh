@@ -99,6 +99,9 @@ SIMEE_TEST_VOLUMES=$volumes cargo nextest run -p simee-emu-avd --run-ignored onl
 if [ "$(uname)" = Darwin ]; then full=$work/apfs; else full=$work/ext4; fi
 SIMEE_TEST_FULL_DISK=$full cargo nextest run -p simee-emu-vmm --run-ignored only --no-capture "$@" \
   -E 'test(=virtio::blk::tests::a_really_full_disk)'
+# The same disk filled under a clone, a download and a recording.
+SIMEE_TEST_FULL_DISK=$full cargo nextest run -p simee-emu-avd -p simee-emu-sdk -p simee-recording --no-fail-fast --run-ignored only --no-capture "$@" \
+  -E 'test(a_really_full_disk_) | test(=tests::a_disk_that_fills_during_a_download_says_so_and_the_next_run_resumes)'
 
 # Last: this one is gone afterwards, by force, as an unplugged drive is.
 if [ "$(uname)" = Darwin ]; then

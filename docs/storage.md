@@ -304,6 +304,12 @@ wait for the write look hung, and may crash if it takes minutes; Android itself 
 - Shutting the device down still works. The waiting writes fail then, and `emu` says how many.
 - Only "no space" and "over quota" wait. Any other write error goes to the guest at once.
 
+What simee itself writes fails with an error instead of waiting:
+
+- A clone leaves no half-made image behind.
+- A download names the disk and what is free. What arrived is kept, and the next try goes on from there.
+- A recording's event tracks end at the last whole line that fit, and can be read on the full disk.
+
 ## A drive that isn't there
 
 A directory option can name a place on an external drive or an attached volume. While that isn't mounted:
