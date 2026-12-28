@@ -1891,6 +1891,12 @@ fn prune_stale(dir: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let Some(name) = e.file_name().to_str().map(str::to_owned) else { continue };
+        // A `Running::writing_out` mark that an emu which was killed left.
+        let marks = name.strip_prefix("pid_").and_then(|n| n.strip_suffix(".writing")).and_then(|pid| pid.parse().ok());
+        if marks.is_some_and(|pid| !emu_avd::pid_alive(pid)) {
+            let _ = std::fs::remove_file(e.path());
+            continue;
+        }
         let Some(running) = std::fs::read_to_string(e.path()).ok().and_then(|t| emu_avd::Running::parse(&name, &t)) else { continue };
         if running.simee && !running.alive() {
             let _ = std::fs::remove_file(e.path());

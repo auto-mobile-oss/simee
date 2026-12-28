@@ -9,6 +9,7 @@ use sim_core::broker::liveness::IDLE_MS;
 use super::*;
 
 mod liveness;
+mod requests;
 
 /// A table with a few devices, a farm, leases and a log of the calls it was made.
 struct Fake {
@@ -18,6 +19,7 @@ struct Fake {
     leases: BTreeMap<String, String>,
     verdict: &'static str,
     reset_fails: BTreeSet<String>,
+    reset_error: String,
     boot_fails: BTreeSet<String>,
     /// Device id to the third-party apps on it.
     apps: BTreeMap<String, Vec<String>>,
@@ -58,6 +60,7 @@ impl Fake {
             leases: BTreeMap::new(),
             verdict: "admit",
             reset_fails: BTreeSet::new(),
+            reset_error: "no_baseline: a has no baseline".into(),
             boot_fails: BTreeSet::new(),
             apps: BTreeMap::new(),
             reset_answer: json!({"clean": true}),
@@ -232,7 +235,7 @@ impl Methods for Fake {
                 self.devices.insert(device, "Booted");
                 Ok(json!({"boot_s": 1.0}))
             }
-            "reset" if self.reset_fails.contains(&device) => Err("no baseline".into()),
+            "reset" if self.reset_fails.contains(&device) => Err(self.reset_error.clone()),
             "reset" => {
                 let record = self.records.as_ref().map(|d| d.join("baselines").join(self.platform).join(format!("{device}.json")));
                 match record {
@@ -240,7 +243,7 @@ impl Methods for Fake {
                         std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
                         std::fs::write(path, "{}").expect("record");
                     }
-                    Some(path) if !path.is_file() => return Err(format!("{device} has no baseline")),
+                    Some(path) if !path.is_file() => return Err(format!("no_baseline: {device} has no baseline")),
                     _ => {}
                 }
                 Ok(self.reset_answer.clone())
@@ -416,7 +419,14 @@ fn session_close_resets_and_releases_the_lease() {
     assert_eq!(out["receipt"]["release"]["outcome"], "clean");
     assert_eq!((t.resets("apply"), &t.called("reset")[0]["device"]), (1, &json!("a")));
     assert!(t.leases.is_empty());
-    assert!(close(&mut t, &dir, &json!({"session": id}), 3_000).is_err(), "closing twice is an error");
+    assert!(out.get("reset_reason").is_none() && out.get("already_closed").is_none(), "{out}");
+    // A second close is the first one's answer, and touches no device.
+    let calls = t.calls.len();
+    let mut again = close(&mut t, &dir, &json!({"session": id}), 3_000).expect("closes again");
+    assert_eq!(again.as_object_mut().expect("object").remove("already_closed"), Some(json!(true)));
+    assert_eq!((again, t.calls.len()), (out, calls));
+    let err = close(&mut t, &dir, &json!({"session": "ses_nope"}), 3_000).expect_err("no such session");
+    assert!(err.starts_with("session_not_found:"), "{err}");
     // The device is free for the next session.
     assert_eq!(open(&mut t, &dir, &want(), 4_000).expect("reopens")["device"], "a");
 }
@@ -649,7 +659,107 @@ fn session_close_a_failed_reset_still_releases_and_says_pending() {
     let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
     assert_eq!((&out["released"], &out["reset"]), (&json!(true), &json!(false)));
     assert_eq!(out["receipt"]["release"]["outcome"], "pending");
-    assert!(out["reset_error"].as_str().expect("error").contains("no baseline"));
+    assert_eq!((&out["reset_reason"], &out["reset_error"]), (&json!("no_baseline"), &json!("no_baseline: a has no baseline")));
+}
+
+/// Each way a device can come back unclean has its own reason (#5517).
+#[test]
+fn session_close_says_why_the_device_is_not_clean() {
+    let dir = state_dir("reasons");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let mut close_with = |answer: Result<Value, &str>| {
+        t.reset_fails.clear();
+        match answer {
+            Ok(v) => t.reset_answer = v,
+            Err(e) => {
+                t.reset_fails.insert("a".into());
+                t.reset_error = e.into();
+            }
+        }
+        let id = open(&mut t, &dir, &want(), 1_000).expect("opens")["session"].clone();
+        let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
+        (out["reset_reason"].clone(), out["clean"].clone(), out["reset"].clone())
+    };
+    let unclean = |why: &str, ran: bool| (json!(why), json!(false), json!(ran));
+    assert_eq!(close_with(Err("no_baseline: a has no baseline")), unclean("no_baseline", false));
+    assert_eq!(close_with(Err("adb: cmd settings: exit 1")), unclean("reset_failed", false));
+    assert_eq!(close_with(Err("device_lost: a exited during reset")), unclean("device_gone", false));
+    assert_eq!(close_with(Ok(json!({"clean": false, "missing": ["com.gone"], "failed": []}))), unclean("baseline_mismatch", true));
+    let failed = json!({"clean": false, "missing": ["com.gone"], "failed": [{"step": "put"}]});
+    assert_eq!(close_with(Ok(failed)), unclean("reset_incomplete", true));
+    assert_eq!(close_with(Ok(json!({"clean": true}))), (Value::Null, json!(true), json!(true)));
+}
+
+/// A retried close can tell what ended the session (#5467), and `sessions` finds it by its id.
+#[test]
+fn a_session_that_ended_by_itself_answers_its_end_to_a_close_and_by_id() {
+    let dir = state_dir("ended");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let id = t.open(&dir, &want()).expect("opens")["session"].clone();
+    let by_id = |t: &mut Fake, now| list(t, &dir, &json!({"session": id}), now).expect("lists")["sessions"].clone();
+    assert_eq!(by_id(&mut t, 2_000)[0]["state"], "open");
+    let lapsed = by_id(&mut t, 1_000 + IDLE_MS);
+    assert_eq!((&lapsed[0]["close_reason"], &lapsed[0]["clean"]), (&json!("idle_timeout"), &json!(true)));
+    let out = close(&mut t, &dir, &json!({"session": id}), 2_000 + IDLE_MS).expect("closes");
+    assert_eq!((&out["already_closed"], &out["close_reason"]), (&json!(true), &json!("idle_timeout")));
+    assert_eq!((&out["receipt"], &out["released"]), (&lapsed[0]["receipt"], &json!(true)));
+
+    let lost = t.open(&dir, &want()).expect("opens")["session"].clone();
+    t.devices.clear();
+    let out = close(&mut t, &dir, &json!({"session": lost}), 1_500).expect("closes");
+    assert_eq!((&out["state"], &out["reset_reason"], &out["already_closed"]), (&json!("failed"), &json!("device_gone"), &json!(true)));
+
+    // One from before ends were kept.
+    Store::new(&dir).update(|rs| rs.iter_mut().for_each(|r| r.end = None)).expect("rewrites");
+    let out = close(&mut t, &dir, &json!({"session": id}), 2_000 + IDLE_MS).expect("closes");
+    assert_eq!((&out["reset"], &out["clean"], &out["released"]), (&json!(true), &json!(true), &json!(true)));
+    let err = list(&mut t, &dir, &json!({"session": "ses_nope"}), 3_000).expect_err("no such session");
+    assert!(err.starts_with("session_not_found:"), "{err}");
+}
+
+/// A client finds its sessions by the names it gave them (#5516); its device's lease stays the broker's.
+#[test]
+fn sessions_are_found_by_the_label_and_owner_their_client_gave() {
+    let dir = state_dir("names");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Booted"), ("c", "Booted")]);
+    let named = |label: Value, owner: Value| {
+        let mut p = want();
+        (p["label"], p["owner"]) = (label, owner);
+        p
+    };
+    let one = open(&mut t, &dir, &named(json!("ci-1"), json!("runner")), 1).expect("one");
+    let lease = json!(format!("session:{}", one["session"].as_str().expect("session")));
+    assert_eq!((&one["label"], &one["owner"], &one["lease"]["owner"]), (&json!("ci-1"), &json!("runner"), &lease));
+    assert_eq!((&one["receipt"]["label"], &one["receipt"]["owner"]), (&json!("ci-1"), &json!("runner")));
+    assert_eq!(json!(t.leases[one["device"].as_str().expect("device")]), lease);
+    let two = open(&mut t, &dir, &named(json!("ci-2"), Value::Null), 2).expect("two");
+    // The CLI's `--owner session:<id>` says who calls, and names nothing.
+    let three = open(&mut t, &dir, &named(Value::Null, json!("session:other")), 3).expect("three");
+    assert_eq!(three["owner"], three["lease"]["owner"]);
+    let mut find = |p: Value| -> Vec<Value> {
+        let rows = list(&mut t, &dir, &p, 4).expect("lists")["sessions"].clone();
+        rows.as_array().expect("rows").iter().map(|r| r["session"].clone()).collect()
+    };
+    let (one, two, three_id) = (one["session"].clone(), two["session"].clone(), three["session"].clone());
+    assert_eq!(find(json!({"label": "ci-1"})), std::slice::from_ref(&one));
+    assert_eq!(find(json!({"label": "ci-*"})), [one.clone(), two.clone()]);
+    assert_eq!(find(json!({"label": "ci"})), [Value::Null; 0]);
+    assert_eq!(find(json!({"owner": "runner"})), std::slice::from_ref(&one));
+    assert_eq!(find(json!({"owner": lease})), std::slice::from_ref(&one));
+    assert_eq!(find(json!({"device": three["device"], "state": "open"})), [three_id]);
+    close(&mut t, &dir, &json!({"session": one}), 5).expect("closes");
+    let mut find = |p: Value| list(&mut t, &dir, &p, 6).expect("lists")["sessions"].as_array().expect("rows").len();
+    assert_eq!((find(json!({"label": "ci-1"})), find(json!({"label": "ci-1", "state": "closed"}))), (0, 1));
+    assert_eq!((find(json!({"label": "ci-1", "all": true})), find(json!({"state": "failed"}))), (1, 0));
+
+    let err = list(&mut t, &dir, &json!({"state": "over"}), 7).expect_err("no such state");
+    assert!(err.contains("open, closed or failed"), "{err}");
+    let taken = t.leases.len();
+    for bad in [json!(""), json!("x".repeat(129)), json!(7)] {
+        let err = open(&mut t, &dir, &named(bad.clone(), Value::Null), 8).expect_err("a bad label");
+        assert!(err.starts_with("invalid_requirement:") && err.contains("`label` must be"), "{bad}: {err}");
+    }
+    assert_eq!(t.leases.len(), taken);
 }
 
 /// A device nobody recorded is recorded when a session gets it, once, before the session's apps (#5570).
@@ -682,8 +792,9 @@ fn a_device_whose_baseline_cannot_be_taken_is_admitted_and_says_so() {
     let mut t = Fake::new(&[("a", "Booted")]);
     t.records = Some(dir.to_path_buf());
     t.reset_fails.insert("a".into());
+    t.reset_error = "the read failed".into();
     let out = t.open(&dir, &want()).expect("opens");
-    assert_eq!(out["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "no_baseline", "error": "no baseline"}));
+    assert_eq!(out["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "no_baseline", "error": "the read failed"}));
     // One the open puts at a state is known to be at it, and one just made is new.
     let dir = state_dir("known-baseline");
     let mut t = Fake::new(&[("b", "Booted")]);
