@@ -7,7 +7,7 @@ body:
       value: |
         Title it `area: what simee should do`, for example `api: set the battery level on a physical Android device`.
 
-        Search [open and closed issues](https://github.com/auto-mobile-oss/simee/issues?q=is%3Aissue) first, and comment on a match if you have something new to add. A maintainer reads this and decides whether to take it.
+        Search [open and closed issues](https://github.com/auto-mobile-oss/simee/issues?q=is%3Aissue) first. If an open one matches, comment there with what is new. Closed ones are locked: open a new issue that links to it. A maintainer reads this and decides whether to take it.
   - type: textarea
     id: problem
     attributes:
