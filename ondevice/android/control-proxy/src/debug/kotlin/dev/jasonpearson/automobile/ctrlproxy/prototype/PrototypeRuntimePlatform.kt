@@ -4,16 +4,19 @@ import android.app.Activity
 import android.content.Context
 import androidx.activity.ComponentActivity
 import dev.jasonpearson.automobile.prototype.*
+import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
 
 /**
- * The haptics, sound, connectivity, links, settings and share modules, the clipboard, and the
- * contract test module and fake media player module (#14257) debug builds carry.
+ * The haptics, sound, connectivity, links, settings, share and media player modules, the clipboard,
+ * and the contract test module debug builds carry.
  */
 internal fun prototypeRuntimePlatform(
   context: Context,
   clipboard: PrototypeClipboard? = null,
   /** What moves the overlay off the share sheet; an activity host is under the sheet already. */
   sheetGate: PrototypeSystemSheetGate = NoPrototypeSystemSheetGate,
+  /** Where the media players find a file by its asset id. */
+  media: PrototypeMediaUris = PrototypeMediaUris.None,
 ): PrototypePlatform {
   // A saved prototype's Activity can ask; the overlay has none. It shows one dialog at a time.
   val activity = context as? ComponentActivity
@@ -23,7 +26,6 @@ internal fun prototypeRuntimePlatform(
       prototypeFeedbackModules(context) +
         listOfNotNull(
           TestPlatformModule(),
-          FakeMediaPlatformModule(),
           clipboard?.let { PrototypeClipboardModule(it) },
         ) +
         listOfNotNull(
@@ -33,6 +35,7 @@ internal fun prototypeRuntimePlatform(
             PrototypePermissionsModule(androidPrototypePermissionSources(it, prompts))
           },
         ) +
+        PrototypeMediaModule(Media3PrototypeVideoEngine(context), media) +
         PrototypeAuthModule.keystoreBacked(context) +
         PrototypeCommerceModule.keystoreBacked(context) +
         PrototypeLocationModule(

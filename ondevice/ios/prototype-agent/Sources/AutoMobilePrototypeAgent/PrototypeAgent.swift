@@ -882,6 +882,9 @@ final class PrototypeAgent: NSObject {
         }
         afterMediaWork { [media] in
             let refused = await media.answer(request)
+            if refused == nil, case let .commit(id, _) = request {
+                await PrototypeMediaLibrary.shared.put(id, media.file(id))
+            }
             result(refused == nil, refused?.message, extra: refused.map { ["mediaCode": $0.code.rawValue] } ?? [:])
         }
     }
@@ -919,6 +922,8 @@ final class PrototypeAgent: NSObject {
                 )
             }
             taken = file
+            // The file moves: no player may look for it under the upload's id.
+            PrototypeMediaLibrary.shared.put(upload, nil)
             guard let facts = await PrototypeMediaProbe.read(file, mimeType: info.mimeType) else {
                 throw PrototypeMediaItemRefusal(
                     code: "content_mismatch", message: "This device can't decode the image."
@@ -971,7 +976,10 @@ final class PrototypeAgent: NSObject {
     /// The files an earlier run of the app left belong to no host.
     private func dropEarlierMedia() {
         model.deviceMedia?.clear()
-        afterMediaWork { [media] in await media.clear() }
+        afterMediaWork { [media] in
+            PrototypeMediaLibrary.shared.clear()
+            await media.clear()
+        }
     }
 
     private func afterMediaWork(_ work: @escaping @MainActor () async -> Void) {
@@ -1013,7 +1021,10 @@ final class PrototypeAgent: NSObject {
             model.hostDisconnected()
             let endsWithHost = model.mode.endsWithHost
             afterMediaWork { [media] in
-                if endsWithHost { await media.clear() } else { await media.abortAll() }
+                if endsWithHost {
+                    PrototypeMediaLibrary.shared.clear()
+                    await media.clear()
+                } else { await media.abortAll() }
             }
             // Calls still waiting on the host (a persistent prototype outlives it) cannot be answered.
             model.requestDriver?.hostDisconnected()

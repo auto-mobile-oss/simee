@@ -51,6 +51,7 @@ mod semantic;
 mod sensitive_sinks;
 mod shared_element;
 pub mod simulate;
+pub mod stamp;
 mod state_types;
 mod strings;
 pub mod swiftui_export;

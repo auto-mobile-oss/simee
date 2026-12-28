@@ -58,11 +58,13 @@ third_party_notices(
     deps = _DEPS,
 )
 
-# A standalone app with no privileged code or host transport (Ktor).
+# A standalone app with no privileged code, host transport (Ktor) or media player (its privacy page
+# names what a prototype there may hold).
 dependency_boundary_test(
     name = "dependency_boundary",
     dep = ":lib",
     forbidden_groups = [
+        "androidx.media3",
         "io.ktor",
     ],
     modules = [

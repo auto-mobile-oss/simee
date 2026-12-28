@@ -10,6 +10,7 @@ These modules were imported from AutoMobile (`auto-mobile-oss/auto-mobile`) at c
 | `prototype-compose`, `prototype-saved` | the prototype renderer and the saved-prototype store CtrlProxy links |
 | `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527) |
 | `prototype-map-maplibre` | not imported: simee's own (#4098), the optional `map` node renderer on MapLibre Native; ProtoViewer links it, CtrlProxy never does |
+| `prototype-video-media3` | not imported: simee's own (#4078), the `videoPlayer` node's player on Media3 ExoPlayer; CtrlProxy and the app shell link it, ProtoViewer never does |
 | `auto-mobile-sdk` | the in-app SDK CtrlProxy links for navigation events |
 | `junit-runner`, `test-plan-validation` | the JUnit runner CtrlProxy's tests use, and the plan validator under it |
 

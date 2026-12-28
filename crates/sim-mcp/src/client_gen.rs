@@ -1,7 +1,7 @@
 //! The generated half of the official clients (#4126): `clients/methods.json`, the method table
 //! with each method's input and output schema, the shared types and the error codes
 //! (what a client in any language reads), and the Python client's typed wrapper per method
-//! (`_methods.py`) and result types (`results.py`). `cargo xtask docs` rewrites them and a test
+//! (`_methods.py`) and result types (`results.py`). `client_go` prints the Go client's. `cargo xtask docs` rewrites them and a test
 //! fails when one is stale, so a new API method needs no client work.
 use std::fmt::Write as _;
 
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sim_api::{METHODS, deprecation, input_schema, output_schema_with_refs, platforms};
 use sim_core::error_detail;
 
+use crate::client_go::{go_methods, go_results};
 use crate::client_types::{Field, Record, Ty, Types};
 
 /// Words a Python parameter or method can't be named: the language's keywords, and the names the
@@ -217,6 +218,8 @@ fn files() -> Vec<(&'static str, String)> {
         ("clients/methods.json", methods_json(&types)),
         ("clients/python/src/simee/_methods.py", python_methods(&types)),
         ("clients/python/src/simee/results.py", python_results(&types)),
+        ("clients/go/methods.go", go_methods(&types)),
+        ("clients/go/results.go", go_results(&types)),
     ]
 }
 

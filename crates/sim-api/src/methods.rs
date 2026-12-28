@@ -59,14 +59,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "doctor",
         "",
-        "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches \
-         the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
+        "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it \
+         removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
          {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
          home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
          named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free \
-         disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
+         disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each \
+         one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
     ),
@@ -586,7 +587,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host \
          admits now, ceiling included, the verdict and reasons for one more, and the devices already `booted`, how many of them are \
          `held`, and how many are `reusable`: free, so a `session_open` takes one without a boot; other form factors are listed \
-         when one is booted). Each device has its `lease`: {owner, session?, expires_in_s, persist}, or null",
+         when one is booted). Each device has its `lease`: {owner, session?, expires_in_s, persist}, or null. `sleep_hold`: whether a simee process keeps the host \
+         from idle sleep (setting, held, since in Unix seconds, pid, and error when it can't)",
     ),
     (
         "ready",
@@ -598,11 +600,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "farm_ceiling",
-        "ceiling?, android?, ios?, android_vcpus?, android_boots?, ios_boots?, by_form_factor?",
+        "ceiling?, android?, ios?, android_vcpus?, android_boots?, ios_boots?, by_form_factor?, sleep_hold?(auto|never)",
         "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices, \
          `by_form_factor` ({\"tablet\": 1}) of each form factor and `android_vcpus` vCPUs asked for by the running Android devices together, and `android_boots` and `ios_boots` boots of a platform in progress at once, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
          set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. \
-         Returns ceiling, android, ios, android_vcpus, android_boots, ios_boots, by_form_factor",
+         `sleep_hold` (#5563; `auto` by default) says whether a running simee server keeps the host from idle sleep while a device is leased, streamed or recorded; `never` leaves sleep to the host. Returns ceiling, android, ios, android_vcpus, android_boots, ios_boots, by_form_factor, sleep_hold",
     ),
     (
         "device_lease",
@@ -743,6 +745,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, name; iOS: set?",
         "Rename a device, running or not (iOS: `simctl rename`; Android: the AVD's display name, its id staying). The name is trimmed, \
          at most 100 characters, with no control, format or invisible character, not `booted`, a UDID's shape or any device's id, and unique among the platform's devices ignoring case",
+    ),
+    (
+        "relocate",
+        "device, to, dry_run?(true), plan_token?",
+        "Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. \
+         With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the \
+         file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, \
+         compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole \
+         device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that \
+         name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call",
     ),
     (
         "export",
@@ -1470,6 +1482,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. Not yet: a live preview",
     ),
     (
+        "prototype_stamp",
+        "spec, path, template?, label?, icon?, icon_background?, assets?, overwrite?",
+        "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a \
+         launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from the template app. The \
+         package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another \
+         package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, \
+         by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or \
+         #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images and \
+         fonts the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path \
+         (absolute), by default the one beside simee or in the checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
+         simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
+         template can't do (named), media assets, and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
+         maps, which need a template of their own (#4684), https links, iOS",
+    ),
+    (
         "demo_list",
         "dir?, benchmarks?",
         "Every demo clip under `dir` (default `demos`; `<area>/<feature>.yaml`, #3605, docs/demos.md) with its feature, title, duration, step count and `needs` (`macos`, `ios-simulator`, \
@@ -1497,14 +1524,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk, activity?, steps?, strict?, timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+        "apk, activity?, steps?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
-         steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, error?}. \
+         steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. \
-         The app's code runs as this user with no sandbox round it: run only APKs you trust. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (macOS only so far, through sandbox-exec; not on Linux yet). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
     ),
     (
@@ -1572,11 +1599,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "session_open",
-        "requirements, timeout_s?, admission?(wait|refuse), one_shot?(false), idle_s?, provider?, mcp?, artifacts?",
+        "requirements?, timeout_s?, admission?(wait|refuse), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
          lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
-         `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
+         `simee session-open` says: only the idle window ends its session, and `idle_s` (10-3600, default 120) may make it longer. Any other client may only ask for less: `idle_s` (10-120) and `owner_gone_s` (4-8, default 8: seconds without a heartbeat after which the client is gone). A server sets other windows and bounds with `SIMEE_SESSION_WINDOWS` (#5462), and `liveness` says those of the session. `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
          open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects): \
          the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). \
          `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id. `apps` are ids that must be installed, or absolute paths of apps to install \
@@ -1584,21 +1611,42 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. \
          What `session_close` resets the device to is its `reset` baseline: a device without one has it recorded here, after the boot and before `apps`, inside the deadline, and one that has a baseline keeps it. The receipt's `reset_baseline` {kind, unverified?, error?} \
          says which: `created` (the device was made for this session), `recorded` (it had one), `admission` (taken now from a device that was here already; `unverified: true` when no `state` was restored first, since whatever earlier users left on it is then in the baseline) or `no_baseline` with the `error` \
-         (it couldn't be taken: the session goes on, and its close can't reset the device). `reset {action: capture}` records another. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} \
-         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
+         (it couldn't be taken: the session goes on, and its close can't reset the device). `reset {action: capture}` records another. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?, owner_gone_s?} \
+         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `label` and `owner` (1-128 characters each, #5516) are names the client finds its sessions by: `sessions` filters on them, and they come back here, there and in the receipt. They give no right to the device: the calls in the session carry `lease.owner` (`session:<id>`), which `owner` also is when the client named none. An `owner` that starts with `session:` is a caller's own session, and names nothing. \
+         `system_alert_policy` {mode, match?} (#5512) is the session's answer to system alerts, as the method of that name takes it: it applies to the actions on the device while the session is open, in every process and after a restart, and ends with it. \
+         `request_id` (#5478) makes a retry after a lost reply safe: the same id with the same parameters returns the session it opened (`replayed: true`), also after a server restart, and waits for an open of it that is under way; with other parameters it is `request_id_conflict`, and once its session ended, `session_ended`. An open that failed opened nothing, so its id may be tried again. \
+         `reissue: true` with only the `request_id` returns that session and never opens one (`session_not_found`); `requirements` is needed otherwise. Either way a scoped `mcp` token is replaced by a new one. The id is a credential: at least 122 random bits (a version 4 UUID, or 26 random base32 characters), else `invalid_request_id`; only its digest is kept, and nothing shows it. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
          Not yet: an app that was installed already and is updated from its path keeps the update. Android and iOS",
     ),
     (
         "session_close",
         "session",
         "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's \
-         release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. A device the session created stays, for the next open. Closing twice is an error",
+         release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), \
+         `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. \
+         Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`",
     ),
     (
         "session_heartbeat",
         "session",
         "Say that a broker session's client is alive (#5119). A client that isn't a one-shot command sends it every 2 s from `session_open` to `session_close`: about 10 s after the last one the session is released, its device reset. \
          It doesn't move the 2-minute idle window, which only calls carrying the session's `owner` do. `simee mcp` and the clients in `clients/` send it themselves. Returns session; `session_ended` when the session is over, and then it is time to stop. Needs no device",
+    ),
+    (
+        "session_status",
+        "session? | request_id?:str",
+        "One broker session as it stands (#5478), open or ended, by its `session` id or by the `request_id` its client opened it with (which is how a client that lost `session_open`'s reply learns whether there is a session): what `sessions` lists of it, or `{state: opening}` while the open of that `request_id` is under way. \
+         It opens nothing, and returns no token and no `request_id`: `session_open {request_id, reissue: true}` gives a new token. `session_not_found` when there is none. Needs no device",
+    ),
+    (
+        "session_watch",
+        "cursor?, session?:str, wait_ms?",
+        "What happens to the broker's sessions as a feed (#5461), a long poll like failures_watch's: without a cursor it answers {cursor, events: []} (where the feed stands now; `sessions` has the past); \
+         with the cursor, the events after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. `session` takes only that session's. An event is `opened`, `closed` (by `session_close`), `lapsed` \
+         (`reason` `idle_timeout` or `owner_lapsed`), `device_lost` (its emulator exited without being stopped, or the device was deleted) or `recovered` (its device lease was gone after a restart and was taken again), with at_ms, session \
+         (which names its receipt: `session_status`), device, platform, owner (the name its client gave, else the lease's) and label; an end also has the `reason`, `clean` and `reset_reason` of its `session_close`, and comes when the device is free again, after its reset. \
+         While a call waits, the open sessions' devices are looked at every 2 s. The events are kept with their sessions (30 days after the end) and outlive the server. At most 500 an answer (more: true says call again); missed_possible: true says \
+         the cursor is older than what is kept. Needs no device",
     ),
     (
         "device_incidents",
@@ -1611,8 +1659,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "sessions",
-        "all?",
-        "The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
+        "session?, owner?:str, label?:str, state?(open|closed|failed), device?, all?",
+        "The broker's open sessions (#3434), each as `session_open` returned it. `session` picks one by its id, open or ended (#5467; `session_not_found` when the broker has none of that id), and `owner`, `label`, `state` and `device` those that match exactly (#5516; `label` ending in `*` matches what it starts, `owner` the client's or the lease's); \
+         `state: closed` or `failed` lists ended ones. An ended session also has what its `session_close` answered (released, reset, clean, reset_reason, ...). `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
     ),
     (
         "a11y_tree",
@@ -3207,6 +3256,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts \
          {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the \
          memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); \
+         on a device with an open broker session it is the session's, kept with it and gone when it ends (#5512); \
          `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
     ),
     (
@@ -4521,6 +4571,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_status",
+    "session_watch",
     "sessions",
     // Emulators are followed; a simulator is here when a session lost it (#2469).
     "device_incidents",
@@ -4541,6 +4593,10 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // A prototype spec as an APK, made on the host; no device (`prototype_stamp.rs`, #4050).
+    "prototype_stamp",
+    // An AVD to another AVD home (#5613).
+    "relocate",
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
     // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).
@@ -4735,7 +4791,7 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
 /// The simulators [`resolve`] and [`ios_device_exists`] select from: the host's, or under test the
 /// session's `fake_simulators` when a test sets them. Listing the host's asks the simulator
 /// service, which on a busy CI Mac can take past a test's timeout (#4141).
-fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+pub(crate) fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
     #[cfg(test)]
     if let Some(sims) = &s.fake_simulators {
         return Ok(sims.clone());
@@ -5027,6 +5083,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     // A parameter the method doesn't take is refused with the nearest one it does (#4204), and one
     // of the wrong type with the type it takes (#4846).
     crate::schema::check_params(method, p)?;
+    // Nor does one that would write to a drive that isn't mounted (#5615).
+    crate::drives::check(method)?;
     // A method a physical Android device can't do is refused with its reason (#3347).
     crate::physical::refuse(s, method, p)?;
     // A call that carries a broker session's owner keeps the session while it runs, its wait for the
@@ -5056,8 +5114,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let prior = ensure_unparked(s, method, p, passive)?;
     // Under a lease, a journaled setter's prior is read first and recorded once it worked (#2462).
     let journaled = crate::journal::before(s, method, p);
-    let result =
-        routed_around(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
+    let result = routed_around(s, method, p)
+        .map_err(|e| crate::drives::explain(explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home()))));
     crate::journal::after(s, journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
@@ -6477,7 +6535,7 @@ fn undo_made(s: &mut Session, method: &str, result: &Value) -> String {
 
 /// The long methods (past admission) a watched call reports the phases of, and stops before
 /// starting when canceled. Their work can't be interrupted from here once it runs.
-const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "mem_leaks", "mem_heap"];
+const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "relocate", "mem_leaks", "mem_heap"];
 
 /// What a long method is doing, and what it has done, in a step's message.
 fn phase_words(method: &str) -> (&'static str, &'static str) {
@@ -6491,6 +6549,7 @@ fn phase_words(method: &str) -> (&'static str, &'static str) {
         "shutdown" => ("shutting down", "shut down"),
         "export" => ("exporting", "exported"),
         "import" => ("importing", "imported"),
+        "relocate" => ("moving", "moved"),
         "mem_leaks" => ("finding the leaks of", "found the leaks of"),
         "mem_heap" => ("reading the heap of", "read the heap of"),
         _ => ("running", "ran"),
@@ -6505,7 +6564,7 @@ fn subject(method: &str, p: &Value) -> String {
         "create" => get("name").to_owned(),
         "clone" => format!("{device} as {}", get("name")),
         "install" => format!("{} on {device}", get("path")),
-        "export" => format!("{device} to {}", get("to")),
+        "export" | "relocate" => format!("{device} to {}", get("to")),
         "import" => format!("{} as {}", get("from"), get("name")),
         "mem_leaks" | "mem_heap" => match (crate::params::app_param(p), p.get("pid").and_then(Value::as_u64)) {
             (Some(app), _) => format!("{app} on {device}"),
@@ -6726,6 +6785,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Turns a prototype spec into code on the host; no device (#2533).
         m if crate::prototype_export::is_method(m) => crate::prototype_export::call(p),
+        m if crate::prototype_stamp::is_method(m) => crate::prototype_stamp::call(p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // Reads a device through existing read methods; no device when every check is an answer (#2563).
@@ -7038,6 +7098,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        // Finds `device` itself: a move being finished has taken it out of the listing (#5613).
+        "relocate" => crate::relocate::call(s, p),
         // Name no device: the device set's goldens (#1100).
         "golden_ensure" | "golden_list" => {
             if opt_platform(p)? == Some(Platform::Android) {
@@ -9681,7 +9743,7 @@ pub(crate) mod tests {
         assert_eq!((android["verdict"].as_str(), android["admissible"].as_u64()), (Some("admit"), Some(10)), "{android}");
         assert_eq!(
             call(&mut a, "farm_ceiling", &json!({})).expect("read"),
-            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "android_boots": null, "ios_boots": null, "by_form_factor": {}})
+            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "android_boots": null, "ios_boots": null, "sleep_hold": "auto", "by_form_factor": {}})
         );
         // Set by one client, read and applied by the other.
         assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set")["ceiling"], 3);
@@ -9737,8 +9799,34 @@ pub(crate) mod tests {
             .map(|h| json!([h["form_factor"], h["booted"], h["held"], h["reusable"]]))
             .collect();
         assert_eq!(json!(counts), json!([["phone", 3, 2, 1], ["watch", 1, 0, 1]]));
+        // For a client limited to one of them, the counts are of that one.
+        let mine = call(&mut s, "farm_status", &json!({crate::WITHIN: {"devices": ["farm-lease-b"]}})).expect("status");
+        let android: Vec<_> = mine["headroom"].as_array().into_iter().flatten().filter(|h| h["platform"] == "android").collect();
+        assert_eq!(android.len(), 1, "no watch of its own: {mine}");
+        assert_eq!((&android[0]["booted"], &android[0]["held"], &android[0]["reusable"]), (&json!(1), &json!(1), &json!(0)));
         crate::lease::act_in_test("release", "farm-lease-a", "session:ses_1");
         crate::lease::act_in_test("release", "farm-lease-b", "alice");
+    }
+
+    /// `by_form_factor` is a map, with whatever form factors have a limit (#5635).
+    #[test]
+    fn farm_ceilings_replies_and_parameters_fit_its_published_schemas() {
+        let dir = farm_dir("ceiling-schema");
+        let mut s = Session { fake_farm_dir: Some(dir.to_path_buf()), ..Session::default() };
+        let output = crate::outputs::output_schema("farm_ceiling").expect("an output schema");
+        let input = crate::schema::input_schema("farm_ceiling").expect("an input schema");
+        for (p, limits) in [
+            (json!({}), json!({})),
+            (json!({"by_form_factor": {"tablet": 1, "phone": 2}}), json!({"tablet": 1, "phone": 2})),
+            (json!({"by_form_factor": {"tablet": 0}}), json!({"phone": 2})),
+        ] {
+            assert!(crate::outputs::conforms(&input, &p), "{p} against {input}");
+            let reply = call(&mut s, "farm_ceiling", &p).expect("farm_ceiling");
+            assert_eq!(reply["by_form_factor"], limits);
+            assert!(crate::outputs::conforms(&output, &reply), "{reply} against {output}");
+        }
+        assert!(!crate::outputs::conforms(&input, &json!({"by_form_factor": "tablet"})), "text was never taken");
+        assert!(!crate::outputs::conforms(&output, &json!({"by_form_factor": {"tablet": "one"}})));
     }
 
     #[test]
@@ -10944,6 +11032,8 @@ pub(crate) mod tests {
             "reset" => vec![("action", json!("forget"))],
             // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
             "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
+            // An invalid spec, so no app is made and no key.
+            "prototype_stamp" => vec![("spec", json!({"id": 3}))],
             "prototype_export" => vec![("spec", json!({"id": 3})), ("format", json!("compose"))],
             // The shipped clips and the benchmarks file: the call reads files, so it needs ones that exist.
             "demo_list" => vec![
@@ -10961,7 +11051,7 @@ pub(crate) mod tests {
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
             // A requirement no device matches, refused before the broker's store is written.
             "session_open" => vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))],
-            "session_close" | "session_heartbeat" => vec![("session", json!("nosuchsession"))],
+            "session_close" | "session_heartbeat" | "session_status" => vec![("session", json!("nosuchsession"))],
             // `bundle_id`, and `kind` for a request: no app is connected to the channel.
             "sdk_capabilities" => vec![("bundle_id", json!("com.example.app"))],
             "sdk_request" => vec![("bundle_id", json!("com.example.app")), ("kind", json!("screen_identity"))],
@@ -11081,6 +11171,14 @@ pub(crate) mod tests {
             "every parameter is optional and it reads through the settings agent, which the shared fake adb can't run: android_resources.rs runs it on a fake guest",
         ),
         ("erase", "refuses a running device, and reads no parameters"),
+        (
+            "session_open",
+            "every parameter is optional (`requirements` only for a reissue) and its answer depends on the host's load: session_broker/tests.rs drives its parameters on a fake host",
+        ),
+        (
+            "session_status",
+            "names no device and reads one session, which must exist: session_broker/tests.rs runs it on sessions it opened",
+        ),
         (
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",

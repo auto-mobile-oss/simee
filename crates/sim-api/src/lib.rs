@@ -103,6 +103,7 @@ mod contrast;
 mod db;
 mod devtools;
 mod doctor;
+mod drives;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
@@ -158,6 +159,7 @@ mod pool_runner;
 mod pool_timer;
 mod prototype;
 mod prototype_export;
+mod prototype_stamp;
 mod ready;
 mod record_calls;
 mod record_touches;
@@ -225,6 +227,7 @@ mod procgroup;
 pub(crate) use sim_api_core::progress;
 mod record;
 mod refuse_early;
+mod relocate;
 mod route;
 pub mod scene;
 mod scene_layout;
@@ -245,6 +248,7 @@ pub mod shutdown;
 mod shutdown_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod signposts;
+mod sleep_hold;
 mod startup;
 // A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
 #[cfg(unix)]
@@ -329,6 +333,17 @@ pub use sim_camera::device::DeviceKind;
 /// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
+
+/// A parameter `session_open`, `plan_runs` and `farm_status` take from the MCP server for a client
+/// limited to some devices: `{devices: [id], create?: bool}`, the only devices the session may take (and
+/// whether it may make one), whose runs count or that `headroom` counts. It only narrows a call; no schema lists it.
+pub const WITHIN: &str = "_within";
+
+/// How `pools {name}` and `pool_delete` answer for a pool that isn't there.
+pub const NO_POOL: &str = "no pool `";
+
+/// What the lease owner of a broker session starts with; the session's id follows.
+pub const SESSION_OWNER: &str = session_broker::OWNER;
 
 /// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
 pub use failure::RECORDING_HINT;
@@ -1166,10 +1181,11 @@ pub(crate) fn holds_across_calls() -> bool {
 pub use call_log::heartbeat as log_heartbeat;
 
 /// Releases broker sessions when their time is up, from now on: whichever process opened them, for
-/// as long as this one runs (#5119). [`serve`] and [`serve_in_background`] call it; an MCP server
+/// as long as this one runs (#5119), and keeps the host awake while a device is in use (#5563). [`serve`] and [`serve_in_background`] call it; an MCP server
 /// calls it for itself.
 pub fn watch_sessions() {
     session_broker::watch_sessions();
+    sleep_hold::start();
 }
 
 #[cfg(test)]

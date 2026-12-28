@@ -75,7 +75,8 @@ pub(crate) fn bind(session: &str, backend: Arc<dyn Backend>, base: &Safety, ever
         .find(|s| s["session"] == session)
         .ok_or_else(|| coded("session_ended", format!("session `{session}` isn't open: `sessions` lists those that are")))?;
     let device = row["device"].as_str().ok_or("`sessions` doesn't say the session's device")?;
-    let owner = row["owner"].as_str().ok_or("`sessions` doesn't say the session's owner")?;
+    // The lease's: the session's own `owner` may be a name its client picked.
+    let owner = row["lease"]["owner"].as_str().or(row["owner"].as_str()).ok_or("`sessions` doesn't say the session's owner")?;
     confinable(&base.default_policy(), device)?;
     let safety = base.narrowed(|policy: &mut ClientPolicy| {
         let allowed = confinable(policy, device).is_ok();
@@ -88,7 +89,7 @@ pub(crate) fn bind(session: &str, backend: Arc<dyn Backend>, base: &Safety, ever
     let ended = Arc::new(OnceLock::new());
     let keeper = Keeper::new(backend.clone(), every);
     let told = ended.clone();
-    keeper.hold(session, move |why| {
+    keeper.hold(session, row, move |why| {
         let _ = told.set(why.to_owned());
     });
     Ok(Binding {

@@ -3253,6 +3253,7 @@ dependencies = [
  "simee-netshape",
  "simee-winpipe",
  "toml_edit",
+ "zip",
 ]
 
 [[package]]
@@ -3584,6 +3585,7 @@ dependencies = [
  "simee-emu-ext4",
  "simee-emu-hvf",
  "simee-emu-proto",
+ "simee-emu-sparse",
  "simee-winpipe",
  "thiserror 2.0.21",
 ]

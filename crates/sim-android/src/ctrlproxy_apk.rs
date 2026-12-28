@@ -151,12 +151,12 @@ fn curl_path() -> PathBuf {
 
 fn curl(url: &str, to: &Path, proto: &str) -> Result<(), String> {
     let curl = curl_path();
-    let status = std::process::Command::new(&curl)
-        .args(["-fsSL", "--retry", "3", "--proto", proto, "--proto-redir", "=https", "-o"])
-        .arg(to)
-        .arg(url)
-        .status()
-        .map_err(|e| format!("running {}: {e}", curl.display()))?;
+    let command = || {
+        let mut cmd = std::process::Command::new(&curl);
+        cmd.args(["-fsSL", "--proto", proto, "--proto-redir", "=https", "-o"]).arg(to).arg(url);
+        cmd
+    };
+    let status = sim_core::curl_retry::run(command).map_err(|e| format!("running {}: {e}", curl.display()))?;
     if status.success() { Ok(()) } else { Err(format!("downloading {url} failed ({status})")) }
 }
 

@@ -4,6 +4,7 @@
 //! `<name>.avd/config.ini`, the system image directory) so existing AVDs boot unchanged.
 
 pub mod adbkey;
+pub mod app_key;
 pub mod balloon_driver;
 mod bootconfig;
 pub mod bundle;
@@ -21,6 +22,7 @@ mod ini;
 pub mod init_wait;
 pub mod private;
 pub mod ramdisk_props;
+pub mod relocate;
 pub mod sdk_device;
 pub mod slow_guest;
 pub mod stock_scan;
@@ -30,6 +32,7 @@ pub mod system_ca;
 pub mod testing;
 pub mod unmodified;
 pub mod vendor_fix;
+pub mod volume;
 pub mod watch_adb;
 
 use std::collections::BTreeMap;
@@ -392,7 +395,13 @@ impl Env {
     }
 
     pub fn load(&self, name: &str) -> Result<Avd> {
-        self.load_in(name, self.content_dir(name)?)
+        let dir = self.content_dir(name)?;
+        if !dir.is_dir()
+            && let Some(m) = sim_core::mounts::missing(&dir)
+        {
+            return Err(Error::Config(m.error(&format!("AVD `{name}`"))));
+        }
+        self.load_in(name, dir)
     }
 
     /// [`Env::load`] for an AVD whose directory the caller resolved ([`Env::content_dir`]).
@@ -1505,7 +1514,31 @@ pub struct Running {
     pub simee: bool,
 }
 
+/// Where emu process `pid` says that it is writing its disks out: beside its advertisement, whose
+/// readers look at `pid_*.ini` only.
+fn writing_mark(dir: &Path, pid: i32) -> PathBuf {
+    dir.join(format!("pid_{pid}.writing"))
+}
+
+/// Says that this emu, whose machine has stopped, is writing its disks out, or that it is done (#5616). Best
+/// effort: without the mark a client waits its usual time.
+pub fn mark_writing_out(writing: bool) {
+    if let (Some(dir), Ok(pid)) = (running_dir(), i32::try_from(std::process::id())) {
+        set_writing_out(&dir, pid, writing);
+    }
+}
+
+fn set_writing_out(dir: &Path, pid: i32, writing: bool) {
+    let mark = writing_mark(dir, pid);
+    let _ = if writing { std::fs::write(mark, "") } else { std::fs::remove_file(mark) };
+}
+
 impl Running {
+    /// Whether it has stopped and is writing its disks out, which a slow drive may take minutes for.
+    pub fn writing_out(&self) -> bool {
+        self.simee && self.alive() && running_dir().is_some_and(|dir| writing_mark(&dir, self.pid).exists())
+    }
+
     /// Which emulator runs it: `simee` or `stock`.
     pub fn emulator(&self) -> &'static str {
         if self.simee { "simee" } else { "stock" }
@@ -1806,6 +1839,18 @@ mod tests {
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
         let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
         move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn an_emu_that_writes_its_disks_out_says_so_beside_its_advertisement() {
+        let dir = std::env::temp_dir().join(format!("emu-avd-writing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        set_writing_out(&dir, 7, true);
+        assert!(writing_mark(&dir, 7).exists());
+        assert!(Running::parse("pid_7.writing", "").is_none(), "not an advertisement");
+        set_writing_out(&dir, 7, false);
+        assert!(!writing_mark(&dir, 7).exists());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
