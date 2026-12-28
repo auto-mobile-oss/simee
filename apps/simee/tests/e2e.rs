@@ -945,7 +945,10 @@ fn playground_notifications_are_found_opened_answered_and_cleared() {
     let env = json!({"PLAYGROUND_INITIAL_TAB": "demos", "PLAYGROUND_DEEP_LINK": "notifications"});
     call("launch", json!({"bundle_id": APP, "restart": true, "env": env}));
     let _restore = Restore(udid.clone());
-    call("tap", json!({"selector": {"elementId": "notifications_clear"}, "search_ms": 20_000}));
+    // The app's first launch on a new simulator takes a while on a busy host.
+    let up = call("wait_for", json!({"selector": {"elementId": "notifications_clear"}, "timeout_ms": 60_000}));
+    assert_eq!(up["matched"], true, "{up}");
+    call("tap", json!({"selector": {"elementId": "notifications_clear"}}));
     call("tap", json!({"selector": {"elementId": "notifications_post_plain"}, "search_ms": 10_000}));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while call("wait_for", json!({"for": "text_equals", "text": "Posted: plain", "timeout_ms": 500}))["matched"] != true {
