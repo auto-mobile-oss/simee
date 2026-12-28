@@ -197,6 +197,8 @@ What this doesn't do yet:
 | `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |
 | `assets` | images, fonts, shaders, video, audio, captions | images, video, audio, captions |
 
+Prototypes on iOS have been checked on iOS 27.2 simulators only.
+
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
 
