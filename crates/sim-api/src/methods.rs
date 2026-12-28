@@ -830,6 +830,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          many), killed (of those, by SIGKILL)",
     ),
     (
+        "shutdown_all",
+        "within_s?, force?, platform?; Android: sync?; iOS: set?",
+        "Shut every running device of this host down at once and say what became of each, within within_s (10-3600, default 90). \
+         A device a session or a lease holds, and one the stock emulator runs, is left running and named with its reason; force: \
+         true stops those too. Physical and hosted devices are never touched. Answers {devices, stopped, left, stopping, failed, \
+         within_s, ok}, each device {udid, name, platform, state: stopped|left|stopping|failed, ...}. Nothing is killed: one not \
+         down at the limit is `stopping` (writing: true while its emulator writes its disks out), goes on stopping by itself, and \
+         makes ok false. sync as `shutdown`'s. A running server's pools boot their warm devices again within 30 s: stop the server \
+         first (docs/farm.md). Needs no device",
+    ),
+    (
         "erase",
         "device; iOS: backend?(auto|native|stock), set?",
         "Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in \
@@ -4328,6 +4339,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "app_export",
     "app_import",
     "shutdown",
+    "shutdown_all",
     // Device state, on Android over adb and the AVD's disks (#418).
     "erase",
     // A device back at its baseline in place (#2464).
@@ -6207,7 +6219,7 @@ trait Booter: Send + Sync + 'static {
 }
 
 #[derive(Clone)]
-struct Fleet {
+pub(crate) struct Fleet {
     android: sim_android::Android,
     /// The caller's iOS device set: a thread's own session works in it, not the default set.
     ios_set: Result<Option<String>, String>,
@@ -6218,7 +6230,7 @@ struct Fleet {
 }
 
 impl Fleet {
-    fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
+    pub(crate) fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
         std::sync::Arc::new(Fleet {
             android: s.android.backend().clone(),
             ios_set: s.ios.set(),
@@ -6227,7 +6239,11 @@ impl Fleet {
         })
     }
 
-    fn session(&self) -> Session {
+    pub(crate) fn android(&self) -> &sim_android::Android {
+        &self.android
+    }
+
+    pub(crate) fn session(&self) -> Session {
         let mut s = Session::with_android(self.android.clone());
         s.ios.use_set(self.ios_set.clone());
         s.android.check_guest = self.check_guest;
@@ -6861,6 +6877,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         "ready" => crate::ready::call(s),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
+        // Lists the devices and shuts each down through the table; names none itself (#5618).
+        m if crate::shutdown_all::is_method(m) => crate::shutdown_all::call(s, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
         m if crate::journal::is_method(m) => crate::journal::call(s, m, p),
         // Records what it replaces under a lease, put back when the lease ends (#2463).
@@ -11382,6 +11400,7 @@ pub(crate) mod tests {
             "wants a `device`, an `output` and a `script` or a `demo`, and renders frames on a clock: scene_record/tests.rs runs it",
         ),
         ("shutdown", "signals the advertised process, which is this one"),
+        ("shutdown_all", "signals the advertised processes, this one among them: shutdown_all.rs runs it on ones that exit"),
         ("delete", "refuses a running device before it reads parameters"),
         ("create", "its required parameters depend on `platform`, and it creates a device"),
         ("clone", "creates a device from a golden that has booted"),

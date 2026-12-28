@@ -428,8 +428,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "export" => Danger,
         // The old directory goes once the copy is checked. Without `dry_run: false` it plans (`call_effect`).
         "relocate" => Destroy,
-        "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
-        | "defaults_write" | "app_import" => Destroy,
+        "delete" | "erase" | "shutdown" | "shutdown_all" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container"
+        | "write" | "defaults_write" | "app_import" => Destroy,
         // A device back at its baseline (#2464): uninstalls apps and clears their data; `status` only reads.
         "reset" | "device_snapshot" => Destroy,
         _ => return None,
@@ -810,8 +810,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "tooling_install" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
         | "tooling_xcode" | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "relocate" | "export" | "import" | "shutdown" | "erase" | "reset"
-        | "device_snapshot" | "info" | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "relocate" | "export" | "import" | "shutdown" | "shutdown_all" | "erase"
+        | "reset" | "device_snapshot" | "info" | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
