@@ -607,6 +607,7 @@ pub fn boot(
             // sampled, nor can those of simee's own CPU yet, so `clock` and `profile start` say so there.
             clock: if matches!(board, Board::Own(_)) { inst.clock.clone() } else { Default::default() },
             profiler: if matches!(board, Board::Own(_)) { inst.profiler.clone() } else { Default::default() },
+            disk_waits: inst.disk_waits.clone(),
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;

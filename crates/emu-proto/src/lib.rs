@@ -2,6 +2,7 @@
 //! `sim_core::vhal` still names them). Nothing here uses anything in `simee-core`.
 
 pub mod adb_wire;
+pub mod disk_wait;
 pub mod frame_trace;
 pub mod grpc;
 pub mod guest_time;

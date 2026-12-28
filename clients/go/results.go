@@ -2979,14 +2979,23 @@ type IncreaseContrastResult struct {
 
 // InfoResult is part of a result.
 type InfoResult struct {
-	AvdDir      *string        `json:"avd_dir,omitzero"`
-	DataPath    *string        `json:"data_path,omitzero"`
-	Device      Device         `json:"device"`
-	Input       map[string]any `json:"input,omitzero"`
-	Profile     *Profile       `json:"profile,omitzero"`
-	Running     map[string]any `json:"running,omitzero"`
-	RuntimeRoot *string        `json:"runtime_root,omitzero"`
-	SystemImage *string        `json:"system_image,omitzero"`
+	AvdDir      *string                  `json:"avd_dir,omitzero"`
+	DataPath    *string                  `json:"data_path,omitzero"`
+	Device      Device                   `json:"device"`
+	DiskFull    []InfoResultDiskFullItem `json:"disk_full,omitzero"`
+	Input       map[string]any           `json:"input,omitzero"`
+	Profile     *Profile                 `json:"profile,omitzero"`
+	Running     map[string]any           `json:"running,omitzero"`
+	RuntimeRoot *string                  `json:"runtime_root,omitzero"`
+	SystemImage *string                  `json:"system_image,omitzero"`
+}
+
+// InfoResultDiskFullItem is part of a result.
+type InfoResultDiskFullItem struct {
+	Disk    string  `json:"disk"`
+	Image   string  `json:"image"`
+	Seconds float64 `json:"seconds"`
+	Writes  float64 `json:"writes"`
 }
 
 // InspectCaResult is part of a result.

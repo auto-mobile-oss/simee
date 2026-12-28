@@ -2999,11 +2999,19 @@ class _InfoResult(TypedDict):
 class InfoResult(_InfoResult, total=False):
     avd_dir: Optional[str]
     data_path: str
+    disk_full: List[InfoResultDiskFullItem]
     input: Optional[Dict[str, Any]]
     profile: Optional[Profile]
     running: Optional[Dict[str, Any]]
     runtime_root: Optional[str]
     system_image: Optional[str]
+
+
+class InfoResultDiskFullItem(TypedDict):
+    disk: str
+    image: str
+    seconds: float
+    writes: float
 
 
 class _InspectCaResult(TypedDict):

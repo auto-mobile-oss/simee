@@ -70,6 +70,8 @@ pub struct ConsoleInfo {
     /// The whole-system profiler (`profile`), and the directory its profiles are written to
     /// (`<avd>/simee/`; `None`: nowhere to write, so `profile start` refuses).
     pub profiler: Arc<emu_vmm::profile::hub::Hub>,
+    /// Disks whose writes wait for space on the host (`disk status`).
+    pub disk_waits: Arc<emu_vmm::virtio::blk::Waits>,
     pub profile_dir: Option<std::path::PathBuf>,
 }
 
@@ -258,6 +260,20 @@ fn avd_snapshot(words: &[&str]) -> String {
         [name, ..] if sim_core::console::is_snapshot_delete(name) => "OK".into(),
         _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
     }
+}
+
+/// simee extension: `disk status`, a line for each disk whose writes wait because the host has no
+/// space left (#5615), as [`emu_proto::disk_wait::DiskWait`] writes it; none when none waits.
+fn disk(info: &ConsoleInfo, words: &[&str]) -> String {
+    if words != ["status"] {
+        return "KO: usage: disk status".into();
+    }
+    let line = |(disk, w): (String, emu_vmm::virtio::blk::Wait)| {
+        let image = w.image.display().to_string();
+        emu_proto::disk_wait::DiskWait { disk, writes: w.writes as u64, seconds: w.since.elapsed().as_secs(), image }.to_line()
+    };
+    let lines: String = info.disk_waits.list().into_iter().map(|w| line(w) + "\r\n").collect();
+    lines + "OK"
 }
 
 /// simee extension (stock has no console command for guest time; #187): `clock status`,
@@ -1042,6 +1058,7 @@ const HELP: &[(&str, &str)] = &[
     ("camera", "list or relink the back and front cameras' sources (simee)"),
     ("memory", "host RSS, guest free memory, balloon size; memory target <MiB> sizes the balloon (simee)"),
     ("clock", "freeze, resume, step or change the rate of guest time; clock status (simee)"),
+    ("disk", "disk status: the disks whose writes wait for space on the host (simee)"),
     ("profile", "sample every vCPU's stack from the hypervisor: profile start|status|stop (simee)"),
 ];
 
@@ -1520,6 +1537,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "proxy" if matches!(words, [_, "set", _, ..]) => proxy(info, Some(words[2])),
         "redir" => redir(info, &words[1..]),
         "clock" => clock(info, &words[1..]),
+        "disk" => disk(info, &words[1..]),
         "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
         // simee, #2524: the words and the answer are `sim_core::ble_console`'s.
@@ -1964,6 +1982,7 @@ mod tests {
             rotation_unknown: false,
             clock: Default::default(),
             profiler: Arc::default(),
+            disk_waits: Arc::default(),
             profile_dir: Some(std::env::temp_dir()),
         }
     }
