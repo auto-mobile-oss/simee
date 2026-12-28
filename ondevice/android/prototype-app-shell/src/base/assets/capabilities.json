@@ -45,6 +45,7 @@
     "prototype_platform_clipboard_v1",
     "prototype_platform_device_v1",
     "prototype_platform_location_v1",
+    "prototype_platform_media_v1",
     "prototype_platform_namespace_v1",
     "prototype_platform_notifications_v1",
     "prototype_platform_permissions_v1",

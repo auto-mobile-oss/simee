@@ -10,12 +10,14 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototy
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePermissionsModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeShaderCapabilities
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
+import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
 
 /**
  * The platform modules the disposable shell registers (#14184). The caller owns the result and
@@ -32,6 +34,7 @@ fun appShellPlatform(activity: ComponentActivity): PrototypePlatform =
       PrototypeNotificationsModule(AndroidNotificationSource(activity)),
       PrototypePermissionsModule(AndroidPermissionsSource(activity)),
       PrototypeSecureStorageModule.fileBacked(activity),
+      PrototypeMediaModule(Media3PrototypeVideoEngine(activity), apkMediaFiles(activity.assets)),
       PrototypeShareModule(AndroidShareSheet(activity)),
     ),
   )

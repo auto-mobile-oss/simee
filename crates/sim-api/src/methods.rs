@@ -1481,7 +1481,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a \
          browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it \
          needs path, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB) and also returns frame, \
-         icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. Not yet: a live preview",
+         icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. `prototype {action: serve}` is a page that follows a shown prototype",
     ),
     (
         "prototype_stamp",
@@ -1526,14 +1526,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk, activity?, steps?, strict?, timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+        "apk, activity?, steps?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
-         steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, error?}. \
+         steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. \
-         The app's code runs as this user with no sandbox round it: run only APKs you trust. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (macOS only so far, through sandbox-exec; not on Linux yet). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
     ),
     (
@@ -1601,7 +1601,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "session_open",
-        "requirements?, timeout_s?, admission?(wait|refuse), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, label?, owner?:str, request_id?:str, reissue?:bool",
+        "requirements?, timeout_s?, admission?(wait|refuse), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
          lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
@@ -1615,6 +1615,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          says which: `created` (the device was made for this session), `recorded` (it had one), `admission` (taken now from a device that was here already; `unverified: true` when no `state` was restored first, since whatever earlier users left on it is then in the baseline) or `no_baseline` with the `error` \
          (it couldn't be taken: the session goes on, and its close can't reset the device). `reset {action: capture}` records another. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?, owner_gone_s?} \
          and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `label` and `owner` (1-128 characters each, #5516) are names the client finds its sessions by: `sessions` filters on them, and they come back here, there and in the receipt. They give no right to the device: the calls in the session carry `lease.owner` (`session:<id>`), which `owner` also is when the client named none. An `owner` that starts with `session:` is a caller's own session, and names nothing. \
+         `system_alert_policy` {mode, match?} (#5512) is the session's answer to system alerts, as the method of that name takes it: it applies to the actions on the device while the session is open, in every process and after a restart, and ends with it. \
          `request_id` (#5478) makes a retry after a lost reply safe: the same id with the same parameters returns the session it opened (`replayed: true`), also after a server restart, and waits for an open of it that is under way; with other parameters it is `request_id_conflict`, and once its session ended, `session_ended`. An open that failed opened nothing, so its id may be tried again. \
          `reissue: true` with only the `request_id` returns that session and never opens one (`session_not_found`); `requirements` is needed otherwise. Either way a scoped `mcp` token is replaced by a new one. The id is a credential: at least 122 random bits (a version 4 UUID, or 26 random base32 characters), else `invalid_request_id`; only its digest is kept, and nothing shows it. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false)} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
          Not yet: an app that was installed already and is updated from its path keeps the update. Android and iOS",
@@ -1799,15 +1800,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "open_url",
-        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
-        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
+        "device, url, bundle_id?, secret?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
+        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". \
+         secret: only its host is logged",
     ),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
          allow_destructive_recovery?; iOS: set?",
         "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build \
-         ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. \
+         ({skipped, reason}); reset_data clears its data too, and with `existing` (an installed app's id) needs no build. signing_sha256: the certificates it must have. \
          allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
     ),
     (
@@ -2134,9 +2136,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A content provider's rows (#2476).
     (
         "content",
-        "device, action(query|insert|update|delete|call), uri, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
+        "device, action(query|insert|update|delete|call), uri, secret?, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
         "Query, insert into, update, delete from or call a content provider, for the system user or `user` (an id or current). \
-         uri is content://authority[/path]. query takes projection (a list of column names), \
+         uri is content://authority[/path]; secret as open_url's. query takes projection (a list of column names), \
          where (a SQL selection) and sort, and returns {columns, count, rows: [{column: string|null}]}: every value is a string \
          as `content` prints it (a blob is BLOB) and NULL is null; on stock, which reads the printed text, give projection when \
          a value may contain `, name=`, which without it reads as the next column (native keeps each row whole). insert takes values (name to string, number, boolean or null; a whole number past \
@@ -2365,7 +2367,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish|media), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, mock_backends?, backend_id?, definition?, since?, room?, frame?, op?(list|pull|inject|remove), files?, into?, item?, path?, backend?(auto|native|stock); iOS: set?",
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish|media|serve|stop), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, mock_backends?, backend_id?, definition?, since?, room?, frame?, op?(list|pull|inject|remove), files?, into?, item?, path?, backend?(auto|native|stock); iOS: set?",
         "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket \
          (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent \
          in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file \
@@ -2399,7 +2401,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          {backend_id: definition}, defined first. backend_log (backend_id, since?): {backend_log}, the requests and room frames seen, the latest 200. publish (backend_id, room, frame) \
          speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. media (#4055): op on the device media items of the shown prototype id (what an answered pick or capture gave it; each has a media: id the device mints, and \
          goes with the prototype). list: {items}. pull: item (its id, or its thumbnail id) and path, written byte for byte: {bytes, sha256}. inject: files (as for a pick), and into, a /data pointer the one item, or the list, is written \
-         to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. serve (id?): a web page of the device's prototypes in this process, on 127.0.0.1 behind a random token in its address, \
+         that a browser reloads by itself on each show and patch: {preview: {running, url (the list), page_url (id's), port}}; add &frame=<a prototype_export frame> to page_url for another \
+         device frame. It ends on stop, with this process, or after 30 minutes with no page open. One connection per device, kept between calls; a broken one is reported and dropped, never \
          replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb and simctl \
          have no command for a prototype. Returns {backend_used}",
     ),
@@ -2563,9 +2567,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "intent",
-        "device, action | data | component, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, dry_run?, backend?(auto|native|stock)",
+        "device, action | data | component, secret?, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, dry_run?, backend?(auto|native|stock)",
         "Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, \
-         data or component; bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
+         data or component (secret: data as open_url's); bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
          bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, \
          bool, int, long, float, uri, component, int_array, long_array, float_array, string_array, int_list, long_list, \
          float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; \
@@ -3257,6 +3261,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts \
          {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the \
          memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); \
+         on a device with an open broker session it is the session's, kept with it and gone when it ends (#5512); \
          `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
     ),
     (
@@ -5083,6 +5088,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     // A parameter the method doesn't take is refused with the nearest one it does (#4204), and one
     // of the wrong type with the type it takes (#4846).
     crate::schema::check_params(method, p)?;
+    // Nor does one that would write to a drive that isn't mounted (#5615).
+    crate::drives::check(method)?;
     // A method a physical Android device can't do is refused with its reason (#3347).
     crate::physical::refuse(s, method, p)?;
     // A call that carries a broker session's owner keeps the session while it runs, its wait for the
@@ -5112,8 +5119,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let prior = ensure_unparked(s, method, p, passive)?;
     // Under a lease, a journaled setter's prior is read first and recorded once it worked (#2462).
     let journaled = crate::journal::before(s, method, p);
-    let result =
-        routed_around(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
+    let result = routed_around(s, method, p)
+        .map_err(|e| crate::drives::explain(explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home()))));
     crate::journal::after(s, journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
@@ -6566,7 +6573,7 @@ fn subject(method: &str, p: &Value) -> String {
     match method {
         "create" => get("name").to_owned(),
         "clone" => format!("{device} as {}", get("name")),
-        "install" => format!("{} on {device}", get("path")),
+        "install" => format!("{} on {device}", str_param(p, "existing").unwrap_or_else(|| get("path"))),
         "export" | "relocate" => format!("{device} to {}", get("to")),
         "import" => format!("{} as {}", get("from"), get("name")),
         "mem_leaks" | "mem_heap" => match (crate::params::app_param(p), p.get("pid").and_then(Value::as_u64)) {

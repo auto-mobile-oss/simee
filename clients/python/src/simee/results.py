@@ -2719,6 +2719,7 @@ class _HostAppResult(TypedDict):
     output_truncated: bool
     pid: float
     runtime: HostAppResultRuntime
+    sandboxed: bool
     screen: HostAppResultScreen
     status: Literal["done", "step_failed", "crashed", "not_started", "refused", "timeout", "exit", "crash"]
     steps: List[HostAppResultStepsItem]
@@ -5527,6 +5528,7 @@ class PrototypeResult(_PrototypeResult, total=False):
     path: str
     pin: Optional[Dict[str, Any]]
     pin_error: str
+    preview: PrototypeResultPreview
     prototypes: Union[List[PrototypeResultPrototypesItem], Dict[str, Any]]
     queued: str
     removed: List[str]
@@ -5545,6 +5547,16 @@ class PrototypeResultEvent(TypedDict):
     name: Optional[str]
     payload: Any
     sequence: float
+
+
+class _PrototypeResultPreview(TypedDict):
+    running: bool
+
+
+class PrototypeResultPreview(_PrototypeResultPreview, total=False):
+    page_url: str
+    port: float
+    url: str
 
 
 class PrototypeResultPrototypesItem(TypedDict):
@@ -6738,6 +6750,7 @@ class SessionCloseResult(_SessionCloseResult, total=False):
     reset_error: str
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionCloseResultLease(TypedDict):
@@ -6778,6 +6791,7 @@ class SessionOpenResult(_SessionOpenResult, total=False):
     label: str
     mcp: SessionOpenResultMcp
     replayed: bool
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionOpenResultLease(TypedDict):
@@ -6835,6 +6849,7 @@ class SessionStatusResult(_SessionStatusResult, total=False):
     reset_error: str
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionStatusResult2(TypedDict):
@@ -6907,6 +6922,7 @@ class SessionsResultSessionsItem(_SessionsResultSessionsItem, total=False):
     reset_error: str
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+    system_alert_policy: Dict[str, Any]
 
 
 class SessionsResultSessionsItemLease(TypedDict):

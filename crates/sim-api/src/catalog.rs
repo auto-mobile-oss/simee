@@ -506,6 +506,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "install" && params.get("allow_destructive_recovery").and_then(serde_json::Value::as_bool) == Some(true) {
         return Some(Effect::Destroy);
     }
+    // An installed app's data cleared by its id is `clear_container`'s effect (#5513).
+    if method == "install"
+        && params.get("existing").is_some_and(|v| !v.is_null())
+        && params.get("reset_data").and_then(serde_json::Value::as_bool) == Some(true)
+    {
+        return Some(Effect::Destroy);
+    }
     // `privacy {action: read}` only reads the app's permission states.
     if method == "privacy" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
         return Some(Effect::Read);
@@ -989,6 +996,8 @@ mod tests {
         assert_eq!(call_effect("privacy", &json!({"action": "deny", "service": "camera"})), Some(Effect::Set));
         assert_eq!(call_effect("install", &json!({"path": "/a.apk", "allow_destructive_recovery": true})), Some(Effect::Destroy));
         assert_eq!(call_effect("install", &json!({"path": "/a.apk", "allow_destructive_recovery": false})), effect("install"));
+        assert_eq!(call_effect("install", &json!({"existing": "com.a", "reset_data": true})), Some(Effect::Destroy));
+        assert_eq!(call_effect("install", &json!({"existing": "com.a"})), effect("install"));
         assert_eq!(call_effect("tooling_policy", &json!({})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"download": null})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_policy", &json!({"apply": "never"})), Some(Effect::Set));
