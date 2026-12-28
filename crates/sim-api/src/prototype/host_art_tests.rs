@@ -247,3 +247,25 @@ fn what_an_app_of_its_own_cant_do_is_refused_before_anything_starts() {
     assert!(e.contains("no network"), "{e}");
     assert!(call(&json!({"action": "status", "device": DEVICE, "backend": "stock"})).unwrap_err().contains("no stock path"));
 }
+
+/// The real app, never greeted: its agent gives up after 5 s, and the process ends with it.
+#[test]
+#[ignore = "needs host ART, a system image and a template in SIMEE_PROTOTYPE_TEMPLATE"]
+fn a_real_app_that_is_never_greeted_ends() {
+    let folder = WorkDir::new(&std::env::temp_dir()).unwrap();
+    let apk = folder.0.join("app.apk");
+    let spec = json!({"id": "ungreeted", "window": {"placement": {"type": "fullscreen"}}, "root": {"type": "text", "text": "Hello"}});
+    stamp(&json!({"spec": spec}), &apk).unwrap();
+    let (_ours, theirs) = pair().unwrap();
+    let used = Arc::new(Use { stop: AtomicBool::new(false), calls: AtomicUsize::new(1), last: Mutex::new(Instant::now()) });
+    let (app, _) = start(Stamped { apk, folder, socket: theirs, token: "t".into() }, used.clone()).unwrap();
+    let end = Instant::now() + Duration::from_secs(40);
+    while !app.is_finished() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let ended = app.is_finished();
+    used.stop.store(true, Ordering::SeqCst);
+    let why = app.join().unwrap();
+    assert!(ended, "it still ran after 40 s");
+    assert_eq!(why.as_deref(), Some("it ended by itself"));
+}

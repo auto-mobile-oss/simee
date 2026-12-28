@@ -71,6 +71,8 @@ class Patch(unittest.TestCase):
         answer = {'screen': {'drawn': True, 'first_frame_ms': 7, 'last_frame_ms': 9}}
         samples, arms, _ = bench.report([{'round': 1, 'arm': 's r patch', 'answer': answer, 'patch': spans}])
         self.assertEqual((arms, samples[0]['arm'], samples[0]['value']), (['s r patch'], 's r patch', 10))
+        other = {'round': 1, 'arm': 's r new', 'metric': 'render', 'value': 1}
+        self.assertNotIn('render', bench.table([*samples, other], arms), 'no row for what this case has nothing of')
 
 
 class Analyze(unittest.TestCase):

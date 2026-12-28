@@ -240,9 +240,10 @@ def change(spec, where, number):
 
 def table(samples, arms):
     """Markdown: a row a measure in the order they came, a column an arm, each cell the median and the best."""
+    samples = [s for s in samples if s['arm'] in arms]
     names = []
     for phase in PHASES:
-        names += [phase] + sorted({s['metric'] for s in samples if s['metric'].startswith(phase + ': ')},
+        names += [phase] * any(s['metric'] == phase for s in samples) + sorted({s['metric'] for s in samples if s['metric'].startswith(phase + ': ')},
                                   key=lambda m: -max(s['value'] for s in samples if s['metric'] == m))
     names += [m for m in dict.fromkeys(s['metric'] for s in samples) if m not in names]
     lines = [f'| ms, median (best) | {" | ".join(arms)} |', '| --- |' + ' ---: |' * len(arms)]

@@ -226,7 +226,11 @@ fn run(with: Staying, app: Stamped, used: Arc<Use>) -> Result<JoinHandle<Option<
             if !used.stop.load(Ordering::SeqCst) && used.idle() > IDLE {
                 return Some(format!("no call was about it for {} minutes", IDLE.as_secs() / 60));
             }
-            ended.unwrap_or_else(Some)
+            match ended {
+                // Its agent gave up, or the app itself ended the process.
+                Ok(None) if !used.stop.load(Ordering::SeqCst) => Some("it ended by itself".into()),
+                ended => ended.unwrap_or_else(Some),
+            }
         })
         .map_err(|e| e.to_string())
 }
