@@ -199,7 +199,7 @@ fn the_sessions_windows_are_checked_and_set() {
     assert!(c.env(|_| false).contains(&want));
     assert!(!c.env(|k| k == want.0).contains(&want));
     assert_eq!(c.restart_changes(&HostConfig::default()), ["sessions"]);
-    for (bad, says) in [("idle_s = 1", "idle_s must be 5-3600"), ("idel_s = 60", "sessions.idel_s"), ("idle_s = \"60\"", "whole number")] {
+    for (bad, says) in [("idle_s = 1", "idle_s must be 5-3600"), ("nap_s = 60", "sessions.nap_s"), ("idle_s = \"60\"", "whole number")] {
         let e = parse(&format!("[sessions]\n{bad}")).expect_err(bad);
         assert!(e.contains(says), "{bad}: {e}");
     }

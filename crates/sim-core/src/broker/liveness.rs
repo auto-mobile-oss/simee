@@ -281,7 +281,7 @@ mod tests {
         for (bad, says) in [
             ("idle", "key=seconds"),
             ("idle_s=x", "whole number"),
-            ("idel_s=5", "unknown key `idel_s`"),
+            ("nap_s=5", "unknown key `nap_s`"),
             ("idle_s=3601", "idle_s must be 5-3600"),
             ("owner_gone_s=3", "owner_gone_s must be 4-3600"),
             ("heartbeat_s=5", "at least twice heartbeat_s"),
