@@ -170,6 +170,14 @@ what only got a default answer in place of a system, and exits non-zero unless e
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
 ```
 
+A prototype spec as an installable app of its own, made with no Android SDK or JDK
+([prototype.md](prototype.md#as-an-android-app-of-its-own)). It prints the package, permissions and link scheme:
+
+```bash
+simee prototype-stamp spec.json -o news.apk --label "News" --icon logo --asset logo=logo.png
+simee install <device> news.apk
+```
+
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
 and a server restart. A source is a source id (`qr:TEXT`, `text:TEXT`, `image:PATH`,
 `solid:COLOR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name

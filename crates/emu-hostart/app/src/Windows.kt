@@ -34,10 +34,15 @@ class Windows(private val screen: Rect) {
 
   private val all = HashMap<IBinder, Window>()
 
-  private fun key(client: Any?) = (client as IInterface).asBinder()
+  /** Android 16 removes a window by its binder, 15 by its interface. */
+  private fun key(client: Any?) = client as? IBinder ?: (client as IInterface).asBinder()
 
   fun add(client: Any?, attrs: WindowManager.LayoutParams) {
     all[key(client)] = Window(WindowManager.LayoutParams().apply { copyFrom(attrs) })
+  }
+
+  fun remove(client: Any?) {
+    all -= key(client)
   }
 
   /** [attrs] is null when they are as they were. */

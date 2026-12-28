@@ -3254,6 +3254,7 @@ dependencies = [
  "simee-rtc",
  "simee-winpipe",
  "toml_edit",
+ "zip",
 ]
 
 [[package]]
