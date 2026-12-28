@@ -475,14 +475,14 @@ func TestEveryMethodInTheCheckedInTableHasAMethodAndTheErrorCodesAreItsOwn(t *te
 	}
 	must(t, json.Unmarshal(text, &table))
 	check(t, "codes", ErrorCodes, table.Errors)
-	client := reflect.TypeFor[*Client]()
+	// Which letters are capitals (`OpenURL`) is the generator's own test.
+	client, has := reflect.TypeFor[*Client](), map[string]bool{}
+	for i := range client.NumMethod() {
+		has[strings.ToLower(client.Method(i).Name)] = true
+	}
 	for _, m := range table.Methods {
-		name := ""
-		for _, word := range strings.Split(m.Name, "_") {
-			name += strings.ToUpper(word[:1]) + word[1:]
-		}
-		if _, found := client.MethodByName(name); !found {
-			t.Errorf("no Client.%s", name)
+		if !has[strings.ReplaceAll(m.Name, "_", "")] {
+			t.Errorf("no method of Client for %s", m.Name)
 		}
 	}
 }
