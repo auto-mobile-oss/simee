@@ -6684,22 +6684,52 @@ type NotificationsParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Notifications calls `notifications`: The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one Platforms: Android, iOS.
+// Notifications calls `notifications`: The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one Platforms: Android, iOS.
 func (c *Client) Notifications(ctx context.Context, params NotificationsParams) (result json.RawMessage, err error) {
 	err = c.do(ctx, "notifications", params, params.Extra, true, &result)
 	return result, err
 }
 
+// NotificationsWatchParams is what Client.NotificationsWatch takes.
+type NotificationsWatchParams struct {
+	Device string `json:"device"`
+	// One of "auto", "native", "stock".
+	Backend  *string `json:"backend,omitzero"`
+	BundleId *string `json:"bundle_id,omitzero"`
+	Cursor   *string `json:"cursor,omitzero"`
+	Package  *string `json:"package,omitzero"`
+	// One of "ios", "android".
+	Platform *string `json:"platform,omitzero"`
+	WaitMs   *int    `json:"wait_ms,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// NotificationsWatch calls `notifications_watch`: Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center Platforms: Android.
+func (c *Client) NotificationsWatch(ctx context.Context, params NotificationsWatchParams) (result NotificationsWatchResult, err error) {
+	err = c.do(ctx, "notifications_watch", params, params.Extra, true, &result)
+	return result, err
+}
+
+// FollowNotificationsWatch follows `notifications_watch` until it ends, an error (the last pair) or the loop is left. The first
+// answer says where the feed stands; each later one holds what came since. It has a connection of its
+// own, so the client's other calls go on meanwhile.
+func (c *Client) FollowNotificationsWatch(ctx context.Context, params NotificationsWatchParams) iter.Seq2[NotificationsWatchResult, error] {
+	return follow[NotificationsWatchResult](ctx, c, "notifications_watch", params, params.Extra)
+}
+
 // NotificationParams is what Client.Notification takes.
 type NotificationParams struct {
-	// One of "find", "tap", "dismiss", "reply", "clear_all".
+	// One of "find", "wait", "tap", "dismiss", "reply", "clear_all".
 	Action string `json:"action"`
 	Device string `json:"device"`
+	Absent *bool  `json:"absent,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
 	BundleId *string `json:"bundle_id,omitzero"`
 	Button   *string `json:"button,omitzero"`
 	Contains *string `json:"contains,omitzero"`
+	Cursor   *string `json:"cursor,omitzero"`
 	Key      *string `json:"key,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -6713,7 +6743,7 @@ type NotificationParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Notification calls `notification`: Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find on Android opens nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade Platforms: Android, iOS.
+// Notification calls `notification`: Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait on Android open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade Platforms: Android, iOS.
 func (c *Client) Notification(ctx context.Context, params NotificationParams) (result NotificationResult, err error) {
 	err = c.do(ctx, "notification", params, params.Extra, true, &result)
 	return result, err

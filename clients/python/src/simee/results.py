@@ -4321,10 +4321,12 @@ class NotificationPostResultNotification(TypedDict):
     lines: List[str]
     ongoing: bool
     picture: bool
+    posted_ms: Optional[float]
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+    updated_ms: Optional[float]
 
 
 class NotificationPostResultNotificationEntriesItem(TypedDict):
@@ -4333,14 +4335,16 @@ class NotificationPostResultNotificationEntriesItem(TypedDict):
 
 
 class _NotificationResult(TypedDict):
-    action: Literal["find", "tap", "dismiss", "reply", "clear_all"]
+    action: Literal["find", "wait", "tap", "dismiss", "reply", "clear_all"]
     waited_ms: float
 
 
 class NotificationResult(_NotificationResult, total=False):
+    absent: bool
     backend_used: Literal["native", "stock"]
     button: str
     cleared: List[Dict[str, Any]]
+    cursor: str
     fallback_reason: str
     kept: float
     notification: Dict[str, Any]
@@ -4390,15 +4394,62 @@ class NotificationsResultNotificationsItem(TypedDict):
     lines: List[str]
     ongoing: bool
     picture: bool
+    posted_ms: Optional[float]
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+    updated_ms: Optional[float]
 
 
 class NotificationsResultNotificationsItemEntriesItem(TypedDict):
     sender: Optional[str]
     text: Optional[str]
+
+
+class _NotificationsWatchResult(TypedDict):
+    added: List[NotificationsWatchResultAddedItem]
+    backend_used: Literal["native", "stock"]
+    cursor: str
+    removed: List[NotificationsWatchResultRemovedItem]
+
+
+class NotificationsWatchResult(_NotificationsWatchResult, total=False):
+    fallback_reason: str
+
+
+class NotificationsWatchResultAddedItem(TypedDict):
+    actions: List[str]
+    again: bool
+    big_text: Optional[str]
+    bundle_id: str
+    channel: Optional[str]
+    clearable: bool
+    conversation_title: Optional[str]
+    entries: List[NotificationsWatchResultAddedItemEntriesItem]
+    group_summary: bool
+    id: float
+    importance: Optional[float]
+    key: str
+    lines: List[str]
+    ongoing: bool
+    picture: bool
+    posted_ms: Optional[float]
+    sub_text: Optional[str]
+    tag: Optional[str]
+    text: Optional[str]
+    title: Optional[str]
+    updated_ms: Optional[float]
+
+
+class NotificationsWatchResultAddedItemEntriesItem(TypedDict):
+    sender: Optional[str]
+    text: Optional[str]
+
+
+class NotificationsWatchResultRemovedItem(TypedDict):
+    bundle_id: Optional[str]
+    key: str
 
 
 class NotifyResult(TypedDict):
