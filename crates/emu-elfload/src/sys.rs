@@ -12,7 +12,7 @@ pub type Key = c_ulong;
 pub type AtFork = Option<unsafe extern "C" fn()>;
 
 unsafe extern "C" {
-    fn mmap(at: *mut c_void, size: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
+    pub fn mmap(at: *mut c_void, size: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
     pub fn munmap(at: *mut c_void, size: usize) -> c_int;
     pub fn mprotect(at: *mut c_void, size: usize, protection: c_int) -> c_int;
     pub fn sys_icache_invalidate(at: *mut c_void, size: usize);
@@ -99,6 +99,20 @@ pub struct Entry {
 }
 const _: () = assert!(size_of::<Entry>() == 1048 && std::mem::offset_of!(Entry, name) == 21);
 
+/// `struct flock`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct Lock {
+    pub start: i64,
+    pub length: i64,
+    pub owner: c_int,
+    pub kind: i16,
+    pub from: i16,
+}
+const _: () = assert!(size_of::<Lock>() == 24);
+
+/// What `qsort` and `bsearch` compare with. It is the library's own code, which calls and is called as the host's is.
+type Order = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
 type S = *const c_char;
 type P = *mut c_void;
 
@@ -267,6 +281,83 @@ unsafe extern "C" {
     pub fn pthread_rwlock_tryrdlock(l: P) -> c_int;
     pub fn pthread_rwlock_trywrlock(l: P) -> c_int;
     pub fn pthread_rwlock_unlock(l: P) -> c_int;
+    // What apps' libraries ask for besides C++'s runtime.
+    pub fn acos(a: f64) -> f64;
+    pub fn acosh(a: f64) -> f64;
+    pub fn asin(a: f64) -> f64;
+    pub fn asinh(a: f64) -> f64;
+    pub fn atan(a: f64) -> f64;
+    pub fn atanh(a: f64) -> f64;
+    pub fn ceil(a: f64) -> f64;
+    pub fn cosh(a: f64) -> f64;
+    pub fn erfc(a: f64) -> f64;
+    pub fn exp2(a: f64) -> f64;
+    pub fn expm1(a: f64) -> f64;
+    pub fn fabs(a: f64) -> f64;
+    pub fn floor(a: f64) -> f64;
+    pub fn lgamma(a: f64) -> f64;
+    pub fn log10(a: f64) -> f64;
+    pub fn log2(a: f64) -> f64;
+    pub fn rint(a: f64) -> f64;
+    pub fn round(a: f64) -> f64;
+    pub fn sqrt(a: f64) -> f64;
+    pub fn tanh(a: f64) -> f64;
+    pub fn trunc(a: f64) -> f64;
+    pub fn acosf(a: f32) -> f32;
+    pub fn asinf(a: f32) -> f32;
+    pub fn atanf(a: f32) -> f32;
+    pub fn ceilf(a: f32) -> f32;
+    pub fn cosf(a: f32) -> f32;
+    pub fn exp2f(a: f32) -> f32;
+    pub fn expf(a: f32) -> f32;
+    pub fn expm1f(a: f32) -> f32;
+    pub fn fabsf(a: f32) -> f32;
+    pub fn floorf(a: f32) -> f32;
+    pub fn log10f(a: f32) -> f32;
+    pub fn log2f(a: f32) -> f32;
+    pub fn logf(a: f32) -> f32;
+    pub fn roundf(a: f32) -> f32;
+    pub fn sinf(a: f32) -> f32;
+    pub fn sqrtf(a: f32) -> f32;
+    pub fn tanf(a: f32) -> f32;
+    pub fn truncf(a: f32) -> f32;
+    pub fn atan2f(a: f32, b: f32) -> f32;
+    pub fn fmodf(a: f32, b: f32) -> f32;
+    pub fn hypotf(a: f32, b: f32) -> f32;
+    pub fn powf(a: f32, b: f32) -> f32;
+    pub fn bsearch(key: *const c_void, base: *const c_void, n: usize, size: usize, order: Order) -> P;
+    pub fn qsort(base: P, n: usize, size: usize, order: Order);
+    pub fn strcasecmp(a: S, b: S) -> c_int;
+    pub fn strncasecmp(a: S, b: S, n: usize) -> c_int;
+    pub fn strcat(to: *mut c_char, from: S) -> *mut c_char;
+    pub fn strncat(to: *mut c_char, from: S, n: usize) -> *mut c_char;
+    pub fn strcpy(to: *mut c_char, from: S) -> *mut c_char;
+    pub fn strncpy(to: *mut c_char, from: S, n: usize) -> *mut c_char;
+    pub fn strchr(s: S, c: c_int) -> *mut c_char;
+    pub fn strrchr(s: S, c: c_int) -> *mut c_char;
+    pub fn strspn(s: S, these: S) -> usize;
+    pub fn strcspn(s: S, these: S) -> usize;
+    pub fn strpbrk(s: S, these: S) -> *mut c_char;
+    pub fn strnlen(s: S, n: usize) -> usize;
+    pub fn strtok_r(s: *mut c_char, these: S, at: *mut *mut c_char) -> *mut c_char;
+    pub fn strdup(s: S) -> *mut c_char;
+    pub fn strndup(s: S, n: usize) -> *mut c_char;
+    pub fn memmem(s: *const c_void, n: usize, what: *const c_void, size: usize) -> P;
+    pub fn getpid() -> c_int;
+    pub fn getppid() -> c_int;
+    pub fn geteuid() -> u32;
+    pub fn getgid() -> u32;
+    pub fn getegid() -> u32;
+    pub fn sched_yield() -> c_int;
+    // A `struct tm` is the same on both sides.
+    pub fn mktime(t: P) -> i64;
+    pub fn timegm(t: P) -> i64;
+    pub fn localtime(time: *const i64) -> P;
+    pub fn localtime_r(time: *const i64, to: P) -> P;
+    pub fn gmtime_r(time: *const i64, to: P) -> P;
+    pub fn tzset();
+    pub fn difftime(a: i64, b: i64) -> f64;
+    pub fn poll(files: P, n: u32, milliseconds: c_int) -> c_int;
     static mach_task_self_: u32;
     fn mach_vm_read_overwrite(task: u32, at: u64, size: u64, to: u64, read: *mut u64) -> c_int;
 }

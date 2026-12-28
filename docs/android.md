@@ -2790,8 +2790,9 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   user data first. A power cut before that leaves no device, and the next start runs the first boot
   again; one after it leaves a whole one. `-disk-cache fsync` flushes from the start, and `unsafe`
   never: the disks sync when the machine stops. An `emu` crash loses nothing the guest had written in
-  any mode, as the host's memory outlives it, except that a first boot starts over. Software mode's
-  QEMU can't change its cache mode while it runs, so `auto` is `cache=writeback` there from the start.
+  any mode, as the host's memory outlives it, except that a first boot starts over. Without KVM
+  it is the same on simee's own CPU; only QEMU (`EMU_X86_BOARD=qemu`, or a host that can't run simee's CPU) can't change
+  its cache mode while it runs, so `auto` is `cache=writeback` there from the start.
 - **A flush on macOS is `F_BARRIERFSYNC`.** Plain `fsync` leaves the drive free to write in any order,
   and `F_FULLFSYNC` (`std`'s `sync_all`) empties the drive's cache each time, which made a first boot
   take minutes. A barrier keeps the order, which is what a guest's journal needs. What was synced in

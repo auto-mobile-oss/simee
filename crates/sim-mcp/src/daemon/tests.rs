@@ -111,7 +111,9 @@ fn pid_file_registered_for_the_signal_drain_is_removed_by_it() {
     let dir = Scratch::new("registered");
     let file = PidFile::write(&dir.file(), &record(4242), |_| false).expect("written");
     register(&file);
-    remove_registered();
+    // Not `remove_registered`: it deletes every live session token's file, other tests' too where
+    // they share a process, as under Bazel.
+    remove_registered_pid_file();
     assert!(!dir.file().exists());
     drop(file);
 }

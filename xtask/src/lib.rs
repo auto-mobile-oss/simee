@@ -372,7 +372,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 24] = [
+pub const SHARED_LABELS: [&str; 25] = [
     "script tests",
     "fmt",
     "fmt (desktop)",
@@ -389,6 +389,7 @@ pub const SHARED_LABELS: [&str; 24] = [
     "repo rules",
     "fixture provenance",
     "python client",
+    "python client lint",
     "go client",
     "clippy (transcribe)",
     "tests",
@@ -550,6 +551,14 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("python client", "python3", &["-I", "-m", "unittest", "discover", "-s", "clients/python/tests"]));
     } else {
         steps.push(skip("python client", "python3 not installed"));
+    }
+    // It says so itself when uv isn't installed.
+    if host.os == "windows" {
+        steps.push(skip("python client lint", "its virtual environment is laid out for unix; CI's checks job runs it"));
+    } else if have.bash {
+        steps.push(step("python client lint", "bash", &["scripts/python-client.sh"]));
+    } else {
+        steps.push(skip("python client lint", "bash not installed"));
     }
     // It says so itself when Go isn't installed.
     if host.os == "windows" {

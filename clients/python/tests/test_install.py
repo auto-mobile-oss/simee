@@ -1,10 +1,10 @@
 """Finding, installing and starting simee: against a local file server and a fake `simee`, a shell script in a
 release archive. With SIMEE_E2E_BIN naming a real simee, its directories too."""
+
 import contextlib
 import hashlib
 import http.server
 import io
-import json
 import os
 import signal
 import subprocess
@@ -16,16 +16,17 @@ import time
 import unittest
 import unittest.mock
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "src")
 sys.path.insert(0, SRC)
 sys.path.insert(0, HERE)
 
-import simee  # noqa: E402
-import simee.client  # noqa: E402
-from test_client import FakeServer, fail, ok  # noqa: E402
+from test_client import FakeServer, fail, ok
+
+import simee
+import simee.client
 
 INSTALL = sys.modules["simee.install"]
 TARGET = "x86_64-unknown-linux-gnu"
@@ -52,7 +53,7 @@ def fake_simee(version: str, flags: bool = True) -> bytes:
     ).encode()
 
 
-def member(name: str, data: bytes = b"", **fields: Any) -> Tuple[tarfile.TarInfo, bytes]:
+def member(name: str, data: bytes = b"", **fields: Any) -> tuple[tarfile.TarInfo, bytes]:
     info = tarfile.TarInfo(name)
     info.size = len(data)
     info.mode = 0o755
@@ -61,7 +62,9 @@ def member(name: str, data: bytes = b"", **fields: Any) -> Tuple[tarfile.TarInfo
     return info, data
 
 
-def release(version: str = "9.8.7", extra: Tuple[Tuple[tarfile.TarInfo, bytes], ...] = (), says: Optional[str] = None) -> Dict[str, bytes]:
+def release(
+    version: str = "9.8.7", extra: tuple[tuple[tarfile.TarInfo, bytes], ...] = (), says: Optional[str] = None
+) -> dict[str, bytes]:
     """The files of a release for `TARGET`, laid out as release.yml's archive is."""
     top = f"simee-v{version}-{TARGET}"
     packed = io.BytesIO()
@@ -86,10 +89,10 @@ class Files:
     """A server of `files`; what a path answers instead is in `odd`: a status, a redirect's target, or
     `"cut"` for half the body."""
 
-    def __init__(self, files: Dict[str, bytes]) -> None:
+    def __init__(self, files: dict[str, bytes]) -> None:
         self.files = files
-        self.odd: Dict[str, Any] = {}
-        self.asked: List[str] = []
+        self.odd: dict[str, Any] = {}
+        self.asked: list[str] = []
         self.pause = 0.0
         outer = self
 
@@ -133,7 +136,10 @@ class Case(unittest.TestCase):
         self.dir = self.at("bin")
         env = {k: v for k, v in os.environ.items() if not k.startswith("SIMEE_")}
         env.update(HOME=self.at("home"), PATH="/usr/bin:/bin", TMPDIR=self.root)
-        for patch in (unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(INSTALL, "_target", return_value=TARGET)):
+        for patch in (
+            unittest.mock.patch.dict(os.environ, env, clear=True),
+            unittest.mock.patch.object(INSTALL, "_target", return_value=TARGET),
+        ):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -149,7 +155,7 @@ class Case(unittest.TestCase):
         os.chmod(path, 0o755)
         return path
 
-    def serve(self, files: Dict[str, bytes]) -> Files:
+    def serve(self, files: dict[str, bytes]) -> Files:
         server = Files(files)
         self.addCleanup(server.stop)
         return server
@@ -229,7 +235,14 @@ class InstallTests(Case):
     def test_a_failed_download_says_whether_a_retry_can_help(self) -> None:
         server = self.serve(release())
         archive = min(server.files)
-        for odd, retryable in (("cut", True), (503, True), (429, True), (404, False), ("http://example.invalid/a", False), ("file:///etc/hosts", False)):
+        for odd, retryable in (
+            ("cut", True),
+            (503, True),
+            (429, True),
+            (404, False),
+            ("http://example.invalid/a", False),
+            ("file:///etc/hosts", False),
+        ):
             with self.subTest(odd):
                 server.odd = {archive: odd}
                 with self.assertRaises(simee.DownloadFailed) as raised:
@@ -245,7 +258,13 @@ class InstallTests(Case):
         self.assertTrue(raised.exception.retryable, "nobody listens")
 
     def test_only_https_is_used_off_this_machine(self) -> None:
-        for url in ("http://example.invalid", "http://127.0.0.1.example.invalid", "ftp://127.0.0.1", "file:///tmp", "/tmp"):
+        for url in (
+            "http://example.invalid",
+            "http://127.0.0.1.example.invalid",
+            "ftp://127.0.0.1",
+            "file:///tmp",
+            "/tmp",
+        ):
             with self.subTest(url), self.assertRaisesRegex(simee.DownloadFailed, "only https"):
                 simee.install_simee(self.dir, "9.8.7", release_url=url)
         self.assertFalse(os.path.exists(self.dir))
@@ -308,10 +327,15 @@ class InstallTests(Case):
             "absolute": (member(outside, b"x"),),
             "parent": (member(f"{top}/../../../outside", b"x"),),
             "another folder": (member("other/file", b"x"),),
-            "symlink out": (member(f"{top}/link", type=tarfile.SYMTYPE, linkname=self.root), member(f"{top}/link/outside", b"x")),
+            "symlink out": (
+                member(f"{top}/link", type=tarfile.SYMTYPE, linkname=self.root),
+                member(f"{top}/link/outside", b"x"),
+            ),
             "symlink inside": (member(f"{top}/link", type=tarfile.SYMTYPE, linkname="emu"),),
             "hard link out": (member(f"{top}/link", type=tarfile.LNKTYPE, linkname="/etc/hosts"),),
-            "hard link up": (member(f"{top}/link", type=tarfile.LNKTYPE, linkname=f"{top}/../../../bin/.install.lock"),),
+            "hard link up": (
+                member(f"{top}/link", type=tarfile.LNKTYPE, linkname=f"{top}/../../../bin/.install.lock"),
+            ),
             "device": (member(f"{top}/pipe", type=tarfile.FIFOTYPE),),
             "twice": (member(f"{top}/emu", b"x"),),
         }
@@ -323,9 +347,15 @@ class InstallTests(Case):
 
     def test_an_archive_that_is_too_large_or_not_what_it_says_is_refused(self) -> None:
         big = release(extra=(member(f"simee-v9.8.7-{TARGET}/big", b"\0" * 200_000),))
-        with unittest.mock.patch.object(INSTALL, "_MAX_UNPACKED", 100_000), self.assertRaisesRegex(simee.InstallError, "more than"):
+        with (
+            unittest.mock.patch.object(INSTALL, "_MAX_UNPACKED", 100_000),
+            self.assertRaisesRegex(simee.InstallError, "more than"),
+        ):
             self.install(self.serve(big))
-        with unittest.mock.patch.object(INSTALL, "_MAX_ARCHIVE", 100), self.assertRaisesRegex(simee.DownloadFailed, "larger"):
+        with (
+            unittest.mock.patch.object(INSTALL, "_MAX_ARCHIVE", 100),
+            self.assertRaisesRegex(simee.DownloadFailed, "larger"),
+        ):
             self.install(self.serve(release()))
         with self.assertRaisesRegex(simee.InstallError, "holds simee 1.1.1"):
             self.install(self.serve(release(says="1.1.1")))
@@ -349,8 +379,14 @@ class InstallTests(Case):
 class HostTests(unittest.TestCase):
     def target(self, system: str, machine: str, glibc: bool = True, rosetta: bool = False) -> str:
         fake = unittest.mock.patch.object
-        with fake(INSTALL.platform, "system", return_value=system), fake(INSTALL.platform, "machine", return_value=machine):
-            with fake(INSTALL.os.path, "exists", return_value=glibc), fake(INSTALL, "_under_rosetta", return_value=rosetta):
+        with (
+            fake(INSTALL.platform, "system", return_value=system),
+            fake(INSTALL.platform, "machine", return_value=machine),
+        ):
+            with (
+                fake(INSTALL.os.path, "exists", return_value=glibc),
+                fake(INSTALL, "_under_rosetta", return_value=rosetta),
+            ):
                 return INSTALL._target()
 
     def test_each_host_with_a_build(self) -> None:
@@ -362,20 +398,25 @@ class HostTests(unittest.TestCase):
 
     def test_a_host_with_none_is_named_with_the_builds_there_are(self) -> None:
         for host in (("Linux", "riscv64"), ("Windows", "AMD64"), ("FreeBSD", "amd64")):
-            with self.subTest(host), self.assertRaisesRegex(simee.UnsupportedHost, f"{host[0]} {host[1]}.*aarch64-apple-darwin"):
+            with (
+                self.subTest(host),
+                self.assertRaisesRegex(simee.UnsupportedHost, f"{host[0]} {host[1]}.*aarch64-apple-darwin"),
+            ):
                 self.target(*host)
         with self.assertRaisesRegex(simee.UnsupportedHost, "without glibc"):
             self.target("Linux", "x86_64", glibc=False)
 
 
 class StartTests(Case):
-    def server(self, directories: Optional[Dict[str, Optional[str]]], running: bool = False, fails: str = "") -> FakeServer:
+    def server(
+        self, directories: Optional[dict[str, Optional[str]]], running: bool = False, fails: str = ""
+    ) -> FakeServer:
         """A server that says it uses `directories` (`None`: it doesn't say), at its socket now or once a fake simee ran."""
 
-        def handler(request: Dict[str, Any]) -> Any:
+        def handler(request: dict[str, Any]) -> Any:
             if fails:
                 return fail(request, fails)
-            identity: Dict[str, Any] = {"version": "1.0.0"}
+            identity: dict[str, Any] = {"version": "1.0.0"}
             if directories is not None:
                 identity["directories"] = [{"name": n, "path": p, "set_by": "x"} for n, p in directories.items()]
             return ok(request, identity)
@@ -425,8 +466,10 @@ class StartTests(Case):
             files.files = {f"/v{simee.VERSION}{name}": data for name, data in files.files.items()}
             for by in ("install_dir", "default"):
                 server = self.server({"downloads": self.at("downloads")})
-                options: Dict[str, Any] = {"install_dir": self.dir} if by == "install_dir" else {}
-                with simee.Client(server.path, timeout=5, start=True, install=True, download_dir=self.at("downloads"), **options) as client:
+                options: dict[str, Any] = {"install_dir": self.dir} if by == "install_dir" else {}
+                with simee.Client(
+                    server.path, timeout=5, start=True, install=True, download_dir=self.at("downloads"), **options
+                ) as client:
                     assert client.found is not None
                     self.assertEqual((client.found.version, client.found.by), (simee.VERSION, by))
         self.assertEqual(len(files.asked), 2, "the second install used the kept archive")
@@ -437,13 +480,27 @@ class StartTests(Case):
             client = simee.Client("/s", start=True, install=True)
             self.assertEqual(client._find().by, "default")
             install.assert_not_called()
-            simee.Client("/s", start=True, install=True, install_dir=self.dir, version="v2.0.0", replace=True, download_dir="/d", release_url="https://m")._find()
+            simee.Client(
+                "/s",
+                start=True,
+                install=True,
+                install_dir=self.dir,
+                version="v2.0.0",
+                replace=True,
+                download_dir="/d",
+                release_url="https://m",
+            )._find()
             install.assert_called_once_with(self.dir, "2.0.0", True, "/d", "https://m")
         with self.assertRaisesRegex(simee.OtherVersionInstalled, "1.0.0, not 2.0.0"):
             simee.Client("/s", start=True, version="2.0.0")._find()
 
     def test_options_that_would_do_nothing_are_refused(self) -> None:
-        for options in ({"install": True}, {"executable": "/x"}, {"start": "/x", "executable": "/y"}, {"start": True, "install": True, "executable": "/x"}):
+        for options in (
+            {"install": True},
+            {"executable": "/x"},
+            {"start": "/x", "executable": "/y"},
+            {"start": True, "install": True, "executable": "/x"},
+        ):
             with self.subTest(options), self.assertRaises(ValueError):
                 simee.Client("/s", **options)  # type: ignore[arg-type]
 
@@ -458,11 +515,16 @@ class StartTests(Case):
 
     def test_a_running_server_with_other_directories_is_an_error_that_names_them(self) -> None:
         server = self.server({"state": self.at("state"), "cache": "/elsewhere", "downloads": None}, running=True)
-        client = simee.Client(server.path, timeout=5, state_dir=self.at("state"), cache_dir=self.at("c"), download_dir=self.at("d"))
+        client = simee.Client(
+            server.path, timeout=5, state_dir=self.at("state"), cache_dir=self.at("c"), download_dir=self.at("d")
+        )
         for _ in range(2):  # The next call doesn't get past it either.
             with self.assertRaisesRegex(simee.DirectoriesDiffer, "cache_dir is /elsewhere") as raised:
                 client.call("devices")
-            self.assertEqual(raised.exception.differences, {"cache_dir": (self.at("c"), "/elsewhere"), "download_dir": (self.at("d"), None)})
+            self.assertEqual(
+                raised.exception.differences,
+                {"cache_dir": (self.at("c"), "/elsewhere"), "download_dir": (self.at("d"), None)},
+            )
         self.assertNotIn("devices", [r["method"] for r in server.requests])
         # A link to the same directory is the same one, also below a part that isn't there yet.
         os.makedirs(self.at("real"))
@@ -521,7 +583,12 @@ class RealSimeeTests(unittest.TestCase):
                 finally:
                     self.stop(named["state_dir"])
             self.assertEqual(rows["cache"], named["cache_dir"])
-            wrote = [os.path.join(folder, name) for place in (home, tmp) for folder, dirs, files in os.walk(place) for name in dirs + files]
+            wrote = [
+                os.path.join(folder, name)
+                for place in (home, tmp)
+                for folder, dirs, files in os.walk(place)
+                for name in dirs + files
+            ]
             self.assertEqual(wrote, [])
             print("written:", sorted(os.listdir(os.path.join(root, "d"))), file=sys.stderr)
 
@@ -534,7 +601,7 @@ class RealSimeeTests(unittest.TestCase):
             pid = int(dict(line.strip().split("=", 1) for line in f if "=" in line)["pid"])
         os.kill(pid, signal.SIGINT)
         deadline = time.monotonic() + 20
-        while subprocess.run(["ps", "-p", str(pid)], stdout=subprocess.DEVNULL).returncode == 0:
+        while subprocess.run(["ps", "-p", str(pid)], stdout=subprocess.DEVNULL, check=False).returncode == 0:
             self.assertLess(time.monotonic(), deadline, "the server didn't stop")
             time.sleep(0.05)
 
