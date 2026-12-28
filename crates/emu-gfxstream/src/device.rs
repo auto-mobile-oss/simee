@@ -109,7 +109,10 @@ mod tests {
         assert_eq!(d, Device { name: "llvmpipe (LLVM 22.1.8, 256 bits)".into(), memory: "OpaqueFd".into() });
         assert_eq!(d.to_string(), "rendering on llvmpipe (LLVM 22.1.8, 256 bits), memory shared as OpaqueFd");
         // A second start (without the version cap) replaces both.
-        let d = after(&["Using Vulkan externalMemoryMode: DmaBuf for VkEmulation", "Selecting Vulkan device: SwiftShader Device (LLVM 10.0.0), Version: 1.3.0"]);
+        let d = after(&[
+            "Using Vulkan externalMemoryMode: DmaBuf for VkEmulation",
+            "Selecting Vulkan device: SwiftShader Device (LLVM 10.0.0), Version: 1.3.0",
+        ]);
         assert_eq!(d.to_string(), "rendering on SwiftShader Device (LLVM 10.0.0)");
     }
 
@@ -121,7 +124,10 @@ mod tests {
             assert_eq!(on(mode).refusal("VulkanExternalMemoryMode:DmaBuf"), None, "{mode}");
         }
         let asked = on("NotSupported").refusal("RefCountPipe:enabled,VulkanExternalMemoryMode:DmaBuf").expect("refused");
-        assert!(asked.starts_with("SwiftShader Device (LLVM 10.0.0) can't share its memory as DmaBuf, which EMU_RENDERER_FEATURES"), "{asked}");
+        assert!(
+            asked.starts_with("SwiftShader Device (LLVM 10.0.0) can't share its memory as DmaBuf, which EMU_RENDERER_FEATURES"),
+            "{asked}"
+        );
         let last = on("Unknown").refusal("VulkanExternalMemoryMode:DmaBuf,VulkanExternalMemoryMode:Dmabuf").expect("refused");
         assert!(last.contains("as Dmabuf,"), "{last}");
         let none = on("NotSupported").refusal("RefCountPipe:enabled").expect("refused");
