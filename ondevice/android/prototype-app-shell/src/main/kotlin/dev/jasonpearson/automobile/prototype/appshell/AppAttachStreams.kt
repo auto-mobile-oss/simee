@@ -45,10 +45,7 @@ internal class AttachEntrance(private val io: CoroutineDispatcher = Dispatchers.
 
   fun open(agent: AppAttachAgent, scope: CoroutineScope, listen: () -> Unit) {
     val given = streams ?: return listen()
-    val both = Closeable {
-      given.input.close()
-      given.output.close()
-    }
+    val both = Closeable { given.output.use { given.input.close() } }
     scope.launch { agent.serve(StreamConnection(given.input, given.output, both, io)) }
   }
 }

@@ -6,11 +6,18 @@ import dev.jasonpearson.automobile.protocol.PrototypeResult
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -34,23 +41,56 @@ class AppAttachStreamsTest {
   private fun TestScope.entrance() = AttachEntrance(StandardTestDispatcher(testScheduler))
 
   @Test
-  fun `given streams serve the agent and nothing listens`() = runTest {
-    val output = ByteArrayOutputStream()
-    val entrance = entrance()
-    entrance.give(
-      streams(
-        """{"type":"hello","token":"secret"}
-{"type":"patch_prototype","requestId":"1","id":"home","ops":[]}
-""",
-        output,
-      ),
-    )
-    val agent = agent(entrance.token { fail("the stamped token isn't read"); null })
-    entrance.open(agent, backgroundScope) { fail("a listener opened beside the streams") }
-    runCurrent()
+  fun `given streams serve the agent and nothing listens`() = runBlocking {
+    val toApp = PipedOutputStream()
+    val fromApp = PipedInputStream(1 shl 16)
+    val entrance = AttachEntrance()
+    entrance.give(AttachStreams("secret", PipedInputStream(toApp), PipedOutputStream(fromApp)))
+    val scope = CoroutineScope(coroutineContext + SupervisorJob())
+    val token = entrance.token { error("the stamped token isn't read") }
+    entrance.open(AppAttachAgent(token, Target(), scope, clock = { 0 }, log = {}), scope) {
+      fail("a listener opened beside the streams")
+    }
+    val answers = fromApp.bufferedReader()
+    suspend fun ask(line: String) =
+      withContext(Dispatchers.IO) {
+        toApp.write("$line\n".toByteArray())
+        toApp.flush()
+        attachJson.parseToJsonElement(answers.readLine()).jsonObject
+      }
 
-    val frames = output.toString().trim().lines().map { attachJson.parseToJsonElement(it).jsonObject }
-    assertEquals(JsonPrimitive("hello_result"), frames.first()["type"])
+    assertEquals(
+      JsonPrimitive("hello_result"),
+      ask("""{"type":"hello","token":"secret"}""")["type"],
+    )
+    val patched = ask("""{"type":"patch_prototype","requestId":"1","id":"home","ops":[]}""")
+    assertEquals(JsonPrimitive("1"), patched["requestId"])
+    assertEquals(JsonPrimitive(true), patched["success"])
+    assertEquals(JsonPrimitive(2), patched["revision"])
+    toApp.close()
+    scope.cancel()
+  }
+
+  @Test
+  fun `both streams close though closing one fails`() = runTest {
+    var closed = false
+    val input =
+      object : java.io.InputStream() {
+        override fun read() = -1
+
+        override fun close() = throw IOException("fake close failure")
+      }
+    val output =
+      object : ByteArrayOutputStream() {
+        override fun close() {
+          closed = true
+        }
+      }
+    val entrance = entrance()
+    entrance.give(AttachStreams("secret", input, output))
+    entrance.open(agent(entrance.token { null }), backgroundScope) { fail("listened") }
+    runCurrent()
+    assertTrue(closed)
   }
 
   @Test
@@ -91,7 +131,7 @@ class AppAttachStreamsTest {
   @Test
   fun `a line over the limit ends the connection`() {
     fun connection(input: java.io.InputStream) =
-      StreamConnection(input, ByteArrayOutputStream(), {}, kotlinx.coroutines.Dispatchers.Unconfined)
+      StreamConnection(input, ByteArrayOutputStream(), {}, Dispatchers.Unconfined)
     runBlocking {
       assertThrows(IOException::class.java) {
         runBlocking { connection(ByteArrayInputStream("12345\n".toByteArray())).readLine(4) }
