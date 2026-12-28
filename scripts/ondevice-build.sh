@@ -180,6 +180,7 @@ build_android() {
   rm -f "$started"
   ((status == 0)) || return "$status"
   local apk module name
+  # A --profile in BAZEL_FLAGS is the build's: this listing would write over it.
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   while IFS= read -r apk; do
     module=${apk#bazel-out/*/bin/ondevice/android/}
@@ -191,7 +192,7 @@ build_android() {
     cp "$root/$apk" "$out/android/$name"
     chmod u+w "$out/android/$name"
     echo "android-apk $out/android/$name"
-  done < <(cd "$root" && bazel ${startup[@]+"${startup[@]}"} ${BAZEL_STARTUP_FLAGS:-} cquery "${flags[@]}" ${BAZEL_FLAGS:-} --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
+  done < <(cd "$root" && bazel ${startup[@]+"${startup[@]}"} ${BAZEL_STARTUP_FLAGS:-} cquery "${flags[@]}" ${BAZEL_FLAGS:-} --profile=/dev/null --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
   release_sign "$out/android/control-proxy-debug.apk" "$out/android/playground-app-debug.apk"
 }
 

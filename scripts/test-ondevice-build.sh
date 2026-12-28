@@ -98,6 +98,8 @@ check "builds on grotz when its address is in the home directory" \
     grep -q -- "^--bazelrc=$rc cquery --config=android --config=rbe-android " "$work/log" && echo ok)"
 run BAZEL_FLAGS=--config=ci -- android
 check "--config=ci doesn't keep a build off grotz" "$(grep -q -- ' build --config=android --config=rbe-android --config=ci ' "$work/log" && echo ok)"
+run BAZEL_FLAGS=--profile=/x/build.gz -- android
+check "the build keeps its profile: the listing after it writes none" "$(grep -q -- ' build .* --profile=/x/build.gz ' "$work/log" && grep -q -- ' cquery .* --profile=/x/build.gz --profile=/dev/null ' "$work/log" && echo ok)"
 run SIMEE_GROTZ=off -- android
 check "SIMEE_GROTZ=off builds here" "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && echo ok)"
 run BAZEL_FLAGS=--config=cache -- android
@@ -108,7 +110,7 @@ check "a checkout's own user.bazelrc comes first" "$(grep -qx 'build --config=an
 rm "$work/user.bazelrc"
 run FAKE_GROTZ_EXIT=34 -- android
 check "builds here when grotz fails, and lists that build's APKs" \
-  "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && grep -q '^cquery --config=android --output' "$work/log" &&
+  "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && grep -q '^cquery --config=android --profile=/dev/null --output' "$work/log" &&
     grep -q 'grotz failed' "$work/stderr" && [ "$(wc -l <"$work/stdout")" -eq 5 ] && echo ok)"
 run FAKE_GROTZ_EXIT=1 -- android
 check "a build that fails on grotz isn't tried again here" "$([ "$(wc -l <"$work/log")" -eq 1 ] && echo ok)"
