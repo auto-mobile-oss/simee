@@ -211,7 +211,8 @@ mod tests {
         let on_shell = |c: &&Value| c["on"].as_array().unwrap().contains(&json!("app_shell"));
         let shell: Vec<String> =
             all["capabilities"].as_array().unwrap().iter().filter(on_shell).map(|c| c["name"].as_str().unwrap().to_owned()).collect();
-        let button = json!({"type": "button", "label": "Record", "onTap": [{"type": "platform", "call": "audioRecorder.start", "args": {}}]});
+        let button =
+            json!({"type": "button", "label": "Record", "onTap": [{"type": "platform", "call": "audioRecorder.start", "args": {}}]});
         let requires = json!({"platform": ["audioRecorder"], "permissions": [{"name": "microphone", "purpose": "To record a note."}]});
         let valid = |spec: &Value| crate::validate_value(spec, &crate::ValidationOptions::default());
         let recording = spec("a", json!({"requires": requires, "root": button}));
