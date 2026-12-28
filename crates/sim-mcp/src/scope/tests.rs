@@ -182,7 +182,9 @@ fn the_token_file_is_private_and_goes_when_the_token_does() {
     assert_eq!(std::fs::metadata(&file).expect("meta").permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::read_to_string(&file).expect("read").trim(), scope.token());
     scopes.revoke("s-1", ENDED);
-    assert!(!file.exists(), "revoking removes the file");
+    assert!(!file.exists() && !lock(&FILES).contains(&file), "revoking removes the file");
+    let (_, file) = scopes.mint(target("s-2", "phone"), &Ask::default(), &Safety::default(), Some(&dir)).expect("mint");
+    assert!(lock(&FILES).contains(&file.expect("a file")), "an exit without destructors removes it");
     let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
 }
 
@@ -298,7 +300,7 @@ fn a_replayed_open_replaces_the_token_and_never_closes_the_session() {
     let open = |extra: Value| {
         let mut p = json!({"request_id": "an-id"});
         p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
-        scoping.call("session_open", &p)
+        Backend::call(&scoping, "session_open", &p)
     };
     let live = |token: &Value| scopes.check(Some(&format!("Bearer {}", token.as_str().expect("a token"))));
 

@@ -1,0 +1,95 @@
+{
+  "cases": [
+    {
+      "product": {
+        "id": "p",
+        "title": "P",
+        "kind": "consumable",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        }
+      },
+      "terms": "4.99 USD"
+    },
+    {
+      "product": {
+        "id": "p",
+        "title": "P",
+        "kind": "subscription",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        }
+      },
+      "terms": "4.99 USD"
+    },
+    {
+      "product": {
+        "id": "p",
+        "title": "P",
+        "kind": "subscription",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        },
+        "period": "P1M"
+      },
+      "terms": "4.99 USD per month"
+    },
+    {
+      "product": {
+        "id": "p",
+        "title": "P",
+        "kind": "subscription",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        },
+        "period": "P2W"
+      },
+      "terms": "4.99 USD every 2 weeks"
+    },
+    {
+      "product": {
+        "id": "p",
+        "title": "P",
+        "kind": "subscription",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        },
+        "period": "P1Y",
+        "trialPeriod": "P7D"
+      },
+      "terms": "7 days free, then 4.99 USD per year"
+    },
+    {
+      "product": {
+        "id": "p",
+        "title": "P",
+        "kind": "subscription",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        },
+        "period": "P1D",
+        "trialPeriod": "P1D"
+      },
+      "terms": "1 day free, then 4.99 USD per day"
+    },
+    {
+      "product": {
+        "id": "p",
+        "title": "P",
+        "kind": "subscription",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        },
+        "trialPeriod": "P1M"
+      },
+      "terms": "1 month free, then 4.99 USD"
+    }
+  ]
+}
