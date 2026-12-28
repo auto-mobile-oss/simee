@@ -196,6 +196,7 @@ echo '{"event":"done"}' >> "$R"
                 resources: &resources,
                 native: &native,
                 opengl: None,
+                image: None,
                 sandbox: None,
                 canceled: &|| false,
             },

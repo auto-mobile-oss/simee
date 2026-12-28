@@ -297,6 +297,7 @@ impl Ready {
             resources: &self.resources,
             native: &self.native,
             opengl: self.opengl.as_deref(),
+            image: None,
             sandbox: self.sandbox.as_ref(),
             canceled: &crate::progress::call_canceled,
         }
