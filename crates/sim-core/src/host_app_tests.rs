@@ -140,6 +140,9 @@ fn a_run_is_exact_only_while_every_stand_in_is_reviewed() {
     let known = REVIEWED.iter().map(|(kind, name, _)| StoodIn { kind: (*kind).into(), name: (*name).into(), from: None });
     let mut r = Report { started: Some(Started { stood_in: known.collect(), ..Started::default() }), ..Report::default() };
     assert!(r.exact());
+    let outside = |name: &str| StoodIn { kind: "outside".into(), name: name.into(), from: None };
+    assert!(outside("a broadcast nothing here receives: a.b.SYNC").harmless().is_some(), "whichever broadcast it is");
+    assert!(outside("a broadcast nothing here answers: a.b.SYNC").harmless().is_none());
     r.steps.push(StepResult { stood_in: vec![StoodIn::library("libx.so")], ..StepResult::default() });
     assert!(!r.exact());
 }
@@ -147,7 +150,7 @@ fn a_run_is_exact_only_while_every_stand_in_is_reviewed() {
 #[test]
 fn the_reviewed_list_is_sorted_with_a_reason_for_each() {
     for (kind, name, why) in REVIEWED {
-        assert!(matches!(*kind, "service" | "native" | "library"), "{kind} {name}");
+        assert!(matches!(*kind, "service" | "native" | "outside" | "library"), "{kind} {name}");
         assert!(why.len() > 20, "{name}: say what the framework does with the answer");
     }
     assert!(REVIEWED.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)), "sorted by kind and name, each once");
