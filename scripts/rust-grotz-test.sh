@@ -96,11 +96,12 @@ fi
 
 echo "rust tests: here with cargo ($why)" >&2
 host="$(uname -s) $(uname -m)"
+# Every test runs, also after a failure, as on grotz.
 # shellcheck disable=SC2086 # a list of -p flags
 if cargo nextest --version >/dev/null 2>&1; then
-  turn "" "" cargo nextest run --locked $packages --lib --bins
+  turn "" "" cargo nextest run --locked $packages --lib --bins --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
 else
-  turn "" "" cargo test --locked $packages --lib --bins
+  turn "" "" cargo test --locked $packages --lib --bins --no-fail-fast
 fi
 status=$?
 case $status in

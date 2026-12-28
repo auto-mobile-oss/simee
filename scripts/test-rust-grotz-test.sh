@@ -72,7 +72,7 @@ check "a failed test fails the run and doesn't run again here" "$([ "$code" = 3 
 for exit in 32 34 39; do
   run FAKE_BAZEL_EXIT=$exit
   check "when grotz fails (exit $exit) the same packages run here" "$([ "$code" = 0 ] &&
-    grep -q '^cargo nextest run --locked -p simee-core -p simee --lib --bins$' "$work/log" &&
+    grep -q '^cargo nextest run --locked -p simee-core -p simee --lib --bins --no-fail-fast ' "$work/log" &&
     grep -q "PASSED here with cargo .*exit code $exit" "$work/out" && names_the_rest && echo ok)"
 done
 run FAKE_BAZEL_EXIT=34 FAKE_CARGO_EXIT=100
