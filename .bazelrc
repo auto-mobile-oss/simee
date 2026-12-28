@@ -88,9 +88,9 @@ common:rbe-android --repo_env=SIMEE_ANDROID_SDK_TOOLS=linux
 build:rbe-android --cpu=k8
 build:rbe-android --host_cpu=k8
 build:rbe-android --shell_executable=/bin/bash
-# The strategies above keep these in workers on this machine.
-build:rbe-android --strategy=KotlinCompile=remote
-build:rbe-android --strategy=Javac=remote
+# Every action on grotz: the strategies above, and --persistent_multiplex_android_tools, name workers on this
+# machine for Kotlin, Java, desugaring and dexing. This one comes before a strategy by mnemonic.
+build:rbe-android --strategy_regexp=.*=remote,local
 # scripts/ondevice-build.sh copies the APKs out.
 build:rbe-android --remote_download_outputs=toplevel
 build:rbe-android --jobs=32
