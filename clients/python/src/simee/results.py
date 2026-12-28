@@ -6730,14 +6730,17 @@ class _SessionCloseResult(TypedDict):
     requirement: Dict[str, Any]
     reset: bool
     session: str
-    state: Literal["closed"]
+    state: Literal["closed", "failed"]
 
 
 class SessionCloseResult(_SessionCloseResult, total=False):
+    already_closed: bool
     created: bool
     installed: List[str]
+    label: str
     reset_error: str
     reset_left: Dict[str, Any]
+    reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
 
 
 class SessionCloseResultLease(TypedDict):
@@ -6771,9 +6774,12 @@ class _SessionOpenResult(TypedDict):
 
 
 class SessionOpenResult(_SessionOpenResult, total=False):
+    artifacts: Dict[str, Any]
     created: bool
     installed: List[str]
+    label: str
     mcp: SessionOpenResultMcp
+    replayed: bool
 
 
 class SessionOpenResultLease(TypedDict):
@@ -6808,6 +6814,47 @@ class SessionOpenResultReceipt(_SessionOpenResultReceipt, total=False):
     release: Dict[str, Any]
 
 
+class _SessionStatusResult(TypedDict):
+    device: str
+    lease: SessionStatusResultLease
+    liveness: SessionStatusResultLiveness
+    owner: str
+    platform: Literal["android", "ios"]
+    receipt: Dict[str, Any]
+    requirement: Dict[str, Any]
+    session: str
+    state: Literal["open", "closed", "failed"]
+
+
+class SessionStatusResult(_SessionStatusResult, total=False):
+    admission: Literal["reuse", "create"]
+    clean: bool
+    close_reason: str
+    label: str
+    released: bool
+    reset: bool
+    reset_error: str
+    reset_left: Dict[str, Any]
+    reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
+
+
+class SessionStatusResult2(TypedDict):
+    state: Literal["opening"]
+
+
+class SessionStatusResultLease(TypedDict):
+    owner: str
+
+
+class _SessionStatusResultLiveness(TypedDict):
+    idle_s: float
+    one_shot: bool
+
+
+class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
+    heartbeat_s: float
+
+
 class SessionsResult(TypedDict):
     sessions: List[SessionsResultSessionsItem]
 
@@ -6826,7 +6873,14 @@ class _SessionsResultSessionsItem(TypedDict):
 
 class SessionsResultSessionsItem(_SessionsResultSessionsItem, total=False):
     admission: Literal["reuse", "create"]
+    clean: bool
     close_reason: str
+    label: str
+    released: bool
+    reset: bool
+    reset_error: str
+    reset_left: Dict[str, Any]
+    reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
 
 
 class SessionsResultSessionsItemLease(TypedDict):

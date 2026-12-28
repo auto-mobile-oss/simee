@@ -133,6 +133,7 @@ pub struct Target<'a> {
 pub struct Scope {
     pub session: String,
     pub device: String,
+    ask: Ask,
     token: String,
     safety: Arc<Safety>,
     file: Option<PathBuf>,
@@ -255,6 +256,7 @@ impl Scopes {
         let scope = Arc::new(Scope {
             session: session.to_owned(),
             device: device.to_owned(),
+            ask: ask.clone(),
             token,
             safety,
             file: file.clone(),
@@ -309,6 +311,11 @@ impl Scopes {
         let over = ended.len().saturating_sub(MAX_ENDED);
         ended.drain(..over);
         gone
+    }
+
+    /// What the live token of `session` was asked with.
+    fn ask_of(&self, session: &str) -> Option<Ask> {
+        lock(&self.entries).iter().find(|s| s.session == session).map(|s| s.ask.clone())
     }
 
     /// Why the session of an `Authorization` header's token ended, if it did within [`ENDED_KEPT`].
@@ -398,20 +405,39 @@ impl Scoping {
     fn open(&self, client: Option<&str>, params: &Value) -> Result<Value, String> {
         let mut params = params.clone();
         let ask = match params.as_object_mut().and_then(|fields| fields.remove("mcp")) {
-            Some(Value::Null) | None => return self.inner.call("session_open", &params),
-            Some(value) => Ask::parse(&value)?,
+            Some(Value::Null) | None => None,
+            Some(value) => Some(Ask::parse(&value)?),
         };
-        if !self.authenticated {
+        // A retry may be of an open that asked for a token.
+        if ask.is_none() && params["request_id"].is_null() {
+            return self.inner.call("session_open", &params);
+        }
+        if ask.is_some() && !self.authenticated {
             return Err("`mcp` needs an authenticated server: start `simee mcp --http` with a token file (a token on a server with --no-auth protects nothing)".into());
         }
         let Some(dir) = self.dir.as_deref() else {
+            if ask.is_none() {
+                return self.inner.call("session_open", &params);
+            }
             return Err("`mcp` needs a state directory for the token file: set HOME or SIMEE_STATE_DIR".into());
         };
         let mut opened = self.inner.call("session_open", &params)?;
+        let replayed = opened["replayed"] == true;
+        let had = opened["session"].as_str().filter(|_| replayed).and_then(|s| self.scopes.ask_of(s));
+        let ask = match (ask, had) {
+            (None, None) => return Ok(opened),
+            (ask, Some(had)) if params["reissue"] != true && ask.as_ref() != Some(&had) => {
+                return Err("request_id_conflict: this request_id opened its session with another `mcp`: retry with the same one, or \
+                            open another session with a new request_id"
+                    .into());
+            }
+            (Some(ask), _) => ask,
+            (None, Some(had)) => had,
+        };
         let minted = (|| {
             let session = opened["session"].as_str().ok_or("session_open answered no session")?;
             let device = opened["device"].as_str().ok_or("session_open answered no device")?;
-            let owner = opened["owner"].as_str().ok_or("session_open answered no owner")?;
+            let owner = opened["lease"]["owner"].as_str().or(opened["owner"].as_str()).ok_or("session_open answered no owner")?;
             let own = match client {
                 Some(client) if !self.base.may_open(&*self.inner, client, device, opened["created"] == true)? => {
                     return Err(format!("this client's device policy doesn't allow device `{device}`, so no token can be scoped to it"));
@@ -436,8 +462,8 @@ impl Scoping {
                 Ok(opened)
             }
             Err(e) => {
-                // No half-open session: the caller asked for an endpoint and gets none.
-                if let Some(session) = opened["session"].as_str() {
+                // No half-open session: the caller asked for an endpoint and gets none. One that was open before stays.
+                if let Some(session) = opened["session"].as_str().filter(|_| !replayed) {
                     let _ = self.inner.call("session_close", &json!({"session": session}));
                 }
                 Err(format!("session_open: {e}"))
