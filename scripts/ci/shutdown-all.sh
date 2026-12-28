@@ -80,25 +80,7 @@ drop_in simee-spot.service <<'EOF'
 [Service]
 Environment=SIMEE_SPOT_METADATA=http://127.0.0.1:8169 SIMEE_SPOT_EVERY=1
 EOF
-cat >"$work/metadata.py" <<'PY'
-import http.server, pathlib, sys
-notice = pathlib.Path(sys.argv[1])
-class Metadata(http.server.BaseHTTPRequestHandler):
-    def answer(self, code, text=""):
-        self.send_response(code)
-        self.end_headers()
-        self.wfile.write(text.encode())
-    def do_PUT(self):
-        self.answer(200, "a-token") if self.path == "/latest/api/token" else self.answer(404)
-    def do_GET(self):
-        if self.headers.get("X-aws-ec2-metadata-token") != "a-token":
-            return self.answer(401)
-        if self.path == "/latest/meta-data/spot/instance-action" and notice.exists():
-            return self.answer(200, notice.read_text())
-        self.answer(404)
-http.server.HTTPServer(("127.0.0.1", 8169), Metadata).serve_forever()
-PY
-python3 -I "$work/metadata.py" "$work/notice" 2>"$out/metadata.log" &
+python3 -I scripts/ci/spot-metadata.py "$work/notice" 2>"$out/metadata.log" &
 metadata=$!
 trap 'kill "$metadata"' EXIT
 sudo systemctl daemon-reload

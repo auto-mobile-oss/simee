@@ -68,7 +68,7 @@ CI runs all three in the `mac-cross-lint` job on `ubuntu-latest` (#2858), whenev
 rustdoc link shows there with no macOS queue, and a pull request's `lint-test` runs no rustdoc
 (main's and the nightly run's still do, on the build with aws-lc's C and CryptoKit). The job is in
 `ci-ok`. What it can't see is the Mac's: `--no-default-features` leaves out `tls` and `inspect`
-(three files combine them with a macOS cfg: sim-api's `inspect.rs` and `record/mod.rs`,
+(three files combine them with a macOS cfg: sim-api's `inspect.rs` and sim-api-record's `lib.rs`,
 sim-netshape's `mock.rs`), so `lint-test`'s native clippy stays. Its rust-cache entry is
 `mac-cross`, saved only by main.
 

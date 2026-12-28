@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use sim_android::Android;
 use sim_core::app_state::{Clock, HostClock, Poll};
 use sim_core::crash_drain;
+use sim_core::failure_feed::{GUEST_COMMAND, Guest};
 use sim_core::stand_ins::StandIn;
 
 use crate::params::str_param;
@@ -132,10 +133,31 @@ pub(crate) fn entries(
     app: Option<&str>,
     limits: sim_android::procs::ExecLimits,
 ) -> Result<(Vec<sim_core::dropbox::Entry>, Vec<&'static str>), String> {
+    entries_and_guest(adb, app, limits, false).map(|(entries, cut, _)| (entries, cut))
+}
+
+/// [`entries`], and with `guest` the guest's boot and clock, read by the last tag's command before
+/// its dump: no entry read before it is later than that clock.
+fn entries_and_guest(
+    adb: &sim_android::apps::Adb,
+    app: Option<&str>,
+    limits: sim_android::procs::ExecLimits,
+    guest: bool,
+) -> Result<(Vec<sim_core::dropbox::Entry>, Vec<&'static str>, Guest), String> {
+    let mut said = Guest::default();
     let mut cut = Vec::new();
     let mut entries = Vec::new();
-    for tag in sim_core::dropbox::TAGS {
-        let ran = adb.exec("dumpsys", &["dropbox", "--print", tag].map(str::to_owned), &[], limits)?;
+    for (i, tag) in sim_core::dropbox::TAGS.iter().enumerate() {
+        let ran = if guest && i + 1 == sim_core::dropbox::TAGS.len() {
+            let script = format!("{GUEST_COMMAND}; exec dumpsys dropbox --print \"$1\"");
+            let mut ran = adb.exec("sh", &["-c", script.as_str(), "sh", tag].map(str::to_owned), &[], limits)?;
+            let (line, dump) = ran.stdout.split_once('\n').unwrap_or((&ran.stdout, ""));
+            said = Guest::parse(line);
+            ran.stdout = dump.to_owned();
+            ran
+        } else {
+            adb.exec("dumpsys", &["dropbox", "--print", tag].map(str::to_owned), &[], limits)?
+        };
         if ran.exit_code.is_some_and(|c| c != 0) && ran.stdout.trim().is_empty() {
             return Err(format!("dumpsys dropbox --print {tag} failed: {}", ran.stderr.trim()));
         }
@@ -144,7 +166,7 @@ pub(crate) fn entries(
         }
         entries.extend(parsed(&ran.stdout, app));
     }
-    Ok((entries, cut))
+    Ok((entries, cut, said))
 }
 
 /// The longest one `failures_watch` call waits.
@@ -190,16 +212,19 @@ fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Durat
     let deadline = Instant::now() + wait;
     let mut from = cursor;
     loop {
-        let (all, cut) = entries(adb, app, DUMP)?;
-        let got = page(all, from.as_ref());
+        let (all, cut, guest) = entries_and_guest(adb, app, DUMP, true)?;
+        let got = page(all, from.as_ref(), &guest);
         // Without a cursor the first call only starts the feed; a wait there would watch for nothing.
         let started = from.is_none();
         let now = Instant::now();
-        if started || !got.failures.is_empty() || now >= deadline {
+        if started || !got.failures.is_empty() || got.gap || got.rebooted || now >= deadline {
             let failures: Vec<Value> = got.failures.iter().map(failure).collect();
             let mut out = json!({"cursor": got.cursor.encode(), "failures": failures});
             if got.gap {
                 out["missed_possible"] = Value::Bool(true);
+            }
+            if got.rebooted {
+                out["rebooted"] = Value::Bool(true);
             }
             if !cut.is_empty() {
                 out["incomplete"] = Value::String(format!(
@@ -275,6 +300,13 @@ mod tests {
         let anr = "Drop box contents: 3 entries\nMax entries: 1000\nSearching for: data_app_anr\n\n========================================\n\
                    2026-11-29 09:00:00 data_app_anr (text, 100 bytes)\nProcess: com.example.app\nPID: 4000\nSubject: Broadcast of Intent\n\nCPU usage\n";
         rig.guest_file("dropbox.data_app_anr", anr);
+        booted(rig, "", "2026-11-29 11:00:00");
+    }
+
+    /// The fake guest's boot id (none when empty) and clock. Its other programs `cat` files too.
+    fn booted(rig: &GuestRig, boot: &str, now: &str) {
+        rig.guest_program("cat", &format!("case \"$1\" in\n*/boot_id) echo '{boot}';;\n*) exec /bin/cat \"$@\";;\nesac\n"));
+        rig.guest_program("date", &format!("echo '{now}'\n"));
     }
 
     #[test]
@@ -478,5 +510,42 @@ mod tests {
         assert!(err.contains("failures_watch"), "{err}");
         let err = watch(&rig.adb(SERIAL), None, &json!({"cursor": "f2||", "wait_ms": "soon"}), POLL).expect_err("wait");
         assert!(err.contains("wait_ms"), "{err}");
+    }
+
+    #[test]
+    fn a_watch_across_a_reboot_says_so_once_and_ends_its_wait() {
+        let rig = GuestRig::new("crash-watch-reboot");
+        dropbox(&rig);
+        booted(&rig, "5a1c-01", "2026-11-29 10:30:00");
+        let none = Duration::from_millis(1);
+        let first = watch(&rig.adb(SERIAL), None, &json!({}), none).expect("first");
+        assert_eq!(first["cursor"], "f3|5a1c-01|2026-11-29 10:16:00|system_app_crash:1");
+        // One adb call a tag: the boot id and the clock come with the last one's dump.
+        assert_eq!(rig.adb_calls().len(), sim_core::dropbox::TAGS.len(), "{:?}", rig.adb_calls());
+        booted(&rig, "5a1c-02", "2026-11-29 10:31:00");
+        let got = watch(&rig.adb(SERIAL), None, &json!({"cursor": first["cursor"], "wait_ms": 60000}), none).expect("rebooted");
+        assert_eq!(got, json!({"cursor": "f3|5a1c-02|2026-11-29 10:16:00|system_app_crash:1", "failures": [], "rebooted": true}));
+        let next = watch(&rig.adb(SERIAL), None, &json!({"cursor": got["cursor"]}), none).expect("next");
+        assert_eq!(next, json!({"cursor": got["cursor"], "failures": []}));
+        // A cursor from before boot ids says nothing of a reboot, and gets one.
+        let old = watch(&rig.adb(SERIAL), None, &json!({"cursor": "f2|2026-11-29 10:15:42|data_app_crash:1"}), none).expect("old");
+        assert_eq!((old["failures"].as_array().map(Vec::len), old.get("rebooted")), (Some(1), None), "{old}");
+        assert_eq!(old["cursor"], got["cursor"]);
+    }
+
+    #[test]
+    fn a_watch_whose_clock_went_back_says_failures_may_be_missed_and_goes_on_from_now() {
+        let rig = GuestRig::new("crash-watch-clock");
+        dropbox(&rig);
+        let none = Duration::from_millis(1);
+        let cursor = watch(&rig.adb(SERIAL), None, &json!({}), none).expect("first")["cursor"].clone();
+        booted(&rig, "", "2026-11-29 09:30:00");
+        let got = watch(&rig.adb(SERIAL), None, &json!({"cursor": cursor, "wait_ms": 60000}), none).expect("set back");
+        assert_eq!(got, json!({"cursor": "f2|2026-11-29 09:00:00|data_app_anr:1", "failures": [], "missed_possible": true}));
+        let crash = "========================================\n2026-11-29 09:40:00 data_app_crash (text, 300 bytes)\nProcess: com.example.app\nPID: 77\n\nlate\n\n";
+        rig.guest_file("dropbox.data_app_crash", crash);
+        booted(&rig, "", "2026-11-29 09:40:01");
+        let next = watch(&rig.adb(SERIAL), None, &json!({"cursor": got["cursor"]}), none).expect("next");
+        assert_eq!((next["failures"][0]["at"].as_str(), next.get("missed_possible")), (Some("2026-11-29 09:40:00"), None), "{next}");
     }
 }

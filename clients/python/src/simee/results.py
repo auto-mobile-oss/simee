@@ -1848,6 +1848,7 @@ class DisplayProfileResultPrevious(TypedDict):
 class DoctorResult(TypedDict):
     arch: str
     chip: Dict[str, Any]
+    directories: List[DoctorResultDirectoriesItem]
     encoder: DoctorResultEncoder
     features: List[DoctorResultFeaturesItem]
     findings: List[DoctorResultFindingsItem]
@@ -1859,6 +1860,12 @@ class DoctorResult(TypedDict):
     summary: DoctorResultSummary
     volumes: List[DoctorResultVolumesItem]
     xcode: Dict[str, Any]
+
+
+class DoctorResultDirectoriesItem(TypedDict):
+    name: str
+    path: Optional[str]
+    set_by: str
 
 
 class DoctorResultEncoder(TypedDict):
@@ -2069,6 +2076,7 @@ class _FailuresWatchResult(TypedDict):
 class FailuresWatchResult(_FailuresWatchResult, total=False):
     incomplete: str
     missed_possible: bool
+    rebooted: bool
 
 
 class _FailuresWatchResultFailuresItem(TypedDict):
@@ -2959,10 +2967,17 @@ class HostTestResultRuntime(TypedDict):
 class IdentityResult(TypedDict):
     app: str
     build: str
+    directories: List[IdentityResultDirectoriesItem]
     env: str
     exe: Optional[str]
     state_dir: Optional[str]
     version: str
+
+
+class IdentityResultDirectoriesItem(TypedDict):
+    name: str
+    path: Optional[str]
+    set_by: str
 
 
 class _ImeActionResult(TypedDict):
@@ -3535,6 +3550,7 @@ class _LogsWatchResult(TypedDict):
 class LogsWatchResult(_LogsWatchResult, total=False):
     missed: bool
     more: bool
+    rebooted: bool
 
 
 class LsResultItem(TypedDict):
@@ -7392,15 +7408,23 @@ class Store(TypedDict):
 
 
 class _StreamStartResult(TypedDict):
+    bitrate: float
     device: str
+    fps: float
     lease_ttl_s: float
+    max_size: Optional[float]
+    shared: bool
     stream_id: str
     whip_resource: str
 
 
 class StreamStartResult(_StreamStartResult, total=False):
+    bitrate_note: str
     input: bool
     input_note: str
+    reason: str
+    screen_note: str
+    whep_url: str
 
 
 class _StreamStatusResult(TypedDict):

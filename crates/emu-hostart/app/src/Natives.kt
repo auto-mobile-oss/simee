@@ -8,6 +8,9 @@ import java.io.File
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.util.zip.ZipFile
 
 /** The natives nothing registered: found by the entry point ART gives one, and answered by a library made of them. */
 object Natives {
@@ -56,6 +59,50 @@ object Natives {
   private val artMethod = Executable::class.java.getDeclaredField("artMethod").apply { isAccessible = true }
 
   private fun entryOf(m: Method) = entry(artMethod.getLong(m))
+
+  /** System.loadLibrary takes Android's own libraries too (crates/emu-elfload); original is what it was. */
+  @JvmStatic external fun loader(runtime: Class<*>, original: Long): Boolean
+
+  /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
+  fun loadLibraries(file: File, apk: File, dir: File) {
+    dir.mkdirs()
+    ZipFile(apk).use { zip ->
+      for (e in zip.entries()) {
+        val name = e.name.substringAfterLast('/')
+        if (e.name != "lib/arm64-v8a/$name" || !name.endsWith(".so")) continue
+        zip.getInputStream(e).use { from -> File(dir, name).outputStream().use { from.copyTo(it) } }
+        // What a Mac's System.mapLibraryName has a library looked for as.
+        Files.createSymbolicLink(File(dir, name.removeSuffix(".so") + ".dylib").toPath(), Paths.get(name))
+      }
+    }
+    System.load(file.path)
+    val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
+    check(loader(Runtime::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
+  }
+
+  /** The signature of a method a library has an id of; the loader asks (crates/emu-elfload/src/calls.rs). */
+  @JvmStatic
+  fun signatureOf(m: Any): String =
+    when (m) {
+      is Method -> signature(m)
+      is java.lang.reflect.Constructor<*> -> m.parameterTypes.joinToString("", "(", ")V") { descriptor(it) }
+      else -> error("not a method: $m")
+    }
+
+  /** The native method that a library's Java_package_Class_method[__arguments] is: its class, name, signature and ArtMethod. */
+  @JvmStatic
+  fun exported(loader: ClassLoader?, symbol: String): Array<Any>? {
+    val split = symbol.removePrefix("Java_").split("__", limit = 2)
+    fun plain(s: String) = Regex("_(0[0-9a-f]{4}|[123])|_").replace(s) {
+      when (val code = it.groupValues[1]) { "" -> "/"; "1" -> "_"; "2" -> ";"; "3" -> "["; else -> code.drop(1).toInt(16).toChar().toString() }
+    }
+    val name = plain(split[0])
+    val c = try { Class.forName(name.substringBeforeLast('/').replace('/', '.'), false, loader) } catch (e: ClassNotFoundException) { return null }
+    val m = c.declaredMethods.firstOrNull {
+      Modifier.isNative(it.modifiers) && it.name == name.substringAfterLast('/') && (split.size == 1 || signature(it).substringBefore(')') == "(" + plain(split[1]))
+    } ?: return null
+    return arrayOf(c, m.name, signature(m), artMethod.getLong(m).toString())
+  }
 
   private fun signature(m: Method) =
     m.parameterTypes.joinToString("", "(", ")") { descriptor(it) } + descriptor(m.returnType)

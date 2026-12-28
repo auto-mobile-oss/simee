@@ -125,7 +125,9 @@ the JSON-lines unix socket API:
 - `part_of_screen.rs` (`screenshot`'s `crop` and `observe`'s `scope`, #4778, and `observe`'s `suggest`, #4785: the parameters, the element looked up, the picture cut; tests in `part_of_screen_tests.rs`)
 - `plan_run.rs` (`plan_run`, `plan_status` and `plan_cancel`, #3339: `sim_plan`'s executor with the method table as its step port: element, wait and gesture steps resolved against an observe frame, the record kept in memory and under `<state dir>/broker/plans/<run>/`, a record file without a live run read as `interrupted`, step timings as a perf series; tests in `plan_run_tests.rs`, over a fake `Dispatch`; docs/plans.md)
 - `plan_run_pair.rs` (a `doubleTap`'s retry under `plan_run`, #4639: the pair judged and sent again as one gesture through `sim_core::act_retry`, over the run's `observe`, clock and cancel; a child module of `plan_run.rs`, whose tests cover it)
+- `record.rs` (recordings as this process sees them: the `Host` that `simee-api-record` asks for a session, the server's wire and the catalog, and that crate's functions with the host given, #4336)
 - `record_calls.rs`, `record_calls_tests.rs` (`record_calls`, #4783: the calls the dispatcher runs on a device from `begin` to `end`, one recording per device in this process; which calls count is here, `sim_plan::recorder` turns them into a plan)
+- `record_tests.rs` (recordings through the table, the catalog, the dispatcher and `owner.sock`'s real wire; the rest are `simee-api-record`'s)
 - `record_touches.rs` (`record_calls {touches: true}`, #2521: the thread that follows `getevent` and reads the screen between touches; `sim_plan::touches` says what each was)
 - `plan_runs.rs`, `plan_runs_tests.rs` (`plan_runs`, #4777: the records `plan_run` left under the state directory, read and handed to `sim_plan::history`; a record that says `running` with nothing running it reads `interrupted`, as `plan_status` says)
 - `plan_suite.rs` (`plan_suite` and `plan_list`, #4118: a directory's plans (`sim_plan::suite::discover`) each run through `plan_run`'s `execute`, one report with a rerun command per failure, kept under `<state dir>/broker/plan-suites/<suite>/` and written as JSON lines to `report`; tests in `plan_suite_tests.rs`, over a fake `Dispatch`; docs/plans.md)
@@ -133,7 +135,6 @@ the JSON-lines unix socket API:
 - `pool_timer.rs` (`run_pools`, #4280: `pool_run` over every declared pool each 30 s in `serve` and `mcp`, a shutdown waiting for the pass; it logs what a pass changed and each new error once)
 - `last_action.rs` (`logs {since_last_action}`, #4785: when each device's last non-read call began, in this process, and the `since` it stands for)
 - `lease.rs` (`device_lease`, #2461: the process's lease table over `sim_core::device_lease`, and the gate `methods::call` runs before a mutating call on a device: refuse another owner's, then take a turn in `device_queue.rs`)
-- `procgroup.rs` (a child started in its own process group (a Job Object on Windows) so a deadline or shutdown kills it and everything it started)
 - `prototype.rs`: `prototype` on both platforms: a spec shown, patched, dismissed and inspected, validated and its revisions kept by `sim_prototype`, its events delivered once through `await_event` (#3330, #2529); `prototype/link.rs`: the connection, CtrlProxy's WebSocket (`sim_android::ctrlproxy::Client`) or the iOS agent's loopback socket in the app `prototype_launch` started; one per device, kept in the process, tested on fakes of both; `prototype/assets.rs`: the files a spec names, images whole and media in checked chunks or through a simulator app's container (#4053); `prototype/kept.rs`: a shown prototype's kept revision by its id, for `prototype_export` (#2533); `prototype/media.rs`: device media items, put there by `media` or as a simulated pick's answer and read back (#4055); `prototype/host.rs` and `prototype/host/net.rs`: the calls and channels a prototype asks of the host (#2532), each on a thread, over connections the egress policy allows; `prototype/host/mocks.rs`: the mock backends that answer some of them in process.; `prototype/preview.rs`: `serve` and `stop`, the live web page of a device's prototypes on 127.0.0.1 (#2533)
 - `prototype_export.rs` (`prototype_export`, #2533: a spec, or a shown prototype by its id, as Compose, SwiftUI, an embed envelope or a web page with `sim_prototype`'s exporters, on the host)
 - `prototype_stamp.rs`, `prototype_stamp_tests.rs` (`prototype_stamp`, #4050: a spec as an installable Android app: the template found, `sim_prototype::stamp`'s plan, the icon, `sim_core::apk_stamp` and the signature by `emu_avd::app_key`, on the host)
@@ -162,7 +163,6 @@ the JSON-lines unix socket API:
 - `thumbnail.rs` (`thumbnail` (#1351): a device's last frame kept as a small PNG on disk (beside the AVD for Android, in the state directory for iOS) so a shut-down device still shows it)
 - `trace.rs` (`trace_start`, `trace_stop`, `trace` and `traces`, #668: on-demand system traces, one thread per trace owning its recorder (`sim_android::perfetto`, or `xctrace` on iOS) from start to end, and its perf-store record; a closing session and `stop_streams` discard what is under way; tests in `trace_tests.rs`)
 - `trace_tests.rs` (`trace.rs`' tests: both Android paths on a fake guest's `perfetto`, iOS on a fake `xctrace`, limits, refusals, and discards that leave no recorder)
-- `transcode/` (the background VP9 and Opus WebM transcode of a saved recording (#1048): `drain` takes the host lock and runs ffmpeg at low priority over each pending recording, keeping the segments on failure or interruption; tests in `transcode/tests.rs`)
 - `usage.rs` (`devices_usage`: the host sampler's per-device usage (`sim_host::usage`) labeled with each device's name, platform and form factor)
 - `ui_state.rs` (`set_ui_state`, #4776: a form's text fields, switches, wheels and menus set to the values asked for, what already has its value left alone and what is changed read back, by `observe`, `act` and `tap`)
 - `ui_state_tests.rs` (`ui_state.rs` on a fake form that answers taps and actions)
@@ -181,24 +181,6 @@ the JSON-lines unix socket API:
 - `observe_handoff.rs` (Android's one UiAutomation connection shared with the stock path, #2114: `released` stops simee's UI server for a `uiautomator dump` and starts it again, and `Resuming` keeps a watch feed of the same process streaming across that hand-off with a reset; tests in `observe_handoff_tests.rs`)
 - `observe_ios.rs` (macOS: iOS's `observe` and `watch` reader, #2180: one accessibility helper per device kept by a long-lived process and shared by `observe` and the watch feed, v1 frames through `sim_core::a11y::ios_wire`, diffs from `sim_coresim::Watch`'s changes, the opt-in automation assert, `observe_stop` stopping the helper, and `act`'s node actions, #2429: a fresh read, the node found as its frame keys it, the action on its AX element)
 - `observe_shot.rs` (`observe`'s and `watch`'s `screenshot: true`, #5507: the read, then the main display's picture, with the frame's `seq` and how far apart the two were taken)
-- `record/` (`record_*`, `recordings`, `recording`, `recording_events`, `recording_frame` and `recording_delete`, #1040, #1050: `mod.rs` the process's take registry, leases and the methods, and the routing of the owner's methods
-  - `owner.rs` the device's recorder owner, #1064 (`owner.lock`, `owner.json`, `owner.sock`, who owns a device, the owner cache);
-  - `feed.rs` `record_feed`'s sending queue;
-  - `events.rs` the events track's source (the dispatcher hook: input, device and app calls on a recorded device become `events.jsonl` rows, `note_input` for direct input, #1041);
-  - `worker.rs` who starts the transcode worker (startup scan, the detached child);
-  - `read.rs` `recording_events` (pages of a track, `q`, redaction, `reveal`);
-  - `export.rs` `recording_export` (a registry of formats; `har` first, #1069);
-  - `export_mp4.rs` (format `mp4`, #4771: the segments copied into one file, ffmpeg only for sound, a WebM or a changed picture size);
-  - `attach.rs` `recording_attach` and the automatic attach of a perf record committed during a recording (#1045);
-  - `perf_window.rs` `perf/samples.jsonl`: the 1 Hz frame samples of a take, and the perf store's gaps filled at stop;
-  - `frame.rs` `recording_frame` (the segments' GOP decode or the WebM through ffmpeg, the 8-frame cache);
-  - `decoder.rs` `RecordingDecoder`, the desktop player's persistent decoder (#1054: one frame at a time into a `Codec` kept open, the host's ffmpeg reading IVF or OpenH264; tests in `decoder_tests.rs`, ffmpeg's SKIP unless `SIMEE_REQUIRE_FFMPEG`);
-  - `take.rs` one take's worker on a subscription to the device's shared encoder (`sim_encode::hub`);
-  - `segments.rs` the 2 s fMP4 segments (`Cutter` in memory, shared with the ring), `init.mp4` and `index.jsonl`;
-  - `ring.rs` `record_ring` and `record_save` (#1049: the ring's worker in the owner, saves rebased through `tfdt_base_ns`, admission's reservation);
-  - `status.rs`;
-  - `stock.rs` the stock path of `record_start` and `record_stop` on Android, #3436 (`adb shell screenrecord` chained past its 180 s limit, the files pulled and cut into the same segments with the host's ffmpeg; `stock_tests.rs` on a fake adb);
-  - tests on fake media everywhere unix and, with `--features openh264`, on the real encoder and `simee-android`'s synthetic display),
 - server and client (`lib.rs`)
 - the performance store's `perf_*` (`perf.rs`)
 - `perf_query.rs` (`perf_record_query` and `perf_record_compare`, #4120: questions asked of a stored trace record by id, through `sim_trace::query`; Perfetto in-process, Instruments through `xctrace export`)

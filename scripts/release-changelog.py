@@ -3,6 +3,7 @@
 
     release-changelog.py <version> <date> [CHANGELOG.md [FRAGMENT_DIR]]
     release-changelog.py check [FRAGMENT_DIR]
+    release-changelog.py notes <version> <max characters> [CHANGELOG.md]
 
 A change adds `changelog.d/<issue-or-pr>-<slug>.md` instead of editing CHANGELOG.md, so two PRs
 never insert at the same line (changelog.d/README.md). A release moves what is under
@@ -11,6 +12,11 @@ bullet goes at the end of its kind's "### " section, kinds in Keep a Changelog's
 in number order, and the fragment files are deleted. The "## [Unreleased]" heading keeps its
 place; only a line that is exactly the heading counts, since the intro may mention it in prose or
 backticks. `check` fails on a fragment with a bad name, kind or body.
+
+`notes` prints a version's section for GitHub, which refuses a release body over 125,000 characters
+and a pull request body over 65,536. A section that fits is printed whole. One that doesn't has each
+entry cut to its first sentence, then long sentences cut short, then its last entries left out; a line
+at the top says so and links to the whole CHANGELOG.md.
 """
 import pathlib
 import re
@@ -109,7 +115,72 @@ def release(text: str, version: str, day: str, frags: "list[Fragment]" = ()) -> 
     return text[: m.end()] + f"\n\n{section}\n" + (f"\n{after}" if after else "")
 
 
+def section(text: str, version: str) -> str:
+    """A version's part of the CHANGELOG, without its heading; "" when it has none."""
+    m = re.search(rf"^## \[{re.escape(version)}\].*$", text, re.MULTILINE)
+    if m is None:
+        return ""
+    rest = text[m.end() :]
+    n = NEXT_RELEASE.search(rest)
+    return (rest[: n.start()] if n else rest).strip("\n")
+
+
+def first_sentence(entry: str) -> str:
+    """A "- " bullet's first sentence on one line, with the entry's first issue number."""
+    text = " ".join(entry.split())
+    for m in re.finditer(r"[.!?](?= [A-Z`\[])", text):
+        head = text[: m.end()]
+        # Not inside code, a link or parentheses.
+        if head.count("`") % 2 == 0 and head.count("(") == head.count(")") and head.count("[") == head.count("]"):
+            ref = re.search(r"#\d+", text)
+            if ref and not re.search(r"#\d+", head):
+                head = f"{head[:-1]} ({ref[0]}){head[-1]}"
+            return head
+    return text
+
+
+def clip(entry: str, width: int) -> str:
+    """The entry within `width` characters, cut between words outside code, its issue kept."""
+    if len(entry) <= width:
+        return entry
+    ref = re.search(r"#\d+", entry)
+    tail = f" ({ref[0]})" if ref else ""
+    head = entry[: width - len(tail) - 1].rsplit(" ", 1)[0]
+    if head.count("`") % 2:
+        head = head[: head.rindex("`")]
+    return head.rstrip(" ,;:(") + "…" + ("" if ref and ref[0] in head else tail)
+
+
+def notes(text: str, version: str, limit: int) -> str:
+    whole = section(text, version)
+    if len(whole) <= limit:
+        return whole
+    url = f"https://github.com/auto-mobile-oss/simee/blob/v{version}/CHANGELOG.md"
+    link = f"This list is shortened. [CHANGELOG.md]({url}) has every change in full."
+    # A bullet and the indented lines under it are one entry; a heading or a paragraph is another.
+    parts = [p.strip("\n") for p in re.split(r"\n+(?=\S)", whole)]
+    parts = [first_sentence(p) if p.startswith("- ") else p for p in parts]
+    for width in (limit, 400, 300, 200):
+        out, fits = link, True
+        for before, part in zip([link] + parts, parts):
+            bullet = part.startswith("- ")
+            line = clip(part, width) if bullet else part
+            line = ("\n" if bullet and before.startswith("- ") else "\n\n") + line
+            if len(out) + len(line) > limit:
+                fits = False
+                break
+            out += line
+        if fits:
+            return out
+    # A heading whose entries were all left out says nothing.
+    return re.sub(r"(\n+### [^\n]*)+\Z", "", out)
+
+
 def main(argv: "list[str]") -> int:
+    if argv[:1] == ["notes"]:
+        path = pathlib.Path(argv[3] if len(argv) > 3 else "CHANGELOG.md")
+        print(notes(path.read_text(), argv[1], int(argv[2])))
+        return 0
     if argv[:1] == ["check"]:
         _, problems = collect(pathlib.Path(argv[1] if len(argv) > 1 else FRAGMENT_DIR))
         for p in problems:

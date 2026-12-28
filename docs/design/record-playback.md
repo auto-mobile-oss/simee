@@ -696,7 +696,7 @@ canvas into **playback mode**:
   from the segments or the WebM; the decoder thread with the GOP cache; the stage switching to
   playback. Until the timeline (#1066) says which lane has the focus, ⇧←/⇧→ step through the events
   track's input, device and app rows as one list.
-- **The persistent decoder** (#1054's second slice, `sim_api::RecordingDecoder`, `crates/sim-api/src/record/decoder.rs`):
+- **The persistent decoder** (#1054's second slice, `sim_api::RecordingDecoder`, `crates/sim-api-record/src/decoder.rs`):
   the thread's source keeps one decoder open for the whole session and feeds it the recording's
   frames one at a time: a segment's H.264 samples as Annex B (the SPS and PPS before a keyframe),
   the WebM's VP9 blocks as they are (`sim_recording::webm::video_blocks`). A step forward feeds one

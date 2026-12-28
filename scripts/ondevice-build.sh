@@ -92,7 +92,7 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
 # The modules whose unit tests --test runs.
-ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-map-maplibre prototype-video-media3 prototype-saved prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
+ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-map-maplibre prototype-video-media3 prototype-saved prototype-app-shell prototype-app-shell/map protoviewer auto-mobile-sdk control-proxy"
 
 # A release signing value: the environment's $1, else the one in the user's gradle.properties, where
 # Android projects keep it.
@@ -153,7 +153,7 @@ build_android() {
     module=${apk#bazel-out/*/bin/ondevice/android/}
     module=${module%/*}
     case $module in
-      prototype-app-shell) name=prototype-app-shell-base-debug.apk ;; # its one flavor, `base`
+      prototype-app-shell) name=prototype-app-shell-base-debug.apk ;; # the template `base`; `map` is in map/
       *) name=${module//\//-}-debug.apk ;;
     esac
     cp "$root/$apk" "$out/android/$name"

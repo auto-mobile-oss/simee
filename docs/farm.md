@@ -1057,7 +1057,8 @@ doesn't have. Its other HTTP flags (TLS, `--token-file`) follow `--`, with `--ht
 
 A spot instance gets about two minutes' notice, a power cut none. No EC2 instance was measured for this
 section: what it says was tested on Linux machines with KVM, where the notice came from a stand-in for the
-metadata service and the power cut was a disk cut off from its machine.
+metadata service and the power cut was a disk cut off from its machine. Shutting everything down was tested with up to 8
+devices at once.
 
 ### Shut everything down in time
 
@@ -1082,7 +1083,9 @@ A running server boots its pools' warm devices again within 30 s, so stop the se
 - `simee-spot.service` runs `simee-spot-watch`, which asks the EC2 instance metadata every 5 s whether the instance will be
   taken away, and then stops the server and the devices. simee itself never talks to the metadata service.
 
-Set `User=` in `simee-devices.service` to the user the devices run as, and the path of `simee`, then:
+Set `User=` in `simee-devices.service` to the user the devices run as, and the path of `simee`. If the devices were
+started with a `HOME`, `ANDROID_AVD_HOME` or `SIMEE_*` directory of their own, give the unit the same with `Environment=`: it
+finds no device otherwise. Then:
 
 ```bash
 sudo install -m 755 packaging/systemd/simee-spot-watch /usr/local/bin/

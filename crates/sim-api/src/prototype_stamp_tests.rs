@@ -19,6 +19,7 @@ impl Host {
     fn new() -> Host {
         let dir = Scratch::new("simee-stamp");
         std::fs::write(dir.path().join("template.apk"), apk_stamp::testing::TEMPLATE).unwrap();
+        std::fs::write(dir.path().join("map.apk"), apk_stamp::testing::map_template()).unwrap();
         Host { dir }
     }
 
@@ -45,6 +46,37 @@ impl Host {
 
 fn spec(id: &str) -> Value {
     json!({"id": id, "window": {"placement": {"type": "fullscreen"}}, "root": {"type": "text", "text": "Hello"}})
+}
+
+fn map_spec() -> Value {
+    let mut map = spec("a");
+    map["root"] = json!({"type": "map", "camera": {"lat": 1, "lng": 2, "zoom": 3}});
+    map["requires"] = json!({"platform": ["map"]});
+    map
+}
+
+#[test]
+fn a_spec_with_a_map_is_an_app_of_the_map_template() {
+    let host = Host::new();
+    let out = host.stamp(&map_spec(), json!({"template": host.at("map.apk")})).unwrap();
+    assert_eq!((&out["template"]["name"], &out["permissions"]), (&json!("map"), &json!(["android.permission.INTERNET"])));
+    let manifest = axml_edit::describe(&axml_edit::read(&host.file("AndroidManifest.xml")).unwrap());
+    assert!(manifest.contains(out["package"].as_str().unwrap()) && !manifest.contains("app.template"), "{manifest}");
+    // Asked for by path, it takes a spec that has no map too.
+    let plain = host.stamp(&spec("b"), json!({"template": host.at("map.apk"), "overwrite": true})).unwrap();
+    assert_eq!(plain["template"]["name"], "map");
+}
+
+#[test]
+fn a_clip_is_in_the_app_unpacked() {
+    let host = Host::new();
+    // Zeros after the header: a packed copy would be far smaller.
+    let clip = [b"\0\0\0\x18ftypisom".as_slice(), &[0; 4096]].concat();
+    std::fs::write(host.at("clip.mp4"), &clip).unwrap();
+    let out = host.stamp(&spec("a"), json!({"assets": [{"id": "clip", "path": host.at("clip.mp4")}]})).unwrap();
+    assert_eq!((&out["assets"], host.file("assets/prototype/assets/clip")), (&json!(["clip"]), clip.clone()));
+    let apk = std::fs::read(out["path"].as_str().unwrap()).unwrap();
+    assert!(apk.windows(clip.len()).any(|w| w == clip), "stored as it is");
 }
 
 #[test]
@@ -108,13 +140,12 @@ fn a_bad_call_says_what_is_wrong_and_writes_nothing() {
     std::fs::write(host.at("not.apk"), "text").unwrap();
     let mut network = spec("a");
     network["requires"] = json!({"capabilities": ["prototype_nothing_has_this_v1"]});
-    let mut map = spec("a");
-    map["root"] = json!({"type": "map", "camera": {"lat": 1, "lng": 2, "zoom": 3}});
-    map["requires"] = json!({"platform": ["map"]});
+    let mut google = map_spec();
+    google["root"]["backend"] = json!("google");
     for (spec, more, want) in [
-        // Refused before a template is looked for, and with `base` at hand.
-        (map.clone(), json!({"template": host.at("none.apk")}), "the `map` template"),
-        (map, json!({}), "the `map` template"),
+        (map_spec(), json!({"template": host.at("none.apk")}), "ondevice/out/android/prototype-app-shell-map-debug.apk"),
+        (map_spec(), json!({}), "is the `base` template, which can't show this spec: it lacks prototype_platform_map_v1"),
+        (google, json!({"template": host.at("map.apk")}), "it lacks prototype_platform_map_google_v1"),
         (json!(null), json!({}), "missing `spec`"),
         (json!({"id": 3}), json!({}), "invalid spec at"),
         (spec("a"), json!({"path": "out.apk"}), "`path` must be absolute"),
