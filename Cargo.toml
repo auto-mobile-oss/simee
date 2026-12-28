@@ -33,6 +33,7 @@ sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.
 sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.5.1" }
 sim-prefs-links = { package = "simee-prefs-links", path = "crates/sim-prefs-links", version = "=0.5.1" }
 sim-api-tooling = { package = "simee-api-tooling", path = "crates/sim-api-tooling", version = "=0.5.1" }
+sim-api-record = { package = "simee-api-record", path = "crates/sim-api-record", version = "=0.5.1", default-features = false }
 sim-api-stream = { package = "simee-api-stream", path = "crates/sim-api-stream", version = "=0.5.1" }
 sim-api-camera = { package = "simee-api-camera", path = "crates/sim-api-camera", version = "=0.5.1" }
 sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.5.1" }
@@ -75,7 +76,10 @@ emu-pipeframe = { package = "simee-emu-pipeframe", path = "crates/emu-pipeframe"
 emu-peermem = { package = "simee-emu-peermem", path = "crates/emu-peermem", version = "=0.5.1" }
 emu-adbframe = { package = "simee-emu-adbframe", path = "crates/emu-adbframe", version = "=0.5.1" }
 emu-blockmath = { package = "simee-emu-blockmath", path = "crates/emu-blockmath", version = "=0.5.1" }
+emu-elfload = { package = "simee-emu-elfload", path = "crates/emu-elfload", version = "=0.5.1" }
+emu-elfmath = { package = "simee-emu-elfmath", path = "crates/emu-elfmath", version = "=0.5.1" }
 emu-erofsmath = { package = "simee-emu-erofsmath", path = "crates/emu-erofsmath", version = "=0.5.1" }
+emu-libset = { package = "simee-emu-libset", path = "crates/emu-libset", version = "=0.5.1" }
 emu-virtq = { package = "simee-emu-virtq", path = "crates/emu-virtq", version = "=0.5.1" }
 emu-x86math = { package = "simee-emu-x86math", path = "crates/emu-x86math", version = "=0.5.1" }
 emu-x86dec = { package = "simee-emu-x86dec", path = "crates/emu-x86dec", version = "=0.5.1" }

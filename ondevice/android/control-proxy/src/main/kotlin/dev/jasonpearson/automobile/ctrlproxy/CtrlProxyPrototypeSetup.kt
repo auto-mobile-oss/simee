@@ -5,15 +5,19 @@ import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeCaptureSupport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeDeviceAppearance
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeDeviceLocale
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeMicrophone
 import dev.jasonpearson.automobile.ctrlproxy.prototype.CoroutinePrototypeScheduler
 import dev.jasonpearson.automobile.ctrlproxy.prototype.DefaultPrototypeHost
 import dev.jasonpearson.automobile.ctrlproxy.prototype.DefaultPrototypeMediaStore
 import dev.jasonpearson.automobile.ctrlproxy.prototype.OkHttpPrototypeChannelTransport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetDirectory
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAudioRecorderModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBackdropSupport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBackdrops
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCaptureModules
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeChannelTransports
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeDeviceNetwork
@@ -107,10 +111,35 @@ internal fun CtrlProxy.createPrototypeController(): PrototypeController {
   )
 }
 
-/** [platform] with the modules a host answers with its own files (#4055). */
-internal fun CtrlProxy.withInjectedMedia(platform: PrototypePlatform) =
+/**
+ * [platform] with the modules whose results are device media items (#4055): a host answers a pick or
+ * a capture with its own files, and a voice note is recorded here or answered the same way.
+ */
+internal fun CtrlProxy.withDeviceMedia(platform: PrototypePlatform) =
   PrototypePlatform(
-    platform.registry.modules + PrototypeInjectedMediaModule.all { prototypeDeviceMedia.lookup(it) },
+    platform.registry.modules +
+      PrototypeInjectedMediaModule.all { prototypeDeviceMedia.lookup(it) } +
+      PrototypeCaptureModules.retain(
+        listOf(prototypeAudioRecorder()),
+        AndroidPrototypeCaptureSupport(this),
+      ),
+  )
+
+private fun CtrlProxy.prototypeAudioRecorder() =
+  PrototypeAudioRecorderModule(
+    AndroidPrototypeMicrophone(this),
+    prototypeRecordingFiles,
+    keeper = { file, durationMs, prototype, wanted ->
+      prototypeDeviceMedia.keepRecording(
+        file,
+        PrototypeAudioRecorderModule.MIME_TYPE,
+        durationMs,
+        prototype,
+        { id, block -> prototypeController.whileShown(id, block) },
+        wanted,
+      )
+    },
+    lookup = { prototypeDeviceMedia.lookup(it) },
   )
 
 internal fun prototypeMediaItemStore(cacheDir: File): PrototypeMediaStore =

@@ -18,6 +18,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
+/** The device media items a queued `{media: [ids]}` names; null when [result] is anything else. */
+internal fun scriptedMediaIds(result: JsonElement): List<String>? {
+  val list = (result as? JsonObject)?.takeIf { it.size == 1 }?.get("media") as? JsonArray
+  return list
+    ?.map { (it as? JsonPrimitive)?.takeIf { id -> id.isString }?.content }
+    ?.takeIf { ids -> ids.all { it != null && PrototypeAssetContract.isMediaId(it) } }
+    ?.filterNotNull()
+}
+
 /**
  * `mediaLibrary` and `camera` as a host answers them (#4055). Nothing here opens a picker or a
  * camera: a queued result names device media items the host put on the device, and the call gets
@@ -49,14 +58,14 @@ private constructor(
 
   override fun checkScripted(call: String, result: JsonElement) {
     require(call == answered) { "$call can't be answered with media" }
-    val ids = requireNotNull(ids(result)) { "A $call result is {media: [device media item ids]}" }
+    val ids = requireNotNull(scriptedMediaIds(result)) { "A $call result is {media: [device media item ids]}" }
     val most = if (call == PICK) PrototypeSpecValidator.MAX_PROTOTYPE_MEDIA_ITEMS else 1
     require(ids.size in 1..most) { "A $call result names 1 to $most media items" }
     require(ids.all { lookup(it) != null }) { "A $call result names a media item that isn't here" }
   }
 
   override fun scripted(call: PlatformCall, result: JsonElement): PlatformCallResult {
-    val items = ids(result).orEmpty().map { lookup(it) }
+    val items = scriptedMediaIds(result).orEmpty().map { lookup(it) }
     // A pick without maxItems takes one, and gets the item itself rather than a list of one.
     val most = (call.args["maxItems"] as? JsonPrimitive)?.intOrNull ?: 1
     val asked = (call.args["media"] as? JsonPrimitive)?.content.orEmpty()
@@ -84,14 +93,6 @@ private constructor(
       "videos" -> kind == PrototypeMediaKind.VIDEO
       else -> kind != PrototypeMediaKind.AUDIO
     }
-
-  private fun ids(result: JsonElement): List<String>? {
-    val list = (result as? JsonObject)?.takeIf { it.size == 1 }?.get("media") as? JsonArray
-    return list
-      ?.map { (it as? JsonPrimitive)?.takeIf { id -> id.isString }?.content }
-      ?.takeIf { ids -> ids.all { it != null && PrototypeAssetContract.isMediaId(it) } }
-      ?.filterNotNull()
-  }
 
   private fun failure(code: PlatformErrorCode, message: String) =
     PlatformCallResult.Failure(PlatformError(code, message))

@@ -1,0 +1,374 @@
+//! Files. Flags, the `*at` directory and structures differ.
+
+use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::mem::MaybeUninit;
+
+use super::{put, same_but_errno, set_errno, unsupported};
+use crate::sys::{self, TimeSpec};
+
+type Path = *const c_char;
+
+same_but_errno! {
+    chdir(path: Path) -> c_int;
+    ftruncate(file: c_int, size: i64) -> c_int;
+    truncate(path: Path, size: i64) -> c_int;
+    symlink(to: Path, path: Path) -> c_int;
+    rename(from: Path, to: Path) -> c_int;
+    rmdir(path: Path) -> c_int;
+    remove(path: Path) -> c_int;
+    getcwd(to: *mut c_char, size: usize) -> *mut c_char;
+    read(file: c_int, to: *mut c_void, size: usize) -> isize;
+    write(file: c_int, from: *const c_void, size: usize) -> isize;
+    readlink(path: Path, to: *mut c_char, size: usize) -> i64;
+}
+
+fn open_flags(flags: c_int) -> c_int {
+    // Android's and the Mac's, those of several bits before those of one.
+    const FLAGS: [(c_int, c_int); 12] = [
+        (0x40, 0x200),
+        (0x80, 0x800),
+        (0x100, 0x2_0000),
+        (0x200, 0x400),
+        (0x400, 8),
+        (0x800, 4),
+        (0x4000, 0x10_0000),
+        (0x8000, 0x100),
+        // O_LARGEFILE
+        (0x2_0000, 0),
+        (0x8_0000, 0x100_0000),
+        // O_SYNC, and O_DSYNC alone
+        (0x10_1000, 0x80),
+        (0x1000, 0x40_0000),
+    ];
+    let (mut out, mut left) = (flags & 3, flags & !3);
+    for (android, mac) in FLAGS {
+        if left & android == android {
+            out |= mac;
+            left &= !android;
+        }
+    }
+    if left == 0 { out } else { unsupported("open", "the flags", i64::from(left)) }
+}
+
+/// Android's AT_FDCWD is another number.
+fn at(directory: c_int) -> c_int {
+    if directory == -100 { -2 } else { directory }
+}
+
+fn at_flags(flags: c_int, removes: bool) -> c_int {
+    let left = flags & !(0x100 | if removes { 0x200 } else { 0 });
+    if left != 0 {
+        unsupported("a file function", "the flags", i64::from(left));
+    }
+    (if flags & 0x100 == 0 { 0 } else { 0x20 }) | if flags & 0x200 == 0 { 0 } else { 0x80 }
+}
+
+/// Variadic on Android, where that makes no difference to a caller with one more integer.
+pub unsafe extern "C" fn open(path: Path, flags: c_int, mode: c_uint) -> c_int {
+    put(unsafe { sys::open(path, open_flags(flags), mode) })
+}
+
+pub unsafe extern "C" fn openat(directory: c_int, path: Path, flags: c_int, mode: c_uint) -> c_int {
+    put(unsafe { sys::openat(at(directory), path, open_flags(flags), mode) })
+}
+
+/// Android's `struct stat`.
+#[repr(C)]
+#[derive(Default)]
+pub struct Stat {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    nlink: u32,
+    uid: u32,
+    gid: u32,
+    rdev: u64,
+    pad: u64,
+    size: i64,
+    blksize: i32,
+    pad2: i32,
+    blocks: i64,
+    accessed: TimeSpec,
+    modified: TimeSpec,
+    changed: TimeSpec,
+    unused: [u32; 2],
+}
+const _: () = assert!(size_of::<Stat>() == 128);
+
+unsafe fn put_stat(to: *mut Stat, ask: impl FnOnce(*mut sys::Stat) -> c_int) -> c_int {
+    let mut s = MaybeUninit::uninit();
+    let r = put(ask(s.as_mut_ptr()));
+    if r == 0 {
+        let s = unsafe { s.assume_init() };
+        let stat = Stat {
+            dev: u64::from(s.dev as u32),
+            ino: s.ino,
+            mode: u32::from(s.mode),
+            nlink: u32::from(s.nlink),
+            uid: s.uid,
+            gid: s.gid,
+            rdev: u64::from(s.rdev as u32),
+            size: s.size,
+            blksize: s.blksize,
+            blocks: s.blocks,
+            accessed: s.accessed,
+            modified: s.modified,
+            changed: s.changed,
+            ..Stat::default()
+        };
+        unsafe { to.write(stat) };
+    }
+    r
+}
+
+pub unsafe extern "C" fn stat(path: Path, to: *mut Stat) -> c_int {
+    unsafe { put_stat(to, |s| sys::stat(path, s)) }
+}
+
+pub unsafe extern "C" fn lstat(path: Path, to: *mut Stat) -> c_int {
+    unsafe { put_stat(to, |s| sys::lstat(path, s)) }
+}
+
+pub unsafe extern "C" fn fstat(file: c_int, to: *mut Stat) -> c_int {
+    unsafe { put_stat(to, |s| sys::fstat(file, s)) }
+}
+
+pub unsafe extern "C" fn fstatat(directory: c_int, path: Path, to: *mut Stat, flags: c_int) -> c_int {
+    unsafe { put_stat(to, |s| sys::fstatat(at(directory), path, s, at_flags(flags, false))) }
+}
+
+pub unsafe extern "C" fn statvfs(path: Path, to: *mut [u64; 14]) -> c_int {
+    let mut s = MaybeUninit::uninit();
+    let r = put(unsafe { sys::statvfs(path, s.as_mut_ptr()) });
+    if r == 0 {
+        let s = unsafe { s.assume_init() };
+        let [blocks, free, available, files, files_free, files_available] = s.counts.map(u64::from);
+        // Of the flags, "read-only" and "no setuid" are the same. The last three words are unused.
+        let all =
+            [s.block, s.fragment, blocks, free, available, files, files_free, files_available, s.id, s.flags & 3, s.longest_name, 0, 0, 0];
+        unsafe { to.write(all) };
+    }
+    r
+}
+
+/// Android's `struct dirent`.
+#[repr(C)]
+pub struct Entry {
+    ino: u64,
+    offset: i64,
+    length: u16,
+    kind: u8,
+    name: [c_char; 256],
+}
+
+pub struct Directory {
+    host: *mut c_void,
+    entry: Entry,
+}
+
+fn directory(host: *mut c_void) -> *mut Directory {
+    if put(host).is_null() {
+        return std::ptr::null_mut();
+    }
+    let entry = Entry { ino: 0, offset: 0, length: size_of::<Entry>() as u16, kind: 0, name: [0; 256] };
+    Box::into_raw(Box::new(Directory { host, entry }))
+}
+
+pub unsafe extern "C" fn opendir(path: Path) -> *mut Directory {
+    directory(unsafe { sys::opendir(path) })
+}
+
+pub unsafe extern "C" fn fdopendir(file: c_int) -> *mut Directory {
+    directory(unsafe { sys::fdopendir(file) })
+}
+
+pub unsafe extern "C" fn closedir(d: *mut Directory) -> c_int {
+    let d = unsafe { Box::from_raw(d) };
+    put(unsafe { sys::closedir(d.host) })
+}
+
+pub unsafe extern "C" fn dirfd(d: *mut Directory) -> c_int {
+    unsafe { sys::dirfd((*d).host) }
+}
+
+pub unsafe extern "C" fn readdir(d: *mut Directory) -> *mut Entry {
+    let d = unsafe { &mut *d };
+    // At the end it answers null too, and leaves errno alone.
+    let before = super::errno();
+    set_errno(0);
+    let found = unsafe { sys::readdir(d.host) };
+    if found.is_null() {
+        if super::errno() == 0 {
+            set_errno(before)
+        } else {
+            let _ = put(found);
+        }
+        return std::ptr::null_mut();
+    }
+    set_errno(before);
+    // Only what the entry has: its record ends with its name.
+    unsafe {
+        d.entry.ino = (&raw const (*found).ino).read();
+        d.entry.offset = (&raw const (*found).offset).read() as i64;
+        d.entry.kind = (&raw const (*found).kind).read();
+        sys::strlcpy(d.entry.name.as_mut_ptr(), (&raw const (*found).name).cast(), d.entry.name.len());
+    }
+    &mut d.entry
+}
+
+pub unsafe extern "C" fn unlinkat(directory: c_int, path: Path, flags: c_int) -> c_int {
+    put(unsafe { sys::unlinkat(at(directory), path, at_flags(flags, true)) })
+}
+
+// Android's mode_t has 32 bits and the Mac's 16, which its functions take to be all there is.
+pub unsafe extern "C" fn fchmodat(directory: c_int, path: Path, mode: u32, flags: c_int) -> c_int {
+    put(unsafe { sys::fchmodat(at(directory), path, mode as u16, at_flags(flags, false)) })
+}
+
+pub unsafe extern "C" fn chmod(path: Path, mode: u32) -> c_int {
+    put(unsafe { sys::chmod(path, mode as u16) })
+}
+
+pub unsafe extern "C" fn fchmod(file: c_int, mode: u32) -> c_int {
+    put(unsafe { sys::fchmod(file, mode as u16) })
+}
+
+pub unsafe extern "C" fn mkdir(path: Path, mode: u32) -> c_int {
+    put(unsafe { sys::mkdir(path, mode as u16) })
+}
+
+pub unsafe extern "C" fn umask(mask: u32) -> u32 {
+    u32::from(unsafe { sys::umask((mask & 0o777) as u16) })
+}
+
+/// Android links a link itself.
+pub unsafe extern "C" fn link(from: Path, to: Path) -> c_int {
+    put(unsafe { sys::linkat(-2, from, -2, to, 0) })
+}
+
+pub unsafe extern "C" fn utimensat(directory: c_int, path: Path, times: *const [TimeSpec; 2], flags: c_int) -> c_int {
+    const NOW: i64 = (1 << 30) - 1;
+    const OMIT: i64 = (1 << 30) - 2;
+    let times = unsafe { times.as_ref() }.map(|t| {
+        t.map(|t| TimeSpec {
+            nanoseconds: match t.nanoseconds {
+                NOW => -1,
+                OMIT => -2,
+                n => n,
+            },
+            ..t
+        })
+    });
+    let times = times.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+    if path.is_null() {
+        return put(unsafe { sys::futimens(directory, times) });
+    }
+    put(unsafe { sys::utimensat(at(directory), path, times, at_flags(flags, false)) })
+}
+
+/// Linux's, which copies from a file to anything.
+pub unsafe extern "C" fn sendfile(to: c_int, from: c_int, offset: *mut i64, size: usize) -> i64 {
+    let mut room = vec![0u8; size.min(65536)];
+    let offset = unsafe { offset.as_mut() };
+    let mut position = offset.as_ref().map(|o| **o);
+    let mut done = 0;
+    while done < size {
+        let want = room.len().min(size - done);
+        let got = match position {
+            Some(p) => unsafe { sys::pread(from, room.as_mut_ptr().cast(), want, p) },
+            None => unsafe { sys::read(from, room.as_mut_ptr().cast(), want) as i64 },
+        };
+        let sent = if got > 0 { unsafe { sys::write(to, room.as_ptr().cast(), got as usize) as i64 } } else { got };
+        if sent > 0 {
+            done += sent as usize;
+            position = position.map(|p| p + sent);
+        }
+        if sent == got && got > 0 {
+            continue;
+        }
+        if got > 0 && position.is_none() {
+            // What was read and not sent is read again next time.
+            let why = super::errno();
+            unsafe { sys::lseek(from, sent.max(0) - got, 1) };
+            set_errno(why);
+        }
+        if sent < 0 && done == 0 {
+            return put(-1i64);
+        }
+        break;
+    }
+    if let (Some(o), Some(p)) = (offset, position) {
+        *o = p;
+    }
+    done as i64
+}
+
+pub unsafe extern "C" fn pathconf(path: Path, name: c_int) -> c_long {
+    let host = match name {
+        0 => 18,
+        1..=4 => name,
+        // Android's PATH_MAX; the Mac's is 1024.
+        5 => return if put(unsafe { sys::access(path, 0) }) == 0 { 4096 } else { -1 },
+        6 => 6,
+        _ => unsupported("pathconf", "the name", i64::from(name)),
+    };
+    put(unsafe { sys::pathconf(path, host) })
+}
+
+pub unsafe extern "C" fn ioctl(file: c_int, request: c_uint, argument: *mut c_int) -> c_int {
+    match request {
+        // FIONREAD
+        0x541b => put(unsafe { sys::ioctl(file, 0x4004_667f as c_ulong, argument) }),
+        // RNDGETENTCNT: Linux's pool is always full since 5.18.
+        0x8004_5200 => {
+            unsafe { argument.write(256) };
+            0
+        }
+        _ => unsupported("ioctl", "the request", i64::from(request)),
+    }
+}
+
+pub unsafe extern "C" fn lseek(file: c_int, offset: i64, whence: c_int) -> i64 {
+    // SEEK_DATA and SEEK_HOLE are the other way round.
+    let whence = match whence {
+        3 => 4,
+        4 => 3,
+        w => w,
+    };
+    put(unsafe { sys::lseek(file, offset, whence) })
+}
+
+pub unsafe extern "C" fn pipe2(files: *mut [c_int; 2], flags: c_int) -> c_int {
+    if flags & !0x8_0800 != 0 {
+        set_errno(22);
+        return -1;
+    }
+    if put(unsafe { sys::pipe(files.cast()) }) != 0 {
+        return -1;
+    }
+    // Not at once as on Android: a fork on another thread between the calls would inherit them.
+    for file in unsafe { *files } {
+        if flags & 0x8_0000 != 0 {
+            unsafe { sys::fcntl(file, 2, 1 as c_int) };
+        }
+        if flags & 0x800 != 0 {
+            unsafe { sys::fcntl(file, 4, 4 as c_int) };
+        }
+    }
+    0
+}
+
+pub unsafe extern "C" fn realpath(path: Path, to: *mut c_char) -> *mut c_char {
+    let real = put(unsafe { sys::realpath(path, std::ptr::null_mut()) });
+    if real.is_null() || to.is_null() {
+        return real;
+    }
+    // Android's PATH_MAX, which the caller has room for.
+    let length = unsafe { sys::strlcpy(to, real, 4096) };
+    unsafe { sys::free(real.cast()) };
+    if length >= 4096 {
+        set_errno(36);
+        return std::ptr::null_mut();
+    }
+    to
+}

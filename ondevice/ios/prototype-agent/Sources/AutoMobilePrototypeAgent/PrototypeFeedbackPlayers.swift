@@ -105,7 +105,19 @@
                 commerce: KeychainPrototypeSecureValueStore.moduleStore("commerce"),
                 share: UIKitShareSheet(),
                 media: PrototypeMediaModule(engine: AVPlayerPrototypeVideoEngine(), library: .shared),
-                deviceMedia: deviceMedia
+                deviceMedia: deviceMedia,
+                audioRecorder: deviceMedia.flatMap(voiceNotes)
+            )
+        }
+
+        /// The recorder, in an app with an audio input whose Info.plist says why it records.
+        private static func voiceNotes(_ media: PrototypeDeviceMedia) -> PrototypeAudioRecorderModule? {
+            let capture = PrototypeMediaCaptureAvailability(
+                probe: AVFoundationMediaCaptureProbe(), bundle: PrototypeMainBundleReader()
+            )
+            guard capture.microphone == .ready else { return nil }
+            return PrototypeAudioRecorderModule(
+                recorder: AVAudioPrototypeRecorder(), media: media, directory: PrototypeAudioRecorderModule.appDirectory
             )
         }
     }

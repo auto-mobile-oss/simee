@@ -27,9 +27,7 @@ sha=$(pin "$here/qemu-build.sh" SHA256)
 check "the workflow pins the same version" "$(is test "$(wf QEMU_VERSION)" = "$version")"
 # The cache key is qemu-<version>-...; cache-prune.sh keeps only the newest per arch and OS, so
 # workflows that disagree would delete each other's entry on main.
-for w in bench-linux.yml bench-linux-matrix.yml; do
-  check "$w pins the same version" "$(is test "$(wf QEMU_VERSION "$w")" = "$version")"
-done
+check "bench-linux.yml pins the same version" "$(is test "$(wf QEMU_VERSION bench-linux.yml)" = "$version")"
 check "the workflow pins the same SHA-256" "$(is test "$(wf QEMU_SHA256)" = "$sha")"
 check "soft-host.sh pins the same version" "$(is test "$(pin "$here/bench/soft-host.sh" QEMU_VERSION)" = "$version")"
 check "soft-host.sh pins the same SHA-256" "$(is test "$(pin "$here/bench/soft-host.sh" QEMU_SHA256)" = "$sha")"

@@ -65,6 +65,7 @@ final class PrototypePlatformDriver {
     func clearOutcomes() {
         outcomes.clear()
         registry.clearSimulation()
+        registry.audioRecorder?.endShow()
     }
 
     func subscribe() {
@@ -108,6 +109,8 @@ final class PrototypePlatformDriver {
     {
         resetSessionEvents()
         registry.clearSimulation()
+        // Before the snapshot, so the new show doesn't start with the old one's recording.
+        registry.audioRecorder?.endShow()
         registry.configure(locationBlock: spec.locationBlock)
         registry.configure(sensorsBlock: spec.sensorsBlock, sessionID: sessionID)
         registry.configureMedia(for: spec)
@@ -134,6 +137,7 @@ final class PrototypePlatformDriver {
             || module is PrototypeFakeMediaModule || module is PrototypeMediaModule
             || module is PrototypeAuthModule
             || module is PrototypeCommerceModule
+            || module is PrototypeAudioRecorderModule
         {
             subscriptions.removeValue(forKey: name)?.cancel()
         }
@@ -231,9 +235,11 @@ final class PrototypePlatformDriver {
     }
 
     /// Permission prompts, the account chooser and the purchase sheet wait for the user, including when
-    /// the action specifies timeoutMs.
+    /// the action specifies timeoutMs. `audioRecorder.start` can show the microphone's prompt.
     nonisolated static func hasDeadline(_ call: String) -> Bool {
-        !["permissions.request", PrototypeAuthModule.signIn, PrototypeCommerceModule.purchase].contains(call)
+        ![
+            "permissions.request", "audioRecorder.start", PrototypeAuthModule.signIn, PrototypeCommerceModule.purchase,
+        ].contains(call)
     }
 
     nonisolated static func invalidArguments(_ call: PlatformCall) -> PlatformCallResult? {

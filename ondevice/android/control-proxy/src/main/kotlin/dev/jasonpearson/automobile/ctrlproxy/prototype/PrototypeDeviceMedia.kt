@@ -29,7 +29,7 @@ class PrototypeMediaChunk(val bytes: ByteArray, val size: Long)
 
 /**
  * The device media items (#4055) of the prototypes CtrlProxy shows: what an answered pick or
- * capture, or a host's injection, put in [store], and which prototype each belongs to.
+ * capture, a voice note, or a host's injection put in [store], and which prototype each belongs to.
  *
  * Items are not uploads. An upload becomes an item by leaving the upload receiver ([add]), so the
  * delayed cleanup of a dismissed prototype's uploads can't delete one; an item goes when its own
@@ -45,15 +45,51 @@ class PrototypeDeviceMedia(
   private val owners = LinkedHashMap<String, String>()
 
   /** Moves [taken] into the store as an item nobody owns yet; the caller claims or discards it. */
-  fun add(taken: PrototypeTakenMedia, name: String?): PrototypeMediaItem {
+  fun add(taken: PrototypeTakenMedia, name: String?): PrototypeMediaItem =
+    store(taken.file, taken.info.mimeType, PrototypeMediaSource.INJECTED, name)
+
+  /**
+   * Makes the recording in [file] an item of [prototype] (#4055); null, with nothing kept, when the
+   * prototype has gone or [wanted] says no.
+   */
+  suspend fun keepRecording(
+    file: File,
+    mimeType: String,
+    durationMs: Long,
+    prototype: String,
+    shown: PrototypeShownGate,
+    wanted: () -> Boolean,
+  ): PrototypeMediaItem? {
+    val item = store(file, mimeType, PrototypeMediaSource.MICROPHONE, null, durationMs)
+    var claimed = false
     try {
-      val mimeType = taken.info.mimeType
+      shown.whileShown(prototype) {
+        if (wanted()) {
+          claim(item, prototype)
+          claimed = true
+        }
+      }
+    } finally {
+      if (!claimed) discard(item)
+    }
+    return item.takeIf { claimed }
+  }
+
+  /** [durationMs] stands in for a length the file's own metadata doesn't give. */
+  private fun store(
+    file: File,
+    mimeType: String,
+    source: PrototypeMediaSource,
+    name: String?,
+    durationMs: Long? = null,
+  ): PrototypeMediaItem {
+    try {
       val kind =
         PrototypeMediaKind.entries.firstOrNull {
           it.name.lowercase() == mimeType.substringBefore('/')
         } ?: throw PrototypeMediaItemException("unsupported_mime_type", "$mimeType is no media item.")
       val facts =
-        probe.read(taken.file, kind)
+        probe.read(file, kind)
           ?: throw PrototypeMediaItemException(
             "content_mismatch",
             "This device can't decode the image.",
@@ -62,11 +98,11 @@ class PrototypeDeviceMedia(
         store.putFile(
           kind,
           mimeType,
-          taken.file,
-          PrototypeMediaSource.INJECTED,
+          file,
+          source,
           facts.width,
           facts.height,
-          facts.durationMs,
+          facts.durationMs ?: durationMs,
           name?.take(MAX_NAME_LENGTH)?.takeIf { it.isNotEmpty() },
           facts.thumbnail,
         )
@@ -81,7 +117,7 @@ class PrototypeDeviceMedia(
       }
     } finally {
       // Gone already when the store took it.
-      taken.file.delete()
+      file.delete()
     }
   }
 

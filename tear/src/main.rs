@@ -29,6 +29,8 @@ mod lease_conns;
 mod log_ring;
 mod loss;
 mod mcp_tasks;
+mod native_libs;
+mod native_threads;
 mod perf_store;
 mod pool_plan;
 mod recording_feed;
@@ -110,6 +112,8 @@ fn main() {
         Box::new(bundle::BundleTest),
         Box::new(image_caches::ImageCachesTest),
     ];
+    tests.extend(native_libs::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
+    tests.extend(native_threads::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
     tests.extend(x86serialize::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");

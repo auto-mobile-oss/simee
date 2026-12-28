@@ -208,6 +208,8 @@ class ClientTests(unittest.TestCase):
         os.rename(server.path, waiting)  # Nothing at the path until `simee` ran.
 
         def run(argv: List[str], **options: Any) -> Any:
+            if argv == ["/opt/simee", "--version"]:
+                return subprocess.CompletedProcess(argv, 0, stdout=b"simee 1.2.3\n", stderr=b"")
             self.assertEqual(argv, ["/opt/simee", "--autostart", "form-factors"])
             self.assertEqual((options["env"]["SIMEE_SOCKET"], options["env"]["SIMEE_REQUIRE_SERVER"]), (server.path, "1"))
             os.rename(waiting, server.path)
@@ -217,14 +219,16 @@ class ClientTests(unittest.TestCase):
             for _ in range(2):
                 with simee.Client(server.path, timeout=5, start="/opt/simee") as client:
                     self.assertEqual(client.call("identity"), "up")
-        self.assertEqual(ran.call_count, 1, "the second client found it")
+        self.assertEqual(ran.call_count, 2, "a version and a start: the second client found it")
 
     def test_a_server_that_does_not_start_says_why(self) -> None:
-        failed = subprocess.CompletedProcess([], 1, stderr=b"see serve.log\n")
-        with unittest.mock.patch("simee.client.subprocess.run", return_value=failed):
+        def run(argv: List[str], **options: Any) -> Any:
+            return subprocess.CompletedProcess(argv, 0 if argv[1:] == ["--version"] else 1, stdout=b"simee 1.2.3\n", stderr=b"see serve.log\n")
+
+        with unittest.mock.patch("simee.client.subprocess.run", side_effect=run):
             with self.assertRaisesRegex(simee.ConnectError, "/nonexistent/s.sock, and starting one failed: see serve.log"):
-                simee.Client("/nonexistent/s.sock", start=True).connect()
-        with self.assertRaisesRegex(simee.ConnectError, "starting one failed"):
+                simee.Client("/nonexistent/s.sock", start="/opt/simee").connect()
+        with self.assertRaisesRegex(simee.NotInstalled, "/nonexistent/simee doesn't run"):
             simee.Client("/nonexistent/s.sock", start="/nonexistent/simee").connect()
 
     def test_a_missing_server_raises_connect_error_naming_the_endpoint(self) -> None:

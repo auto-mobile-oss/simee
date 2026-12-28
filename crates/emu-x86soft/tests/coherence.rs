@@ -1599,9 +1599,6 @@ fn forgotten(rounds: u32) {
     let patch = constant + 4 + 7;
     let ways = ways(&[2, 4]).into_iter().filter(|h| h.lead == 0);
     for (how, beside) in ways.flat_map(|h| [(h, false), (h, true)]) {
-        // With more vCPUs than the host has CPUs the lead waits for the others at nearly each instruction, some milliseconds each time:
-        // they have written its block again before it is translated.
-        let rounds = if how.cpus > 4 { rounds / 4 } else { rounds };
         let peer = |a: &mut CodeAssembler, _: &Calls| {
             let (mut again, mut wait) = (a.create_label(), a.create_label());
             a.xor(r13d, r13d)?;
