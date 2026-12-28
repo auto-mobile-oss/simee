@@ -1,0 +1,23 @@
+name: Temporary lock trial
+on:
+  pull_request:
+    types: [opened, synchronize]
+permissions: {}
+jobs:
+  issues-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # trial
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          for n in 1 17 "$PR"; do
+            gh api "repos/$REPO/issues/$n" --jq '"\(.number) locked=\(.locked)"'
+            gh api -X PUT "repos/$REPO/issues/$n/lock" --silent && echo "$n lock ok"
+            gh api "repos/$REPO/issues/$n/comments" -f body="Test: can a workflow still comment on a locked conversation? (2026-12-28)" --jq '"\(.id) comment ok"'
+          done
+          true
