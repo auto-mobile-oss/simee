@@ -92,7 +92,8 @@ build:rbe-android --shell_executable=/bin/bash
 build:rbe-android --strategy_regexp=.*=remote,local
 # scripts/ondevice-build.sh copies the APKs out.
 build:rbe-android --remote_download_outputs=toplevel
-build:rbe-android --jobs=32
+# Both executors: a full build took 703 s, and 1,043 s with 32, which one executor keeps up with (2026-12-28, once each).
+build:rbe-android --jobs=64
 
 # The address, key and who is calling (never committed; laptop or ci):
 #   build:cache --remote_cache=grpcs://<app>.fly.dev
