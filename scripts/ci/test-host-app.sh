@@ -56,6 +56,10 @@ for f in "$repo/user.bazelrc" "$base/java.log.host.me.log.java.20261228" "$base/
   refuses "${f#"$work"/} is still there" "${f##*/}" -- run "$work/app.apk"
   rm "$f"
 done
+mkdir -p "$work/home/.config/simee"
+echo key >"$work/home/.config/simee/grotz.bazelrc"
+refuses "the user's own grotz key is there" "grotz.bazelrc" -- run "$work/app.apk"
+rm "$work/home/.config/simee/grotz.bazelrc"
 touch "$work/server"
 refuses "Bazel's server still runs" "still runs" -- run "$work/app.apk"
 rm "$work/server"

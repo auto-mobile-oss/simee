@@ -132,6 +132,7 @@ run() {
   # The app runs unconfined: nothing it could read may hold a secret.
   left=$(key_files)
   [[ -z $left ]] || die "files that may hold the remote cache's key are still there: ${left//$'\n'/ }"
+  [[ ! -e $HOME/.config/simee/grotz.bazelrc ]] || die "this user has grotz's key: ~/.config/simee/grotz.bazelrc"
   ! pgrep -f 'A-server\.jar' >/dev/null || die "Bazel's server, which has the key in memory, still runs"
   local name
   for name in GH_TOKEN GITHUB_TOKEN GROTZ_KEY; do [[ -z ${!name:-} ]] || die "$name is set"; done
