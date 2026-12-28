@@ -29,6 +29,8 @@ enum Ty {
     Bool,
     /// An object whose values are strings (an environment).
     StrMap,
+    /// An object whose values are whole numbers (a limit per form factor).
+    IntMap,
     /// Any object.
     Obj,
     /// An array of objects.
@@ -168,8 +170,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "patch" => Objects,
         "base_revision" | "after_sequence" | "advance_time_ms" => Int,
         "event" | "call" | "icon" if method == "prototype" => Str,
+        // An asset's id, a color, and the template APK's path.
+        "icon" | "icon_background" | "template" if method == "prototype_stamp" => Str,
         "data" | "outcome" if method == "prototype" => Obj,
-        "assets" if method == "prototype" || method == "prototype_export" => Objects,
+        "assets" if matches!(method, "prototype" | "prototype_export" | "prototype_stamp") => Objects,
         // Its device media items (#4055): what to do, host files, a `/data` pointer.
         "files" if method == "prototype" => Strings,
         "into" if method == "prototype" => Str,
@@ -252,7 +256,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // farm_ceiling (#207)
         "ceiling" => Int,
         "android" | "ios" | "android_vcpus" | "android_boots" | "ios_boots" if method == "farm_ceiling" => Int,
-        "by_form_factor" if method == "farm_ceiling" => Doc,
+        "by_form_factor" if method == "farm_ceiling" => IntMap,
+        "sleep_hold" => Str,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
         "owner" => Str,
@@ -1210,6 +1215,7 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Int) => json!({"type": "integer"}),
         Some(Ty::Bool) => json!({"type": "boolean"}),
         Some(Ty::StrMap) => json!({"type": "object", "additionalProperties": {"type": "string"}}),
+        Some(Ty::IntMap) => json!({"type": "object", "additionalProperties": {"type": "integer"}, "examples": [{"tablet": 1}]}),
         Some(Ty::Obj) if method == "scene_record" && param.name == "output" => scene_output(),
         Some(Ty::Obj) => json!({"type": "object"}),
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),

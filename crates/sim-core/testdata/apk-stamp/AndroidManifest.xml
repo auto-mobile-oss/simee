@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<!-- The merged manifest of ondevice/android/prototype-app-shell, as `aapt2 dump xmltree` reads it from the built APK. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="1" android:versionName="0.5.1" package="dev.jasonpearson.automobile.app.template">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+  <application android:theme="@style/Theme.PrototypeApp.Splash" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:supportsRtl="true" android:fullBackupContent="false" android:usesCleartextTraffic="false" android:roundIcon="@mipmap/ic_launcher" android:appComponentFactory="androidx.core.app.CoreComponentFactory" android:dataExtractionRules="@xml/data_extraction_rules">
+    <activity android:name="dev.jasonpearson.automobile.prototype.appshell.PrototypeAppActivity" android:exported="true" android:launchMode="singleTask" android:enableOnBackInvokedCallback="true">
+      <meta-data android:name="automobile.prototype.linkSchemes" android:value="amp-template"/>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="amp-template"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <receiver android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.app.action.APP_BLOCK_STATE_CHANGED"/>
+        <action android:name="android.app.action.NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED"/>
+      </intent-filter>
+    </receiver>
+    <activity android:theme="@android:style/Theme.NoDisplay" android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeNotificationActivity" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true"/>
+    <activity android:theme="@android:style/Theme.Translucent.NoTitleBar" android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareActivity" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true" android:configChanges="colorMode|density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"/>
+    <receiver android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareReceiver" android:exported="false"/>
+    <provider android:name="dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareFileProvider" android:exported="false" android:authorities="dev.jasonpearson.automobile.app.template.prototype.share" android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/prototype_share_paths"/>
+    </provider>
+    <provider android:name="androidx.startup.InitializationProvider" android:exported="false" android:authorities="dev.jasonpearson.automobile.app.template.androidx-startup">
+      <meta-data android:name="androidx.profileinstaller.ProfileInstallerInitializer" android:value="androidx.startup"/>
+      <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" android:value="androidx.startup"/>
+      <meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup"/>
+    </provider>
+    <uses-library android:name="androidx.window.extensions" android:required="false"/>
+    <uses-library android:name="androidx.window.sidecar" android:required="false"/>
+    <activity android:name="androidx.compose.ui.tooling.PreviewActivity" android:exported="true"/>
+  </application>
+</manifest>

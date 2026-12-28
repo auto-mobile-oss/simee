@@ -315,6 +315,7 @@ fn resources_are_listed_and_read() {
             "failures",
             "perf",
             "incidents",
+            "session",
             "device-links",
             "prefs",
             "prefs-store",

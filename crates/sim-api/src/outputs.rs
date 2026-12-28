@@ -448,14 +448,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             headroom: [{platform: string, form_factor: string, admissible: number, booted: number|null, held: number|null,
             reusable: number|null, verdict: "admit"|"hold"|"backoff",
             reasons: [string]}], dir: string|null, recordings: {dir: string, recordings: number, bytes: number,
-            kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
+            kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null,
+            sleep_hold: {setting: "auto"|"never", held: boolean, since?: number, pid?: number, error?: string}|null}"#,
     ),
     (
         "ready",
         "{ready: boolean, reasons: [string],
             capacity: {ios: {free: number|null, max: number|null}, android: {free: number|null, max: number|null}}}",
     ),
-    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, android_boots: number|null, ios_boots: number|null, by_form_factor: {name: number}}"),
+    ("farm_ceiling", "{ceiling: number|null, android: number|null, ios: number|null, android_vcpus: number|null, android_boots: number|null, ios_boots: number|null, by_form_factor: {*: number}, sleep_hold: string}"),
     (
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
@@ -1354,7 +1355,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "info",
         "{device: @device, data_path?: string, runtime_root?: string|null, avd_dir?: string|null, system_image?: string|null,
-            profile?: @profile|null, running?: object|null, input?: object|null}",
+            profile?: @profile|null, running?: object|null, input?: object|null,
+            disk_full?: [{disk: string, writes: number, seconds: number, image: string}]}",
     ),
     (
         "network_shape",
@@ -1556,6 +1558,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             bytes: number, sha256: string, source?: string, path?: string}"#,
     ),
     (
+        "prototype_stamp",
+        r#"{id: string, platform: "android", package: string, label: string, link_scheme: string, permissions: [string], icon: "asset"|"monogram"|"template",
+            icon_background: string, splash_background: string, assets: [string], assets_missing: [string], signer: string,
+            template: {name: string, path: string, sha256: string}, path: string, bytes: number, sha256: string, duration_ms: number}"#,
+    ),
+    (
         "demo_list",
         r#"{dir: string, benchmarks: string, invalid: number, clips: [{path: string, feature?: string, title?: string, duration_s?: number,
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,
@@ -1610,25 +1618,30 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
-            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string], label?: string, artifacts?: object, replayed?: boolean,
+            requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string], label?: string, artifacts?: object, replayed?: boolean,
             mcp?: {url: string, token_file?: string, token?: string}}"#,
     ),
     (
         "session_close",
         r#"{session: string, state: "closed"|"failed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
-            lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, released: boolean, reset: boolean, clean: boolean, close_reason: string, reset_error?: string,
+            lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, released: boolean, reset: boolean, clean: boolean, close_reason: string, reset_error?: string,
             reset_left?: object, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", already_closed?: boolean, label?: string, created?: boolean, installed?: [string]}"#,
     ),
     (
         "session_status",
         r#"{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
-            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, close_reason?: string, label?: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, close_reason?: string, label?: string,
             released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object}|{state: "opening"}"#,
+    ),
+    (
+        "session_watch",
+        r#"{cursor: string, more?: boolean, missed_possible?: boolean, events: [{event: "opened"|"closed"|"lapsed"|"device_lost"|"recovered", at_ms: number, session: string,
+            device: string, platform: "android"|"ios", owner: string, label?: string, reason?: string, clean?: boolean, reset_reason?: string}]}"#,
     ),
     (
         "sessions",
         r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
-            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number}, receipt: object, close_reason?: string, label?: string,
+            admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, close_reason?: string, label?: string,
             released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object}]}"#,
     ),
     (
@@ -1965,7 +1978,7 @@ fn join(alts: Vec<Value>) -> Value {
 }
 
 /// Whether `value` satisfies `schema`, for the keywords [`output_schema`] writes (`type`, `enum`,
-/// `anyOf`, `properties`, `required`, `items`): what an MCP client checks a result against.
+/// `anyOf`, `properties`, `additionalProperties`, `required`, `items`): what an MCP client checks a result against.
 #[cfg(test)]
 pub(crate) fn conforms(schema: &Value, value: &Value) -> bool {
     if let Some(any) = schema.get("anyOf").and_then(Value::as_array) {
@@ -2000,6 +2013,11 @@ pub(crate) fn conforms(schema: &Value, value: &Value) -> bool {
         }
         if let Some(props) = props
             && !obj.iter().all(|(k, v)| props.get(k).is_none_or(|s| conforms(s, v)))
+        {
+            return false;
+        }
+        if let Some(rest) = schema.get("additionalProperties").filter(|s| s.is_object())
+            && !obj.iter().filter(|(k, _)| props.is_none_or(|p| !p.contains_key(*k))).all(|(_, v)| conforms(rest, v))
         {
             return false;
         }

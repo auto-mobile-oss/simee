@@ -112,7 +112,7 @@ pub struct Ticket {
 }
 
 /// `queue.lock`, held exclusively until it drops.
-struct Locked(File);
+pub(crate) struct Locked(File);
 
 impl Drop for Locked {
     fn drop(&mut self) {
@@ -135,7 +135,7 @@ impl Farm {
         &self.dir
     }
 
-    fn lock(&self) -> io::Result<Locked> {
+    pub(crate) fn lock(&self) -> io::Result<Locked> {
         fs::create_dir_all(&self.dir)?;
         let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.dir.join(LOCK))?;
         f.lock()?;

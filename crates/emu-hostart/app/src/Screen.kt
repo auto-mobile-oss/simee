@@ -23,8 +23,11 @@ fun pump(ms: Long) {
   var over = false
   Handler(Looper.getMainLooper()).postDelayed({ over = true }, ms)
   val once = loopOnce
+  // Twice, as Looper.loop has it: the first call marks the identity as set, and a message is checked to leave it so.
+  Binder.clearCallingIdentity()
+  val identity = Binder.clearCallingIdentity()
   while (!over) {
-    check(once.on(null, Looper.myLooper(), Binder.clearCallingIdentity(), 0) as Boolean) { "the main Looper quit" }
+    check(once.on(null, Looper.myLooper(), identity, 0) as Boolean) { "the main Looper quit" }
     if (StoodIn.isStrict) StoodIn.natives()
   }
 }

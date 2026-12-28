@@ -22,11 +22,11 @@ const MAX_TEXT: usize = 64 << 10;
 /// The longest element or attribute name compared.
 const MAX_NAME: usize = 128;
 
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
@@ -150,7 +150,7 @@ impl Attr<'_> {
 }
 
 /// String `index` of the string pool chunk `pool`, UTF-8 or UTF-16; `None` over `max` bytes or units.
-fn string(pool: &[u8], index: u32, max: usize) -> Option<String> {
+pub(crate) fn string(pool: &[u8], index: u32, max: usize) -> Option<String> {
     let count = u32_at(pool, 8)?;
     if index >= count {
         return None;
