@@ -42,6 +42,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
+  # A git fetch that gets under 1,000 bytes a second for 60 s gives up, and actions/checkout tries it again. Without this
+  # 4 of 877 checkouts on 2026-12-28 hung for 11 to 19 minutes.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
   RUST_BACKTRACE: short
   RUSTUP_MAX_RETRIES: 10
   # Every nextest run here uses .config/nextest.toml's `ci` profile: one retry, no fail-fast
@@ -120,15 +124,16 @@ jobs:
       - id: scope
         env:
           CHANGED_FILE: ${{ runner.temp }}/changed.txt
+          RUST_DIFF_FILE: ${{ runner.temp }}/rust.diff
         run: bash scripts/ci/job-scope.sh
       # The Windows test jobs' scope (scripts/ci/windows-scope.sh, #4219): a pull request runs them
-      # for a Windows-only file or the `ci:windows` label, since `windows-cross-lint` lints shared
-      # code for Windows on Linux; pushes to main, the nightly run and manual runs always run them.
+      # for a Windows-only file, Rust code that handles files or paths, or the `ci:windows` label, since
+      # `windows-cross-lint` lints shared code for Windows on Linux; pushes to main, the nightly run and manual runs always run them.
       - id: windows
         env:
           EVENT_NAME: ${{ github.event_name }}
           WINDOWS_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
-        run: bash scripts/ci/windows-scope.sh "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
+        run: bash scripts/ci/windows-scope.sh "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/rust.diff" >> "$GITHUB_OUTPUT"
       # Whether a pull request waits for the Mac (scripts/ci/mac-pr-scope.sh, #4220): only for the
       # `ci:mac` label or a change to macOS-only code. Every push to main runs `lint-test` in
       # post-merge-mac.yml; the merge queue and the nightly run keep running it here.
@@ -1107,7 +1112,7 @@ jobs:
     needs: runner-scope
     # Beside the Linux jobs, not after them: the wait put about 4 minutes in front of the run's longest job
     # (docs/build.md "Windows beside the Linux jobs"). `runner-scope`'s `windows` scope: on a pull request only
-    # Windows-only files or the `ci:windows` label (#4219).
+    # Windows-only files, Rust code about files or paths, or the `ci:windows` label (#4219).
     if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',windows,') || contains(format(',{0},', vars.MEK_JOBS), ',all,'))) }}
     runs-on: windows-latest
     # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
@@ -1185,7 +1190,7 @@ jobs:
     needs: runner-scope
     # Beside the Linux jobs, not after them: the wait put about 4 minutes in front of the run's longest job
     # (docs/build.md "Windows beside the Linux jobs"). `runner-scope`'s `windows` scope: on a pull request only
-    # Windows-only files or the `ci:windows` label (#4219).
+    # Windows-only files, Rust code about files or paths, or the `ci:windows` label (#4219).
     if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',windows-openh264,') || contains(format(',{0},', vars.MEK_JOBS), ',all,'))) }}
     runs-on: windows-latest
     timeout-minutes: 30
