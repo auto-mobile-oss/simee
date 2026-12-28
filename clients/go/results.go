@@ -1312,6 +1312,21 @@ type CrashAppResult struct {
 	WaitedMs       float64 `json:"waited_ms"`
 }
 
+// CrashReportsResult is part of a result.
+type CrashReportsResult struct {
+	Pending        *bool                              `json:"pending"`
+	PendingUnknown *string                            `json:"pending_unknown,omitzero"`
+	Reports        []string                           `json:"reports"`
+	Unreported     []CrashReportsResultUnreportedItem `json:"unreported"`
+}
+
+// CrashReportsResultUnreportedItem is part of a result.
+type CrashReportsResultUnreportedItem struct {
+	Pid     float64 `json:"pid"`
+	Process string  `json:"process"`
+	Reason  string  `json:"reason"`
+}
+
 // CreateResult is part of a result.
 type CreateResult struct {
 	Admission      *Admission `json:"admission,omitzero"`

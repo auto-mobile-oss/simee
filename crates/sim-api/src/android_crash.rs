@@ -3,12 +3,15 @@
 //! shell loop of `dumpsys dropbox --print` ([`sim_core::dropbox`]) and answered in iOS's shape: a
 //! list of strings, newest first, each a report whose first line says when, what and where. Under it
 //! come the `Stand-in:` headers of what the app had used by then that the device only stands in for
-//! ([`crate::android_stand_ins`], #5473).
+//! ([`crate::android_stand_ins`], #5473). With `wait_ms`, once DropBox has the crashes of the device's
+//! crash log ([`sim_core::crash_drain`], #4283).
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::Android;
+use sim_core::app_state::{Clock, HostClock, Poll};
+use sim_core::crash_drain;
 use sim_core::stand_ins::StandIn;
 
 use crate::params::str_param;
@@ -19,10 +22,65 @@ const DUMP: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { ti
 
 /// `crash_reports` for the running device `d`: every crash report, or `bundle_id`'s app's.
 pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    let app = str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()?;
+    let (app, wait) = (watched_app(p)?, crash_drain::wait_ms(p)?);
     // Best effort: a log that can't be read leaves the reports as they are, and `stand_ins` says why.
     let stand_ins = || crate::android_stand_ins::read(android, d, &json!({})).map(|(found, _)| found).unwrap_or_default();
-    reports(&d.adb(android)?, app, DUMP, stand_ins)
+    let adb = d.adb(android)?;
+    match wait {
+        None => reports(&adb, app, DUMP, stand_ins),
+        Some(limit) => drained(&mut HostClock, limit, &adb, app, stand_ins),
+    }
+}
+
+/// What `crash_reports` refuses by its parameters alone ([`crate::android::EARLY`]).
+pub(crate) fn crash_reports_request(p: &Value) -> Result<(), String> {
+    watched_app(p)?;
+    crash_drain::wait_ms(p).map(drop)
+}
+
+/// `crash_reports {wait_ms}`: the reports once they name every process the device's crash log says
+/// crashed lately (`app`'s processes when given), or `limit` has passed.
+fn drained(
+    clock: &mut impl Clock,
+    limit: Duration,
+    adb: &sim_android::apps::Adb,
+    app: Option<&str>,
+    stand_ins: impl FnOnce() -> Vec<StandIn>,
+) -> Result<Value, String> {
+    let (since, ended) = match crashed(adb, app) {
+        Ok((since, ended)) => (since, Ok(ended)),
+        Err(e) => (String::new(), Err(e)),
+    };
+    let read = || {
+        let (entries, cut) = entries(adb, app, DUMP)?;
+        // An older entry can name an earlier process with the same pid, and an ANR isn't the crash.
+        let crash = |e: &&sim_core::dropbox::Entry| e.time.as_str() >= since.as_str() && e.kind != sim_core::dropbox::Kind::Anr;
+        let pids = entries.iter().filter(crash).filter_map(|e| e.pid).collect();
+        Ok(((entries, cut), pids))
+    };
+    let poll = Poll { limit, interval: POLL };
+    let ((mut entries, cut), mut answer) = crash_drain::drain(clock, poll, ended, read, crate::progress::call_canceled)?;
+    if !entries.is_empty() {
+        repeat(&mut entries, &stand_ins());
+    }
+    answer["reports"] = listing(entries, &cut, DUMP);
+    Ok(answer)
+}
+
+/// The processes the device's crash log says crashed in the last [`crash_drain::WINDOW`], and when
+/// that began by the device's clock, as DropBox writes a time.
+fn crashed(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<(String, Vec<crash_drain::Ended>), String> {
+    let line = format!(
+        "s=$(($(date +%s) - {})); date -d \"@$s\" '+%Y-%m-%d %H:%M:%S' && logcat -b crash -d -v raw -T \"$s.0\"",
+        crash_drain::WINDOW.as_secs()
+    );
+    let (ok, out) = adb.shell_output(&line, DUMP.timeout)?;
+    let Some((since, log)) = out.split_once('\n').filter(|_| ok) else {
+        return Err(format!("the device's crash log can't be read: {}", out.trim()));
+    };
+    let ours = |process: &str| app.is_none_or(|a| process.strip_prefix(a).is_some_and(|rest| rest.is_empty() || rest.starts_with(':')));
+    let ended = crash_drain::android_ended(log).into_iter().filter(|e| ours(&e.process)).collect();
+    Ok((since.trim().to_owned(), ended))
 }
 
 /// The device's crash reports over `adb`, newest first; `app`'s alone when given. Each DropBox
@@ -103,7 +161,7 @@ pub(crate) fn failures_watch(android: &Android, d: &sim_android::Device, p: &Val
     watch(&adb, app, p, POLL)
 }
 
-/// The app `failures_watch` is for, if one is named.
+/// The app `crash_reports` or `failures_watch` is for, if one is named.
 fn watched_app(p: &Value) -> Result<Option<&str>, String> {
     str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()
 }
@@ -240,6 +298,62 @@ mod tests {
         let want: Vec<String> = sim_core::dropbox::TAGS.iter().map(|t| format!("dumpsys dropbox --print {t}")).collect();
         assert_eq!(dumps, want.iter().collect::<Vec<_>>(), "{asked:?}");
         assert_eq!(rig.adb_calls().len(), sim_core::dropbox::TAGS.len(), "{:?}", rig.adb_calls());
+    }
+
+    /// A clock that moves only when a wait sleeps, calling the function it holds each time.
+    struct Slept<F: FnMut()>(Instant, Duration, F);
+
+    impl<F: FnMut()> Clock for Slept<F> {
+        fn now(&self) -> Instant {
+            self.0 + self.1
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.1 += d;
+            (self.2)();
+        }
+    }
+
+    /// The guest's clock: the window began at 10:15:00.
+    fn window(rig: &GuestRig) {
+        rig.guest_program("date", "case \"$1\" in -d) echo '2026-11-29 10:15:00';; *) echo 1000000;; esac\n");
+    }
+
+    #[test]
+    fn a_wait_ends_once_dropbox_has_every_crash_of_the_crash_log() {
+        let rig = GuestRig::new("crash-drain");
+        window(&rig);
+        let java = |pid: u32| format!("FATAL EXCEPTION: main\nProcess: com.example.app, PID: {pid}\njava.lang.RuntimeException: boom\n");
+        rig.guest_file("logcat.txt", &java(4321));
+        let limit = Duration::from_secs(10);
+        let mut clock = Slept(Instant::now(), Duration::ZERO, || dropbox(&rig));
+        let got = drained(&mut clock, limit, &rig.adb(SERIAL), None, Vec::new).expect("drained");
+        assert_eq!((&got["pending"], &got["unreported"]), (&json!(false), &json!([])), "{got}");
+        assert_eq!((got["reports"].as_array().map(Vec::len), clock.1), (Some(3), POLL));
+        let asked = rig.guest_calls();
+        assert!(asked.contains(&"date -d @999880 +%Y-%m-%d %H:%M:%S".to_owned()), "{asked:?}");
+        assert!(asked.contains(&"logcat -b crash -d -v raw -T 999880.0".to_owned()), "{asked:?}");
+
+        // Pid 4000's only entry is from before the window: another process's, so this crash is unreported.
+        rig.guest_file("logcat.txt", &java(4000));
+        let mut clock = Slept(Instant::now(), Duration::ZERO, || {});
+        let got = drained(&mut clock, limit, &rig.adb(SERIAL), Some("com.example.app"), Vec::new).expect("drained");
+        let left = json!([{"pid": 4000, "process": "com.example.app", "reason": "java.lang.RuntimeException: boom"}]);
+        assert_eq!((&got["pending"], &got["unreported"], clock.1), (&json!(true), &left, limit), "{got}");
+        // It is another app's.
+        let got = drained(&mut clock, limit, &rig.adb(SERIAL), Some("com.example"), Vec::new).expect("drained");
+        assert_eq!((&got["pending"], &got["reports"], clock.1), (&json!(false), &json!([]), limit), "{got}");
+    }
+
+    #[test]
+    fn a_crash_log_that_cant_be_read_leaves_pending_unknown() {
+        let rig = GuestRig::new("crash-drain-unknown");
+        dropbox(&rig);
+        window(&rig);
+        rig.guest_program("logcat", "echo 'no such buffer'; exit 1\n");
+        let mut clock = Slept(Instant::now(), Duration::ZERO, || {});
+        let got = drained(&mut clock, Duration::from_secs(10), &rig.adb(SERIAL), None, Vec::new).expect("reports");
+        assert_eq!((&got["pending"], got["reports"].as_array().map(Vec::len), clock.1), (&Value::Null, Some(3), Duration::ZERO));
+        assert!(got["pending_unknown"].as_str().is_some_and(|w| w.contains("no such buffer")), "{got}");
     }
 
     #[test]

@@ -22429,7 +22429,7 @@
     },
     {
       "deprecated": null,
-      "description": "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`",
+      "description": "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`. It waits for no crash report unless the session captures crashes: after a crash, call `crash_reports {wait_ms}` first",
       "input_schema": {
         "properties": {
           "session": {
@@ -41768,7 +41768,7 @@
     },
     {
       "deprecated": null,
-      "description": "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`)",
+      "description": "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or before `session_close`: until a report names each process that crashed in the 2 minutes before the call, and answers {reports (the list), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS and DropBox drop the reports of a program that keeps crashing, so an unreported process may never get one. 0 looks without waiting",
       "input_schema": {
         "properties": {
           "bundle_id": {
@@ -41792,6 +41792,10 @@
           "set": {
             "description": "iOS only",
             "type": "string"
+          },
+          "wait_ms": {
+            "description": "milliseconds",
+            "type": "integer"
           }
         },
         "required": [
@@ -41801,12 +41805,63 @@
       },
       "name": "crash_reports",
       "output_schema": {
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "properties": {
+              "pending": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "pending_unknown": {
+                "type": "string"
+              },
+              "reports": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "unreported": {
+                "items": {
+                  "properties": {
+                    "pid": {
+                      "type": "number"
+                    },
+                    "process": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pid",
+                    "process",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "reports",
+              "pending",
+              "unreported"
+            ],
+            "type": "object"
+          }
+        ]
       },
-      "parameters": "device; iOS: set?; Android: bundle_id?",
+      "parameters": "device, wait_ms?; iOS: set?; Android: bundle_id?",
       "platforms": [
         "Android",
         "iOS"

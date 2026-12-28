@@ -7051,13 +7051,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
         }
         "crash_reports" => {
-            let udid = s.device(p)?.info().udid;
-            // Only the device's own processes: a host program run in its environment leaves a host report with the UDID in it (#4195).
-            let mine: Vec<String> = sim_debug::storage::crash_reports(&udid)
-                .into_iter()
-                .filter(|path| std::fs::read_to_string(path).is_ok_and(|t| sim_core::device_proc::report_is_device_process(&t, &udid)))
-                .collect();
-            serde_json::to_value(mine).map_err(err)
+            let d = s.device(p)?;
+            crate::ios_failures::reports(&d.info().udid, p, || {
+                if d.state() != DeviceState::Booted {
+                    return Err(format!("{} isn't booted, so its log can't say what crashed", d.info().name));
+                }
+                DeviceLog(&d).show("2m", Some(sim_core::crash_drain::IOS_PREDICATE))
+            })
         }
         "info" => {
             let d = s.device(p)?;
