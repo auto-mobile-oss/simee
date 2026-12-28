@@ -205,6 +205,11 @@ public final class PrototypePlatformRegistry {
             scoped[module.name] = module
             owned.append(module)
         }
+        if let recorder = modules["audioRecorder"] as? PrototypeAudioRecorderModule {
+            let module = recorder.forPresentation()
+            scoped[module.name] = module
+            owned.append(module)
+        }
         return PrototypePlatformRegistry(modules: scoped, parent: self, presentationModules: owned)
     }
 
@@ -218,6 +223,9 @@ public final class PrototypePlatformRegistry {
     func clearSimulation() {
         modules.values.forEach { ($0 as? any PrototypeSimulatedModule)?.clearSimulation() }
     }
+
+    /// The voice note recorder (#4055), where this runtime has one.
+    var audioRecorder: PrototypeAudioRecorderModule? { modules["audioRecorder"] as? PrototypeAudioRecorderModule }
 
     public func configure(locationBlock: JSONValue?) {
         modules["location"]?.configure(root: locationBlock)
@@ -319,7 +327,8 @@ public final class PrototypePlatformRegistry {
         auth: (any PrototypeAuthSessionStore)? = nil,
         share: (any PrototypeShareSheet)? = nil,
         media: PrototypeMediaModule? = nil,
-        deviceMedia: PrototypeDeviceMedia? = nil
+        deviceMedia: PrototypeDeviceMedia? = nil,
+        audioRecorder: PrototypeAudioRecorderModule? = nil
     )
         -> PrototypePlatformRegistry
     {
@@ -333,6 +342,7 @@ public final class PrototypePlatformRegistry {
         ] + deviceStatus
         if let media { modules.append(media) }
         if let deviceMedia { modules += PrototypeInjectedMediaModule.all(deviceMedia) }
+        if let audioRecorder { modules.append(audioRecorder) }
         if let auth { modules.append(PrototypeAuthModule(store: auth)) }
         if let location { modules.append(PrototypeLocationModule(source: location, bundle: bundle)) }
         if let biometric { modules.append(PrototypeBiometricModule(source: biometric, bundle: bundle)) }
