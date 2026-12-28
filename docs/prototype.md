@@ -88,6 +88,46 @@ What the page doesn't do yet:
 - A JPEG's rotation tag is applied on every frame, though Android ignores it.
 - A page holds one revision of one prototype.
 
+### A page that follows the prototype
+
+`simee prototype <device> serve --id home`, with `simee serve` running, prints the address of a page that draws
+the prototype as last shown and loads it again on each `show` and `patch`. `url` is the list of the device's
+prototypes, `page_url` the one asked for; add `&frame=iphone-16` to it for another device frame. Images are the
+ones sent with `show` or `save`. A page loaded again starts at the first screen.
+
+The server is a thread of the process that answered the call and ends with it, on `stop`, or after 30 minutes
+with no page open. It listens on a free port of 127.0.0.1 and nowhere else, and answers `GET` only. The address
+holds a random token (128 bits), new each time it starts. A request without it gets a 404, one whose `Host`
+isn't `127.0.0.1` or `localhost` with that port a 421, and one whose `Origin` is another site a 403.
+AutoMobile's server can also listen on the network (`remote`) and at a `port` or idle time of the caller's
+choice; this one doesn't.
+
+## As an MCP resource
+
+An MCP client reads a prototype this server has shown by its id, in each of `prototype_export`'s formats. `{id}`
+is percent-encoded as one path segment, and AutoMobile's spelling (`automobile:prototype/{id}/web`) names the same
+resource.
+
+| URI | Contents |
+| --- | --- |
+| `simee://prototype/{id}/web{?device,frame,revision}` | The web page above (`text/html`), with the images its device was sent. Without `frame`, `pixel-9`, or `iphone-16` when it was shown on iOS |
+| `simee://prototype/{id}/embed{?device,revision}` | The embed envelope (`application/json`) |
+| `simee://prototype/{id}/compose{?device,revision}` | Jetpack Compose source (`text/x-kotlin`) |
+| `simee://prototype/{id}/swiftui{?device,revision}` | SwiftUI source (`text/x-swift`) |
+
+- `revision` is one of the 20 kept at most; without it, the latest. `_meta` holds `device`, `revision`, `revisions`
+  (the kept ones), `deviceRevision` when it is known, `frame` (web), `sha256` and `warnings`.
+- A dismissed prototype still answers until the server ends. One that was only saved doesn't, as in AutoMobile.
+- An id shown on several devices is refused until `device` names one. AutoMobile keeps one history an id, so it
+  has no such parameter.
+- The tool does the same: `prototype_export {id, format, device?, revision?}`. A read writes no file.
+- A subscription says when the prototype has a new revision.
+- A client limited to some devices is told a prototype shown on another was never shown.
+
+Not in it: `variant` and `mcpSessionId`, since simee keeps no variant groups and doesn't record which client showed
+a revision (a URI with either is not found); `frame` for `compose` and `swiftui`, whose source has no preview to
+size; and `resources/list`, which has the templates but not each shown id.
+
 ## As an Android app of its own
 
 `simee prototype-stamp spec.json -o news.apk` writes a signed APK, which `simee install` puts on a device

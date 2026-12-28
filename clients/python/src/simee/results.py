@@ -1699,7 +1699,7 @@ class DeviceSnapshotResultSnapshotsItem(_DeviceSnapshotResultSnapshotsItem, tota
     time_ms: float
 
 
-class DeviceTypesResultItem(TypedDict):
+class _DeviceTypesResultItem(TypedDict):
     form_factor: Optional[str]
     identifier: str
     model: str
@@ -1709,6 +1709,10 @@ class DeviceTypesResultItem(TypedDict):
     screen_height: float
     screen_scale: float
     screen_width: float
+
+
+class DeviceTypesResultItem(_DeviceTypesResultItem, total=False):
+    families: List[str]
 
 
 class _DevicesResultItem(TypedDict):
@@ -5476,6 +5480,8 @@ class _PrototypeExportResult(TypedDict):
 
 
 class PrototypeExportResult(_PrototypeExportResult, total=False):
+    device: str
+    device_revision: float
     frame: str
     icons_missing: List[str]
     images_missing: List[str]
@@ -5483,6 +5489,8 @@ class PrototypeExportResult(_PrototypeExportResult, total=False):
     package: str
     path: str
     requires: List[str]
+    revision: float
+    revisions: List[float]
     source: str
 
 
@@ -5528,6 +5536,7 @@ class PrototypeResult(_PrototypeResult, total=False):
     path: str
     pin: Optional[Dict[str, Any]]
     pin_error: str
+    preview: PrototypeResultPreview
     prototypes: Union[List[PrototypeResultPrototypesItem], Dict[str, Any]]
     queued: str
     removed: List[str]
@@ -5546,6 +5555,16 @@ class PrototypeResultEvent(TypedDict):
     name: Optional[str]
     payload: Any
     sequence: float
+
+
+class _PrototypeResultPreview(TypedDict):
+    running: bool
+
+
+class PrototypeResultPreview(_PrototypeResultPreview, total=False):
+    page_url: str
+    port: float
+    url: str
 
 
 class PrototypeResultPrototypesItem(TypedDict):
@@ -6032,6 +6051,48 @@ class RepairInputResultAfter(TypedDict):
 class RepairInputResultBefore(TypedDict):
     dtuhidd_active: Optional[bool]
     path: Literal["legacy", "dtuhidd", "unknown"]
+
+
+class _RequirementResolveResult(TypedDict):
+    matches: List[RequirementResolveResultMatchesItem]
+
+
+class RequirementResolveResult(_RequirementResolveResult, total=False):
+    create: RequirementResolveResultCreate
+    device: str
+    refusal: RequirementResolveResultRefusal
+    requirement: Dict[str, Any]
+
+
+class RequirementResolveResultCreate(TypedDict, total=False):
+    api_level: float
+    clone_of: str
+    form_factor: str
+    hardware: str
+    runtime: str
+
+
+class _RequirementResolveResultMatchesItem(TypedDict):
+    booted: bool
+    device: str
+    held: bool
+
+
+class RequirementResolveResultMatchesItem(_RequirementResolveResultMatchesItem, total=False):
+    api_level: float
+    form_factor: str
+    hardware: str
+    runtime: str
+
+
+class _RequirementResolveResultRefusal(TypedDict):
+    code: str
+    message: str
+    retryable: bool
+
+
+class RequirementResolveResultRefusal(_RequirementResolveResultRefusal, total=False):
+    retry_after_ms: float
 
 
 class _ResetResult(TypedDict):
@@ -7060,6 +7121,8 @@ class ShutdownResult(TypedDict, total=False):
     fallback_reason: str
     killed: float
     swept: float
+    sync_error: str
+    synced: bool
 
 
 class _SignpostsResult(TypedDict):

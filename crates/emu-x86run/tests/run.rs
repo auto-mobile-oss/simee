@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use emu_x86cache::{BlockId, PageId, Patch};
+use emu_x86cache::{Block, BlockId, Cache, NewCode, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception, cr0, cr4, efer, offset, rflags, seg};
 use emu_x86dec::Model;
 use emu_x86gen::{FlagsAt, Key, Point, Term, area};
 use emu_x86walk::tlb::{Entry, Flush, answers, drops};
 use emu_x86walk::{Access, By, Operation, Size};
 use rig::*;
-use simee_emu_x86run::{Area, Blocks, CodeMemory, Filled, HostPage, Left};
+use simee_emu_x86run::{Area, Blocks, CodeMemory, Error, Filled, HostPage, Left};
 
 const VA: u64 = 0x7f12_3456_7000;
 
@@ -328,7 +328,7 @@ fn a_changed_state_or_new_code_has_no_place_to_resume() {
     assert_eq!(rig.resume(), None);
     miss(&mut rig);
     // The first region is filled again.
-    rig.code.write(0, &[0xcc; 16]);
+    rig.code.write_block(NewCode { of: rig.code.id(), id: BlockId(0), at: 0, code: &[0xcc; 16] });
     assert_eq!(rig.resume(), None);
 }
 
@@ -452,7 +452,7 @@ fn an_access_across_a_page_is_interpreted() {
 }
 
 /// `push rax` by kernel code (or user code) through the kept entry.
-fn push(rig: &mut Rig, mode: CodeMode) -> emu_x86cache::Block {
+fn push(rig: &mut Rig, mode: CodeMode) -> Block {
     macro_rules! push {
         ($entry:expr) => {
             code!(
@@ -621,7 +621,7 @@ fn unmasked_exceptions(mut rig: Rig) {
 }
 
 /// A block that counts in rbx until somebody asks for the vCPU.
-fn spin(rig: &mut Rig) -> emu_x86cache::Block {
+fn spin(rig: &mut Rig) -> Block {
     let code = code!("980:", "lea rbx, [rbx + 1]", "cmp dword ptr gs:[{R}], 0", "je 980b", "call qword ptr gs:[{POLL}]", "jmp 980b";
         R = area::REQUEST, POLL = area::stub::POLL);
     rig.block(key(PC, USER), code, vec![point(0, 0, FlagsAt::Logic { result: 6, size: 8 })])
@@ -917,7 +917,7 @@ fn a_page_that_was_unmapped_is_not_reached() {
 }
 
 /// A block that jumps to the address in rcx, for `mode`.
-fn jump_to_rcx(rig: &mut Rig, mode: CodeMode) -> emu_x86cache::Block {
+fn jump_to_rcx(rig: &mut Rig, mode: CodeMode) -> Block {
     let mut code = code!("mov r11, rcx", "mov r10d, 0x77777777", "jmp qword ptr gs:[{S}]"; S = area::stub::INDIRECT).to_vec();
     put_word(&mut code, mode.0);
     rig.simple(mode, &code)
@@ -1000,7 +1000,7 @@ fn the_jump_cache_knows_the_address_the_mode_and_the_page() {
 /// A guest whose jumps to an address go to blocks that say a number.
 struct Numbers {
     rig: Rig,
-    jump: emu_x86cache::Block,
+    jump: Block,
 }
 
 impl Numbers {
@@ -1181,8 +1181,8 @@ fn invalidating_a_large_page_drops_the_jumps_into_it() {
 }
 
 /// `link`s `from`'s displacement at `at` to `to`.
-fn link(rig: &Rig, from: emu_x86cache::Block, at: u32, to: u32) {
-    rig.code.patch(Patch { at: from.entry + at, to });
+fn link(rig: &Rig, from: Block, at: u32, to: u32) {
+    rig.code.patch(Patch { of: from.of, at: from.entry + at, to });
 }
 
 #[test]
@@ -1289,7 +1289,7 @@ fn relink(code: CodeMemory) {
             let mut moved = 0;
             for round in 0..3_000usize {
                 let (to, other) = (round % 2, 1 - round % 2);
-                code.patch(Patch { at, to: spokes[to].entry });
+                code.patch(Patch { of: hub.of, at, to: spokes[to].entry });
                 code.serialize();
                 // The other may have been under way when its link went, once.
                 let before = counters[other].load(Ordering::SeqCst);
@@ -1302,7 +1302,7 @@ fn relink(code: CodeMemory) {
                 assert!(counters[other].load(Ordering::SeqCst) - before <= 1, "ran on through a link that is gone");
                 if round % 3 == 0 {
                     // Unlinked: the vCPU comes out and is sent in again.
-                    code.patch(Patch { at, to: hub.entry + landing });
+                    code.patch(Patch { of: hub.of, at, to: hub.entry + landing });
                     code.serialize();
                     let all = || counters.iter().map(|c| c.load(Ordering::SeqCst)).sum::<u64>();
                     let before = all();
@@ -1402,7 +1402,8 @@ fn a_vcpu_serializes_for_a_new_block_an_order_to_forget_and_links() {
 
         // Another code memory, whose blocks have the same numbers.
         let other = CodeMemory::new(1 << 20).expect("code memory");
-        other.write_block(a.id, a.entry, &rig.code_at(a.entry));
+        let a = Rig::in_other(&other, a);
+        other.write_block(NewCode { of: a.of, id: a.id, at: a.entry, code: &rig.code_at(a.entry) });
         rig.code = Arc::new(other);
         assert_eq!([run(&mut rig, a), run(&mut rig, a)], [WANTED, NOT], "nothing is known of this one");
     }
@@ -1682,29 +1683,29 @@ fn nothing_leads_from_one_code_memory_into_another() {
     // The same blocks at the same places, but for the target, which says 2, and what is behind the call.
     let other = CodeMemory::new(1 << 20).expect("code memory");
     for at in (0..rig.code_len()).step_by(16) {
-        other.write(at, &rig.code_at(at));
+        other.write_block(NewCode { of: other.id(), id: BlockId(0), at, code: &rig.code_at(at) });
     }
     code[1..5].copy_from_slice(&2u32.to_le_bytes());
-    other.write(target.entry, &code);
+    other.write_block(NewCode { of: other.id(), id: target.id, at: target.entry, code: &code });
 
     let (entry, _) = USER_PAGE.entry(0x5000, 5, 0);
-    let fill = |rig: &mut Rig| {
+    let fill = |rig: &mut Rig, target| {
         rig.area.set_page(&key(0x5000, USER), entry, PageId(1));
         rig.area.set_jump(&key(0x5000, USER), target);
     };
     rig.area.state().gpr[1] = 0x5000;
-    fill(&mut rig);
+    fill(&mut rig, target);
     assert_eq!(rig.run(jump), Left::NoBlock { from: None }, "of no code memory yet");
-    fill(&mut rig);
+    fill(&mut rig, target);
     assert_eq!(rig.run(jump), Left::Interpret);
     assert_eq!(rig.area.registers().gpr[0], 1);
     // Jump caches.
     rig.area.registers_mut().gpr[0] = 0;
-    assert_eq!(rig.area.run(&other, &rig.memory, &*rig.blocks, jump), Left::NoBlock { from: None });
+    assert_eq!(rig.area.run(&other, &rig.memory, &*rig.blocks, Rig::in_other(&other, jump)), Left::NoBlock { from: None });
     // Return addresses.
     assert_eq!(rig.run(call), Left::Interpret);
     assert_eq!(rig.area.returns_left(), 1);
-    assert_eq!(rig.area.run(&other, &rig.memory, &*rig.blocks, ret), Left::NoBlock { from: None });
+    assert_eq!(rig.area.run(&other, &rig.memory, &*rig.blocks, Rig::in_other(&other, ret)), Left::NoBlock { from: None });
     // Where a miss was.
     rig.area.state().gpr[1] = VA;
     assert!(matches!(rig.run(load), Left::Miss { .. }));
@@ -1714,11 +1715,12 @@ fn nothing_leads_from_one_code_memory_into_another() {
     let all = rig.code_at_len(0, rig.code_len() as usize);
     for n in 0..20 {
         let code = CodeMemory::new(1 << 20).expect("code memory");
-        code.write(0, &all);
+        code.write_block(NewCode { of: code.id(), id: BlockId(0), at: 0, code: &all });
+        let [jump, load, target] = [jump, load, target].map(|b| Rig::in_other(&code, b));
         assert_eq!(rig.area.resume(&code, &rig.memory, &*rig.blocks), None, "round {n}");
         rig.area.state().gpr[1] = 0x5000;
         assert_eq!(rig.area.run(&code, &rig.memory, &*rig.blocks, jump), Left::NoBlock { from: None }, "round {n}");
-        fill(&mut rig);
+        fill(&mut rig, target);
         rig.area.state().gpr[1] = VA;
         assert!(matches!(rig.area.run(&code, &rig.memory, &*rig.blocks, load), Left::Miss { .. }));
     }
@@ -1732,7 +1734,35 @@ fn a_jump_out_of_the_code_memory_is_refused() {
     let _ = rig.run(jump);
     let (entry, _) = USER_PAGE.entry(0x5000, 5, 0);
     rig.area.set_page(&key(0x5000, USER), entry, PageId(1));
-    rig.area.set_jump(&key(0x5000, USER), emu_x86cache::Block { id: BlockId(9), entry: 1 << 20 });
+    rig.area.set_jump(&key(0x5000, USER), Block { of: jump.of, id: BlockId(9), entry: 1 << 20 });
+}
+
+/// An offset says nothing in another code memory, so a value names its own.
+#[test]
+fn what_another_cache_made_is_refused() {
+    let refused = |what: &str, does: &mut dyn FnMut()| {
+        let why = std::panic::catch_unwind(std::panic::AssertUnwindSafe(does)).expect_err(what);
+        let why = why.downcast_ref::<&str>().expect("a message");
+        assert!(why.ends_with("of another cache"), "{what}: {why}");
+    };
+    let mut rig = Rig::new();
+    let block = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
+    let theirs = Rig::in_other(&CodeMemory::new(1 << 20).expect("code memory"), block);
+    refused("before the first run", &mut || assert_eq!(rig.run(theirs), Left::Interpret));
+    assert_eq!(rig.run(block), Left::Interpret);
+    refused("a block to run", &mut || assert_eq!(rig.run(theirs), Left::Interpret));
+    refused("a block to jump to", &mut || rig.area.set_jump(&key(PC, USER), theirs));
+    refused("a patch", &mut || rig.code.patch(Patch { of: theirs.of, at: 4, to: 0 }));
+    refused("code", &mut || rig.code.write_block(NewCode { of: theirs.of, id: BlockId(1), at: 64, code: &[0xcc; 16] }));
+    assert_eq!(rig.run(block), Left::Interpret, "nothing changed");
+}
+
+#[test]
+fn a_cache_has_one_code_memory() {
+    let cache = Cache::new(1 << 20, 8, 1).expect("room");
+    let code = CodeMemory::for_cache(&cache).expect("code memory");
+    assert_eq!(code.id(), cache.id());
+    assert!(matches!(CodeMemory::for_cache(&cache), Err(Error::Unavailable(_))));
 }
 
 /// Without `membarrier`, `serialize` waits for the vCPUs that run its code, and for no other's.
@@ -1750,7 +1780,8 @@ fn a_vcpu_that_went_to_another_code_memory_holds_nobody_up() {
     assert_eq!(rig.run(spin), Left::Request);
     rig.area.take_requests();
     let second = CodeMemory::new_without_membarrier(1 << 20).expect("code memory");
-    second.write(0, &rig.code_at_len(spin.entry, 64));
+    let there = Block { of: second.id(), entry: 0, ..spin };
+    second.write_block(NewCode { of: there.of, id: there.id, at: 0, code: &rig.code_at_len(spin.entry, 64) });
     let done = Arc::new(AtomicBool::new(false));
     let other = std::thread::spawn({
         let done = done.clone();
@@ -1766,7 +1797,7 @@ fn a_vcpu_that_went_to_another_code_memory_holds_nobody_up() {
             took
         }
     });
-    assert_eq!(rig.area.run(&second, &rig.memory, &*rig.blocks, spin), Left::Request);
+    assert_eq!(rig.area.run(&second, &rig.memory, &*rig.blocks, there), Left::Request);
     assert!(done.load(Ordering::SeqCst), "nobody asked it to come out for good");
     assert!(other.join().expect("the other") < Duration::from_secs(5));
 }

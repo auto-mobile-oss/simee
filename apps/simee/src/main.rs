@@ -751,6 +751,10 @@ enum Cmd {
         /// the state, then stop the device's own launchd_sim and its process tree (no other device's).
         #[arg(long)]
         force: bool,
+        /// Android: don't have the device write its files to its disks first (it gets at most 5 s).
+        /// What it hasn't written by itself is lost.
+        #[arg(long)]
+        no_sync: bool,
     },
     /// Erase all content and settings (device must be shut down).
     Erase { device: String },
@@ -1164,6 +1168,9 @@ enum Cmd {
         /// iOS: press Open when the system asks "Open in ...?".
         #[arg(long)]
         accept_prompt: bool,
+        /// The URL carries a secret: recordings keep only its scheme and host.
+        #[arg(long)]
+        secret: bool,
     },
     /// Android: send an intent (am start, broadcast or startservice).
     Intent {
@@ -1176,6 +1183,9 @@ enum Cmd {
         /// The data URI.
         #[arg(long)]
         data: Option<String>,
+        /// The data URI carries a secret: recordings keep only its scheme and host.
+        #[arg(long)]
+        secret: bool,
         /// The MIME type.
         #[arg(long = "type")]
         mime: Option<String>,
@@ -1496,6 +1506,8 @@ enum Cmd {
         #[arg(long)]
         confirm: bool,
     },
+    /// What `session-open` would do with a requirement (JSON), as JSON: the device it would take or create, or why none.
+    RequirementResolve { requirements: String },
     /// Open a broker session on a device matching a requirement (JSON), as JSON. It is released, its device
     /// reset, 2 minutes after the last command run with `--owner session:<id>` ends, or `--idle-s` after.
     SessionOpen {
@@ -2760,12 +2772,12 @@ enum Cmd {
     /// an iOS simulator in the app `prototype-launch` started; prints the result
     Prototype {
         device: String,
-        /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved or clear_storage.
+        /// show, patch, dismiss, status, inspect, await_event, simulate, save, list_saved, delete_saved, clear_storage, serve or stop.
         action: String,
         /// show and save: the spec as a file path or JSON text.
         #[arg(long)]
         spec: Option<String>,
-        /// The prototype's id, for every action but show, save, inspect and list_saved.
+        /// The prototype's id, for every action but show, save, inspect, list_saved and stop.
         #[arg(long)]
         id: Option<String>,
         /// patch: the ops as a file path or JSON text (an array).
@@ -2802,7 +2814,7 @@ enum Cmd {
         /// compose, swiftui, embed or web (one HTML file to open in a browser).
         #[arg(long, default_value = "compose")]
         format: String,
-        /// The file to write, which web needs; without it the code is printed.
+        /// The file to write; without it the code is printed (a web page is over 200 KB).
         #[arg(long, short)]
         output: Option<std::path::PathBuf>,
         /// compose: the Kotlin package.
@@ -2920,6 +2932,8 @@ enum Cmd {
         /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
         metrics: Option<String>,
+        #[command(flatten)]
+        mcp: Box<ServeMcp>,
         #[command(flatten)]
         daemon: Box<ServeDaemon>,
     },
@@ -3193,6 +3207,64 @@ struct InstallAndroid {
     allow_destructive_recovery: bool,
 }
 
+/// `simee serve --mcp-http` (#5460): MCP over HTTP in the socket server's process, with the flags, rules
+/// and defaults `simee mcp --http` has.
+#[derive(clap::Args, Debug, Default)]
+struct ServeMcp {
+    /// Also serve MCP's Streamable HTTP transport on ADDR, as `simee mcp --http ADDR` does (bare: the host config's `mcp.http`, else
+    /// 127.0.0.1:8377), so that `session_open {mcp}` on the socket answers an MCP endpoint for the session's device.
+    // Its id is `http`: the flags below require it as they do `simee mcp`'s.
+    #[arg(id = "http", long = "mcp-http", value_name = "ADDR", num_args = 0..=1)]
+    http: Option<Option<String>>,
+    /// The MCP listener's bearer tokens, one per line (default: `mcp-token` in simee's state directory, created if missing).
+    #[arg(long, value_name = "PATH", requires = "http")]
+    token_file: Option<std::path::PathBuf>,
+    /// Serve MCP without a token, on a loopback ADDR only.
+    #[arg(long, requires = "http", conflicts_with = "token_file")]
+    no_auth: bool,
+    /// Serve MCP on a non-loopback ADDR over plain HTTP: the token crosses the network in the clear.
+    #[arg(long, alias = "insecure", requires = "http")]
+    insecure_remote: bool,
+    #[command(flatten)]
+    safety: mcp_safety::McpSafety,
+    #[command(flatten)]
+    tls: McpTls,
+    #[command(flatten)]
+    oauth: McpOauth,
+    #[command(flatten)]
+    tools: McpTools,
+}
+
+impl ServeMcp {
+    /// Starts the listener and makes it the socket's MCP front; `None` without `--mcp-http`.
+    fn start(&self, host: Option<&sim_core::host_config::HostConfig>) -> Result<Option<sim_mcp::http::Running>> {
+        let Some(addr) = self.addr(host)? else { return Ok(None) };
+        self.safety.install()?;
+        let mut config = mcp_http_config(&addr, self.token_file.clone(), self.no_auth, self.insecure_remote, &self.tls)?;
+        config.oauth = self.oauth.config();
+        config.toolsets = self.tools.toolsets()?;
+        let running = sim_mcp::http::start(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config)?;
+        sim_mcp::http::announce(&running);
+        sim_api::set_mcp_front(running.front());
+        Ok(Some(running))
+    }
+
+    /// Where to listen, if anywhere. The flags that limit MCP clients are refused without a listener:
+    /// they limit nothing on the socket, and an operator could think they did.
+    fn addr(&self, host: Option<&sim_core::host_config::HostConfig>) -> Result<Option<String>> {
+        match &self.http {
+            Some(addr) => {
+                let addr = addr.clone().or_else(|| host.and_then(|h| h.mcp.http.clone()));
+                Ok(Some(addr.unwrap_or_else(|| sim_mcp::http::DEFAULT_ADDR.to_owned())))
+            }
+            None if self.safety != Default::default() || self.tools != Default::default() => {
+                anyhow::bail!("the MCP flags of `simee serve` (policy, audit log, tools) need --mcp-http: they don't limit the socket")
+            }
+            None => Ok(None),
+        }
+    }
+}
+
 /// `simee mcp --http`'s TLS flags. They need a build with the `tls` feature (on by default; `cargo build -p simee
 /// --features tls` after `--no-default-features`); without it the server says so and doesn't start.
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
@@ -3239,7 +3311,7 @@ struct ServeDaemon {
     /// Removing the file makes the server drain and exit.
     #[arg(long, value_name = "PATH")]
     pid_file: Option<std::path::PathBuf>,
-    /// The process that launched this server: once it is gone and no connection has been open for
+    /// The process that launched this server: once it is gone and no connection or MCP session has been open for
     /// `--orphan-idle`, drain and exit as SIGTERM does (Unix only).
     #[arg(long, value_name = "PID")]
     launcher_pid: Option<u32>,
@@ -3262,20 +3334,21 @@ fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io:
 }
 
 /// [`daemon_start`] for `simee serve` on `socket`: it counts connections, those that came and went
-/// between two looks too.
-fn serve_daemon_start(d: &ServeDaemon, socket: &std::path::Path) -> std::io::Result<()> {
+/// between two looks too, and the sessions of its MCP listener.
+fn serve_daemon_start(d: &ServeDaemon, socket: &std::path::Path, mcp: Option<&sim_mcp::http::Running>) -> std::io::Result<()> {
     // A Windows pipe's name is absolute as it is.
     let bound = if cfg!(unix) { std::path::absolute(socket)? } else { socket.to_owned() };
     let seen = std::cell::Cell::new(0);
-    let connections = move || {
+    let mcp_sessions = mcp.map(sim_mcp::http::Running::session_counter);
+    let clients = move || {
         let (open, made) = sim_api::connections();
-        open + (made - seen.replace(made))
+        open + (made - seen.replace(made)) + mcp_sessions.as_ref().map_or(0, |count| count())
     };
     let flags = (d.pid_file.as_deref(), d.launcher_pid, d.orphan_idle);
     daemon_start(
         flags,
         || sim_mcp::daemon::Record::of_socket(&bound),
-        Box::new(connections),
+        Box::new(clients),
         |reason| {
             sim_core::serve_log::info("simee", &format!("simee serve: {reason}: shutting down"));
             sim_mcp::daemon::remove_registered();
@@ -3614,12 +3687,18 @@ fn real_main() -> Result<()> {
     if !matches!(cli.command, Cmd::Doctor { .. }) {
         sim_core::mounts::refuse(sim_core::mounts::OWN).map_err(anyhow::Error::msg)?;
     }
+    if let (Cmd::Serve { mcp, .. }, Some((_, config))) = (&mut cli.command, &host)
+        && mcp.http.is_some()
+        && config.mcp.read_only
+    {
+        mcp.safety.set_read_only();
+    }
     let log_file = host.as_ref().and_then(|(_, c)| c.log_file.as_deref());
     let keep_applied = |name| host.as_ref().map_or(Ok(()), |(path, config)| host_cli::keep_applied(name, path, config));
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket, log, metrics, daemon, .. } => {
+        Cmd::Serve { socket, log, metrics, mcp, daemon, .. } => {
             log.install("serve", cli.log_dir.as_deref(), log_file)?;
             start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
@@ -3630,8 +3709,10 @@ fn real_main() -> Result<()> {
             }
             sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
             keep_applied("serve")?;
+            // The MCP front first: a `session_open {mcp}` on the socket needs its listener.
+            let mcp = mcp.start(host.as_ref().map(|(_, config)| config))?;
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
-            let served = sim_api::serve(&path, || serve_daemon_start(daemon, &path));
+            let served = sim_api::serve(&path, || serve_daemon_start(daemon, &path, mcp.as_ref()));
             sim_mcp::daemon::remove_registered();
             std::process::exit(served?);
         }
@@ -4867,9 +4948,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: {line}")?;
             }
         }
-        Cmd::Shutdown { device, force } => {
-            let p = if force { json!({"device": device, "force": true}) } else { json!({"device": device}) };
+        Cmd::Shutdown { device, force, no_sync } => {
+            let mut p = json!({"device": device});
+            if force {
+                p["force"] = json!(true);
+            }
+            if no_sync {
+                p["sync"] = json!(false);
+            }
             let r = call("shutdown", p)?;
+            if r["synced"] == false {
+                writeln!(err, "simee: {device} is off, but its last files may be lost: {}", text(&r["sync_error"]))?;
+            }
             // A forced shutdown says how many of the device's processes it had to stop (#2381).
             if let Some(swept) = r.get("swept").and_then(Value::as_u64).filter(|&n| n > 0) {
                 let killed = r.get("killed").and_then(Value::as_u64).unwrap_or(0);
@@ -5140,10 +5230,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt } => {
+        Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt, secret } => {
             let mut p = json!({"device": device, "url": url});
             if accept_prompt {
                 p["accept_prompt"] = json!(true);
+            }
+            if secret {
+                p["secret"] = json!(true);
             }
             for (k, v) in [("route", route), ("bundle_id", bundle_id)] {
                 if let Some(v) = v {
@@ -5155,7 +5248,23 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", serde_json::to_string_pretty(&got)?)?;
             }
         }
-        Cmd::Intent { device, kind, action, data, mime, categories, component, bundle_id, extras, flags, user, wait, dry_run, backend } => {
+        Cmd::Intent {
+            device,
+            kind,
+            action,
+            data,
+            secret,
+            mime,
+            categories,
+            component,
+            bundle_id,
+            extras,
+            flags,
+            user,
+            wait,
+            dry_run,
+            backend,
+        } => {
             let fields = [
                 ("action", action.as_deref()),
                 ("data", data.as_deref()),
@@ -5168,6 +5277,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let mut p = intent_params(&device, &kind, &fields, &categories, extras.as_deref(), &flags, wait).map_err(anyhow::Error::msg)?;
             if dry_run {
                 p["dry_run"] = json!(true);
+            }
+            if secret {
+                p["secret"] = json!(true);
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("intent", p)?)?)?;
         }
@@ -5387,6 +5499,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
+        Cmd::RequirementResolve { requirements } => {
+            let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
+            let found = call("requirement_resolve", json!({"requirements": requirements}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&found)?)?
+        }
         Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, system_alert_policy, request_id } => {
             let policy = system_alert_policy.map(|mode| json!({"mode": mode}));
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
@@ -6143,7 +6260,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "all": all.then_some(true), "timeout_ms": timeout_ms, "name": name, "kind": kind, "after_sequence": after_sequence,
                 "backend": backend});
             put(&mut params, more.params()?);
-            writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype", params)?)?)?;
+            let r = match action.as_str() {
+                "serve" | "stop" => {
+                    on_server(transport, "prototype", params, "`simee prototype serve`", "the page", "before a browser could open it")?
+                }
+                _ => call("prototype", params)?,
+            };
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::Siri { device, phrase, backend } => {
             let r = call("siri", json!({"device": device, "phrase": phrase, "backend": backend}))?;
@@ -9635,6 +9758,55 @@ mod tests {
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn serve_takes_mcps_http_flags_under_mcp_http() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(["simee", "serve"].iter().chain(args)).map(|c| c.command) {
+            Ok(Cmd::Serve { mcp, .. }) => Ok(mcp),
+            Ok(_) => panic!("serve"),
+            Err(e) => Err(e.to_string()),
+        };
+        let mut host = sim_core::host_config::HostConfig::default();
+        let addr = |args: &[&str], host: Option<&_>| parse(args).expect("parses").addr(host).expect("an address");
+        assert_eq!(addr(&[], Some(&host)), None);
+        assert_eq!(addr(&["--mcp-http"], Some(&host)).as_deref(), Some(sim_mcp::http::DEFAULT_ADDR));
+        host.mcp.http = Some("127.0.0.1:9100".into());
+        assert_eq!(addr(&[], Some(&host)), None, "the file's address is `simee mcp`'s until the flag asks for it");
+        assert_eq!(addr(&["--mcp-http"], Some(&host)).as_deref(), Some("127.0.0.1:9100"));
+        assert_eq!(addr(&["--mcp-http", "127.0.0.1:0"], Some(&host)).as_deref(), Some("127.0.0.1:0"));
+        // The rules of `simee mcp --http`: each flag needs the listener, and they exclude the same ones.
+        for args in [
+            &["--no-auth"][..],
+            &["--token-file", "t"],
+            &["--insecure-remote"],
+            &["--tls-self-signed"],
+            &["--tls-cert", "c", "--tls-key", "k"],
+            &["--oauth-resource", "u", "--oauth-issuer", "i", "--oauth-jwks", "j"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?} without --mcp-http");
+            assert!(parse(&[&["--mcp-http", "127.0.0.1:0"], args].concat()).is_ok(), "{args:?}");
+        }
+        assert!(parse(&["--mcp-http", "127.0.0.1:0", "--no-auth", "--token-file", "t"]).is_err());
+        for args in [&["--read-only"][..], &["--allow-device", "x"], &["--no-audit-log"], &["--tools", "exec"]] {
+            let refused = parse(args).expect("parses").addr(None).expect_err("refused").to_string();
+            assert!(refused.contains("--mcp-http"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn serve_refuses_an_mcp_bind_that_simee_mcp_would_refuse() {
+        for args in [&["--mcp-http", "0.0.0.0:0"][..], &["--mcp-http", "0.0.0.0:0", "--no-auth", "--insecure-remote"]] {
+            let Cmd::Serve { mcp, .. } =
+                Cli::try_parse_from(["simee", "serve", "--no-audit-log"].iter().chain(args)).expect("parses").command
+            else {
+                panic!("serve")
+            };
+            let mut config = mcp_http_config(args[1], None, mcp.no_auth, mcp.insecure_remote, &mcp.tls).expect("config");
+            config.oauth = mcp.oauth.config();
+            let refused = sim_mcp::http::start(std::sync::Arc::new(sim_mcp::ApiBackend::new()), config).err().expect("refused");
+            assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{refused}");
+        }
     }
 
     #[test]

@@ -1142,6 +1142,10 @@ first), so a 12 s test that happens to sit late in a binary starts last and the 
 few in `simee-encode`, `simee` and its CLI. The overrides are in the default profile, so every
 profile has them.
 
+The longest tests of the x86-64 translator and the shaper have a priority of their own, 80, written by hand: main's
+`linux` job, whose logs the script reads, doesn't run them, while a pull request's `mek / linux-tests` and
+`linux-coverage` run every test (#4343).
+
 Regenerate the list when the slow set has moved (a test that got slow, or one that was fixed):
 
 ```bash

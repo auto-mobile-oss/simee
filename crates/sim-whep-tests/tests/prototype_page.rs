@@ -1,11 +1,16 @@
 //! The web page `prototype_export {format: web}` writes, opened from disk in headless Chromium (#2533):
-//! its script draws the spec, spec text stays text, and it asks the network for nothing. Chromium only.
+//! its script draws the spec, spec text stays text, and it asks the network for nothing. And the live page
+//! of `prototype {action: serve}` around it, which loads it again when the revision changes. Chromium only.
 #![cfg(unix)]
 
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_prototype::web_page::{PageImage, render_page};
+use sim_prototype::web_preview::{Route, Site, events_head, live, page, revision_event};
 use simee_whep_tests::chrome::{self, Chrome, Page};
 use simee_whep_tests::{REQUIRE_CHROME, skip};
 
@@ -73,4 +78,57 @@ fn a_page_draws_its_spec_and_nothing_a_spec_says_runs() {
     assert_eq!(eval("performance.getEntriesByType('resource').filter((e) => !e.name.startsWith('data:')).length"), json!(0));
     assert_eq!(chrome.console().iter().filter(|l| l.starts_with("uncaught")).count(), 0, "{:?}", chrome.console());
     std::fs::remove_file(&file).ok();
+}
+
+/// The revision the server below is at.
+static REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// Answers one request as simee's preview server does, with a spec that says the revision.
+fn serve(site: &Site, mut stream: TcpStream) -> std::io::Result<()> {
+    let mut head = [0; 16 * 1024];
+    let n = stream.read(&mut head)?;
+    let answer = match site.route(&String::from_utf8_lossy(&head[..n])) {
+        Err(refused) => refused,
+        Ok(Route::Page { frame, .. }) => {
+            let text = format!("Revision {}", REVISION.load(Ordering::SeqCst));
+            let spec = json!({"id": HOSTILE, "window": {"placement": {"type": "fullscreen"}}, "root": {"type": "text", "text": text}});
+            page(&render_page(&spec, frame.as_deref(), &[]).expect("a page").html)
+        }
+        Ok(Route::Events { .. }) => {
+            stream.write_all(events_head().as_bytes())?;
+            loop {
+                stream.write_all(revision_event(REVISION.load(Ordering::SeqCst)).as_bytes())?;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Ok(Route::Live { id, frame }) => live(&id, frame.as_deref()),
+        Ok(Route::Index) => sim_prototype::web_preview::index([HOSTILE].into_iter()),
+    };
+    stream.write_all(answer.0.as_bytes())
+}
+
+#[test]
+fn a_live_page_loads_its_prototype_again_on_a_change() {
+    let Some(bin) = chrome::find() else {
+        return skip(&[REQUIRE_CHROME], "no Chromium (set CHROME_BIN, or put chrome or chromium on PATH)");
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let site = Site { port: listener.local_addr().expect("an address").port(), token: "0a1b".into() };
+    let url = site.url(Some(HOSTILE));
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let site = site.clone();
+            std::thread::spawn(move || serve(&site, stream));
+        }
+    });
+    let chrome = Chrome::launch(&bin).unwrap_or_else(|e| panic!("Chromium: {e}"));
+    let tab = chrome.new_page(&format!("{url}&frame=iphone-16")).expect("a tab");
+    let inside = "document.querySelector('iframe')?.contentDocument";
+    let shown = format!("{inside}?.querySelector('[data-view]:not([hidden]) [data-node=text]')?.textContent ?? null");
+    wait(&tab, &shown, &json!("Revision 1"));
+    assert_eq!(tab.eval(&format!("{inside}.body.dataset.platform")).expect("the platform"), json!("ios"));
+    assert_eq!(tab.eval("document.title").expect("the title"), json!(HOSTILE), "the id stays text");
+    REVISION.store(2, Ordering::SeqCst);
+    wait(&tab, &shown, &json!("Revision 2"));
+    assert_eq!(tab.eval("document.querySelector('[data-status]').textContent").expect("the status"), json!("Live"));
 }

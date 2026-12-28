@@ -71,6 +71,7 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `delete`, `erase` | The device, or what is on it |
 | `rm`, `clear_container` | Files, or an app's whole container |
 | `uninstall` | The app and its data |
+| `install` with `existing` and `reset_data: true` | The data of an app the device already has, unless the client's own open session installed it (it wasn't there before) on that session's device and the call carries the session's `owner` |
 | `reset_keychain` | Every keychain item |
 | `keychain_items` with `action: delete` | An iOS app's keychain items: its saved passwords, tokens and keys. `list` only reads, and never their secrets |
 | `keystore` with `action: reset` | An app's KeyStore keys, and with them whatever they encrypted. `list` and `attestation` only read |
@@ -189,9 +190,10 @@ How `devices` is applied:
   comparison (`device:<name>`) names are judged the same way.
 - `farm_ceiling` and `perf_retention` hold for every device on the host: a client with a device list may read
   them, not set them.
-- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`
-  and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
-  counts only runs on devices that are still on the host and the client's. `farm_status` leaves out the others' devices (with who
+- `devices`, `devices_usage`, `sessions`, `pools`, `device_incidents`, `golden_list`, `plan_runs`, `inspect_ca`,
+  `requirement_resolve` and `scene_get` leave out the devices a client may not see: a pool with another's device is left out whole, and `plan_runs`
+  counts only runs on devices that are still on the host and the client's. `prototype_export` with an `id`, and the
+  resources that read through it, know only the prototypes shown on those: another's is answered as one never shown. `farm_status` leaves out the others' devices (with who
   holds them) and queued boots, and counts only the client's in `headroom`'s `booted`, `held` and `reusable`; `running`, `limits` and
   what the host admits stay the whole host's, since the ceiling judges by them. `streams`, `traces`, `camera_links`, `perf_metrics`,
   `perf_records`, `perf_baselines`, `mem_artifacts`, `highlight`, `environment`, `gym_check`, `scene_describe`,
@@ -217,7 +219,7 @@ How `devices` is applied:
 ### A token for one session's device
 
 A test runner that gives an agent one device shouldn't hand it the server's token. Over
-`simee mcp --http`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
+`simee mcp --http`, and on the socket of a `simee serve --mcp-http ADDR`, `session_open` takes `mcp: {toolsets?, tools_disabled?, inline_token?}` and answers, beside
 the device, `mcp: {url, token_file}`. The file (0600, in `mcp-sessions/` under the
 state directory, or `Config::scope_dir`) holds a bearer token that:
 
@@ -253,10 +255,10 @@ says `[redacted]` after that. Whoever sees the reply has the token: a model that
 itself has it in its context, so let the runner make the call.
 
 `mcp` is refused on a server
-with no authentication (a token there would protect nothing) and by any front but `simee mcp --http`.
+with no authentication (a token there would protect nothing) and by one with no MCP listener.
 A client that declares a name (`clientInfo`) gets the token's rules whatever the name.
 
-Not yet: over the unix-socket API, and no CLI flag for the toolsets' default.
+Not yet: no CLI flag for the toolsets' default.
 
 Over stdio there is no token: `simee mcp --session <id>` binds the whole server to one open session, with
 the same rules (the session's device and owner by default, any other refused, no fleet tool, the policy
@@ -330,8 +332,8 @@ test and smoke runs, so their calls stay out of the user's own log. One call's l
 
 A task (a `boot` for a client with the tasks extension) is logged when it ends, as it ended. A call
 for a tool that doesn't exist is logged as refused with the name the client gave.
+
 **Redaction** (the rules are `sim_core::redact`, which a recording's export shares). Before a line is written:
-**Redaction.** Before a line is written:
 
 - a value whose key contains `password`, `passwd`, `passcode`, `secret`, `token`, `apikey`,
   `api_key`, `api-key`, `authorization`, `credential`, `cookie`, `private_key` or `bearer` (any case,
@@ -340,10 +342,24 @@ for a tool that doesn't exist is logged as refused with the name the client gave
   and `prefs_write`'s `value`, `prefs_batch`'s `ops`, `push`'s `payload`, `notify`'s `extras`) is logged as its size;
 - inside any string, the value after `password=`, `token:`, `Bearer`, `Authorization:` and the like,
   and the user and password of a URL, are masked;
+- with `secret: true` on `open_url`, `intent` or `content`, the call's URL (`url`, `data`, `uri`) keeps only its
+  scheme and host (`app://host/[redacted]`), and so does the URL where the call's error quotes it;
 - a string longer than 256 characters is cut, saying how long it was.
 
 That is a list of what's recognized, not a guarantee: a secret in a free-form string that doesn't
 look like one (`curl -u me:hunter2`) is logged as written. Don't put credentials in tool arguments.
+
+**A link that carries a secret** (a one-time sign-in link, `app://host/login/<secret>`) is logged as sent unless the
+call says `secret: true`: nothing in a path says which part is secret. The flag is the caller's to give, and there is no
+policy setting that gives it for every call. With it, the secret is also left out of a recording's own `events.jsonl` (not
+only its export), of the navigation graph and of a plan `record_calls` writes. What it doesn't cover:
+
+- a secret that is the host itself (`app://<secret>`) stays: the host is what the log keeps;
+- a part of the link shorter than 4 characters, or written another way (percent-encoded), when an error quotes it alone;
+- what the device and the app do with the link: Android's logcat prints an intent's data, and an app's own log and its
+  captured requests hold what the app puts in them, so a recording with `logs` or `network` may hold the secret;
+- another tool that carries the link as an argument (`exec`'s command line, `launch`'s `args`), and a plan's `openLink`
+  written with the link in it: give the link as one of the plan's `params`, which are never logged.
 
 **Size and files.** The log is capped at `--audit-max-bytes` (8 MiB): past it, `mcp-audit.log`
 becomes `mcp-audit.log.1`, the older files move up one, and the oldest of the three kept is deleted,

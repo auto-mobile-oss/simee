@@ -7,19 +7,20 @@
 
 use std::ops::Range;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use emu_x86gen::{Key, Moves, Point, Unit};
 use emu_x86math::{BLOCK_ALIGN, Placement, Previous, Regions, START, encode_point, line_mask, page_piece};
 
 use crate::books::{Books, Copy, Exit, New, Sibling, pack};
+use crate::host::made_here;
 use crate::index::{Found, Index};
 use crate::lines::Lines;
 use crate::once::Once;
 use crate::siblings::Siblings;
-use crate::table::{Packed, Table};
-use crate::{Exclusive, Grace, Host, Inside, Timed, Wait, Waiting};
+use crate::table::{Packed, Placed, Table};
+use crate::{CacheId, Exclusive, Grace, Host, Inside, NewCode, Timed, Wait, Waiting};
 
 /// The number of a (virtual page, physical page, mode) that holds code. Never 0, never reused.
 ///
@@ -39,13 +40,31 @@ impl BlockId {
     }
 }
 
-/// A published block. `entry` is its offset in the cache.
+made_here! {
+/// A published block. `entry` is its offset in the cache. Only a [`Cache`] makes one.
 ///
 /// It may be run until the vCPU that found it polls or leaves translated code, no longer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block {
-    pub id: BlockId,
-    pub entry: u32,
+    of: CacheId,
+    id: BlockId,
+    entry: u32,
+}
+}
+
+impl Block {
+    pub fn of(self) -> CacheId {
+        self.of
+    }
+
+    pub fn id(self) -> BlockId {
+        self.id
+    }
+
+    /// Its offset in the cache.
+    pub fn entry(self) -> u32 {
+        self.entry
+    }
 }
 
 /// How many evictions there had been: whether somebody else has made room since.
@@ -139,6 +158,9 @@ const TELL: usize = 500;
 /// page's address.
 #[derive(Debug)]
 pub struct Cache {
+    id: CacheId,
+    bytes: u32,
+    claimed: AtomicBool,
     table: Table,
     lines: Lines,
     books: Mutex<Books>,
@@ -170,18 +192,18 @@ fn pieces(mut at: u64, mut len: u64) -> impl Iterator<Item = (u64, u64)> {
 /// A unit's exits, with offsets from its start, or `None` when one can't be patched. Until it is linked, an exit
 /// goes where the unit's own displacement points: to its stub in the same unit.
 fn exits(unit: &Unit) -> Option<Vec<Exit>> {
-    let len = unit.code.len() as u32;
+    let len = unit.code().len() as u32;
     let one = |e: &emu_x86gen::Exit| {
-        let bytes = unit.code.get(e.at as usize..)?.first_chunk()?;
+        let bytes = unit.code().get(e.at as usize..)?.first_chunk()?;
         let stub = u32::try_from(i64::from(e.at) + 4 + i64::from(i32::from_le_bytes(*bytes))).ok()?;
         (e.at.is_multiple_of(4) && stub < len).then(|| Exit::new(e.at, stub, e.kind, e.target))
     };
-    unit.exits.iter().map(one).collect()
+    unit.exits().iter().map(one).collect()
 }
 
 fn points(unit: &Unit) -> Option<Vec<u8>> {
-    let (mut bytes, mut prev) = (Vec::with_capacity(unit.points.len() * 3), START);
-    for &p in &unit.points {
+    let (mut bytes, mut prev) = (Vec::with_capacity(unit.points().len() * 3), START);
+    for &p in unit.points() {
         bytes.extend_from_slice(encode_point(prev, p).ok()?.as_slice());
         prev = Previous::of(p);
     }
@@ -192,10 +214,14 @@ impl Cache {
     /// Room for `bytes` of code, for guest RAM that ends below page `ram_pages` and `cpus` vCPUs. `None` below
     /// 64 KiB.
     pub fn new(bytes: u32, ram_pages: usize, cpus: usize) -> Option<Cache> {
-        let books = Books::new(Regions::new(bytes)?);
+        let id = CacheId::new();
+        let books = Books::new(id, Regions::new(bytes)?);
         let table = Table::new((bytes / BLOCK_ALIGN) as usize);
         let (index, siblings) = (books.index.clone(), books.siblings.clone());
         Some(Cache {
+            id,
+            bytes,
+            claimed: AtomicBool::new(false),
             table,
             lines: Lines::new(ram_pages),
             books: Mutex::new(books),
@@ -207,6 +233,20 @@ impl Cache {
             cpus,
             once: Once::new(cpus),
         })
+    }
+
+    pub fn id(&self) -> CacheId {
+        self.id
+    }
+
+    /// For the memory that is to hold this cache's code, and for one only: which cache it is and its size. `None` when it was asked before.
+    /// With two, a block would name a place in both.
+    pub fn claim(&self) -> Option<(CacheId, u32)> {
+        (!self.claimed.swap(true, Relaxed)).then_some((self.id, self.bytes))
+    }
+
+    fn block(&self, Placed { id, entry }: Placed) -> Block {
+        Block { of: self.id, id, entry }
     }
 
     fn books(&self) -> MutexGuard<'_, Books> {
@@ -229,13 +269,13 @@ impl Cache {
     /// [`Cache::page`] for the page of a block that was just found, without the lock if the block compares the number. If it is gone by now,
     /// that may be the page's last one ([`PageId`]).
     pub fn page_of(&self, _inside: &Inside<'_>, block: Block) -> Option<PageId> {
-        let found = self.index.of(block)?;
+        let found = self.index.of(Placed { id: block.id, entry: block.entry })?;
         found.page().or_else(|| self.books().page(found.packed()))
     }
 
     /// Takes no lock.
     pub fn find(&self, _inside: &Inside<'_>, key: &Key) -> Option<Block> {
-        self.table.find(pack(key)?)
+        self.table.find(pack(key)?).map(|b| self.block(b))
     }
 
     /// The first step of a translation: marks the lines it will read as code. More than it ends up using
@@ -341,14 +381,14 @@ impl Cache {
         host: &dyn Host,
     ) -> Result<BlockId, Refused> {
         let packed = pack(key).ok_or(Refused::Broken)?;
-        let lines = line_mask(key.pc, unit.source_len.into());
-        let whole = page_piece(key.pc, unit.source_len.into()) == u64::from(unit.source_len);
-        let len = u32::try_from(unit.code.len()).map_err(|_| Refused::Broken)?;
+        let lines = line_mask(key.pc, unit.source_len().into());
+        let whole = page_piece(key.pc, unit.source_len().into()) == u64::from(unit.source_len());
+        let len = u32::try_from(unit.code().len()).map_err(|_| Refused::Broken)?;
         let mut exits = exits(unit).ok_or(Refused::Broken)?;
         let points = points(unit).ok_or(Refused::Broken)?;
-        let spots: Option<Vec<u32>> = moves.filter(|m| !m.pinned).and_then(|m| m.spots.iter().map(|s| s.pack()).collect());
-        let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer.is_none_or(|o| o < len);
-        if !fits || source.frame != key.frame || lines & !source.lines != 0 || unit.outer.is_some() && page.is_none() {
+        let spots: Option<Vec<u32>> = moves.filter(|m| !m.is_pinned()).and_then(|m| m.spots().iter().map(|s| s.pack()).collect());
+        let fits = lines != 0 && whole && exits.len() <= usize::from(u16::MAX) && unit.outer().is_none_or(|o| o < len);
+        if !fits || source.frame != key.frame || lines & !source.lines != 0 || unit.outer().is_some() && page.is_none() {
             return Err(Refused::Broken);
         }
 
@@ -369,12 +409,12 @@ impl Cache {
             return Err(Refused::Broken);
         }
         // Somebody asked after the page had lost this number. With two in use, vCPUs would fail one block's check or the other's.
-        if unit.outer.is_some() && !page.is_some_and(|p| books.keep_number(packed, p)) {
+        if unit.outer().is_some() && !page.is_some_and(|p| books.keep_number(packed, p)) {
             return Err(Refused::Changed);
         }
         if let Some((next, number)) = beyond {
             // One can take the other's away, if both pages are without blocks. There is room for both then.
-            let own = unit.outer.and(page).is_none_or(|p| books.keep_number(next, number) && books.keep_number(packed, p));
+            let own = unit.outer().and(page).is_none_or(|p| books.keep_number(next, number) && books.keep_number(packed, p));
             if !own || !books.keep_number(next, number) {
                 return Err(Refused::Changed);
             }
@@ -388,11 +428,11 @@ impl Cache {
         if !books.index.has_room(entry, points.len()) {
             return Err(Refused::Broken);
         }
-        let outer = unit.outer.map(|o| entry + o);
-        let source_len = unit.source_len;
+        let outer = unit.outer().map(|o| entry + o);
+        let source_len = unit.source_len();
         let (beyond, spots) = (beyond.map(|(next, _)| next), spots.as_deref());
         let new = New { key: packed, entry, len, outer, page, beyond, source_len, exits: &[], points: &points, spots };
-        Ok(self.add(&mut books, new, &mut exits, &unit.code, host))
+        Ok(self.add(&mut books, new, &mut exits, unit.code(), host))
     }
 
     /// Copies a living block of the same guest code, made for another virtual address, to `key`'s. The code of a library is translated once
@@ -406,7 +446,7 @@ impl Cache {
     pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied {
         let Some(packed) = pack(key) else { return Copied::Nothing };
         if let Some(b) = self.table.find(packed) {
-            return Copied::Block(b);
+            return Copied::Block(self.block(b));
         }
         self.find_sibling(inside, packed, host).map_or(Copied::Nothing, |s| self.copy_sibling(inside, s, packed, host, true))
     }
@@ -428,7 +468,7 @@ impl Cache {
     pub(crate) fn copy_sibling(&self, _inside: &Inside<'_>, mut from: Sibling, key: Packed, host: &dyn Host, check: bool) -> Copied {
         let mut books = self.books();
         if let Some(b) = self.table.find(key) {
-            return Copied::Block(b);
+            return Copied::Block(self.block(b));
         }
         if check && !books.lives(&from) {
             return Copied::Nothing;
@@ -463,7 +503,7 @@ impl Cache {
         if let Some(from) = from.at.found(&self.index) {
             host.copied(id, from.key());
         }
-        Copied::Block(Block { id, entry })
+        Copied::Block(self.block(Placed { id, entry }))
     }
 
     /// Adds a block, whose exits have offsets from its start still, writes its code and lets it be found.
@@ -476,7 +516,7 @@ impl Cache {
         // Before the block's record, whose count is stored with release: a copy reads the code of any block it sees one of, and an old hint
         // may name this one already. And before the table, below, with release too: who finds the block finds its code, and that `Host::write`
         // said so. Whether its CPU has old bytes of it, fetched ahead, is what the vCPU sees to then.
-        host.write(books.newest(), entry, code);
+        host.write(NewCode { of: self.id, id: books.newest(), at: entry, code });
         let id = books.add(&New { exits, ..new });
         books.publish(&self.table, key, id, entry);
         id

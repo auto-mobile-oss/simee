@@ -12,7 +12,9 @@ use tungstenite::Message;
 use super::*;
 
 mod items;
+mod kept;
 mod media;
+mod preview;
 
 /// The requests the fake received, in order, once the client hung up.
 type Seen = JoinHandle<Vec<Value>>;
@@ -903,4 +905,43 @@ fn an_agent_that_stays_silent_keeps_its_connection() {
     let e = call(&mut state, json!({"action": "dismiss", "all": true})).unwrap_err();
     assert!(e.contains("didn't reply to dismiss_prototype"), "{e}");
     call(&mut state, json!({"action": "dismiss", "all": true})).unwrap();
+}
+
+/// CtrlProxy closes a connection that answers no ping, and dismisses the prototype with it.
+#[test]
+fn a_ping_between_calls_is_answered_while_a_prototype_is_shown() {
+    const DEVICE: &str = "emulator-2534";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tell, told) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        ws.send(Message::text(json!({"type": "connected", "id": 1, "supportedCommands": []}).to_string())).unwrap();
+        while let Ok(message) = ws.read() {
+            match message {
+                Message::Text(text) => {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    ws.send(Message::text(result(&request, json!({})).to_string())).unwrap();
+                    ws.send(Message::Ping(vec![7].into())).unwrap();
+                }
+                Message::Pong(data) => tell.send(data.to_vec()).unwrap(),
+                _ => {}
+            }
+        }
+    });
+    let shared = device_state(DEVICE);
+    lock(&shared).adopt(DEVICE, Client::connect(port, Timeouts::default()).unwrap());
+    let on = |p: Value| run_shared(&shared, DEVICE, &parse(&p).unwrap(), || Err("no CtrlProxy to connect to".into()));
+    on(json!({"action": "show", "spec": spec("one")})).unwrap();
+    assert_eq!(told.recv_timeout(Duration::from_secs(10)).unwrap(), [7], "with no call made");
+
+    on(json!({"action": "dismiss", "id": "home"})).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while lock(&shared).kept {
+        assert!(Instant::now() < end, "still reading for a prototype that is gone");
+        thread::sleep(Duration::from_millis(10));
+    }
+    lock(&DEVICES).remove(DEVICE);
+    drop(shared);
+    server.join().unwrap();
 }
