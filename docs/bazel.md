@@ -241,10 +241,11 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   Coil and the Compose BOM (85 artifacts changed): every version equal but two. AndroidX's constraints
   ask for `lifecycle-service` 2.11.0 and `viewpager2` 1.1.0-beta02 beside the versions Bazel has of
   their siblings; Gradle resolved each module alone, where they don't meet, at 2.6.2 and 1.0.0.
-- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages.
+- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages, and the
+  templates of stamped apps carry the same list with the license texts as `assets/licenses.txt` (#5713).
   Bazel collects them from the app's dependencies (`third_party_notices`, `bazel/android/notices.bzl`),
-  and `protoviewer/notices.json` says what each one's POM does: name, owner, license. The pin script writes
-  that file when it re-pins. The app's build fails when the file isn't exactly what the app packages,
+  and each app's `notices.json` says what each one's POM does: name, owner, license. The pin script writes
+  those files when it re-pins. An app's build fails when its file isn't exactly what the app packages,
   when an artifact declares no license, or when a license isn't in `protoviewer/license-config/licenses/`:
   read a new license first, then add its full text there and its pattern to `bazel/android/notices.py`'s
   `SPDX`. A POM doesn't say what a native library was built from, or that a project's own files name
