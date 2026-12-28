@@ -92,6 +92,7 @@ mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 pub(crate) use sim_api_core::bounded;
 mod call_log;
+mod call_spans;
 mod call_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
@@ -730,14 +731,15 @@ fn reply(
     call: impl FnOnce(&str, &Value) -> Result<Value, String>,
 ) -> Option<Vec<u8>> {
     // A request may carry a saved `observe` frame (`screen_compare`'s, `system_alert`'s): past serde_json's own nesting limit.
-    let req =
-        match sim_a11y::wire::parse_json(line.as_bytes()).and_then(|v| serde_json::from_value::<Request>(v).map_err(|e| e.to_string())) {
-            Ok(req) => req,
-            Err(e) => {
-                respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
-                return None;
-            }
-        };
+    let req = match sim_core::spans::span("parse", || {
+        sim_a11y::wire::parse_json(line.as_bytes()).and_then(|v| serde_json::from_value::<Request>(v).map_err(|e| e.to_string()))
+    }) {
+        Ok(req) => req,
+        Err(e) => {
+            respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
+            return None;
+        }
+    };
     // A static answer is written as its stored bytes (the same line `respond` would make), unless
     // calls are counted or all logged.
     let canned = canned && !metrics::enabled() && !call_log::every_call() && methods::deprecation(&req.method).is_none();
@@ -837,7 +839,12 @@ fn serve_stream(stream: Stream, canned: bool, mut call: impl FnMut(&str, &Value)
             let _ = writer.write_all(&out);
             break;
         };
-        let bytes = reply(&line, true, canned, &mut out, |m, p| shutdown::outcome(call(m, p)));
+        let bytes = call_spans::request(|method| {
+            reply(&line, true, canned, &mut out, |m, p| {
+                m.clone_into(method);
+                shutdown::outcome(sim_core::spans::span("call", || call(m, p)))
+            })
+        });
         // The bytes go out from the result's own buffer, not copied after the line.
         if writer.write_all(&out).and_then(|()| bytes.map_or(Ok(()), |b| writer.write_all(&b))).is_err() {
             break;

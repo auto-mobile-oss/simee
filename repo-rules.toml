@@ -19,7 +19,7 @@ allow = [
   { files = "crates/emu-elfload/**", why = "an app's native libraries in host ART's process: mapping and running their code, JNI, and the C functions they call" },
   { files = "crates/emu-gfxstream/**", why = "the renderer's FFI" },
   { files = "crates/sim-winpipe/**", why = "Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects" },
-  { files = "crates/sim-hostclock/**", why = "on macOS, one call each: clock_gettime(CLOCK_UPTIME_RAW) for the uptime clock, clock_gettime(CLOCK_MONOTONIC_RAW) for the continuous clock, and mach_timebase_info" },
+  { files = "crates/sim-hostclock/**", why = "on macOS, one call each: clock_gettime(CLOCK_UPTIME_RAW) for the uptime clock, clock_gettime(CLOCK_MONOTONIC_RAW) for the continuous clock, clock_gettime(CLOCK_THREAD_CPUTIME_ID) for a thread's own time, and mach_timebase_info" },
   { files = "apps/emu/src/{on_signal,host_windows}.rs", why = "`shutdown_signals`' signal masks; the console control handler" },
   { files = "crates/sim-encode/src/openh264.rs", why = "one OpenH264 `SetOption` call: a runtime bitrate change" },
   { files = "crates/emu-sparse/src/{macos,windows}.rs", why = "macOS: fcntl(F_PUNCHHOLE) and getattrlist for a file's private size; Windows: DeviceIoControl and GetFileInformationByHandleEx (FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA, FILE_STANDARD_INFO's allocation size)" },

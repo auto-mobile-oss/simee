@@ -2060,10 +2060,13 @@ fn with_playground_notifications(run: impl FnOnce(&mut dyn FnMut(&str, serde_jso
     run(&mut call);
 }
 
-/// Taps the button of the Playground's Notifications screen whose id ends in `button`.
+/// Taps the button of the Playground's Notifications screen whose id ends in `button`, once the screen has stopped moving: a
+/// tap during the app's opening animation lands on another button.
 fn playground_press(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, button: &str) {
-    let id = format!("{PLAYGROUND}:id/notifications_{button}");
-    call("tap", serde_json::json!({"selector": {"elementId": id}, "search_ms": 10_000}));
+    let selector = serde_json::json!({"elementId": format!("{PLAYGROUND}:id/notifications_{button}")});
+    let still = call("wait_for", serde_json::json!({"selector": selector, "quiet_ms": 300, "timeout_ms": 10_000}));
+    assert_eq!(still["matched"], true, "{button}: {still}");
+    call("tap", serde_json::json!({"selector": selector}));
 }
 
 fn playground_shows(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, text: &str) {
