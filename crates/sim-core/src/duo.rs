@@ -1122,6 +1122,28 @@ pub fn resting_angle<'a>(lines: impl IntoIterator<Item = &'a str>, springboard: 
         .last()
 }
 
+/// Where a fold to `target` left the hinge when SpringBoard logged no end for it, with what says so
+/// (`fold`'s `angle_source`, #5916). SpringBoard logs nothing for a fold to where the hinge is:
+/// - `springboard_current`: `resting`, SpringBoard's last logged pose ([`resting_angle`]), is the target;
+/// - `screen`: SpringBoard's log holds no pose, no sweep started (`swept`) and the target is one of
+///   the two ends, whose screen alone is lit (`lit`, [`lit_rest`]);
+/// - `requested`: nothing read says so, and the angle is the request's.
+pub fn unmoved(target: f64, swept: bool, resting: Option<f64>, lit: Option<f64>) -> (f64, &'static str) {
+    match resting {
+        Some(at) if (at - target).abs() <= 1.0 => (at, "springboard_current"),
+        Some(_) => (target, "requested"),
+        None if !swept && expected_screen(target).is_some() && lit.and_then(expected_screen) == expected_screen(target) => {
+            (target, "screen")
+        }
+        None => (target, "requested"),
+    }
+}
+
+/// Whether `lines` say a sweep started.
+pub fn swept<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    lines.into_iter().any(|l| l.contains(SWEEPING))
+}
+
 /// Where the hinge rests by the lit screen, for a SpringBoard whose log shows no pose (iOS 27.2
 /// logs `fullyClosed` as it starts, so a log that dropped its lines or a runtime that doesn't): only
 /// the inner screen lit is open flat, only the outer one closed; both or neither (mid-sweep,
@@ -2185,5 +2207,24 @@ mod tests {
         }
         assert_eq!(many.lines().count(), KEPT_POSES);
         assert_eq!(kept_pose(&many, &KeptPose { udid: "0", springboard: 1, started_s: 1 }), None, "the oldest went");
+    }
+
+    #[test]
+    fn a_fold_to_where_the_hinge_is_says_what_confirms_it() {
+        // A Duo just booted: SpringBoard logged `fullyClosed` as it started.
+        assert_eq!(unmoved(CLOSED, false, Some(0.0), Some(CLOSED)), (CLOSED, "springboard_current"));
+        // `fold opened` again, and a repeated half-opened, whose screen would say nothing.
+        assert_eq!(unmoved(OPEN, false, Some(179.6), Some(OPEN)), (179.6, "springboard_current"));
+        assert_eq!(unmoved(100.0, false, Some(100.0), Some(OPEN)), (100.0, "springboard_current"));
+        // No pose in the log: the lit screen, at the ends alone.
+        assert_eq!(unmoved(OPEN, false, None, Some(OPEN)), (OPEN, "screen"));
+        assert_eq!(unmoved(CLOSED, false, None, Some(CLOSED)), (CLOSED, "screen"));
+        assert_eq!(unmoved(100.0, false, None, Some(OPEN)), (100.0, "requested"));
+        assert_eq!(unmoved(OPEN, false, None, Some(CLOSED)), (OPEN, "requested"), "the other screen");
+        assert_eq!(unmoved(OPEN, false, None, None), (OPEN, "requested"), "both or neither lit");
+        // The hinge was sent off and no end was read: the last pose is where it came from.
+        assert_eq!(unmoved(OPEN, true, Some(100.0), Some(OPEN)), (OPEN, "requested"));
+        assert_eq!(unmoved(OPEN, true, None, Some(OPEN)), (OPEN, "requested"));
+        assert!(swept(["SpringBoard[1:2] absoluteSweeping (0 -> 180 over 0.5s, position=1)"]) && !swept(["SpringBoard[1:2] x"]));
     }
 }

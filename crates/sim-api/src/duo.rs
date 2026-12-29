@@ -95,7 +95,7 @@ fn request_told(p: &Value, told: impl FnOnce(Orientation) -> Orientation) -> Res
 }
 
 /// `fold` for an iPhone Duo ([`request`]). Answers with the angle SpringBoard left the hinge at
-/// (`angle`; the one asked for, `target`, when it doesn't say) and its posture (the one asked for, `laptop` or `tent`, when the hinge reached it; `springboard_posture` is SpringBoard's own name for the angle), whether the device
+/// (`angle`, and in `angle_source` what says so; the one asked for, `target`, when nothing does: [`duo::unmoved`]) and its posture (the one asked for, `laptop` or `tent`, when the hinge reached it; `springboard_posture` is SpringBoard's own name for the angle), whether the device
 /// shows its outer screen, the screen in use (`display`) with its size, the space tap, swipe and
 /// touch then take, how the hinge moved, and how long the fold took (`seconds`).
 pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
@@ -156,7 +156,19 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     // At either end the angle says which screen; between, SpringBoard's lines do.
     let expected = duo::expected_screen(fold.target.angle).or_else(|| duo::logged_screen(before, lines.iter().map(String::as_str)));
     let screen = settle(&outer, &inner, before, expected);
-    let angle = logged.unwrap_or(fold.target.angle);
+    let (angle, source) = match logged {
+        Some(angle) => (angle, "springboard"),
+        // Nothing logged: the hinge was there already, or its lines were missed.
+        None => {
+            let resting = springboard.as_ref().and_then(|sb| {
+                let up_s = unix_now().saturating_sub(sb.started_s).min(duo::REST_READ_MAX_S);
+                let log = springboard_log(device, &duo::log_window(up_s)).ok()?;
+                duo::resting_angle(log.lines(), sb.pid)
+            });
+            let swept = duo::swept(lines.iter().map(String::as_str));
+            duo::unmoved(fold.target.angle, swept, resting, duo::lit_rest(outer.lit(), inner.lit()))
+        }
+    };
     if let Some(sb) = &springboard {
         remember_pose(sb, Some(angle));
     }
@@ -174,7 +186,7 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let hand = fold.motion == duo::Motion::Hand;
     Ok(json!({
         "angle": angle,
-        "angle_source": if logged.is_some() { "springboard" } else { "requested" },
+        "angle_source": source,
         "target": fold.target.angle,
         "posture": fold.target.posture_at(angle),
         "springboard_posture": duo::posture(angle),
