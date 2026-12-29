@@ -1,0 +1,26 @@
+name: x86 other line
+# Throwaway (#4837): the tests and the planted mistakes again, as one guest test missed its mistake. No code of the translator changed since run 52565164486.
+on:
+  push:
+    branches: [x86-scaling/other-line-5]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          cargo clippy --locked -p simee-emu-x86gen -p simee-emu-x86run --all-targets -- -D warnings
+          cargo test --locked --release --no-fail-fast -p simee-emu-x86run
+          cargo test --locked --release --no-fail-fast -p simee-emu-x86soft
+          cargo test --locked -p simee-emu-x86run --lib
+          scripts/x86-coherence-mistakes.sh a-jump-has-two-places a-jump-is-in-both-lines a-jump-moves-within-its-line other-line-is-not-noted jumps-go-from-the-first-place-only forgotten-jumps-stay-in-other-places
