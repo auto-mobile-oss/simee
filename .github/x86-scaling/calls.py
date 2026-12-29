@@ -61,6 +61,7 @@ def counts(log):
     for n, what in re.findall(r"^\s*(\d+) (.+)$", Path(log).read_text(errors="replace"), re.M):
         if "jump" in what:
             total[what.strip()] = total.get(what.strip(), 0) + int(n)
+    assert any("jump cache" in w for w in total), "it printed no counts"
     for what, n in sorted(total.items(), key=lambda x: -x[1]):
         print(f"COUNT\t{log}\t{n}\t{what}", flush=True)
 
