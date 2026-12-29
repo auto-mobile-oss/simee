@@ -86,8 +86,9 @@ start() {
 booted() {
   local t0=$SECONDS
   while [ $((SECONDS - t0)) -lt "$2" ]; do
-    if grep -q '^emu: boot completed' "$1"; then
-      took="$(sed -nE 's/^emu: boot completed in ([0-9.]+)s.*/\1/p' "$1" | head -1) s"
+    # Anywhere in a line: the renderer's own output can end up in front of it.
+    if grep -q 'emu: boot completed in' "$1"; then
+      took="$(sed -nE 's/.*emu: boot completed in ([0-9.]+)s.*/\1/p' "$1" | head -1) s"
       timeout 30 "$adb_bin" -s "$serial" wait-for-device || true
       return 0
     fi
