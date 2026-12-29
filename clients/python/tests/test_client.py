@@ -72,6 +72,12 @@ def fail(request: dict[str, Any], message: str, **detail: Any) -> dict[str, Any]
 
 @unittest.skipIf(sys.platform == "win32", "the fake server is a unix socket; the Windows pipe has no test yet")
 class ClientTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # The question a client asks first is TableTests' matter: here a request is what the test sent.
+        patch = unittest.mock.patch.object(simee.Client, "_check_table", lambda self: None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def serve(self, handler: Callable[[dict[str, Any]], Any]) -> FakeServer:
         server = FakeServer(handler)
         self.addCleanup(server.stop)

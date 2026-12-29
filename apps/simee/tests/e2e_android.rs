@@ -36,6 +36,18 @@ fn ok(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+mod replies;
+
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android real_replies --no-capture` lists what answered.
+#[test]
+fn real_replies_fit_the_output_schemas() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    ok(&["launch", &avd, "com.android.settings"]);
+    let must = ["identity", "devices", "info", "observe", "foreground", "apps", "processes", "app_state", "farm_status", "host"];
+    replies::fit_their_schemas(&avd, "com.android.settings", &must);
+}
+
 #[test]
 fn device_is_listed_as_a_booted_android_device() {
     let Some(avd) = avd() else { return };

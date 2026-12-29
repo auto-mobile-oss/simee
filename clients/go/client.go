@@ -72,6 +72,12 @@ type Options struct {
 	StateDir, CacheDir, DownloadDir, RunDir string
 	// Where devices and the platforms' tools are. IOSDeviceSet and XcodeDir matter on a Mac only.
 	AVDDir, AndroidSDKDir, IOSDeviceSet, XcodeDir string
+
+	// When it first connects, a client asks the server for its method table's hash (`identity`) and says so
+	// when that isn't TableHash, the one this client was generated from: once in a process for each other
+	// table. Warn gets the message; nil writes it to stderr. SkipTableCheck leaves the question out.
+	Warn           func(message string)
+	SkipTableCheck bool
 }
 
 // Client is a connection to a simee server. It is safe for concurrent use and runs one call at a
@@ -97,6 +103,8 @@ type link struct {
 	conn    io.ReadWriteCloser
 	replies *bufio.Reader
 	lastID  uint64
+	// The server's method table was compared with this client's, or needn't be.
+	tableChecked bool
 
 	beatsLock sync.Mutex
 	beats     map[string]context.CancelFunc // The open sessions' heartbeats, by session.
@@ -164,7 +172,8 @@ func Connect(ctx context.Context, options Options) (*Client, error) {
 	if options.Heartbeat <= 0 {
 		options.Heartbeat = heartbeatEvery
 	}
-	l := &link{options: options, directories: directories, busy: make(chan struct{}, 1), beats: map[string]context.CancelFunc{}}
+	l := &link{options: options, directories: directories, busy: make(chan struct{}, 1), beats: map[string]context.CancelFunc{},
+		tableChecked: options.SkipTableCheck}
 	if err := l.connect(ctx); err != nil {
 		return nil, err
 	}
@@ -207,6 +216,9 @@ func (l *link) connect(ctx context.Context) error {
 	if err := l.checkDirectories(ctx); err != nil {
 		l.disconnect()
 		return err
+	}
+	if !l.tableChecked {
+		return l.checkTable(ctx)
 	}
 	return nil
 }
