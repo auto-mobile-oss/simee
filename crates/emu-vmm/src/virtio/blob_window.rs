@@ -204,13 +204,20 @@ pub struct BlobWindow {
     window: HvWindow,
     fds: BlobFds,
     pages: HostPages,
+    /// Puts 2 MiB pages behind the blobs (#5900).
+    large: bool,
     /// Says once that blobs come without descriptors.
     told: Once,
 }
 
 impl BlobWindow {
     pub fn new(window: HvWindow, export: Exporter, pages: HostPages) -> BlobWindow {
-        BlobWindow { window, fds: BlobFds::new(export), pages, told: Once::new() }
+        BlobWindow { window, fds: BlobFds::new(export), pages, large: false, told: Once::new() }
+    }
+
+    /// With 2 MiB pages behind the blobs, if `large` and the kernel can (Linux only).
+    pub fn in_large_pages(self, large: bool) -> BlobWindow {
+        BlobWindow { large, ..self }
     }
 
     fn map_pages(&self, id: u32, offset: u64, len: usize, why: &str) -> Result<(), String> {
@@ -238,6 +245,10 @@ impl ShmWindow for BlobWindow {
         // blob's too, and the VM isn't given it.
         let whole = emu_peermem::round_up(len as u64, rustix::param::page_size() as u64).ok_or("past the end of the address space")?;
         let memory = Arc::new(self.fds.map(id, len, |fd| GuestRam::map_shared(at, whole, fd, 0).map_err(|e| e.to_string()))?);
+        #[cfg(target_os = "linux")]
+        if self.large {
+            memory.use_large_pages();
+        }
         let host = Arc::new(RamRange::new(memory.clone(), at, len).ok_or("no host mapping")?);
         self.window.put(offset, len, Some(memory), |at| (self.window.slots.map)(host, at))
     }

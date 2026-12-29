@@ -54,7 +54,7 @@ pub(crate) use kvm::kvm_err;
 #[cfg(target_os = "linux")]
 pub use kvm::{Error, Kvm, Result, open};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use ready::SPARE_VCPU;
+pub use ready::{SPARE_VCPU, large_pages_help};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use state::{CounterFile, Counters, MSRS, Registers};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

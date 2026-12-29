@@ -620,6 +620,7 @@ fn a_mapping_made_ready_stops_the_guest_at_none_of_its_pages() {
         let (vm, mut vcpus, ram) = long_mode_vm(1, &FILL, |vm| vm.split_irqchip().expect("irqchip"));
         if ready {
             assert_eq!(vm.can_make_ready(), crate::ready::accessed_bits(), "Linux 6.11 or newer");
+            assert_eq!(crate::large_pages_help(), !vm.can_make_ready(), "one or the other");
             let kvm = crate::open().expect("open");
             let spare = vm.create_vcpu(crate::SPARE_VCPU).expect("spare");
             spare.set_cpuid(&kvm.supported_cpuid().expect("cpuid"), 0, 1, kvm.tsc_deadline()).expect("cpuid");
