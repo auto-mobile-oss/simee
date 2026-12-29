@@ -81,6 +81,12 @@ pub fn narrow(n: u32) -> Option<Vec<u32>> {
     Some([extend].into_iter().chain(forward(n)).collect())
 }
 
+/// What a library's JNI environment has for function `n` that takes ART's environment in place of its own: `narrow`,
+/// or else `forward`.
+pub fn forwarding(n: u32) -> Vec<u32> {
+    narrow(n).unwrap_or_else(|| forward(n).into())
+}
+
 /// Jumps to `to` with the bytes in these registers extended, as Apple's code has its callers do.
 pub fn extended(registers: &[u32], to: u64) -> Vec<u32> {
     // and wN, wN, #0xff

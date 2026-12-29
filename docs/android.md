@@ -91,7 +91,7 @@ because they make a boot faster or keep known faults away.
 | The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts as the screen goes off or on |
 | Sleeping while it waits for the renderer | API 36 on x86_64 Linux with KVM: Android takes more CPU while it draws |
-| The log's own port | API 31 and later: `logcat`'s stream to the host takes more CPU, most of all while Android starts its apps |
+| The log's own port | API 31 and later: `logcat`'s stream to the host takes more CPU, most of all while Android starts its apps. Production images (Play Store, TV, Wear OS 36) send no log, so the saved log is empty and emu doesn't notice when a phone's screen turns |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
 | The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
@@ -177,6 +177,12 @@ A line of a stack trace is four such stops. On API 31 and later, when there is a
 publishes, with a `1` after it; where that isn't published it is `/dev/hvc1` again. It takes its room from the file's comments, and an image whose file can't be read or has another line keeps it (`emu_avd::log_port`). `EMU_GUEST_LOG=stock` turns it off.
 On x86_64 Linux without a GPU, a new API 36 `google_apis` device is quiet 1.2 s sooner after its boot (14.3 s instead of 15.5) and costs emu 4.5 CPU-seconds less in its first 40 s (59.0 instead of 63.5), on average,
 close to what it saves to keep no log at all ([benchmarks.md](benchmarks.md#linux-with-kvm-the-guests-log-through-a-port-2720)). A Mac isn't measured.
+
+**The log of production images (#5860).** On a production build (`ro.build.type=user`: Play Store images, API 36 TV and Wear OS) Android's init may not run `logcat`, so as shipped `goldfish-logcat` never
+starts there: the saved log stays empty, and emu, which reads a phone's rotation from that log, takes a turned screen for an upright one. The image's SELinux policy does let init start
+a shell as `adb shell` runs one, and lets that shell run `logcat`. So on these images the new line of the service is that shell, which starts `logcat` on the port. The policy isn't changed, and the
+service keeps its user and groups. The Play Store images keep `/vendor` as EROFS, with this file compressed, so emu adds the new file in the unused blocks after the filesystem and has the directory point at it
+(`Editor::replace_file`), in memory like the rest. With `EMU_GUEST_LOG=stock` or `-unmodified-image` these images send no log.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
@@ -3517,9 +3523,9 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   1.1 s. The device settled at 7.0 GB of host memory either way, about 80 MB (1%) more with it.
   emu doesn't do this where KVM has no accessed bits in its second-level page tables (`/sys/module/kvm_intel/parameters/eptad` is
   `N`): there KVM gives a page filled ahead no access, and the guest stops at each all the same. Those are Intel CPUs before Haswell
-  (2013), and VMs whose hypervisor hides the bits, as some of GitHub's machines do. Six Intel machines with the bits turned off,
-  2026-12-28: a guest wrote 1 MB in 3.9 ms after 0.4 ms of filling, and in 4.4 ms without, and SystemUI crashed in 8 of 18 warm boots
-  with it and in 9 of 18 without. So on such a host Android XR's SystemUI can still crash as it starts
+  (2013), and VMs whose hypervisor hides the bits, as some of GitHub's machines do. Intel machines with the bits turned off,
+  2026-12-28: a guest wrote 1 MB in 3.9 ms after 0.4 ms of filling, and in 4.4 ms without (six machines), and SystemUI crashed in 8 of 24
+  warm boots with it and in 9 of 24 without (eight machines). So on such a host Android XR's SystemUI can still crash as it starts
   ([#5900](https://github.com/auto-mobile-oss/simee/issues/5900)).
 - Not done: Windows hosts, where emu boots no guest with graphics yet (#247).
 

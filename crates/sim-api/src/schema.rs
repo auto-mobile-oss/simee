@@ -372,6 +372,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
         // its idle window (#5119), a session's id, closed ones too.
         "requirements" if matches!(method, "session_open" | "requirement_resolve") => Obj,
+        // Whether the open may make a device (#5918).
+        "create" if matches!(method, "session_open" | "requirement_resolve") => Str,
         "one_shot" if method == "session_open" => Bool,
         "idle_s" if method == "session_open" => Int,
         // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?, inline_token?}, served by `simee mcp --http`.
@@ -749,8 +751,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "xcode" => Str,
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.
-        "explain" if method == "runtimes" => Bool,
-        "brief" if method == "devices" => Bool,
+        "explain" if matches!(method, "runtimes" | "runtimes_partial") => Bool,
+        "brief" if matches!(method, "devices" | "devices_partial") => Bool,
         "select" if method.starts_with("tooling_setup") || method == "focus_navigate" => Bool,
         // focus_navigate (#2522): the element to focus, and the most presses.
         "content_desc" | "resource_id" | "element_id" if method == "focus_navigate" => Str,

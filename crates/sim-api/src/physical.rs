@@ -64,6 +64,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("shutdown", EMULATOR_ONLY),
     ("device_types", EMULATOR_ONLY),
     ("runtimes", EMULATOR_ONLY),
+    ("runtimes_partial", EMULATOR_ONLY),
     ("admission_check", EMULATOR_ONLY),
     ("console", CONSOLE_ONLY),
     ("ble_peripheral", CONSOLE_ONLY),
@@ -126,6 +127,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "devices_usage",
     "form_factors",
     "devices",
+    "devices_partial",
     "tooling_inventory",
     "tooling_check",
     "tooling_install",
@@ -420,6 +422,7 @@ pub fn physical(method: &str) -> Option<Physical> {
 /// The iOS methods that can't run on a physical iPhone, with the reason.
 pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("runtimes", NEEDS_CORESIMULATOR),
+    ("runtimes_partial", NEEDS_CORESIMULATOR),
     ("device_types", NEEDS_CORESIMULATOR),
     ("create", NEEDS_CORESIMULATOR),
     ("delete", NEEDS_CORESIMULATOR),
@@ -567,6 +570,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "devices_usage",
     "form_factors",
     "devices",
+    "devices_partial",
     "tooling_inventory",
     "tooling_check",
     "tooling_stage",

@@ -100,9 +100,10 @@ fn an_open_that_failed_can_be_tried_again_with_its_id() {
     let dir = state_dir("retry-failed");
     let mut t = Fake::new(&[("a", "Booted")]);
     t.leases.insert("a".into(), "someone".into());
-    assert_eq!(code(t.open(&dir, &asked(json!({})))), "device_cap");
+    let p = asked(json!({"create": "never"}));
+    assert_eq!(code(t.open(&dir, &p)), "device_cap");
     t.leases.clear();
-    let opened = t.open(&dir, &asked(json!({}))).expect("opens");
+    let opened = t.open(&dir, &p).expect("opens");
     assert!(opened.get("replayed").is_none(), "{opened}");
 }
 

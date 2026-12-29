@@ -96,15 +96,27 @@ send them out. With `--no-sandbox` it has your network: run only apps you trust 
 
 ## Native libraries
 
-On an Apple silicon Mac, `host_app` loads the APK's own `lib/arm64-v8a` libraries (#5573): `System.loadLibrary`, the
-libraries they need, JNI, C++ exceptions, thread-local variables and `dlopen` work as on Android. The code runs as it is, in
-the same confined process, with Android's C library answered by the Mac's.
+On an Apple silicon Mac, `host_app` loads the APK's own `lib/arm64-v8a` libraries, and on Linux x86_64 its `lib/x86_64` ones
+(#5573): `System.loadLibrary`, the libraries they need, JNI, C++ exceptions, thread-local variables and `dlopen` work as on
+Android. The code runs as it is, in the same confined process, with Android's C library answered by the host's (macOS's, or
+glibc: `emu-elfload`, one crate for both, and `docs/research/elfload-x86-64.md` for what Linux does differently).
+
+- **On Linux the thread pointer stays glibc's.** A library whose code reads another of bionic's slots, or reaches a variable
+  by an initial-exec offset, is refused when it is loaded, with the instruction. Android's own NDK builds read only the
+  stack guard and the pointer to the block, which mean the same on both sides.
+- **An APK without a library for the host's ABI runs without them, as before.** On Linux an APK with arm64 libraries only
+  lists them as `library`; on a Mac it is refused.
+- **On Linux a library has windows, input queues, loopers, the app's assets, bitmaps and the phone's configuration, as on a
+  Mac, but no OpenGL yet** ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)): a library that asks for it
+  ends the run with the function's name. A library that opens the phone's fonts by their paths finds none there.
+- **A library is read whole into memory, and its code is looked through for what it reads of the thread pointer** before it
+  runs; the cost is in `docs/research/elfload-x86-64.md`.
 
 - **A function simee has no answer for ends the run**, and `error` names it and the library. It is never a stand-in that
   returns 0. Functions are added as apps need them.
 - Of Android's own libraries, the C, math, dynamic linking and log ones have functions so far. Graphics, media, zlib and the
   NDK's bitmap, asset and window functions have none yet.
-- An APK without arm64 libraries, and any APK on Linux, runs without them. They are listed as `library`.
+- An APK without libraries for the host's ABI runs without them. They are listed as `library`.
 
 ## Keys
 
@@ -197,7 +209,7 @@ on the network and a native library that doesn't load here always make a run ine
   (listed as `outside`), and simee doesn't check that the app meets the role's conditions.
 - An app's files are in the run's folder. One that has `/data/data/PACKAGE` written into it, rather than asking Android, finds
   nothing there.
-- An app can draw by itself with a `Canvas` in a `SurfaceView` or a `TextureView`, and on a Mac from its native library in a window
+- An app can draw by itself with a `Canvas` in a `SurfaceView` or a `TextureView`, and from its native library (on a Mac or on Linux) in a window
   or surface (`ANativeWindow_lock`, OpenGL ES), as an activity in a library (`NativeActivity`) does. A screenshot shows them all, and an
   `ImageReader` gets each picture drawn into its surface. An app can't yet use a `SurfaceTexture`'s pictures in its own OpenGL
   (`updateTexImage`, [#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). `observe` lists nothing inside such a picture, as on a
@@ -230,7 +242,7 @@ Apple silicon (Android 16 runtime) the same day. An empty cell means there is no
 | Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | Landlock and seccomp, on unless `--no-sandbox`; refused on a kernel before Linux 6.2 | #5573 |
 | `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | not run: the test is compiled for a Mac only | #5814 |
 | A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
-| The APK's native libraries | load, with simee's own loader | listed as `library`, not loaded | #5573 |
+| The APK's native libraries | load (arm64-v8a), with simee's own loader | load (x86_64), with simee's own loader; windows, loopers, assets and bitmaps as on a Mac, no OpenGL. Tried on 2026-12-29 with `--no-sandbox` (that kernel had no Landlock): the 15 tests of `e2e_host_app` pass | #5573 |
 | Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |
 | Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |
 
