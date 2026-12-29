@@ -6,7 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-api",
     crate_name = "sim_api",
-    crate_features = ["hevc", "inspect", "openh264", "tls", "vp9"],
+    crate_features = ["av1", "hevc", "inspect", "openh264", "tls", "vp9"],
     ffmpeg = True,
     deps = [
         "//crates/emu-avd:simee-emu-avd",

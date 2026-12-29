@@ -142,8 +142,8 @@ INTEGRATION_SKIP = {
     "simee-emu-vmm": {"device_stacks"},  # Runs `cargo tree` on the workspace.
 }
 # The codecs CI's `linux` job turns on for its tests. Their crates are optional dependencies, which crate_universe leaves
-# out of @crates: they come from @codecs (bazel/codecs/Cargo.toml, which says why AV1 is missing).
-CODECS = "simee/openh264,simee/hevc,simee/vp9"
+# out of @crates: they come from @codecs (bazel/codecs/Cargo.toml).
+CODECS = "simee/openh264,simee/hevc,simee/vp9,simee/av1"
 # Crates whose tests check recordings with ffmpeg: they get it, and fail without it.
 FFMPEG = {"simee-api", "simee-api-record", "simee-encode", "simee-recording"}
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
