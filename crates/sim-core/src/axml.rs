@@ -12,6 +12,8 @@ pub(crate) const RES_XML_START_ELEMENT: u16 = 0x0102;
 pub(crate) const UTF8_FLAG: u32 = 1 << 8;
 /// `Res_value`'s string type.
 pub(crate) const TYPE_STRING: u8 = 0x03;
+/// A reference and an attribute, and each looked up by a shared library's own package id.
+const TYPE_REFERENCES: [u8; 4] = [0x01, 0x02, 0x07, 0x08];
 /// `Res_value`'s decimal, hexadecimal and boolean integers.
 const TYPE_INT_DEC: u8 = 0x10;
 const TYPE_INT_HEX: u8 = 0x11;
@@ -142,6 +144,12 @@ impl Attr<'_> {
 
     pub fn int(&self) -> Option<u32> {
         matches!(self.kind, TYPE_INT_DEC | TYPE_INT_HEX).then_some(self.data)
+    }
+
+    /// Whether it names a resource or a theme attribute (`@string/x`, `?x`), whose value isn't in this
+    /// document. [`Attr::text`] may still give the name as it was written.
+    pub fn is_reference(&self) -> bool {
+        TYPE_REFERENCES.contains(&self.kind)
     }
 
     pub fn boolean(&self) -> Option<bool> {

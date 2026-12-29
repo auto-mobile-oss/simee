@@ -276,6 +276,7 @@ class ApkCheckResult(TypedDict):
     package: Optional[str]
     verdict: Literal["will_fail", "may_fail", "nothing_found"]
     version_code: Optional[int]
+    version_name: Optional[str]
 
 
 class ApkCheckResultDevice(TypedDict):
@@ -297,7 +298,7 @@ class ApkCheckResultFindingsItem(_ApkCheckResultFindingsItem, total=False):
 
 
 class _ApkCheckResultNotCheckedItem(TypedDict):
-    check: Literal["abis", "page_size", "splits", "api_level", "signature"]
+    check: Literal["abis", "page_size", "splits", "api_level", "signature", "version_name"]
     reason: str
 
 

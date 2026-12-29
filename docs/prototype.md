@@ -951,6 +951,14 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   line can come and go up to that much late. An unknown track fails with `invalid_args`, and one that can't be
   read with `unavailable`. Both agents read captions with code of their own (`PrototypeCaptions` in Kotlin and
   Swift), checked against the same files (`ondevice/test/fixtures/prototype-captions`).
+- **Full screen.** `fullscreen: true` adds a button to the built-in controls (test tag `<tag>/fullscreen`) that puts
+  the picture over everything the prototype draws, and `media.enterFullscreen` and `media.exitFullscreen` do it from
+  an action. The same player goes on, one at a time fills the window, and it goes back to its place when its node
+  leaves the screen or it fails. The layer (`<tag>/fullscreenVideo`) always has the built-in controls, since the
+  spec's own are under it, and Back leaves it (on iOS, the accessibility escape). It fills the prototype's window: an
+  app of its own hides the system bars meanwhile, and CtrlProxy's overlay cannot. Turning the device stays with the
+  person. `fullscreen` in the player's state and `media.fullscreenChanged {player, fullscreen}` tell the mode. A host
+  needs `prototype_platform_media_fullscreen_v1`.
 - **Decoders.** At most three players hold a decoder at once; another one takes the place of the one unused
   longest, which keeps its position and loads again when it is played. A player gives up its decoder and its
   surface when its node leaves the screen (a declared one when the spec drops it), when the prototype is

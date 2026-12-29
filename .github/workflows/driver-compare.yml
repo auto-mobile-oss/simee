@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       arms:
-        description: "2 to 6 of RENDERER+DRIVER: pinned, google or simee-YYYY.MM.DD, + swiftshader, lavapipe or lavapipe-VERSION-N"
+        description: "2 to 6 of RENDERER+DRIVER: pinned, google or simee-YYYY.MM.DD, + swiftshader, lavapipe or lavapipe-VERSION-N, and + dmabuf, x11 or software"
         default: pinned+swiftshader pinned+lavapipe
         type: string
       rounds:
@@ -86,6 +86,8 @@ jobs:
     timeout-minutes: 210
     strategy:
       fail-fast: false
+      # Pull requests share the account's runners.
+      max-parallel: 3
       matrix:
         n: ${{ fromJSON(inputs.runners == '6' && '[1,2,3,4,5,6]' || inputs.runners == '3' && '[1,2,3]' || inputs.runners == '2' && '[1,2]' || '[1]') }}
     steps:
@@ -113,8 +115,15 @@ jobs:
       # What the renderer and lavapipe link (docs/android.md), and gdb for the backtraces.
       - name: Packages
         run: |
-          scripts/ci/apt-install.sh gdb zstd libglib2.0-0t64 libgl1 libpulse0 libasound2t64 libx11-6 libx11-xcb1 libxcb1 libxext6 \
+          scripts/ci/apt-install.sh gdb zstd xvfb libglib2.0-0t64 libgl1 libpulse0 libasound2t64 libx11-6 libx11-xcb1 libxcb1 libxext6 \
             libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1
+      # For the arms that share memory as dma-bufs. A runner without the device skips the run and says so.
+      - name: Open /dev/udmabuf
+        if: contains(env.ARMS, '+dmabuf')
+        run: |
+          sudo modprobe udmabuf || true
+          sudo chmod 666 /dev/udmabuf || true
+          ls -l /dev/udmabuf || true
       - name: Provision
         run: |
           target/release/emu -provision "${IMAGE%%-*}" -tag "${IMAGE#*-}" -abi x86_64

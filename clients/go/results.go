@@ -272,6 +272,7 @@ type ApkCheckResult struct {
 	Package     *string                        `json:"package"`
 	Verdict     ApkCheckResultVerdict          `json:"verdict"`
 	VersionCode *int64                         `json:"version_code"`
+	VersionName *string                        `json:"version_name"`
 }
 
 // ApkCheckResultDevice is part of a result.

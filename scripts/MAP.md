@@ -131,6 +131,7 @@
 - `test-coverage-prune.sh` (tests for `coverage-prune.sh` with a stub `llvm-profdata`: an unreadable profile is dropped and named, readable ones kept, a warning only when something was dropped)
 - `test-desktop-app.sh` (tests for `desktop-app.sh` with stub cargo, codesign and shim build: the bundle carries the iOS camera shim, is signed after it, and builds in its own target directory)
 - `test-ios-safe-areas.sh` (tests for `ios-safe-areas.sh`, #1582, against a stub simee, xcrun and sleep: an orientation with no reading exits nonzero after the simulator is deleted)
+- `test-one-process.sh` (tests `bazel/one_process.sh`, which gives each Rust test a process of its own on grotz, with a stand-in for a test program)
 - `test-release-changelog.sh` (tests for `release-changelog.py`, #1333: the Unreleased heading is matched as a whole line, and notes too long for GitHub are shortened; `release.sh` itself is never run)
 - `test-xcode-env.sh` (tests for `xcode-env.sh` with fake Xcode trees and stub `xcode-select` and `plutil` (macOS only))
 - `tlala-fetch.sh` (the pinned `tlala` binary, the TLA+ model checker, SHA-256 checked every run; prints its path; docs/specs/README.md, #5163)

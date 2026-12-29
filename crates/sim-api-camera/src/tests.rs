@@ -482,6 +482,14 @@ fn a_missing_shim_names_the_build_command() {
     std::fs::write(bundled.join("ios-camera/libsimee-camera-hooks.dylib"), b"").expect("hooks");
     let found = super::find_shim(None, Some(bundled.join("simee-desktop"))).expect("bundled");
     assert!(found.ends_with("simee.app/Contents/MacOS/ios-camera/libsimee-camera.dylib"), "{}", found.display());
+    // A simee run through a link (#6027): the shim that came with the file it links to.
+    let (link, exe) = (root.join("bin/simee"), root.join("target/release/simee"));
+    std::fs::create_dir_all(exe.parent().expect("dir")).expect("release");
+    std::fs::create_dir_all(root.join("bin")).expect("bin");
+    std::fs::write(&exe, b"").expect("simee");
+    std::os::unix::fs::symlink(&exe, &link).expect("link");
+    let found = super::find_shim(None, Some(link)).expect("linked");
+    assert!(found.ends_with("target/ios-camera/libsimee-camera.dylib"), "{}", found.display());
 }
 
 #[test]

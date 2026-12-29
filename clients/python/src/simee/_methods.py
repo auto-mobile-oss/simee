@@ -1034,7 +1034,7 @@ class Methods:
         return self.call("install", {k: v for k, v in params.items() if v is not None})
 
     def apk_check(self, *, path: str, device: Optional[str] = None, paths: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> _r.ApkCheckResult:
-        """Whether an app's APKs will install and run, and why not (#5474), before `install`. path and paths as `install` takes them: an .apk or a directory of splits, and more splits. The files are read on this host; with `device`, its ABIs, API level, page size and the installed copy's signer are read over the adb `install` uses (simee's own client, else the `adb` binary), so there is no `backend`. Checks: native libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, reason}]}: read `not_checked` before trusting `nothing_found`. An `install` the package manager refuses has the matching findings in its error Platforms: Android."""
+        """Whether an app's APKs will install and run, and why not (#5474), before `install`. path and paths as `install` takes them: an .apk or a directory of splits, and more splits. The files are read on this host; with `device`, its ABIs, API level, page size and the installed copy's signer are read over the adb `install` uses (simee's own client, else the `adb` binary), so there is no `backend`. Checks: native libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, reason}], package, version_code, version_name}: read `not_checked` before trusting `nothing_found`. The versions are the base's; `version_name` is null when the manifest has none, or names a resource (then `not_checked` says so). An `install` the package manager refuses has the matching findings in its error Platforms: Android."""
         params: Dict[str, Any] = {"path": path, "device": device, "paths": paths, "platform": platform}
         params.update(extra)
         return self.call("apk_check", {k: v for k, v in params.items() if v is not None})
@@ -2833,7 +2833,7 @@ METHOD_HASHES: Dict[str, int] = {
     "repair_input": 0xc62b222744deebff,
     "open_url": 0x78fd8c12d0985a5a,
     "install": 0x18b45d01becb67b3,
-    "apk_check": 0x17c4568862e3b389,
+    "apk_check": 0xa331745ba58b10e0,
     "uninstall": 0xa455e57e75872f90,
     "launch": 0xe831fc08400a44d9,
     "terminate": 0x5aa24a7427bd7e9b,
