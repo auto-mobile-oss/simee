@@ -17117,6 +17117,12 @@
                 "unique": false
               },
               "optional": true
+            },
+            "fullscreen": {
+              "rule": {
+                "kind": "boolean"
+              },
+              "optional": true
             }
           }
         },
@@ -26976,6 +26982,34 @@
           "background": [],
           "sensitive": false
         },
+        "enterFullscreen": {
+          "args": {
+            "player": {
+              "optional": false,
+              "value": {
+                "kind": "key"
+              }
+            }
+          },
+          "permissions": [],
+          "background": [],
+          "sensitive": false,
+          "capability": "prototype_platform_media_fullscreen_v1"
+        },
+        "exitFullscreen": {
+          "args": {
+            "player": {
+              "optional": false,
+              "value": {
+                "kind": "key"
+              }
+            }
+          },
+          "permissions": [],
+          "background": [],
+          "sensitive": false,
+          "capability": "prototype_platform_media_fullscreen_v1"
+        },
         "next": {
           "args": {
             "player": {
@@ -27127,6 +27161,10 @@
         },
         "itemChanged": {
           "sensitive": false
+        },
+        "fullscreenChanged": {
+          "sensitive": false,
+          "capability": "prototype_platform_media_fullscreen_v1"
         }
       },
       "state": {
@@ -27178,6 +27216,12 @@
               "unsupported_format",
               "blocked_egress"
             ]
+          }
+        },
+        "fullscreen": {
+          "platforms": ["android", "ios"],
+          "value": {
+            "kind": "boolean"
           }
         },
         "captionTrack": {

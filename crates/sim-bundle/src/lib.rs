@@ -46,7 +46,9 @@ pub enum Error {
     Format(u64),
     #[error("bad bundle manifest: {0}")]
     Manifest(String),
-    #[error("unsafe path `{0}` in the bundle (absolute, empty, with `.` or `..`, or with an ignorable or format code point)")]
+    #[error(
+        "unsafe path `{0}` in the bundle (absolute, empty, with `.` or `..`, with an ignorable or format code point, or with a colon on Windows)"
+    )]
     Path(String),
     #[error("chunk {0} doesn't match its hash")]
     ChunkHash(String),

@@ -257,3 +257,35 @@ fn a_devices_facts_from_its_shell() {
     assert_eq!(facts, DeviceFacts { page_size: Some(16384), ..device(36, 0) });
     assert_eq!(DeviceFacts::from_output("abis=\napi=\npage=\n"), DeviceFacts::default());
 }
+
+/// #6015: the name is the base's, and one the manifest doesn't hold is said, never guessed.
+#[test]
+fn the_version_name_is_the_bases_and_a_resource_is_not_guessed() {
+    let name = |apks: &[Apk]| subject(apks).expect("a manifest").1.version_name.clone();
+    let not_read =
+        |apks: &[Apk]| -> Vec<Skipped> { check(apks, None).not_checked.into_iter().filter(|s| s.check == Check::VersionName).collect() };
+
+    let plain = [base(&[("android:versionName", Text("1.2.3"))], &[], &[])];
+    assert_eq!((name(&plain), not_read(&plain)), (Some(Ok("1.2.3".into())), vec![]));
+    let none = [base(&[], &[], &[])];
+    assert_eq!((name(&none), not_read(&none)), (None, vec![]), "it has none, which is known");
+
+    let resource = [base(&[("android:versionName", Resource(0x7f01_0001))], &[], &[])];
+    assert!(matches!(name(&resource), Some(Err(_))));
+    let said = not_read(&resource);
+    assert_eq!((said.len(), said[0].file.as_deref()), (1, Some("base.apk")));
+    assert!(said[0].reason.contains("versionName is a resource"), "{}", said[0].reason);
+    assert_eq!(check(&resource, None).verdict(), "nothing_found", "it isn't a problem with the app");
+    assert!(matches!(name(&[base(&[("android:versionName", Int(3))], &[], &[])]), Some(Err(_))));
+
+    let set = [
+        split("config.en.apk", &[("split", Text("config.en")), ("android:versionName", Resource(0x7f01_0001))], &[]),
+        base(&[("android:versionName", Text("1.2.3"))], &[], &[]),
+    ];
+    assert_eq!((name(&set), not_read(&set)), (Some(Ok("1.2.3".into())), vec![]), "the base's, whatever comes first");
+    assert_eq!(
+        name(&set[..1]),
+        Some(Err("its versionName is a resource, whose value the manifest doesn't hold")),
+        "with no base, the first"
+    );
+}

@@ -35,7 +35,9 @@ pub fn socket(avd_dir: &Path) -> PathBuf {
 /// ([`display_link::endpoint`]), so the hint names the AVD's own `display.sock` as well. Otherwise
 /// the path's length when it is over a socket's limit, else whether the device runs with a display.
 fn hint(avd_dir: &Path, path: &Path) -> String {
-    let own = emu_avd::state_dir(avd_dir).join("display.sock");
+    // The canonical path, which `display_link::endpoint` decides on: on macOS `/tmp` is `/private/tmp`.
+    let canonical = std::fs::canonicalize(avd_dir).unwrap_or_else(|_| avd_dir.to_path_buf());
+    let own = emu_avd::state_dir(&canonical).join("display.sock");
     if cfg!(unix) && path != own {
         let why = if display_link::length_note(&own).is_empty() { "on a drive without Unix sockets" } else { "too long for a Unix socket" };
         return format!(
@@ -537,6 +539,17 @@ mod tests {
         assert!(!display_link::fits(&own), "{own:?} must be too long for the short path");
         let err = Display::connect(&deep).err().expect("no socket");
         assert!(err.contains(&*own.to_string_lossy()) && err.contains("is the device running"), "{err}");
+    }
+
+    /// An AVD home reached through a link, as everything under `/tmp` is on macOS: only the spelling differs.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_avd_homes_missing_socket_blames_neither_the_drive_nor_the_length() {
+        let root = sim_core::scratch::Scratch::short("sim-android-link");
+        std::fs::create_dir_all(root.join("real/x.avd/simee")).expect("avd");
+        std::os::unix::fs::symlink(root.join("real"), root.join("l")).expect("link");
+        let err = Display::connect(&root.join("l/x.avd")).err().expect("no socket");
+        assert!(err.ends_with(" (is the device running with a display?)"), "{err}");
     }
 
     #[test]

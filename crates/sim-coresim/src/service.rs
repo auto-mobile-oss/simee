@@ -438,7 +438,7 @@ impl Context {
             }
             // Opening a set makes nothing: a caller that creates devices makes its directory first.
             if !std::path::Path::new(path).is_dir() {
-                return Err(Error::Invalid(format!("the device set {path} doesn't exist: `create` a device in it to make it")));
+                return Err(Error::Invalid(sim_core::device::missing_device_set(path)));
             }
         }
         let (context, kit) = connect(within)?;

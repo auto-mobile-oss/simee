@@ -597,8 +597,10 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 - **`requirement_resolve`** (#5466) answers what an open would do, through the open's own `look`, `order` and
   `prepare::plan`, and does none of it. It doesn't release sessions whose time is up first, as an open does.
   `requirement::resolve`, which needs a defaults source, is still unused by both.
-- **A namespace's first open** makes the namespace's iOS device set, `<state dir>/ios-set` (#5505). A set named
-  any other way must exist, as for every method but `create`.
+- **A namespace's first open** makes the namespace's iOS device set, `<state dir>/ios-set.noindex` (#5505, #6026;
+  an older simee's `ios-set` stays in use). A set named any other way must exist: `devices` lists nothing in one that
+  doesn't (#6025), but the broker refuses it, so that a mistyped set or an unmounted volume neither gets a device nor
+  fails the sessions that are open.
 - **Baseline** (#5570): a device with no `reset` record has one captured after the boot (and `state`) and before
   anything is installed, whether the open made it, booted it or found it running, so the close has something to
   go back to. The receipt's `reset_baseline` says whose it is. simee can't tell whether a device that was here

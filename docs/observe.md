@@ -289,7 +289,17 @@ action that answered a failure, then the tap. An action can run and still answer
 field takes focus and answers -25200), so the tap needs a read after the refusal in which the node is
 still there and unchanged (label, value, checked, selected, focused, enabled, and its window's
 element count); a node that changed or went away, or one covered as above, is not tapped, and the
-answer is the AX one (`accepted: false, via: ax`) with `no_tap` saying why. An action is sent once:
+answer is the AX one (`accepted: false, via: ax`) with `no_tap` saying why. With VoiceOver on, one tap
+only selects, so the second attempt is VoiceOver's own (#6046): a tap puts its focus on the node, and once a
+read shows it there a double tap lands on the same point (`gesture: double_tap`, and a `note`). Each
+read right before a touch must show the node as the refusal left it (role, label, value, states, box, its
+window's element count) with nothing over the point. When it doesn't, the focus goes to another node,
+or VoiceOver was started some other way before iOS 27.2 and leaves touches to the app, no double tap is
+sent: `accepted: false` and `no_tap`. Once the first tap was sent, a focus that never moved or a
+screen that changed without the double tap is `ambiguous`: VoiceOver may have left that tap to the
+app. So are two taps too far apart for one double tap. A change in the moment
+between the last read and the double tap can still misplace the press, as it can any tap. The read after the
+refusal says whether VoiceOver is switched on, so with it off nothing more is asked. An action is sent once:
 a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the
 numbers above are ever sent, and the helper itself refuses any other number from any client: others
 can crash the app that receives them (2014, scroll to a point, aborts SpringBoard when its value

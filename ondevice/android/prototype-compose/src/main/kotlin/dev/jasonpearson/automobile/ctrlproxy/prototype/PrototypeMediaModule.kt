@@ -9,6 +9,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeCaptions
 import dev.jasonpearson.automobile.protocol.PrototypeDataPointer
 import dev.jasonpearson.automobile.protocol.PrototypeMediaPool
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
+import dev.jasonpearson.automobile.protocol.PrototypeVideoPlayerNode
 import dev.jasonpearson.automobile.prototype.PlatformAvailability
 import dev.jasonpearson.automobile.prototype.PlatformCall
 import dev.jasonpearson.automobile.prototype.PlatformCallResult
@@ -44,7 +45,8 @@ import kotlinx.serialization.json.put
 /**
  * The `media` module (#4078): players on a host's [PrototypeVideoEngine], for the spec's
  * `media.players` and for `videoPlayer` nodes with a source of their own. A host that registers it
- * advertises `prototype_platform_media_v1`; queues are another capability, which it doesn't.
+ * advertises `prototype_platform_media_v1` and, for a video over the whole window,
+ * [FULLSCREEN_CAPABILITY]; queues are another capability, which it doesn't.
  *
  * The registered value is a template: each runtime gets its own [PrototypeMediaSession], and
  * closing the runtime releases every player of it.
@@ -57,6 +59,7 @@ class PrototypeMediaModule(
 ) : PrototypePlatformModule, PrototypePerRuntimeModule {
   override val name = NAME
   override val capability = CAPABILITY
+  override val callCapabilities = setOf(FULLSCREEN_CAPABILITY)
   override val events = emptyFlow<PlatformEvent>()
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
 
@@ -73,6 +76,7 @@ class PrototypeMediaModule(
   companion object {
     const val NAME = "media"
     const val CAPABILITY = "prototype_platform_media_v1"
+    const val FULLSCREEN_CAPABILITY = "prototype_platform_media_fullscreen_v1"
   }
 }
 
@@ -121,7 +125,13 @@ internal class PrototypeVideoSlot(
   var picture by mutableStateOf(PrototypeVideoPicture())
     internal set
 
+  /** The node as it is drawn now, for the full-screen layer, which draws outside of it. */
+  internal var node: PrototypeVideoPlayerNode? by mutableStateOf(null)
   internal var view: TextureView? = null
+  /** The full-screen layer's view while there is one; the player draws there rather than here. */
+  internal var fullView: TextureView? = null
+  internal val drawn
+    get() = fullView ?: view
   internal var fraction = 0.0
   internal var top = 0f
 }
@@ -147,6 +157,7 @@ internal constructor(
   PrototypeForegroundAwareModule {
   override val name = PrototypeMediaModule.NAME
   override val capability = PrototypeMediaModule.CAPABILITY
+  override val callCapabilities = setOf(PrototypeMediaModule.FULLSCREEN_CAPABILITY)
   override val supportsSimulation = true
 
   // Its own scope, not the runtime's: releasing the players must run after the runtime's is gone.
@@ -163,6 +174,11 @@ internal constructor(
   private var ticker: Job? = null
   /** The feed player that visibility started; a pause by hand stands until another one starts. */
   private var feedPlaying: Entry? = null
+  /** The one player over the whole window, as long as a node draws it. */
+  private var full: Entry? = null
+  private val mutableFullscreen = MutableStateFlow<PrototypeVideoSlot?>(null)
+  /** The node whose player the content draws over everything else. */
+  internal val fullscreen = mutableFullscreen.asStateFlow()
 
   private val mutableEvents = MutableSharedFlow<PlatformEvent>(extraBufferCapacity = EVENT_BUFFER)
   override val events = mutableEvents.asSharedFlow()
@@ -309,6 +325,7 @@ internal constructor(
     entry.slot = slot
     entry.captions = slot.captions
     followCaptions(entry)
+    if (full === entry) mutableFullscreen.value = slot
     options.muted?.let { entry.muted = it }
     options.loop?.let { setLoop(entry, it) }
     if (entry.positionMs == 0L && !entry.started && options.startMs > 0) {
@@ -317,7 +334,7 @@ internal constructor(
     }
     entry.player?.let {
       it.setVolume(entry.loudness())
-      it.show(slot.view)
+      it.show(slot.drawn)
     }
     when (options.autoplay) {
       PrototypeVideoOptions.Autoplay.ON -> play(entry)
@@ -330,6 +347,7 @@ internal constructor(
   /** The node left the screen: its own player is released, a declared one plays on undrawn. */
   internal fun leave(slot: PrototypeVideoSlot) = onMain {
     for (entry in entries.filter { it.slot === slot }) {
+      if (full === entry) fill(null)
       if (entry.owner != null) remove(entry)
       else {
         entry.slot = null
@@ -338,6 +356,7 @@ internal constructor(
     }
     waiting -= slot
     slot.view = null
+    slot.fullView = null
     if (closed) return@onMain
     allocateFeed()
     publish()
@@ -346,7 +365,13 @@ internal constructor(
   /** The node's view exists, or is gone when [view] is null. */
   internal fun draw(slot: PrototypeVideoSlot, view: TextureView?) = onMain {
     slot.view = view
-    entries.firstOrNull { it.slot === slot }?.player?.show(view)
+    entries.firstOrNull { it.slot === slot }?.player?.show(slot.drawn)
+  }
+
+  /** The full-screen layer's view for [slot] exists, or is gone when [view] is null. */
+  internal fun drawFull(slot: PrototypeVideoSlot, view: TextureView?) = onMain {
+    slot.fullView = view
+    entries.firstOrNull { it.slot === slot }?.player?.show(slot.drawn)
   }
 
   /** How much of a `whenVisible` node shows, and where it is: the topmost wins a tie. */
@@ -430,7 +455,7 @@ internal constructor(
     player.setVolume(entry.loudness())
     player.setRate(entry.rate)
     player.setLoop(entry.loop)
-    player.show(entry.slot?.view)
+    player.show(entry.slot?.drawn)
     entry.status = LOADING
     player.load((found as PrototypePlayableMedia.Playable).uri, entry.positionMs)
     entry.read()
@@ -492,6 +517,7 @@ internal constructor(
   }
 
   private fun remove(entry: Entry) {
+    if (full === entry) fill(null)
     drop(entry, keepPosition = false)
     entries -= entry
     if (feedPlaying === entry) feedPlaying = null
@@ -499,6 +525,8 @@ internal constructor(
 
   private fun fail(entry: Entry, code: String, note: String) {
     drop(entry, keepPosition = true)
+    // The node says what is wrong, in its place.
+    if (full === entry) fill(null)
     entry.status = ERROR
     entry.error = code
     entry.note = note
@@ -535,6 +563,30 @@ internal constructor(
     // The engine reports the seek later; the state says at once where the player was sent.
     if (entry.status != ENDED) entry.positionMs = target
     else if (entry.player == null && target < end) entry.status = IDLE
+  }
+
+  /** Puts [entry]'s picture over the whole window, in place of any other; null puts it back. */
+  private fun fill(entry: Entry?) {
+    val before = full
+    if (before === entry) return
+    full = entry
+    mutableFullscreen.value = entry?.slot
+    before?.let { emit(FULLSCREEN_CHANGED, it) { put("fullscreen", false) } }
+    entry?.let { emit(FULLSCREEN_CHANGED, it) { put("fullscreen", true) } }
+  }
+
+  /** Why [entry] can't fill the window, or null when it now does. */
+  private fun enterFullscreen(entry: Entry): PlatformCallResult? {
+    entry.note?.let {
+      return mediaFailure(PlatformErrorCode.UNAVAILABLE, "${entry.error}: $it")
+    }
+    if (entry.slot == null)
+      return mediaFailure(
+        PlatformErrorCode.UNAVAILABLE,
+        "no videoPlayer on screen shows '${entry.id}'",
+      )
+    fill(entry)
+    return null
   }
 
   private fun setLoop(entry: Entry, loop: Boolean) {
@@ -632,6 +684,7 @@ internal constructor(
     put("buffering", buffering)
     put("status", status)
     error?.let { put("error", it) }
+    put("fullscreen", full === this@json)
     put("captionTrack", captionTrack)
     put("rate", rate)
   }
@@ -660,6 +713,17 @@ internal constructor(
 
   internal fun seek(slot: PrototypeVideoSlot, positionMs: Long) =
     control(slot) { seek(it, positionMs) }
+
+  /** The full-screen button of the node, and of the layer that covers it. */
+  internal fun toggleFullscreen(slot: PrototypeVideoSlot) =
+    control(slot) { if (full === it) fill(null) else enterFullscreen(it) }
+
+  /** Back, while a video fills the window. */
+  internal fun exitFullscreen() = onMain {
+    if (closed) return@onMain
+    fill(null)
+    publish()
+  }
 
   /** The next caption track that can be read, then off, then the first again. */
   internal fun nextCaptions(slot: PrototypeVideoSlot) =
@@ -722,6 +786,11 @@ internal constructor(
         choose(entry, args.text("track") ?: return missing("track"))?.let {
           return it
         }
+      "media.enterFullscreen" ->
+        enterFullscreen(entry)?.let {
+          return it
+        }
+      "media.exitFullscreen" -> if (full === entry) fill(null)
       else -> return mediaFailure(PlatformErrorCode.UNSUPPORTED, "$call isn't supported here yet")
     }
     entry.player?.setVolume(entry.loudness())
@@ -747,6 +816,7 @@ internal constructor(
         "media.error" -> {
           if (code !in PrototypeMediaError.CODES) return@withContext false
           drop(entry, keepPosition = true)
+          if (full === entry) fill(null)
           entry.status = ERROR
           entry.error = code
           entry.note = "simulated"
@@ -784,6 +854,7 @@ internal constructor(
   override fun close() = detach()
 
   internal companion object {
+    private const val FULLSCREEN_CHANGED = "media.fullscreenChanged"
     const val IDLE = "idle"
     const val LOADING = "loading"
     const val READY = "ready"

@@ -624,13 +624,27 @@ class PrototypeRuntime(
   internal val purchaseOffer: StateFlow<PrototypePurchaseOffer?>?
     get() = commerceModule?.offer
 
+  /** The spec's players, one of which may fill the window, drawn over all but those sheets. */
+  internal val mediaSession: PrototypeMediaSession?
+    get() = platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeMediaSession }
+
   private val ownSheetOpen: Boolean
-    get() = purchaseOffer?.value != null || signInChooser?.value != null
+    get() =
+      purchaseOffer?.value != null ||
+        signInChooser?.value != null ||
+        mediaSession?.fullscreen?.value != null
 
   /** Cancels the runtime's own topmost sheet; false when none is open. */
   private fun closeOwnSheet(): Boolean {
     val offer = purchaseOffer?.value
-    if (offer != null) offer.cancel() else signInChooser?.value?.cancel() ?: return false
+    val chooser = signInChooser?.value
+    val media = mediaSession?.takeIf { it.fullscreen.value != null }
+    when {
+      offer != null -> offer.cancel()
+      chooser != null -> chooser.cancel()
+      media != null -> media.exitFullscreen()
+      else -> return false
+    }
     return true
   }
 
@@ -653,7 +667,12 @@ class PrototypeRuntime(
   /** Has the host look again at what Back does whenever the runtime's own sheet opens or closes. */
   private fun watchOwnSheets() {
     ownSheetWatch?.cancel()
-    val sheets = listOfNotNull(signInChooser?.drop(1), purchaseOffer?.drop(1))
+    val sheets =
+      listOfNotNull(
+        signInChooser?.drop(1),
+        purchaseOffer?.drop(1),
+        mediaSession?.fullscreen?.drop(1),
+      )
     ownSheetWatch =
       if (sheets.isEmpty()) null
       else requestScope.launch { sheets.merge().collect { exclusively {} } }
