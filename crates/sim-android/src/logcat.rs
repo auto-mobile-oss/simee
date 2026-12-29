@@ -83,16 +83,27 @@ impl Adb {
         self.follow(&["getevent", "-lt"], &["exec-out"])
     }
 
+    /// One line of shell run in the guest, its output read as it comes (`am instrument`). Stopping it
+    /// ends the host's side: what the line started in the guest is the caller's to stop.
+    pub fn shell_stream(&self, line: &str) -> Result<LogcatStream, String> {
+        self.follow_line(line.split(' ').next().unwrap_or_default(), &format!("exec:{line}"), &["exec-out", line])
+    }
+
     /// `args` run in the guest until stopped; `exec` comes before them for the adb binary.
     fn follow(&self, args: &[&str], exec: &[&str]) -> Result<LogcatStream, String> {
-        let name = args.first().copied().unwrap_or_default();
-        if let Some(stream) = self.native_logcat(args)? {
+        let words: Vec<String> = args.iter().map(|a| shell_quote(a)).collect();
+        let binary: Vec<&str> = exec.iter().chain(args).copied().collect();
+        self.follow_line(args.first().copied().unwrap_or_default(), &format!("exec:{}", words.join(" ")), &binary)
+    }
+
+    /// adbd's `service` over simee's own client, or `args` through the adb binary.
+    fn follow_line(&self, name: &str, service: &str, args: &[&str]) -> Result<LogcatStream, String> {
+        if let Some(stream) = self.native_stream(service)? {
             let reader = stream.try_clone().map_err(|e| format!("{name}: {e}"))?;
             return Ok(LogcatStream { reader: Box::new(reader), handle: LogcatHandle::new(Reaped::Stream(stream)) });
         }
         let mut child = Command::new(self.binary()?)
             .args(["-s", &self.serial])
-            .args(exec)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

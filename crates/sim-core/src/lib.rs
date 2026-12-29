@@ -220,6 +220,7 @@ pub mod input_check;
 pub mod input_nodes;
 pub mod inspector;
 pub mod install_identity;
+pub mod instrument;
 pub mod intent;
 pub mod intent_query;
 pub mod ios_cover_sheet;

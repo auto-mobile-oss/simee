@@ -360,6 +360,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
         "timeout_s" | "jobs" | "api" if method == "host_test" => Int,
         "framework" | "install" if method == "host_test" => Bool,
+        // android_test (#5475): the two APKs, the filter, and how long a test may say nothing.
+        "app_apk" | "test_apk" | "filter" if method == "android_test" => Str,
+        "test_timeout_s" if method == "android_test" => Int,
         // demo_list (#3605): the clips' directory and the benchmarks file their captions are checked against.
         "dir" | "benchmarks" if method == "demo_list" => Str,
         // demo_render: the clip file, the video file, `draft` or `final`, and the benchmarks file.
@@ -1595,6 +1598,7 @@ mod tests {
                 p["app"] = json!("/x.app");
                 p
             })),
+            (Platform::Android, "android_test") => text(crate::android_test::test_timeout(p)),
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))

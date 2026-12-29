@@ -469,9 +469,9 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
 }
 
 /// `p` without the `owner` that named the lease holder: the gate has read it, and no method but
-/// `device_lease`, `session_open` and `sessions` takes one (`storage`'s strict parameter check rejects it).
+/// `device_lease`, `session_open`, `sessions` and `android_test` (for its installs) takes one (`storage`'s strict parameter check rejects it).
 pub(crate) fn without_owner<'a>(method: &str, p: &'a Value) -> std::borrow::Cow<'a, Value> {
-    if is_method(method) || matches!(method, "session_open" | "sessions") || p.get("owner").is_none() {
+    if is_method(method) || matches!(method, "session_open" | "sessions" | "android_test") || p.get("owner").is_none() {
         return std::borrow::Cow::Borrowed(p);
     }
     let mut rest = p.clone();

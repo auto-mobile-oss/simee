@@ -266,6 +266,59 @@ class AlarmsResultAlarmsItem(_AlarmsResultAlarmsItem, total=False):
     window_ms: int
 
 
+class _AndroidTestResult(TypedDict):
+    assumption_failures: int
+    backend_used: Literal["native", "stock"]
+    devices: List[AndroidTestResultDevicesItem]
+    duration_ms: int
+    ending: AndroidTestResultEnding
+    errors: int
+    failures: int
+    ignored: int
+    install_ms: int
+    instrumentation: str
+    list_ms: int
+    ok: int
+    passed: bool
+    results: List[AndroidTestResultResultsItem]
+    status: Literal["passed", "failed", "no_tests"]
+    summary: str
+    tests: int
+
+
+class AndroidTestResult(_AndroidTestResult, total=False):
+    fallback_reason: str
+    notes: List[str]
+
+
+class _AndroidTestResultDevicesItem(TypedDict):
+    device: str
+    runs: int
+    tests: int
+
+
+class AndroidTestResultDevicesItem(_AndroidTestResultDevicesItem, total=False):
+    lost: str
+
+
+class AndroidTestResultEnding(TypedDict):
+    kind: Literal["completed"]
+
+
+_AndroidTestResultResultsItem = TypedDict("_AndroidTestResultResultsItem", {
+    "class": "str",
+    "code": "int",
+    "current": "int",
+    "duration_ms": "int",
+    "status": "Literal[\"ok\", \"failure\", \"error\", \"ignored\", \"assumption_failure\"]",
+    "test": "str",
+})
+
+
+class AndroidTestResultResultsItem(_AndroidTestResultResultsItem, total=False):
+    stack: str
+
+
 class ApkCheckResult(TypedDict):
     device: Optional[ApkCheckResultDevice]
     files: List[str]

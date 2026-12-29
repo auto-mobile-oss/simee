@@ -1677,6 +1677,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             runtime: {release: string, api?: integer, build?: string}, pid: integer, duration_ms: integer, timeout_s: integer, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),
     (
+        "android_test",
+        r#"{status: "passed"|"failed"|"no_tests", passed: boolean, summary: string, tests: integer, ok: integer, failures: integer,
+            errors: integer, ignored: integer, assumption_failures: integer, duration_ms: integer, list_ms: integer, install_ms: integer, instrumentation: string,
+            ending: {kind: "completed"},
+            results: [{class: string, test: string, status: "ok"|"failure"|"error"|"ignored"|"assumption_failure", code: integer, current: integer,
+            duration_ms: integer, stack?: string}], devices: [{device: string, tests: integer, runs: integer, lost?: string}], notes?: [string],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "host_test",
         r#"{status: "passed"|"failed"|"timeout"|"exit"|"crash"|"no_tests", passed: boolean, summary: string, tests: integer, ok: integer, failures: integer,
             errors: integer, ignored: integer, assumption_failures: integer, duration_ms: integer,

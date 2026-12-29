@@ -3558,6 +3558,8 @@ mod tests {
                         | "host_app"
                         // Names no device and runs the files it is given: `host_test_tests.rs` drives both paths on a fake runtime and a fake `gradlew`.
                         | "host_test"
+                        // Takes `devices` and two APKs: `android_test_tests.rs` runs a suite on fake guests.
+                        | "android_test"
                         // Names no device: `build_app_tests.rs` drives it on a fake `gradlew`, `xcrun` and `bazel`.
                         | "build_app"
                 )

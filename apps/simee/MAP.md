@@ -5,6 +5,7 @@
 CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cli.rs`: `record`, `recordings` and `recording`, the foreground `record start` being the owner of its take); `tests/e2e.rs` runs against a booted iOS device when `SIMEE_E2E_UDID` is set, `tests/e2e_android.rs` against a running AVD when `SIMEE_E2E_AVD` is, both checking the read-only methods' real replies against their output schemas (`tests/replies`, #5971); `tests/parity_backend.rs` is the two-backend parity harness (#2428): a method run with `backend` native then stock in process, results compared (`--ignored` on a device named by `SIMEE_E2E_AVD` or `SIMEE_E2E_UDID`); `tests/mcp.rs` runs `simee mcp` as a subprocess against a fake emulator.
 
 - `a11y_cli.rs` (`simee a11y` (#671) over `a11y_tree` and `a11y_element`, and `audit` (#672) over `a11y_audit`)
+- `android_test_cli.rs` (`simee android-test`, #5475: the `android_test` method's flags, `host-test`'s report and a line per device; exits non-zero unless every test passed)
 - `autostart.rs` (`SIMEE_AUTOSTART` (#116): starting `simee serve` when a command finds no server, under a lock and one deadline)
 - `build_app_cli.rs` (`simee build-app`, #4784: the `build_app` method's flags; prints the artifact's path alone, a failed build's errors on stderr)
 - `create_cli.rs` (`simee create --install` and `--boot`, #2374: Android asks once for the missing system image and repeats `create` with `confirm`; an iOS create that lacks a runtime runs `tooling setup` for its OS, then creates again)

@@ -22752,6 +22752,227 @@
     },
     {
       "deprecated": null,
+      "description": "Runs an androidTest suite on one or more running devices at once and answers with one report in `host_test`'s shape (#5475, docs/android-test.md): {status: passed|failed|no_tests, passed, summary, tests, ok, failures, errors, ignored, assumption_failures, duration_ms, list_ms, install_ms, instrumentation, ending, results: [{class, test, status, code, current, duration_ms, stack?}], devices: [{device, tests, runs, lost?}], notes?, backend_used}. `app_apk` and `test_apk` are installed on every device and stay there; the runner is the one the test APK's manifest declares. The first device lists the suite, then each device takes the next class when it is free. `filter` is `Class`, `Class#method` or `pkg.*`, as `host_test`'s. A test whose process died is an `error` with the app's crash log, and one that says nothing for `test_timeout_s` is an `error` too, its app stopped; the tests of its class not yet run go on, on the next free device. A device that goes away gives its class back and is `lost`; with no device left the tests that never ran are errors. No test is ever left out, and a run whose tests fail answers normally with `passed: false`. Every class is an `am instrument` of its own: native runs it over simee's own adb client (devices simee's emu runs), stock through the `adb` binary. Runs the code in the APKs on the devices. Long-running",
+      "input_schema": {
+        "properties": {
+          "app_apk": {
+            "type": "string"
+          },
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "devices": {
+            "description": "running Android devices",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "test_apk": {
+            "type": "string"
+          },
+          "test_timeout_s": {
+            "default": 300,
+            "description": "seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "devices",
+          "app_apk",
+          "test_apk"
+        ],
+        "type": "object"
+      },
+      "name": "android_test",
+      "output_schema": {
+        "properties": {
+          "assumption_failures": {
+            "type": "integer"
+          },
+          "backend_used": {
+            "enum": [
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "devices": {
+            "items": {
+              "properties": {
+                "device": {
+                  "type": "string"
+                },
+                "lost": {
+                  "type": "string"
+                },
+                "runs": {
+                  "type": "integer"
+                },
+                "tests": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "device",
+                "tests",
+                "runs"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "ending": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "completed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          "errors": {
+            "type": "integer"
+          },
+          "failures": {
+            "type": "integer"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "ignored": {
+            "type": "integer"
+          },
+          "install_ms": {
+            "type": "integer"
+          },
+          "instrumentation": {
+            "type": "string"
+          },
+          "list_ms": {
+            "type": "integer"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "integer"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "results": {
+            "items": {
+              "properties": {
+                "class": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "integer"
+                },
+                "current": {
+                  "type": "integer"
+                },
+                "duration_ms": {
+                  "type": "integer"
+                },
+                "stack": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "ok",
+                    "failure",
+                    "error",
+                    "ignored",
+                    "assumption_failure"
+                  ],
+                  "type": "string"
+                },
+                "test": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "class",
+                "test",
+                "status",
+                "code",
+                "current",
+                "duration_ms"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "no_tests"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tests": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "passed",
+          "summary",
+          "tests",
+          "ok",
+          "failures",
+          "errors",
+          "ignored",
+          "assumption_failures",
+          "duration_ms",
+          "list_ms",
+          "install_ms",
+          "instrumentation",
+          "ending",
+          "results",
+          "devices",
+          "backend_used"
+        ],
+        "type": "object"
+      },
+      "parameters": "devices(running Android devices), app_apk, test_apk, filter?, test_timeout_s?(300), owner?, backend?(auto|native|stock)",
+      "platforms": [
+        "Android"
+      ],
+      "toolsets": [
+        "host"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Runs an Android module's JUnit tests with no emulator and no KVM (#4486, docs/research/host-art.md) and answers in the shape of an instrumentation run: {status: passed|failed|timeout|exit|crash|no_tests, passed, summary: `OK (3 tests)` or `FAILURES!!! Tests run: 3, Failures: 1`, tests, ok, failures, errors, ignored, assumption_failures, duration_ms (the run by the clock, not a sum of its tests), ending: {kind: completed|timeout|exit|crash, during?: {class, test}}, results: [{class, test, status: ok|failure|error|ignored|assumption_failure, code: 0|-2|-1|-3|-4 (`am instrument`'s status codes), current, duration_ms, stack?}], notes?, backend_used}. A run whose tests fail answers normally with `passed: false`; a test that calls `System.exit`, hangs past `timeout_s` or takes the runtime down is reported as that (`exit`, `timeout`, `crash`, with the test it was in) and never as a pass. A class the process died before, one that can't load and one D8 refused are each an error naming the class (`test` is `<class>`). Two backends: native is host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac; any other host answers `unsupported` and says why). Give it `project` and `module` and it builds the module's tests and dexes them itself (`prepare_ms`, `prepared_with`: `bazel`, its `:tests_dex` target, for a module whose Bazel package has `:tests`; else `gradle`, or with a `task`, which also takes python3, a JDK, the SDK's build tools and `platforms;android-35`), with `framework` on for an Android module; or give it `tests`, the dex, jar or APK files holding the test classes (`scripts/host-art/test-dex.py` makes them), and `classpath` the dex the tests need (the app, its libraries, JUnit; a zip of Java class files is refused with the D8 command), `filter` `Class`, `Class#method` or `pkg.*` (`*` any run of characters), `jobs` how many processes share the classes (default: the host's physical cores, 1 for a filter that names one class, and never more than there are classes; above 1, one process lists the classes, then each shard runs side by side with its own deadline), `cwd` where the tests run (a module's own directory, as Gradle runs them). JUnit 3, JUnit 4 and the JUnit Platform's engines run (the test classpath brings JUnit, and the platform launcher for Jupiter). `framework: true` puts a system image's android.* on the boot classpath (`system_image`, else the SDK's `system-images/android-35/*/x86_64`, on a Mac `android-36/*/arm64-v8a`; an `api` other than the host's one is refused) with layoutlib's native runtime, for tests that touch Uri, Bundle, Parcel, Bitmap and the like. The pinned runtime (R8's host ART 15, about 92 MB of a 979 MB archive; on a Mac simee's own build of Android 16's) is fetched on the first call that says `install: true`, checked against its pin's size and SHA-256, and kept under `<sdk>/simee/host-art`. Stock is the project's own build tool: `project` (its directory) and `module` (`:protocol`, `:playground:demos`). A module whose directory is a Bazel package runs `bazel test` on its `:tests` target, on a plain JVM with Robolectric (`bazel`: {command, target, test_ms}; `jobs` forces that many shards, else the target's own). Any other module, or a call with a `task`, runs its Gradle unit test task (`gradle`: {command, task, reports}; `task` is by default `testDebugUnitTest` for an Android module, else `test`): it runs `clean<Task>` and the task with the build cache off, and reads the JUnit XML reports it writes (an assumption failure is `ignored` there). `auto` runs native when the host and runtime allow it, else stock when `project` and `module` are given; tests that need Robolectric (#4692) send the whole call to stock, and explicit native refuses them by name. `backend_used` and `fallback_reason` say which ran and why. Runs the code in the files it is given: not a read. Needs no device. Long-running",
       "input_schema": {
         "properties": {
