@@ -15,7 +15,7 @@
 
 use std::io;
 
-use super::{Editor, Inode, bad, u16_at, u32_at, unsupported};
+use super::{Editor, Inode, bad, lz4, u16_at, u32_at, unsupported};
 
 /// `i_format`'s data layouts: full and compact indexes.
 pub(super) const LAYOUT_COMPRESSED_FULL: u16 = 1;
@@ -35,6 +35,8 @@ const TYPE_HEAD2: u8 = 3;
 const ALG_LZ4: u8 = 0;
 /// `LZ4_0PADDING`: compressed data ends its physical cluster, zeros before it.
 pub(super) const INCOMPAT_LZ4_0PADDING: u32 = 0x1;
+/// `FRAGMENTS` and `DEDUPE`: files may share clusters.
+const INCOMPAT_SHARED: u32 = 0x20;
 
 /// One index entry: its type and low bits (a HEAD's `clusterofs`, a NONHEAD's `delta[0]`), and
 /// for a HEAD its physical block.
@@ -212,8 +214,24 @@ pub(super) fn lz4_block(src: &[u8], len: usize) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The compressed file `ino` of `ed`, read whole.
-pub(super) fn read(ed: &Editor, ino: &Inode) -> io::Result<Vec<u8>> {
+/// A compressed file's extents, and what its map header says of how they are stored.
+struct Map {
+    extents: Vec<Extent>,
+    size: u64,
+    algs: u8,
+}
+
+impl Map {
+    /// How many bytes of the file extent `k` holds.
+    fn len(&self, k: usize) -> io::Result<usize> {
+        let from = self.extents[k].logical;
+        let end = self.extents.get(k + 1).map_or(self.size, |n| n.logical);
+        end.checked_sub(from).map(|n| n as usize).ok_or_else(|| bad(format!("compressed extents out of order at byte {from}")))
+    }
+}
+
+/// Where the compressed file `ino` of `ed` keeps its contents.
+fn map(ed: &Editor, ino: &Inode) -> io::Result<Map> {
     let size = ino.size;
     // The map header, 8-byte aligned after the inode and its xattrs.
     let header_at = (ino.at + (ino.head + ino.xattrs) as u64).next_multiple_of(8);
@@ -246,31 +264,84 @@ pub(super) fn read(ed: &Editor, ino: &Inode) -> io::Result<Vec<u8>> {
             })
         }
     };
-    let list = extents(size, lclusterbits, advise, entry)?;
-    let pad = ed.incompat & INCOMPAT_LZ4_0PADDING != 0;
-    let mut out = Vec::with_capacity(size as usize);
-    for (k, x) in list.iter().enumerate() {
-        let end = list.get(k + 1).map_or(size, |n| n.logical);
-        if x.logical != out.len() as u64 || end < x.logical {
+    Ok(Map { extents: extents(size, lclusterbits, advise, entry)?, size, algs })
+}
+
+/// The `len` bytes of the file that extent `x` holds.
+fn extent(ed: &Editor, x: &Extent, len: usize, algs: u8) -> io::Result<Vec<u8>> {
+    let mut raw = ed.read_at(x.pblk * ed.block, (x.blocks * ed.block) as usize)?;
+    match x.kind {
+        TYPE_PLAIN if len > raw.len() => Err(bad("an uncompressed extent longer than its cluster")),
+        TYPE_PLAIN => {
+            raw.truncate(len);
+            Ok(raw)
+        }
+        TYPE_HEAD1 | TYPE_HEAD2 => {
+            let alg = if x.kind == TYPE_HEAD1 { algs & 15 } else { algs >> 4 };
+            if alg != ALG_LZ4 {
+                return Err(unsupported(format!("EROFS compression algorithm {alg} (LZ4 is read)")));
+            }
+            // Zeros before the data, within its first block, when the image pads that way.
+            let pad = ed.incompat & INCOMPAT_LZ4_0PADDING != 0;
+            let skip = if pad { raw.iter().take(ed.block as usize).take_while(|&&b| b == 0).count() } else { 0 };
+            lz4_block(&raw[skip..], len)
+        }
+        other => Err(bad(format!("index entry type {other} heads an extent"))),
+    }
+}
+
+/// The compressed file `ino` of `ed`, read whole.
+pub(super) fn read(ed: &Editor, ino: &Inode) -> io::Result<Vec<u8>> {
+    let map = map(ed, ino)?;
+    let mut out = Vec::with_capacity(ino.size as usize);
+    for (k, x) in map.extents.iter().enumerate() {
+        if x.logical != out.len() as u64 {
             return Err(bad(format!("compressed extents out of order at byte {}", x.logical)));
         }
-        let len = (end - x.logical) as usize;
-        let raw = ed.read_at(x.pblk * ed.block, (x.blocks * ed.block) as usize)?;
-        match x.kind {
-            TYPE_PLAIN => out.extend_from_slice(raw.get(..len).ok_or_else(|| bad("an uncompressed extent longer than its cluster"))?),
-            TYPE_HEAD1 | TYPE_HEAD2 => {
-                let alg = if x.kind == TYPE_HEAD1 { algs & 15 } else { algs >> 4 };
-                if alg != ALG_LZ4 {
-                    return Err(unsupported(format!("EROFS compression algorithm {alg} (LZ4 is read)")));
-                }
-                // Zeros before the data, within its first block, when the image pads that way.
-                let skip = if pad { raw.iter().take(ed.block as usize).take_while(|&&b| b == 0).count() } else { 0 };
-                out.extend(lz4_block(&raw[skip..], len)?);
-            }
-            other => return Err(bad(format!("index entry type {other} heads an extent"))),
-        }
+        out.extend(extent(ed, x, map.len(k)?, map.algs)?);
     }
     Ok(out)
+}
+
+/// Bytes and where they go.
+type Placed = (u64, Vec<u8>);
+
+/// The physical clusters that put `edits` (byte in the file, bytes) into the compressed file `ino`, each as long as it is now:
+/// (byte in the filesystem, bytes). None when one with its changes doesn't fit where it was, however it is compressed.
+pub(super) fn edited(ed: &Editor, ino: &Inode, edits: &[Placed]) -> io::Result<Option<Vec<Placed>>> {
+    // Without the padding a block says nowhere how long it is, and with shared clusters another file may read the same one.
+    if ed.incompat & INCOMPAT_LZ4_0PADDING == 0 || ed.incompat & INCOMPAT_SHARED != 0 {
+        return Ok(None);
+    }
+    let map = map(ed, ino)?;
+    let mut out = Vec::new();
+    for (k, x) in map.extents.iter().enumerate() {
+        let len = map.len(k)?;
+        let end = x.logical + len as u64;
+        let mut inside = edits.iter().filter(|(at, bytes)| *at < end && at + bytes.len() as u64 > x.logical).peekable();
+        if inside.peek().is_none() {
+            continue;
+        }
+        let mut data = extent(ed, x, len, map.algs)?;
+        for (at, bytes) in inside {
+            let (from, to) = ((*at).max(x.logical), (at + bytes.len() as u64).min(end));
+            data[(from - x.logical) as usize..(to - x.logical) as usize].copy_from_slice(&bytes[(from - at) as usize..(to - at) as usize]);
+        }
+        let (at, room) = (x.pblk * ed.block, (x.blocks * ed.block) as usize);
+        if x.kind == TYPE_PLAIN {
+            out.push((at, data));
+            continue;
+        }
+        let block = lz4::smallest(&data);
+        // The zeros before a cluster's data end in its first block.
+        if block.len() > room || room - block.len() >= ed.block as usize {
+            return Ok(None);
+        }
+        let mut cluster = vec![0; room - block.len()];
+        cluster.extend(block);
+        out.push((at, cluster));
+    }
+    Ok(Some(out))
 }
 
 #[cfg(test)]

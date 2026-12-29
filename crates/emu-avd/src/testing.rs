@@ -225,15 +225,15 @@ pub fn system_img_props(dir: &Path, vendor: &str, product: &str) -> PathBuf {
     img
 }
 
-/// [`vendor_image`] with an EROFS `vendor` of 1 MiB, as Play Store images have it.
-pub fn vendor_image_erofs(dir: &Path, path: &str, data: &[u8]) -> PathBuf {
-    use emu_ext4::erofs::fixture::{Node, image};
+/// [`vendor_image`] with an EROFS `vendor` of 1 MiB, as Play Store images have it, the file `compressed` or not.
+pub fn vendor_image_erofs(dir: &Path, path: &str, data: &[u8], compressed: bool) -> PathBuf {
+    use emu_ext4::erofs::fixture::{Node, Opts, image_with};
     let ctx = "u:object_r:vendor_configs_file:s0";
     let mut node = Node::File(ctx, data.to_vec());
     for name in path.split('/').rev().filter(|n| !n.is_empty()) {
         node = Node::Dir(ctx, vec![(name.to_owned(), node)]);
     }
-    let (fs, _) = image(node, 1 << 20);
+    let (fs, _) = image_with(node, 1 << 20, Opts { compressed, ..Opts::default() });
     let (super_lba, at) = (2048u64, 2048u64);
     let sectors = super_lba + at + fs.len() as u64 / 512;
     let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);

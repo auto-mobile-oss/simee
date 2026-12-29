@@ -107,9 +107,9 @@ var methodHashes = [...]uint64{
 	0x70f9e968bf03db58, // frame_stats
 	0x191df1ab7f6dc5ed, // signposts
 	0x233664da7435813f, // stream_start
-	0x68d97713c46d54f1, // stream_status
-	0x463c6ebf2657e6e4, // stream_stop
-	0xef83586afef1aaa1, // streams
+	0x2906635dd46655c4, // stream_status
+	0x7b39bc76b3c93c38, // stream_stop
+	0x5cd8550fe4f2b46c, // streams
 	0xe33bfd3e30c13531, // record_start
 	0x0714c82a88eef8aa, // record_stop
 	0xa8b976af371c913e, // record_status
