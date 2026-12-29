@@ -57,7 +57,9 @@ check "the API failing runs the Mac job" true schedule FAIL 'mac=false'
 check "a run id that isn't a commit id runs the Mac job" true schedule main 'mac=false'
 check "a base that can't be fetched runs the Mac job" true schedule 1111111111111111111111111111111111111111 'mac=false'
 check "a pull request prints false" false pull_request "$green" 'mac=true'
-check "a push prints false" false push "$green" 'mac=true'
+check "a merge that sets mac" true push "$green" 'mac=true'
+check "a merge that reaches no Mac scope" false push "$green" "$none"
+check "a dispatch prints false" false workflow_dispatch "$green" 'mac=true'
 head="$(git rev-parse HEAD)"
 two="$(git rev-parse HEAD^)"
 check "a commit that already failed isn't run again" false schedule "failure $head,success $green" 'mac=true'

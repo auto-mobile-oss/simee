@@ -1353,19 +1353,21 @@ The desktop's tests run under nextest with the `ci` profile (`desktop/.config/ne
 own workspace's file), so a flaky test retries once instead of failing the job.
 What is merged to main runs the macOS `lint-test` in its own workflow, `post-merge-mac.yml` (#4289), not
 in `ci.yml`: on a cold hosted `macos-26` it took up to 45 minutes, and in CI's concurrency group it held
-main's Linux verdict (6-10 minutes) behind it for 80+. It runs **once an hour** (#5627, `37 * * * *`), not
-after each merge, so one run covers an hour's merges and the last one needs no further merge to be
-tested; `gh workflow run post-merge-mac.yml` starts one by hand. `ci-ok` on main reports the Linux jobs
+main's Linux verdict (6-10 minutes) behind it for 80+. It runs **at most once an hour** (#5627), not
+after each merge: a merge starts it, and its first job waits until an hour after the last Mac job started
+(`scripts/ci/mac-hour-wait.sh`), so one or two runs cover an hour's merges and the last one needs no further merge to be
+tested. An hourly schedule alone doesn't work: GitHub started every scheduled run of this repository 5 to 11 hours late
+(19 to 28 December 2026). It stays as a net; `gh workflow run post-merge-mac.yml` starts one by hand. `ci-ok` on main reports the Linux jobs
 alone. Its `scope` job (`scripts/ci/push-mac-scope.sh`) diffs from the head of the last hourly run that
 was green, so the merges of a red or canceled run are covered again, starts no Mac when nothing new was
 merged or the commit already failed here, and scopes the run like a pull request: the four Mac
 scopes, the crates the range reaches (`tests`) and `ci-scope.py mac-filter`'s selection of their tests;
 anything it can't read runs everything. Since #4220 it is the Mac's main check: a pull request
 waits for no Mac unless it carries the `ci:mac` label or changes macOS-only code (below), so an iOS,
-CoreSimulator or Hypervisor.framework failure lands in this run on main, up to about an hour plus the
+CoreSimulator or Hypervisor.framework failure lands in this run on main, up to about two hours plus the
 run after the merge, and `main-red.yml` opens the `main-red` issue for it, with the merges it covers.
 Its `route` job runs one of the owner's `simee-mac` runners when one is online and idle, and hosted
-`macos-26` otherwise (the hourly run of this repository only: a dispatch, a call and a fork run
+`macos-26` otherwise (a merge to this repository's main only: a dispatch, a call and a fork run
 hosted). Like a pull request's, it runs in two halves (`crates`, `apps`) so a cold hosted run fits
 its 45 minutes. Hosted, it saves the `macos` and `desktop` rust-cache entries. Times of the cold and warm run: not yet measured
 (`docs/benchmarks-pending.md`); the done-when targets are under 20 minutes warm and a main `ci-ok`
@@ -1484,7 +1486,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | Workflow | Job | Pull request record | Runs on |
 |---|---|---|---|
 | `post-merge-mediamtx.yml` | `mediamtx` (simee-rtc against MediaMTX, the Chromium WHEP tests) | 0 of 131 failed, 2-3 min | push to main, nightly |
-| `post-merge-mac.yml` | `lint-test` (macOS tests, desktop and on-device build, scoped to what was merged since the last green run) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | once an hour, on a free `simee-mac` runner else hosted `macos-26` |
+| `post-merge-mac.yml` | `lint-test` (macOS tests, desktop and on-device build, scoped to what was merged since the last green run) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | after a merge, at most once an hour, on a free `simee-mac` runner else hosted `macos-26` |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
 | `linux-x86-boot.yml` | `boot`, `android`, `user (kvm)`, `user (soft)`: simee's own x86 board on KVM, and without KVM on simee's own CPU; its `user` job is the documented setup, create, boot and shutdown | not counted yet | pull requests that touch the board or its scripts, push to main that reaches its build (`paths`) |
@@ -1698,7 +1700,7 @@ tests and the WHEP tests; `apps`: the desktop workspace and the on-device iOS
 build), both on the route below (main's hourly run is in `post-merge-mac.yml`, on a
 `simee-mac` runner when one is online and idle, else hosted: its `route` job runs the same
 `mac-pool-routing.sh` for the hourly run only, with no queue token, so it never waits for a busy
-Mac, and `self-hosted-mac.sh setup` accepts the scheduled runs of this repository besides the owner's pull requests; the nightly run
+Mac, and `self-hosted-mac.sh setup` accepts a push to main and the scheduled runs of this repository besides the owner's pull requests; the nightly run
 adds the native lints, `lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,
