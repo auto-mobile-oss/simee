@@ -1001,7 +1001,12 @@ final class PrototypeNode: Decodable {
     let onDismiss: [PrototypeAction]?
     let edge: String?
     /// Menu entries decoded from the same `items` JSON key, preserving navigation items.
+    /// A split button's `split.menu` too.
     let menuItems: [PrototypeMenuItem]?
+    /// A floating button's `menu.items`.
+    let fabItems: [PrototypeAppBarAction]?
+    /// A `loadingIndicator` on a circle of the container color.
+    let contained: Bool?
     let pager: String?
     let onScroll: String?
     let scroll: String?
@@ -1118,7 +1123,7 @@ final class PrototypeNode: Decodable {
         case effect, name, label, variant, stateKey, placeholder, axis, items, pager
         case anchorTo, caret, spotlight, onDismiss, edge
         case onScroll, scroll
-        case scrollable, openWhen, detents, scrim, dragHandle, options, icon, size
+        case scrollable, openWhen, detents, scrim, dragHandle, options, icon, size, split, menu, contained
         case orientation, min, max, step, title, navigationIcon, actions, confirm
         case dismiss, action, durationMs, hourKey, minuteKey, is24Hour, headline, supporting
         case leadingIcon, trailing, swipeActions
@@ -1224,8 +1229,13 @@ final class PrototypeNode: Decodable {
             menuItems = try container.decode([PrototypeMenuItem].self, forKey: .items)
         } else {
             items = type == "adaptive" ? nil : try container.decodeIfPresent([NavItem].self, forKey: .items)
-            menuItems = nil
+            menuItems = decodedType == "button"
+                ? try container.decodeIfPresent(PrototypeButtonSplit.self, forKey: .split)?.menu : nil
         }
+        fabItems = decodedType == "fab"
+            ? try container.decodeIfPresent(PrototypeFabMenu.self, forKey: .menu)?.items : nil
+        contained = decodedType == "loadingIndicator"
+            ? try container.decodeIfPresent(Bool.self, forKey: .contained) : nil
         pager = try container.decodeIfPresent(String.self, forKey: .pager)
         onScroll = try container.decodeIfPresent(String.self, forKey: .onScroll)
         scroll = try container.decodeIfPresent(String.self, forKey: .scroll)
