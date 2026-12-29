@@ -8103,6 +8103,44 @@ pub(crate) mod tests {
         assert!(r["devices"].as_array().is_some_and(|d| d.len() == 2 && d.iter().all(|d| d.get("links").is_none())), "{r}");
     }
 
+    /// A service that takes the connection and never answers, under the watchdog real connects run
+    /// under, with a short limit: the Android side comes when the limit is up, and at once while
+    /// the abandoned connect is still stuck.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_partial_list_waits_once_for_a_simulator_service_that_never_answers() {
+        use sim_core::boot_watch::{IfStuck, Watchdog};
+        static W: Watchdog = Watchdog::new();
+        let limit = Duration::from_millis(300);
+        let (mut s, _root) = android_session("partial-hang");
+        make_pixel(&mut s);
+        // Held to the end of the test: the fake service's call returns when it is dropped.
+        let (_hold, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+        s.fake_env_set = Some(None);
+        s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(move |_: Option<&str>| {
+            let held = std::sync::Arc::clone(&held);
+            let hang = move || drop(held.lock().map(|h| h.recv()));
+            match W.within("svc", "connect", IfStuck::Refuse, limit, hang) {
+                Ok(()) => Err("the fake service answered".to_owned()),
+                Err(e) => Err(format!("{e:?}")),
+            }
+        }));
+        let mut list = || {
+            let start = std::time::Instant::now();
+            let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+            assert_eq!(r["devices"][0]["udid"], "pixel", "{r}");
+            assert_eq!(r["missing"][0]["platform"], "ios", "{r}");
+            (r["missing"][0]["error"].as_str().unwrap_or("").to_owned(), start.elapsed())
+        };
+        let (error, took) = list();
+        assert_eq!(error, "Deadline");
+        assert!(took >= limit, "{took:?}");
+        let (error, _) = list();
+        assert!(error.starts_with("Stuck"), "refused at once, not waited for again: {error}");
+        assert_eq!(W.stuck("svc").len(), 1, "one connect left behind");
+    }
+
     /// The AVD folder: absent is no AVDs, one broken AVD is its own matter, unreadable is missing.
     #[test]
     fn a_partial_list_says_when_the_avd_folder_cannot_be_read() {
