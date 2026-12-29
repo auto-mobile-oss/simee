@@ -82,7 +82,13 @@ picture() {
   done
   echo "the screenshot shows nothing" && return 1
 }
-launch() { s launch "$device" "$app" && shows "$first"; }
+# A new watch shows "Ready to go!" on its charger once it is up, over any app: Home puts it away.
+launch() {
+  if [ "$ff" = watch ] && s wait-for "$device" "Ready to go!" --timeout-ms 40000; then
+    s button "$device" home && gone "Ready to go!" || return 1
+  fi
+  s launch "$device" "$app" && shows "$first"
+}
 home() { s button "$device" home && s wait-for-app-state "$device" "$app" background --timeout-ms 20000; }
 
 level() { s observe "$device" | grep -oE 'Level [0-9]+' | head -1; }
