@@ -150,7 +150,7 @@ fn pack(manifest: &Path, files: &[(&str, PathBuf)], to: &Path) -> Option<()> {
 }
 
 fn sdk_root() -> Option<PathBuf> {
-    let named = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().find_map(std::env::var_os).map(PathBuf::from);
+    let named = sdk();
     let home = || {
         std::env::var_os("HOME").map(|h| Path::new(&h).join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }))
     };
@@ -220,6 +220,15 @@ fn a_start_is_exact() {
     let (passed, v) = host_app(&[plain.to_str().expect("a path"), "--strict"]);
     assert!(passed, "{v:#}");
     assert_eq!((v["status"].as_str(), v["exact"].as_bool()), (Some("done"), Some(true)));
+    // The runtime opened its code, so the next start won't have all of it checked again.
+    let copies = sdk().expect("ANDROID_HOME names the SDK the run used").join("simee/host-art/host-app/apks");
+    let mut names = std::fs::read_dir(&copies).expect("the copies").flatten().map(|f| f.path());
+    assert!(names.any(|p| p.extension().is_some_and(|e| e == "dm")), "no note in {}", copies.display());
+}
+
+/// The SDK the tests' runs use.
+fn sdk() -> Option<PathBuf> {
+    ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().find_map(std::env::var_os).map(PathBuf::from)
 }
 
 /// What another thread is still making is waited for, and a spinner that never stops isn't. The thread also collects

@@ -431,11 +431,9 @@ needs KVM with ioeventfd, irqfd and `KVM_CAP_IMMEDIATE_EXIT` (Linux 4.13), and L
 (`fold`, `unfold` and `posture`; folded, the screen is the outer one's size) (#5274). Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
 memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 
-**adb can lose its connection there** while a command copies or prints a lot, mostly in the first minute after a boot, and comes back
-about a second later ([#5894](https://github.com/auto-mobile-oss/simee/issues/5894)). `adb exec-out` then ends early with exit code 0
-and part of the output, without an error: in 59 of 1,588 copies of 64 MB in the first minute (API 35 and 36 Play Store images on
-GitHub's machines, 2026-12-28). `adb pull` (exit code 1), `adb shell` and `adb logcat` (255) fail visibly, so prefer those for a large
-file or log, or compare sizes. Other hosts and images weren't tested.
+**adb no longer loses its connection in the middle of a large copy or a long log** on guests whose kernel can run out of the memory
+one large packet takes ([#5894](https://github.com/auto-mobile-oss/simee/issues/5894)); `adb pull` is slower on them
+([why](#performance-notes)). Up to 0.7.0, `adb exec-out` could end early there with exit code 0 and part of the output.
 
 **arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
 
@@ -2979,6 +2977,17 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   receive buffers (`cargo test --release -p simee-emu-vmm vsock_throughput -- --ignored`): median of 5,
   284 → 512 MiB/s on a 4-core Linux VM. Guest→host (`vsock_throughput_to_host`, 64 KiB
   packets) runs at about 4 GiB/s, so host→guest's limit is the guest's small receive buffers.
+- **vsock: a small window for guests that need one.** Linux before 6.17 (and before 6.12.68 in that series) puts a vsock packet
+  of up to 64 KB in one piece of memory, which with its header takes a free block of 128 KB. A guest that has none fails adbd's
+  `write` with `ENOMEM`, adbd closes the connection, and a command's output ends early. So `emu` reads the kernel's release from
+  its image (under 1 ms) and gives such a guest 32,000 bytes of credit on a connection instead of 256 KB: the largest packet
+  then takes a block of 32 KB, which the kernel waits for. That is every image up to API 36 checked so far; API 37.0 keeps
+  256 KB. Android's newest 6.6 kernels have the fix, but their release doesn't say so, and they get the small window too (#5966). x86_64 on KVM, API 35 and 36, GitHub's shared machines, 2026-12-28:
+  a connection was cut in 37 of 40 boots with 256 KB and in none of 72 with 32,000 bytes. A 256 MB `adb pull` took 1.24 s
+  instead of 0.56 s on API 35 and 1.67 s instead of 0.71 s on API 36; `adb push` was about as fast (#5894).
+  On a busy M3 Max, 2026-12-29, copies of 64 MB in the first minute after a boot, 3 boots each: 12 of 727 were cut on API 35 and 36
+  with 256 KB, in 4 of 6 boots, and none of 649 with 32,000 bytes. A 256 MB pull took 0.70 s instead of 0.52 s on API 35 and
+  0.58 s instead of 0.43 s on API 36 (medians of 9), a push the same. API 37.0 (Linux 6.12.81) keeps the 256 KB: none of 312 was cut.
 - **vsock backpressure: a stalled client stalls only itself.** One worker thread serves every
   pipe, and the adb forwarder used to `write_all` to its client on it, so an adb client that
   stopped reading (`kill -STOP`) froze sensors, GPS, the vehicle HAL and every other adb session
