@@ -2490,7 +2490,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "add_files",
-        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: any_type?, set?",
         "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
          .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
          and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
@@ -2502,7 +2502,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
          documents: its top), the local File Provider's storage found by its app group \
          (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
-         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
+         then listed back (listed); any_type: true takes any file, photos and videos included, which `add_media` puts in the Photos \
+         library instead (a known format's bytes must still agree with its name; a name simee doesn't know has format other); simctl has no command for the Files app, so iOS has no stock path",
     ),
     (
         "increase_contrast",

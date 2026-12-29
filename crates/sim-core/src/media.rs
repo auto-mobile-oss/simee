@@ -79,6 +79,23 @@ impl Format {
         }
     }
 
+    /// The MIME type pickers filter on.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Format::Jpeg => "image/jpeg",
+            Format::Png => "image/png",
+            Format::Gif => "image/gif",
+            Format::Webp => "image/webp",
+            Format::Bmp => "image/bmp",
+            Format::Heic => "image/heic",
+            Format::Avif => "image/avif",
+            Format::Mp4 => "video/mp4",
+            Format::Mov => "video/quicktime",
+            Format::ThreeGp => "video/3gpp",
+            Format::Matroska => "video/webm",
+        }
+    }
+
     /// The format a file extension names (any case), if it is one this module knows.
     pub fn from_extension(ext: &str) -> Option<Format> {
         Some(match ext.to_ascii_lowercase().as_str() {

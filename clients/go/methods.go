@@ -4623,8 +4623,9 @@ func (c *Client) AddMedia(ctx context.Context, params AddMediaParams) (result Ad
 
 // AddFilesParams is what Client.AddFiles takes.
 type AddFilesParams struct {
-	Device string   `json:"device"`
-	Paths  []string `json:"paths"`
+	Device  string   `json:"device"`
+	Paths   []string `json:"paths"`
+	AnyType *bool    `json:"any_type,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
 	// One of "downloads", "documents".
@@ -4636,7 +4637,7 @@ type AddFilesParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// AddFiles calls `add_files`: Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; documents: its top), the local File Provider's storage found by its app group (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, then listed back (listed); simctl has no command for the Files app, so iOS has no stock path Platforms: Android, iOS.
+// AddFiles calls `add_files`: Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; documents: its top), the local File Provider's storage found by its app group (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, then listed back (listed); any_type: true takes any file, photos and videos included, which `add_media` puts in the Photos library instead (a known format's bytes must still agree with its name; a name simee doesn't know has format other); simctl has no command for the Files app, so iOS has no stock path Platforms: Android, iOS.
 func (c *Client) AddFiles(ctx context.Context, params AddFilesParams) (result AddFilesResult, err error) {
 	err = c.do(ctx, "add_files", params, params.Extra, true, &result)
 	return result, err
