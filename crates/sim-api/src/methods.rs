@@ -210,7 +210,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
          through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
          its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
-         filled by a stage, or a read-only https mirror. simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
+         filled by a stage, or a read-only https mirror or bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; \
+         the item names the `object`; docs/farm.md). simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
          runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in \
          `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't \
          staged: it needs an Apple ID, which simee never handles",

@@ -125,14 +125,29 @@ const NARROWER: [(&str, &str); 5] = [
     ("mcp_audit", "SIMEE_MCP_AUDIT_DIR"),
 ];
 
+/// `address` (`https://host/path?query`) as rows and messages show it: without its query, its
+/// fragment and a user before the host. Text that isn't an address only loses what follows a `?` or `#`.
+pub fn address_shown(address: &str) -> String {
+    let whole = address.split(['?', '#']).next().unwrap_or(address);
+    let Some((scheme, rest)) = whole.split_once("://") else { return whole.to_owned() };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    // `name:text` where a host has a port: a user, whose password may have a slash in it.
+    let user = authority.rsplit_once(':').is_some_and(|(_, port)| !port.ends_with(']') && !port.bytes().all(|b| b.is_ascii_digit()));
+    match rest.rsplit_once('@') {
+        Some((_, host)) if user => format!("{scheme}://{host}"),
+        _ if user => format!("{scheme}://...{path}"),
+        _ => format!("{scheme}://{}{path}", authority.rsplit('@').next().unwrap_or(authority)),
+    }
+}
+
 fn narrower(var: &dyn Fn(&str) -> Option<OsString>) -> Vec<Row> {
     let row = |(name, key): (&'static str, &'static str)| {
         let set = var(key).filter(|v| !v.is_empty())?;
         let path = match name {
             // The store ignores a relative one.
             "perf" => Some(PathBuf::from(&set)).filter(|p| p.is_absolute())?,
-            // This one may be a mirror's URL.
-            "runtime_downloads" if set.to_string_lossy().contains("://") => PathBuf::from(&set),
+            // This one may be a mirror's URL or a bucket's.
+            "runtime_downloads" if set.to_string_lossy().contains("://") => PathBuf::from(address_shown(&set.to_string_lossy())),
             _ => named(var, key)?,
         };
         Some(Row { name, path: Some(path.display().to_string()), set_by: key })
@@ -203,6 +218,26 @@ mod tests {
         let got: Vec<_> = rows.iter().map(|r| (r.name, r.path.as_deref(), r.set_by)).collect();
         let want = [("perf", Some("/p"), "SIMEE_PERF_DIR"), ("runtime_downloads", Some("https://m.example/r"), "SIMEE_RUNTIME_CACHE")];
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn an_address_is_shown_without_its_query() {
+        for (address, shown) in [
+            ("https://m.example/r?token=t0ken", "https://m.example/r"),
+            ("https://m.example:8443/a@b#t0ken", "https://m.example:8443/a@b"),
+            ("s3://farm-cache/rt", "s3://farm-cache/rt"),
+            ("http://[::1]:9000/r", "http://[::1]:9000/r"),
+            ("http://[::1]/r", "http://[::1]/r"),
+            ("https://user@m.example/r", "https://m.example/r"),
+            ("https://user:t0ken@m.example:1/r", "https://m.example:1/r"),
+            ("s3://user:t0/ken@farm-cache/rt", "s3://farm-cache/rt"),
+            ("https://user:t0?ken@m.example/r", "https://..."),
+            ("m.example/r?token=t0ken", "m.example/r"),
+        ] {
+            assert_eq!(address_shown(address), shown, "{address}");
+        }
+        let rows = narrower(&vars(&[("SIMEE_RUNTIME_CACHE", "https://m.example/r?token=t0ken")]));
+        assert_eq!(rows[0].path.as_deref(), Some("https://m.example/r"));
     }
 
     #[test]

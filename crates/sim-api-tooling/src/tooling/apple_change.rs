@@ -20,8 +20,8 @@
 //!   pairing is CoreSimulator's setting for every tool (Xcode included), not simee's to change.
 //!
 //! - **Sources** (#3663): `source` (`auto`, `catalog`, `cache`, `xcodebuild`) says where a stage's
-//!   image comes from. `auto` reads the shared cache (`cache`, or `SIMEE_RUNTIME_CACHE`: a directory
-//!   or a read-only https mirror) first, then Apple's public catalog (once the Xcode license is
+//!   image comes from. `auto` reads the shared cache (`cache`, or `SIMEE_RUNTIME_CACHE`: a directory,
+//!   a read-only https mirror or a read-only bucket, `s3://bucket/prefix`) first, then Apple's public catalog (once the Xcode license is
 //!   accepted on the host), then `xcodebuild`; the others use that one only. Every image is checked
 //!   for its size and SHA-256 before it is staged, a download stops at its stated size, and a
 //!   writable cache is filled with what a stage fetched (`apple_native.rs`). `items` also takes a
@@ -109,13 +109,16 @@ pub struct StageOptions {
     pub releases: Vec<(AppleOs, Version)>,
     pub confirm: bool,
     pub source: Source,
-    /// `cache`: a directory or an https mirror; `None`: `SIMEE_RUNTIME_CACHE`, else none.
+    /// `cache`: a directory, an https mirror or `s3://bucket/prefix`; `None`: `SIMEE_RUNTIME_CACHE`, else none.
     pub cache: Option<String>,
 }
 
 pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
     if str_param(p, "channel").is_some() {
         return Err("`channel` is the Android SDK's; an iOS runtime is named by its build in `items` (`tvos:24K122`)".into());
+    }
+    if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| k.contains("endpoint"))) {
+        return Err(format!("unknown parameter `{k}`: a compatible store's endpoint is this host's setting, {}", rf::s3::ENDPOINT_ENV));
     }
     let source = str_param(p, "source").map(Source::parse).transpose()?.unwrap_or(Source::Auto);
     let cache = str_param(p, "cache").map(str::to_owned);
@@ -318,7 +321,7 @@ pub fn stage(v: &AppleChangeView, o: &StageOptions) -> Result<Value, String> {
     let cache = o.cache.clone().or_else(|| v.native.cache_default.clone()).filter(|c| !c.trim().is_empty());
     let ctx = StageCtx {
         source: o.source,
-        cache: cache.as_deref().map(Cache::parse).transpose()?,
+        cache: cache.as_deref().map(|c| Cache::parse_with(c, v.native.var)).transpose()?,
         catalogs: Catalogs::default(),
         listed_only: o.items.is_none(),
     };
@@ -493,7 +496,11 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         match ctx.catalogs.get(v, &id) {
             Ok(c) if !c.lists(item.os, &item.build) => {
                 let _ = std::fs::remove_dir_all(&dir);
-                return result(&id, "skipped", not_published(c, w, v.native.arch));
+                let mut fields = not_published(c, w, v.native.arch);
+                if !skipped.is_empty() {
+                    fields["native_skipped"] = json!(skipped);
+                }
+                return result(&id, "skipped", fields);
             }
             Err(Miss::Canceled) => return canceled_stage(&dir, item),
             // Not known: xcodebuild answers.
@@ -604,6 +611,9 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
                          "next": format!("`tooling_apply` with platform ios and items [\"{id}\"] adds it")});
     if !skipped.is_empty() {
         out["native_skipped"] = json!(skipped);
+    }
+    if let Some(object) = url.filter(|u| u.starts_with("s3://")) {
+        out["object"] = json!(object);
     }
     if let Some(f) = filled {
         out["cache_fill"] = f;
