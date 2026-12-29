@@ -6,7 +6,8 @@ their own repositories. What a user does with them: [install.md](install.md).
 
 Homebrew and Scoop install the desktop with the CLI, and `simee ui` opens it: it looks beside the
 CLI (`<exe dir>/../simee.app`, `<exe dir>/../libexec/simee.app`), then in `/Applications` and
-`~/Applications`.
+`~/Applications`. The app starts the `emu` of its own package, `<prefix>/libexec/emu` beside
+`simee.app`, so it needs no `PATH`; without one there it takes the `emu` on the `PATH`.
 
 ## Assets
 
