@@ -92,6 +92,7 @@
 - `kvm-smoke.sh` (the KVM backend's boot smoke test: `emu-vmm` boots an arm64 kernel on the stock board and the guest powers off through PSCI once init has run on every vCPU; emulated under QEMU TCG by default, `--native` with `/dev/kvm`)
 - `live-demo.sh` (the website's live demo: streams running Android devices (one under emu, one under the SDK's emulator) to the demo relay over WHIP with ffmpeg)
 - `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)
+- `mac-power-cut.sh` (what a power cut leaves of an Android device on a Mac, without cutting its power, #3273: the AVDs are on a disk image, the cut is a clone of its file in one moment, the device starts from the clone; needs no root; by hand, as GitHub's Mac runners can't run `emu`'s guests)
 - `mcp-evals.sh` (runs the MCP eval suite and prints its results table; `--update-baseline` rewrites the baseline, `--agent` hands each task's goal to a live agent)
 - `media/` (the website's media: `demos.sh` (headless desktop figures to WebP), `stills.sh` (3D stills at four angles), `loops.sh` and `encode.sh` (scripted loops into web formats with size and SSIM), `quality-gate.sh`, `lib.sh` (shared helpers), `pins/` (pinned demo-render frames) and `demo-render-clip.json`)
 - `media/check-clip.py` (a rendered clip checked with ffprobe and one pinned 8x8 frame from `media/pins/`, standard library only; `.github/workflows/demo-render.yml` runs it on lavapipe and WARP, #3658)
