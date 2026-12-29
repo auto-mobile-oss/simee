@@ -28,6 +28,9 @@ const LOG_READY: Duration = Duration::from_secs(1);
 /// transition is canceled 1.3 s after the hinge stalls (iOS 27.2), so 3 s leaves room on a
 /// loaded host. Lines that say it sooner end the wait sooner.
 const POSE_WAIT: Duration = Duration::from_secs(3);
+/// How long, at most, after SpringBoard logs a pose a fold keeps it: [`POSE_WAIT`], [`SETTLE`] and
+/// some seconds for a loaded host.
+const KEPT_AFTER_POSE_S: u64 = 10;
 /// How long a request whose lines show only its sweep's start (`absoluteSweeping`) may stay quiet
 /// before simee takes it as a sweep that moved no content: SpringBoard answers once the sweep is
 /// over, and a transition starts during the sweep, so its `STARTING` is already logged then; this
@@ -163,12 +166,13 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
         None => {
             let resting = springboard.as_ref().and_then(|sb| {
                 let up_s = unix_now().saturating_sub(sb.started_s).min(duo::REST_READ_MAX_S);
-                // The kept pose's own line is in the time since it was kept (the window has a minute
-                // to spare), which reads faster than an hour with many folds in it. The kept angle
+                // The kept pose's own line is in the time since it was kept (and a little before:
+                // KEPT_AFTER_POSE_S), which reads faster than an hour with many folds in it. The kept angle
                 // itself confirms nothing: it may be one that was only requested.
                 let since = kept_at.map(|at| unix_now().saturating_sub(at)).filter(|&s| s < up_s);
-                since.into_iter().chain([up_s]).find_map(|secs| {
-                    let log = springboard_log(device, &duo::log_window(secs)).ok()?;
+                let recent = since.map(|s| format!("{}s", s + KEPT_AFTER_POSE_S));
+                recent.into_iter().chain([duo::log_window(up_s)]).find_map(|window| {
+                    let log = springboard_log(device, &window).ok()?;
                     duo::resting_angle(log.lines(), sb.pid)
                 })
             });
