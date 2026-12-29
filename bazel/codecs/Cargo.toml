@@ -1,6 +1,7 @@
 # The crates behind simee's codec features, for Bazel only (docs/bazel.md "The codecs"). Cargo's own build never reads this.
 # crate_universe reads the workspace with default features, where these optional dependencies don't exist. Versions and
 # features are the root Cargo.toml's; Cargo.lock beside this holds the root's versions (scripts/bazel-gen.py checks it).
+# AV1's re_rav1d isn't here: it needs `paste`, which is unmaintained (RUSTSEC-2024-0436), and the audit reads this lockfile.
 [package]
 name = "simee-bazel-codecs"
 version = "0.0.0"
@@ -15,6 +16,5 @@ path = "lib.rs"
 [dependencies]
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
 openh264-sys2 = { version = "0.9", default-features = false }
-re_rav1d = { version = "0.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 rust_h265 = { version = "0.4", default-features = false }
 rusty_vp9 = { version = "0.3", default-features = false }

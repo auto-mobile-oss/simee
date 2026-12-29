@@ -6,7 +6,7 @@ exports_files(["Cargo.toml"])
 simee_binary(
     name = "simee",
     crate_name = "simee",
-    crate_features = ["av1", "hevc", "inspect", "openh264", "tls", "vp9"],
+    crate_features = ["hevc", "inspect", "openh264", "tls", "vp9"],
     deps = [
         "//crates/sim-a11y:simee-a11y",
         "//crates/sim-android:simee-android",

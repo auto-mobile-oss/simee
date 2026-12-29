@@ -118,7 +118,8 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   (`pool_runner`'s busy pool, `launchd_env`'s lock), as they would under `cargo test`.
 - **Integration tests.** Each file of `tests/` is a target, `:test_<name>`, for the crates in `INTEGRATION` in
   `scripts/bazel-gen.py`, which also says what is left to Cargo and why. The check's `cargo test` runs none of them.
-- **The codecs.** The features are those of CI's `linux` job, the codecs included (`CODECS` in the generator). Their crates
+- **The codecs.** The features are those of CI's `linux` job, the codecs included (`CODECS` in the generator), but
+  for AV1: its decoder needs the unmaintained `paste` (RUSTSEC-2024-0436), so only Cargo's jobs test it. Their crates
   are optional dependencies, which crate_universe leaves out, so they come from a manifest of their own,
   `bazel/codecs/Cargo.toml`, at `Cargo.lock`'s versions (`--check` says when they aren't, and what to run).
 - **ffmpeg.** The crates in `FFMPEG` in the generator get ffmpeg and ffprobe on their tests' `PATH`, the build
