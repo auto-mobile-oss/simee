@@ -37,6 +37,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Browsing.kt"),
     include_str!("../app/fixture/Drawing.kt"),
+    include_str!("../app/fixture/Granted.kt"),
     include_str!("../app/fixture/Keeping.kt"),
     include_str!("../app/fixture/Loading.kt"),
     include_str!("../app/fixture/Playing.kt"),
@@ -70,7 +71,11 @@ fn every_native_the_program_declares_is_in_the_c_file() {
         // The two that stay unregistered show what an unregistered native looks like.
         let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
         // These are `emu-elfload`'s.
-        assert_eq!(here, !name.starts_with("missing") && !["loader", "ready", "proc", "threadId", "systemFonts"].contains(&name), "{name}");
+        assert_eq!(
+            here,
+            !name.starts_with("missing") && !["loader", "ready", "proc", "threadId", "systemFonts", "activities"].contains(&name),
+            "{name}"
+        );
     }
 }
 
@@ -193,6 +198,7 @@ echo '{"event":"done"}' >> "$R"
             apk: &apk,
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
+            grant: &[],
             strict: Some("service a.B.c\n"),
             live: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
@@ -272,6 +278,7 @@ cat > /dev/null
             apk: &signed_app(&dir),
             activity: None,
             steps: &[],
+            grant: &[],
             strict: None,
             live: Some(Live { socket: &theirs, token: "t0" }),
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },

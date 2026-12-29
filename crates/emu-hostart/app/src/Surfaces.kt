@@ -32,9 +32,17 @@ object Surfaces {
   @Synchronized
   private fun make(width: Int, height: Int, format: Int): Long {
     last++
-    all[last] = Window(width, height, format)
+    all[last] = Window(width, height, ofPixels(format))
     return last
   }
+
+  /** The format of the pixels, for what a window says of itself: that it lets others show through, or not. */
+  private fun ofPixels(format: Int) =
+    when (format) {
+      PixelFormat.TRANSLUCENT, PixelFormat.TRANSPARENT -> PixelFormat.RGBA_8888
+      PixelFormat.OPAQUE -> PixelFormat.RGBX_8888
+      else -> format
+    }
 
   @Synchronized private fun of(id: Long) = all[id]
 
@@ -175,7 +183,7 @@ object Surfaces {
     synchronized(w) {
       w.width = width.toInt()
       w.height = height.toInt()
-      w.format = format
+      w.format = ofPixels(format)
     }
   }
 

@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that sends PendingIntents (Asking.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one with a media session (Playing.kt) and one that finds a content provider (Sharing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
+<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that sends PendingIntents (Asking.kt), one that asks for a permission of the settings (Granted.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one that draws by itself (Drawing.kt) and its native kin (drawing.c), one with a media session (Playing.kt) and one that finds a content provider (Sharing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="simee.fixture.broadcasts">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.BROADCAST_STICKY" />
+  <uses-permission android:name="android.permission.CAMERA" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <application android:label="Broadcasts">
     <uses-library android:name="org.apache.http.legacy" android:required="false" />
@@ -18,6 +20,10 @@
     <activity android:name=".Asking" android:exported="true" />
     <activity android:name=".Browsing" android:exported="true" />
     <activity android:name=".Drawing" android:exported="true" />
+    <activity android:name="android.app.NativeActivity" android:exported="true">
+      <meta-data android:name="android.app.lib_name" android:value="drawing" />
+    </activity>
+    <activity android:name=".Granted" android:exported="true" />
     <activity android:name=".Keeping" android:exported="true" />
     <activity android:name=".Loading" android:exported="true" />
     <activity android:name=".Playing" android:exported="true" />

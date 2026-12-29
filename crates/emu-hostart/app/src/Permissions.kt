@@ -4,6 +4,7 @@ package simee.host
 import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 import android.content.pm.permission.SplitPermissionInfoParcelable
+import android.provider.Settings
 import java.io.File
 import org.xmlpull.v1.XmlPullParser
 
@@ -45,6 +46,23 @@ class Permissions(resources: File) {
     return IntArray(names.size) { check(names[it]) }
   }
 
+  /** Whether it is one the user gives in the settings, on a screen of its own: all files, drawing over other apps. Only [operation] says it is given. */
+  private fun special(name: String) = info(name)?.let { it.protectionFlags and PermissionInfo.PROTECTION_FLAG_APPOP != 0 } == true
+
+  /** The run was asked to start with these given. */
+  @Synchronized
+  fun give(names: List<String>) {
+    for (n in names) {
+      require(n in app!!.requested) { "`grant` names $n, which the app's manifest doesn't ask for" }
+      require(has(n) || dangerous(n) || special(n)) { "`grant` names $n, which no user can give" }
+      allowed += n
+    }
+  }
+
+  /** The app opens the settings' screen for one, and the user gives it there. Its name, or null for another screen. */
+  @Synchronized
+  fun askSettings(action: String?): String? = SCREENS[action]?.takeIf { it in app!!.requested && special(it) }?.also { allowed += it }
+
   /** The roles the user has given the app, by asking for them: that it is the phone's app for messages, say. */
   private val held = HashSet<String>()
 
@@ -62,11 +80,15 @@ class Permissions(resources: File) {
 
   private fun checkOf(pkg: Any?, name: Any?) = if (pkg == app?.name) check(name) else PackageManager.PERMISSION_DENIED
 
-  /** What the app-ops manager says of an operation of the app's: allowed (0) or ignored (1) as the permission the user gives for it, or what
-   * a phone starts with, often 3: to be decided by a permission no app gets, as for all files or drawing over others. */
+  /** What the app-ops manager says of an operation of the app's: allowed (0) or ignored (1) as the permission the user gives for it, or until
+   * it is given what a phone starts with, often 3: to be decided by a permission, as for all files or drawing over others. */
   fun operation(code: Int): Int {
     val asked = android.app.AppOpsManager.opToPermission(code)
-    return if (asked != null && dangerous(asked)) (if (has(asked)) 0 else 1) else android.app.AppOpsManager.opToDefaultMode(code)
+    return when {
+      asked != null && dangerous(asked) -> if (has(asked)) 0 else 1
+      asked != null && synchronized(this) { asked in allowed } -> 0
+      else -> android.app.AppOpsManager.opToDefaultMode(code)
+    }
   }
 
   /** The activity manager's, for this app's process and for the system's. */
@@ -141,6 +163,18 @@ class Permissions(resources: File) {
     }
   }
 }
+
+/** The settings' screens with one switch for the app, and the permission it gives. */
+private val SCREENS =
+  mapOf(
+    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION to "android.permission.MANAGE_EXTERNAL_STORAGE",
+    Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION to "android.permission.MANAGE_EXTERNAL_STORAGE",
+    Settings.ACTION_MANAGE_WRITE_SETTINGS to "android.permission.WRITE_SETTINGS",
+    Settings.ACTION_MANAGE_OVERLAY_PERMISSION to "android.permission.SYSTEM_ALERT_WINDOW",
+    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES to "android.permission.REQUEST_INSTALL_PACKAGES",
+    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM to "android.permission.SCHEDULE_EXACT_ALARM",
+    Settings.ACTION_REQUEST_MANAGE_MEDIA to "android.permission.MANAGE_MEDIA",
+  )
 
 /** The roles a phone has for an app the user picks, read from one with Android 16. */
 private val ROLES =

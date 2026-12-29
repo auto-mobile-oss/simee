@@ -348,7 +348,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "timeout_s" if method == "build_app" => Int,
         // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
         "apk" | "activity" | "system_image" if method == "host_app" => Str,
-        "steps" if method == "host_app" => Strings,
+        "steps" | "grant" if method == "host_app" => Strings,
         "strict" | "install" | "sandbox" if method == "host_app" => Bool,
         "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.

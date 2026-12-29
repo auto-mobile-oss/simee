@@ -230,12 +230,8 @@ pub unsafe extern "C" fn lock(w: &Window, to: *mut Buffer, dirty: *mut Rect) -> 
 
 /// The part of `r` in `all`, or `all` when there is none.
 pub fn within(r: Rect, all: Rect) -> Rect {
-    let part = Rect {
-        left: r.left.max(all.left),
-        top: r.top.max(all.top),
-        right: r.right.min(all.right),
-        bottom: r.bottom.min(all.bottom),
-    };
+    let part =
+        Rect { left: r.left.max(all.left), top: r.top.max(all.top), right: r.right.min(all.right), bottom: r.bottom.min(all.bottom) };
     if part.left < part.right && part.top < part.bottom { part } else { all }
 }
 

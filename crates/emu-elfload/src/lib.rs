@@ -72,6 +72,7 @@ mod quad;
 mod wide;
 
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg_attr(not(in_process), allow(dead_code))]
 mod activity;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod android;
