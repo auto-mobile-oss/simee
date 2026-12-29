@@ -35,6 +35,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/keep.txt"),
     include_str!("../app/fixture/Apart.kt"),
     include_str!("../app/fixture/Asking.kt"),
+    include_str!("../app/fixture/Back.kt"),
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Browsing.kt"),
     include_str!("../app/fixture/Drawing.kt"),

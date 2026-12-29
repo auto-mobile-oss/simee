@@ -174,7 +174,8 @@ on the network and a native library that doesn't load here always make a run ine
 - A `PendingIntent` is kept and sent as on a phone (immutable, one shot, changed, canceled) as long as the app or a library in it
   sends it. The ones it hands to an alarm, a notification or a widget are never sent, as nothing here sends them.
 - An app gets the behavior of the version of Android it is built for (`targetSdkVersion`), from the lists in the system image
-  that a phone goes by.
+  that a phone goes by. Back goes to its `OnBackInvokedCallback`s when it is built for Android 16, or when its manifest says so
+  (`android:enableOnBackInvokedCallback`), and to `onBackPressed` otherwise.
 - The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader.
 - On a Mac with simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1,
   as Flutter apps do. The renderer's ANGLE and SwiftShader draw it on the CPU, inside the sandbox, so the app reaches no GPU, and a heavy scene

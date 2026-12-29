@@ -380,6 +380,27 @@ fn an_app_draws_in_its_own_surfaces() {
     assert!(shows(&shot, (540, 1200), [0, 0, 255]), "the window is blue");
 }
 
+/// Back in an app built for Android 16, as on its emulator: an `OnBackInvokedCallback` gets it, then the screen ends, and
+/// `onBackPressed` is only for a screen whose manifest entry says so.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn back_goes_where_the_manifest_says() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-back");
+    let apk = dir.join("back.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    let after = |activity: &str| {
+        let (passed, v) =
+            host_app(&[apk, "--activity", activity, "--step", "back", "--step", "observe", "--step", "back", "--step", "observe"]);
+        assert!(passed, "{v:#}");
+        [1, 3].map(|i| v["steps"][i]["texts"].as_array().expect("texts").iter().filter_map(Value::as_str).collect::<Vec<_>>().join("|"))
+    };
+    assert_eq!(after("simee.fixture.broadcasts.BackLast"), ["Back: open\ninvoked", "last"]);
+    assert_eq!(after("simee.fixture.broadcasts.BackOff"), ["BackOff: open\npressed", "BackOff: open\npressed\npressed"]);
+}
+
 /// A library that draws in its window with OpenGL ES: functions of each kind of call, and the picture the right way up.
 /// An app's native libraries load on a Mac only so far.
 #[cfg(target_os = "macos")]
