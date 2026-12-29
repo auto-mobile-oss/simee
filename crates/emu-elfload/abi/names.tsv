@@ -327,18 +327,18 @@ ATrace_isEnabled	ours	no	-	read	Android-only functions; process.rs
 ATrace_setCounter	ours	no	-	read	Android-only functions; process.rs
 kill	same	yes	#signal	measured	
 pthread_kill	same	yes	#signal pthread_t	measured	
-pthread_sigmask	struct	yes	sigset_t	measured	differs: sigset_t
+pthread_sigmask	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
 raise	same	yes	#signal	measured	
-sigaction	shim	yes	sigaction sigset_t #sigflag #signal	measured	installs a handler through ART's chain (signals.rs); sigaction and sigset_t differ
-sigaddset	struct	yes	sigset_t	measured	differs: sigset_t
+sigaction	shim	yes	sigaction sigset_t #sigflag #signal	measured	sigaction and sigset_t differ; signal.rs converts around the process's sigaction (libsigchain's, when ART has it first) and passes the kernel's frame to the handler: sigaction.cpp (Android 16)
+sigaddset	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
 sigaltstack	same	yes	stack_t #sigflag	measured	
-sigdelset	struct	yes	sigset_t	measured	differs: sigset_t
-sigemptyset	struct	yes	sigset_t	measured	differs: sigset_t
-sigfillset	struct	yes	sigset_t	measured	differs: sigset_t
-sigismember	struct	yes	sigset_t	measured	differs: sigset_t
-signal	shim	yes	#signal	measured	installs a handler: ART's own come first (signals.rs), so the call is made here
-sigprocmask	struct	yes	sigset_t	measured	differs: sigset_t
-sigwait	struct	yes	sigset_t #signal	measured	differs: sigset_t
+sigdelset	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+sigemptyset	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+sigfillset	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+sigismember	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+signal	shim	yes	#signal	measured	bionic signal.cpp: sigaction with SA_RESTART and an empty mask (signal.rs), the old handler or SIG_ERR
+sigprocmask	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+sigwait	struct	yes	sigset_t #signal	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
 tgkill	same	yes	#signal	measured	
 uname	same	yes	utsname	measured	
 inotify_add_watch	same	yes	inotify_event #event	measured	

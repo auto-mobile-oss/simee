@@ -199,7 +199,10 @@ fn sysconf_takes_bionics_numbers() {
         // The most of a megabyte-sized stack's quarter and 128 KB, and at most 6 MB.
         assert_eq!(sc(0x00), (limit(3) / 4).min(6 << 20).max(131_072));
         // Constants of bionic's headers, where glibc's numbers 0x09, 0x26 and the rest mean other things.
-        assert_eq!([sc(0x09), sc(0x26), sc(0x47), sc(0x48), sc(0x4c), sc(0x64), sc(0x19)], [2048, 1024, 1024, 1024, 16384, 200_809, 200_809]);
+        assert_eq!(
+            [sc(0x09), sc(0x26), sc(0x47), sc(0x48), sc(0x4c), sc(0x64), sc(0x19)],
+            [2048, 1024, 1024, 1024, 16384, 200_809, 200_809]
+        );
         assert_eq!([sc(0x0a), sc(0x0c), sc(0x49), sc(0x4e), sc(0x6f), sc(0x4b), sc(0x4a)], [65536, 128, 256, 32, 255, 128, 4]);
         assert_eq!([sc(0x1b), sc(0x25), sc(0x36), sc(0x34), sc(0x9e)], [20, i64::MAX, 0x3fff_ffff, 32, 65]);
         // A feature bionic doesn't have is -1 and leaves `errno`.
@@ -231,4 +234,303 @@ fn sysconf_refuses_a_number_bionic_has_no_answer_for() {
 unsafe extern "C" {
     #[link_name = "__errno_location"]
     fn libc_errno() -> *mut c_int;
+}
+
+// Signals. Android's numbers are Linux's, so SIGUSR1 is 10 and SIGUSR2 12 on both sides.
+
+const SIGUSR1: c_int = 10;
+const SIGUSR2: c_int = 12;
+const SA_SIGINFO: c_int = 4;
+const SA_RESTORER: c_int = 0x0400_0000;
+const SA_RESTART: c_int = 0x1000_0000;
+const SA_RESETHAND: c_int = i32::MIN;
+const SIG_ERR: usize = usize::MAX;
+
+/// Android's `struct sigaction` (x86-64): flags, handler, a one-word mask, restorer; 32 bytes, between guards.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Action {
+    flags: c_int,
+    handler: usize,
+    mask: u64,
+    restorer: usize,
+}
+
+#[repr(C, align(8))]
+struct Between<T> {
+    before: [u8; 64],
+    value: T,
+    after: [u8; 64],
+}
+
+impl<T> Between<T> {
+    fn new(value: T) -> Self {
+        Between { before: [GUARD; 64], value, after: [GUARD; 64] }
+    }
+    fn intact(&self) {
+        assert_eq!((self.before, self.after), ([GUARD; 64], [GUARD; 64]), "something wrote outside the object");
+    }
+}
+
+const _: () = assert!(size_of::<Action>() == 32);
+
+/// The handler, as the address a library passes.
+fn handler() -> usize {
+    record as *const () as usize
+}
+
+/// Handlers and `CALLS` are the process's: one test of signals at a time.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn one() -> std::sync::MutexGuard<'static, ()> {
+    ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+type Sigaction = unsafe extern "C" fn(c_int, *const Action, *mut Action) -> c_int;
+type Mask = unsafe extern "C" fn(c_int, *const u64, *mut u64) -> c_int;
+type Signal = unsafe extern "C" fn(c_int, usize) -> usize;
+type Raise = unsafe extern "C" fn(c_int) -> c_int;
+
+static CALLS: AtomicU32 = AtomicU32::new(0);
+static SEEN: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+
+/// What the handler saw: the number it got, `si_signo`, `si_code`, and in `ucontext_t` the program counter, the stack
+/// pointer, and the mask in force inside the handler.
+extern "C" fn record(n: c_int, info: *const [i32; 4], context: *const u8) {
+    // SAFETY: the kernel's `siginfo_t` and `ucontext_t`, which Android's layouts are for x86-64: `uc_mcontext` at 40,
+    // its `rsp` and `rip` at 15 and 16 of the registers; `uc_sigmask` at 296.
+    unsafe {
+        let (signo, code) = ((*info)[0], (*info)[2]);
+        let (rsp, rip) = (context.add(40 + 15 * 8).cast::<u64>().read(), context.add(40 + 16 * 8).cast::<u64>().read());
+        let saved = context.add(296).cast::<u64>().read();
+        SEEN[0].store(n as u32, Ordering::SeqCst);
+        SEEN[1].store(signo as u32, Ordering::SeqCst);
+        SEEN[2].store(code as u32, Ordering::SeqCst);
+        SEEN[3].store(u32::from(rsp != 0 && rip != 0), Ordering::SeqCst);
+        SEEN[4].store(saved as u32, Ordering::SeqCst);
+        let mut inside = 0u64;
+        let mask = f!(c"pthread_sigmask", Mask);
+        mask(0, std::ptr::null(), &mut inside);
+        SEEN[5].store(inside as u32, Ordering::SeqCst);
+    }
+    CALLS.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test]
+fn a_handler_gets_the_number_and_the_kernels_fields_and_the_old_action_reads_back() {
+    let _one = one();
+    let (new, mut old) = (
+        Between::new(Action { flags: SA_SIGINFO | SA_RESTART, handler: handler(), mask: 1 << (SIGUSR2 - 1), restorer: 0 }),
+        Between::new(Action { flags: 7, handler: 7, mask: 7, restorer: 7 }),
+    );
+    // SAFETY: the library's functions on objects of Android's layout.
+    unsafe {
+        let (sigaction, raise) = (f!(c"sigaction", Sigaction), f!(c"raise", Raise));
+        assert_eq!(sigaction(SIGUSR1, &new.value, &mut old.value), 0);
+        // What was there: the default, nothing asked, and all 32 bytes of it answered.
+        assert_eq!((old.value.handler, old.value.mask, old.value.flags & !SA_RESTORER), (0, 0, 0));
+        assert_eq!(raise(SIGUSR1), 0);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        let seen: Vec<u32> = SEEN.iter().map(|s| s.load(Ordering::SeqCst)).collect();
+        assert_eq!(seen[..3], [SIGUSR1 as u32, SIGUSR1 as u32, (-6i32) as u32], "number, si_signo, SI_TKILL");
+        assert_eq!(seen[3], 1, "the registers of the frame are there");
+        assert_eq!(seen[4], 0, "the mask the thread had before the signal");
+        // Inside, the signal itself and the action's mask are blocked.
+        assert_eq!(u64::from(seen[5]), 1 << (SIGUSR1 - 1) | 1 << (SIGUSR2 - 1));
+        // Read back, with nothing new: what was asked, and the restorer the host supplies.
+        let mut again = Between::new(Action { flags: 0, handler: 0, mask: 0, restorer: 0 });
+        assert_eq!(sigaction(SIGUSR1, std::ptr::null(), &mut again.value), 0);
+        assert_eq!(
+            (again.value.flags & !SA_RESTORER, again.value.handler, again.value.mask),
+            (SA_SIGINFO | SA_RESTART, handler(), 1 << (SIGUSR2 - 1))
+        );
+        again.intact();
+        // Put the old action back, as a library that saved it does: the default again.
+        let mut last = Between::new(new.value);
+        assert_eq!(sigaction(SIGUSR1, &old.value, &mut last.value), 0);
+        assert_eq!(last.value.handler, handler());
+        assert_eq!(sigaction(SIGUSR1, std::ptr::null(), &mut again.value), 0);
+        assert_eq!(again.value.handler, 0);
+        // A number that is none, and the two that can't be handled.
+        for n in [0, 65, -1, 9, 19] {
+            assert_eq!((sigaction(n, &new.value, std::ptr::null_mut()), errno()), (-1, EINVAL), "{n}");
+        }
+        new.intact();
+        old.intact();
+    }
+}
+
+#[test]
+fn a_blocked_signal_is_held_back_and_comes_when_it_is_unblocked() {
+    let _one = one();
+    let mut had = Between::new(0xffffu64);
+    let mut now = Between::new(0u64);
+    let one = 1u64 << (SIGUSR1 - 1);
+    CALLS.store(0, Ordering::SeqCst);
+    // SAFETY: as above.
+    unsafe {
+        let (sigaction, raise, sigprocmask) = (f!(c"sigaction", Sigaction), f!(c"raise", Raise), f!(c"sigprocmask", Mask));
+        let pthread_sigmask = f!(c"pthread_sigmask", Mask);
+        let new = Action { flags: SA_SIGINFO, handler: handler(), mask: 0, restorer: 0 };
+        assert_eq!(sigaction(SIGUSR1, &new, std::ptr::null_mut()), 0);
+        assert_eq!(sigprocmask(0, &one, &mut had.value), 0);
+        assert_eq!(had.value, 0, "nothing was blocked");
+        assert_eq!(raise(SIGUSR1), 0);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0, "a blocked signal waits");
+        assert_eq!(pthread_sigmask(0, std::ptr::null(), &mut now.value), 0);
+        assert_eq!(now.value, one);
+        // `how` is not looked at without a set, and is when there is one.
+        assert_eq!(sigprocmask(77, std::ptr::null(), &mut now.value), 0);
+        assert_eq!((sigprocmask(77, &one, std::ptr::null_mut()), errno()), (-1, EINVAL));
+        // `pthread_sigmask` answers the error and leaves `errno`.
+        *libc_errno() = 0;
+        assert_eq!((pthread_sigmask(77, &one, std::ptr::null_mut()), errno()), (EINVAL, 0));
+        assert_eq!(pthread_sigmask(1, &one, &mut had.value), 0);
+        assert_eq!(had.value, one);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "unblocking delivers it");
+        // Set the mask outright.
+        let two = 1u64 << (SIGUSR2 - 1);
+        assert_eq!(pthread_sigmask(2, &two, std::ptr::null_mut()), 0);
+        assert_eq!(pthread_sigmask(2, &0, &mut now.value), 0);
+        assert_eq!(now.value, two);
+    }
+    had.intact();
+    now.intact();
+}
+
+#[test]
+fn bionic_does_not_let_a_library_block_what_it_reserves() {
+    let mut now = Between::new(0u64);
+    // Real-time signals 34 to 41 (bionic's 3 to 9 above its 32) stay unblocked, whatever the library asks.
+    let asked: u64 = (34..=41).fold(1 << (SIGUSR1 - 1), |all, n| all | 1 << (n - 1));
+    // SAFETY: as above.
+    unsafe {
+        let mask = f!(c"pthread_sigmask", Mask);
+        assert_eq!(mask(2, &asked, std::ptr::null_mut()), 0);
+        assert_eq!(mask(0, std::ptr::null(), &mut now.value), 0);
+        assert_eq!(now.value, 1 << (SIGUSR1 - 1));
+        // Unblocking one of them removes nothing and a block of it adds nothing.
+        assert_eq!(mask(2, &0, std::ptr::null_mut()), 0);
+    }
+    now.intact();
+}
+
+#[test]
+fn signal_is_sigaction_with_restart_and_answers_the_old_handler() {
+    let _one = one();
+    // SAFETY: as above.
+    unsafe {
+        let (signal, sigaction) = (f!(c"signal", Signal), f!(c"sigaction", Sigaction));
+        assert_eq!(signal(SIGUSR2, handler()), 0, "the default");
+        assert_eq!(signal(SIGUSR2, 1), handler());
+        assert_eq!(signal(SIGUSR2, 0), 1, "ignored");
+        let mut now = Between::new(Action { flags: 0, handler: 9, mask: 9, restorer: 9 });
+        assert_eq!(signal(SIGUSR2, handler()), 0);
+        assert_eq!(sigaction(SIGUSR2, std::ptr::null(), &mut now.value), 0);
+        assert_eq!((now.value.flags & !SA_RESTORER, now.value.mask), (SA_RESTART, 0));
+        now.intact();
+        assert_eq!((signal(9, handler()), errno()), (SIG_ERR, EINVAL));
+        assert_eq!((signal(0, handler()), errno()), (SIG_ERR, EINVAL));
+    }
+}
+
+#[test]
+fn a_handler_that_resets_itself_is_called_once() {
+    let _one = one();
+    CALLS.store(0, Ordering::SeqCst);
+    // SAFETY: as above.
+    unsafe {
+        let (sigaction, raise) = (f!(c"sigaction", Sigaction), f!(c"raise", Raise));
+        let new = Action { flags: SA_SIGINFO | SA_RESETHAND, handler: handler(), mask: 0, restorer: 0 };
+        assert_eq!(sigaction(SIGUSR1, &new, std::ptr::null_mut()), 0);
+        assert_eq!(raise(SIGUSR1), 0);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        let mut now = Action { flags: 1, handler: 1, mask: 1, restorer: 1 };
+        assert_eq!(sigaction(SIGUSR1, std::ptr::null(), &mut now), 0);
+        assert_eq!(now.handler, 0, "back to the default");
+    }
+}
+
+type Set = unsafe extern "C" fn(*mut u64) -> c_int;
+type SetAt = unsafe extern "C" fn(*mut u64, c_int) -> c_int;
+type IsMember = unsafe extern "C" fn(*const u64, c_int) -> c_int;
+
+/// Android's `sigset_t` is one word: glibc's functions would write 128 bytes.
+#[test]
+fn a_signal_set_is_eight_bytes() {
+    let mut set = Between::new(0x1234u64);
+    // SAFETY: as above.
+    unsafe {
+        let (empty, fill) = (f!(c"sigemptyset", Set), f!(c"sigfillset", Set));
+        let (add, del, is) = (f!(c"sigaddset", SetAt), f!(c"sigdelset", SetAt), f!(c"sigismember", IsMember));
+        assert_eq!(fill(&mut set.value), 0);
+        assert_eq!(set.value, u64::MAX);
+        assert_eq!(empty(&mut set.value), 0);
+        assert_eq!(set.value, 0);
+        assert_eq!([add(&mut set.value, 1), add(&mut set.value, 64), add(&mut set.value, 10)], [0, 0, 0]);
+        assert_eq!(set.value, 1 | 1 << 63 | 1 << 9);
+        assert_eq!([is(&set.value, 10), is(&set.value, 11), is(&set.value, 64)], [1, 0, 1]);
+        assert_eq!(del(&mut set.value, 10), 0);
+        assert_eq!(set.value, 1 | 1 << 63);
+        for n in [0, 65, -3] {
+            assert_eq!([add(&mut set.value, n), del(&mut set.value, n), is(&set.value, n)], [-1; 3]);
+            assert_eq!(errno(), EINVAL);
+        }
+        assert_eq!((add(std::ptr::null_mut(), 1), errno()), (-1, EINVAL));
+        assert_eq!((empty(std::ptr::null_mut()), errno()), (-1, EINVAL));
+    }
+    set.intact();
+}
+
+#[test]
+fn sigwait_takes_a_blocked_signal_and_answers_its_number() {
+    let _one = one();
+    let one = 1u64 << (SIGUSR2 - 1);
+    let mut got = -1;
+    // SAFETY: as above.
+    unsafe {
+        let (mask, raise) = (f!(c"pthread_sigmask", Mask), f!(c"raise", Raise));
+        let wait = f!(c"sigwait", unsafe extern "C" fn(*const u64, *mut c_int) -> c_int);
+        assert_eq!(mask(0, &one, std::ptr::null_mut()), 0);
+        assert_eq!(raise(SIGUSR2), 0);
+        assert_eq!((wait(&one, &mut got), got), (0, SIGUSR2));
+    }
+}
+
+/// Runs this test again in a process of its own, which must end the way a library that asks for what the host doesn't
+/// do: with 97, naming `what`.
+fn ends(test: &str, what: &str) -> bool {
+    if std::env::var_os("SIMEE_CHILD").is_some() {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("tests::c_functions::{test}"), "--nocapture"])
+        .env("SIMEE_CHILD", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(97) && said.contains(what), "{:?}: {said}", out.status);
+    false
+}
+
+#[test]
+fn a_flag_the_host_does_not_have_ends_the_run_naming_it() {
+    if !ends("a_flag_the_host_does_not_have_ends_the_run_naming_it", "sigaction: the flags") {
+        return;
+    }
+    let new = Action { flags: 0x0000_0200, handler: handler(), mask: 0, restorer: 0 };
+    // SAFETY: as above.
+    unsafe { f!(c"sigaction", Sigaction)(SIGUSR1, &new, std::ptr::null_mut()) };
+    unreachable!("the run ends");
+}
+
+#[test]
+fn a_signal_glibc_keeps_for_itself_ends_the_run_naming_it() {
+    if !ends("a_signal_glibc_keeps_for_itself_ends_the_run_naming_it", "sigaction: the signal 32") {
+        return;
+    }
+    let new = Action { flags: SA_SIGINFO, handler: handler(), mask: 0, restorer: 0 };
+    // SAFETY: as above.
+    unsafe { f!(c"sigaction", Sigaction)(32, &new, std::ptr::null_mut()) };
+    unreachable!("the run ends");
 }

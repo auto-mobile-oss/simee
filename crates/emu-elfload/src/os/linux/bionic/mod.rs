@@ -24,6 +24,7 @@ pub(crate) mod java;
 mod log;
 mod printf;
 mod sem;
+mod signal;
 mod stdio;
 mod sysconf;
 pub(crate) mod threads;
@@ -97,7 +98,7 @@ fn written(name: &[u8]) -> Option<u64> {
             match name { $($name => $what as *const () as u64,)* _ => return crate::ndk::find(name) }
         };
     }
-    use {crate::dl as d, files as o, log as l, printf as f, sem as m, stdio as s, sysconf as c, threads as p};
+    use {crate::dl as d, files as o, log as l, printf as f, sem as m, signal as g, stdio as s, sysconf as c, threads as p};
     // glibc's `__errno_location` answers what `__errno` does: the address of the thread's `errno`.
     if name == b"__errno" {
         return sys::symbol(c"__errno_location").map(|at| at as u64);
@@ -146,6 +147,9 @@ fn written(name: &[u8]) -> Option<u64> {
         b"pthread_rwlock_tryrdlock" => p::rwlock_tryrdlock, b"pthread_rwlock_trywrlock" => p::rwlock_trywrlock,
         b"pthread_rwlock_unlock" => p::rwlock_unlock, b"pthread_rwlock_wrlock" => p::rwlock_wrlock,
         b"sysconf" => c::sysconf,
+        b"sigaction" => g::sigaction, b"signal" => g::signal, b"sigprocmask" => g::sigprocmask, b"pthread_sigmask" => g::pthread_sigmask,
+        b"sigaddset" => g::sigaddset, b"sigdelset" => g::sigdelset, b"sigemptyset" => g::sigemptyset, b"sigfillset" => g::sigfillset,
+        b"sigismember" => g::sigismember, b"sigwait" => g::sigwait,
         b"sem_destroy" => m::sem_destroy, b"sem_getvalue" => m::sem_getvalue, b"sem_init" => m::sem_init, b"sem_post" => m::sem_post,
         b"sem_timedwait" => m::sem_timedwait, b"sem_trywait" => m::sem_trywait, b"sem_wait" => m::sem_wait,
     })
