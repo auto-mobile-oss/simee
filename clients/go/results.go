@@ -835,16 +835,17 @@ type Body struct {
 
 // BootManyResult is part of a result.
 type BootManyResult struct {
-	Admission   *Admission                  `json:"admission,omitzero"`
-	AllS        float64                     `json:"all_s"`
-	Canceled    *bool                       `json:"canceled,omitzero"`
-	Cloned      []BootManyResultClonedItem  `json:"cloned,omitzero"`
-	Concurrency float64                     `json:"concurrency"`
-	Devices     []BootManyResultDevicesItem `json:"devices"`
-	Failed      float64                     `json:"failed"`
-	Pacing      *Pacing                     `json:"pacing,omitzero"`
-	Parked      *float64                    `json:"parked,omitzero"`
-	Unsettled   float64                     `json:"unsettled"`
+	Admission      *Admission                  `json:"admission,omitzero"`
+	AllS           float64                     `json:"all_s"`
+	Canceled       *bool                       `json:"canceled,omitzero"`
+	Cloned         []BootManyResultClonedItem  `json:"cloned,omitzero"`
+	Concurrency    float64                     `json:"concurrency"`
+	ConcurrencyWhy *string                     `json:"concurrency_why,omitzero"`
+	Devices        []BootManyResultDevicesItem `json:"devices"`
+	Failed         float64                     `json:"failed"`
+	Pacing         *Pacing                     `json:"pacing,omitzero"`
+	Parked         *float64                    `json:"parked,omitzero"`
+	Unsettled      float64                     `json:"unsettled"`
 }
 
 // BootManyResultClonedItem is part of a result.
