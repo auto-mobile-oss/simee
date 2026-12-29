@@ -175,7 +175,7 @@ With 16 KiB pages (`google_apis_ps16k` of API 37.2, 36.1, 36 and 35, the same bu
 A line of a stack trace is four such stops. On API 31 and later, when there is a log stream, emu gives the guest a plain virtio port, number 11, and changes the service's line in
 `/vendor/etc/init/hw/init.ranchu.rc` to write there. The port takes an entry of any number of lines whole, and nothing waits for it. The new line has the path of the modem's port, which the guest
 publishes, with a `1` after it; where that isn't published it is `/dev/hvc1` again. It takes its room from the file's comments, and an image whose file can't be read or has another line keeps it (`emu_avd::log_port`). `EMU_GUEST_LOG=stock` turns it off.
-On x86_64 Linux without a GPU, a new API 36 `google_apis` device is quiet 1.2 s sooner after its boot and costs emu 4.5 CPU-seconds less in its first 40 s,
+On x86_64 Linux without a GPU, a new API 36 `google_apis` device is quiet 1.2 s sooner after its boot (14.3 s instead of 15.5) and costs emu 4.5 CPU-seconds less in its first 40 s (59.0 instead of 63.5), on average,
 close to what it saves to keep no log at all ([benchmarks.md](benchmarks.md#linux-with-kvm-the-guests-log-through-a-port-2720)). A Mac isn't measured.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
@@ -3611,7 +3611,7 @@ dexopt doesn't run in the tail), the media provider under 0.35 CPU-s, no package
 loaded Linux host and an older build.
 
 **On x86_64 Linux without a GPU** (2026-12-28, GitHub's `ubuntu-24.04` runners with KVM, API 36 `google_apis`, 4 vCPUs, 720x1280, each arm a new clone of a golden in every
-round; quiet: emu under half a core over the next 4 s). With 2 GB and the log as it was, emu is quiet a median 12.9 s after `boot_completed`. Paired changes with twice
+round; quiet: emu under half a core over the next 4 s). With 2 GB and the log as it was, emu is quiet 13.1 s after `boot_completed` on average. Means of the changes paired by round, with twice
 their standard error, 63 rounds on 6 runners ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52404475773)):
 
 | Change | Quiet, s | emu's CPU in the first 40 s, CPU-s |

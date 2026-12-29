@@ -1920,16 +1920,22 @@ pair was dropped. "Quiet" is when emu uses under half a core over the next 4 s.
 [Run 52421030032](https://github.com/auto-mobile-oss/simee/actions/runs/52421030032), by `scripts/ci/post-boot-arms.sh` on branch `bench/log-port`, which is not
 merged.
 
-| Measure | Terminal | Port | Change (95% interval) | Pairs |
-| --- | --- | --- | --- | --- |
-| Start to `boot_completed`, s | 6.20 | 6.10 | -1.8% (-2.2 to -1.4) | 92 |
-| `boot_completed` to quiet, s | 16.55 | 13.96 | -7.4% (-9.1 to -5.8) | 92 |
-| emu's CPU, first 40 s after the boot, CPU-s | 61.4 | 54.6 | -7.0% (-8.3 to -5.7) | 92 |
-| The guest's processes, same 40 s, CPU-s | 48.1 | 43.2 | -8.3% (-9.7 to -6.8) | 92 |
-| The guest's `logcat`, same 40 s, CPU-s | 3.60 | 0.22 | -94% (-94.3 to -93.9) | 92 |
-| lavapipe's drawing threads, same 40 s, CPU-s | 6.04 | 5.80 | no clear change (-2.0 to +6.5) | 92 |
+| Measure | Terminal, mean | Port, mean | Change (95% interval) | Medians | Pairs |
+| --- | --- | --- | --- | --- | --- |
+| Start to `boot_completed`, s | 6.82 | 6.69 | -1.8% (-2.2 to -1.4) | 6.20, 6.10 | 92 |
+| `boot_completed` to quiet, s | 15.46 | 14.30 | -7.4% (-9.1 to -5.8) | 16.55, 13.96 | 92 |
+| emu's CPU, first 40 s after the boot, CPU-s | 63.5 | 59.0 | -7.0% (-8.3 to -5.7) | 61.4, 54.6 | 92 |
+| The guest's processes, same 40 s, CPU-s | 50.1 | 45.9 | -8.3% (-9.7 to -6.8) | 48.1, 43.2 | 92 |
+| The guest's `logcat`, same 40 s, CPU-s | 3.78 | 0.22 | -94% (-94.3 to -93.9) | 3.60, 0.22 | 92 |
+| lavapipe's drawing threads, same 40 s, CPU-s | 6.77 | 6.81 | no clear change (-2.0 to +6.5) | 6.04, 5.80 | 92 |
 
-With no log at all, the time to quiet changed by -8.8% (-10.4 to -7.3) and emu's CPU by -7.9% (-9.0 to -6.8).
+The change is the mean of the 92 changes, each between two boots of the same round on the same runner. Don't work it out from the medians, which are each
+column's own: the runners are of a slower and a faster kind (quiet after about 17 to 18 s or 12 to 13 s), and a median over both falls in the gap between them,
+where a small change moves it far. The means don't have that problem and agree with the change. On each runner alone, the port was quiet sooner by 0.6 to 2.0 s
+on average, and used 3.4 to 5.8 CPU-s less.
+
+With no log at all, by the same calculation, the time to quiet changed by -8.8% (-10.4 to -7.3; means 15.46 and 14.09 s) and emu's CPU by -7.9% (-9.0 to -6.8;
+63.5 and 58.4 CPU-s).
 
 ### Linux with KVM: Android's graphics driver sleeps while it waits (#5470)
 
