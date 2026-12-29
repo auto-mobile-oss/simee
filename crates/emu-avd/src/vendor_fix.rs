@@ -118,7 +118,7 @@ pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFi
         for fix in fixes {
             let Some(contents) = found(fix.path, fs.read(fix.path))? else { continue };
             let Some(edits) = vendor_fix::edits(fix, &contents) else { continue };
-            out.add(base, fs, fix.path, &edits)?;
+            out.add(base, &fs, fix.path, &edits)?;
             out.fixed.push(fix.what);
         }
         Ok(out)
