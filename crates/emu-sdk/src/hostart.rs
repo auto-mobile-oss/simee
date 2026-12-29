@@ -37,8 +37,8 @@ pub const RUNTIME: Pinned = Pinned {
 /// a new file under an old one.
 pub const RUNTIME_MACOS: Pinned = Pinned {
     url: "https://github.com/auto-mobile-oss/host-art/releases/download/art-16.0.0_r4-3/art-16.0.0_r4-3-macos-aarch64.tar.gz",
-    size: 24_163_294,
-    sha256: "9abb4d40b8616198c7376373951254db95eb91f26b413c441090cad002b0d1e9",
+    size: 29_232_446,
+    sha256: "5563bafa2d4cacf5f40e3fcfd30c5f2afa77c955a6d0c30fd21cb16f5c763830",
 };
 
 /// The archive of `build`.
