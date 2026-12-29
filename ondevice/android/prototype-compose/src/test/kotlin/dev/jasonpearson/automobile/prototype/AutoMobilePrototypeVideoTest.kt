@@ -10,11 +10,13 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.IntSize
+import androidx.core.view.WindowInsetsCompat
 import dev.jasonpearson.automobile.ctrlproxy.prototype.FakeVideoEngine
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUris
 import dev.jasonpearson.automobile.ctrlproxy.prototype.mediaTime
 import dev.jasonpearson.automobile.ctrlproxy.prototype.shownFraction
+import dev.jasonpearson.automobile.ctrlproxy.prototype.shownSystemBars
 import dev.jasonpearson.automobile.ctrlproxy.prototype.videoFrameSize
 import dev.jasonpearson.automobile.protocol.PrototypeEvent
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -27,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** A `videoPlayer` node over a fake engine: what it draws, and that nothing stays held (#4078). */
 @RunWith(RobolectricTestRunner::class)
@@ -136,6 +139,26 @@ class AutoMobilePrototypeVideoTest {
     assertTrue("the same player goes on in the node's view", player.view === inline)
     assertTrue(player.playing)
     assertEquals(listOf(player), engine.players)
+  }
+
+  // Before API 30 the builder has no `setVisible`: a bar with a size shows.
+  @Test
+  @Config(sdk = [33])
+  fun `full screen hides the bars that show, on a phone without a caption bar`() {
+    val status = WindowInsetsCompat.Type.statusBars()
+    val navigation = WindowInsetsCompat.Type.navigationBars()
+    fun shown(vararg visible: Int) =
+      shownSystemBars(
+        WindowInsetsCompat.Builder()
+          .setVisible(WindowInsetsCompat.Type.captionBar(), false)
+          .setVisible(status, status in visible)
+          .setVisible(navigation, navigation in visible)
+          .build(),
+      )
+    assertEquals(status or navigation, shown(status, navigation))
+    assertEquals(navigation, shown(navigation))
+    assertEquals(0, shown())
+    assertEquals(status or navigation, shownSystemBars(null))
   }
 
   @Test

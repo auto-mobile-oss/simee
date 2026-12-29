@@ -223,17 +223,25 @@ private fun HidePrototypeSystemBars() {
   val view = LocalView.current
   val window = remember(view) { view.context.activity()?.window }
   DisposableEffect(window) {
-    val systemBars = WindowInsetsCompat.Type.systemBars()
-    // A window that had them hidden before keeps them so.
-    val bars = window
-      ?.takeIf { ViewCompat.getRootWindowInsets(it.decorView)?.isVisible(systemBars) != false }
-      ?.let { WindowCompat.getInsetsController(it, it.decorView) }
+    val shown = window?.let { shownSystemBars(ViewCompat.getRootWindowInsets(it.decorView)) } ?: 0
+    val bars =
+      window?.takeIf { shown != 0 }?.let { WindowCompat.getInsetsController(it, it.decorView) }
     bars?.systemBarsBehavior =
       WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-    bars?.hide(systemBars)
-    onDispose { bars?.show(systemBars) }
+    bars?.hide(shown)
+    onDispose { bars?.show(shown) }
   }
 }
+
+/**
+ * The status and navigation bars [insets] has on screen, so that a window that had one hidden keeps
+ * it so. One by one: `isVisible` of a mask wants all of it, and `systemBars()` also holds the
+ * caption bar, which a phone never shows.
+ */
+internal fun shownSystemBars(insets: WindowInsetsCompat?): Int =
+  listOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars())
+    .filter { insets?.isVisible(it) != false }
+    .fold(0, Int::or)
 
 private tailrec fun Context.activity(): Activity? =
   when (this) {
