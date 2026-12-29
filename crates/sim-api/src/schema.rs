@@ -349,7 +349,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
         "apk" | "activity" | "system_image" if method == "host_app" => Str,
         "steps" | "grant" if method == "host_app" => Strings,
-        "strict" | "install" | "sandbox" if method == "host_app" => Bool,
+        // prototype_run (#4061): one object with one key per step.
+        "steps" if method == "prototype_run" => Objects,
+        "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
         "runtime" if method == "host_app" => Str,
         "network" if method == "host_app" => Bool,
         "timeout_s" if method == "host_app" => Int,
@@ -625,7 +627,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // fold on an iPhone Duo (#883): how the hinge moves.
         "motion" | "band" => Str,
         // rotate on an iPhone Duo (#3055): the hinge relay or a sweep.
-        "via" if method == "rotate" => Str,
+        "via" if matches!(method, "rotate" | "screen_reader_nav") => Str,
         "duration" => Num,
         "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
         | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "continuous" | "restart" | "stream" | "stop_stream"

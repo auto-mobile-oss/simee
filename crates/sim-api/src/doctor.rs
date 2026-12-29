@@ -45,7 +45,7 @@ fn installed_xcode() -> Option<String> {
 }
 
 /// The selected Xcode: its version and build, read from `Contents/version.plist`.
-fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
+pub(crate) fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
     let app = support::xcode_app(dir)?;
     support::xcode_version(&std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?)
 }

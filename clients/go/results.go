@@ -5874,6 +5874,47 @@ type PrototypeResultScreen struct {
 	Texts        []string `json:"texts"`
 }
 
+// PrototypeRunResult is part of a result.
+type PrototypeRunResult struct {
+	Error  *string                  `json:"error,omitzero"`
+	ID     string                   `json:"id"`
+	Ok     bool                     `json:"ok"`
+	Screen PrototypeRunResultScreen `json:"screen"`
+	// One of "done", "step_failed".
+	Status string                        `json:"status"`
+	Steps  []PrototypeRunResultStepsItem `json:"steps"`
+}
+
+// PrototypeRunResultScreen is part of a result.
+type PrototypeRunResultScreen struct {
+	ClockMs float64                             `json:"clock_ms"`
+	Data    any                                 `json:"data"`
+	Nodes   []PrototypeRunResultScreenNodesItem `json:"nodes"`
+	Pages   map[string]any                      `json:"pages"`
+	Shown   bool                                `json:"shown"`
+	Stacks  map[string]any                      `json:"stacks"`
+	State   map[string]any                      `json:"state"`
+}
+
+// PrototypeRunResultScreenNodesItem is part of a result.
+type PrototypeRunResultScreenNodesItem struct {
+	Conditional *bool   `json:"conditional,omitzero"`
+	ID          *string `json:"id,omitzero"`
+	TestTag     *string `json:"testTag,omitzero"`
+	Text        *string `json:"text,omitzero"`
+	Type        string  `json:"type"`
+}
+
+// PrototypeRunResultStepsItem is part of a result.
+type PrototypeRunResultStepsItem struct {
+	ClockMs float64        `json:"clock_ms"`
+	Error   *string        `json:"error,omitzero"`
+	Event   map[string]any `json:"event,omitzero"`
+	Ok      bool           `json:"ok"`
+	Screen  map[string]any `json:"screen,omitzero"`
+	Step    string         `json:"step"`
+}
+
 // PrototypeStampResult is part of a result.
 type PrototypeStampResult struct {
 	Assets           []string                     `json:"assets"`
@@ -5928,6 +5969,28 @@ type PushFileResult struct {
 	DevicePath     string  `json:"device_path"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 	HostPath       string  `json:"host_path"`
+}
+
+// PushReadinessResult is part of a result.
+type PushReadinessResult struct {
+	// One of "native", "stock".
+	BackendUsed    string                          `json:"backend_used"`
+	BundleID       string                          `json:"bundle_id"`
+	Checks         []PushReadinessResultChecksItem `json:"checks"`
+	Failing        []string                        `json:"failing"`
+	FallbackReason *string                         `json:"fallback_reason,omitzero"`
+	// One of "android", "ios".
+	Platform string   `json:"platform"`
+	Ready    bool     `json:"ready"`
+	Unknown  []string `json:"unknown"`
+}
+
+// PushReadinessResultChecksItem is part of a result.
+type PushReadinessResultChecksItem struct {
+	Hint  *string `json:"hint"`
+	Name  string  `json:"name"`
+	Ok    *bool   `json:"ok"`
+	Value any     `json:"value"`
 }
 
 // Rate is part of a result.
@@ -6977,6 +7040,25 @@ type ScreenLockResult struct {
 	Commands       []string             `json:"commands"`
 	FallbackReason *string              `json:"fallback_reason,omitzero"`
 	Lock           ScreenLockResultLock `json:"lock"`
+}
+
+// ScreenReaderNavResult is part of a result.
+type ScreenReaderNavResult struct {
+	Action     string         `json:"action"`
+	Changed    *bool          `json:"changed,omitzero"`
+	Count      float64        `json:"count"`
+	FocusError *string        `json:"focus_error,omitzero"`
+	Focused    map[string]any `json:"focused"`
+	Gesture    *string        `json:"gesture"`
+	Moved      *bool          `json:"moved"`
+	Moves      float64        `json:"moves"`
+	Note       *string        `json:"note,omitzero"`
+	// One of "talkback", "voiceover".
+	Reader string  `json:"reader"`
+	Sent   float64 `json:"sent"`
+	// One of "gesture", "action".
+	Via     string           `json:"via"`
+	Visited []map[string]any `json:"visited,omitzero"`
 }
 
 // ScreenResult is part of a result.

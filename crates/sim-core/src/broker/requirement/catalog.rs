@@ -85,6 +85,9 @@ pub struct Catalog {
     /// ABIs the host can run, best first; same-version ties rank these ahead of flavor.
     #[serde(default)]
     pub host_abis: Vec<String>,
+    /// Whether the host's iOS simulators get real pushes ([`super::Host::simulators_get_push`]).
+    #[serde(default)]
+    pub ios_push: bool,
 }
 
 impl Catalog {

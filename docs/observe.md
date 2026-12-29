@@ -828,7 +828,10 @@ in pixels as it is turned. `scale` is pixels per point.
 
 - Android: pixels are the display's pixels. `scale` is the display's density in dpi divided by 160.
 - iOS: pixels are the screen's framebuffer pixels. `scale` is `UIScreen.nativeScale`, which maps
-  points to framebuffer pixels; it differs from `UIScreen.scale` under Display Zoom. The helper reads
+  points to framebuffer pixels; it differs from `UIScreen.scale` under Display Zoom, and is read from
+  the device at each observation. Display Zoom also stretches the picture a little more along the
+  screen's long side (a zoomed iPhone 17: 1206/320 = 3.769 across, 2622/693 = 3.784 along), so boxes on
+  the main screen use each side's own ratio, and `scale` is the one across. The helper reads
   frames in points and converts each edge, not the size: `x = round(left * scale)`,
   `width = round(right * scale) - x`, and the same for `y` and `height`, where `round` rounds half away
   from zero. Neighboring boxes then stay touching after rounding.
