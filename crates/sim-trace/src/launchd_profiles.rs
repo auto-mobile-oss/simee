@@ -218,7 +218,8 @@ const CUT3: &str = "with the other two: a settled slim clone 632.7 MB and 81 pro
                     30 s after settling); mediaremoted 9.1, mobiletimerd 8.8 and biomed 7.7 MB, and AppIntentsLiveEntityService (5.8) \
                     no longer starts (smoke numbers, iOS 27.2, loaded host, #2735)";
 /// What the three account daemons at the table's end saved together (docs/farm.md).
-const ACCOUNT3: &str = "TBD";
+const ACCOUNT3: &str = "with the other two: a slim iPhone 17 Pro 747 MB and 73 processes against 785 MB and 77 on iOS 26.5, 581 MB and 78 \
+                        against 591 MB and 80 on 27.2 (median of 3 against 3, 30 s after settling; smoke numbers, loaded host, #2735)";
 
 /// The `slim` profile: daemons that burn CPU or memory on an idle booted device and that no
 /// AutoMobile tool or simee method needs (measured on iOS 27.2 and 18.6, iPhone 17; docs/farm.md).
