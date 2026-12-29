@@ -97,16 +97,22 @@ build:rbe-rust --cpu=k8
 build:rbe-rust --host_cpu=k8
 build:rbe-rust --shell_executable=/bin/bash
 
+# The on-device Android build with the actions grotz knows, wherever they run: a result in its cache is found only by a
+# client whose actions are the same to the letter. So the same platform, the same name in output paths (it comes from
+# the client's CPU) and the same shell. mek builds on its own x86_64 Linux machine and reads grotz's cache with this.
+build:grotz-keys --extra_execution_platforms=@toolchains_buildbuddy//platforms:linux_x86_64
+build:grotz-keys --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64
+build:grotz-keys --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
+build:grotz-keys --host_platform=@toolchains_buildbuddy//platforms:linux_x86_64
+common:grotz-keys --repo_env=SIMEE_ANDROID_SDK_TOOLS=linux
+build:grotz-keys --cpu=k8
+build:grotz-keys --host_cpu=k8
+build:grotz-keys --shell_executable=/bin/bash
+
 # The on-device Android build with its compiles and tests on grotz, from Linux or a Mac (#4431, #4433). grotz is
 # Linux x86_64, so every tool is Linux's too: the platform tools run on, the Android build tools, the JDK.
 build:rbe-android --config=rbe
-build:rbe-android --host_platform=@toolchains_buildbuddy//platforms:linux_x86_64
-common:rbe-android --repo_env=SIMEE_ANDROID_SDK_TOOLS=linux
-# A Mac and a Linux client share results only when their actions are the same to the letter: the same name in
-# output paths (it comes from the client's CPU) and the same shell.
-build:rbe-android --cpu=k8
-build:rbe-android --host_cpu=k8
-build:rbe-android --shell_executable=/bin/bash
+common:rbe-android --config=grotz-keys
 # Every action on grotz: the strategies above, and --persistent_multiplex_android_tools, name workers on this
 # machine for Kotlin, Java, desugaring and dexing. This one comes before a strategy by mnemonic.
 build:rbe-android --strategy_regexp=.*=remote,local
