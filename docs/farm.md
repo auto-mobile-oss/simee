@@ -304,8 +304,8 @@ like a stock device, and `slim` where boot time or density matters more. Things 
   (135 times in 90 s), and stopping PosterBoard itself makes it load the whole gallery anew.
 - `pluginkit -e ignore` doesn't help: PosterBoard ignores it.
 - A device that had `slim` before keeps PosterBoard off until that profile is undone.
-- Measured on iOS 27.2 only. iOS 26.5's gallery is about the same size (above), but stopping it there
-  is untested.
+- The table is iOS 27.2 only. Stopping the extensions works the same way on iOS 26.5, checked once: 16
+  wallpaper processes become 2 and stay 2 through the same steps, with the wallpaper drawn each time.
 
 Where the disables live: `launchd_sim` keeps its `launchctl disable`/`enable` overrides on the
 host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (an XML
