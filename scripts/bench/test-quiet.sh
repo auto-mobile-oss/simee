@@ -557,9 +557,13 @@ while [ $# -gt 0 ]; do
   shift "$BENCH_SHIFT"
 done
 bench_start fake
+BENCH_ROUND_RANGE=${FAKE_RANGE:-0}
+BENCH_OR_RANGE=${FAKE_OR_RANGE:-}
 for v in $FAKE_VALUES; do
   BENCH_ROUND=$((BENCH_ROUND + 1))
-  bench_sample a "boot, s" "$v"
+  for call in ${v//,/ }; do bench_sample a "boot, s" "$call"; done # a round's calls: 1,2,3
+  for call in ${FAKE_IDLE:-}; do bench_sample a "boot after 1 s idle, s" "$call"; done
+  for call in ${FAKE_IDLE:+5 5 5}; do bench_sample b "boot after 1 s idle, s" "$call"; done
 done
 bench_finish "" "fake"
 EOF
@@ -615,6 +619,41 @@ r = json.load(open(sys.argv[1]))
 assert r["publishable"] is False and any("no number: boot, s (a) every round exited" in w for w in r["not_publishable"]), r
 print("ok")' "$rec")"
 check "summarize.py check fails it" "$(! python3 -I "$here/summarize.py" check "$rec" >/dev/null && echo ok)"
+
+# Many calls in a round (BENCH_ROUND_RANGE): the calls' IQR as ever, and the rounds must agree too.
+slow="11.6,11.6,11.6 10,10.1,10.2 10,10.1,10.2 10,10.1,10.2 10,10.1,10.2"
+FAKE_VALUES="10,10.1,10.2 10,10.2,10.3 10,10.1,10.2 10,10.1,10.4 10,10.1,10.2" FAKE_RANGE=1 fake
+check "rounds that agree are publishable, with every call in the result" "$(python3 -I -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+s = r["spread"]["a"]["boot, s"]
+assert r["record"]["publishable"] is True, r["record"]
+assert s["n"] == 15 and len(r["samples"]) == 15 and s["round_medians"] == [10.1, 10.2, 10.1, 10.1, 10.1] and r["medians"]["a"]["boot, s"] == 10.1, s
+print("ok")' "${rec%.host.json}.json")"
+check "and the table shows the rounds and how the calls scatter" "$(has '10.1 (rounds 10.1, 10.2, 10.1, 10.1, 10.1; middle half of the calls 10-10.2)' "$out" && echo ok)"
+FAKE_VALUES=$slow FAKE_RANGE=1 fake
+check "one slow round of five is noisy" "$(has "rounds' range/p50 0.15 over its budget 0.10" "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES=$slow fake
+check "which the calls' IQR alone lets pass" "$(has '"publishable": true' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="8,10,14 8,10,14 8,10,14 8,10,14 8,10,14" FAKE_RANGE=1 fake
+check "calls that scatter are noisy, though the rounds agree" "$(has 'IQR/p50 0.60 over its budget 0.10' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="10 10 10 10" FAKE_RANGE=1 fake
+check "the rounds' range needs 5 rounds" "$(has 'has 4 rounds with a number' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="10 10,failed,10 10 10 10" FAKE_RANGE=1 fake
+check "a call that failed makes the run not publishable" "$(has '1 calls gave no number' "$(cat "$rec")" && has '1 without a number)' "$out" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+
+# Metrics that may be given as a range (BENCH_OR_RANGE).
+export FAKE_OR_RANGE="* after 1 s idle, *" FAKE_RANGE=1 FAKE_VALUES="10 10 10 10 10"
+FAKE_IDLE="10 14 20" fake
+check "a noisy one is a range for every arm, and doesn't keep the other rows out" "$(has '| boot after 1 s idle, s (a range, not a benchmark row) | middle half 10-20, largest 20 | middle half 5-5, largest 5 |' "$out" && has '"publishable": true' "$(cat "$rec")" && has 'boot after 1 s idle, s' "$(cat "$rec")" && echo ok)"
+FAKE_IDLE="10 10 10" fake
+check "a steady one is a row like any other" "$(has '| boot after 1 s idle, s | 10 (rounds' "$out" && has '"ranges": []' "$(cat "$rec")" && echo ok)"
+FAKE_IDLE="10 failed 20" fake
+check "a call of one that failed still counts" "$(has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="10 10 10 10 20,20" FAKE_IDLE="10 14 20" fake
+check "and another row that is noisy still does" "$(has '"publishable": false' "$(cat "$rec")" && has 'boot, s (a)' "$(cat "$rec")" && echo ok)"
+unset FAKE_OR_RANGE FAKE_RANGE
+export FAKE_VALUES="10 10.2 10.4"
 
 fake --quick
 check "a --quick run is not publishable" "$(has 'smoke test' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
