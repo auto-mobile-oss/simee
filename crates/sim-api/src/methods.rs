@@ -1734,7 +1734,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "a11y_tree",
         "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?, backend?(auto|native|stock); iOS: set?",
-        "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: `uiautomator dump`, or simee's UI reader): each element has id (its path, `0.2.1`), \
+        "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: through observe's UI reader, or with backend stock `uiautomator dump`): each element has id (its path, `0.2.1`), \
          role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), \
          label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, \
          heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order \
@@ -1742,11 +1742,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has \
          no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under \
          one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with \
-         backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android with backend auto runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
-         running TalkBack may lose its focus ring; source uiautomator), or, while observe or watch holds the device's one UiAutomation connection, \
-         reads through simee's UI server instead (source uiautomation, #2114). backend native always reads through that server, started for the call and stopped after it \
-         when none runs, so nothing keeps the connection (it fails, as a dump does, while a test holds it); stock always dumps, a running server stopped for it and started again. \
-         The two trees differ in their windows, node ids and what `a11y_audit` finds, so keep to one backend for a baseline. A read through the server holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) \
+         backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android reads through observe's UI reader \
+         (native; source uiautomation, #2114), the running one, or one started for the call and stopped after it so nothing keeps the device's one UiAutomation connection; it never takes that connection \
+         from a test that has it. It reads at once, without waiting for the screen to be still as the dump does: call `wait_idle` first to read a settled one. backend stock runs `uiautomator dump --compressed` over adb (about 2 s per call, and a running TalkBack may lose its focus ring; source uiautomator), \
+         a running reader stopped for it and started again; auto dumps when the reader can't be started or read. The two trees differ in their windows, node ids and what `a11y_audit` finds; until simee 0.7.0 \
+         auto dumped, so ids from it don't fit, and an audit baseline recorded then may need recording again. A read through the server holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) \
          and keeps the nodes AutoMobile's CtrlProxy keeps (its extractor's pruning and occlusion, at most 10000 nodes and depth 100; native.truncation on the root says when a read stopped short), so its nodes and total differ from a dump's both ways (docs/observe.md \
          \"The tree read through the reader\"). app narrows either read to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
     ),
@@ -1763,7 +1763,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main), backend?(auto|native|stock); Android: include_keyboard?(false); iOS: set?",
         "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms. Seven rules, with their default severities: \
          missing-content-description (1.1.1, error), touch-target-too-small (2.5.5, warning; 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2, error), \
-         insufficient-contrast (1.4.3, error; `contrast_check`'s estimator run inside each text element's bounds), duplicate-label (2.4.6, warning), missing-heading (1.3.1 and 2.4.6, info; not evaluated on Android, whose tree has no headings) \
+         insufficient-contrast (1.4.3, error; `contrast_check`'s estimator run inside each text element's bounds), duplicate-label (2.4.6, warning), missing-heading (1.3.1 and 2.4.6, info; not evaluated on Android's dump, which has no headings) \
          and focus-order (2.4.3, warning). \
          Each finding has rule, severity (error, warning, info), criterion, node (its a11y_tree id), message, fingerprint (stable across reads of an unchanged screen) and size or contrast {ratio, required, foreground, background}; \
          most severe first, and at most 50 are listed (truncated says what was left out). rules narrows the run to the named ones. A rule that couldn't run says why in not_evaluated (an unknown scale). \
@@ -1772,7 +1772,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          touching the edge doesn't count, an element with no bounds is left out, and a compare under a region judges only the baseline's findings on those elements. A baseline keeps the level and region it was recorded under: a compare at another level leaves insufficient-contrast out, and one judges only the elements inside both regions. \
          baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. \
          passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, \
-         1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: `uiautomator dump` over adb, about 2 s, or simee's UI server while observe or watch holds UiAutomation, #2114, or for this read with backend native) and takes one screenshot. \
+         1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: through observe's UI reader, simee's UI server, #2114, or with backend stock `uiautomator dump`, about 2 s; a baseline from one, or from simee 0.7.0 and before, may need recording again for the other) and takes one screenshot. \
          On Android the software keyboard's window is left out, as AutoMobile's audit leaves out input-method nodes; include_keyboard true audits it too (only a read through simee's UI server holds it). \
          summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. \
          Answers {source, passed, level, region?, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",

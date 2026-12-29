@@ -376,14 +376,19 @@ the hand-off and answers its next poll with `reset: true` and the restarted read
 streams diffs as before; a feed in another process ends, as at an `observe_stop`. A hand-off costs
 the reader's restart, about 1 to 2 s on top of the dump.
 
-`a11y_tree`, `a11y_element` and `a11y_audit` take `backend` too. `auto` starts no reader: it reads
-through the one that runs, else dumps (`backend_used: "stock"`, with the reason). `native` reads
-through the reader whether or not one runs: with none, it starts one, reads, and stops it, so
-`uiautomator` and instrumentation can connect afterwards; one that ran is left running. An `observe`
-or a new `watch` in the same process waits for such a read; one in another process that connects
-during it loses its connection when the reader stops (`observe` starts another). `stock` is the dump,
-with the hand-off above. `auto` stays with the dump because the two trees differ (below): element ids
-and an audit's baseline from one don't fit the other.
+`a11y_tree`, `a11y_element` and `a11y_audit` take `backend` too. By default (`auto`, native first)
+they read through the reader whether or not one runs: with none, they start one, read, and stop it,
+so `uiautomator` and instrumentation can connect afterwards; one that ran is left running. An
+`observe` or a new `watch` in the same process waits for such a read; one in another process that
+connects during it loses its connection when the reader stops (`observe` starts another). When the
+reader can't be started or read, `auto` dumps and says why (`fallback_reason`); a test that holds
+UiAutomation is left alone, and both reads then fail and name it. `stock` is the dump, with the
+hand-off above. The reader reads at once, where the dump first waits for the screen to be still: call
+`wait_idle` before a read that must not catch an animation halfway.
+
+Until simee 0.7.0 `auto` dumped unless a reader ran. The two trees differ (below), so element ids
+from a dump don't fit the reader's tree, and an `a11y_audit` baseline recorded from a dump may
+report new findings: record it again, or audit with `backend: "stock"`.
 
 ### The tree read through the reader
 

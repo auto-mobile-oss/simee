@@ -1230,40 +1230,51 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
-/// `a11y_tree` and `a11y_element` on an AVD, by the `backend` asked for. `auto`: `uiautomator dump`
-/// over adb (#671), or, while `observe` or `watch` holds the device's one UiAutomation connection,
-/// one read through simee's UI server (#2114), so neither reader is stopped for the other.
-/// `native`: always that server, started for the read and stopped after it when none runs.
-/// `stock`: always the dump, a running server stopped for it and started again.
+/// `a11y_tree` and `a11y_element` on an AVD, by the `backend` asked for. `native`: one read through
+/// simee's UI server (#2114), started for it and stopped after it when `observe` or `watch` doesn't
+/// have it running. `stock`: `uiautomator dump` over adb (#671), a running server stopped for it and
+/// started again. `auto`: native, or a dump when the server can't be started or read.
 struct A11yTarget<'a> {
     android: &'a sim_android::Android,
     d: &'a sim_android::Device,
     udid: &'a str,
     reader: Requested,
+    /// Why `auto` dumped.
+    fell_back: &'a FellBack,
 }
+
+type FellBack = std::cell::RefCell<Option<String>>;
 
 impl A11yTarget<'_> {
     /// The screen; `layers` also asks a dump for what covers what.
     fn screen(&self, layers: bool) -> Result<sim_android::a11y::Screen, String> {
         let adb = self.d.adb(self.android)?;
         let sdk = self.android.env.sdk_root.clone();
-        let bare = |(tree, source)| (tree, source, None);
-        match (self.reader, layers) {
-            (Requested::Auto, true) => adb.screen_layers(),
-            (Requested::Auto, false) => adb.screen_tree().map(bare),
-            (Requested::Native, _) => crate::observe::android_screen_once(self.udid, &adb, sdk.as_deref()),
-            (Requested::Stock, true) => crate::observe::android_screen_stock(self.udid, &adb, sdk, || adb.dump_layers()),
-            (Requested::Stock, false) => crate::observe::android_screen_stock(self.udid, &adb, sdk, || adb.a11y_tree())
-                .map(|tree| bare((tree, sim_android::a11y::SOURCE_DUMP))),
+        match self.reader {
+            Requested::Auto => {
+                let (screen, why) = crate::observe::android_screen_auto(self.udid, &adb, sdk.as_deref(), layers)?;
+                self.fell_back.replace(why);
+                Ok(screen)
+            }
+            Requested::Native => crate::observe::android_screen_once(self.udid, &adb, sdk.as_deref()),
+            Requested::Stock if layers => crate::observe::android_screen_stock(self.udid, &adb, sdk, || adb.dump_layers()),
+            Requested::Stock => crate::observe::android_screen_stock(self.udid, &adb, sdk, || adb.a11y_tree())
+                .map(|tree| (tree, sim_android::a11y::SOURCE_DUMP, None)),
         }
     }
 }
 
-/// Runs an accessibility method by its `backend`. `auto` starts and stops no reader: it reads with
-/// what has the connection, and the report says which that was.
-fn a11y_by(method: &str, p: &Value, read: impl Fn(Requested) -> Result<Value, String>) -> Result<Value, String> {
+/// Runs an accessibility method by its `backend`. `auto` falls back inside the read, not here: only
+/// a server that couldn't be started or read is dumped around, never a request both paths refuse
+/// (an `app` with no window), for which the stock path would stop a running server for nothing.
+fn a11y_by(method: &str, p: &Value, read: impl Fn(Requested, &FellBack) -> Result<Value, String>) -> Result<Value, String> {
+    use sim_core::backend::{Path, Report};
+    let fell_back = FellBack::default();
     if Requested::parse(str_param(p, "backend"))? == Requested::Auto {
-        return read(Requested::Auto).map(a11y_report);
+        let answer = read(Requested::Auto, &fell_back)?;
+        let fallback_reason = fell_back.take();
+        let used = if fallback_reason.is_some() { Path::Stock } else { Path::Native };
+        return Ok(Report { used, fallback_reason }.stamp(answer));
     }
     crate::backend::run(
         method,
@@ -1271,18 +1282,9 @@ fn a11y_by(method: &str, p: &Value, read: impl Fn(Requested) -> Result<Value, St
         p,
         &mut (),
         |_| None,
-        (|_: &mut ()| Ok(()), |_: &mut (), ()| read(Requested::Native)),
-        (|_: &mut ()| Ok(()), |_: &mut (), ()| read(Requested::Stock)),
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| read(Requested::Native, &fell_back)),
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| read(Requested::Stock, &fell_back)),
     )
-}
-
-/// The `backend_used` of an `auto` read, from the `source` that answered.
-fn a11y_report(answer: Value) -> Value {
-    use sim_core::backend::{Path, Report};
-    let dumped = answer["source"] == sim_android::a11y::SOURCE_DUMP;
-    let why = "simee's UI reader isn't running; backend native starts it for one read";
-    let report = Report { used: if dumped { Path::Stock } else { Path::Native }, fallback_reason: dumped.then(|| why.to_owned()) };
-    report.stamp(answer)
 }
 
 impl crate::a11y::Target for A11yTarget<'_> {
@@ -2256,11 +2258,11 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
         ),
         "seed" => crate::content_seed::call(&android, &d, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
-        "a11y_tree" | "a11y_element" => {
-            a11y_by(method, p, |reader| crate::a11y::run(&mut A11yTarget { android: &android, d: &d, udid, reader }, method, p))
-        }
-        "a11y_audit" => a11y_by(method, p, |reader| {
-            crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { android: &android, d: &d, udid, reader }), p)
+        "a11y_tree" | "a11y_element" => a11y_by(method, p, |reader, fell_back| {
+            crate::a11y::run(&mut A11yTarget { android: &android, d: &d, udid, reader, fell_back }, method, p)
+        }),
+        "a11y_audit" => a11y_by(method, p, |reader, fell_back| {
+            crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { android: &android, d: &d, udid, reader, fell_back }), p)
         }),
         // Touch and buttons (#2452): native is emu's display socket and console, stock `adb shell input`.
         "tap" => {
@@ -6989,26 +6991,28 @@ mod tests {
         assert_eq!(families, ["auto", "foldable", "phone", "tablet", "tv", "vision", "watch"].into_iter().collect());
     }
 
-    /// `auto` starts no reader, so its answer says which one it found, and how to get the other.
+    /// Each `backend` asks its own reader, and `auto` says when a dump stood in and why.
     #[test]
     fn each_accessibility_backend_says_which_reader_answered() {
-        use super::{Requested, a11y_by, a11y_report};
-        let dumped = a11y_report(json!({"source": "uiautomator"}));
-        assert_eq!(dumped["backend_used"], "stock");
-        assert!(dumped["fallback_reason"].as_str().is_some_and(|w| w.contains("backend native")), "{dumped}");
-        assert_eq!(a11y_report(json!({"source": "uiautomation"})), json!({"source": "uiautomation", "backend_used": "native"}));
+        use super::{FellBack, Requested, a11y_by};
         let asked = std::cell::Cell::new(None);
-        let read = |r| {
+        let read = |r, _: &FellBack| {
             asked.set(Some(r));
             Ok(json!({}))
         };
-        for (backend, want) in [("native", Requested::Native), ("stock", Requested::Stock), ("auto", Requested::Auto)] {
+        for (backend, want, used) in
+            [("native", Requested::Native, "native"), ("stock", Requested::Stock, "stock"), ("auto", Requested::Auto, "native")]
+        {
             for method in ["a11y_tree", "a11y_element", "a11y_audit"] {
-                let out = a11y_by(method, &json!({"backend": backend}), read).expect(backend);
-                assert_eq!(asked.take(), Some(want), "{method}");
-                assert!(backend == "auto" || out["backend_used"] == backend, "{method} backend {backend}: {out}");
+                let out = a11y_by(method, &json!({"backend": backend}), read);
+                assert_eq!((asked.take(), out), (Some(want), Ok(json!({"backend_used": used}))), "{method} backend {backend}");
             }
         }
+        let dumped = a11y_by("a11y_tree", &json!({}), |_, why| {
+            why.replace(Some("native failed: held".into()));
+            Ok(json!({}))
+        });
+        assert_eq!(dumped, Ok(json!({"backend_used": "stock", "fallback_reason": "native failed: held"})));
         assert!(a11y_by("a11y_tree", &json!({"backend": "adb"}), read).is_err() && asked.take().is_none());
     }
 

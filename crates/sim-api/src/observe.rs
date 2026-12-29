@@ -843,6 +843,17 @@ pub(crate) fn android_screen_once(
     ANDROID_CONNS.holding(device, || adb.screen_once(sdk)).map_err(android_start_error(sdk))
 }
 
+/// [`android_screen_once`], or a dump when the reader can't be started or read, with why
+/// (`sim_android::Adb::screen_auto`): `backend: auto`.
+pub(crate) fn android_screen_auto(
+    device: &str,
+    adb: &sim_android::apps::Adb,
+    sdk: Option<&std::path::Path>,
+    layers: bool,
+) -> Result<(sim_android::a11y::Screen, Option<String>), String> {
+    ANDROID_CONNS.holding(device, || adb.screen_auto(sdk, layers))
+}
+
 /// `dump` on `device` with the UiAutomation connection handed over ([`released`]).
 pub(crate) fn android_screen_stock<T>(
     device: &str,

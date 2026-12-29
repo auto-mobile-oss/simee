@@ -26,7 +26,7 @@ pub enum A11yCmd {
         #[arg(long)]
         app: Option<String>,
         /// Which reader: `native` (observe's), `stock` (Android: `uiautomator dump`; iOS: the host's
-        /// accessibility translator) or `auto` (Android: stock unless observe's runs; iOS: native, else stock).
+        /// accessibility translator) or `auto` (native, else stock; the default).
         #[arg(long)]
         backend: Option<String>,
         /// The method's answer as is.
@@ -80,7 +80,7 @@ pub enum A11yCmd {
         x: i64,
         y: i64,
         /// Which reader: `native` (observe's), `stock` (Android: `uiautomator dump`; iOS: the host's
-        /// accessibility translator) or `auto` (Android: stock unless observe's runs; iOS: native, else stock).
+        /// accessibility translator) or `auto` (native, else stock; the default).
         #[arg(long)]
         backend: Option<String>,
         #[arg(long)]

@@ -280,8 +280,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // accessibility translator (AccessibilityPlatformTranslation, what idb reads; about 1 to 3 s
     // the first time in a process). Measured side by side in `docs/research/a11y-tree.md`. Android's native
     // is observe's UI server, the running one or one started for the call and stopped after it;
-    // stock is `uiautomator dump`. `auto` there starts no server: it reads through one that runs, else dumps
-    // (`android.rs`'s `a11y_by`), since the two trees differ (#2114).
+    // stock is `uiautomator dump`, and `auto` falls back to it only when the server can't be started or read
+    // (`android.rs`'s `a11y_by`). The two trees differ (#2114); native as the default is the owner's decision (#5160).
     ("a11y_tree", Platform::Android, Support::All, Support::All),
     ("a11y_tree", Platform::Ios, Support::All, Support::All),
     ("a11y_element", Platform::Android, Support::All, Support::All),
