@@ -7088,7 +7088,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 s,
                 |_| None,
                 (
-                    |_: &mut Session| prototype::check(&bundle),
+                    |_: &mut Session| prototype::check(&bundle, Path::new(&d.data_path())),
                     |_: &mut Session, ready| {
                         // The in-app shim as `launch` inserts it (a mic source, #2948), then the agent.
                         add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), &bundle), || app_shim(&d))?;
