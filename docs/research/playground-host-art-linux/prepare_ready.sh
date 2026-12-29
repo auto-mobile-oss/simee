@@ -27,4 +27,7 @@ exec env ANDROID_HOME="$ready/sdk" "$simee" host-app "$copy" --no-sandbox "\$@"
 EOS
 chmod +x "$ready/run.sh"
 ANDROID_HOME=$ready/sdk "$simee" host-app "$copy" --no-sandbox >/dev/null   # second warm-up: the note for the copy's own path
+# What a run reads, into the page cache (hard links share it with the original files): a cold cache costs a start about 0.6 s here
+find "$ready/sdk/simee/host-art" -type f -exec cat {} + >/dev/null
+cat "$copy" >/dev/null
 echo "ready: $ready/run.sh (APK copy $copy)"

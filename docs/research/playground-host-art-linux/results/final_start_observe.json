@@ -1,0 +1,6042 @@
+{
+ "machine": {
+  "cores": 4,
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.40GHz",
+  "mem_total_mib": 3939,
+  "kernel": "6.1.189",
+  "lsm": "capability,selinux",
+  "disk_free_gib": 35.6
+ },
+ "steps": [
+  "observe"
+ ],
+ "arms": [
+  {
+   "name": "baseline",
+   "sdk": "/workspaces/work/sdk",
+   "apk": "/workspaces/work/playground-app-debug.apk"
+  },
+  {
+   "name": "optimized",
+   "sdk": "/workspaces/work/ready/sdk",
+   "apk": "/workspaces/work/ready/sdk/simee/host-art/host-app/apks/3c9ad1ca5db462bdd686e4072304101c-2.apk"
+  },
+  {
+   "name": "opt-copy-only",
+   "sdk": "/workspaces/work/sdk",
+   "apk": "/workspaces/work/sdk/simee/host-art/host-app/apks/3c9ad1ca5db462bdd686e4072304101c-2.apk"
+  }
+ ],
+ "runs": [
+  {
+   "arm": "baseline",
+   "round": -1,
+   "kind": "warmup",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1810,
+   "duration_ms": 2484,
+   "wall_s": 2.8945444150003823,
+   "children_cpu_s": 3.15,
+   "steal_jiffies": 0,
+   "total_jiffies": 1195,
+   "busy_jiffies": 491,
+   "peak_rss_kib": 306756,
+   "threads": 13,
+   "steps_ms": [
+    42
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 378.4,
+    "check_ms": 1.1,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.9,
+    "native_host_ms": 8.2,
+    "stubs_ms": 3.5,
+    "framework_app_ms": 27.6,
+    "configuration_ms": 16.8,
+    "parse_apk_ms": 48.5,
+    "bind_application_ms": 528.9,
+    "launch_activity_ms": 194.1,
+    "art_start_ms": 416.0,
+    "runner_ms": 173.4,
+    "first_frame_at_ms": 2415.5,
+    "settled_at_ms": 2792.7,
+    "request_ms": 2892.1,
+    "app_cpu_ms": 1269.3,
+    "host_cpu_ms": 412.5
+   },
+   "spans": [
+    {
+     "cpu_ns": 412545627,
+     "end_ns": 4184256219530,
+     "name": "request",
+     "start_ns": 4181364083674,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 390196,
+     "end_ns": 4181364505845,
+     "name": "parse",
+     "start_ns": 4181364106985,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 411786584,
+     "end_ns": 4184255935832,
+     "name": "call",
+     "start_ns": 4181364560169,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 378406487,
+     "end_ns": 4181745672157,
+     "name": "start.mappable_copy",
+     "start_ns": 4181367258773,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 94873307,
+     "end_ns": 4181464503806,
+     "name": "copy.read",
+     "start_ns": 4181369623234,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 277849778,
+     "end_ns": 4181742842674,
+     "name": "copy.hash",
+     "start_ns": 4181464985049,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 1126073,
+     "end_ns": 4181746806103,
+     "name": "start.check",
+     "start_ns": 4181745678528,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 89512,
+     "end_ns": 4181746898718,
+     "name": "start.runtime",
+     "start_ns": 4181746808245,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 891896,
+     "end_ns": 4181747792591,
+     "name": "start.framework",
+     "start_ns": 4181746899147,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 8165604,
+     "end_ns": 4181755959984,
+     "name": "start.native",
+     "start_ns": 4181747793084,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3536034,
+     "end_ns": 4181759708446,
+     "name": "start.stubs",
+     "start_ns": 4181756170350,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5231611,
+     "end_ns": 4184247940047,
+     "name": "process",
+     "start_ns": 4181763163037,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 164480,
+     "end_ns": 4181763795373,
+     "name": "spawn",
+     "start_ns": 4181763172934,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 610634504,
+     "end_ns": 4184156809012,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1269342471,
+     "start_ns": 4183223930784,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 551345302,
+     "end_ns": 4183779585755,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4183224325899,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 551129490,
+     "end_ns": 4183779580173,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4183224536923,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5546101,
+     "end_ns": 4183786733157,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11952702,
+     "start_ns": 4183781186797,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 704804,
+     "end_ns": 4183799137332,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4183798431417,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 105911,
+     "end_ns": 4183799132604,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4183799026686,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 55805,
+     "end_ns": 4183808314905,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4183808258255,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 55141531,
+     "end_ns": 4184214789548,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 98057002,
+     "start_ns": 4184159632032,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": -1,
+   "kind": "warmup",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1064,
+   "duration_ms": 1624,
+   "wall_s": 1.8270834839995587,
+   "children_cpu_s": 1.67,
+   "steal_jiffies": 0,
+   "total_jiffies": 765,
+   "busy_jiffies": 274,
+   "peak_rss_kib": 229340,
+   "threads": 12,
+   "steps_ms": [
+    18
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 180.1,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.7,
+    "native_host_ms": 7.4,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 28.5,
+    "configuration_ms": 20.6,
+    "parse_apk_ms": 61.2,
+    "bind_application_ms": 200.5,
+    "launch_activity_ms": 184.2,
+    "art_start_ms": 361.7,
+    "runner_ms": 155.5,
+    "first_frame_at_ms": 1707.1,
+    "settled_at_ms": 1772.5,
+    "request_ms": 1825.2,
+    "app_cpu_ms": 534.0,
+    "host_cpu_ms": 204.9
+   },
+   "spans": [
+    {
+     "cpu_ns": 204850663,
+     "end_ns": 4186104980577,
+     "name": "request",
+     "start_ns": 4184279755332,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 118708,
+     "end_ns": 4184279889148,
+     "name": "parse",
+     "start_ns": 4184279767762,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 204514007,
+     "end_ns": 4186104810847,
+     "name": "call",
+     "start_ns": 4184279922892,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 180062340,
+     "end_ns": 4184461237188,
+     "name": "start.mappable_copy",
+     "start_ns": 4184281169817,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 170073256,
+     "end_ns": 4184453292466,
+     "name": "copy.read",
+     "start_ns": 4184283211386,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 802039,
+     "end_ns": 4184462042837,
+     "name": "start.check",
+     "start_ns": 4184461239335,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 85049,
+     "end_ns": 4184462129759,
+     "name": "start.runtime",
+     "start_ns": 4184462043761,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 667131,
+     "end_ns": 4184462799742,
+     "name": "start.framework",
+     "start_ns": 4184462130994,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7382439,
+     "end_ns": 4184470183717,
+     "name": "start.native",
+     "start_ns": 4184462800097,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3171541,
+     "end_ns": 4184473519094,
+     "name": "start.stubs",
+     "start_ns": 4184470346076,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4212187,
+     "end_ns": 4186101174343,
+     "name": "process",
+     "start_ns": 4184476588936,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 194115,
+     "end_ns": 4184477319559,
+     "name": "spawn",
+     "start_ns": 4184476592319,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 475077203,
+     "end_ns": 4186052218163,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 493690874,
+     "start_ns": 4185537975551,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 448066743,
+     "end_ns": 4185986892462,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4185538257616,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 447898966,
+     "end_ns": 4185986887475,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4185538421166,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5712439,
+     "end_ns": 4185994207061,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5712389,
+     "start_ns": 4185988494448,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 749266,
+     "end_ns": 4186006604641,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4186005854435,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 89893,
+     "end_ns": 4186006600283,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4186006510374,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 38589,
+     "end_ns": 4186015488216,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4186015448741,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 28086327,
+     "end_ns": 4186081306223,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 28086294,
+     "start_ns": 4186053219596,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": -1,
+   "kind": "warmup",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1509,
+   "duration_ms": 2110,
+   "wall_s": 2.2519141919992762,
+   "children_cpu_s": 2.63,
+   "steal_jiffies": 0,
+   "total_jiffies": 947,
+   "busy_jiffies": 386,
+   "peak_rss_kib": 252848,
+   "threads": 13,
+   "steps_ms": [
+    39
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 119.1,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.6,
+    "native_host_ms": 7.3,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 29.2,
+    "configuration_ms": 21.6,
+    "parse_apk_ms": 62.4,
+    "bind_application_ms": 202.9,
+    "launch_activity_ms": 197.3,
+    "art_start_ms": 363.6,
+    "runner_ms": 158.8,
+    "first_frame_at_ms": 1685.5,
+    "settled_at_ms": 2161.7,
+    "request_ms": 2249.8,
+    "app_cpu_ms": 1134.4,
+    "host_cpu_ms": 144.2
+   },
+   "spans": [
+    {
+     "cpu_ns": 144241356,
+     "end_ns": 4188385198913,
+     "name": "request",
+     "start_ns": 4186135365654,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 141185,
+     "end_ns": 4186135514366,
+     "name": "parse",
+     "start_ns": 4186135370400,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 143909659,
+     "end_ns": 4188385028046,
+     "name": "call",
+     "start_ns": 4186135526953,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 119022075,
+     "end_ns": 4186256052613,
+     "name": "start.mappable_copy",
+     "start_ns": 4186136991872,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 110110920,
+     "end_ns": 4186248903004,
+     "name": "copy.read",
+     "start_ns": 4186138746853,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 825994,
+     "end_ns": 4186256881659,
+     "name": "start.check",
+     "start_ns": 4186256054408,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 81327,
+     "end_ns": 4186256964964,
+     "name": "start.runtime",
+     "start_ns": 4186256882622,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 643531,
+     "end_ns": 4186257611263,
+     "name": "start.framework",
+     "start_ns": 4186256966295,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7298069,
+     "end_ns": 4186264922361,
+     "name": "start.native",
+     "start_ns": 4186257611668,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3115652,
+     "end_ns": 4186268183117,
+     "name": "start.stubs",
+     "start_ns": 4186265065857,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4904807,
+     "end_ns": 4188381228767,
+     "name": "process",
+     "start_ns": 4186271030876,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 153990,
+     "end_ns": 4186271683701,
+     "name": "spawn",
+     "start_ns": 4186271034363,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 513570392,
+     "end_ns": 4188297073958,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1134449254,
+     "start_ns": 4187361494433,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 453762044,
+     "end_ns": 4187820829587,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4187361762783,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 453604538,
+     "end_ns": 4187820824222,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4187361915780,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5764958,
+     "end_ns": 4187828108285,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11504642,
+     "start_ns": 4187822343143,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 804479,
+     "end_ns": 4187840650357,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4187839845006,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 103847,
+     "end_ns": 4187840646137,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4187840542290,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 39329,
+     "end_ns": 4187849599276,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4187849559024,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 52559260,
+     "end_ns": 4188351583920,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 95165534,
+     "start_ns": 4188299023436,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 0,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1536,
+   "duration_ms": 2159,
+   "wall_s": 2.5154528980001487,
+   "children_cpu_s": 2.64,
+   "steal_jiffies": 0,
+   "total_jiffies": 1058,
+   "busy_jiffies": 428,
+   "peak_rss_kib": 252444,
+   "threads": 13,
+   "steps_ms": [
+    42
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 335.8,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 27.8,
+    "configuration_ms": 20.6,
+    "parse_apk_ms": 59.2,
+    "bind_application_ms": 231.2,
+    "launch_activity_ms": 194.3,
+    "art_start_ms": 354.3,
+    "runner_ms": 179.0,
+    "first_frame_at_ms": 1908.6,
+    "settled_at_ms": 2414.4,
+    "request_ms": 2513.6,
+    "app_cpu_ms": 1121.3,
+    "host_cpu_ms": 358.9
+   },
+   "spans": [
+    {
+     "cpu_ns": 358902325,
+     "end_ns": 4190925751185,
+     "name": "request",
+     "start_ns": 4188412173710,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 26520,
+     "end_ns": 4188412207914,
+     "name": "parse",
+     "start_ns": 4188412179187,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 358667056,
+     "end_ns": 4190925559435,
+     "name": "call",
+     "start_ns": 4188412218265,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 335617189,
+     "end_ns": 4188748532232,
+     "name": "start.mappable_copy",
+     "start_ns": 4188412779511,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 50263780,
+     "end_ns": 4188464494349,
+     "name": "copy.read",
+     "start_ns": 4188414105638,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 280364843,
+     "end_ns": 4188745433627,
+     "name": "copy.hash",
+     "start_ns": 4188465049809,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 804387,
+     "end_ns": 4188749339399,
+     "name": "start.check",
+     "start_ns": 4188748533512,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 89132,
+     "end_ns": 4188749431322,
+     "name": "start.runtime",
+     "start_ns": 4188749341136,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 498532,
+     "end_ns": 4188749931279,
+     "name": "start.framework",
+     "start_ns": 4188749431452,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7243050,
+     "end_ns": 4188757175911,
+     "name": "start.native",
+     "start_ns": 4188749931616,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3159631,
+     "end_ns": 4188760471738,
+     "name": "start.stubs",
+     "start_ns": 4188757310305,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4489221,
+     "end_ns": 4190922058294,
+     "name": "process",
+     "start_ns": 4188763026316,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 159609,
+     "end_ns": 4188763634850,
+     "name": "spawn",
+     "start_ns": 4188763030161,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 499100842,
+     "end_ns": 4190826609434,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1121291255,
+     "start_ns": 4189882054879,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 437132293,
+     "end_ns": 4190320738095,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4189882349558,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 436958024,
+     "end_ns": 4190320732891,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4189882519284,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5592161,
+     "end_ns": 4190327692014,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11209238,
+     "start_ns": 4190322099627,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 646322,
+     "end_ns": 4190339957603,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4190339310536,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 91497,
+     "end_ns": 4190339953544,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4190339862034,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 39350,
+     "end_ns": 4190349509140,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4190349468883,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 53095266,
+     "end_ns": 4190882712273,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 99029197,
+     "start_ns": 4190828323824,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 0,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1042,
+   "duration_ms": 1626,
+   "wall_s": 1.761093062999862,
+   "children_cpu_s": 1.65,
+   "steal_jiffies": 0,
+   "total_jiffies": 726,
+   "busy_jiffies": 254,
+   "peak_rss_kib": 230444,
+   "threads": 12,
+   "steps_ms": [
+    23
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 114.1,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.6,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 29.3,
+    "configuration_ms": 21.4,
+    "parse_apk_ms": 61.1,
+    "bind_application_ms": 180.1,
+    "launch_activity_ms": 181.0,
+    "art_start_ms": 362.0,
+    "runner_ms": 158.1,
+    "first_frame_at_ms": 1612.8,
+    "settled_at_ms": 1685.6,
+    "request_ms": 1759.5,
+    "app_cpu_ms": 536.7,
+    "host_cpu_ms": 136.7
+   },
+   "spans": [
+    {
+     "cpu_ns": 136741344,
+     "end_ns": 4192704473105,
+     "name": "request",
+     "start_ns": 4190944950483,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 26997,
+     "end_ns": 4190944985114,
+     "name": "parse",
+     "start_ns": 4190944955857,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 136498249,
+     "end_ns": 4192704266658,
+     "name": "call",
+     "start_ns": 4190944988427,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 113976555,
+     "end_ns": 4191059513813,
+     "name": "start.mappable_copy",
+     "start_ns": 4190945433112,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 105723295,
+     "end_ns": 4191052556355,
+     "name": "copy.read",
+     "start_ns": 4190946726658,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 775055,
+     "end_ns": 4191060292042,
+     "name": "start.check",
+     "start_ns": 4191059515580,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 85039,
+     "end_ns": 4191060378882,
+     "name": "start.runtime",
+     "start_ns": 4191060292913,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 605148,
+     "end_ns": 4191060986682,
+     "name": "start.framework",
+     "start_ns": 4191060380223,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7175055,
+     "end_ns": 4191068163240,
+     "name": "start.native",
+     "start_ns": 4191060987057,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3058800,
+     "end_ns": 4191071351705,
+     "name": "start.stubs",
+     "start_ns": 4191068291425,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4138168,
+     "end_ns": 4192700768513,
+     "name": "process",
+     "start_ns": 4191073949506,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 174435,
+     "end_ns": 4191074639000,
+     "name": "spawn",
+     "start_ns": 4191073953073,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 469987682,
+     "end_ns": 4192630571480,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 488451138,
+     "start_ns": 4192114373669,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 442522505,
+     "end_ns": 4192557716813,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4192114662615,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 442388096,
+     "end_ns": 4192557711138,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4192114792196,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5687827,
+     "end_ns": 4192564730826,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5688019,
+     "start_ns": 4192559042723,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 723877,
+     "end_ns": 4192577225779,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4192576501048,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 82850,
+     "end_ns": 4192577221161,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4192577138331,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37046,
+     "end_ns": 4192586653216,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4192586615218,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 32644254,
+     "end_ns": 4192664266565,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 32643384,
+     "start_ns": 4192631621399,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 0,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1472,
+   "duration_ms": 2074,
+   "wall_s": 2.203706697000598,
+   "children_cpu_s": 2.57,
+   "steal_jiffies": 0,
+   "total_jiffies": 928,
+   "busy_jiffies": 376,
+   "peak_rss_kib": 252284,
+   "threads": 13,
+   "steps_ms": [
+    40
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 109.0,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 28.5,
+    "configuration_ms": 21.2,
+    "parse_apk_ms": 58.8,
+    "bind_application_ms": 184.5,
+    "launch_activity_ms": 186.7,
+    "art_start_ms": 356.9,
+    "runner_ms": 156.3,
+    "first_frame_at_ms": 1610.3,
+    "settled_at_ms": 2104.1,
+    "request_ms": 2201.8,
+    "app_cpu_ms": 1119.7,
+    "host_cpu_ms": 132.0
+   },
+   "spans": [
+    {
+     "cpu_ns": 132010732,
+     "end_ns": 4194909993441,
+     "name": "request",
+     "start_ns": 4192708167313,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 27600,
+     "end_ns": 4192708202367,
+     "name": "parse",
+     "start_ns": 4192708172553,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 131780977,
+     "end_ns": 4194909801944,
+     "name": "call",
+     "start_ns": 4192708206127,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 108978206,
+     "end_ns": 4192817706263,
+     "name": "start.mappable_copy",
+     "start_ns": 4192708700393,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 100536730,
+     "end_ns": 4192810456557,
+     "name": "copy.read",
+     "start_ns": 4192709913644,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 749924,
+     "end_ns": 4192818459498,
+     "name": "start.check",
+     "start_ns": 4192817708076,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80996,
+     "end_ns": 4192818542824,
+     "name": "start.runtime",
+     "start_ns": 4192818460856,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 498268,
+     "end_ns": 4192819043443,
+     "name": "start.framework",
+     "start_ns": 4192818543851,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7215322,
+     "end_ns": 4192826260423,
+     "name": "start.native",
+     "start_ns": 4192819043836,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3064055,
+     "end_ns": 4192829470301,
+     "name": "start.stubs",
+     "start_ns": 4192826404713,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4494974,
+     "end_ns": 4194906339811,
+     "name": "process",
+     "start_ns": 4192832053523,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 168568,
+     "end_ns": 4192832654580,
+     "name": "spawn",
+     "start_ns": 4192832056677,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 500652990,
+     "end_ns": 4194812260037,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1119654505,
+     "start_ns": 4193872339412,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 440407683,
+     "end_ns": 4194318455645,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4193872736212,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 440272614,
+     "end_ns": 4194318449645,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4193872866162,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5770536,
+     "end_ns": 4194325644587,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11486708,
+     "start_ns": 4194319874193,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 677008,
+     "end_ns": 4194337790193,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4194337112363,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 97198,
+     "end_ns": 4194337785480,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4194337688190,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 36940,
+     "end_ns": 4194347750129,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4194347712364,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 52864801,
+     "end_ns": 4194866778789,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 97143736,
+     "start_ns": 4194813912880,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 1,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1067,
+   "duration_ms": 1623,
+   "wall_s": 1.7515082230002008,
+   "children_cpu_s": 1.64,
+   "steal_jiffies": 0,
+   "total_jiffies": 715,
+   "busy_jiffies": 244,
+   "peak_rss_kib": 229512,
+   "threads": 12,
+   "steps_ms": [
+    27
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 107.9,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 28.5,
+    "configuration_ms": 21.1,
+    "parse_apk_ms": 60.3,
+    "bind_application_ms": 202.0,
+    "launch_activity_ms": 177.0,
+    "art_start_ms": 346.5,
+    "runner_ms": 154.9,
+    "first_frame_at_ms": 1604.4,
+    "settled_at_ms": 1686.0,
+    "request_ms": 1750.0,
+    "app_cpu_ms": 518.4,
+    "host_cpu_ms": 129.8
+   },
+   "spans": [
+    {
+     "cpu_ns": 129834487,
+     "end_ns": 4196686346203,
+     "name": "request",
+     "start_ns": 4194936310217,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 36477,
+     "end_ns": 4194936354001,
+     "name": "parse",
+     "start_ns": 4194936315220,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 129601508,
+     "end_ns": 4196686159697,
+     "name": "call",
+     "start_ns": 4194936357554,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 107840388,
+     "end_ns": 4195044662005,
+     "name": "start.mappable_copy",
+     "start_ns": 4194936732808,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 99550282,
+     "end_ns": 4195037695903,
+     "name": "copy.read",
+     "start_ns": 4194938053171,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 768266,
+     "end_ns": 4195045433661,
+     "name": "start.check",
+     "start_ns": 4195044663952,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 84076,
+     "end_ns": 4195045519482,
+     "name": "start.runtime",
+     "start_ns": 4195045434466,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 511223,
+     "end_ns": 4195046033705,
+     "name": "start.framework",
+     "start_ns": 4195045520861,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7178034,
+     "end_ns": 4195053213350,
+     "name": "start.native",
+     "start_ns": 4195046034065,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3069914,
+     "end_ns": 4195056427993,
+     "name": "start.stubs",
+     "start_ns": 4195053356441,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3689226,
+     "end_ns": 4196682726840,
+     "name": "process",
+     "start_ns": 4195058921541,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 167973,
+     "end_ns": 4195059566449,
+     "name": "spawn",
+     "start_ns": 4195058925626,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 463559694,
+     "end_ns": 4196622267934,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 482006992,
+     "start_ns": 4196103409649,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 436379355,
+     "end_ns": 4196540676838,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4196103685175,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 436244805,
+     "end_ns": 4196540671531,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4196103815163,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5590021,
+     "end_ns": 4196547649723,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5590333,
+     "start_ns": 4196542059596,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 787317,
+     "end_ns": 4196559959853,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4196559171582,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 83748,
+     "end_ns": 4196559955555,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4196559871818,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 48307,
+     "end_ns": 4196569428225,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4196569379033,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 36606429,
+     "end_ns": 4196660113947,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 37582660,
+     "start_ns": 4196623449448,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 1,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1291,
+   "duration_ms": 1888,
+   "wall_s": 2.0211144249997233,
+   "children_cpu_s": 2.53,
+   "steal_jiffies": 1,
+   "total_jiffies": 841,
+   "busy_jiffies": 357,
+   "peak_rss_kib": 252656,
+   "threads": 13,
+   "steps_ms": [
+    37
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 112.8,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.3,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 28.4,
+    "configuration_ms": 21.3,
+    "parse_apk_ms": 53.4,
+    "bind_application_ms": 182.1,
+    "launch_activity_ms": 184.8,
+    "art_start_ms": 354.0,
+    "runner_ms": 158.4,
+    "first_frame_at_ms": 1605.3,
+    "settled_at_ms": 1925.6,
+    "request_ms": 2019.6,
+    "app_cpu_ms": 1106.8,
+    "host_cpu_ms": 135.3
+   },
+   "spans": [
+    {
+     "cpu_ns": 135267132,
+     "end_ns": 4198712421179,
+     "name": "request",
+     "start_ns": 4196692841328,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 26004,
+     "end_ns": 4196692874872,
+     "name": "parse",
+     "start_ns": 4196692846698,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 135017893,
+     "end_ns": 4198712207599,
+     "name": "call",
+     "start_ns": 4196692878129,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 112659922,
+     "end_ns": 4196806143492,
+     "name": "start.mappable_copy",
+     "start_ns": 4196693339187,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 103318849,
+     "end_ns": 4196798117544,
+     "name": "copy.read",
+     "start_ns": 4196694651536,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 762911,
+     "end_ns": 4196806909450,
+     "name": "start.check",
+     "start_ns": 4196806145287,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80909,
+     "end_ns": 4196806992288,
+     "name": "start.runtime",
+     "start_ns": 4196806910448,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 498781,
+     "end_ns": 4196807493355,
+     "name": "start.framework",
+     "start_ns": 4196806993276,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7304176,
+     "end_ns": 4196814799110,
+     "name": "start.native",
+     "start_ns": 4196807493747,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3165331,
+     "end_ns": 4196818099022,
+     "name": "start.stubs",
+     "start_ns": 4196814932174,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4073131,
+     "end_ns": 4198708841783,
+     "name": "process",
+     "start_ns": 4196820597387,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 207238,
+     "end_ns": 4196821282308,
+     "name": "spawn",
+     "start_ns": 4196820600987,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 489379370,
+     "end_ns": 4198618473388,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1106775870,
+     "start_ns": 4197855588145,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 441433032,
+     "end_ns": 4198298118401,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4197855893996,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 441269234,
+     "end_ns": 4198298113026,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4197856053261,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5556939,
+     "end_ns": 4198305071109,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11505752,
+     "start_ns": 4198299514047,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 619358,
+     "end_ns": 4198317132415,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4198316512254,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 83518,
+     "end_ns": 4198317128298,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4198317044771,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 101185,
+     "end_ns": 4198326615406,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4198326512371,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 49330729,
+     "end_ns": 4198669501185,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 90127605,
+     "start_ns": 4198620169684,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 1,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1323,
+   "duration_ms": 1906,
+   "wall_s": 2.183887068000331,
+   "children_cpu_s": 2.53,
+   "steal_jiffies": 0,
+   "total_jiffies": 911,
+   "busy_jiffies": 377,
+   "peak_rss_kib": 249916,
+   "threads": 12,
+   "steps_ms": [
+    38
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 261.7,
+    "check_ms": 0.6,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.4,
+    "native_host_ms": 5.4,
+    "stubs_ms": 2.3,
+    "framework_app_ms": 28.4,
+    "configuration_ms": 21.1,
+    "parse_apk_ms": 61.0,
+    "bind_application_ms": 192.2,
+    "launch_activity_ms": 183.0,
+    "art_start_ms": 352.2,
+    "runner_ms": 153.9,
+    "first_frame_at_ms": 1768.8,
+    "settled_at_ms": 2096.4,
+    "request_ms": 2182.4,
+    "app_cpu_ms": 1086.2,
+    "host_cpu_ms": 279.6
+   },
+   "spans": [
+    {
+     "cpu_ns": 279580203,
+     "end_ns": 4200906249193,
+     "name": "request",
+     "start_ns": 4198723854141,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 27030,
+     "end_ns": 4198723888312,
+     "name": "parse",
+     "start_ns": 4198723859194,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 279389944,
+     "end_ns": 4200906095540,
+     "name": "call",
+     "start_ns": 4198723891975,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 261707943,
+     "end_ns": 4198986036879,
+     "name": "start.mappable_copy",
+     "start_ns": 4198724302219,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 46631734,
+     "end_ns": 4198772284665,
+     "name": "copy.read",
+     "start_ns": 4198725646593,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 211048283,
+     "end_ns": 4198983986729,
+     "name": "copy.hash",
+     "start_ns": 4198772910179,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 573860,
+     "end_ns": 4198986613185,
+     "name": "start.check",
+     "start_ns": 4198986038379,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 59816,
+     "end_ns": 4198986675447,
+     "name": "start.runtime",
+     "start_ns": 4198986614976,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 419146,
+     "end_ns": 4198987095684,
+     "name": "start.framework",
+     "start_ns": 4198986675536,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5380335,
+     "end_ns": 4198992477067,
+     "name": "start.native",
+     "start_ns": 4198987095865,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 2252739,
+     "end_ns": 4198994844675,
+     "name": "start.stubs",
+     "start_ns": 4198992590829,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3630077,
+     "end_ns": 4200903288744,
+     "name": "process",
+     "start_ns": 4198996868349,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 135480,
+     "end_ns": 4198997491325,
+     "name": "spawn",
+     "start_ns": 4198996871566,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 478438855,
+     "end_ns": 4200820288595,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1086219329,
+     "start_ns": 4200056172355,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 431228484,
+     "end_ns": 4200492618116,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4200056515347,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 431073081,
+     "end_ns": 4200492613069,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4200056666477,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5306052,
+     "end_ns": 4200499309495,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 10593998,
+     "start_ns": 4200494003224,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 653218,
+     "end_ns": 4200511081553,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4200510427280,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 81437,
+     "end_ns": 4200511077499,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4200510996104,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 53091,
+     "end_ns": 4200520428424,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4200520374267,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 50696306,
+     "end_ns": 4200872753141,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 93129387,
+     "start_ns": 4200822055486,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 2,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1304,
+   "duration_ms": 1877,
+   "wall_s": 1.9976026710000951,
+   "children_cpu_s": 2.5,
+   "steal_jiffies": 0,
+   "total_jiffies": 819,
+   "busy_jiffies": 342,
+   "peak_rss_kib": 251816,
+   "threads": 13,
+   "steps_ms": [
+    37
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 101.5,
+    "check_ms": 0.7,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.3,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 28.2,
+    "configuration_ms": 21.2,
+    "parse_apk_ms": 59.7,
+    "bind_application_ms": 204.0,
+    "launch_activity_ms": 179.6,
+    "art_start_ms": 345.2,
+    "runner_ms": 153.9,
+    "first_frame_at_ms": 1588.2,
+    "settled_at_ms": 1914.6,
+    "request_ms": 1996.3,
+    "app_cpu_ms": 1066.1,
+    "host_cpu_ms": 122.5
+   },
+   "spans": [
+    {
+     "cpu_ns": 122484902,
+     "end_ns": 4202922744868,
+     "name": "request",
+     "start_ns": 4200926485421,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 27654,
+     "end_ns": 4200926520635,
+     "name": "parse",
+     "start_ns": 4200926490734,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 122318523,
+     "end_ns": 4202922616200,
+     "name": "call",
+     "start_ns": 4200926524185,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 101461497,
+     "end_ns": 4201028525003,
+     "name": "start.mappable_copy",
+     "start_ns": 4200927006833,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 92212259,
+     "end_ns": 4201020617342,
+     "name": "copy.read",
+     "start_ns": 4200928344927,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 744537,
+     "end_ns": 4201029273183,
+     "name": "start.check",
+     "start_ns": 4201028527373,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80052,
+     "end_ns": 4201029355435,
+     "name": "start.runtime",
+     "start_ns": 4201029274452,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 509257,
+     "end_ns": 4201029866919,
+     "name": "start.framework",
+     "start_ns": 4201029356471,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7309136,
+     "end_ns": 4201037177565,
+     "name": "start.native",
+     "start_ns": 4201029867347,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3177948,
+     "end_ns": 4201040494378,
+     "name": "start.stubs",
+     "start_ns": 4201037314817,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3508863,
+     "end_ns": 4202920204823,
+     "name": "process",
+     "start_ns": 4201042975058,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 163194,
+     "end_ns": 4201043586479,
+     "name": "spawn",
+     "start_ns": 4201042978748,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 468882796,
+     "end_ns": 4202841112134,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1066074055,
+     "start_ns": 4202092287469,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 421822070,
+     "end_ns": 4202514731330,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4202092626637,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 421674109,
+     "end_ns": 4202514717302,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4202092761268,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5375275,
+     "end_ns": 4202521457085,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 10801568,
+     "start_ns": 4202516081733,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 670495,
+     "end_ns": 4202532954619,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4202532283260,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80711,
+     "end_ns": 4202532950488,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4202532869880,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37083,
+     "end_ns": 4202543143916,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4202543105916,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 49191048,
+     "end_ns": 4202891930507,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 90090205,
+     "start_ns": 4202842738619,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 2,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1288,
+   "duration_ms": 1840,
+   "wall_s": 2.1905203779997464,
+   "children_cpu_s": 2.45,
+   "steal_jiffies": 0,
+   "total_jiffies": 902,
+   "busy_jiffies": 409,
+   "peak_rss_kib": 249648,
+   "threads": 13,
+   "steps_ms": [
+    20
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 330.2,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 28.9,
+    "configuration_ms": 21.2,
+    "parse_apk_ms": 60.9,
+    "bind_application_ms": 234.4,
+    "launch_activity_ms": 196.9,
+    "art_start_ms": 334.7,
+    "runner_ms": 154.1,
+    "first_frame_at_ms": 1887.3,
+    "settled_at_ms": 2116.2,
+    "request_ms": 2189.0,
+    "app_cpu_ms": 994.0,
+    "host_cpu_ms": 352.3
+   },
+   "spans": [
+    {
+     "cpu_ns": 352339030,
+     "end_ns": 4205115508016,
+     "name": "request",
+     "start_ns": 4202926459630,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 33844,
+     "end_ns": 4202926500927,
+     "name": "parse",
+     "start_ns": 4202926464927,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 352108684,
+     "end_ns": 4205115321369,
+     "name": "call",
+     "start_ns": 4202926504544,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 330026285,
+     "end_ns": 4203257093370,
+     "name": "start.mappable_copy",
+     "start_ns": 4202926880854,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 46907533,
+     "end_ns": 4202975352397,
+     "name": "copy.read",
+     "start_ns": 4202928275845,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 278285080,
+     "end_ns": 4203254309761,
+     "name": "copy.hash",
+     "start_ns": 4202975998400,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 770057,
+     "end_ns": 4203257867210,
+     "name": "start.check",
+     "start_ns": 4203257095687,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 92498,
+     "end_ns": 4203257962564,
+     "name": "start.runtime",
+     "start_ns": 4203257869160,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 509810,
+     "end_ns": 4203258473859,
+     "name": "start.framework",
+     "start_ns": 4203257962680,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7172979,
+     "end_ns": 4203265648254,
+     "name": "start.native",
+     "start_ns": 4203258474141,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3061979,
+     "end_ns": 4203268829783,
+     "name": "start.stubs",
+     "start_ns": 4203265766282,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3736352,
+     "end_ns": 4205111711392,
+     "name": "process",
+     "start_ns": 4203271448553,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 152825,
+     "end_ns": 4203271888969,
+     "name": "spawn",
+     "start_ns": 4203271452458,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 480423200,
+     "end_ns": 4205042701550,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 994035047,
+     "start_ns": 4204365687744,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 443739046,
+     "end_ns": 4204813729461,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4204365985475,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 443596247,
+     "end_ns": 4204813724052,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4204366123643,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5522974,
+     "end_ns": 4204820639156,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11040023,
+     "start_ns": 4204815115645,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 736360,
+     "end_ns": 4204832714769,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4204831977419,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 87351,
+     "end_ns": 4204832710443,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4204832623079,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37108,
+     "end_ns": 4204841750022,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4204841711831,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 28273279,
+     "end_ns": 4205072094642,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 51995374,
+     "start_ns": 4205043820710,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 2,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1024,
+   "duration_ms": 1585,
+   "wall_s": 1.7129650790002415,
+   "children_cpu_s": 1.61,
+   "steal_jiffies": 0,
+   "total_jiffies": 720,
+   "busy_jiffies": 253,
+   "peak_rss_kib": 229408,
+   "threads": 12,
+   "steps_ms": [
+    27
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 107.3,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.0,
+    "framework_app_ms": 27.9,
+    "configuration_ms": 20.4,
+    "parse_apk_ms": 57.3,
+    "bind_application_ms": 176.3,
+    "launch_activity_ms": 176.1,
+    "art_start_ms": 350.7,
+    "runner_ms": 151.5,
+    "first_frame_at_ms": 1560.8,
+    "settled_at_ms": 1642.8,
+    "request_ms": 1711.4,
+    "app_cpu_ms": 518.2,
+    "host_cpu_ms": 129.3
+   },
+   "spans": [
+    {
+     "cpu_ns": 129322301,
+     "end_ns": 4206843617683,
+     "name": "request",
+     "start_ns": 4205132225969,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 27640,
+     "end_ns": 4205132260926,
+     "name": "parse",
+     "start_ns": 4205132231079,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 129097166,
+     "end_ns": 4206843430716,
+     "name": "call",
+     "start_ns": 4205132264959,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 107295499,
+     "end_ns": 4205239994981,
+     "name": "start.mappable_copy",
+     "start_ns": 4205132695724,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 98919332,
+     "end_ns": 4205232890881,
+     "name": "copy.read",
+     "start_ns": 4205133965283,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 776730,
+     "end_ns": 4205240775041,
+     "name": "start.check",
+     "start_ns": 4205239996772,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 83709,
+     "end_ns": 4205240860649,
+     "name": "start.runtime",
+     "start_ns": 4205240775990,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 500911,
+     "end_ns": 4205241363988,
+     "name": "start.framework",
+     "start_ns": 4205240861734,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7182507,
+     "end_ns": 4205248547893,
+     "name": "start.native",
+     "start_ns": 4205241364260,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3045737,
+     "end_ns": 4205251723909,
+     "name": "start.stubs",
+     "start_ns": 4205248676716,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3800340,
+     "end_ns": 4206840100755,
+     "name": "process",
+     "start_ns": 4205254231678,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 182095,
+     "end_ns": 4205254929560,
+     "name": "spawn",
+     "start_ns": 4205254235249,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 459238136,
+     "end_ns": 4206774996892,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 477605814,
+     "start_ns": 4206260470875,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 431793491,
+     "end_ns": 4206693079922,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4206260761628,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 431668157,
+     "end_ns": 4206693074652,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4206260882455,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5707885,
+     "end_ns": 4206700086603,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5722926,
+     "start_ns": 4206694378838,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 800902,
+     "end_ns": 4206712255061,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4206711453360,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 92284,
+     "end_ns": 4206712250498,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4206712158218,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 36401,
+     "end_ns": 4206721598096,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4206721560756,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 36653504,
+     "end_ns": 4206812863183,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 37632134,
+     "start_ns": 4206776163289,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 3,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1240,
+   "duration_ms": 1845,
+   "wall_s": 2.207086739999795,
+   "children_cpu_s": 2.47,
+   "steal_jiffies": 0,
+   "total_jiffies": 909,
+   "busy_jiffies": 374,
+   "peak_rss_kib": 252300,
+   "threads": 13,
+   "steps_ms": [
+    38
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 340.6,
+    "check_ms": 0.9,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.6,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 28.9,
+    "configuration_ms": 21.2,
+    "parse_apk_ms": 61.1,
+    "bind_application_ms": 189.8,
+    "launch_activity_ms": 188.0,
+    "art_start_ms": 362.7,
+    "runner_ms": 159.6,
+    "first_frame_at_ms": 1871.6,
+    "settled_at_ms": 2112.7,
+    "request_ms": 2205.5,
+    "app_cpu_ms": 1012.4,
+    "host_cpu_ms": 363.9
+   },
+   "spans": [
+    {
+     "cpu_ns": 363894045,
+     "end_ns": 4209075510634,
+     "name": "request",
+     "start_ns": 4206869994350,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 26434,
+     "end_ns": 4206870027981,
+     "name": "parse",
+     "start_ns": 4206869999290,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 363665760,
+     "end_ns": 4209075318164,
+     "name": "call",
+     "start_ns": 4206870031111,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 340494582,
+     "end_ns": 4207211086367,
+     "name": "start.mappable_copy",
+     "start_ns": 4206870519269,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 60363190,
+     "end_ns": 4206932217967,
+     "name": "copy.read",
+     "start_ns": 4206871830185,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 275448981,
+     "end_ns": 4207208348757,
+     "name": "copy.hash",
+     "start_ns": 4206932825495,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 923204,
+     "end_ns": 4207212022581,
+     "name": "start.check",
+     "start_ns": 4207211098159,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 84547,
+     "end_ns": 4207212110072,
+     "name": "start.runtime",
+     "start_ns": 4207212024587,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 570729,
+     "end_ns": 4207212682329,
+     "name": "start.framework",
+     "start_ns": 4207212110181,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7207948,
+     "end_ns": 4207219891917,
+     "name": "start.native",
+     "start_ns": 4207212682701,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3116162,
+     "end_ns": 4207223268661,
+     "name": "start.stubs",
+     "start_ns": 4207220150638,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4186659,
+     "end_ns": 4209071692940,
+     "name": "process",
+     "start_ns": 4207225952587,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 275122,
+     "end_ns": 4207226842718,
+     "name": "spawn",
+     "start_ns": 4207225959467,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 487198187,
+     "end_ns": 4208982731434,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1012381791,
+     "start_ns": 4208290880548,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 446366756,
+     "end_ns": 4208741592475,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4208291181497,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 446218290,
+     "end_ns": 4208741587510,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4208291325834,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5555484,
+     "end_ns": 4208748517277,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 12379666,
+     "start_ns": 4208742961572,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 735699,
+     "end_ns": 4208760688638,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4208759952051,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 95788,
+     "end_ns": 4208760684163,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4208760588381,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 55013,
+     "end_ns": 4208769626093,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4208769569867,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 48457351,
+     "end_ns": 4209032998152,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 87695931,
+     "start_ns": 4208984523595,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 3,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1067,
+   "duration_ms": 1645,
+   "wall_s": 1.7743679489994975,
+   "children_cpu_s": 1.65,
+   "steal_jiffies": 0,
+   "total_jiffies": 746,
+   "busy_jiffies": 264,
+   "peak_rss_kib": 229692,
+   "threads": 12,
+   "steps_ms": [
+    27
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 108.7,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.6,
+    "native_host_ms": 7.3,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 28.6,
+    "configuration_ms": 20.9,
+    "parse_apk_ms": 60.5,
+    "bind_application_ms": 201.4,
+    "launch_activity_ms": 175.4,
+    "art_start_ms": 354.4,
+    "runner_ms": 154.1,
+    "first_frame_at_ms": 1611.1,
+    "settled_at_ms": 1693.9,
+    "request_ms": 1772.7,
+    "app_cpu_ms": 524.5,
+    "host_cpu_ms": 131.4
+   },
+   "spans": [
+    {
+     "cpu_ns": 131398888,
+     "end_ns": 4210869521091,
+     "name": "request",
+     "start_ns": 4209096811951,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 66794,
+     "end_ns": 4209096892943,
+     "name": "parse",
+     "start_ns": 4209096817871,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 131102219,
+     "end_ns": 4210869313671,
+     "name": "call",
+     "start_ns": 4209096902360,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 108645856,
+     "end_ns": 4209206139079,
+     "name": "start.mappable_copy",
+     "start_ns": 4209097416269,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 98956547,
+     "end_ns": 4209197775723,
+     "name": "copy.read",
+     "start_ns": 4209098739739,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 813702,
+     "end_ns": 4209206956259,
+     "name": "start.check",
+     "start_ns": 4209206141046,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 84263,
+     "end_ns": 4209207042332,
+     "name": "start.runtime",
+     "start_ns": 4209206957137,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 574009,
+     "end_ns": 4209207619171,
+     "name": "start.framework",
+     "start_ns": 4209207043565,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7316814,
+     "end_ns": 4209214937614,
+     "name": "start.native",
+     "start_ns": 4209207619451,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3171101,
+     "end_ns": 4209218255821,
+     "name": "start.stubs",
+     "start_ns": 4209215082848,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3881861,
+     "end_ns": 4210865916345,
+     "name": "process",
+     "start_ns": 4209220797987,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 182017,
+     "end_ns": 4209221553770,
+     "name": "spawn",
+     "start_ns": 4209220801560,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 460457888,
+     "end_ns": 4210790755859,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 479063843,
+     "start_ns": 4210273858898,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 433220663,
+     "end_ns": 4210707910744,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4210274138743,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 433094137,
+     "end_ns": 4210707905462,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4210274260820,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5455494,
+     "end_ns": 4210714785031,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5455533,
+     "start_ns": 4210709329518,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 728340,
+     "end_ns": 4210726613676,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4210725884402,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 86058,
+     "end_ns": 4210726609383,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4210726523308,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 43581,
+     "end_ns": 4210735957268,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4210735912673,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37763369,
+     "end_ns": 4210829656586,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 39091245,
+     "start_ns": 4210791892204,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 3,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1486,
+   "duration_ms": 2096,
+   "wall_s": 2.220686913999998,
+   "children_cpu_s": 2.73,
+   "steal_jiffies": 0,
+   "total_jiffies": 928,
+   "busy_jiffies": 390,
+   "peak_rss_kib": 252044,
+   "threads": 12,
+   "steps_ms": [
+    38
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 102.7,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 29.4,
+    "configuration_ms": 21.1,
+    "parse_apk_ms": 60.4,
+    "bind_application_ms": 190.6,
+    "launch_activity_ms": 230.8,
+    "art_start_ms": 360.7,
+    "runner_ms": 163.9,
+    "first_frame_at_ms": 1775.9,
+    "settled_at_ms": 2122.9,
+    "request_ms": 2218.1,
+    "app_cpu_ms": 1233.8,
+    "host_cpu_ms": 131.5
+   },
+   "spans": [
+    {
+     "cpu_ns": 131526158,
+     "end_ns": 4213107157193,
+     "name": "request",
+     "start_ns": 4210889043041,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 33897,
+     "end_ns": 4210889085028,
+     "name": "parse",
+     "start_ns": 4210889048978,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 131224196,
+     "end_ns": 4213106900209,
+     "name": "call",
+     "start_ns": 4210889089085,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 102730692,
+     "end_ns": 4210992372933,
+     "name": "start.mappable_copy",
+     "start_ns": 4210889628725,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 94368930,
+     "end_ns": 4210985309675,
+     "name": "copy.read",
+     "start_ns": 4210890924204,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 757374,
+     "end_ns": 4210993134167,
+     "name": "start.check",
+     "start_ns": 4210992375389,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80264,
+     "end_ns": 4210993216398,
+     "name": "start.runtime",
+     "start_ns": 4210993135117,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 503848,
+     "end_ns": 4210993722724,
+     "name": "start.framework",
+     "start_ns": 4210993217635,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7171346,
+     "end_ns": 4211000895572,
+     "name": "start.native",
+     "start_ns": 4210993723142,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3059725,
+     "end_ns": 4211004111555,
+     "name": "start.stubs",
+     "start_ns": 4211001050135,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 9769330,
+     "end_ns": 4213102953879,
+     "name": "process",
+     "start_ns": 4211006606707,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 206122,
+     "end_ns": 4211007292396,
+     "name": "spawn",
+     "start_ns": 4211006610199,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 601527507,
+     "end_ns": 4213011961552,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1233811161,
+     "start_ns": 4212113954447,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 550118101,
+     "end_ns": 4212664999164,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4212114273204,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 549904131,
+     "end_ns": 4212664992180,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4212114481209,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 6795696,
+     "end_ns": 4212673496487,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 14956399,
+     "start_ns": 4212666700600,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 692689,
+     "end_ns": 4212687895909,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4212687202353,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 91026,
+     "end_ns": 4212687891394,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4212687800380,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 46766,
+     "end_ns": 4212697733868,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4212697686194,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 51051331,
+     "end_ns": 4213064793083,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 92814935,
+     "start_ns": 4213013740310,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 4,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1039,
+   "duration_ms": 1612,
+   "wall_s": 1.7515280110001186,
+   "children_cpu_s": 1.65,
+   "steal_jiffies": 0,
+   "total_jiffies": 723,
+   "busy_jiffies": 249,
+   "peak_rss_kib": 230348,
+   "threads": 12,
+   "steps_ms": [
+    27
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 117.7,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.6,
+    "native_host_ms": 7.5,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 29.2,
+    "configuration_ms": 21.6,
+    "parse_apk_ms": 60.8,
+    "bind_application_ms": 174.8,
+    "launch_activity_ms": 184.8,
+    "art_start_ms": 357.4,
+    "runner_ms": 159.0,
+    "first_frame_at_ms": 1601.4,
+    "settled_at_ms": 1682.9,
+    "request_ms": 1749.6,
+    "app_cpu_ms": 533.0,
+    "host_cpu_ms": 140.8
+   },
+   "spans": [
+    {
+     "cpu_ns": 140765666,
+     "end_ns": 4214867101276,
+     "name": "request",
+     "start_ns": 4213117498479,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80084,
+     "end_ns": 4213117593344,
+     "name": "parse",
+     "start_ns": 4213117510559,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 140472139,
+     "end_ns": 4214866911453,
+     "name": "call",
+     "start_ns": 4213117603278,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 117689728,
+     "end_ns": 4213235990256,
+     "name": "start.mappable_copy",
+     "start_ns": 4213118296503,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 108245083,
+     "end_ns": 4213227890408,
+     "name": "copy.read",
+     "start_ns": 4213119638494,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 833859,
+     "end_ns": 4213236827649,
+     "name": "start.check",
+     "start_ns": 4213235992244,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 85056,
+     "end_ns": 4213236914622,
+     "name": "start.runtime",
+     "start_ns": 4213236828580,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 573926,
+     "end_ns": 4213237491168,
+     "name": "start.framework",
+     "start_ns": 4213236915717,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7526894,
+     "end_ns": 4213245019648,
+     "name": "start.native",
+     "start_ns": 4213237491565,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3243213,
+     "end_ns": 4213248411136,
+     "name": "start.stubs",
+     "start_ns": 4213245166385,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3777732,
+     "end_ns": 4214863570908,
+     "name": "process",
+     "start_ns": 4213250956577,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 199921,
+     "end_ns": 4213251660179,
+     "name": "spawn",
+     "start_ns": 4213250960537,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 461001444,
+     "end_ns": 4214800444575,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 479373955,
+     "start_ns": 4214284774492,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 433076076,
+     "end_ns": 4214718855925,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4214285050021,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 432947827,
+     "end_ns": 4214718850381,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4214285173491,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5671334,
+     "end_ns": 4214725993673,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5671308,
+     "start_ns": 4214720321979,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 719854,
+     "end_ns": 4214738131248,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4214737410365,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 77427,
+     "end_ns": 4214738127245,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4214738049805,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 39188,
+     "end_ns": 4214747550341,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4214747509919,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37240109,
+     "end_ns": 4214838831902,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 38544697,
+     "start_ns": 4214801590767,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 4,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1502,
+   "duration_ms": 2088,
+   "wall_s": 2.2137939659996846,
+   "children_cpu_s": 2.58,
+   "steal_jiffies": 0,
+   "total_jiffies": 914,
+   "busy_jiffies": 366,
+   "peak_rss_kib": 249616,
+   "threads": 13,
+   "steps_ms": [
+    42
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 104.7,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 27.8,
+    "configuration_ms": 20.5,
+    "parse_apk_ms": 59.2,
+    "bind_application_ms": 196.2,
+    "launch_activity_ms": 181.7,
+    "art_start_ms": 353.3,
+    "runner_ms": 150.3,
+    "first_frame_at_ms": 1614.8,
+    "settled_at_ms": 2119.6,
+    "request_ms": 2212.0,
+    "app_cpu_ms": 1132.0,
+    "host_cpu_ms": 128.6
+   },
+   "spans": [
+    {
+     "cpu_ns": 128563689,
+     "end_ns": 4217095609506,
+     "name": "request",
+     "start_ns": 4214883628804,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 26657,
+     "end_ns": 4214883662808,
+     "name": "parse",
+     "start_ns": 4214883633957,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 128330027,
+     "end_ns": 4217095412509,
+     "name": "call",
+     "start_ns": 4214883666088,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 104719088,
+     "end_ns": 4214988969974,
+     "name": "start.mappable_copy",
+     "start_ns": 4214884247235,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 96304979,
+     "end_ns": 4214981886236,
+     "name": "copy.read",
+     "start_ns": 4214885575238,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 765189,
+     "end_ns": 4214989738342,
+     "name": "start.check",
+     "start_ns": 4214988971825,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 81427,
+     "end_ns": 4214989821689,
+     "name": "start.runtime",
+     "start_ns": 4214989739334,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 516633,
+     "end_ns": 4214990340954,
+     "name": "start.framework",
+     "start_ns": 4214989822997,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7188173,
+     "end_ns": 4214997539146,
+     "name": "start.native",
+     "start_ns": 4214990341318,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3056914,
+     "end_ns": 4215000728025,
+     "name": "start.stubs",
+     "start_ns": 4214997669518,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4714725,
+     "end_ns": 4217091314817,
+     "name": "process",
+     "start_ns": 4215003215431,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 187103,
+     "end_ns": 4215003843198,
+     "name": "spawn",
+     "start_ns": 4215003218989,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 504794626,
+     "end_ns": 4217003214132,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1132012248,
+     "start_ns": 4216054454670,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 438720723,
+     "end_ns": 4216498446381,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4216054750325,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 438563117,
+     "end_ns": 4216498440897,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4216054903263,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5752466,
+     "end_ns": 4216505642489,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11422496,
+     "start_ns": 4216499889928,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 704459,
+     "end_ns": 4216517658506,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4216516953194,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 96963,
+     "end_ns": 4216517654233,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4216517557268,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 36539,
+     "end_ns": 4216527122717,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4216527085346,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 54947771,
+     "end_ns": 4217060242425,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 100463512,
+     "start_ns": 4217005293082,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 4,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1462,
+   "duration_ms": 2111,
+   "wall_s": 2.4838056319995303,
+   "children_cpu_s": 2.65,
+   "steal_jiffies": 0,
+   "total_jiffies": 1029,
+   "busy_jiffies": 410,
+   "peak_rss_kib": 249604,
+   "threads": 13,
+   "steps_ms": [
+    40
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 350.2,
+    "check_ms": 0.9,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.7,
+    "native_host_ms": 7.5,
+    "stubs_ms": 3.3,
+    "framework_app_ms": 23.4,
+    "configuration_ms": 17.6,
+    "parse_apk_ms": 47.8,
+    "bind_application_ms": 191.0,
+    "launch_activity_ms": 200.0,
+    "art_start_ms": 391.1,
+    "runner_ms": 175.3,
+    "first_frame_at_ms": 1924.9,
+    "settled_at_ms": 2390.3,
+    "request_ms": 2481.7,
+    "app_cpu_ms": 1137.0,
+    "host_cpu_ms": 375.4
+   },
+   "spans": [
+    {
+     "cpu_ns": 375374764,
+     "end_ns": 4219586554786,
+     "name": "request",
+     "start_ns": 4217104805211,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 65607,
+     "end_ns": 4217104878602,
+     "name": "parse",
+     "start_ns": 4217104810707,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 375086045,
+     "end_ns": 4219586348565,
+     "name": "call",
+     "start_ns": 4217104888892,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 350165693,
+     "end_ns": 4217455815978,
+     "name": "start.mappable_copy",
+     "start_ns": 4217105568524,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 67902637,
+     "end_ns": 4217175068412,
+     "name": "copy.read",
+     "start_ns": 4217107083560,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 276966641,
+     "end_ns": 4217452550276,
+     "name": "copy.hash",
+     "start_ns": 4217175575531,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 913477,
+     "end_ns": 4217456733389,
+     "name": "start.check",
+     "start_ns": 4217455818408,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 85669,
+     "end_ns": 4217456822249,
+     "name": "start.runtime",
+     "start_ns": 4217456735517,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 666506,
+     "end_ns": 4217457490360,
+     "name": "start.framework",
+     "start_ns": 4217456822384,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7498677,
+     "end_ns": 4217464990627,
+     "name": "start.native",
+     "start_ns": 4217457490695,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3299000,
+     "end_ns": 4217468465559,
+     "name": "start.stubs",
+     "start_ns": 4217465164635,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4796749,
+     "end_ns": 4219582223719,
+     "name": "process",
+     "start_ns": 4217471130419,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 197563,
+     "end_ns": 4217471831580,
+     "name": "spawn",
+     "start_ns": 4217471134664,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 513674609,
+     "end_ns": 4219495117838,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1137009819,
+     "start_ns": 4218568030847,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 456200767,
+     "end_ns": 4219029665743,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4218568328243,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 456028073,
+     "end_ns": 4219029660520,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4218568498090,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5851451,
+     "end_ns": 4219036924929,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11017705,
+     "start_ns": 4219031073678,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 697407,
+     "end_ns": 4219049241256,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4219048543060,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 110120,
+     "end_ns": 4219049236945,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4219049126821,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37218,
+     "end_ns": 4219058236266,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4219058198009,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 52587247,
+     "end_ns": 4219549519879,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 95477097,
+     "start_ns": 4219496931550,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 5,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1513,
+   "duration_ms": 2123,
+   "wall_s": 2.266070344000582,
+   "children_cpu_s": 2.62,
+   "steal_jiffies": 0,
+   "total_jiffies": 943,
+   "busy_jiffies": 383,
+   "peak_rss_kib": 249612,
+   "threads": 13,
+   "steps_ms": [
+    39
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 121.1,
+    "check_ms": 0.9,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.6,
+    "native_host_ms": 7.6,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 29.0,
+    "configuration_ms": 21.7,
+    "parse_apk_ms": 62.9,
+    "bind_application_ms": 206.1,
+    "launch_activity_ms": 188.6,
+    "art_start_ms": 371.8,
+    "runner_ms": 158.6,
+    "first_frame_at_ms": 1681.5,
+    "settled_at_ms": 2174.7,
+    "request_ms": 2264.3,
+    "app_cpu_ms": 1113.6,
+    "host_cpu_ms": 146.0
+   },
+   "spans": [
+    {
+     "cpu_ns": 145972352,
+     "end_ns": 4221873881677,
+     "name": "request",
+     "start_ns": 4219609554990,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 74417,
+     "end_ns": 4219609637548,
+     "name": "parse",
+     "start_ns": 4219609560657,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 145702249,
+     "end_ns": 4221873697141,
+     "name": "call",
+     "start_ns": 4219609641408,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 121012719,
+     "end_ns": 4219731446648,
+     "name": "start.mappable_copy",
+     "start_ns": 4219610354334,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 112520337,
+     "end_ns": 4219724378824,
+     "name": "copy.read",
+     "start_ns": 4219611775989,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 884253,
+     "end_ns": 4219732334153,
+     "name": "start.check",
+     "start_ns": 4219731448494,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 102441,
+     "end_ns": 4219732438435,
+     "name": "start.runtime",
+     "start_ns": 4219732335023,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 587272,
+     "end_ns": 4219733028052,
+     "name": "start.framework",
+     "start_ns": 4219732439494,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7572182,
+     "end_ns": 4219740601823,
+     "name": "start.native",
+     "start_ns": 4219733028446,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3138121,
+     "end_ns": 4219743921736,
+     "name": "start.stubs",
+     "start_ns": 4219740781941,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5219089,
+     "end_ns": 4221870145222,
+     "name": "process",
+     "start_ns": 4219746648020,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 241376,
+     "end_ns": 4219747434507,
+     "name": "spawn",
+     "start_ns": 4219746651607,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 504130643,
+     "end_ns": 4221784293453,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1113587857,
+     "start_ns": 4220844456044,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 443677211,
+     "end_ns": 4221291018245,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4220844756112,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 443537824,
+     "end_ns": 4221291012793,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4220844890909,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5577078,
+     "end_ns": 4221298139965,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11231842,
+     "start_ns": 4221292562519,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 704786,
+     "end_ns": 4221310612129,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4221309906302,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 97999,
+     "end_ns": 4221310607609,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4221310509641,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 43076,
+     "end_ns": 4221319953156,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4221319909224,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 51816687,
+     "end_ns": 4221837769990,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 95289202,
+     "start_ns": 4221785952022,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 5,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1298,
+   "duration_ms": 1865,
+   "wall_s": 2.2271327119997295,
+   "children_cpu_s": 2.51,
+   "steal_jiffies": 0,
+   "total_jiffies": 934,
+   "busy_jiffies": 397,
+   "peak_rss_kib": 252776,
+   "threads": 13,
+   "steps_ms": [
+    39
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 340.4,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 27.7,
+    "configuration_ms": 20.6,
+    "parse_apk_ms": 57.9,
+    "bind_application_ms": 179.2,
+    "launch_activity_ms": 188.0,
+    "art_start_ms": 343.7,
+    "runner_ms": 150.7,
+    "first_frame_at_ms": 1823.0,
+    "settled_at_ms": 2142.0,
+    "request_ms": 2224.7,
+    "app_cpu_ms": 1091.7,
+    "host_cpu_ms": 363.5
+   },
+   "spans": [
+    {
+     "cpu_ns": 363460794,
+     "end_ns": 4224118334896,
+     "name": "request",
+     "start_ns": 4221893638638,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 34023,
+     "end_ns": 4221893679919,
+     "name": "parse",
+     "start_ns": 4221893643732,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 363225069,
+     "end_ns": 4224118143416,
+     "name": "call",
+     "start_ns": 4221893683889,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 340330654,
+     "end_ns": 4222234460051,
+     "name": "start.mappable_copy",
+     "start_ns": 4221894080292,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 59401934,
+     "end_ns": 4221955011459,
+     "name": "copy.read",
+     "start_ns": 4221895569712,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 276292226,
+     "end_ns": 4222231842451,
+     "name": "copy.hash",
+     "start_ns": 4221955532383,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 779860,
+     "end_ns": 4222235243502,
+     "name": "start.check",
+     "start_ns": 4222234462403,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80101,
+     "end_ns": 4222235326477,
+     "name": "start.runtime",
+     "start_ns": 4222235245402,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 512698,
+     "end_ns": 4222235840632,
+     "name": "start.framework",
+     "start_ns": 4222235326590,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7156049,
+     "end_ns": 4222242998083,
+     "name": "start.native",
+     "start_ns": 4222235840889,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3050922,
+     "end_ns": 4222246184993,
+     "name": "start.stubs",
+     "start_ns": 4222243132480,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4142022,
+     "end_ns": 4224114096464,
+     "name": "process",
+     "start_ns": 4222248764813,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 189137,
+     "end_ns": 4222249404124,
+     "name": "spawn",
+     "start_ns": 4222248768526,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 485147370,
+     "end_ns": 4224035628992,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1091707251,
+     "start_ns": 4223275656473,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 438590390,
+     "end_ns": 4223716646580,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4223275977787,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 438396805,
+     "end_ns": 4223716640886,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4223276166372,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5436261,
+     "end_ns": 4223723426251,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11044444,
+     "start_ns": 4223717989894,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 649992,
+     "end_ns": 4223735298147,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4223734647163,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 88852,
+     "end_ns": 4223735293871,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4223735205020,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 41641,
+     "end_ns": 4223744803959,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4223744761316,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 51440857,
+     "end_ns": 4224088810210,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 93820624,
+     "start_ns": 4224037367960,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 5,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1073,
+   "duration_ms": 1646,
+   "wall_s": 1.7743270869996195,
+   "children_cpu_s": 1.67,
+   "steal_jiffies": 0,
+   "total_jiffies": 741,
+   "busy_jiffies": 259,
+   "peak_rss_kib": 229720,
+   "threads": 12,
+   "steps_ms": [
+    25
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 106.8,
+    "check_ms": 0.9,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.7,
+    "native_host_ms": 7.3,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 29.1,
+    "configuration_ms": 21.0,
+    "parse_apk_ms": 62.1,
+    "bind_application_ms": 201.1,
+    "launch_activity_ms": 180.2,
+    "art_start_ms": 360.7,
+    "runner_ms": 157.9,
+    "first_frame_at_ms": 1634.6,
+    "settled_at_ms": 1708.2,
+    "request_ms": 1772.2,
+    "app_cpu_ms": 535.1,
+    "host_cpu_ms": 129.8
+   },
+   "spans": [
+    {
+     "cpu_ns": 129830201,
+     "end_ns": 4225903370190,
+     "name": "request",
+     "start_ns": 4224131200332,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 49634,
+     "end_ns": 4224131258299,
+     "name": "parse",
+     "start_ns": 4224131206275,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 129579835,
+     "end_ns": 4225903180667,
+     "name": "call",
+     "start_ns": 4224131262330,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 106767010,
+     "end_ns": 4224238515715,
+     "name": "start.mappable_copy",
+     "start_ns": 4224131711974,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 97158212,
+     "end_ns": 4224230269325,
+     "name": "copy.read",
+     "start_ns": 4224133071088,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 936945,
+     "end_ns": 4224239456110,
+     "name": "start.check",
+     "start_ns": 4224238517715,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 91108,
+     "end_ns": 4224239549090,
+     "name": "start.runtime",
+     "start_ns": 4224239457016,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 704639,
+     "end_ns": 4224240256599,
+     "name": "start.framework",
+     "start_ns": 4224239550378,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7306554,
+     "end_ns": 4224247564609,
+     "name": "start.native",
+     "start_ns": 4224240256882,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3184908,
+     "end_ns": 4224250956389,
+     "name": "start.stubs",
+     "start_ns": 4224247769635,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3778512,
+     "end_ns": 4225899707586,
+     "name": "process",
+     "start_ns": 4224253645186,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 229479,
+     "end_ns": 4224254512826,
+     "name": "spawn",
+     "start_ns": 4224253648984,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 469844061,
+     "end_ns": 4225839366896,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 488222929,
+     "start_ns": 4225322347688,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 442680003,
+     "end_ns": 4225765844425,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4225322644324,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 442548059,
+     "end_ns": 4225765838888,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4225322771519,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5809544,
+     "end_ns": 4225773109897,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5809815,
+     "start_ns": 4225767299907,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 732289,
+     "end_ns": 4225785256172,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4225784523017,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 88264,
+     "end_ns": 4225785251610,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4225785163313,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 41404,
+     "end_ns": 4225794766273,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4225794723911,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 34427207,
+     "end_ns": 4225874967625,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 34426288,
+     "start_ns": 4225840539852,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 6,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1498,
+   "duration_ms": 2088,
+   "wall_s": 2.4412993779997123,
+   "children_cpu_s": 2.58,
+   "steal_jiffies": 0,
+   "total_jiffies": 1012,
+   "busy_jiffies": 396,
+   "peak_rss_kib": 251264,
+   "threads": 13,
+   "steps_ms": [
+    39
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 331.9,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.0,
+    "framework_app_ms": 28.2,
+    "configuration_ms": 20.7,
+    "parse_apk_ms": 59.5,
+    "bind_application_ms": 187.5,
+    "launch_activity_ms": 190.9,
+    "art_start_ms": 356.9,
+    "runner_ms": 151.4,
+    "first_frame_at_ms": 1852.4,
+    "settled_at_ms": 2347.7,
+    "request_ms": 2439.0,
+    "app_cpu_ms": 1120.8,
+    "host_cpu_ms": 354.8
+   },
+   "spans": [
+    {
+     "cpu_ns": 354822844,
+     "end_ns": 4228370720646,
+     "name": "request",
+     "start_ns": 4225931716322,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 35477,
+     "end_ns": 4225931759359,
+     "name": "parse",
+     "start_ns": 4225931721535,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 354585209,
+     "end_ns": 4228370528282,
+     "name": "call",
+     "start_ns": 4225931762549,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 331890249,
+     "end_ns": 4226264083548,
+     "name": "start.mappable_copy",
+     "start_ns": 4225932165663,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 45917177,
+     "end_ns": 4225979477491,
+     "name": "copy.read",
+     "start_ns": 4225933553597,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 281208947,
+     "end_ns": 4226261436650,
+     "name": "copy.hash",
+     "start_ns": 4225980197791,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 805057,
+     "end_ns": 4226264891582,
+     "name": "start.check",
+     "start_ns": 4226264085210,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 81083,
+     "end_ns": 4226264975364,
+     "name": "start.runtime",
+     "start_ns": 4226264893374,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 509291,
+     "end_ns": 4226265486404,
+     "name": "start.framework",
+     "start_ns": 4226264975524,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7196048,
+     "end_ns": 4226272683892,
+     "name": "start.native",
+     "start_ns": 4226265486726,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3043980,
+     "end_ns": 4226275855801,
+     "name": "start.stubs",
+     "start_ns": 4226272810341,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4487862,
+     "end_ns": 4228366971920,
+     "name": "process",
+     "start_ns": 4226278347005,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 180005,
+     "end_ns": 4226278993197,
+     "name": "spawn",
+     "start_ns": 4226278350480,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 500634625,
+     "end_ns": 4228279455341,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1120791331,
+     "start_ns": 4227339190113,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 441298304,
+     "end_ns": 4227784145198,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4227339481624,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 441150175,
+     "end_ns": 4227784139699,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4227339625065,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5605345,
+     "end_ns": 4227791171095,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11189807,
+     "start_ns": 4227785565417,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 673517,
+     "end_ns": 4227803045333,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4227802370902,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 106796,
+     "end_ns": 4227803040906,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4227802934092,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 38728,
+     "end_ns": 4227812925141,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4227812885899,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 52248797,
+     "end_ns": 4228333382709,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 96158222,
+     "start_ns": 4228281132771,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 6,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1102,
+   "duration_ms": 1670,
+   "wall_s": 1.793811839999762,
+   "children_cpu_s": 1.68,
+   "steal_jiffies": 0,
+   "total_jiffies": 749,
+   "busy_jiffies": 266,
+   "peak_rss_kib": 229784,
+   "threads": 12,
+   "steps_ms": [
+    26
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 102.9,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 28.1,
+    "configuration_ms": 20.6,
+    "parse_apk_ms": 59.8,
+    "bind_application_ms": 227.8,
+    "launch_activity_ms": 180.4,
+    "art_start_ms": 357.0,
+    "runner_ms": 155.2,
+    "first_frame_at_ms": 1647.2,
+    "settled_at_ms": 1726.8,
+    "request_ms": 1791.7,
+    "app_cpu_ms": 528.6,
+    "host_cpu_ms": 125.2
+   },
+   "spans": [
+    {
+     "cpu_ns": 125185539,
+     "end_ns": 4230190129899,
+     "name": "request",
+     "start_ns": 4228398429009,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 34737,
+     "end_ns": 4228398472127,
+     "name": "parse",
+     "start_ns": 4228398435063,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 124950563,
+     "end_ns": 4230189941123,
+     "name": "call",
+     "start_ns": 4228398476110,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 102838079,
+     "end_ns": 4228501722075,
+     "name": "start.mappable_copy",
+     "start_ns": 4228398853283,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 94388562,
+     "end_ns": 4228494637578,
+     "name": "copy.read",
+     "start_ns": 4228400215511,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 753055,
+     "end_ns": 4228502478922,
+     "name": "start.check",
+     "start_ns": 4228501724415,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 87903,
+     "end_ns": 4228502568623,
+     "name": "start.runtime",
+     "start_ns": 4228502479770,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 517193,
+     "end_ns": 4228503088384,
+     "name": "start.framework",
+     "start_ns": 4228502569897,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7194555,
+     "end_ns": 4228510284527,
+     "name": "start.native",
+     "start_ns": 4228503088761,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3079783,
+     "end_ns": 4228513505508,
+     "name": "start.stubs",
+     "start_ns": 4228510424016,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3974645,
+     "end_ns": 4230186504062,
+     "name": "process",
+     "start_ns": 4228516041979,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 180723,
+     "end_ns": 4228516734100,
+     "name": "spawn",
+     "start_ns": 4228516045071,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 460378705,
+     "end_ns": 4230125245614,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 478673496,
+     "start_ns": 4229611442885,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 433354171,
+     "end_ns": 4230045655644,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4229611741968,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 433207610,
+     "end_ns": 4230045649633,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4229611883467,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5566589,
+     "end_ns": 4230052493553,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5566591,
+     "start_ns": 4230046927026,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 863792,
+     "end_ns": 4230064507861,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4230063643170,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 104551,
+     "end_ns": 4230064503365,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4230064398680,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 104074,
+     "end_ns": 4230074196965,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4230074090996,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 35691705,
+     "end_ns": 4230161990761,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 35690772,
+     "start_ns": 4230126298339,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 6,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1470,
+   "duration_ms": 2048,
+   "wall_s": 2.195403183000053,
+   "children_cpu_s": 2.54,
+   "steal_jiffies": 1,
+   "total_jiffies": 919,
+   "busy_jiffies": 369,
+   "peak_rss_kib": 248572,
+   "threads": 13,
+   "steps_ms": [
+    39
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 125.8,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.3,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 28.4,
+    "configuration_ms": 21.2,
+    "parse_apk_ms": 57.7,
+    "bind_application_ms": 177.1,
+    "launch_activity_ms": 185.6,
+    "art_start_ms": 355.1,
+    "runner_ms": 153.8,
+    "first_frame_at_ms": 1606.7,
+    "settled_at_ms": 2114.6,
+    "request_ms": 2193.4,
+    "app_cpu_ms": 1126.7,
+    "host_cpu_ms": 149.1
+   },
+   "spans": [
+    {
+     "cpu_ns": 149075316,
+     "end_ns": 4232395465652,
+     "name": "request",
+     "start_ns": 4230202096026,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 35271,
+     "end_ns": 4230202139174,
+     "name": "parse",
+     "start_ns": 4230202101660,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 148830100,
+     "end_ns": 4232395265695,
+     "name": "call",
+     "start_ns": 4230202142671,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 125749689,
+     "end_ns": 4230328504128,
+     "name": "start.mappable_copy",
+     "start_ns": 4230202659530,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 116300428,
+     "end_ns": 4230320367597,
+     "name": "copy.read",
+     "start_ns": 4230203962816,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 756546,
+     "end_ns": 4230329264178,
+     "name": "start.check",
+     "start_ns": 4230328506161,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80579,
+     "end_ns": 4230329347005,
+     "name": "start.runtime",
+     "start_ns": 4230329265488,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 534891,
+     "end_ns": 4230329884722,
+     "name": "start.framework",
+     "start_ns": 4230329348288,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7289462,
+     "end_ns": 4230337175769,
+     "name": "start.native",
+     "start_ns": 4230329885114,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3160995,
+     "end_ns": 4230340477577,
+     "name": "start.stubs",
+     "start_ns": 4230337314977,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4435950,
+     "end_ns": 4232391681982,
+     "name": "process",
+     "start_ns": 4230343043825,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 166583,
+     "end_ns": 4230343700018,
+     "name": "spawn",
+     "start_ns": 4230343047542,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 504231262,
+     "end_ns": 4232316651076,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1126705469,
+     "start_ns": 4231363195880,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 442277432,
+     "end_ns": 4231808758331,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4231363493395,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 442135289,
+     "end_ns": 4231808753140,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4231363631218,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5502598,
+     "end_ns": 4231815679493,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 10966278,
+     "start_ns": 4231810176597,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 670153,
+     "end_ns": 4231827847150,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4231827176030,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 85360,
+     "end_ns": 4231827842961,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4231827757579,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 42282,
+     "end_ns": 4231837701720,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4231837659139,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 51083240,
+     "end_ns": 4232369758440,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 92846908,
+     "start_ns": 4232318674148,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 7,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1056,
+   "duration_ms": 1628,
+   "wall_s": 1.769017666999389,
+   "children_cpu_s": 1.66,
+   "steal_jiffies": 0,
+   "total_jiffies": 733,
+   "busy_jiffies": 261,
+   "peak_rss_kib": 229480,
+   "threads": 12,
+   "steps_ms": [
+    24
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 118.8,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.4,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 29.5,
+    "configuration_ms": 21.7,
+    "parse_apk_ms": 61.3,
+    "bind_application_ms": 177.8,
+    "launch_activity_ms": 177.8,
+    "art_start_ms": 358.6,
+    "runner_ms": 166.2,
+    "first_frame_at_ms": 1635.4,
+    "settled_at_ms": 1709.2,
+    "request_ms": 1766.8,
+    "app_cpu_ms": 541.5,
+    "host_cpu_ms": 146.2
+   },
+   "spans": [
+    {
+     "cpu_ns": 146217726,
+     "end_ns": 4234189199670,
+     "name": "request",
+     "start_ns": 4232422375332,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 192181,
+     "end_ns": 4232422575626,
+     "name": "parse",
+     "start_ns": 4232422380989,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 145816839,
+     "end_ns": 4234189001816,
+     "name": "call",
+     "start_ns": 4232422579482,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 118746322,
+     "end_ns": 4232541714767,
+     "name": "start.mappable_copy",
+     "start_ns": 4232422964533,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 109078041,
+     "end_ns": 4232533514575,
+     "name": "copy.read",
+     "start_ns": 4232424429298,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 782881,
+     "end_ns": 4232542501070,
+     "name": "start.check",
+     "start_ns": 4232541716701,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 85009,
+     "end_ns": 4232542587931,
+     "name": "start.runtime",
+     "start_ns": 4232542501956,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 527888,
+     "end_ns": 4232543118726,
+     "name": "start.framework",
+     "start_ns": 4232542589361,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7370951,
+     "end_ns": 4232550491277,
+     "name": "start.native",
+     "start_ns": 4232543119094,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3157436,
+     "end_ns": 4232553785468,
+     "name": "start.stubs",
+     "start_ns": 4232550626298,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 8211626,
+     "end_ns": 4234185265114,
+     "name": "process",
+     "start_ns": 4232556501164,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 183379,
+     "end_ns": 4232557175827,
+     "name": "spawn",
+     "start_ns": 4232556504534,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 470861072,
+     "end_ns": 4234131618079,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 489291848,
+     "start_ns": 4233613597401,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 443357089,
+     "end_ns": 4234057736681,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4233613893985,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 443209306,
+     "end_ns": 4234057730705,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4233614036566,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5911282,
+     "end_ns": 4234065056446,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5911410,
+     "start_ns": 4234059144988,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 740062,
+     "end_ns": 4234077351824,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4234076610868,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 95323,
+     "end_ns": 4234077347282,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4234077251955,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37778,
+     "end_ns": 4234086866354,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4234086827665,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 32989664,
+     "end_ns": 4234165668116,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 32988851,
+     "start_ns": 4234132677691,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 7,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1569,
+   "duration_ms": 2150,
+   "wall_s": 2.2876726280001094,
+   "children_cpu_s": 2.66,
+   "steal_jiffies": 0,
+   "total_jiffies": 959,
+   "busy_jiffies": 390,
+   "peak_rss_kib": 251876,
+   "threads": 13,
+   "steps_ms": [
+    40
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 116.7,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.3,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 29.3,
+    "configuration_ms": 22.0,
+    "parse_apk_ms": 62.5,
+    "bind_application_ms": 237.7,
+    "launch_activity_ms": 201.3,
+    "art_start_ms": 346.2,
+    "runner_ms": 157.6,
+    "first_frame_at_ms": 1708.7,
+    "settled_at_ms": 2199.2,
+    "request_ms": 2285.8,
+    "app_cpu_ms": 1122.9,
+    "host_cpu_ms": 140.3
+   },
+   "spans": [
+    {
+     "cpu_ns": 140304441,
+     "end_ns": 4236483746252,
+     "name": "request",
+     "start_ns": 4234197973591,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 120378,
+     "end_ns": 4234198102240,
+     "name": "parse",
+     "start_ns": 4234197979458,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 139936059,
+     "end_ns": 4236483509941,
+     "name": "call",
+     "start_ns": 4234198106033,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 116687399,
+     "end_ns": 4234315289662,
+     "name": "start.mappable_copy",
+     "start_ns": 4234198546264,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 107196320,
+     "end_ns": 4234307277739,
+     "name": "copy.read",
+     "start_ns": 4234199996046,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 793495,
+     "end_ns": 4234316086591,
+     "name": "start.check",
+     "start_ns": 4234315291874,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 81475,
+     "end_ns": 4234316170034,
+     "name": "start.runtime",
+     "start_ns": 4234316087523,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 509526,
+     "end_ns": 4234316682013,
+     "name": "start.framework",
+     "start_ns": 4234316171059,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7336840,
+     "end_ns": 4234324020210,
+     "name": "start.native",
+     "start_ns": 4234316682272,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3155442,
+     "end_ns": 4234327316145,
+     "name": "start.stubs",
+     "start_ns": 4234324159104,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4813531,
+     "end_ns": 4236480114857,
+     "name": "process",
+     "start_ns": 4234329899259,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 188663,
+     "end_ns": 4234330586199,
+     "name": "spawn",
+     "start_ns": 4234329902945,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 504984487,
+     "end_ns": 4236397145396,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1122915834,
+     "start_ns": 4235460256533,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 445510777,
+     "end_ns": 4235906652155,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4235460545680,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 445354656,
+     "end_ns": 4235906646753,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4235460697223,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5686874,
+     "end_ns": 4235913753042,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 10048201,
+     "start_ns": 4235908066212,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 633356,
+     "end_ns": 4235925697579,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4235925063348,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 83221,
+     "end_ns": 4235925693573,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4235925610342,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37558,
+     "end_ns": 4235935481902,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4235935443380,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 52222824,
+     "end_ns": 4236451991260,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 94861548,
+     "start_ns": 4236398887570,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 7,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1472,
+   "duration_ms": 2066,
+   "wall_s": 2.420369901000413,
+   "children_cpu_s": 2.56,
+   "steal_jiffies": 0,
+   "total_jiffies": 1009,
+   "busy_jiffies": 399,
+   "peak_rss_kib": 251700,
+   "threads": 13,
+   "steps_ms": [
+    41
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 332.9,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.1,
+    "framework_app_ms": 28.3,
+    "configuration_ms": 21.0,
+    "parse_apk_ms": 59.6,
+    "bind_application_ms": 181.7,
+    "launch_activity_ms": 194.1,
+    "art_start_ms": 350.1,
+    "runner_ms": 153.1,
+    "first_frame_at_ms": 1821.6,
+    "settled_at_ms": 2317.9,
+    "request_ms": 2418.4,
+    "app_cpu_ms": 1125.2,
+    "host_cpu_ms": 356.4
+   },
+   "spans": [
+    {
+     "cpu_ns": 356449271,
+     "end_ns": 4238921809770,
+     "name": "request",
+     "start_ns": 4236503429918,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 94671,
+     "end_ns": 4236503532940,
+     "name": "parse",
+     "start_ns": 4236503435958,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 356144374,
+     "end_ns": 4238921609683,
+     "name": "call",
+     "start_ns": 4236503536433,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 332878077,
+     "end_ns": 4236837077840,
+     "name": "start.mappable_copy",
+     "start_ns": 4236504129647,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 46020570,
+     "end_ns": 4236551762306,
+     "name": "copy.read",
+     "start_ns": 4236505670457,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 281848645,
+     "end_ns": 4236834397218,
+     "name": "copy.hash",
+     "start_ns": 4236552540847,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 788711,
+     "end_ns": 4236837869446,
+     "name": "start.check",
+     "start_ns": 4236837079415,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 83875,
+     "end_ns": 4236837956309,
+     "name": "start.runtime",
+     "start_ns": 4236837871506,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 512766,
+     "end_ns": 4236838470537,
+     "name": "start.framework",
+     "start_ns": 4236837956446,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7201802,
+     "end_ns": 4236845673920,
+     "name": "start.native",
+     "start_ns": 4236838470785,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3089098,
+     "end_ns": 4236848895617,
+     "name": "start.stubs",
+     "start_ns": 4236845804914,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4490557,
+     "end_ns": 4238917853491,
+     "name": "process",
+     "start_ns": 4236851499365,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 160675,
+     "end_ns": 4236852130971,
+     "name": "spawn",
+     "start_ns": 4236851503032,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 497579755,
+     "end_ns": 4238821365765,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1125187678,
+     "start_ns": 4237884675571,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 434217874,
+     "end_ns": 4238325079518,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4237884977842,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 434071165,
+     "end_ns": 4238325074437,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4237885120311,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5854201,
+     "end_ns": 4238332272623,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11874947,
+     "start_ns": 4238326418181,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 773203,
+     "end_ns": 4238344442937,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4238343668882,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 122134,
+     "end_ns": 4238344438198,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4238344316067,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 36199,
+     "end_ns": 4238353850933,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4238353813881,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 53448264,
+     "end_ns": 4238877006178,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 97388027,
+     "start_ns": 4238823556576,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "opt-copy-only",
+   "round": 8,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1298,
+   "duration_ms": 1871,
+   "wall_s": 2.0110055129998727,
+   "children_cpu_s": 2.51,
+   "steal_jiffies": 0,
+   "total_jiffies": 834,
+   "busy_jiffies": 354,
+   "peak_rss_kib": 252748,
+   "threads": 13,
+   "steps_ms": [
+    37
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 119.0,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.2,
+    "stubs_ms": 3.0,
+    "framework_app_ms": 28.3,
+    "configuration_ms": 21.2,
+    "parse_apk_ms": 60.5,
+    "bind_application_ms": 180.4,
+    "launch_activity_ms": 189.2,
+    "art_start_ms": 344.4,
+    "runner_ms": 154.3,
+    "first_frame_at_ms": 1597.9,
+    "settled_at_ms": 1924.7,
+    "request_ms": 2009.3,
+    "app_cpu_ms": 1078.9,
+    "host_cpu_ms": 143.7
+   },
+   "spans": [
+    {
+     "cpu_ns": 143720218,
+     "end_ns": 4240961884811,
+     "name": "request",
+     "start_ns": 4238952613086,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 87394,
+     "end_ns": 4238952708521,
+     "name": "parse",
+     "start_ns": 4238952618959,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 143442739,
+     "end_ns": 4240961704575,
+     "name": "call",
+     "start_ns": 4238952712011,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 118892325,
+     "end_ns": 4239072170665,
+     "name": "start.mappable_copy",
+     "start_ns": 4238953193809,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 110330270,
+     "end_ns": 4239065060810,
+     "name": "copy.read",
+     "start_ns": 4238954642955,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 752560,
+     "end_ns": 4239072926517,
+     "name": "start.check",
+     "start_ns": 4239072172595,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 80901,
+     "end_ns": 4239073009415,
+     "name": "start.runtime",
+     "start_ns": 4239072927505,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 495834,
+     "end_ns": 4239073507814,
+     "name": "start.framework",
+     "start_ns": 4239073010510,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7158803,
+     "end_ns": 4239080668143,
+     "name": "start.native",
+     "start_ns": 4239073508189,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3040817,
+     "end_ns": 4239083846542,
+     "name": "start.stubs",
+     "start_ns": 4239080804176,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 6230747,
+     "end_ns": 4240958079184,
+     "name": "process",
+     "start_ns": 4239086378742,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 185772,
+     "end_ns": 4239087039338,
+     "name": "spawn",
+     "start_ns": 4239086382247,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 480555601,
+     "end_ns": 4240877352001,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1078889781,
+     "start_ns": 4240117552470,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 432131931,
+     "end_ns": 4240550547848,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4240117829632,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 431960917,
+     "end_ns": 4240550542593,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4240117995943,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5637302,
+     "end_ns": 4240557617696,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 11102409,
+     "start_ns": 4240551980188,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 664825,
+     "end_ns": 4240569701642,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4240569036064,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 86898,
+     "end_ns": 4240569697114,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4240569610222,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 56333,
+     "end_ns": 4240580168923,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4240580111638,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 49080752,
+     "end_ns": 4240928365667,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 89962921,
+     "start_ns": 4240879283582,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "baseline",
+   "round": 8,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1472,
+   "duration_ms": 2061,
+   "wall_s": 2.415460430999701,
+   "children_cpu_s": 2.89,
+   "steal_jiffies": 0,
+   "total_jiffies": 1005,
+   "busy_jiffies": 486,
+   "peak_rss_kib": 254128,
+   "threads": 13,
+   "steps_ms": [
+    40
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 37,
+   "phases": {
+    "copy_ms": 330.9,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.7,
+    "native_host_ms": 9.1,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 28.2,
+    "configuration_ms": 20.9,
+    "parse_apk_ms": 57.6,
+    "bind_application_ms": 185.1,
+    "launch_activity_ms": 189.8,
+    "art_start_ms": 359.6,
+    "runner_ms": 154.8,
+    "first_frame_at_ms": 1843.7,
+    "settled_at_ms": 2329.2,
+    "request_ms": 2413.5,
+    "app_cpu_ms": 1132.4,
+    "host_cpu_ms": 354.4
+   },
+   "spans": [
+    {
+     "cpu_ns": 354419621,
+     "end_ns": 4243392486683,
+     "name": "request",
+     "start_ns": 4240979014427,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 104558,
+     "end_ns": 4240979127299,
+     "name": "parse",
+     "start_ns": 4240979020477,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 354093557,
+     "end_ns": 4243392275969,
+     "name": "call",
+     "start_ns": 4240979131016,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 330860715,
+     "end_ns": 4241310516130,
+     "name": "start.mappable_copy",
+     "start_ns": 4240979603307,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 45552839,
+     "end_ns": 4241026618117,
+     "name": "copy.read",
+     "start_ns": 4240981012936,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 280172986,
+     "end_ns": 4241307395955,
+     "name": "copy.hash",
+     "start_ns": 4241027216967,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 788958,
+     "end_ns": 4241311308484,
+     "name": "start.check",
+     "start_ns": 4241310517882,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 96111,
+     "end_ns": 4241311407579,
+     "name": "start.runtime",
+     "start_ns": 4241311310431,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 668596,
+     "end_ns": 4241312077668,
+     "name": "start.framework",
+     "start_ns": 4241311407746,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7325832,
+     "end_ns": 4241321155882,
+     "name": "start.native",
+     "start_ns": 4241312078069,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3181348,
+     "end_ns": 4241324475270,
+     "name": "start.stubs",
+     "start_ns": 4241321291949,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3966231,
+     "end_ns": 4243388377117,
+     "name": "process",
+     "start_ns": 4241327157414,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 160586,
+     "end_ns": 4241327744565,
+     "name": "spawn",
+     "start_ns": 4241327161061,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 511076565,
+     "end_ns": 4243308212623,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 1132382556,
+     "start_ns": 4242367521576,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 449067115,
+     "end_ns": 4242822699147,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4242367826518,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 448907364,
+     "end_ns": 4242822693962,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4242367981797,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5635857,
+     "end_ns": 4242829793363,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 9604602,
+     "start_ns": 4242824157548,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 671342,
+     "end_ns": 4242842171520,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4242841499140,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 99570,
+     "end_ns": 4242842167163,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4242842067603,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 45714,
+     "end_ns": 4242852166492,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4242852119767,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 53588949,
+     "end_ns": 4243363633855,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 98617707,
+     "start_ns": 4243310043379,
+     "thread": 0
+    }
+   ]
+  },
+  {
+   "arm": "optimized",
+   "round": 8,
+   "kind": "run",
+   "status": "done",
+   "ok": true,
+   "error": null,
+   "exact": true,
+   "start_ms": 1047,
+   "duration_ms": 1628,
+   "wall_s": 1.7700205179999102,
+   "children_cpu_s": 1.63,
+   "steal_jiffies": 0,
+   "total_jiffies": 735,
+   "busy_jiffies": 262,
+   "peak_rss_kib": 229680,
+   "threads": 12,
+   "steps_ms": [
+    27
+   ],
+   "steps_ok": [
+    true
+   ],
+   "stood_in": 35,
+   "phases": {
+    "copy_ms": 120.8,
+    "check_ms": 0.8,
+    "runtime_ms": 0.1,
+    "framework_host_ms": 0.5,
+    "native_host_ms": 7.3,
+    "stubs_ms": 3.2,
+    "framework_app_ms": 30.1,
+    "configuration_ms": 21.5,
+    "parse_apk_ms": 49.0,
+    "bind_application_ms": 181.4,
+    "launch_activity_ms": 182.1,
+    "art_start_ms": 349.7,
+    "runner_ms": 160.8,
+    "first_frame_at_ms": 1606.4,
+    "settled_at_ms": 1688.1,
+    "request_ms": 1768.4,
+    "app_cpu_ms": 529.7,
+    "host_cpu_ms": 144.0
+   },
+   "spans": [
+    {
+     "cpu_ns": 144026371,
+     "end_ns": 4245188675077,
+     "name": "request",
+     "start_ns": 4243420252441,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 71694,
+     "end_ns": 4243420332325,
+     "name": "parse",
+     "start_ns": 4243420258181,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 143715521,
+     "end_ns": 4245188446523,
+     "name": "call",
+     "start_ns": 4243420336179,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 120740678,
+     "end_ns": 4243541578882,
+     "name": "start.mappable_copy",
+     "start_ns": 4243420787203,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 111046677,
+     "end_ns": 4243533335517,
+     "name": "copy.read",
+     "start_ns": 4243422235485,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 755228,
+     "end_ns": 4243542337385,
+     "name": "start.check",
+     "start_ns": 4243541580900,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 94761,
+     "end_ns": 4243542434644,
+     "name": "start.runtime",
+     "start_ns": 4243542338880,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 534685,
+     "end_ns": 4243542971740,
+     "name": "start.framework",
+     "start_ns": 4243542435664,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 7322808,
+     "end_ns": 4243550296236,
+     "name": "start.native",
+     "start_ns": 4243542971996,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 3163206,
+     "end_ns": 4243553605429,
+     "name": "start.stubs",
+     "start_ns": 4243550440506,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 4129491,
+     "end_ns": 4245184709630,
+     "name": "process",
+     "start_ns": 4243556231735,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 169591,
+     "end_ns": 4243556872658,
+     "name": "spawn",
+     "start_ns": 4243556235152,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 465570212,
+     "end_ns": 4245108315756,
+     "name": "settle",
+     "process": "app",
+     "process_cpu_ns": 484417878,
+     "start_ns": 4244588269163,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 437399642,
+     "end_ns": 4245026616982,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4244588610457,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 437270976,
+     "end_ns": 4245026611603,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4244588734640,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 5616097,
+     "end_ns": 4245033520003,
+     "name": "draw",
+     "process": "app",
+     "process_cpu_ns": 5616032,
+     "start_ns": 4245027903783,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 749453,
+     "end_ns": 4245045714247,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4245044963922,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 83452,
+     "end_ns": 4245045709952,
+     "name": "traversal",
+     "process": "app",
+     "start_ns": 4245045626494,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 152099,
+     "end_ns": 4245054418461,
+     "name": "Choreographer#doFrame -1",
+     "process": "app",
+     "start_ns": 4245054264335,
+     "thread": 0
+    },
+    {
+     "cpu_ns": 37283211,
+     "end_ns": 4245146960421,
+     "name": "step",
+     "process": "app",
+     "process_cpu_ns": 38687670,
+     "start_ns": 4245109676039,
+     "thread": 0
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "arm": "baseline",
+ "status": "done",
+ "threads_cpu_s": {
+  "main": 1.59,
+  "Jit thread pool": 0.87,
+  "Signal Catcher": 0.0,
+  "HeapTaskDaemon": 0.0,
+  "ReferenceQueueD": 0.0,
+  "FinalizerDaemon": 0.0,
+  "FinalizerWatchd": 0.0,
+  "providers": 0.01,
+  "SdkEventBuffer": 0.02,
+  "ConnectivityThr": 0.0,
+  "automobile-fram": 0.0,
+  "SharedPreferenc": 0.0,
+  "Thread": 0.01,
+  "queued-work-loo": 0.0
+ },
+ "sum_s": 2.5,
+ "wall_s": 2.441066292000869
+}

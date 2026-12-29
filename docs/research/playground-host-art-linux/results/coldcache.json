@@ -1,0 +1,76 @@
+{
+ "machine": {
+  "cores": 4,
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.40GHz",
+  "mem_total_mib": 16227,
+  "kernel": "6.1.189",
+  "lsm": "capability,selinux",
+  "disk_free_gib": 34.4
+ },
+ "runs": [
+  {
+   "round": 0,
+   "case": "cold-cache",
+   "prewarm_s": 0,
+   "wall_s": 2.917,
+   "status": "done",
+   "steal_jiffies": 0
+  },
+  {
+   "round": 0,
+   "case": "cold-cache+prewarm",
+   "prewarm_s": 0.77,
+   "wall_s": 2.282,
+   "status": "done",
+   "steal_jiffies": 0
+  },
+  {
+   "round": 1,
+   "case": "cold-cache+prewarm",
+   "prewarm_s": 0.79,
+   "wall_s": 2.461,
+   "status": "done",
+   "steal_jiffies": 0
+  },
+  {
+   "round": 1,
+   "case": "cold-cache",
+   "prewarm_s": 0,
+   "wall_s": 3.025,
+   "status": "done",
+   "steal_jiffies": 0
+  },
+  {
+   "round": 2,
+   "case": "cold-cache",
+   "prewarm_s": 0,
+   "wall_s": 3.023,
+   "status": "done",
+   "steal_jiffies": 0
+  },
+  {
+   "round": 2,
+   "case": "cold-cache+prewarm",
+   "prewarm_s": 0.68,
+   "wall_s": 2.454,
+   "status": "done",
+   "steal_jiffies": 0
+  },
+  {
+   "round": 3,
+   "case": "cold-cache+prewarm",
+   "prewarm_s": 0.78,
+   "wall_s": 2.41,
+   "status": "done",
+   "steal_jiffies": 1
+  },
+  {
+   "round": 3,
+   "case": "cold-cache",
+   "prewarm_s": 0,
+   "wall_s": 3.19,
+   "status": "done",
+   "steal_jiffies": 0
+  }
+ ]
+}

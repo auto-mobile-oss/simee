@@ -1,0 +1,21 @@
+{
+ "arm": "nojit",
+ "status": "done",
+ "threads_cpu_s": {
+  "main": 1.49,
+  "Signal Catcher": 0.0,
+  "HeapTaskDaemon": 0.01,
+  "ReferenceQueueD": 0.0,
+  "FinalizerDaemon": 0.0,
+  "FinalizerWatchd": 0.0,
+  "providers": 0.01,
+  "SdkEventBuffer": 0.02,
+  "ConnectivityThr": 0.0,
+  "automobile-fram": 0.0,
+  "SharedPreferenc": 0.0,
+  "Thread": 0.02,
+  "queued-work-loo": 0.0
+ },
+ "sum_s": 1.55,
+ "wall_s": 1.9591033369997604
+}

@@ -69,7 +69,7 @@ def start(path, show_phases=False):
     print('|---|' + '---|' * len(arms))
     rows = [('wall s (client)', lambda r: r['wall_s'], rng2), ('start_ms (simee)', lambda r: r['start_ms'], rng), ('duration_ms (simee)', lambda r: r['duration_ms'], rng),
             ('first frame done, ms after request', lambda r: r['phases']['first_frame_at_ms'], rng), ('settled, ms after request', lambda r: r['phases']['settled_at_ms'], rng),
-            ('CPU s, whole process tree', lambda r: r['children_cpu_s'], rng2), ('peak RSS MiB', lambda r: r['peak_rss_kib'] / 1024, rng),
+            ('CPU s, app process (the server\'s waited children)', lambda r: r['children_cpu_s'], rng2), ('peak RSS MiB', lambda r: r['peak_rss_kib'] / 1024, rng),
             ('steal, 10 ms ticks (sum)', lambda r: r['steal_jiffies'], lambda xs: str(int(sum(xs))))]
     if show_phases:
         for k in ('copy_ms', 'art_start_ms', 'runner_ms', 'framework_app_ms', 'parse_apk_ms', 'bind_application_ms', 'launch_activity_ms'):
@@ -87,6 +87,48 @@ def cold(path):
               f'{rng([r["phases"]["stubs_ms"] for r in rs])} | {rng([r["phases"]["art_start_ms"] for r in rs])} |')
 
 
+def parallel(path):
+    d = json.load(open(path))
+    print(f'`{path}`: steps {d["steps"]}, waves of N runs started together (a warm-up wave kept apart)\n')
+    print('| arm | N at once | runs | failed | runs/min | one run wall s (median / max) | sum of app RSS MiB | RSS per run MiB | lowest MemAvailable MiB | CPU busy % | steal % |')
+    print('|---|---|---|---|---|---|---|---|---|---|---|')
+    for r in d['results']:
+        print(f"| {r['arm']} | {r['level']} | {r['runs']} | {r['failed']} | {r['runs_per_min']} | {r['run_wall_s_median']:.1f} / {r['run_wall_s_max']:.1f} | "
+              f"{r['peak_rss_sum_mib']} | {r['peak_rss_per_run_mib']} | {r['min_mem_available_mib']} | {r['cpu_busy_pct']} | {r['steal_pct']} |")
+
+
+def idle(path):
+    d = json.load(open(path))
+    runs = [r for r in d['runs'] if r['kind'] == 'run']
+    one = [r for r in runs if r['observes'] == 1]
+    many = [r for r in runs if r['observes'] == 101]
+    print(f'`{path}`: {len(one)} runs of 1 `observe`, {len(many)} of 101, {len(d["runs"]) - len(runs)} warm-up runs kept apart\n')
+    per = lambda key: (med([r[key] for r in many]) - med([r[key] for r in one])) / 100  # noqa: E731
+    print(f'one observe step: {per("wall_s") * 1000:.1f} ms wall, {per("children_cpu_s") * 1000:.1f} ms CPU (difference of medians / 100)')
+    print(f'peak RSS {rng([r["peak_rss_kib"] / 1024 for r in one])} MiB, last RSS sampled before exit {rng([r["rss_last_kib"] / 1024 for r in one])} MiB (1 observe); '
+          f'{rng([r["peak_rss_kib"] / 1024 for r in many])} / {rng([r["rss_last_kib"] / 1024 for r in many])} MiB (101 observes)')
+
+
+def coldcache(path):
+    d = json.load(open(path))
+    for case in ('cold-cache', 'cold-cache+prewarm'):
+        rs = [r for r in d['runs'] if r['case'] == case]
+        print(f'- {case}: wall s {rng2([r["wall_s"] for r in rs])} over {len(rs)} runs' + (f', the pre-read itself {rng2([r["prewarm_s"] for r in rs])} s' if 'prewarm' in case else ''))
+
+
+def flags(*paths):
+    print('| arm | file | runs | wall s | CPU s | peak RSS MiB | non-`done` runs |\n|---|---|---|---|---|---|---|')
+    for path in paths:
+        d = json.load(open(path))
+        for arm in [a['name'] for a in d['arms']]:
+            rs = [r for r in d['runs'] if r['arm'] == arm and r['kind'] == 'run']
+            print(f"| {arm} | {path.split('/')[-1]} | {len(rs)} | {rng2([r['wall_s'] for r in rs])} | {rng2([r['children_cpu_s'] for r in rs])} | "
+                  f"{rng([r['peak_rss_kib'] / 1024 for r in rs])} | {sum(r['status'] != 'done' for r in rs)} |")
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == 'flags':
+        flags(*sys.argv[2:])
+        sys.exit()
     cmd, path = sys.argv[1], sys.argv[2]
-    {'steps': steps, 'cold': cold, 'start': lambda p: start(p, '--phases' in sys.argv)}[cmd](path)
+    {'parallel': parallel, 'idle': idle, 'coldcache': coldcache, 'steps': steps, 'cold': cold, 'start': lambda p: start(p, '--phases' in sys.argv)}[cmd](path)

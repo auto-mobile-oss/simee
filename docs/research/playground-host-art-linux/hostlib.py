@@ -52,6 +52,13 @@ def descendants(root):
     return out
 
 
+def comm_is_app(pid):
+    try:
+        return os.readlink(f'/proc/{pid}/exe').endswith('/dalvikvm64')
+    except OSError:
+        return False
+
+
 class Sampler(threading.Thread):
     """Samples the processes under `root` every `every` s: peak VmHWM and VmRSS of the biggest one, thread count."""
 
@@ -61,6 +68,7 @@ class Sampler(threading.Thread):
         self.hwm_kb = 0
         self.rss_series = []  # (t, kb) of the app process
         self.threads = 0
+        self.last_rss_kib = 0
         self.t0 = time.perf_counter()
 
     def run(self):
@@ -75,6 +83,8 @@ class Sampler(threading.Thread):
                     if line.startswith(('VmHWM:', 'VmRSS:', 'Threads:')):
                         k, x = line.split(':')
                         v[k] = int(x.split()[0])
+                if comm_is_app(pid):
+                    self.last_rss_kib = v.get('VmRSS', 0)
                 if v.get('VmHWM', 0) > self.hwm_kb:
                     self.hwm_kb = v['VmHWM']
                     self.threads = max(self.threads, v.get('Threads', 0))
@@ -140,7 +150,8 @@ class Server:
             line = json.loads(raw)
         m = {'wall_s': wall, 'children_cpu_s': round(c1 - c0, 3), 'steal_jiffies': st1 - st0, 'total_jiffies': t1s - t0s,
              'busy_jiffies': b1 - b0, 'peak_rss_kib': sampler.hwm_kb if sampler else None,
-             'threads': sampler.threads if sampler else None}
+             'threads': sampler.threads if sampler else None,
+             'rss_growth': sampler.rss_series if sampler else None, 'rss_last_kib': sampler.last_rss_kib if sampler else None}
         if 'error' in answer:
             return {'ok': False, 'error': answer['error']}, line['spans'] if line else [], m
         return answer['result'], line['spans'] if line else [], m
