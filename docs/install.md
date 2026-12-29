@@ -231,11 +231,9 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
 
 ## Linux: a container image
 
-**No image is published yet.** The repository has the image's definition
-([packaging/oci](../packaging/oci/Dockerfile), [#4245](https://github.com/auto-mobile-oss/simee/issues/4245)), and
-you build it from a release archive. It is for x86_64 Linux hosts with KVM and holds `simee`, `emu` and the
-libraries the renderer links to, on Ubuntu 24.04. It has no QEMU: `emu` runs the guest on its own x86 board. So it
-needs an archive of v0.6.0 or newer, or one that a run of release.yml or a build from main made.
+Each release from v0.7.0 on has an image, `ghcr.io/auto-mobile-oss/simee:VERSION` (`0.7.0`, say), which needs no
+sign-in to pull. Name a version: there is no `latest` tag. It is for x86_64 Linux hosts with KVM and holds `simee`,
+`emu` and the libraries the renderer links to, on Ubuntu 24.04. It has no QEMU: `emu` runs the guest on its own x86 board.
 
 It holds none of Google's packages either. platform-tools, the system image and Google's renderer come under the
 [Android Software Development Kit License](https://developer.android.com/studio/terms), which each user accepts
@@ -243,13 +241,10 @@ for themselves and which doesn't let simee pass copies on, so the first start do
 only with `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1`. Without it, that start stops and names the license.
 
 ```sh
-# In the simee source tree, with the archive and its .sha256 in ./dist. Needs BuildKit, the default since Docker 23.
-docker build -t simee:VERSION --build-context dist=dist \
-  --build-arg ARCHIVE=simee-vVERSION-x86_64-unknown-linux-gnu.tar.gz packaging/oci
-
 docker run -d --name simee --device /dev/kvm --group-add "$(stat -c %g /dev/kvm)" \
   --cap-drop ALL --security-opt no-new-privileges --stop-timeout 60 \
-  -v simee-data:/data -e SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 simee:VERSION
+  -v simee-data:/data -e SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 \
+  ghcr.io/auto-mobile-oss/simee:VERSION
 docker logs -f simee                  # the first start downloads; then "simee API on /data/state/simee.sock"
 docker exec simee simee create Pixel --platform android --system-image 36
 docker exec simee simee boot Pixel
@@ -272,7 +267,7 @@ It needs no `--privileged` and no added capability. The container's command is o
   the port on the host:
 
   ```sh
-  docker run ... -p 127.0.0.1:8377:8377 simee:VERSION mcp --http 0.0.0.0:8377 --tls-self-signed
+  docker run ... -p 127.0.0.1:8377:8377 ghcr.io/auto-mobile-oss/simee:VERSION mcp --http 0.0.0.0:8377 --tls-self-signed
   docker exec simee cat /data/state/mcp-token              # the bearer token
   docker exec simee cat /data/state/mcp-tls-cert.pem       # the certificate for clients to trust, for https://localhost:8377/mcp
   ```
@@ -297,6 +292,15 @@ Limits:
 
 The `Container image` workflow (`.github/workflows/oci-image.yml`) boots API 36 with these flags on a KVM runner,
 for every release and every change to the image (`scripts/ci/oci-image.sh`).
+
+To build the image yourself ([packaging/oci](../packaging/oci/Dockerfile)), from the archive of v0.6.0 or newer, or one that a run
+of release.yml or a build from main made:
+
+```sh
+# In the simee source tree, with the archive and its .sha256 in ./dist. Needs BuildKit, the default since Docker 23.
+docker build -t simee:VERSION --build-context dist=dist \
+  --build-arg ARCHIVE=simee-vVERSION-x86_64-unknown-linux-gnu.tar.gz packaging/oci
+```
 
 ## Linux: Android in software mode
 
